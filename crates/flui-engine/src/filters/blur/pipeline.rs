@@ -70,10 +70,7 @@ impl BlurPipeline {
             immediate_size: 0,
         });
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Blur Shader"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(crate::shaders::BLUR)),
-        });
+        let shader = gpu.shader_module("Blur Shader", crate::shaders::BLUR);
 
         let build_variant = |label: &'static str, fs_entry: &'static str| {
             crate::filters::pass::create_fullscreen_replace_pipeline_from_module(

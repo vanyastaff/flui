@@ -90,7 +90,8 @@ notify = "9.0"
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "signal", "process", "io-util"] }
 
 # CLI framework
-clap = { workspace = true }
+# `string`: the flags of `flui drive` are named by a schema read at run time.
+clap = { workspace = true, features = ["string"] }
 clap_complete = "4.5"
 
 # The shape of an edit (ADR-0393 §2): `flui run` parses each edited source of a
@@ -122,7 +123,9 @@ which = { workspace = true }
 # `flui-protocol` defines.
 getrandom = { workspace = true }
 interprocess = { workspace = true }
-flui-protocol = { workspace = true, features = ["serde"] }
+flui-protocol = { workspace = true, features = ["page", "schemars", "serde"] }
+# `flui drive`: the flags of a method are read off the schema of its parameters.
+schemars = { workspace = true }
 # `flui record --native`: the native recording files a driver's trace writes too, by the
 # driver's one writer.
 flui-driver = { workspace = true }
@@ -138,6 +141,9 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 # (no password editor, no fuzzy matcher).
 console = "0.16"
 dialoguer = { version = "0.12", default-features = false }
+# Reads the icon `[app] icon` names and writes the smaller ones a desktop shows
+# (`build/app_icon.rs`).
+png = { workspace = true }
 # `deflate`: an app bundle is an upload, whose libraries go in compressed.
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 
@@ -151,11 +157,15 @@ roxmltree = { workspace = true }
 # read as a `plist::Value`.
 plist = { version = "1.10", default-features = false }
 
-# `flui doctor --domains`: fetches each associated domain's files with the
+# `flui doctor --domains` and `flui upload` reach the network with the
 # client the built-in HTTP capability runs on Linux (ADR-0280), rustls with
 # the platform's verifier, so the system's trust store decides.
 ureq = { workspace = true }
 rustls = { workspace = true, features = ["std", "aws_lc_rs"] }
+# `flui upload ios`: the token App Store Connect knows the caller by, a JSON Web Token
+# signed with ES256 by the crypto library rustls runs on (`app_store/key.rs`).
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
+data-encoding = "2.11"
 
 
 # Terminal mode for `flui run`'s hot-keys (see commands/run.rs `raw_mode`):

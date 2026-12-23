@@ -25,8 +25,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use flui_protocol::endpoint::PolledStream;
-use flui_protocol::framing::{LineReader, MAX_LINE};
+use flui_protocol::endpoint::{PollPace, PolledStream};
+use flui_protocol::framing::{Frame, LineReader, MAX_LINE, MAX_PAYLOAD};
 use interprocess::local_socket::traits::Listener as _;
 use interprocess::local_socket::{Listener, Stream};
 
@@ -41,7 +41,8 @@ use super::{
     Remote, SEND_FUNCTION, connect_function, read_report,
 };
 
-/// The longest pause between two turns of the relay.
+/// The longest pause between two turns of the relay, and the longest one client is read or written
+/// in its turn.
 const TICK: Duration = Duration::from_millis(10);
 
 /// How often a client waiting for the page's export tries it again.
@@ -60,8 +61,10 @@ const MAX_ACCEPTS_PER_TURN: usize = MAX_CLIENTS * 2;
 const MAX_QUEUED: usize = 16;
 
 /// The most bytes kept for a client that does not read: one that falls further behind is
-/// closed at once, its page connection with it.
-pub(super) const MAX_UNWRITTEN: usize = 64 << 20;
+/// closed at once, its page connection with it. Two payloads of the longest fit with the lines
+/// around them: one a client gave up waiting for, and the one it asked for again.
+pub(super) const MAX_UNWRITTEN: usize = (2 * 64 + 16) << 20;
+const _: () = assert!(MAX_UNWRITTEN as u64 > 2 * MAX_PAYLOAD + (8 << 20));
 
 /// The pause after the first unanswered try of an abandon; it doubles with each try after.
 const ABANDON_BACKOFF: Duration = Duration::from_millis(100);
@@ -418,7 +421,7 @@ impl Turns {
     fn deliver(&mut self, event: LinkEvent) {
         match event {
             LinkEvent::Report(report) => {
-                let Some((id, line)) = read_report(&report) else {
+                let Some((id, message)) = read_report(&report) else {
                     return;
                 };
                 let Some(client) = self.clients.get_mut(&id) else {
@@ -432,16 +435,23 @@ impl Turns {
                 if *state == Connection::Ended {
                     return;
                 }
-                match line {
-                    Some(line) => {
-                        if client.unwritten.len() + line.len() + 1 > MAX_UNWRITTEN {
+                match message {
+                    Some(message) => {
+                        // What is no frame goes on as the page wrote it: the client is the one
+                        // that reads the protocol.
+                        let runs = Frame::of_page_message(&message, MAX_PAYLOAD)
+                            .unwrap_or_else(|_| Frame::Line(message.into_bytes()))
+                            .into_runs();
+                        let len = runs.iter().map(Vec::len).sum::<usize>();
+                        if client.unwritten.len() + len > MAX_UNWRITTEN {
                             // A client this far behind is given up on at once: a line written
                             // after a gap would read as one it was sent whole.
                             self.leave(id);
                             return;
                         }
-                        client.unwritten.extend_from_slice(line.as_bytes());
-                        client.unwritten.extend_from_slice(b"\n");
+                        for run in runs {
+                            client.unwritten.extend_from_slice(&run);
+                        }
                     }
                     None => *state = Connection::Ended,
                 }
@@ -511,15 +521,25 @@ impl Turns {
 }
 
 impl Client {
-    /// Reads what the client sent, queueing its lines; `false` once it went or broke the
-    /// protocol.
+    /// Reads what the client sent, queueing its lines, and the rest of a line that has begun while
+    /// it keeps coming, for at most its turn; `false` once it went or broke the protocol.
     fn read(&mut self) -> bool {
+        let until = Instant::now() + TICK;
+        let mut pace = PollPace::default();
         let mut chunk = [0_u8; 16 << 10];
-        loop {
+        while Instant::now() < until {
             match (&self.stream).read(&mut chunk) {
                 Ok(0) => return false,
-                Ok(read) => self.reader.push(&chunk[..read]),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Ok(read) => {
+                    self.reader.push(&chunk[..read]);
+                    pace.moved();
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if self.reader.buffered() > 0 && pace.again() {
+                        continue;
+                    }
+                    break;
+                }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => return false,
             }
@@ -553,8 +573,9 @@ impl Client {
         true
     }
 
-    /// Writes what it can of what the client was sent: `true` once all of it is written.
+    /// Writes what the client takes in its turn of what it was sent: `true` once all of it is
+    /// written.
     fn write(&mut self) -> io::Result<bool> {
-        self.unwritten.write_to(&self.stream)
+        self.unwritten.write_for(&self.stream, TICK)
     }
 }

@@ -1,8 +1,10 @@
 //! What a Linux desktop knows the application by (ADR-0307 §4, ADR-0351): a
 //! desktop entry named by the class the application's windows carry, which
-//! names it again as `StartupWMClass` and whose `MimeType` names each URL
-//! scheme as `x-scheme-handler/<scheme>` and each file type's MIME type, and a
-//! shared-mime-info package that gives each file type its extension.
+//! names it again as `StartupWMClass`, files it under its menu sections
+//! (`linux_categories`), names its icon, and whose `MimeType` names each URL
+//! scheme as `x-scheme-handler/<scheme>` and each file type's MIME type; the
+//! icon, at the sizes an icon theme keeps; and a shared-mime-info package that
+//! gives each file type its extension.
 //!
 //! The class is the id `flui.toml` declares, which every `flui` command
 //! compiles the application with (`FLUI_APP_ID`); without a declared id, the
@@ -13,21 +15,40 @@
 //!
 //! `flui build linux` writes them under the output directory at the paths a
 //! package installs them to below its `share` prefix
-//! (`share/applications/<class>.desktop`, `share/mime/packages/<class>.xml`);
-//! installing them, and running `update-desktop-database` and
-//! `update-mime-database`, is the package's. The entry's `Exec` passes what
+//! (`share/applications/<class>.desktop`, `share/icons/hicolor`,
+//! `share/mime/packages/<class>.xml`), and into the packages it makes itself
+//! (`linux_package`). Installing them, and running `update-desktop-database`
+//! and `update-mime-database`, is the package's. The entry's `Exec` passes what
 //! is opened as URIs (`%U`), so files arrive as `file:` URIs.
 
 use std::path::{Path, PathBuf};
 
 use crate::app_id::executable_class;
+use crate::build::app_icon::ScaledSide;
 use crate::build::platform::AppBundle;
 use crate::build::util::xml::xml_escape;
 use crate::declarations::Declarations;
 
+/// The icon a launcher shows, among the sizes staged.
+pub(crate) const LAUNCHER_ICON: ScaledSide = ScaledSide::Px256;
+
+/// Where the icon theme keeps the application `id`'s icon of `side` pixels
+/// under `prefix`.
+pub(crate) fn icon_path(prefix: &Path, id: &str, side: ScaledSide) -> PathBuf {
+    let side = side as u32;
+    prefix
+        .join("share")
+        .join("icons")
+        .join("hicolor")
+        .join(format!("{side}x{side}"))
+        .join("apps")
+        .join(format!("{id}.png"))
+}
+
 /// The desktop entry for `bundle`, whose executable's file name is
 /// `executable`, and the MIME package when `declarations` gives the
-/// application a file type, written under `output_dir`. The paths written.
+/// application a file type, and the icon `bundle` carries at the sizes of the
+/// icon theme, written under `output_dir`. The paths written, the entry first.
 ///
 /// # Errors
 ///
@@ -45,7 +66,7 @@ pub(crate) fn stage(
     let entry_path = applications.join(format!("{class}.desktop"));
     std::fs::write(
         &entry_path,
-        desktop_entry(bundle.shown_name(), &class, executable, declarations),
+        desktop_entry(bundle, &class, executable, declarations),
     )?;
     written.push(entry_path);
     if let Some(package) = mime_package(declarations) {
@@ -54,6 +75,16 @@ pub(crate) fn stage(
         let package_path = packages.join(format!("{class}.xml"));
         std::fs::write(&package_path, package)?;
         written.push(package_path);
+    }
+    if let Some(icon) = &bundle.icon {
+        for side in [ScaledSide::Px128, ScaledSide::Px256, ScaledSide::Px512] {
+            let path = icon_path(output_dir, &class, side);
+            if let Some(directory) = path.parent() {
+                std::fs::create_dir_all(directory)?;
+            }
+            std::fs::write(&path, icon.scaled(side))?;
+            written.push(path);
+        }
     }
     Ok(written)
 }
@@ -70,9 +101,15 @@ fn window_class(bundle: &AppBundle, executable: &str) -> String {
     executable_class(&stem)
 }
 
-/// The desktop entry: its `MimeType` line only when the application opens a
+/// The desktop entry: its `Icon` only when the bundle carries one, which the
+/// theme keeps under the class; its `MimeType` only when the application opens a
 /// URL scheme or a file type.
-fn desktop_entry(name: &str, class: &str, executable: &str, declarations: &Declarations) -> String {
+fn desktop_entry(
+    bundle: &AppBundle,
+    class: &str,
+    executable: &str,
+    declarations: &Declarations,
+) -> String {
     let mut mime_types: Vec<String> = declarations
         .url_schemes()
         .map(|(scheme, _)| format!("x-scheme-handler/{scheme}"))
@@ -84,11 +121,17 @@ fn desktop_entry(name: &str, class: &str, executable: &str, declarations: &Decla
     );
     let mut entry = format!(
         "[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\nTerminal=false\n\
-         StartupWMClass={class}\n",
-        name = string_value(name),
+         StartupWMClass={class}\nCategories={categories}\n",
+        name = string_value(bundle.shown_name()),
         exec = string_value(&format!("{} %U", exec_argument(executable))),
         class = string_value(class),
+        categories = bundle.categories.entry_value(),
     );
+    if bundle.icon.is_some() {
+        entry.push_str("Icon=");
+        entry.push_str(&string_value(class));
+        entry.push('\n');
+    }
     if !mime_types.is_empty() {
         entry.push_str("MimeType=");
         for mime_type in mime_types {
@@ -171,6 +214,7 @@ mod tests {
     use std::path::Path;
 
     use super::{exec_argument, stage, string_value};
+    use crate::build::linux_categories::Categories;
     use crate::build::platform::AppBundle;
     use crate::declarations::Declarations;
 
@@ -205,7 +249,7 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&written[0]).expect("the entry"),
             "[Desktop Entry]\nType=Application\nName=Notes\nExec=notes %U\nTerminal=false\n\
-             StartupWMClass=com.example.notes\n\
+             StartupWMClass=com.example.notes\nCategories=Utility;\n\
              MimeType=x-scheme-handler/notes;application/x-notes-note;\n"
         );
         let package = std::fs::read_to_string(&written[1]).expect("the package");
@@ -237,7 +281,7 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&written[0]).expect("the entry"),
             "[Desktop Entry]\nType=Application\nName=Notes\nExec=notes %U\nTerminal=false\n\
-             StartupWMClass=com.example.notes\n",
+             StartupWMClass=com.example.notes\nCategories=Utility;\n",
             "no MimeType for an application that opens nothing"
         );
         assert!(!entry_only.path().join("share").join("mime").exists());
@@ -306,6 +350,34 @@ mod tests {
             .expect("the entries")
             .count();
         assert_eq!(entries, 3, "one entry per executable");
+    }
+
+    /// The icon stands in the theme under the name the entry gives it, a PNG
+    /// of each size, and the entry is filed under the sections the project
+    /// names.
+    #[test]
+    fn the_entry_names_the_icon_the_theme_keeps() {
+        let output = tempfile::tempdir().expect("a temporary directory");
+        let mut bundle = AppBundle::new("Notes", "com.example.notes".to_owned()).declared();
+        bundle.icon = Some(crate::build::app_icon::sample());
+        bundle.categories =
+            Categories::try_from(vec!["Office".to_owned(), "TextEditor".to_owned()])
+                .expect("categories");
+        let written = stage(output.path(), &bundle, "notes", &Declarations::default())
+            .expect("the files are written");
+        let entry = std::fs::read_to_string(&written[0]).expect("the entry");
+        assert!(entry.contains("\nIcon=com.example.notes\n"), "{entry}");
+        assert!(
+            entry.contains("\nCategories=Office;TextEditor;\n"),
+            "{entry}"
+        );
+        for side in [128, 256, 512] {
+            let icon = output.path().join(format!(
+                "share/icons/hicolor/{side}x{side}/apps/com.example.notes.png"
+            ));
+            let picture = image::open(&icon).expect("an icon");
+            assert_eq!((picture.width(), picture.height()), (side, side));
+        }
     }
 
     /// A name and an executable are each one value of their key, whatever

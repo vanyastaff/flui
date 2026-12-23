@@ -1,8 +1,10 @@
 //! The clipboard: the system's text clipboard on each host (ADR-0151 §10).
 //!
-//! The model is `patience`, the schedule on which the Win32 clipboard tries
-//! again to open a clipboard another process holds, `queued`, the bytes of the
-//! writes a host's clipboard thread has not taken yet, `page`, what the web
+//! The model is `lane`, the queue of a clipboard that a thread of its own
+//! serves (Win32's and the Apple hosts'), with `queued`, the bytes of the
+//! writes waiting in it, `patience`, the schedule on which the Win32 clipboard
+//! tries again to open a clipboard another process holds, `cf_html`, the form
+//! HTML takes on Windows, its drags included, `page`, what the web
 //! page itself holds of the clipboard, and `text`, the forms
 //! text takes between the Linux desktops, which the Linux clipboards and the
 //! X11 host's drops read. Beside them, one file per platform holds the host's
@@ -22,7 +24,11 @@
 pub(crate) mod android;
 #[cfg(any(target_os = "macos", target_os = "ios", test))]
 pub(crate) mod apple;
+#[cfg(any(windows, test, feature = "testing"))]
+pub(crate) mod cf_html;
 mod headless;
+#[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
+mod lane;
 #[cfg(any(wayland_host, x11_host))]
 pub(crate) mod linux;
 #[cfg(any(target_arch = "wasm32", test))]

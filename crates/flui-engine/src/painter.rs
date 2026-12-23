@@ -534,7 +534,8 @@ impl FramePainter {
         // A painter of its own keeps no pipeline cache: only a `GpuContext`
         // saves one between runs.
         let pipelines = PipelineLibrary::new(
-            crate::device::pipeline_device::PipelineDevice::uncached(domain.device()),
+            crate::device::pipeline_device::PipelineSource::new(None, domain.shader_modules())
+                .ahead(domain.device()),
             surface_format,
         );
         Self::with_pipelines(domain, &mut Some(pipelines), size)
@@ -917,6 +918,7 @@ impl FramePainter {
         self.finish_current_segment();
         self.glyph_atlas.flush_uploads();
         let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
+        self.segment_pool.join_runs(&mut items);
 
         self.resources.uniform_pool_mut().begin_batch();
         let partial_rects = std::mem::take(&mut self.partial_rects);

@@ -108,8 +108,8 @@ Targets, each held by a test:
   `PrecompileContext.h`).
 - A build a frame does make is counted wherever it is made; a new site cannot leave the count or
   the driver's cache out (AGENTS.md, "Rules are types").
-- The frame path stays synchronous and takes no lock; a value crosses to a worker as ADR-0323 §2
-  allows.
+- The frame path stays synchronous and never waits for what the worker is building; a value
+  crosses to a worker as ADR-0323 §2 allows.
 - What a context lacks has one owner: the context decides each order from what it holds, at the
   one place every frame passes, and no path that gives a slot a surface has to remember to order
   (AGENTS.md, "Recurring defects": state spread over several records, a rule held by one caller).
@@ -280,21 +280,33 @@ the registered set). On wasm32 the executor's `end_turn` calls it with 2 ms afte
 drew, and `warm_slot` creates a window's two presentation pipelines at its attach, on the only
 thread. A context a worker serves builds nothing here and answers `false`.
 
-### §5. One seam creates a pipeline and counts it
+### §5. One seam creates a pipeline and counts it, and compiles its shader once a device
 
 ```rust
-// crates/flui-engine/src/pipelines.rs
-pub(crate) struct PipelineDevice<'a> { /* device, cache, demanded: Option<&'a Cell<u32>> */ }
+// crates/flui-engine/src/device/pipeline_device.rs
+#[derive(Clone, Default)]
+pub(crate) struct PipelineSource { /* cache: Option<wgpu::PipelineCache>, modules: ShaderModules */ }
 
-impl<'a> PipelineDevice<'a> {
+impl PipelineSource {
     /// Built ahead of the frame that draws with the pipeline.
-    pub(crate) fn ahead(device: &'a wgpu::Device, cache: Option<&'a wgpu::PipelineCache>) -> Self;
+    pub(crate) fn ahead<'a>(&'a self, device: &'a wgpu::Device) -> PipelineDevice<'a>;
     /// Built because a frame under way needs the pipeline now; each build adds one to `demanded`.
-    pub(crate) fn on_frame(
+    pub(crate) fn on_frame<'a>(
+        &'a self,
         device: &'a wgpu::Device,
-        cache: Option<&'a wgpu::PipelineCache>,
         demanded: &'a Cell<u32>,
-    ) -> Self;
+    ) -> PipelineDevice<'a>;
+}
+
+pub(crate) struct PipelineDevice<'a> { /* device, source, demanded: Option<&'a Cell<u32>> */ }
+
+impl PipelineDevice<'_> {
+    /// The module of one of the engine's own shaders.
+    pub(crate) fn shader_module(
+        self,
+        label: &str,
+        wgsl: impl Into<Cow<'static, str>>,
+    ) -> wgpu::ShaderModule;
     pub(crate) fn create_render_pipeline(
         self,
         descriptor: &wgpu::RenderPipelineDescriptor<'_>,
@@ -308,6 +320,18 @@ cache is the seam's to name: a descriptor leaves its `cache` field `None` and th
 with the device's pipeline cache. A build is counted, when the device was made by `on_frame`, once
 the create has returned, so a create that unwinds counts nothing. A site therefore states when it
 builds by the constructor it calls, and cannot build outside the cache or the count.
+
+A shader is compiled by the first pipeline that asks for it and shared by the rest
+(`ShaderModules`, one store in each `DeviceDomain`, keyed by the source text): every blend mode,
+sample count, depth mode and target format of a primitive takes one module, whichever of the
+worker, a frame or the presentation blit asks first. So the set a first frame waits for compiles
+the shaders of its 24 pipelines and no other. The store's lock is held for a lookup or an insert
+and never while a source compiles, so a frame waits for no shader but its own; a source both
+threads miss at once is compiled by both and kept once. The modules live as long as the domain,
+which costs little beside the pipelines, since wgpu keeps a pipeline's module with it; a frame out
+of memory lets them go, because one of them may be the module the device had no memory for.
+`create_shader_module` is a disallowed method too. An application's `FragmentProgram` compiles its
+own module, which goes when its pipelines are evicted or it is unregistered.
 
 One cell per `PipelineSet` holds the count of builds its frames asked for
 (`PipelineSet::frame_device`); the shape, gradient, program and clip mask caches take the device
@@ -530,8 +554,10 @@ Failure paths:
 - clippy: `wgpu::Device::create_render_pipeline` under `disallowed-methods` in `clippy.toml`, with
   one `#[expect]` at `PipelineDevice::create_render_pipeline`, and `create_mesh_pipeline` (a
   render pipeline too) and `create_compute_pipeline` beside it: the engine creates neither, and
-  the first of each comes with a method of the seam. The engine's tests are exempt from the lint
-  (`lib.rs`), so a test may create a pipeline of its own.
+  the first of each comes with a method of the seam. `create_shader_module` is refused the same
+  way, with an `#[expect]` at `ShaderModules::module` and one at an application's program. The
+  engine's tests are exempt from the lint (`lib.rs`), so a test may create a pipeline or a module of
+  its own.
 - The compiler: the exhaustive destructuring in `PipelineSet::absorb`,
   `FragmentProgramPipelines::absorb` and `ClipMaskPipeline::absorb`; `Order` and `Warmed` cross a
   channel, so each is `Send` or the worker does not compile.
@@ -559,7 +585,8 @@ Failure paths:
   `step_warmup_defers_to_a_serving_worker_and_not_to_one_that_panicked`,
   `device_rebuild_preserves_warmed_pipeline_cache_and_step_warmup_saves_once_on_completion`,
   `wide_gamut_image_with_mipmaps_builds_no_pipeline_after_warmup_and_counts_when_lazy`,
-  `window_slot_draws_executor_registered_fragment_program_on_first_frame_with_zero_builds`; and in
+  `window_slot_draws_executor_registered_fragment_program_on_first_frame_with_zero_builds`,
+  `a_worker_and_its_frames_compile_each_shader_once`; and in
   `crates/flui-engine/tests/warm_frame_allocations.rs`:
   `step_warmup_after_completion_allocates_nothing_and_wakes_on_new_work`.
 - `crates/flui-engine/src/pipelines/deferred.rs`:
@@ -570,7 +597,11 @@ Failure paths:
   `a_set_absorbs_what_a_copy_of_it_built`,
   `a_library_adopts_a_grown_set_of_a_new_format_with_no_build_counted`,
   `a_library_a_frame_builds_reports_its_set_and_its_downsampler`,
-  `the_copy_a_warm_up_grows_carries_no_program_and_no_count`.
+  `the_copy_a_warm_up_grows_carries_no_program_and_no_count`,
+  `the_first_set_compiles_only_the_shaders_it_draws_with`,
+  `a_shader_is_compiled_once_for_every_pipeline_of_every_format`.
+- `crates/flui-engine/src/gpu_context/refusal_tests.rs`:
+  `an_out_of_memory_frame_lets_the_compiled_shaders_go`.
 - `crates/flui-engine/src/pipelines/registered.rs`:
   `draws_ask_for_one_pipeline_per_drawn_mode_and_geometry`,
   `a_registration_replaces_the_programs_draws_and_stops_at_the_bound`.

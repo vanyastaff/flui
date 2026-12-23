@@ -165,6 +165,14 @@ pub(crate) enum BuildError {
     #[error("signing the Apple bundle: {0}")]
     AppleSigning(#[from] crate::build::apple_signing::Error),
 
+    /// A macOS bundle cannot be notarised as `--notarize` asks.
+    #[error(transparent)]
+    Notary(#[from] crate::build::apple_signing::NotaryError),
+
+    /// A Linux package cannot be made of the project
+    #[error(transparent)]
+    LinuxPackage(#[from] crate::build::linux_package::Error),
+
     /// I/O error occurred
     #[error("I/O error")]
     Io(#[from] std::io::Error),
@@ -177,7 +185,7 @@ pub(crate) enum BuildError {
 // Conversion from String for convenience
 /// Installed Android API levels as a refusal lists them: `android-35,
 /// android-34`, or `no platform` when there is none.
-pub(crate) fn platform_levels(levels: &[u32]) -> String {
+fn platform_levels(levels: &[u32]) -> String {
     if levels.is_empty() {
         return "no platform".to_owned();
     }
@@ -207,6 +215,34 @@ impl From<&str> for BuildError {
 pub(crate) type BuildResult<T> = Result<T, BuildError>;
 
 impl BuildError {
+    /// Whether the machine lacks what the build needs, rather than the build
+    /// failing on what the project holds: `flui` then exits as `flui doctor`
+    /// does when it finds the same. It is a program, a Rust target, a part of
+    /// an SDK, or a variable of the environment and what it names.
+    #[must_use]
+    pub(crate) fn is_of_the_environment(&self) -> bool {
+        use crate::build::{android_signing::AndroidSigningError, linux_package, msix};
+        match self {
+            Self::ToolNotFound { .. }
+            | Self::TargetNotInstalled { .. }
+            | Self::BuildStdIgnored { .. }
+            | Self::AndroidPlatformMissing { .. }
+            | Self::EnvVarError { .. } => true,
+            Self::AndroidSigning(error) => matches!(
+                error,
+                AndroidSigningError::NoUserHome { .. } | AndroidSigningError::PasswordUnset
+            ),
+            Self::Msix(error) => matches!(
+                error,
+                msix::Error::NoPackager | msix::Error::NoSigntool | msix::Error::PasswordUnset
+            ),
+            Self::LinuxPackage(error) => {
+                matches!(error, linux_package::Error::NoRuntimeFile { .. })
+            }
+            _ => false,
+        }
+    }
+
     /// Create a `PathNotFound` error.
     pub(crate) fn path_not_found(path: PathBuf, context: impl Into<String>) -> Self {
         Self::PathNotFound {

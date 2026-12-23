@@ -93,6 +93,64 @@ fn a_conversation_answers_in_order_as_the_owner_drains_and_wakes_its_transport()
     );
 }
 
+/// An answer the transport took is a place given back: a conversation that holds one request at a
+/// time takes any number of them in turn.
+#[test]
+fn a_call_takes_the_place_of_the_one_answered_before_it() {
+    let one_at_a_time = Limits {
+        queue: 1,
+        ..Limits::default()
+    };
+    let service = service(one_at_a_time, None);
+    let (mut host, _agent, presses) = shown(&service);
+    let waker = Waker::noop().clone();
+    let now = Instant::now();
+    let mut session = greeted(&service, now, &waker);
+    leased(&mut session, &mut host, now, &waker);
+    for id in 1..=3 {
+        session.receive(&press_go(id), now);
+        let answered = exchange(&mut session, &mut host, now, &waker);
+        assert_eq!(
+            answer_of(&answered, id)["error"],
+            Value::Null,
+            "{answered:?}"
+        );
+    }
+    assert_eq!(presses.load(Ordering::SeqCst), 3);
+}
+
+/// A host that draws no pixels says so before it is asked: its hello lists no `window.screenshot`,
+/// and a call of it is refused by name.
+#[test]
+fn a_host_without_pixels_lists_no_screenshot() {
+    let service = service(Limits::default(), None);
+    let waker = Waker::noop().clone();
+    let now = Instant::now();
+    let mut session = service.accept(now).expect("a conversation");
+    session.receive(&hello(TOKEN), now);
+    session.poll(now, &waker);
+    let greeting = transmitted(&mut session);
+    let methods = greeting[0]["hello"]["capabilities"]["methods"]
+        .as_array()
+        .expect("the hello lists the methods served");
+    assert!(methods.contains(&json!("window.snapshot")), "{methods:?}");
+    assert!(
+        !methods.contains(&json!("window.screenshot")),
+        "{methods:?}"
+    );
+
+    session.receive(
+        &line(&json!({ "id": 1, "method": "window.screenshot", "params": { "window": "w1" } })),
+        now,
+    );
+    let refused = until_answered(&mut session, 1, now, &waker);
+    assert_eq!(
+        answer_of(&refused, 1)["error"]["code"],
+        "not_supported",
+        "{refused:?}"
+    );
+}
+
 /// A request the owner has not answered by its deadline answers `timeout`; an act still runs at
 /// the owner's next drain, and says it may have.
 #[test]

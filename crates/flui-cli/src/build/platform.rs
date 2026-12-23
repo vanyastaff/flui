@@ -37,6 +37,9 @@ pub(crate) struct BuilderContext {
     /// compiles; `None` signs as a project naming no `[signing.apple]` does
     /// (`apple_signing::Plan::unconfigured`).
     pub(crate) apple_signing: Option<crate::build::apple_signing::Plan>,
+    /// Who has Apple notarise the macOS bundle the build stages; `None` leaves
+    /// it as it was signed.
+    pub(crate) notary: Option<crate::build::apple_signing::Notary>,
 }
 
 impl BuilderContext {
@@ -105,6 +108,8 @@ pub(crate) struct AppBundle {
     pub(crate) declared: bool,
     /// The icon `flui.toml` names (`[app] icon`), read and checked.
     pub(crate) icon: Option<crate::build::app_icon::AppIcon>,
+    /// The menu sections a Linux desktop lists it under (`[linux] categories`).
+    pub(crate) categories: crate::build::linux_categories::Categories,
 }
 
 impl AppBundle {
@@ -123,6 +128,7 @@ impl AppBundle {
             build: None,
             declared: false,
             icon: None,
+            categories: crate::build::linux_categories::Categories::default(),
         }
     }
 
@@ -140,6 +146,7 @@ impl AppBundle {
             build: app.build,
             declared: true,
             icon: None,
+            categories: crate::build::linux_categories::Categories::default(),
         }
     }
 

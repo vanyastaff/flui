@@ -13,9 +13,9 @@
 //! fetch takes as long as the source likes, so one from an object another
 //! thread or process serves runs on a thread of its own (`foreign`) under
 //! the places and deadlines of `drag::reads`, and only an object this thread
-//! serves itself is fetched as it is asked for. A source may withdraw its
-//! data once `Drop` returns, so `Drop` waits for the fetches asked for inside
-//! its event, pumping messages, unless the source said that it serves longer
+//! serves itself is fetched as it is asked for. A source may withdraw its data once
+//! `Drop` returns, so `Drop` waits for every read the drop still owes, running
+//! messages but the user's input, unless the source said that it serves longer
 //! (`IDataObjectAsyncCapability`).
 //!
 //! A window's `Win32DragSource` starts an OS session from the runtime's
@@ -94,6 +94,7 @@ mod crossing {
     };
     use flui_platform::transfer::drag::IDENTITY_ESSENCE;
 
+    use crate::clipboard::cf_html;
     use crate::drag::offers::{PathStyle, TransferUri};
 
     /// `DROPEFFECT_COPY`.
@@ -268,7 +269,7 @@ mod crossing {
     pub(super) fn encode(native: &NativeFormat, payload: &TransferPayload) -> Option<Vec<u8>> {
         match (native, payload) {
             (NativeFormat::UnicodeText, TransferPayload::Text(text)) => Some(encode_text(text)),
-            (NativeFormat::Html, TransferPayload::Html(markup)) => Some(encode_html(markup)),
+            (NativeFormat::Html, TransferPayload::Html(markup)) => Some(cf_html::encode(markup)),
             (NativeFormat::FileDrop, payload) => {
                 let uris = TransferUri::list_of(payload, PathStyle::Windows)?;
                 let paths: Vec<&std::path::Path> = uris
@@ -301,7 +302,9 @@ mod crossing {
         };
         match (native, format) {
             (NativeFormat::UnicodeText, _) => decode_text(bytes).map(TransferPayload::Text),
-            (NativeFormat::Html, _) => decode_html(bytes).map(TransferPayload::Html),
+            (NativeFormat::Html, _) => cf_html::decode(bytes)
+                .map(|markup| TransferPayload::Html(markup.to_owned()))
+                .ok_or(()),
             (NativeFormat::FileDrop, _) => decode_file_drop(bytes).map(|paths| {
                 TransferUri::list_payload(
                     paths.into_iter().map(TransferUri::Path),
@@ -353,65 +356,6 @@ mod crossing {
     fn decode_text(bytes: &[u8]) -> Result<String, ()> {
         let units: Vec<u16> = utf16_units(bytes).take_while(|unit| *unit != 0).collect();
         String::from_utf16(&units).map_err(|_| ())
-    }
-
-    const HTML_PREFIX: &str = "<html><body>\r\n<!--StartFragment-->";
-    const HTML_SUFFIX: &str = "<!--EndFragment-->\r\n</body></html>";
-
-    /// CF_HTML: the offset header, then the markup as the fragment of a
-    /// document.
-    #[must_use]
-    pub(super) fn encode_html(markup: &str) -> Vec<u8> {
-        let header_len = header(0, 0, 0, 0).len();
-        let start_html = header_len;
-        let start_fragment = start_html + HTML_PREFIX.len();
-        let end_fragment = start_fragment + markup.len();
-        let end_html = end_fragment + HTML_SUFFIX.len();
-        let mut out = header(start_html, end_html, start_fragment, end_fragment).into_bytes();
-        out.extend_from_slice(HTML_PREFIX.as_bytes());
-        out.extend_from_slice(markup.as_bytes());
-        out.extend_from_slice(HTML_SUFFIX.as_bytes());
-        out
-    }
-
-    fn header(
-        start_html: usize,
-        end_html: usize,
-        start_fragment: usize,
-        end_fragment: usize,
-    ) -> String {
-        format!(
-            "Version:0.9\r\nStartHTML:{start_html:010}\r\nEndHTML:{end_html:010}\r\n\
-             StartFragment:{start_fragment:010}\r\nEndFragment:{end_fragment:010}\r\n"
-        )
-    }
-
-    /// The fragment of a CF_HTML document, or its whole HTML span when the
-    /// fragment offsets are absent or out of range.
-    fn decode_html(bytes: &[u8]) -> Result<String, ()> {
-        let end = bytes
-            .iter()
-            .position(|byte| *byte == 0)
-            .unwrap_or(bytes.len());
-        let bytes = &bytes[..end];
-        // The header is ASCII and short; the markup after it may be anything.
-        let header = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]);
-        let offset = |key: &str| -> Option<usize> {
-            header
-                .lines()
-                .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
-                .and_then(|value| value.trim().parse().ok())
-        };
-        let span = |start: Option<usize>, end: Option<usize>| match (start, end) {
-            (Some(start), Some(end)) if start <= end && end <= bytes.len() => {
-                Some(&bytes[start..end])
-            }
-            _ => None,
-        };
-        let chosen = span(offset("StartFragment"), offset("EndFragment"))
-            .or_else(|| span(offset("StartHTML"), offset("EndHTML")))
-            .ok_or(())?;
-        String::from_utf8(chosen.to_vec()).map_err(|_| ())
     }
 
     /// The size of a `DROPFILES` header.
@@ -634,6 +578,7 @@ use windows_core::{ComObject, HSTRING};
 
 #[cfg(windows)]
 use crate::{
+    clipboard::cf_html,
     drag::offers::OfferTable,
     owner::panic_boundary::contain_owner_callback,
     owner::windows::control::{OwnerMessages, OwnerPost, OwnerWindow},
@@ -650,15 +595,11 @@ use com::WindowDropTarget;
 #[cfg(windows)]
 use foreign::{ForeignObject, ForeignReads, ObjectRead};
 
-/// The registered name of the `text/html` clipboard format (CF_HTML).
-#[cfg(windows)]
-const HTML_FORMAT_NAME: &str = "HTML Format";
-
 /// Posted to the owner window: run the session [`OleTransfer::start`] recorded.
 #[cfg(windows)]
 const START_DRAG: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 21;
 
-/// Sent to the owner window: wait for the reads of the drop
+/// Sent to the owner window: wait for the source of the drop
 /// [`OleTransfer::settle_drop`] recorded.
 #[cfg(windows)]
 const AWAIT_DROP: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 24;
@@ -750,7 +691,8 @@ struct OwnerDrag {
     open: RefCell<FxHashMap<DataTransferId, OpenOffer>>,
     /// A session [`OleTransfer::start`] accepted whose `DoDragDrop` has not run.
     pending: RefCell<Option<PendingStart>>,
-    /// The drop whose reads the owner window is to wait for.
+    /// The drop whose source the owner window waits for, and no session starts
+    /// meanwhile: its loop would keep that source for as long as the user drags.
     dropping: Cell<Option<DataTransferId>>,
     /// Whether `DoDragDrop` is running.
     running: Cell<bool>,
@@ -788,6 +730,26 @@ fn cancel_unstarted(request: OsDragRequest) {
     } = request.into_parts();
     contain_owner_callback(|| on_end(OsDragEnd::Cancelled));
     contain_owner_callback(|| drop(provider));
+}
+
+/// The source of a drop that has not returned to it yet. As this goes, however the
+/// drop ends, the source has either said that it serves on or takes its data back
+/// ([`ForeignObject::drop_returns`]).
+#[cfg(windows)]
+struct WaitingSource {
+    /// Its object, where another thread serves it.
+    object: Option<Arc<ForeignObject>>,
+    /// Why it was not asked to serve on, logged once the target knows of the drop.
+    unasked: Option<std::io::Error>,
+}
+
+#[cfg(windows)]
+impl Drop for WaitingSource {
+    fn drop(&mut self) {
+        if let Some(object) = &self.object {
+            object.drop_returns();
+        }
+    }
 }
 
 /// The platform's OLE drag-and-drop transport (see the module doc).
@@ -884,43 +846,76 @@ impl OleTransfer {
         drop(released);
     }
 
-    /// The target was told that `id` dropped with `effect`, and its source
-    /// takes the data back once this drop returns: ask it to keep serving
-    /// until the target is done, or, where it does not, wait for the reads
-    /// asked for already. Nothing to do for an object this thread serves or a
-    /// drop concluded as it was told of. The wait runs the thread's messages,
-    /// so the caller holds no borrow.
-    fn settle_drop(&self, id: DataTransferId, effect: DROPEFFECT) {
-        let object = self
-            .owner
-            .open
-            .borrow()
-            .get(&id)
-            .map(|offer| offer.object.clone());
-        let Some(OfferObject::Elsewhere(object)) = object else {
-            return;
-        };
-        if object.start_operation(effect) || !self.foreign.owes(id) {
+    /// The data object of the live offer `id`, where another thread serves it.
+    fn foreign_object(&self, id: DataTransferId) -> Option<Arc<ForeignObject>> {
+        match &self.owner.open.borrow().get(&id)?.object {
+            OfferObject::Elsewhere(object) => Some(Arc::clone(object)),
+            OfferObject::Here(_) => None,
+        }
+    }
+
+    /// `id` drops with `effect`, which its target is about to be told: its
+    /// source, which takes the data back once this drop returns, is asked to
+    /// keep serving until the target is done with it, or until
+    /// [`Self::settle_drop`] lets the drop return. Nothing to ask for an
+    /// object this thread serves.
+    fn begin_drop(&self, id: DataTransferId, effect: DROPEFFECT) -> WaitingSource {
+        let object = self.foreign_object(id);
+        let asked = object.as_ref().map_or(Ok(()), |object| {
+            self.foreign.start_operation(object, effect)
+        });
+        WaitingSource {
+            object,
+            unasked: asked.err(),
+        }
+    }
+
+    /// The target was told of the drop [`Self::begin_drop`] began: wait for
+    /// what `source` has to serve before this drop returns to it. The wait runs
+    /// the thread's messages, so the caller holds no borrow.
+    fn settle_drop(&self, id: DataTransferId, mut source: WaitingSource) {
+        if let Some(error) = source.unasked.take() {
+            tracing::warn!(%error, "a drop's source is not asked to outlive its drag: no thread");
+        }
+        if self.is_settled(id) {
             return;
         }
         // From the owner window, whose pacing keeps the application's frames
         // and deadlines running meanwhile; with it gone the platform is
         // closing and nobody reads the drop.
-        self.owner.dropping.set(Some(id));
-        if let Some(owner) = self.owner_window.get() {
-            owner.send(AWAIT_DROP);
+        let Some(owner) = self.owner_window.get() else {
+            return;
+        };
+        // A drop may come while an earlier one waits.
+        let earlier = self.owner.dropping.replace(Some(id));
+        owner.send(AWAIT_DROP);
+        self.owner.dropping.set(earlier);
+        // A session accepted meanwhile waited for this.
+        let waits = earlier.is_none() && self.owner.pending.borrow().is_some();
+        if waits && !self.post_start() {
+            self.owner.cancel_pending();
         }
-        self.owner.dropping.set(None);
     }
 
-    /// Wait for the reads of the drop [`Self::settle_drop`] recorded, from the
-    /// owner window's [`AWAIT_DROP`].
+    /// Whether the drop of `id` may return to its source: the source serves
+    /// past its drag, or it does not and every request made so far is
+    /// answered, or nobody reads the drop from it any more.
+    fn is_settled(&self, id: DataTransferId) -> bool {
+        self.foreign_object(id)
+            .is_none_or(|object| match object.outlives_drag() {
+                Some(outlives) => outlives || !self.foreign.owes(id),
+                None => false,
+            })
+    }
+
+    /// Wait for the drop [`Self::settle_drop`] recorded, from the owner
+    /// window's [`AWAIT_DROP`].
     fn await_drop(&self, owner_window: &OwnerWindow) {
-        let Some(id) = self.owner.dropping.take() else {
+        let Some(id) = self.owner.dropping.get() else {
             return;
         };
         let _paced = PacedSession::enter(owner_window.modal_pacing(), owner_window.hwnd());
-        self.foreign.wait(id);
+        self.foreign.wait(|| self.is_settled(id));
     }
 
     /// Accept a session of a `kind` contact and post its start to the owner
@@ -964,7 +959,7 @@ impl OleTransfer {
     /// Run the accepted session's `DoDragDrop`, from the owner window's
     /// [`START_DRAG`] message, and tell the session how it ended.
     fn run_pending(&self, owner_window: &OwnerWindow) {
-        if self.owner.running.get() {
+        if self.owner.running.get() || self.owner.dropping.get().is_some() {
             return;
         }
         let Some(PendingStart {
@@ -1417,7 +1412,7 @@ fn clipboard_format(native: &NativeFormat) -> Option<u16> {
     match native {
         NativeFormat::UnicodeText => Some(CF_UNICODETEXT.0),
         NativeFormat::FileDrop => Some(CF_HDROP.0),
-        NativeFormat::Html => registered(HTML_FORMAT_NAME),
+        NativeFormat::Html => registered(cf_html::NAME),
         NativeFormat::Named(name) => registered(name),
     }
 }
@@ -1439,7 +1434,7 @@ fn native_of(format: u16) -> Option<NativeFormat> {
             let written = unsafe { GetClipboardFormatNameW(u32::from(format), &mut name) };
             let written = usize::try_from(written).ok().filter(|count| *count > 0)?;
             let name = String::from_utf16(&name[..written]).ok()?;
-            Some(if name == HTML_FORMAT_NAME {
+            Some(if name == cf_html::NAME {
                 NativeFormat::Html
             } else {
                 NativeFormat::Named(name)

@@ -168,6 +168,12 @@ shapes back byte for byte against the same scene with a path leaf that turns
 the interior off, and admits a 1024² frame and a full-surface group under
 sixteen antialiased leaves.
 
+Outside that interior the shader places the box of a pixel's samples against each
+leaf before it samples: a pixel no edge crosses is full or zero by the leaves it
+passes, and a pixel an edge crosses takes its 64 samples. This changes no coverage
+value either (`a_pixel_of_a_mask_holds_the_share_of_its_samples_that_pass`), and
+admission still charges such a pixel in full.
+
 Requested device limits are checked before creating the lazy clip layout: three
 fragment uniform buffers, an 8192-byte uniform binding and an 8192-byte buffer
 are required. Insufficient capabilities produce `PreparedResourceLimit`.

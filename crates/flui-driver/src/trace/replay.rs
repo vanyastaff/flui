@@ -150,8 +150,9 @@ pub struct Divergence {
 ///   redaction mark ends the replay there, refused (ADR-0215 §5, ADR-0241 §4); the trace does not
 ///   hold what was typed. A trace recorded with `keep_text` replays it.
 /// - **Times and frames** (a field that ends with a unit of time, `frame`, `frames`) are left out of
-///   the comparison, and so is what a run measured: the environment a recording starts in, the rows
-///   it counted, and what a perf span reports.
+///   the comparison, and so are a payload's number (`blob.id`), which counts what one connection
+///   sent, and what a run measured: the environment a recording starts in, the rows it counted, and
+///   what a perf span reports.
 /// - **Positions** (`rect`, `surface_rect`, `point`, `at`, `x`, `y`) are compared only when the
 ///   header's fidelity is exact.
 /// - **Text** in a redacted trace is compared redacted: the replay's result is redacted the same
@@ -546,6 +547,8 @@ impl Compare<'_> {
                     let own = at.is_empty() && self.own.contains(&key.as_str());
                     if own
                         || is_of_the_clock(key)
+                        // A payload's number counts what one connection sent.
+                        || (key == "id" && at.ends_with("/blob"))
                         || (!self.positions && POSITIONS.contains(&key.as_str()))
                     {
                         continue;

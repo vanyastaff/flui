@@ -15,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -26,7 +27,7 @@ use flui_platform::{
 };
 use wasm_bindgen_futures::JsFuture;
 
-use crate::clipboard::page::PageClipboard;
+use crate::clipboard::page::{PageClipboard, beside_text, web_type};
 use crate::host::{
     ExpiredClear, ExpiredEntry, NativeClipboard, admit_payload_bytes, admit_text, host_text,
 };
@@ -256,21 +257,12 @@ fn refusal_from_exception(exception: flui_platform::BrowserException) -> Clipboa
 
 /// Map a [`ClipboardFormat`] to the MIME type name used by the Web Async
 /// Clipboard API (`ClipboardItem`).
-fn web_mime_for_format(fmt: &ClipboardFormat) -> Option<String> {
+fn web_mime_for_format(fmt: &ClipboardFormat) -> Option<Cow<'_, str>> {
     match fmt {
-        ClipboardFormat::Text => Some("text/plain".to_owned()),
-        ClipboardFormat::Html => Some("text/html".to_owned()),
-        ClipboardFormat::Media(mime) => Some(web_mime_for_custom(mime.as_str())),
+        ClipboardFormat::Text => Some(Cow::Borrowed("text/plain")),
+        ClipboardFormat::Html => Some(Cow::Borrowed("text/html")),
+        ClipboardFormat::Media(mime) => Some(web_type(mime.as_str())),
         _ => None,
-    }
-}
-
-/// W3C Async Clipboard API prefixes non-standard custom MIME types with `"web "`.
-fn web_mime_for_custom(mime: &str) -> String {
-    match mime {
-        "text/plain" | "text/html" | "image/png" => mime.to_owned(),
-        other if other.starts_with("web ") => other.to_owned(),
-        other => format!("web {other}"),
     }
 }
 
@@ -370,51 +362,43 @@ fn build_web_clipboard_write(text: &str, extra: &[TransferPayload]) -> Option<js
 
     let clipboard = system_clipboard("write")?;
     let window = web_sys::window()?;
-    let ctor: js_sys::Function = js_sys::Reflect::get(&window, &JsValue::from_str("ClipboardItem"))
-        .ok()?
-        .dyn_into()
-        .ok()?;
-    let dict = js_sys::Object::new();
-
-    let blob_ctor: js_sys::Function = js_sys::Reflect::get(&window, &JsValue::from_str("Blob"))
-        .ok()?
-        .dyn_into()
-        .ok()?;
-    let make_blob = |bytes: &[u8], mime: &str| -> Option<JsValue> {
-        let arr = js_sys::Uint8Array::from(bytes);
-        let parts = js_sys::Array::of1(&arr);
-        let opts = js_sys::Object::new();
-        let _ = js_sys::Reflect::set(&opts, &JsValue::from_str("type"), &JsValue::from_str(mime));
-        let blob_args = js_sys::Array::of2(&parts, &opts);
-        js_sys::Reflect::construct(&blob_ctor, &blob_args).ok()
+    let constructor = |name: &str| -> Option<js_sys::Function> {
+        js_sys::Reflect::get(&window, &JsValue::from_str(name))
+            .ok()?
+            .dyn_into()
+            .ok()
+    };
+    let item_ctor = constructor("ClipboardItem")?;
+    let blob_ctor = constructor("Blob")?;
+    let supports: Option<js_sys::Function> =
+        js_sys::Reflect::get(&item_ctor, &JsValue::from_str("supports"))
+            .ok()
+            .and_then(|supports| supports.dyn_into().ok());
+    // A browser without `supports` is asked by the write itself.
+    let is_supported = |mime: &str| {
+        supports.as_ref().is_none_or(|supports| {
+            supports
+                .call1(&item_ctor, &JsValue::from_str(mime))
+                .is_ok_and(|answer| answer.is_truthy())
+        })
+    };
+    let blobs = js_sys::Object::new();
+    let offer = |bytes: &[u8], mime: &str| -> Option<()> {
+        let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes));
+        let options = js_sys::Object::new();
+        let mime = JsValue::from_str(mime);
+        js_sys::Reflect::set(&options, &JsValue::from_str("type"), &mime).ok()?;
+        let blob =
+            js_sys::Reflect::construct(&blob_ctor, &js_sys::Array::of2(&parts, &options)).ok()?;
+        js_sys::Reflect::set(&blobs, &mime, &blob).ok()?;
+        Some(())
     };
 
-    let text_blob = make_blob(text.as_bytes(), "text/plain")?;
-    let _ = js_sys::Reflect::set(&dict, &JsValue::from_str("text/plain"), &text_blob);
-
-    for payload in extra {
-        match payload {
-            TransferPayload::Text(t) => {
-                if let Some(blob) = make_blob(t.as_bytes(), "text/plain") {
-                    let _ = js_sys::Reflect::set(&dict, &JsValue::from_str("text/plain"), &blob);
-                }
-            }
-            TransferPayload::Html(html) => {
-                if let Some(blob) = make_blob(html.as_bytes(), "text/html") {
-                    let _ = js_sys::Reflect::set(&dict, &JsValue::from_str("text/html"), &blob);
-                }
-            }
-            TransferPayload::Custom { mime, bytes } => {
-                let web_mime = web_mime_for_custom(mime.as_str());
-                if let Some(blob) = make_blob(bytes, &web_mime) {
-                    let _ = js_sys::Reflect::set(&dict, &JsValue::from_str(&web_mime), &blob);
-                }
-            }
-        }
+    offer(text.as_bytes(), "text/plain")?;
+    for (mime, bytes) in beside_text(extra, is_supported) {
+        offer(bytes, &mime)?;
     }
 
-    let args = js_sys::Array::of1(&dict);
-    let item = js_sys::Reflect::construct(&ctor, &args).ok()?;
-    let items = js_sys::Array::of1(&item);
-    Some(clipboard.write(&items))
+    let item = js_sys::Reflect::construct(&item_ctor, &js_sys::Array::of1(&blobs)).ok()?;
+    Some(clipboard.write(&js_sys::Array::of1(&item)))
 }

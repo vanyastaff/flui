@@ -388,7 +388,7 @@ impl SurfaceBlitter {
 
         if !self.overlay_pipelines.contains_key(&format) {
             let device = &self.device;
-            let gpu = super::creator(device, self.driver_cache.as_ref(), &self.demanded, asked);
+            let gpu = super::creator(device, &self.source, &self.demanded, asked);
             let built = build_overlay_pipeline(device, &gpu, format);
             self.overlay_pipelines.insert(format, built);
         }
@@ -409,10 +409,7 @@ fn build_overlay_pipeline(
         bind_group_layouts: &[],
         immediate_size: 0,
     });
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("Debug Overlay Shader"),
-        source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(crate::shaders::DEBUG_OVERLAY)),
-    });
+    let module = gpu.shader_module("Debug Overlay Shader", crate::shaders::DEBUG_OVERLAY);
     let attributes = [
         wgpu::VertexAttribute {
             format: wgpu::VertexFormat::Float32x4,

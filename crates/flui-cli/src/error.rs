@@ -224,6 +224,10 @@ pub(crate) enum CliError {
     #[error(transparent)]
     AppFloor(#[from] crate::build::app_floor::AppFloorError),
 
+    /// App Store Connect did not take what was uploaded.
+    #[error(transparent)]
+    AppStore(#[from] crate::app_store::Error),
+
     /// Build system error.
     #[error("build failed")]
     Build(#[from] crate::build::error::BuildError),
@@ -240,6 +244,11 @@ pub(crate) enum CliError {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
+
+    /// The application, or the run that started it, refused a call `flui drive` made, or
+    /// answered that what it was asked to check does not hold.
+    #[error("{0}")]
+    Refused(String),
 
     /// A required value was missing.
     ///
@@ -303,9 +312,9 @@ impl CliError {
     /// | code | meaning |
     /// |-----:|---------|
     /// | 0 | success (also: the user cancelled a prompt on purpose) |
-    /// | 1 | generic failure |
+    /// | 1 | generic failure; for `flui drive`, a call refused or a check that does not hold |
     /// | 2 | usage error (clap, or a selector conflict) or an unsupported target |
-    /// | 3 | environment: a required tool is missing or `doctor` found errors |
+    /// | 3 | environment: a required tool, Rust target, Android SDK part or environment variable is missing, or `doctor` found errors |
     /// | 4 | the project's build, tests, lints or format check failed |
     /// | 5 | the requested device / emulator does not exist |
     /// | 6 | not a FLUI project (run from the wrong directory) |
@@ -316,11 +325,22 @@ impl CliError {
         match self {
             Self::UserCancelled => exit_code::SUCCESS,
             Self::Usage(_) | Self::Unsupported { .. } => exit_code::USAGE,
+            Self::Build(error) => Self::build_exit_code(error),
+            // Context adds words to a failure, not another reason for it.
+            Self::WithContext { source, .. } => {
+                if let Some(error) = source.downcast_ref::<Self>() {
+                    error.exit_code()
+                } else if let Some(error) = source.downcast_ref::<crate::build::error::BuildError>()
+                {
+                    Self::build_exit_code(error)
+                } else {
+                    exit_code::FAILURE
+                }
+            }
             Self::ToolNotFound { .. } | Self::EnvironmentCheckFailed { .. } => {
                 exit_code::ENVIRONMENT
             }
             Self::BuildFailed { .. }
-            | Self::Build(_)
             | Self::RunFailed { .. }
             | Self::AnalysisFailed
             | Self::TestsFailed
@@ -331,6 +351,14 @@ impl CliError {
             Self::NonInteractive { .. } => exit_code::NON_INTERACTIVE,
             Self::Interrupted => exit_code::INTERRUPTED,
             _ => exit_code::FAILURE,
+        }
+    }
+
+    fn build_exit_code(error: &crate::build::error::BuildError) -> i32 {
+        if error.is_of_the_environment() {
+            exit_code::ENVIRONMENT
+        } else {
+            exit_code::BUILD
         }
     }
 }
@@ -420,6 +448,7 @@ mod tests {
         );
         assert_eq!(CliError::TestsFailed.exit_code(), 4);
         assert_eq!(CliError::build_failed("desktop", "").exit_code(), 4);
+        assert_eq!(CliError::context(std::fmt::Error, "x").exit_code(), 1);
         assert_eq!(CliError::FormattingCheckFailed.exit_code(), 4);
         assert_eq!(
             CliError::DeviceNotFound {
@@ -445,5 +474,78 @@ mod tests {
             7
         );
         assert_eq!(CliError::Interrupted.exit_code(), 130);
+    }
+
+    /// What the machine lacks for a build is the environment's fault, what
+    /// fails in it the build's, whatever context the command adds.
+    #[test]
+    fn a_build_exits_by_whose_fault_it_is() {
+        use crate::build::android_signing::AndroidSigningError;
+        use crate::build::error::BuildError;
+        use crate::build::{linux_package, msix};
+
+        let word = || "x".to_owned();
+        let lacking = || -> Vec<BuildError> {
+            vec![
+                BuildError::ToolNotFound {
+                    tool: word(),
+                    install_hint: word(),
+                },
+                BuildError::TargetNotInstalled {
+                    target: word(),
+                    toolchain: word(),
+                    install_cmd: word(),
+                },
+                BuildError::BuildStdIgnored {
+                    target: word(),
+                    toolchain: word(),
+                    install_cmd: word(),
+                },
+                BuildError::AndroidPlatformMissing {
+                    needed: 37,
+                    installed: vec![35],
+                    platforms: "platforms".into(),
+                },
+                BuildError::EnvVarError {
+                    var: word(),
+                    reason: word(),
+                },
+                AndroidSigningError::NoUserHome { home: "HOME" }.into(),
+                AndroidSigningError::PasswordUnset.into(),
+                msix::Error::NoPackager.into(),
+                msix::Error::NoSigntool.into(),
+                msix::Error::PasswordUnset.into(),
+                linux_package::Error::NoRuntimeFile {
+                    path: "runtime".into(),
+                }
+                .into(),
+            ]
+        };
+        let failing = || -> Vec<BuildError> {
+            vec![
+                BuildError::CommandFailed {
+                    command: word(),
+                    exit_code: 1,
+                    stderr: word(),
+                },
+                AndroidSigningError::EmptyAlias.into(),
+                msix::Error::CertificateWithoutPublisher.into(),
+                linux_package::Error::NoIcon.into(),
+                BuildError::Other(word()),
+            ]
+        };
+        let wraps: [fn(BuildError) -> CliError; 3] = [
+            CliError::from,
+            |error| CliError::context(error, "x"),
+            |error| CliError::context(CliError::context(error, "x"), "y"),
+        ];
+        for wrap in wraps {
+            for (errors, code) in [(lacking(), 3), (failing(), 4)] {
+                for error in errors {
+                    let error = wrap(error);
+                    assert_eq!(error.exit_code(), code, "{error:?}");
+                }
+            }
+        }
     }
 }

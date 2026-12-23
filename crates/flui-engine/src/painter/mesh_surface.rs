@@ -85,7 +85,7 @@ impl FramePainter {
         let (segment, items) = self.restore_isolation(open, true);
         IsolatedSurface {
             items,
-            final_segment: self.segment_pool.seal(segment),
+            final_segment: segment.seal_boxed(),
             width,
             height,
         }

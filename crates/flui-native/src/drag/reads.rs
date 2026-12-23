@@ -9,7 +9,7 @@
 //! ([`watch`]), and a cancel worker asks the source to let go of a read nobody
 //! waits for ([`cancel_all`]), since that call may block too. A read keeps its
 //! place until its thread is out of the source, so a source that never answers
-//! holds [`MAX_READS`] threads at most.
+//! holds [`MAX_TRANSFERS`] of these threads at most.
 //!
 //! What a host reads, and how a read in progress is stopped, are the host's;
 //! [`Reads`] holds the order, the deadlines and the answers, with no OS call,
@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::host::{MAX_TRANSFERS, MAX_WAITING_TRANSFERS, TRANSFER_TIMEOUT};
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
@@ -31,22 +32,6 @@ use rustc_hash::FxHashMap;
 #[cfg(test)]
 mod tests;
 
-/// At most this many reads run at once, each on a thread of its own: the most
-/// reads of another application's data the host runs at once
-/// ([`MAX_PROVIDER_READS`](crate::host::MAX_PROVIDER_READS)). More wait their
-/// turn, as the X11 and Wayland targets' fetches do.
-pub(super) const MAX_READS: usize = crate::host::MAX_PROVIDER_READS;
-
-/// At most this many reads wait for a place; a request past them is refused
-/// [`TransferError::Busy`]. One whose request was dropped gives its entry back
-/// when the next is asked for.
-pub(super) const MAX_WAITING: usize = 64;
-
-/// How long a request may take from when it is accepted, its wait for a place
-/// included, as the X11 and Wayland targets give a fetch: past it the request
-/// is answered [`TransferError::TimedOut`] and its read is stopped.
-pub(super) const READ_TIMEOUT: Duration = Duration::from_secs(5);
-
 /// How often the watch tries again to start a cancel worker that could not
 /// start ([`Reads::uncancel`]).
 pub(super) const CANCEL_RETRY: Duration = Duration::from_secs(1);
@@ -56,7 +41,7 @@ pub(super) const CANCEL_RETRY: Duration = Duration::from_secs(1);
 /// [`Reads::finish`], under its `ticket`.
 #[derive(Debug)]
 pub(super) struct Placed<J> {
-    /// The read's place among the [`MAX_READS`].
+    /// The read's place among the [`MAX_TRANSFERS`].
     pub(super) ticket: NonZeroU64,
     /// What to read.
     pub(super) job: J,
@@ -73,7 +58,7 @@ pub(super) struct After<J> {
     /// or their read could not start.
     pub(super) gone: Vec<TransferCompleter>,
     /// Requests to answer [`TransferError::TimedOut`]: their read passed
-    /// [`READ_TIMEOUT`].
+    /// [`TRANSFER_TIMEOUT`].
     pub(super) timed_out: Vec<TransferCompleter>,
     /// Whether the cancel worker must start, which stops the reads queued for
     /// it ([`Reads::next_cancel`]) off the owner thread and the watch.
@@ -159,10 +144,10 @@ impl Reading {
 pub(super) struct Reads<J> {
     /// The tickets of the reads.
     tickets: IdMint<NonZeroU64>,
-    /// The reads holding a place, at most [`MAX_READS`].
+    /// The reads holding a place, at most [`MAX_TRANSFERS`].
     reading: FxHashMap<NonZeroU64, Reading>,
     /// The reads waiting for a place, in the order they were asked for, at
-    /// most [`MAX_WAITING`].
+    /// most [`MAX_WAITING_TRANSFERS`].
     waiting: VecDeque<Wanted<J>>,
     /// Reads the cancel worker is to stop, at most one per read holding a
     /// place.
@@ -190,7 +175,7 @@ impl<J> Default for Reads<J> {
 impl<J> Reads<J> {
     /// A request at `now` for what `job` reads of `offer`: it takes a place,
     /// its read started through `after`, or waits for one; refused
-    /// [`TransferError::Busy`] past [`MAX_WAITING`].
+    /// [`TransferError::Busy`] past [`MAX_WAITING_TRANSFERS`].
     pub(super) fn ask(
         &mut self,
         offer: DataTransferId,
@@ -203,7 +188,7 @@ impl<J> Reads<J> {
         after
             .gone
             .extend(self.take_waiting(|wanted| wanted.completer.is_cancelled()));
-        if self.waiting.len() >= MAX_WAITING {
+        if self.waiting.len() >= MAX_WAITING_TRANSFERS {
             return TransferRequest::ready(Err(TransferError::Busy));
         }
         let (request, completer) = TransferRequest::pending();
@@ -211,7 +196,7 @@ impl<J> Reads<J> {
             offer,
             job,
             completer,
-            deadline: now + READ_TIMEOUT,
+            deadline: now + TRANSFER_TIMEOUT,
         });
         // The watch times it while it waits too.
         self.ensure_watch(after);
@@ -245,7 +230,7 @@ impl<J> Reads<J> {
     /// request was dropped meanwhile is let go of, and one past its deadline
     /// at `now` times out.
     fn start_waiting(&mut self, now: Instant, after: &mut After<J>) {
-        while self.reading.len() < MAX_READS {
+        while self.reading.len() < MAX_TRANSFERS {
             let Some(wanted) = self.waiting.pop_front() else {
                 return;
             };

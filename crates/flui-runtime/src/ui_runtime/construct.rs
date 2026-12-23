@@ -252,7 +252,6 @@ impl UiRuntime {
             composes_host_half,
             floor_owed,
             window_snapshot,
-            next_blob_id: Cell::new(1),
             native_lines: RefCell::new(None),
             wake,
             capabilities,

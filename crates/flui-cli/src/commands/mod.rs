@@ -13,6 +13,7 @@ pub(crate) mod create;
 pub(crate) mod create_interactive;
 pub(crate) mod devices;
 pub(crate) mod doctor;
+pub(crate) mod drive;
 pub(crate) mod emulators;
 pub(crate) mod format;
 pub(crate) mod mcp;
@@ -23,5 +24,6 @@ pub(crate) mod run;
 pub(crate) mod skills;
 pub(crate) mod test;
 pub(crate) mod upgrade;
+pub(crate) mod upload;
 
 pub(crate) mod ios;

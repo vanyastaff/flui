@@ -7,7 +7,8 @@
 //! `script.message` on that channel, and `onLine(null)` as the app ending the connection; it sends
 //! a line by calling `send` on the connection the page answered (`script.callFunction`). The
 //! lines are the same as over a socket: a hello, then one request at a time, each answered by the
-//! line that carries its id.
+//! line that carries its id, and a payload is handed over as base64 right behind the line that
+//! announces it ([`Frame::of_page_message`]).
 //!
 //! The session's thread hands the page's lines over in order, bounded (`lane::chrome::bidi`), and
 //! the first reason the conversation broke is recorded once: a broken socket, the tab closed, the
@@ -17,11 +18,12 @@
 use std::time::{Duration, Instant};
 
 use flui_protocol::events::Event;
+use flui_protocol::framing::{Frame, MAX_PAYLOAD};
 use flui_protocol::launch::PAGE_EXPORT_VERSION;
-use flui_protocol::session::HelloReply;
+use flui_protocol::session::{ClientRole, HelloReply};
 use serde_json::{Value, json};
 
-use super::{Call, Events, Heard, Transport};
+use super::{Call, Events, Heard, PendingReply, Reply, Transport};
 use crate::error::{Error, Result};
 use crate::lane::chrome::bidi::{COMMAND_TIMEOUT, PageEvent, PageLines, Session};
 
@@ -121,7 +123,7 @@ impl BidiConnection {
     }
 
     fn greet(&mut self, token: &str) -> Result<()> {
-        self.send(&super::hello_line(token)?)?;
+        self.send(&super::hello_line(token, ClientRole::Driver)?)?;
         let deadline = Instant::now() + HELLO_TIMEOUT;
         loop {
             let Some(line) = self.receive(deadline).map_err(|why| Error::Protocol {
@@ -135,7 +137,7 @@ impl BidiConnection {
                     message: "the page did not answer the hello".into(),
                 });
             };
-            match super::hear(line.as_bytes(), None)? {
+            match PendingReply::default().hear(line)? {
                 Heard::Hello(hello) => {
                     self.hello = *hello;
                     return Ok(());
@@ -176,15 +178,20 @@ impl BidiConnection {
         }
     }
 
-    /// The next line, waiting until `deadline`: `Ok(None)` when none came by then, `Err` with why
+    /// The next frame, waiting until `deadline`: `Ok(None)` when none came by then, `Err` with why
     /// once the conversation broke.
-    fn receive(&mut self, deadline: Instant) -> std::result::Result<Option<String>, String> {
+    fn receive(&mut self, deadline: Instant) -> std::result::Result<Option<Frame>, String> {
         if let Some(why) = &self.broken {
             return Err(why.clone());
         }
         loop {
             let why = match self.lines.next(deadline) {
-                Ok(Some(PageEvent::Line(line))) => return Ok(Some(line)),
+                Ok(Some(PageEvent::Line(message))) => {
+                    match Frame::of_page_message(&message, MAX_PAYLOAD) {
+                        Ok(frame) => return Ok(Some(frame)),
+                        Err(error) => format!("the page sent what the driver cannot read: {error}"),
+                    }
+                }
                 Ok(Some(PageEvent::ContextGone(context))) if context != self.session.context() => {
                     continue;
                 }
@@ -205,9 +212,10 @@ impl Transport for BidiConnection {
         &self.hello
     }
 
-    fn call(&mut self, call: Call) -> Result<Value> {
+    fn call(&mut self, call: Call) -> Result<Reply> {
         let id = self.next_id;
         self.next_id += 1;
+        let mut awaited = PendingReply::answer_to(id);
         match self.send(&super::request_line(id, &call)?) {
             Ok(()) => {}
             Err(Error::Timeout { .. }) => return Err(super::unanswered(&call)),
@@ -220,7 +228,7 @@ impl Transport for BidiConnection {
                 Ok(None) => return Err(super::unanswered(&call)),
                 Err(why) => return Err(Error::process_gone(why, None)),
             };
-            match super::hear(line.as_bytes(), Some(id))? {
+            match awaited.hear(line)? {
                 Heard::Answer(answer) => return answer,
                 Heard::Event(event) => self.events.push(event),
                 Heard::Hello(_) => {
@@ -237,7 +245,7 @@ impl Transport for BidiConnection {
         // Lines already handed over go to the queue first, so nothing the app sent before is left
         // out.
         while let Ok(Some(line)) = self.receive(Instant::now()) {
-            if let Ok(Heard::Event(event)) = super::hear(line.as_bytes(), None) {
+            if let Ok(Heard::Event(event)) = PendingReply::default().hear(line) {
                 self.events.push(event);
             }
         }

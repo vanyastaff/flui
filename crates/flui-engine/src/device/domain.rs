@@ -7,6 +7,7 @@
 //! is done.
 
 use crate::device::frame_errors::{CapturedFault, ErrorWindow, FrameErrors};
+use crate::device::shader_modules::ShaderModules;
 use crate::error::Error;
 
 use flui_foundation::AtomicIdMint;
@@ -562,6 +563,9 @@ pub(crate) struct DeviceDomain {
     /// window is open (ADR-0460 §1). The device's handler holds it, not the
     /// domain, so the handler forms no cycle with the domain.
     errors: Arc<FrameErrors>,
+    /// The shader modules compiled on this device, for its worker and every
+    /// painter alike.
+    shader_modules: ShaderModules,
     /// Whether frames on this device push the three WebGPU error scopes
     /// (`BrowserWebGpu`, ADR-0460 §1).
     uses_error_scopes: bool,
@@ -616,6 +620,7 @@ impl DeviceDomain {
             submit_gate: Mutex::new(()),
             quarantine: Mutex::new(Vec::new()),
             errors,
+            shader_modules: ShaderModules::default(),
             uses_error_scopes,
             #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
             force_error_scopes: std::sync::atomic::AtomicBool::new(false),
@@ -650,6 +655,10 @@ impl DeviceDomain {
     /// installed when it was made.
     pub(crate) fn frame_errors(&self) -> &Arc<FrameErrors> {
         &self.errors
+    }
+
+    pub(crate) fn shader_modules(&self) -> &ShaderModules {
+        &self.shader_modules
     }
 
     pub(crate) fn device(&self) -> &Arc<wgpu::Device> {

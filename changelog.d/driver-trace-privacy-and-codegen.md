@@ -12,8 +12,7 @@
 - **`flui-driver`**: `ReplayReport::matched` is true only for a complete trace that holds a command, each sent, answered and equal.
 - **`flui-driver`**: `trace::native::NativeFiles::new` replaces `create` and cannot fail: the directory is made with the first file in it.
 - **`flui-driver`**: `trace::codegen` refuses the test names `expect` and `Ok`, which the test calls.
-- **`flui-driver`**: a trace names `Window::capture_stable` `pixels.capture_stable`, and a capture by its method alone, without a `source` field.
-- **`flui-driver`**: `Driver::call_value` refuses `window.screenshot` and `window.rendered_screenshot` as `not_supported`, naming `capture_payload`, as `Window::capture` does: it answered the description of pixels it does not read.
+- **`flui-driver`**: a trace names `Window::capture_stable` `pixels.capture_stable`, and a capture of an OS lane by its method alone, without a `source` field.
 
 ### Fixed
 

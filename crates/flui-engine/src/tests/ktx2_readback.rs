@@ -375,7 +375,7 @@ fn ktx2_block_formats_show_where_the_adapter_or_the_cpu_decodes_them() {
 fn cache_with(features: wgpu::Features) -> TextureCache {
     let (device, queue) = crate::tests::support::noop_device_and_queue_with(features);
     let mipmaps = crate::resources::mipmap::GpuMipmapGenerator::new(
-        crate::device::pipeline_device::PipelineDevice::uncached(&device),
+        crate::device::pipeline_device::PipelineSource::default().ahead(&device),
     );
     TextureCache::new(device, queue, mipmaps)
 }

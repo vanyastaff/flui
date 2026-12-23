@@ -614,7 +614,7 @@ impl Opener {
     /// The pipelines of `format` and fresh resources on `device`.
     fn on(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, format: wgpu::TextureFormat) -> Self {
         let pipelines = crate::replay::pipeline_set::PipelineSet::new(
-            crate::device::pipeline_device::PipelineDevice::uncached(&device),
+            crate::device::pipeline_device::PipelineSource::default().ahead(&device),
             format,
         );
         let resources = crate::resources::GpuResources::new(

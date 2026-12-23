@@ -1586,9 +1586,11 @@ Text is measured and painted on the UI runtime's `FontCollection`. A test bootst
 builds it with `FontCollection::new()`, which holds only the bundled faces and
 those registered on it, so measured geometry and painted glyphs do not depend
 on the host; carets and selection read the same layout. Only the app's
-collection is fed from the host's fonts (`HostFonts::scan`), and no test
-bootstrap builds that one, so there is no font state to pin. A test that
-wants a host's faces builds its own collection with
+collection is fed from the host's fonts (`HostFonts::scan`), on a thread of its
+own. A run of `flui_app::testing::HeadlessRun` builds that one and leaves the
+feed out. Runs on one thread share it, so a face one run registers is there for
+the next: a test whose text depends on a face being absent runs on a thread of
+its own. A test that wants a host's faces builds its own collection with
 `FontCollection::with_host_fonts(&HostFonts::scan())` and accepts that its
 geometry depends on the machine.
 
@@ -1868,7 +1870,11 @@ there (`a_release_bundle_runs_on_a_device_with_16_kb_pages` in `tests/cli_live_p
 `flui-cli`, which `FLUI_CLI_LIVE_BUNDLE` points at a device and `BUNDLETOOL_JAR` at Google's tool). Its
 `ios-archive` job builds an unsigned `.ipa` of the counter on a Mac and reads back with Apple's tools
 what App Store Connect checks first (`an_ios_release_is_archived_with_what_app_store_connect_reads`,
-under `FLUI_CLI_LIVE_IPA=1`). A red run on main keeps the "Store packages are red on main" issue open.
+under `FLUI_CLI_LIVE_IPA=1`). Its `linux-packages` job builds an AppImage and a Flatpak of the
+counter, starts the first as a file and the second from `flatpak install`, and presses Increment in
+both by the keyboard, on an Xvfb with openbox
+(`a_linux_release_runs_as_an_appimage_and_as_a_flatpak`, under `FLUI_CLI_LIVE_LINUX=1`). A red run on
+main keeps the "Store packages are red on main" issue open.
 
 `WGPU_BACKEND=vulkan|gl|metal|dx12`
 is read by every engine test instance; `test` runs it

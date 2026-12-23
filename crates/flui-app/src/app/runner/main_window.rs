@@ -1059,7 +1059,7 @@ impl StartedLoop {
 /// teardown step that ends to `teardown_log`, on unwind too. Its windows
 /// render with what `renderers` builds, on an executor the owner turns
 /// inline, as in every test and on the headless host (ADR-0305 §10). The run reads time from
-/// `clock`.
+/// `clock`, and its text shapes without the host's fonts.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn start_loop<V, F>(
     application: DesktopRun<V, F>,
@@ -1073,6 +1073,7 @@ where
     F: FnMut(&AppHandle) -> V + 'static,
 {
     let installed_clock = super::run_clock::install(clock);
+    APP_RUNTIME.with(|slot| slot.borrow().leave_out_host_fonts());
     let started = start_or_forward(
         application,
         || platform().map(|platform| Some((platform, RasterPlacement::Inline))),

@@ -5,6 +5,7 @@
 //! are composed here from them ([`crate::compose`]); a lane's need one attached. [`Driver::call`] reaches all of them by type, [`Driver::call_value`] by wire name, so
 //! every front end reaches the same set (ADR-0238 §1).
 
+use std::any::Any;
 use std::fmt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -13,18 +14,20 @@ use flui_protocol::error::HandleKind;
 use flui_protocol::events::Event;
 use flui_protocol::input::{InputPath, InputPolicy, PointerDevice};
 use flui_protocol::method::{self, Method, ServedBy};
-use flui_protocol::session::{AppDescription, Capabilities, Closed, Empty, HelloReply, Isolation};
+use flui_protocol::session::{
+    AppDescription, Capabilities, ClientRole, Closed, Empty, HelloReply, Isolation,
+};
 use flui_protocol::tree::WindowId;
 use flui_protocol::version::ProtocolVersion;
 use flui_protocol::wait::{FramesParams, SettledParams, WaitParams};
-use flui_protocol::window::Windows;
+use flui_protocol::window::{Pixels, Screenshot, Windows};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use flui_foundation::panic::FirstPanic;
 
-use crate::connection::{Call, Events, Transport};
+use crate::connection::{Call, Events, Reply, Transport};
 use crate::error::{Error, Result};
 use crate::lane::{Lane, LaneWorker};
 use crate::launch::{AppProcess, Launch};
@@ -176,6 +179,7 @@ impl Driver {
         let connected = SocketConnection::connect(
             &endpoint,
             &launched.token,
+            ClientRole::Driver,
             launch.connect_timeout(),
             &mut || process.is_running(),
         );
@@ -208,21 +212,49 @@ impl Driver {
         ))
     }
 
-    /// Connect to an app already running with its agent at `endpoint`, presenting `token`. An
-    /// attached app is never ended by the session.
+    /// Connect to an app already running with its agent at `endpoint`, presenting `token`, as
+    /// the one client that drives it. An attached app is never ended by the session.
     ///
     /// # Errors
     ///
-    /// When the endpoint cannot be reached within `wait`, or the agent refuses the hello.
+    /// When the endpoint cannot be reached within `wait`, or the agent refuses the hello:
+    /// [`Error::NotDriver`] while another client drives the app.
     #[cfg(any(unix, windows))]
     pub fn attach(
         endpoint: &crate::connection::socket::Endpoint,
         token: &str,
         wait: Duration,
     ) -> Result<Self> {
+        Self::over_socket(endpoint, token, ClientRole::Driver, wait)
+    }
+
+    /// Connect to an app already running with its agent at `endpoint`, presenting `token`, as an
+    /// observer: beside the client that drives it, so a read never takes the driver's seat. The
+    /// app refuses an observer's call that would act ([`ClientRole::may_call`]).
+    ///
+    /// # Errors
+    ///
+    /// When the endpoint cannot be reached within `wait`, or the agent refuses the hello.
+    #[cfg(any(unix, windows))]
+    pub fn observe(
+        endpoint: &crate::connection::socket::Endpoint,
+        token: &str,
+        wait: Duration,
+    ) -> Result<Self> {
+        Self::over_socket(endpoint, token, ClientRole::Observer, wait)
+    }
+
+    #[cfg(any(unix, windows))]
+    fn over_socket(
+        endpoint: &crate::connection::socket::Endpoint,
+        token: &str,
+        role: ClientRole,
+        wait: Duration,
+    ) -> Result<Self> {
         let connection = crate::connection::socket::SocketConnection::connect(
             endpoint,
             token,
+            role,
             wait,
             &mut || true,
         )?;
@@ -418,7 +450,8 @@ impl Driver {
             .is_some_and(|capabilities| capabilities.methods.iter().any(|method| method == name))
     }
 
-    /// Call `M` with `params`.
+    /// Call `M` with `params`. A capture answers with its pixels, which came behind the answer
+    /// ([`Screenshot::pixels`]).
     ///
     /// # Errors
     ///
@@ -435,8 +468,8 @@ impl Driver {
                 M::NAME
             ))
         })?;
-        let output = self.call_value(M::NAME, params)?;
-        decode(M::NAME, output)
+        let (output, payload) = self.call_with_payload(M::NAME, params)?;
+        received::<M>(output, payload)
     }
 
     /// Call the method named `method` on the wire with `params` as JSON: what `flui drive call`
@@ -444,24 +477,43 @@ impl Driver {
     ///
     /// # Errors
     ///
-    /// As [`Self::call`]; [`Error::NotSupported`] naming `capture_payload` for a capture the app
-    /// serves, whose pixels this driver does not read yet; [`Error::InvalidArgument`] for a name the
-    /// table does not have, or parameters that do not read as the method's.
+    /// As [`Self::call`]; [`Error::InvalidArgument`] for a name the table does not have, or
+    /// parameters that do not read as the method's.
     pub fn call_value(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.call_with_payload(method, params)
+            .map(|(output, _)| output)
+    }
+
+    /// As [`Self::call_value`], with the bytes that followed the answer for a method that
+    /// announces some: the pixels of `window.screenshot` ([`Image::of_screenshot`](crate::pixels::Image::of_screenshot)).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::call_value`]; [`Error::Protocol`] when what follows the answer is not what it
+    /// announced.
+    pub fn call_with_payload(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<(Value, Option<Vec<u8>>)> {
         let row = method::find(method)
             .ok_or_else(|| Error::invalid_argument(format!("no method is named `{method}`")))?;
-        self.command(row.name, params, |driver, params| {
-            driver.dispatch_value(row, params)
-        })
+        let mut payload = None;
+        let output = self.command(row.name, params, |driver, params| {
+            let reply = driver.dispatch_value(row, params)?;
+            payload = reply.payload;
+            Ok(reply.result)
+        })?;
+        Ok((output, payload))
     }
 
     /// Send `row`'s method to whoever serves it.
-    fn dispatch_value(&mut self, row: &'static method::MethodRow, params: Value) -> Result<Value> {
+    fn dispatch_value(&mut self, row: &'static method::MethodRow, params: Value) -> Result<Reply> {
         match row.served_by {
             // A gesture's path is the driver's to choose: it hands the gesture to the agent with
             // that path as its `via`, or composes it from the agent's methods and its lane.
             ServedBy::Agent if crate::compose::decides_path(row.name) => {
-                crate::compose::call(self, row.name, params)
+                crate::compose::call(self, row.name, params).map(Reply::from)
             }
             ServedBy::Agent => {
                 if !self.serves(row.name) {
@@ -470,19 +522,11 @@ impl Driver {
                         format!("the app's agent does not serve `{}`", row.name),
                     ));
                 }
-                if [
-                    method::WindowScreenshot::NAME,
-                    method::WindowRenderedScreenshot::NAME,
-                ]
-                .contains(&row.name)
-                {
-                    return Err(payload_not_read(row.name));
-                }
                 let holds = holds_for(row.name, &params);
                 let repeats = crate::connection::call_repeats(row.name, &params);
-                self.agent_value(row.name, repeats, params, holds)
+                self.agent_reply(row.name, repeats, params, holds)
             }
-            ServedBy::Driver => crate::compose::call(self, row.name, params),
+            ServedBy::Driver => crate::compose::call(self, row.name, params).map(Reply::from),
             ServedBy::Supervisor => Err(Error::not_supported(
                 row.name,
                 format!(
@@ -508,6 +552,18 @@ impl Driver {
         params: Value,
         holds: Duration,
     ) -> Result<Value> {
+        self.agent_reply(method, repeats, params, holds)
+            .map(|reply| reply.result)
+    }
+
+    /// As [`Self::agent_value`], with the payload the answer announced.
+    fn agent_reply(
+        &mut self,
+        method: &'static str,
+        repeats: bool,
+        params: Value,
+        holds: Duration,
+    ) -> Result<Reply> {
         let call = Call {
             method,
             repeats,
@@ -536,6 +592,7 @@ impl Driver {
                 M::NAME
             ))
         })?;
+        let mut payload = None;
         let output = self.command(M::NAME, params, |driver, params| {
             if !driver.serves(M::NAME) {
                 return Err(Error::not_supported(
@@ -543,9 +600,11 @@ impl Driver {
                     format!("the app's agent does not serve `{}`", M::NAME),
                 ));
             }
-            driver.agent_value(M::NAME, repeats, params, holds)
+            let reply = driver.agent_reply(M::NAME, repeats, params, holds)?;
+            payload = reply.payload;
+            Ok(reply.result)
         })?;
-        decode(M::NAME, output)
+        received::<M>(output, payload)
     }
 
     /// Run `run` with `params` as the command `method`: when a trace is being recorded and no
@@ -1011,16 +1070,19 @@ pub(crate) fn decode<T: DeserializeOwned>(method: &str, output: Value) -> Result
     })
 }
 
-/// The refusal of `method`, whose pixels follow its answer as a payload: the answer alone names
-/// pixels the caller would never get.
-pub(crate) fn payload_not_read(method: &'static str) -> Error {
-    Error::not_supported(
-        "capture_payload",
-        format!(
-            "the app serves `{method}`, whose pixels follow its answer as a binary frame, and this \
-             driver's connections read no binary frame yet"
-        ),
-    )
+/// `M`'s answer as its output, holding the payload that came behind it where the output has a
+/// place for one.
+fn received<M: Method>(output: Value, payload: Option<Vec<u8>>) -> Result<M::Output>
+where
+    M::Output: DeserializeOwned,
+{
+    let mut output = decode::<M::Output>(M::NAME, output)?;
+    if let Some(rows) = payload
+        && let Some(shot) = (&mut output as &mut dyn Any).downcast_mut::<Screenshot>()
+    {
+        shot.pixels = Pixels::rgba8(rows);
+    }
+    Ok(output)
 }
 
 /// How long the app may hold a request for `method` with `params` past serving it: a wait's

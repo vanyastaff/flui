@@ -464,7 +464,7 @@ fn captures_perf_and_audits_report_what_they_measured() {
         "scale": 2.0,
         "frame": 120,
         "region": {"x": 0.0, "y": 0.0, "width": 360.0, "height": 48.0},
-        "blob": {"id": 1, "bytes": 4096, "media": "image/png"},
+        "blob": {"id": 1, "bytes": 4096, "media": "image/x-rgba8"},
     }));
     assert_eq!(capture.source, CaptureSource::Rendered);
     let report: PerfReport = round_trips(json!({

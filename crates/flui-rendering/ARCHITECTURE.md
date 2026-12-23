@@ -788,7 +788,8 @@ slots of the boundary's content) — `layer_patches_for` walks every `effect_slo
 entry of the record regardless of how many nodes actually asked for an update,
 `SceneWriter::with_effects` copies the effect layers and shares the entry
 stream, and the scene's damage and subtree bounds of a content that shares its
-stream fold only effects and slots — against a full re-execution of `paint()`
+stream fold only effects and slots, those of each ancestor whose side the
+content alone held included (ADR-0304 §4), against a full re-execution of `paint()`
 over the boundary for a repaint. The chunk count of the boundary does not
 enter it. The `| SEMANTICS` bit costs no more than the pre-existing `LAYOUT`
 baseline already paid: `run_layout` marks semantics once per walk, on the
@@ -1636,9 +1637,11 @@ watches it: `PipelineCell::watch_leader(link, lane) -> LeaderWatch`, a `Listenab
 `geometry() -> Option<LeaderGeometry>`. The watches live in a registry the cell and the owner
 share, so registering never checks the owner out, and an owner replaced through `with_mut` takes
 the cell's registry. After a paint's patch is applied, the owner reads each live watch's leader
-from the applied `SceneVersion`, walking the leader's chain to the scene root:
-`leader_size(link)`, `leader_origin(link)` and `leader_placement(link)`, whose transform and clip
-are in the surface's device pixels. A watch reports them in logical pixels: the size, the
+from the applied `SceneVersion`: `leader_size(link)`, and `leader_placement(link)`, which walks the
+leader's chain to the scene root once for a transform and a clip in the surface's device pixels.
+The leader's corner under that transform is its origin; `leader_origin(link)` walks the chain again
+only where the placement is refused, since a clip with no rect leaves the origin readable. A watch
+reports them in logical pixels: the size, the
 top-left corner, the map from the leader's local space into the window, and the clip, the window
 (the root's laid-out box) cut by every clip the scene paints the leader under, a clip under a
 rotation by the rect that covers it. The clip is the paint clip, which cuts pixels: a sibling

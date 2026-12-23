@@ -2119,13 +2119,12 @@ const OBSERVED_ROWS: [usize; 2] = [100, 300];
 /// moves, so no observer reports. The observers reported once each, after the
 /// first frame, and never in the measured frames.
 ///
-/// Each observer's leader is a layer of the content the spinner's tick
-/// patches, so the patch copies and indexes every leader and the damage pass
-/// and the overlay-style walk visit each: a steady frame asks the heap for
-/// nothing, as over plain rows, but its instructions grow with the
-/// observers. Each count is held in its file, and the entry "A
-/// composited-layer update copies every observer's leader in its boundary" of
-/// `docs/gaps.md` records it. Once that patch costs nothing per leader, both
+/// Each observer watches its leader, and the watch pass reads every live watch
+/// after each applied scene, whether or not a layer above the leader changed: a
+/// steady frame asks the heap for nothing, as over plain rows, but its
+/// instructions grow with the observers. Each count is held in its file, and the
+/// entry "Every applied scene reads every observer's leader again" of
+/// `docs/gaps.md` records it. Once that scene costs nothing per leader, both
 /// windows are held by `hold_scaling`.
 #[test]
 fn perf_observers_under_a_spinner_report_nothing_while_nothing_moves() {

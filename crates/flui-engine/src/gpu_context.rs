@@ -1167,8 +1167,11 @@ impl GpuContext {
     #[cfg(feature = "testing")]
     pub(crate) fn refuse_next_overlay_pipeline(&mut self) {
         if self.blit.is_none() {
-            let cache = self.driver_cache().cloned();
-            self.blit = Some(SurfaceBlitter::with_domain(Arc::clone(&self.domain), cache));
+            let source = self.pipeline_source();
+            self.blit = Some(SurfaceBlitter::with_domain(
+                Arc::clone(&self.domain),
+                source,
+            ));
         }
         if let Some(blit) = self.blit.as_mut() {
             blit.refuse_next_overlay_pipeline();

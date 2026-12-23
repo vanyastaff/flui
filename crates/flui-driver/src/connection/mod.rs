@@ -21,9 +21,11 @@ use flui_protocol::act::{Effect, EffectKind};
 use flui_protocol::envelope::{Greeting, Request, RequestId, ServerLine};
 use flui_protocol::error::Retry;
 use flui_protocol::events::Event;
+use flui_protocol::framing::Frame;
 use flui_protocol::method::Method;
-use flui_protocol::session::{Hello, HelloReply};
+use flui_protocol::session::{ClientRole, Hello, HelloReply};
 use flui_protocol::version::PROTOCOL_VERSION;
+use flui_protocol::window::BlobRef;
 use serde::Deserialize as _;
 use serde_json::Value;
 
@@ -70,7 +72,7 @@ pub(crate) trait Transport: Send {
     /// The app's error, read into its variant; [`Error::Timeout`] when no answer came within the
     /// budget, `may_have_run` for an acting call; [`Error::Gone`] of the process once the app went,
     /// for this call and every later one.
-    fn call(&mut self, call: Call) -> Result<Value>;
+    fn call(&mut self, call: Call) -> Result<Reply>;
 
     /// The events the app sent since the last take, oldest first, and how many were dropped
     /// because nobody took them.
@@ -81,9 +83,11 @@ pub(crate) trait Transport: Send {
     fn clock(&self) -> Duration;
 }
 
-/// The hello line presenting `token`, as the app's driver.
-pub(crate) fn hello_line(token: &str) -> Result<Vec<u8>> {
-    let hello = Hello::new(token, PROTOCOL_VERSION).client(CLIENT);
+/// The hello line presenting `token` in `role`.
+pub(crate) fn hello_line(token: &str, role: ClientRole) -> Result<Vec<u8>> {
+    let hello = Hello::new(token, PROTOCOL_VERSION)
+        .client(CLIENT)
+        .with_role(role);
     line(&Greeting::new(hello))
 }
 
@@ -105,38 +109,113 @@ pub(crate) fn request_line(id: u64, call: &Call) -> Result<Vec<u8>> {
     ))
 }
 
-/// What one line from the app means to a caller waiting for request `waiting`.
+/// An answer, and the payload it announced.
+#[derive(Debug)]
+pub(crate) struct Reply {
+    pub(crate) result: Value,
+    pub(crate) payload: Option<Vec<u8>>,
+}
+
+impl From<Value> for Reply {
+    fn from(result: Value) -> Self {
+        Self {
+            result,
+            payload: None,
+        }
+    }
+}
+
+/// What a caller waits for: the answer to a request, then the payload that answer announces.
+#[derive(Debug, Default)]
+pub(crate) struct PendingReply {
+    request: Option<u64>,
+    /// The answer that came, and what it announced: the payload is the next frame.
+    announced: Option<(Value, BlobRef)>,
+}
+
+impl PendingReply {
+    /// The answer to request `id`.
+    pub(crate) const fn answer_to(id: u64) -> Self {
+        Self {
+            request: Some(id),
+            announced: None,
+        }
+    }
+
+    /// What `frame` means to the caller.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Protocol`] for a line that is not one of the protocol's, and for a payload that
+    /// is not the one the answer announced.
+    pub(crate) fn hear(&mut self, frame: Frame) -> Result<Heard> {
+        let bytes = match (frame, self.announced.take()) {
+            (Frame::Line(bytes), None) => bytes,
+            (Frame::Payload { id, bytes }, Some((result, blob)))
+                if blob.id == id && blob.bytes == bytes.len() as u64 =>
+            {
+                return Ok(Heard::Answer(Ok(Reply {
+                    result,
+                    payload: Some(bytes),
+                })));
+            }
+            // A late answer's payload: nobody waits for either.
+            (Frame::Payload { .. }, None) => return Ok(Heard::Other),
+            (_, Some((_, blob))) => {
+                return Err(Error::Protocol {
+                    message: format!(
+                        "the app announced payload {} of {} bytes and sent something else",
+                        blob.id, blob.bytes
+                    ),
+                });
+            }
+        };
+        let line = serde_json::from_slice::<ServerLine<Value>>(&bytes).map_err(|error| {
+            Error::Protocol {
+                message: format!("the app sent a line that is not one of the protocol's: {error}"),
+            }
+        })?;
+        let waited = |id: &RequestId| {
+            self.request
+                .is_some_and(|waiting| *id == RequestId::Number(waiting))
+        };
+        Ok(match line {
+            ServerLine::Hello { hello } => Heard::Hello(hello),
+            ServerLine::Event(event) => Heard::Event(event),
+            ServerLine::Answered { id, result } if waited(&id) => {
+                // A result's `blob` announces a payload whatever the method (ADR-0238 §2).
+                let blob = result
+                    .get("blob")
+                    .and_then(|blob| BlobRef::deserialize(blob).ok());
+                if let Some(blob) = blob {
+                    self.announced = Some((result, blob));
+                    return Ok(Heard::Other);
+                }
+                Heard::Answer(Ok(Reply::from(result)))
+            }
+            ServerLine::Failed {
+                id: Some(id),
+                error,
+            } if waited(&id) => Heard::Answer(Err(Error::from_wire(*error))),
+            // A refusal that answers no request: of the hello, or of a line that was not a
+            // request, which while a request is out is that request.
+            ServerLine::Failed { id: None, error } => Heard::Answer(Err(Error::from_wire(*error))),
+            _ => Heard::Other,
+        })
+    }
+}
+
+/// What one frame from the app means to a caller.
 pub(crate) enum Heard {
     /// The answer to the hello.
     Hello(Box<HelloReply>),
-    /// The answer to the request waited for.
-    Answer(Result<Value>),
+    /// The answer to the request waited for, with the payload it announced.
+    Answer(Result<Reply>),
     /// An event.
     Event(Event),
-    /// A late answer to an earlier request, or a line of a newer app's this driver does not know.
+    /// A late answer to an earlier request or its payload, an answer whose payload is still to
+    /// come, or a line of a newer app's this driver does not know.
     Other,
-}
-
-/// Reads `bytes`, one line without its newline, for a caller waiting for request `waiting`.
-pub(crate) fn hear(bytes: &[u8], waiting: Option<u64>) -> Result<Heard> {
-    let line =
-        serde_json::from_slice::<ServerLine<Value>>(bytes).map_err(|error| Error::Protocol {
-            message: format!("the app sent a line that is not one of the protocol's: {error}"),
-        })?;
-    let waited = |id: &RequestId| waiting.is_some_and(|waiting| *id == RequestId::Number(waiting));
-    Ok(match line {
-        ServerLine::Hello { hello } => Heard::Hello(hello),
-        ServerLine::Event(event) => Heard::Event(event),
-        ServerLine::Answered { id, result } if waited(&id) => Heard::Answer(Ok(result)),
-        ServerLine::Failed {
-            id: Some(id),
-            error,
-        } if waited(&id) => Heard::Answer(Err(Error::from_wire(*error))),
-        // A refusal that answers no request: of the hello, or of a line that was not a request,
-        // which while a request is out is that request.
-        ServerLine::Failed { id: None, error } => Heard::Answer(Err(Error::from_wire(*error))),
-        _ => Heard::Other,
-    })
 }
 
 /// What a call that got no answer within its budget fails with (ADR-0421 §4): one that does not

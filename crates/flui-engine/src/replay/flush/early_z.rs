@@ -19,7 +19,7 @@
 //! and glyph instances carry their clip slot and scissor, so runs under
 //! different clips share one draw.
 
-use super::{Arc, DrawRun, DrawSegment, GpuResources, PipelineSet, ScissorRect, scissor_texels};
+use super::{DrawRun, DrawSegment, GpuResources, ScissorRect, scissor_texels};
 use flui_foundation::MemoryHolderKind;
 
 use crate::{
@@ -30,6 +30,7 @@ use crate::{
             CircleInstance, GlyphInstance, GlyphPageKind, RectInstance, pack_texel_scissor,
         },
     },
+    replay::{GpuReplay, ReplayContext},
     resources::{
         memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
         uniform_pool::RingBlock,
@@ -537,20 +538,14 @@ fn texels_within(inner: Option<TexelRect>, outer: TexelRect) -> bool {
     })
 }
 
-impl super::GpuReplay {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors flush_segment's disjoint GPU state borrows"
-    )]
+impl GpuReplay {
+    /// Draws `segment` in one pass with a depth attachment when early-Z has a
+    /// batch for each of its runs and can order them; draws nothing and
+    /// answers `false` otherwise.
     pub(super) fn try_flush_segment_early_z(
         &mut self,
         segment: &DrawSegment,
-        viewport_size: (u32, u32),
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &PipelineSet,
-        resources: &mut GpuResources,
-        encoder: &mut crate::device::encoder::FrameEncoder,
+        ctx: &mut ReplayContext<'_>,
         target: crate::device::RenderTarget<'_>,
         initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> crate::error::Result<bool> {
@@ -588,7 +583,7 @@ impl super::GpuReplay {
             }
         }
         let pass_scissor = fixed_scissor.flatten();
-        let (vp_w, vp_h) = viewport_size;
+        let (vp_w, vp_h) = ctx.viewport_size;
         let origin = self.attachment_origin;
         let Some(pass_texels) = scissor_texels(pass_scissor, (vp_w, vp_h), origin) else {
             return Ok(false);
@@ -599,10 +594,10 @@ impl super::GpuReplay {
 
         let mut run_bounds = std::mem::take(&mut self.early_z.run_bounds);
         let mut run_links = std::mem::take(&mut self.early_z.run_links);
-        let mut batches = BatchOrder::new(&mut run_bounds, &mut run_links, viewport_size);
+        let mut batches = BatchOrder::new(&mut run_bounds, &mut run_links, ctx.viewport_size);
         let admitted = (|| {
             for run in &segment.runs {
-                if super::coverage::run_needs_portable(device, segment, run) {
+                if super::coverage::run_needs_portable(ctx.device, segment, run) {
                     return false;
                 }
                 let run_clip = if run.clip.is_empty() {
@@ -728,49 +723,25 @@ impl super::GpuReplay {
             return Ok(false);
         };
 
-        self.prepare_viewport_binding(device, pipelines, resources)?;
+        self.prepare_viewport_binding(ctx.device, ctx.pipelines, ctx.resources)?;
 
-        let Some(depth_view) = self
-            .early_z
-            .acquire_depth_view(viewport_size, device, resources)
+        let Some(depth_view) =
+            self.early_z
+                .acquire_depth_view(ctx.viewport_size, ctx.device, ctx.resources)
         else {
             return Ok(false);
         };
 
         let (stop_binding, base_stop) = if has_linear {
-            let stops = bytemuck::cast_slice(&segment.current_gradient_stops);
-            if stops.is_empty() {
-                (None, 0)
-            } else {
-                let max_rows = device.limits().max_texture_dimension_2d;
-                let Some(rows) =
-                    crate::pipelines::effects::gradient_stop_rows(stops.len(), max_rows)
-                else {
-                    return Err(crate::error::Error::PreparedResourceLimit {
-                        resource: "gradient stop bytes",
-                        requested: stops.len(),
-                        limit: max_rows as usize * crate::shaders::keys::GRADIENT_STOP_ROW_BYTES,
-                    });
-                };
-                let (binding, base_stop) = self.gradient_stops.prepare_segment(
-                    device,
-                    queue,
-                    &pipelines.gradient_bind_group_layout,
-                    resources,
-                    encoder,
-                    stops,
-                    rows,
-                )?;
-                (Some(binding), base_stop)
-            }
+            self.prepare_gradient_stops(segment, ctx)?
         } else {
             (None, 0)
         };
         let clip_table_binding = clipped_segment.then(|| {
-            resources.uniform_pool_mut().alloc_block(
+            ctx.resources.uniform_pool_mut().alloc_block(
                 RingBlock::ClipTable,
                 segment.clip_table.as_bytes(),
-                &pipelines.clip_table_bind_group_layout,
+                &ctx.pipelines.clip_table_bind_group_layout,
             )
         });
 
@@ -882,9 +853,14 @@ impl super::GpuReplay {
 
         let mut upload = |label: &'static str, bytes: &[u8]| {
             (!bytes.is_empty()).then(|| {
-                resources
+                ctx.resources
                     .buffer_pool_mut()
-                    .acquire_vertex_buffer_with_belt(device, encoder.untallied(), label, bytes)
+                    .acquire_vertex_buffer_with_belt(
+                        ctx.device,
+                        ctx.encoder.untallied(),
+                        label,
+                        bytes,
+                    )
                     .clone()
             })
         };
@@ -910,7 +886,7 @@ impl super::GpuReplay {
             bytemuck::cast_slice(&self.early_z.shadows),
         );
 
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Ordered Geometry Runs (Early-Z)"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target.view,
@@ -944,7 +920,7 @@ impl super::GpuReplay {
 
         // Pass 1: Front-to-back strictly opaque rects (depth writes enabled).
         if let Some(rect_buf) = &rect_buffer {
-            pass.set_pipeline(&pipelines.instanced_rect_opaque_z);
+            pass.set_pipeline(&ctx.pipelines.instanced_rect_opaque_z);
             pass.set_vertex_buffer(1, rect_buf.slice(..));
             pass.draw_indexed(0..6, 0, 0..self.early_z.opaque_rects.len() as u32);
         }
@@ -957,11 +933,11 @@ impl super::GpuReplay {
                     if let Some(rounded_buf) = &rounded_buffer {
                         match &clip_table_binding {
                             Some(table) => {
-                                pass.set_pipeline(&pipelines.instanced_rrect_clipped_z);
-                                pass.set_bind_group(1, &pipelines.shape_group_one, &[]);
+                                pass.set_pipeline(&ctx.pipelines.instanced_rrect_clipped_z);
+                                pass.set_bind_group(1, &ctx.pipelines.shape_group_one, &[]);
                                 table.bind(2, &mut pass);
                             }
-                            None => pass.set_pipeline(&pipelines.instanced_rrect_unclipped_z),
+                            None => pass.set_pipeline(&ctx.pipelines.instanced_rrect_unclipped_z),
                         }
                         pass.set_vertex_buffer(1, rounded_buf.slice(..));
                         pass.draw_indexed(0..6, 0, 0..self.early_z.rounded_rects.len() as u32);
@@ -969,7 +945,7 @@ impl super::GpuReplay {
                 }
                 FAMILY_CIRCLE => {
                     if let Some(circle_buf) = &circle_buffer {
-                        pass.set_pipeline(&pipelines.instanced_circle_unclipped_z);
+                        pass.set_pipeline(&ctx.pipelines.instanced_circle_unclipped_z);
                         pass.set_vertex_buffer(1, circle_buf.slice(..));
                         pass.draw_indexed(0..6, 0, 0..self.early_z.circles.len() as u32);
                     }
@@ -980,10 +956,10 @@ impl super::GpuReplay {
                     {
                         match &clip_table_binding {
                             Some(table) => {
-                                pass.set_pipeline(&pipelines.instanced_glyph_clipped_z);
+                                pass.set_pipeline(&ctx.pipelines.instanced_glyph_clipped_z);
                                 table.bind(2, &mut pass);
                             }
-                            None => pass.set_pipeline(&pipelines.instanced_glyph_unclipped_z),
+                            None => pass.set_pipeline(&ctx.pipelines.instanced_glyph_unclipped_z),
                         }
                         pass.set_bind_group(1, glyph_bg, &[]);
                         pass.set_vertex_buffer(1, glyph_buf.slice(..));
@@ -992,7 +968,7 @@ impl super::GpuReplay {
                 }
                 FAMILY_LINEAR => {
                     if let (Some(linear_buf), Some(stops_bg)) = (&linear_buffer, &stop_binding) {
-                        pass.set_pipeline(&pipelines.linear_gradient_unclipped_z);
+                        pass.set_pipeline(&ctx.pipelines.linear_gradient_unclipped_z);
                         pass.set_bind_group(1, stops_bg, &[]);
                         pass.set_vertex_buffer(1, linear_buf.slice(..));
                         pass.draw_indexed(0..6, 0, 0..self.early_z.linear_gradients.len() as u32);
@@ -1000,7 +976,7 @@ impl super::GpuReplay {
                 }
                 FAMILY_SHADOW => {
                     if let Some(shadow_buf) = &shadow_buffer {
-                        pass.set_pipeline(&pipelines.shadow_z);
+                        pass.set_pipeline(&ctx.pipelines.shadow_z);
                         pass.set_vertex_buffer(1, shadow_buf.slice(..));
                         pass.draw_indexed(0..6, 0, 0..self.early_z.shadows.len() as u32);
                     }

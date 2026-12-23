@@ -14,6 +14,8 @@ app's trees, frames and input, and this crate composes that with what only the O
   `onLine`, each line a `script.message`, each request a `send` through `script.callFunction`),
   and the headless target runs the agent's own `flui_runtime::agent::Session` through
   `flui_testing::agent_service::HeadlessAgentService`, so the in-process answers are the ones a socket carries.
+  A payload is the frame right behind the answer that announced it: `connection::PendingReply` holds
+  the answer until its payload comes, and anything else there breaks the call as a protocol error.
   The transport trait, `connection::Transport`, is private. The driver is a
   `flui_protocol::client::Connection` (`client.rs`, ADR-0400 §1) over the window that had content
   when the connection was first used, kept for the session: every call, wait, input and end
@@ -38,14 +40,15 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **The socket goes with the driver.** One thread owns the stream, non-blocking; dropping the
   connection (a close, an error returned, a panic unwinding past it) closes its channel, and the
   thread shuts the stream down and is joined, so the app sees the driver leave on every exit. At
-  most `INCOMING_ROOM` lines wait for the caller; past that the thread stops reading, and drops
-  nothing. Why the connection broke is recorded in one place (`SocketConnection::take`), the first
-  failure kept for every later call. Before why it ended, the thread hands over every complete
-  line it read and those the stream has ready, reading at most `MAX_REPLY` bytes past the
-  failure and one more to learn whether anything followed, and why it ended names what it did
-  not hand over (an unfinished last line, a line too long, what the app sent past the bound); a
-  send that finds the thread ended keeps the lines it
-  reads to learn why.
+  most `INCOMING_ROOM` frames of at most `INCOMING_BYTES` together (one payload and one line) wait
+  for the caller; past that the thread stops reading, and drops nothing. Where the app has no room
+  for a request, the thread takes in what the app sends; a payload on its way excuses an app that
+  takes nothing (`TakenIn::Payload`), lines do not. Why the connection broke is recorded in one place
+  (`SocketConnection::take`), the first failure kept for every later call. Before why it ended, the
+  thread hands over every complete line it read and those the stream has ready, reading at most
+  `INCOMING_BYTES` past the failure and one more to learn whether anything followed, and why it
+  ended names what it did not hand over (an unfinished last line, a line too long, what the app
+  sent past the bound); a send that finds the thread ended keeps the lines it reads to learn why.
 - **A timed-out call is resent only when it repeats.** A call with no answer in its budget is
   `timeout`, with `may_have_run` and retry `never` for a call that does not repeat
   (`Method::repeats`, ADR-0421 §4: an act, a start, a stop), and retry `soon` for one that does
@@ -443,8 +446,9 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **A capture names its source, and a source the driver cannot read is named, never faked.**
   `pixels::Capture` carries its `CaptureSource`, backend, scale and frame. `os` comes from the
   lane (`Lane::capture_window`, one `pixels::Image` type for every lane); `presented` and
-  `rendered` are `not_supported` naming the method while the app does not serve it, and naming
-  `capture_payload` while the connections read no binary frame.
+  `rendered` are the app's own, the rows of RGBA that follow its answer (`Image::of_screenshot`),
+  refused when they are not as long as the answer's size takes; one the app does not serve is
+  `not_supported` naming the method.
 - **A baseline check passes only by matching.** `pixels::Baselines::compare` answers `Matched`
   or a status that fails (`Missing`, `SizeDiffers`, `Differs`, `Written`): a baseline an update
   wrote fails its check, and `FLUI_DRIVER_UPDATE_BASELINES` is refused under `CI`. A missing or

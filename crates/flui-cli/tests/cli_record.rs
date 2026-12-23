@@ -13,6 +13,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use flui_protocol::framing::Frame;
 use flui_protocol::input_recording::{Header, Row};
 use flui_protocol::version::PROTOCOL_VERSION;
 use serde_json::{Value, json};
@@ -44,20 +45,36 @@ pub(crate) struct Peer {
 
 impl Peer {
     pub(crate) fn accept(listener: &UnixListener) -> Self {
+        Self::serving(listener, &[])
+    }
+
+    /// A conversation whose app says that its agent serves `methods`.
+    pub(crate) fn serving(listener: &UnixListener, methods: &[&str]) -> Self {
         let (stream, _) = listener.accept().expect("accept");
         let out = stream.try_clone().expect("clone");
         let mut lines = BufReader::new(stream).lines();
         let hello = lines.next().expect("a hello").expect("a line");
         assert!(hello.contains(TOKEN), "{hello}");
         let mut peer = Self { lines, out, hello };
-        peer.send(&format!(
-            r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}"}}}}"#
-        ));
+        let hello = json!({ "hello": {
+            "protocol": PROTOCOL_VERSION,
+            "capabilities": {
+                "paths": [], "pointers": [], "captures": [], "methods": methods,
+            },
+        } });
+        peer.send(&hello.to_string());
         peer
     }
 
     fn send(&mut self, line: &str) {
         writeln!(self.out, "{line}").expect("send");
+    }
+
+    /// Writes `frame` as the agent does: behind an answer that announced it, a payload.
+    pub(crate) fn send_frame(&mut self, frame: Frame) {
+        self.out
+            .write_all(&frame.into_runs().concat())
+            .expect("send");
     }
 
     /// The next request: its id and method.

@@ -6,7 +6,8 @@
 //!   the user-activity rule runs without a desktop.
 //! - [`ScriptedAgent`]: a stand-in for an app's agent on a real local socket, answering each
 //!   request by a script, so the socket transport's cases (an app that closes mid-call or answers
-//!   slowly, a driver that leaves) run without a FLUI app.
+//!   slowly, a driver that leaves) run without a FLUI app. It refuses an observer the calls an app
+//!   refuses one, before the script sees them.
 //! - [`ScriptedAdb`]: a device scripted for the Android lane.
 //! - [`ScriptedXcrun`]: a Simulator scripted for the iOS Simulator lane; [`host_xcrun_with`], the
 //!   host's `xcrun` door in an environment a test names, and [`simulator_lock_in`], a hold on a
@@ -42,12 +43,16 @@ use std::time::{Duration, Instant};
 
 use flui_protocol::act::{Effect, EffectKind};
 use flui_protocol::envelope::{Greeting, Request, ServerLine};
-use flui_protocol::error::{ErrorObject, Retry};
-use flui_protocol::framing::LineReader;
+use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
+use flui_protocol::framing::{BlobId, Frame, LineReader};
 use flui_protocol::input::PointerDevice;
-use flui_protocol::session::{AppDescription, Capabilities, HelloReply, Isolation, Placement};
+use flui_protocol::method;
+use flui_protocol::session::{
+    AppDescription, Capabilities, ClientRole, HelloReply, Isolation, Placement,
+};
 use flui_protocol::tree::Tree;
 use flui_protocol::version::PROTOCOL_VERSION;
+use flui_protocol::window::Screenshot;
 use serde_json::Value;
 
 use crate::coordinates::WindowGeometry;
@@ -475,6 +480,9 @@ pub enum Reply {
         /// What is written after it, with no newline added.
         bytes: Vec<u8>,
     },
+    /// With this capture, as an app's agent answers one: its pixels follow, numbered on the
+    /// connection.
+    Screenshot(Screenshot),
     /// By sending each of `lines` (event lines, say), then `result`: the driver reads every one
     /// of them while it waits for its answer.
     LinesThenResult {
@@ -638,7 +646,8 @@ fn serve_one(
     let (mut reading, mut writing) = (&stream, &stream);
     let mut lines = LineReader::new(crate::connection::MAX_REPLY);
     let mut chunk = vec![0_u8; 8192];
-    let mut greeted = false;
+    let mut admitted: Option<ClientRole> = None;
+    let mut payloads = 0;
     loop {
         let line = loop {
             match lines.next_line() {
@@ -670,11 +679,18 @@ fn serve_one(
         let mut before: Vec<Value> = Vec::new();
         let mut then: Vec<Value> = Vec::new();
         let mut raw: Vec<u8> = Vec::new();
-        let answer = if greeted {
+        let answer = if let Some(role) = admitted {
             let Ok(request) = serde_json::from_slice::<Request<Value>>(&line) else {
                 return Ok(());
             };
-            match script(&request.method, &request.params) {
+            let refused = method::find(&request.method)
+                .is_some_and(|row| !role.may_call(row.effect))
+                .then(|| ErrorObject::new(ErrorCode::NotDriver, "an observer only reads"));
+            let reply = match refused {
+                Some(refused) => Reply::Error(refused),
+                None => script(&request.method, &request.params),
+            };
+            match reply {
                 Reply::Result(result) => ServerLine::answer(request.id, Ok(result)),
                 Reply::Error(error) => ServerLine::answer(request.id, Err(error)),
                 Reply::ResultThenClose(result) => {
@@ -695,6 +711,11 @@ fn serve_one(
                     raw = bytes;
                     ServerLine::answer(request.id, Ok(result))
                 }
+                Reply::Screenshot(shot) => {
+                    let (result, payload) = announced(shot, &mut payloads)?;
+                    raw = payload.into_runs().concat();
+                    ServerLine::answer(request.id, Ok(result))
+                }
                 Reply::LinesThenResult { lines, result } => {
                     before = lines;
                     ServerLine::answer(request.id, Ok(result))
@@ -703,11 +724,12 @@ fn serve_one(
             }
         } else {
             let presented = serde_json::from_slice::<Greeting>(&line)
-                .is_ok_and(|greeting| greeting.hello.token == token);
-            if !presented {
+                .ok()
+                .filter(|greeting| greeting.hello.token == token);
+            let Some(greeting) = presented else {
                 return Ok(());
-            }
-            greeted = true;
+            };
+            admitted = Some(greeting.hello.role);
             scripted_hello(capabilities.clone())
         };
         let answer = serde_json::to_value(&answer).map_err(io::Error::other)?;
@@ -733,6 +755,15 @@ fn serve_one(
             }
         }
     }
+}
+
+/// The answer to a capture of `shot` and the payload behind it, one more than the `sent` before.
+fn announced(shot: Screenshot, sent: &mut u64) -> io::Result<(Value, Frame)> {
+    *sent += 1;
+    let id = BlobId::new(*sent);
+    let (shot, bytes) = shot.announced(id);
+    let answer = serde_json::to_value(shot).map_err(io::Error::other)?;
+    Ok((answer, Frame::Payload { id, bytes }))
 }
 
 /// The hello a stand-in agent answers with, introducing itself with `capabilities`.

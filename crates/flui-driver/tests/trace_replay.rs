@@ -1,15 +1,11 @@
 //! What a replay compares, and what it says of a trace it cannot compare whole.
 
-use std::sync::Arc;
-use std::time::Duration;
-
-use flui_driver::pixels::CaptureSource;
 use flui_driver::protocol::input::InputPath;
 use flui_driver::protocol::input_recording::REDACTED;
-use flui_driver::testing::{Reply, ScriptedAgent, ScriptedLane};
+use flui_driver::protocol::method::{Method as _, WindowRenderedScreenshot, WindowScreenshot};
+use flui_driver::testing::ScriptedLane;
 use flui_driver::trace::{self, Trace, TraceOptions};
 use flui_driver::{Driver, InputPolicy, Isolation, Launch, Locator};
-use flui_foundation::sync::CrossThreadMutex;
 use flui_widgets::{Column, RawButton, Text};
 use serde_json::json;
 
@@ -520,16 +516,17 @@ fn a_replay_reads_a_trace_of_an_older_driver() {
     assert!(report.matched(), "{report:?}");
 }
 
-/// A capture's command holds no text, so a redacted trace of one replays, even where the app
+/// A call for a capture holds no text, so a redacted trace of one replays, even where the app
 /// serves none.
 #[test]
 fn a_replay_sends_the_captures_of_a_redacted_trace() {
     let root = tempfile::tempdir().expect("a temporary directory");
     let dir = trace_dir(&root, "captures");
     let trace = record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
-        for source in [CaptureSource::Presented, CaptureSource::Rendered] {
+        let window = driver.main_window()?.id();
+        for name in [WindowScreenshot::NAME, WindowRenderedScreenshot::NAME] {
             // Served or not, it is a command of the trace.
-            let _ = driver.main_window()?.capture(source);
+            let _ = driver.call_value(name, json!({ "window": window }));
         }
         Ok(())
     });
@@ -736,81 +733,6 @@ fn a_replay_misses_what_a_window_it_has_not_held() {
     let divergence = report.divergence.expect("the key held");
     assert_eq!(
         (&*divergence.method, &*divergence.at),
-        ("session.holds", "/windows/1")
+        ("session.holds", "/windows")
     );
-}
-
-/// A subscription to the app's own events is no window's, and one from before the trace is no more
-/// the replay's than a window's is.
-#[test]
-fn a_replay_compares_the_apps_subscriptions_the_trace_made() {
-    let root = tempfile::tempdir().expect("a temporary directory");
-    let opened = json!({ "events": [{ "event": "window.opened" }] });
-    let dir = trace_dir(&root, "app-events");
-    let mut driver = stepper(1);
-    // The window counts its own, so its second and the trace's of the app's have one number.
-    let window = driver.main_window().expect("a window").id();
-    let frames = json!({ "events": [{ "event": "window.frame", "window": window }] });
-    for before in [&opened, &frames, &frames] {
-        driver
-            .call_value("events.subscribe", before.clone())
-            .expect("a subscription before the trace");
-    }
-    let trace = record(&mut driver, &dir, TraceOptions::new(&dir), |driver| {
-        driver.call_value("events.subscribe", opened.clone())?;
-        driver.call_value("session.holds", json!({})).map(drop)
-    });
-    let held = trace
-        .steps()
-        .iter()
-        .find_map(|step| step.result?.ok.as_ref()?.get("app_subscriptions"))
-        .and_then(serde_json::Value::as_array)
-        .expect("the answer lists them");
-    assert_eq!(
-        held,
-        &[json!(1), json!(2)],
-        "one from before the trace, one of its own"
-    );
-    let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
-    assert!(report.matched(), "{report:?}");
-}
-
-/// The app serves the capture, and its pixels are what this driver cannot read: the trace and its
-/// replay are refused alike, and neither asks the app.
-#[test]
-fn a_replay_of_a_capture_whose_pixels_the_driver_cannot_read_matches() {
-    let root = tempfile::tempdir().expect("a temporary directory");
-    let dir = trace_dir(&root, "payload");
-    let asked = Arc::new(CrossThreadMutex::new(0));
-    let app = || {
-        let count = Arc::clone(&asked);
-        let agent = ScriptedAgent::start(
-            &["window.list", "window.screenshot"],
-            Box::new(move |name, _| {
-                if name == "window.list" {
-                    return Reply::Result(json!({ "windows": ["w1"] }));
-                }
-                *count.lock() += 1;
-                Reply::Result(json!({
-                    "source": "presented", "width": 2, "height": 2, "scale": 1.0,
-                    "blob": { "id": 1, "len": 16, "media": "application/octet-stream" },
-                }))
-            }),
-        )
-        .expect("the stand-in binds its endpoint");
-        let driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
-            .expect("the driver attaches");
-        (agent, driver)
-    };
-    let (_recorded, mut driver) = app();
-    let trace = record(&mut driver, &dir, TraceOptions::new(&dir), |driver| {
-        let refused = driver.main_window()?.capture(CaptureSource::Presented);
-        let missing = refused.err().and_then(|error| error.missing_capability());
-        assert_eq!(missing.as_deref(), Some("capture_payload"));
-        Ok(())
-    });
-    let (_replayed, mut driver) = app();
-    let report = trace::replay(&trace, &mut driver).expect("the replay runs");
-    assert!(report.matched(), "{report:?}");
-    assert_eq!(*asked.lock(), 0, "no pixels were asked for");
 }

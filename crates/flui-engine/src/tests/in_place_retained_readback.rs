@@ -229,7 +229,7 @@ fn a_caret_frame_copies_its_rect_on_the_swapchain_host_and_on_the_capture_host()
     });
     let surface_view = surface.create_view(&wgpu::TextureViewDescriptor::default());
     let mut painter = FramePainter::with_domain(Arc::clone(&domain), format, size);
-    let mut blitter = SurfaceBlitter::with_domain(Arc::clone(&domain), None);
+    let mut blitter = SurfaceBlitter::on_domain(Arc::clone(&domain));
     let mut protocol = FrameProtocol::new();
 
     let run_swapchain = |protocol: &mut FrameProtocol,
@@ -551,7 +551,7 @@ fn a_faulted_retained_frame_clears_valid_and_recovers_with_a_full_frame() {
 
 /// Regression test: a clipped partial four-sample segment defers `ROOT` clip
 /// compilation and deduplicates shared `(clip, covers)` snapshots inside
-/// `prepare_rect_bindings`, so it does not double-compile clip masks
+/// `bind_rect_clips`, so it does not double-compile clip masks
 /// (ADR-0454 §3, ADR-0464 §4).
 #[test]
 fn a_clipped_partial_four_sample_frame_compiles_its_clip_mask_once() {
