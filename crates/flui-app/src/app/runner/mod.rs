@@ -41,6 +41,14 @@ mod frame_driver;
 mod frame_pacing;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod gpu_loss;
+#[cfg(all(
+    test,
+    feature = "testing",
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+mod headless_font_tests;
 mod host;
 mod installed_host;
 #[cfg(target_os = "ios")]
