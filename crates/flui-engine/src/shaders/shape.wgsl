@@ -15,17 +15,8 @@ var<uniform> viewport: Viewport;
 // Per-batch SDF clip. Tessellated geometry has no instances to hang a clip
 // slot on, so the clip is bound once per `TessellatedBatch` — the granularity
 // the batcher already splits at, since it refuses to merge across a clip change.
-struct ClipUniform {
-    bounds: vec4<f32>,  // Clip-local [x, y, w, h]; device_to_local maps into it
-    radii: vec4<f32>,   // Horizontal semi-axes [tl, tr, br, bl]
-    radii_y: vec4<f32>, // Vertical semi-axes [tl, tr, br, bl]
-    kind: vec4<u32>,    // [kind, folded mode, hard, _]: 0 = none, 1 = rrect, 2 = rsuperellipse, 3 = elliptical rrect; the folded mode is read by `foldedBlendMode`
-    device_to_local: vec4<f32>, // [a, b, c, d], columns first
-    local_origin: vec4<f32>,    // [tx, ty, 0, 0]
-}
-
 @group(1) @binding(0)
-var<uniform> clip: ClipUniform;
+var<uniform> clip: ClipShape;
 
 struct VertexInput {
     @location(0) position: vec2<f32>,  // Position in pixel coordinates
@@ -63,23 +54,11 @@ fn vertexStage(input: VertexInput) -> VertexOutput {
 // two entry points. All this module owes them is `shadeFragment`.
 
 fn shadeFragment(input: VertexOutput) -> ShadedFragment {
-    let world_derivatives = screenDerivatives(input.world_pos);
     var shaded: ShadedFragment;
     shaded.color = input.color;
     // Tessellated geometry has no SDF of its own, so the clip is the only
     // source of partial coverage; see `clipAlpha` in `include/clip.wgsl`.
-    shaded.coverage = clipAlpha(
-        input.clip_position.xy,
-        input.world_pos,
-        world_derivatives,
-        clip.bounds,
-        clip.radii,
-        clip.radii_y,
-        // Bit 2 carries the clip layer's Clip mode; `clipAlpha` unpacks it.
-        clip.kind.x | (clip.kind.z << 2u),
-        clip.device_to_local,
-        clip.local_origin,
-    );
+    shaded.coverage = clipAlpha(input.clip_position.xy, input.world_pos, clip);
     return shaded;
 }
 

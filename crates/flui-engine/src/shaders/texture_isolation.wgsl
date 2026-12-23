@@ -5,7 +5,7 @@ struct ImageIsolationMapping {
     viewport_size: vec2<f32>,
     padding: vec2<f32>,
 };
-@group(2) @binding(1) var<uniform> image_isolation: ImageIsolationMapping;
+@group(2) @binding(0) var<uniform> image_isolation: ImageIsolationMapping;
 
 @vertex
 fn vs_isolation(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {

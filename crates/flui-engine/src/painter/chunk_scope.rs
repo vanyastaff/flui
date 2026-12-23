@@ -19,7 +19,7 @@ use crate::record::cache::{ChunkOrigin, RecordingKey, SegmentMark};
 use crate::record::command_ir::{DrawItem, DrawSegment};
 use crate::record::compositor::{LayerCompositor, LayerFloor};
 use crate::record::pixel_shift::PixelOrigin;
-use crate::record::state_stack::{ResolvedClip, StateMark};
+use crate::record::{clip_slot::ClipSlot, state_stack::StateMark};
 
 /// What [`FramePainter::begin_chunk`] did with a chunk.
 #[expect(
@@ -66,7 +66,7 @@ struct ScopeEntry {
 /// What a chunk kept for the recording cache records under.
 struct Capture {
     key: RecordingKey,
-    clip: ResolvedClip,
+    clip: ClipSlot,
     origin: PixelOrigin,
 }
 
@@ -198,7 +198,7 @@ impl FramePainter {
             {
                 let active_clip = self.state.active_clip();
                 let clip_full =
-                    active_clip.kind[0] != 0 && !self.current_segment.clip_table.has_room_for(1);
+                    !active_clip.is_none() && !self.current_segment.clip_table.has_room_for(1);
                 let stops_full = recording.gradient_stop_count() > 0
                     && self
                         .current_segment

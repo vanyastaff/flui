@@ -1,0 +1,323 @@
+//! The rounded shape a draw carries in its clip slot, in the form its shader
+//! reads (`shaders/include/clip_shape.wgsl`, ADR-0489).
+
+use bytemuck::{Pod, Zeroable};
+use flui_foundation::geometry::{RRect, RSuperellipse, Radius, Rect};
+use glam::{DMat4, DVec2, dvec2};
+
+/// One rounded box, or [`ClipSlot::NONE`]: an entry of a segment's clip table,
+/// and the uniform of a path batch.
+///
+/// Its sides and corners are measured in pixels along its own two axes: a
+/// coordinate of a point is how many pixels it lies from a line of that axis
+/// through the root's origin, whatever maps the shape to the screen. Each side
+/// is held where it stands, summed in `f64`, so a side in view is held to a
+/// thousandth of a pixel however large the shape and however far its centre;
+/// a shape grown from nothing is measured as one drawn that small.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct ClipSlot {
+    /// The coordinates of the left side and the top.
+    first: [f32; 2],
+    /// The coordinates of the right side and the bottom.
+    last: [f32; 2],
+    /// The corners' radii along the first axis, clockwise from the top left. A
+    /// square corner has neither radius.
+    radii_x: [f32; 4],
+    /// The corners' radii along the second axis.
+    radii_y: [f32; 4],
+    /// How both coordinates change by a pixel along the screen's x, then its y.
+    axes: [f32; 4],
+    /// Where each axis passes from the corners of its first side to those of its last.
+    turn: [f32; 2],
+    /// [`Self::ROUNDED`], [`Self::SUPERELLIPSE`] and [`Self::HARD`]; 0 for no clip.
+    kind: u32,
+    /// The number a folded pipeline reads for a path batch's blend mode
+    /// (ADR-0456 §2).
+    folded_mode: u32,
+}
+
+/// A slot, and whether to cut by it where a mask could cut instead.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FittedSlot {
+    pub(crate) slot: ClipSlot,
+    /// Whether the slot is near its shape: exact on a side, and at most an
+    /// eighth of a pixel's area off at a corner that bends within about a
+    /// pixel, where a mask is up to a sixteenth off anywhere on the edge.
+    pub(crate) is_near: bool,
+}
+
+/// The curve a slot's corners follow.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Corners {
+    Ellipse,
+    /// An `n = 4` superellipse.
+    Superellipse,
+}
+
+impl Corners {
+    /// The bend, in pixels, under which a corner is nearer a square one than
+    /// the line `clipShapeCoverage` cuts its pixel by.
+    const fn least_bend(self) -> f64 {
+        match self {
+            Self::Ellipse => 0.57,
+            Self::Superellipse => 1.05,
+        }
+    }
+
+    /// The part of its box a corner leaves out.
+    const fn left_out(self) -> f64 {
+        match self {
+            Self::Ellipse => 1.0 - std::f64::consts::FRAC_PI_4,
+            // `Γ(5/4)^2 / Γ(3/2)` is within.
+            Self::Superellipse => 1.0 - 0.927_037_338_650_686,
+        }
+    }
+}
+
+impl ClipSlot {
+    /// No clip.
+    pub(crate) const NONE: Self = Self {
+        first: [0.0; 2],
+        last: [0.0; 2],
+        radii_x: [0.0; 4],
+        radii_y: [0.0; 4],
+        axes: [1.0, 0.0, 0.0, 1.0],
+        turn: [0.0; 2],
+        kind: 0,
+        folded_mode: 0,
+    };
+
+    /// Set in `kind` by every shape.
+    const ROUNDED: u32 = 1;
+    /// `CLIP_SUPERELLIPSE` of the shader.
+    const SUPERELLIPSE: u32 = 2;
+    /// `CLIP_HARD` of the shader.
+    const HARD: u32 = 4;
+
+    /// The slot of `rrect` under `transform`, fitted as hit testing and the mask
+    /// fit it ([`RRect::normalized`]).
+    ///
+    /// `None` for a box without area, for a transform that keeps none, and for
+    /// a box so large that no `f32` holds its square.
+    pub(crate) fn rrect(rrect: RRect, transform: &DMat4, hard: bool) -> Option<FittedSlot> {
+        let rrect = rrect.normalized();
+        Self::placed(
+            rrect.rect,
+            [
+                rrect.top_left,
+                rrect.top_right,
+                rrect.bottom_right,
+                rrect.bottom_left,
+            ],
+            Corners::Ellipse,
+            transform,
+            hard,
+        )
+    }
+
+    /// The slot of `rse` under `transform`, fitted as the mask fits it
+    /// ([`RSuperellipse::normalized`]). `None` as in [`Self::rrect`].
+    pub(crate) fn rsuperellipse(
+        rse: RSuperellipse,
+        transform: &DMat4,
+        hard: bool,
+    ) -> Option<FittedSlot> {
+        let rse = rse.normalized();
+        Self::placed(
+            rse.outer_rect(),
+            [
+                rse.tl_radius(),
+                rse.tr_radius(),
+                rse.br_radius(),
+                rse.bl_radius(),
+            ],
+            Corners::Superellipse,
+            transform,
+            hard,
+        )
+    }
+
+    /// The shader cuts a pixel by one line (`clipShapeCoverage`), which a
+    /// corner that bends to much less than a pixel is not. Such a corner is
+    /// drawn square, and the box as much smaller as its corners leave out, so
+    /// a shape within a pixel keeps its area. Three shapes are left to a mask,
+    /// which is nearer:
+    ///
+    /// - A corner far longer than wide, whose ends bend that sharply.
+    /// - A square corner whose sides lean to within 78 degrees of each other:
+    ///   the area the two leave of a pixel is not the product of what each
+    ///   leaves.
+    /// - Two opposite corners that reach past each other on both axes, so no
+    ///   line parts the corners.
+    fn placed(
+        bounds: Rect<f64>,
+        corners: [Radius<f64>; 4],
+        curve: Corners,
+        transform: &DMat4,
+        hard: bool,
+    ) -> Option<FittedSlot> {
+        /// The squares of a longer side pass what an `f32` holds.
+        const LONGEST: f64 = (1_u64 << 62) as f64;
+        /// The product of two sides is within eleven levels of their corner.
+        const LEAN: f64 = 0.2;
+
+        let (a, b) = (transform.x_axis.x, transform.x_axis.y);
+        let (c, d) = (transform.y_axis.x, transform.y_axis.y);
+        let determinant = a * d - b * c;
+        // The rows of the inverse, each over its own length: how far a pixel
+        // moves from the line on which the shape's coordinate is constant.
+        let rows = [dvec2(d, -c), dvec2(-b, a)];
+        let axes = rows.map(|row| row * (determinant.signum() / row.length()));
+        let pixels = dvec2(
+            determinant.abs() / rows[0].length(),
+            determinant.abs() / rows[1].length(),
+        );
+        let size = dvec2(bounds.width(), bounds.height()) * pixels;
+        // `false` for a NaN, which a singular transform leaves.
+        if !(size.min_element() as f32 > 0.0 && size.max_element() <= LONGEST) {
+            return None;
+        }
+
+        let radii = corners.map(|corner| {
+            let radii = dvec2(corner.x, corner.y) * pixels;
+            if radii.min_element() > 0.0 {
+                radii
+            } else {
+                DVec2::ZERO
+            }
+        });
+        let [top_left, top_right, bottom_right, bottom_left] = radii;
+        // How far the corners of each side reach along the axis across it.
+        let reach_first = dvec2(top_left.x.max(bottom_left.x), top_left.y.max(top_right.y));
+        let reach_last = dvec2(
+            top_right.x.max(bottom_right.x),
+            bottom_left.y.max(bottom_right.y),
+        );
+        // Radii that meet in the middle of a side pass it by a rounding.
+        let apart = (reach_first + reach_last).cmple(size * (1.0 + 1e-9)).all();
+
+        // An ellipse's end bends to a radius on the screen that leaning axes
+        // draw out one way and squeeze the other.
+        let lean = axes[0].dot(axes[1]).abs();
+        let squeeze = (1.0 - lean).max(0.0).sqrt() / (1.0 + lean);
+        let least_bend = curve.least_bend();
+        let mut left_out = 0.0;
+        let mut is_near = apart;
+        let radii = radii.map(|radii| {
+            if radii.max_element() < least_bend {
+                left_out += curve.left_out() * radii.element_product();
+                is_near &= lean <= LEAN;
+                DVec2::ZERO
+            } else {
+                let bend = radii.min_element().powi(2) / radii.max_element() * squeeze;
+                is_near &= bend >= least_bend;
+                radii
+            }
+        });
+
+        let shift = dvec2(transform.w_axis.x, transform.w_axis.y);
+        let centre = bounds.center();
+        let centre =
+            dvec2(axes[0].dot(shift), axes[1].dot(shift)) + dvec2(centre.x, centre.y) * pixels;
+        let half = 0.5 * size * (1.0 - left_out / size.element_product()).sqrt();
+        let (first, last) = (centre - half, centre + half);
+        let turn = 0.5 * (first + reach_first + last - reach_last);
+        let slot = Self {
+            first: first.as_vec2().to_array(),
+            last: last.as_vec2().to_array(),
+            radii_x: radii.map(|corner| corner.x as f32),
+            radii_y: radii.map(|corner| corner.y as f32),
+            axes: [
+                axes[0].x as f32,
+                axes[1].x as f32,
+                axes[0].y as f32,
+                axes[1].y as f32,
+            ],
+            turn: turn.as_vec2().to_array(),
+            kind: Self::ROUNDED
+                | if curve == Corners::Superellipse {
+                    Self::SUPERELLIPSE
+                } else {
+                    0
+                }
+                | if hard { Self::HARD } else { 0 },
+            folded_mode: 0,
+        };
+        let finite = slot
+            .first
+            .iter()
+            .chain(&slot.last)
+            .all(|side| side.is_finite());
+        finite.then_some(FittedSlot { slot, is_near })
+    }
+
+    /// Whether this is [`Self::NONE`], whatever blend mode it holds.
+    #[inline]
+    pub(crate) const fn is_none(&self) -> bool {
+        self.kind == 0
+    }
+
+    /// The coordinates of the left side and the top, in which two shapes that
+    /// differ in their place alone differ.
+    #[inline]
+    pub(crate) const fn first_sides(&self) -> [f32; 2] {
+        self.first
+    }
+
+    /// The box of a slot whose axes are the screen's, in root pixels.
+    #[cfg(test)]
+    pub(crate) fn upright_box(&self) -> Rect<f64> {
+        assert_eq!(self.axes, [1.0, 0.0, 0.0, 1.0], "an upright slot");
+        let [left, top] = self.first.map(f64::from);
+        let [right, bottom] = self.last.map(f64::from);
+        Rect::from_ltrb(left, top, right, bottom)
+    }
+
+    /// This slot for a batch drawn with `key`, whose folded pipeline reads the
+    /// mode from it. A key that folds nothing leaves the slot as it is, so an
+    /// unclipped batch of it shares the unclipped bind group.
+    #[must_use]
+    pub(crate) fn for_key(mut self, key: crate::shaders::keys::PipelineKey) -> Self {
+        if key.is_alpha_blended() {
+            self.folded_mode = crate::shaders::keys::folded_mode_number(key.blend_mode());
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A slot holds a box a shader can measure: one whose sides squared stay
+    /// within an `f32`, and one with an area. A mask answers for the rest, with
+    /// a typed refusal where they pass its limit.
+    ///
+    /// Red-check: with the bound left out, the boxes of 10^19 and of 10^39
+    /// have a slot, the second of infinite sides.
+    #[test]
+    fn a_slot_holds_no_box_its_shader_cannot_measure() {
+        for (side, held) in [
+            (0.0, false),
+            (1.0e-30, true),
+            (4.0e18, true),
+            (1.0e19, false),
+            (1.0e39, false),
+        ] {
+            let bounds = Rect::from_ltrb(-side / 2.0, -side / 2.0, side / 2.0, side / 2.0);
+            for corner in [
+                Radius::circular(side / 4.0),
+                Radius::elliptical(side / 2.0, side / 4.0),
+            ] {
+                let rrect = RRect::from_rect_and_radius(bounds, corner);
+                let slot = ClipSlot::rrect(rrect, &DMat4::IDENTITY, false);
+                assert_eq!(slot.is_some(), held, "a rounded rectangle of {side}");
+                let rse =
+                    RSuperellipse::from_rect_and_corners(bounds, corner, corner, corner, corner);
+                let slot = ClipSlot::rsuperellipse(rse, &DMat4::IDENTITY, false);
+                assert_eq!(slot.is_some(), held, "a superellipse of {side}");
+            }
+        }
+    }
+}

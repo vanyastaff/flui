@@ -61,13 +61,6 @@ pub(crate) struct AdvancedBlendOp<'a> {
     ///
     /// Pass `[1.0, 1.0]` for a full-viewport foreground (identity).
     pub(crate) src_uv_max: [f32; 2],
-    /// A hard rectangular clip, in its own local space, that the composite
-    /// leaves the destination alone outside: the bounds of a rotated or
-    /// skewed layer, whose `device_bounds` are their bounding box. Its corner
-    /// radii and its `kind` lanes are not read, so only the clip
-    /// `FramePainter::composite_clip` builds from a layer's bounds belongs
-    /// here. `None` for no clip.
-    pub(crate) clip: Option<crate::record::state_stack::ResolvedClip>,
     /// Whether `foreground` is a coverage mask `(c, c, c, c)` (`PathShadowOp`)
     /// rather than a layer, so destination-replacing and saturating Porter-Duff
     /// modes feather by `c` instead of replacing transparent texels across the
@@ -212,12 +205,6 @@ pub(crate) fn flush_advanced_layer(
         op.device_bounds.right() - x,
         op.device_bounds.bottom() - y,
     );
-    if let Some(clip) = &mut op.clip {
-        clip.device_to_local[4] +=
-            clip.device_to_local[0] * x as f32 + clip.device_to_local[2] * y as f32;
-        clip.device_to_local[5] +=
-            clip.device_to_local[1] * x as f32 + clip.device_to_local[3] * y as f32;
-    }
     // Step 1: copy backdrop region.
     let Some(backdrop) = copy_backdrop_region(
         surface_texture,
@@ -239,14 +226,6 @@ pub(crate) fn flush_advanced_layer(
     let (copy_origin_x, copy_origin_y) = backdrop.copy_origin;
     let (copy_extent_w, copy_extent_h) = backdrop.copy_extent;
     let (vp_w, vp_h) = viewport_size;
-    // A zero-size rectangle is the shader's "no clip".
-    let (clip_rect, clip_inv, clip_origin) =
-        op.clip
-            .map_or(([0.0; 4], [1.0, 0.0, 0.0, 1.0], [0.0; 2]), |clip| {
-                let [left, top, width, height, ..] = clip.rrect;
-                let [m0, m1, m2, m3, tx, ty] = clip.device_to_local;
-                ([left, top, width, height], [m0, m1, m2, m3], [tx, ty])
-            });
 
     // The generated `BlendUniforms::new` zero-fills the WGSL alignment padding
     // (`_pad0`); fields are passed in WGSL declaration order minus the pad.
@@ -267,9 +246,6 @@ pub(crate) fn flush_advanced_layer(
         encoded_mode,
         op.src_uv_min,
         op.src_uv_max,
-        clip_rect,
-        clip_inv,
-        clip_origin,
     );
 
     let uniform_slice = resources.uniform_pool_mut().alloc(cast_slice(&[uniforms]));
@@ -759,7 +735,6 @@ mod synthetic_op_tests {
                     // Full-viewport foreground: identity UV remap.
                     src_uv_min: [0.0, 0.0],
                     src_uv_max: [1.0, 1.0],
-                    clip: None,
                     foreground_is_coverage: false,
                 };
 

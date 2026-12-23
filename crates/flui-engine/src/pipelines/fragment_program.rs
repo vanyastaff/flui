@@ -279,7 +279,6 @@ impl FragmentProgramPipelines {
         gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         viewport_layout: &wgpu::BindGroupLayout,
-        clip_table_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         let device = gpu.device();
 
@@ -325,11 +324,7 @@ impl FragmentProgramPipelines {
         let image_shader_pipe_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("FLUI ImageShader Pipeline Layout"),
-                bind_group_layouts: &[
-                    Some(viewport_layout),
-                    Some(&image_shader_layout),
-                    Some(clip_table_layout),
-                ],
+                bind_group_layouts: &[Some(viewport_layout), Some(&image_shader_layout)],
                 immediate_size: 0,
             });
 
@@ -400,11 +395,7 @@ impl FragmentProgramPipelines {
 
         let host_pipe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("FLUI FragmentProgram Pipeline Layout"),
-            bind_group_layouts: &[
-                Some(viewport_layout),
-                Some(&host_layout),
-                Some(clip_table_layout),
-            ],
+            bind_group_layouts: &[Some(viewport_layout), Some(&host_layout)],
             immediate_size: 0,
         });
 
@@ -937,7 +928,6 @@ mod tests {
             gpu,
             wgpu::TextureFormat::Rgba8Unorm,
             set.viewport_bind_group_layout(),
-            &set.clip_table_bind_group_layout,
         );
         // From here the cache is asked as a frame asks it.
         let builds = Cell::new(0);

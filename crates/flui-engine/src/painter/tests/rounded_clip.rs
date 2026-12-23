@@ -14,14 +14,12 @@ use flui_painting::{
 /// corners their contours have, at a ratio of 1 and of 2, antialiased and
 /// hard. Their runs do not overlap, so the frame takes the early-Z path
 /// (ADR-0427 §3), where a run under one rounded link is clipped by the slot
-/// its instances name and reads no mask. The slot holds every rounded
-/// rectangle with area (`clip_geometry::rrect_slot`): circular corners no
-/// wider than half the shorter side as circles, and any other corners,
-/// elliptical ones up to 31:1 included, through the corner field.
+/// its instances name and reads no mask. The slot holds circular and
+/// elliptical corners alike; corners that bend to less than half a pixel are
+/// nearer a mask.
 ///
-/// Red-check: with a slot laid out for every rounded rectangle, an elliptical
-/// corner as a circle of its longer radius, the elliptical rows are cut as
-/// that circle: pixel (23, 5) of the first is 0 where the contour has 52.
+/// Red-check: with an elliptical corner laid out as a circle of its longer
+/// radius, the elliptical rows are cut as that circle.
 #[test]
 fn several_rounded_clips_in_a_frame_cut_at_their_own_corners() {
     const CARDS: [Rect<f64>; 3] = [
@@ -31,7 +29,7 @@ fn several_rounded_clips_in_a_frame_cut_at_their_own_corners() {
     ];
     const SIZE: (u32, u32) = (400, 300);
     let all = |corner: Radius<f64>| [corner; 4];
-    // The corners, and whether the slot holds them.
+    // The corners, and whether the slot is near them.
     let rows: [(&str, [Radius<f64>; 4], bool); 7] = [
         ("circular corners", all(Radius::circular(14.0)), true),
         (
@@ -68,7 +66,7 @@ fn several_rounded_clips_in_a_frame_cut_at_their_own_corners() {
                 Radius::elliptical(30.0, 2.5),
                 Radius::elliptical(20.0, 1.0),
             ],
-            true,
+            false,
         ),
         (
             "one corner wider than half the shorter side",
@@ -363,25 +361,27 @@ fn a_slot_gives_a_pixel_the_area_a_side_leaves_of_it() {
 }
 
 /// A slot is near the area of its shape at a corner of any radius and kind,
-/// turned, stretched or skewed, and where the whole shape is within a pixel:
-/// the levels ADR-0489 gives beside a mask's.
+/// turned, stretched or skewed, where a corner is as wide as its box, and
+/// where the whole shape is within a pixel: the levels ADR-0489 gives beside a
+/// mask's. A shape the slot is not near takes a mask.
 ///
-/// Red-check: with one side a pixel in place of one a quarter
-/// (`clipShapeArea`), 16 of the 18 rows are off, a skewed square corner by 33
-/// levels; without the bound of the four sides, a band 0.3 wide is 26 off and a
-/// square corner 15; with the pixels level with a corner taken as inside, each
-/// row of a radius of 2 and more keeps its corners.
+/// Red-check: without the sliver between the tangent and the curve
+/// (`clipShapeCoverage`), radius 1 is 20 levels off; without the opposite
+/// sides, a quarter circle is 128; with every corner drawn by its curve
+/// (`Corners::least_bend` of zero), a superellipse of radius 0.5 is 59; with
+/// the box as large beside corners drawn square, a circle 1.1 across is 32.
 #[test]
 fn a_slot_is_near_the_area_of_its_shape_at_a_corner() {
     const SIZE: u32 = 64;
     const SAMPLES: u32 = 64;
     struct Shape {
         half: (f64, f64),
-        corner: (f64, f64),
+        /// Clockwise from the top left.
+        corners: [(f64, f64); 4],
         superellipse: bool,
         /// What places it before it is turned.
         map: Matrix4,
-        /// The masks its frame takes: none where the slot is the nearer.
+        /// The masks its frame takes: none where the slot is near.
         masks: u64,
         /// How many levels a pixel may be off, two of them for the samples of
         /// the area compared with.
@@ -389,7 +389,7 @@ fn a_slot_is_near_the_area_of_its_shape_at_a_corner() {
     }
     let shape = |half: (f64, f64), radius: f64, within: f64| Shape {
         half,
-        corner: (radius, radius),
+        corners: [(radius, radius); 4],
         superellipse: false,
         map: Matrix4::identity(),
         masks: 0,
@@ -401,86 +401,106 @@ fn a_slot_is_near_the_area_of_its_shape_at_a_corner() {
         ..card(radius, within)
     };
     let mapped = |shape: Shape, map: Matrix4| Shape { map, ..shape };
-    let skewed = || Matrix4::skew_2d(std::f64::consts::FRAC_PI_4, 0.0);
+    // A mask samples a side to within 16 levels, and a shape within a pixel
+    // less closely.
+    let masked = |shape: Shape| Shape {
+        masks: 1,
+        within: 18.0,
+        ..shape
+    };
+    let skewed = |by: f64| Matrix4::skew_2d(by.atan(), 0.0);
+    let stretched = |by: f64| Matrix4::scaling(by, 1.0, 1.0);
     let rows = [
-        ("a square corner", card(0.0, 4.0)),
-        ("radius 0.5", card(0.5, 9.0)),
-        ("radius 1", card(1.0, 6.0)),
-        ("radius 2", card(2.0, 4.0)),
+        ("a square corner", card(0.0, 8.0)),
+        ("radius 0.5", card(0.5, 20.0)),
+        ("radius 0.6", card(0.6, 15.0)),
+        ("radius 1", card(1.0, 10.0)),
+        ("radius 2", card(2.0, 5.0)),
         ("radius 4", card(4.0, 4.0)),
-        ("radius 9", card(9.0, 4.0)),
-        ("a superellipse of radius 0.5", squircle(0.5, 8.0)),
-        ("a superellipse of radius 1", squircle(1.0, 8.0)),
-        ("a superellipse of radius 9", squircle(9.0, 4.0)),
+        ("radius 9", card(9.0, 3.0)),
+        ("a superellipse of radius 0.5", squircle(0.5, 10.0)),
+        ("a superellipse of radius 1", squircle(1.0, 22.0)),
+        ("a superellipse of radius 2", squircle(2.0, 12.0)),
+        ("a superellipse of radius 9", squircle(9.0, 3.0)),
+        (
+            "an elliptical corner of 8 by 3",
+            Shape {
+                corners: [(8.0, 3.0); 4],
+                ..card(0.0, 9.0)
+            },
+        ),
         (
             "an elliptical corner of 8 by 2",
+            masked(Shape {
+                corners: [(8.0, 2.0); 4],
+                ..card(0.0, 0.0)
+            }),
+        ),
+        (
+            "a quarter circle",
             Shape {
-                corner: (8.0, 2.0),
-                ..card(0.0, 6.0)
+                corners: [(18.0, 18.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)],
+                ..shape((9.0, 9.0), 0.0, 13.0)
             },
+        ),
+        (
+            "two opposite corners past each other",
+            masked(Shape {
+                corners: [(16.0, 16.0), (0.0, 0.0), (16.0, 16.0), (0.0, 0.0)],
+                ..card(0.0, 0.0)
+            }),
+        ),
+        (
+            "radius 4 stretched five times",
+            mapped(shape((5.0, 9.0), 4.0, 13.0), stretched(5.0)),
         ),
         (
             "radius 2 stretched five times",
-            mapped(shape((5.0, 9.0), 2.0, 9.0), Matrix4::scaling(5.0, 1.0, 1.0)),
+            masked(mapped(shape((5.0, 9.0), 2.0, 0.0), stretched(5.0))),
         ),
         (
-            "a superellipse of radius 2 stretched five times",
-            mapped(
-                Shape {
-                    superellipse: true,
-                    ..shape((5.0, 9.0), 2.0, 9.0)
-                },
-                Matrix4::scaling(5.0, 1.0, 1.0),
-            ),
+            "a square corner that leans by a tenth",
+            mapped(card(0.0, 9.0), skewed(0.1)),
         ),
-        ("a skewed square corner", mapped(card(0.0, 9.0), skewed())),
+        (
+            "a skewed square corner",
+            masked(mapped(card(0.0, 0.0), skewed(1.0))),
+        ),
         (
             "a skewed corner of radius 4",
-            mapped(card(4.0, 6.0), skewed()),
+            mapped(card(4.0, 10.0), skewed(1.0)),
         ),
         (
             "a corner of radius 4 skewed twice",
-            Shape {
-                masks: 1,
-                ..mapped(card(4.0, 32.0), Matrix4::skew_2d(2.0_f64.atan(), 0.0))
-            },
-        ),
-        (
-            "radius 1 stretched four and a half times",
-            mapped(
-                shape((5.0, 9.0), 1.0, 20.0),
-                Matrix4::scaling(4.5, 1.0, 1.0),
-            ),
+            masked(mapped(card(4.0, 0.0), skewed(2.0))),
         ),
         (
             "a card squeezed to a pixel",
-            Shape {
-                masks: 1,
-                ..mapped(
-                    shape((24.0, 20.0), 12.0, 32.0),
-                    Matrix4::scaling(1.0, 0.025, 1.0),
-                )
-            },
+            masked(mapped(
+                shape((24.0, 20.0), 12.0, 0.0),
+                Matrix4::scaling(1.0, 0.025, 1.0),
+            )),
         ),
         (
             "a circle squeezed to a pixel",
             Shape {
-                masks: 1,
-                ..mapped(
-                    shape((24.0, 24.0), 24.0, 32.0),
-                    Matrix4::scaling(0.02, 1.0, 1.0),
-                )
+                within: 26.0,
+                ..masked(mapped(shape((24.0, 24.0), 24.0, 0.0), stretched(0.02)))
             },
         ),
-        ("a circle 0.6 across", shape((0.3, 0.3), 0.3, 21.0)),
-        ("a circle 2 across", shape((1.0, 1.0), 1.0, 6.0)),
-        ("a pill 0.8 wide", shape((0.4, 12.0), 0.4, 13.0)),
-        ("a band 0.3 wide", shape((0.15, 12.0), 0.0, 5.0)),
+        ("a circle 0.6 across", shape((0.3, 0.3), 0.3, 14.0)),
+        ("a circle 1.1 across", shape((0.55, 0.55), 0.55, 17.0)),
+        ("a circle 2 across", shape((1.0, 1.0), 1.0, 12.0)),
+        ("a pill 0.8 wide", shape((0.4, 12.0), 0.4, 16.0)),
+        ("a band 0.3 wide", shape((0.15, 12.0), 0.0, 18.0)),
     ];
     let mut stage = Stage::new((SIZE, SIZE));
     let mut off = Vec::new();
     for (what, row) in rows {
-        let (half, corner) = (row.half, row.corner);
+        let (half, corners) = (row.half, row.corners);
+        let widest = corners
+            .iter()
+            .fold((0.0_f64, 0.0_f64), |a, b| (a.0.max(b.0), a.1.max(b.1)));
         let mut worst = (0.0, String::new());
         for (angle, at) in [
             (-1e-3_f64, (32.25, 31.6)),
@@ -498,17 +518,15 @@ fn a_slot_is_near_the_area_of_its_shape_at_a_corner() {
                 .frame(|painter| {
                     // A moving frame fits nothing to the device grid.
                     painter.state.concat(&place, flui_layer::Motion::Moving);
+                    let [tl, tr, br, bl] = corners.map(|(x, y)| Radius::elliptical(x, y));
                     if row.superellipse {
-                        let corner = Radius::elliptical(corner.0, corner.1);
                         painter.clip_rsuperellipse(
-                            RSuperellipse::from_rect_and_corners(
-                                bounds, corner, corner, corner, corner,
-                            ),
+                            RSuperellipse::from_rect_and_corners(bounds, tl, tr, br, bl),
                             Clip::AntiAlias,
                         );
                     } else {
                         painter.clip_rrect(
-                            RRect::from_rect_elliptical(bounds, corner.0, corner.1),
+                            RRect::from_rect_and_corners(bounds, tl, tr, br, bl),
                             Clip::AntiAlias,
                         );
                     }
@@ -536,13 +554,19 @@ fn a_slot_is_near_the_area_of_its_shape_at_a_corner() {
             let power = if row.superellipse { 4 } else { 2 };
             let inside = |(x, y): (f64, f64)| {
                 let (x, y) = back.transform_point(x, y);
-                let past = (x.abs() - half.0, y.abs() - half.1);
-                let into = (past.0 + corner.0, past.1 + corner.1);
-                past.0 <= 0.0
-                    && past.1 <= 0.0
-                    && (into.0 <= 0.0
-                        || into.1 <= 0.0
-                        || (into.0 / corner.0).powi(power) + (into.1 / corner.1).powi(power) <= 1.0)
+                let signs = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+                x.abs() <= half.0
+                    && y.abs() <= half.1
+                    && std::iter::zip(corners, signs).all(|(corner, sign)| {
+                        let into = (
+                            sign.0 * x - half.0 + corner.0,
+                            sign.1 * y - half.1 + corner.1,
+                        );
+                        into.0 <= 0.0
+                            || into.1 <= 0.0
+                            || (into.0 / corner.0).powi(power) + (into.1 / corner.1).powi(power)
+                                <= 1.0
+                    })
             };
             for index in 0..(SIZE * SIZE) as usize {
                 let (x, y) = (
@@ -555,7 +579,7 @@ fn a_slot_is_near_the_area_of_its_shape_at_a_corner() {
                     0.0
                 } else if past.0 <= -reach.0
                     && past.1 <= -reach.1
-                    && (past.0 <= -reach.0 - corner.0 || past.1 <= -reach.1 - corner.1)
+                    && (past.0 <= -reach.0 - widest.0 || past.1 <= -reach.1 - widest.1)
                 {
                     255.0
                 } else {
@@ -773,17 +797,17 @@ fn a_rounded_clip_of_any_size_cuts_where_its_corners_are() {
 /// A draw of any kind under one rounded clip is cut at the clip's contour, at
 /// rest and turned, alone in its frame and beside two more clips, and in a
 /// viewport that cuts the card by a rectangle on whole pixels. Where the slot
-/// a draw carries is the shape, the draw is cut by it and no mask is
-/// resolved, whatever its kind; a superellipse of elliptical corners has no
-/// slot and a turned viewport is no scissor, so each of those takes one mask
+/// a draw carries is near the shape, the draw is cut by it and no mask is
+/// resolved, whatever its kind; a corner ten times longer than wide is no
+/// slot's and a turned viewport is no scissor, so each of those takes one mask
 /// a card.
 ///
 /// A turned frame fits nothing to the device grid, and at rest the cards lie
 /// on it, so the contour stands where the clip does (ADR-0425 §4).
 ///
 /// Red-check: with every rounded clip left to a mask, each slot row counts a
-/// mask a card; with a slot laid out for every rounded superellipse, the
-/// elliptical one is cut at circular corners; with the slot of a draw left
+/// mask a card; with an elliptical corner laid out as a circle of its longer
+/// radius, the elliptical ones are cut as circles; with the slot of a draw left
 /// out (`clip_id` of zero), its card keeps its corners.
 #[test]
 fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
@@ -918,11 +942,18 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
             crate::record::clip_chain::ClipOp::Intersect,
         );
     };
+    let long = |card| RRect::from_rect_elliptical(card, 30.0, 3.0);
     // The clip, whether a slot holds it at rest and turned, and its contour.
-    let clips: [(&str, [bool; 2], ClipTo<'_>, ClipTo<'_>); 4] = [
+    let clips: [(&str, [bool; 2], ClipTo<'_>, ClipTo<'_>); 5] = [
+        (
+            "a rounded rectangle of corners ten times longer than wide",
+            [false, false],
+            &|painter, card| painter.clip_rrect(long(card), Clip::AntiAlias),
+            &|painter, card| contour(painter, Path::from_rrect(long(card))),
+        ),
         (
             "a rounded superellipse of elliptical corners",
-            [false, false],
+            [true, true],
             &|painter, card| painter.clip_rsuperellipse(squircle(card, CORNER), Clip::AntiAlias),
             &|painter, card| contour(painter, Path::from_rsuperellipse(squircle(card, CORNER))),
         ),
