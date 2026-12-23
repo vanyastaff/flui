@@ -92,22 +92,17 @@ impl SemanticsOwner {
         })
     }
 
-    /// Whether `element` is shown in the published tree: the `visible` fact of
-    /// [`Self::actionability_wire`], with no hit-test. `false` before the first
-    /// assembly and on a tree that breaks AccessKit's contract.
-    pub(super) fn is_shown(&self, element: ElementRef, placement: Placement) -> bool {
-        self.with_published(|state, _| {
-            let hit_rects = hit_rects_of(self, element);
-            Facts::read(
-                state,
-                self.device_pixel_ratio(),
-                element,
-                placement,
-                hit_rects.as_deref(),
-            )
-            .visible
-        })
-        .unwrap_or(false)
+    /// Whether `element` is shown in `state`, this owner's published tree: the `visible` fact of
+    /// [`Self::actionability_wire`], with no hit-test.
+    pub(super) fn is_shown(
+        &self,
+        state: &TreeState,
+        element: ElementRef,
+        placement: Placement,
+    ) -> bool {
+        let hit_rects = hit_rects_of(self, element);
+        let ratio = self.device_pixel_ratio();
+        Facts::read(state, ratio, element, placement, hit_rects.as_deref()).visible
     }
 
     /// The facts about `element` that decide whether input can reach it, and

@@ -81,6 +81,10 @@ path = "tests/main.rs"
 name = "publish_cost"
 harness = false
 
+[[bench]]
+name = "agent_read"
+harness = false
+
 [package.metadata.flui]
 tier = "S"
 tier-kind = "internal"
