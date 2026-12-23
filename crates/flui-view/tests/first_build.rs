@@ -173,6 +173,12 @@ pub(crate) struct Channel {
 }
 
 impl Channel {
+    /// The first value again, with nobody listening.
+    pub(crate) fn reset(&self) {
+        self.value.set(0);
+        self.listeners.borrow_mut().clear();
+    }
+
     pub(crate) fn raise(&self) {
         self.value.set(self.value.get() + 1);
         for listener in &*self.listeners.borrow() {
@@ -744,11 +750,15 @@ fn an_error_view_that_fails_too_leaves_its_place_to_the_child() {
 }
 
 /// A component that cannot take a view with another value.
-#[derive(Clone)]
-struct KeepsValue(u32);
+#[derive(Clone, Default)]
+pub(crate) struct KeepsValue {
+    pub(crate) value: u32,
+    /// Set as it fails.
+    pub(crate) failed: Arc<AtomicBool>,
+}
 
 /// The state of a [`KeepsValue`].
-struct Keeping;
+pub(crate) struct Keeping;
 
 impl StatefulView for KeepsValue {
     type State = Keeping;
@@ -760,7 +770,10 @@ impl StatefulView for KeepsValue {
 
 impl ViewState<KeepsValue> for Keeping {
     fn did_update_view(&mut self, old: &KeepsValue, new: &KeepsValue) {
-        assert_eq!(old.0, new.0, "the state cannot take the view");
+        if old.value != new.value {
+            new.failed.store(true, Ordering::Relaxed);
+            panic!("the state cannot take the view");
+        }
     }
 
     fn build(&self, _view: &KeepsValue, _ctx: &dyn BuildContext) -> impl IntoView {
@@ -826,7 +839,13 @@ fn an_error_view_that_fails_in_a_later_drain_leaves_its_place_to_the_child() {
 
     let error_views: [flui_view::ErrorViewBuilder; 3] = [
         |_| ShowsOneValue.boxed(),
-        |_| switches(KeepsValue(0), KeepsValue(1)),
+        |_| {
+            let another = KeepsValue {
+                value: 1,
+                ..KeepsValue::default()
+            };
+            switches(KeepsValue::default(), another)
+        },
         |_| {
             let fails = FailsToMount {
                 fails: Rc::new(Cell::new(true)),
@@ -838,10 +857,7 @@ fn an_error_view_that_fails_in_a_later_drain_leaves_its_place_to_the_child() {
         },
     ];
     for error_view in error_views {
-        SHOWN.with(|shown| {
-            shown.value.set(0);
-            shown.listeners.borrow_mut().clear();
-        });
+        SHOWN.with(|shown| shown.reset());
         let child_fails = Rc::new(Cell::new(true));
         let log = BuildLog::default();
         let mut trees = Trees::new();

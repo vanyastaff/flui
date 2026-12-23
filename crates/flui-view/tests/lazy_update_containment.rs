@@ -185,7 +185,7 @@ pub(crate) struct LazyList {
     pub(crate) tree: ElementTree,
     root: ElementId,
     /// The host of the first list, whose residents the delegate returns.
-    host: ElementId,
+    pub(crate) host: ElementId,
 }
 
 impl LazyList {
