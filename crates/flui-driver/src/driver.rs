@@ -45,6 +45,10 @@ const SOCKET_MARGIN: Duration = Duration::from_secs(10);
 /// The agent's reply bound (`Limits::reply_timeout` of the app's agent).
 const AGENT_REPLY: Duration = Duration::from_secs(5);
 
+/// How long the run that started an app may hold a call past serving it: a build of a workspace
+/// whose dependencies changed takes minutes.
+const RUN_HOLDS: Duration = Duration::from_mins(10);
+
 /// How long an action may take to find its element actionable, and an expectation to hold, when
 /// the call names no timeout.
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -84,6 +88,8 @@ pub struct Driver {
     trace: Option<TraceWriter>,
     /// How deep the call being run is in commands: only the outermost is a trace's command.
     command_depth: u32,
+    /// Whether a sink takes the events, so none reaches this session.
+    has_sink: bool,
     /// Events a trace took from the connection that are the caller's to take.
     kept_events: Events,
     /// The window the driver drives as a [`flui_protocol::client::Connection`], resolved at the
@@ -187,6 +193,7 @@ impl Driver {
             ClientRole::Driver,
             launch.connect_timeout(),
             &mut || process.is_running(),
+            None,
         );
         match connected {
             Ok((connection, hello)) => Ok(Self::new(
@@ -231,7 +238,7 @@ impl Driver {
         token: &str,
         wait: Duration,
     ) -> Result<Self> {
-        Self::over_socket(endpoint, token, ClientRole::Driver, wait)
+        Self::over_socket(endpoint, token, ClientRole::Driver, wait, None)
     }
 
     /// Connect to an app already running with its agent at `endpoint`, presenting `token`, as an
@@ -247,7 +254,37 @@ impl Driver {
         token: &str,
         wait: Duration,
     ) -> Result<Self> {
-        Self::over_socket(endpoint, token, ClientRole::Observer, wait)
+        Self::over_socket(endpoint, token, ClientRole::Observer, wait, None)
+    }
+
+    /// As [`Self::observe`], handing each event the app sends to `sink` as it comes, on the
+    /// connection's own thread: none waits for the caller, so none is dropped for want of room, and
+    /// an answer that reaches the caller finds every event the app sent before it with `sink`.
+    ///
+    /// A sink that blocks stops the reading, and the app then holds what it may leave unread. It
+    /// must not wait for a call of this session. One that panics loses the event it held, which
+    /// [`Self::take_events`] counts, and is handed the next. It is dropped once the conversation
+    /// ended, after the last event.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::observe`].
+    #[cfg(any(unix, windows))]
+    pub fn observe_events(
+        endpoint: &crate::connection::socket::Endpoint,
+        token: &str,
+        wait: Duration,
+        sink: impl FnMut(Event) + Send + 'static,
+    ) -> Result<Self> {
+        let mut session = Self::over_socket(
+            endpoint,
+            token,
+            ClientRole::Observer,
+            wait,
+            Some(Box::new(sink)),
+        )?;
+        session.has_sink = true;
+        Ok(session)
     }
 
     #[cfg(any(unix, windows))]
@@ -256,6 +293,7 @@ impl Driver {
         token: &str,
         role: ClientRole,
         wait: Duration,
+        sink: Option<crate::connection::EventSink>,
     ) -> Result<Self> {
         let (connection, hello) = crate::connection::socket::SocketConnection::connect(
             endpoint,
@@ -263,6 +301,7 @@ impl Driver {
             role,
             wait,
             &mut || true,
+            sink,
         )?;
         Ok(Self::new(
             Box::new(connection),
@@ -298,6 +337,7 @@ impl Driver {
             timeout: DEFAULT_TIMEOUT,
             trace: None,
             command_depth: 0,
+            has_sink: false,
             kept_events: Events::default(),
             connection_window: None,
             window_wait: Duration::ZERO,
@@ -400,7 +440,13 @@ impl Driver {
     /// Whether the conversation with the app still goes on, as far as is known without asking the
     /// app: false once the app closed it or went, and a call then fails before anything is sent.
     pub fn is_connected(&mut self) -> bool {
-        self.connection.is_open()
+        self.connection.ended().is_none()
+    }
+
+    /// Why the conversation with the app ended, once [`Self::is_connected`] is false.
+    pub fn ended(&mut self) -> Option<Error> {
+        let why = self.connection.ended()?;
+        Some(self.with_exit(Error::process_gone(why, None)))
     }
 
     /// The process id of a launched app.
@@ -542,6 +588,11 @@ impl Driver {
                 self.agent_reply(row.name, repeats, params, holds)
             }
             ServedBy::Driver => crate::compose::call(self, row.name, params).map(Reply::from),
+            // The run that started the app speaks the same conversation at an endpoint of its own.
+            ServedBy::Supervisor if self.serves(row.name) => {
+                let repeats = crate::connection::call_repeats(row.name, &params);
+                self.agent_reply(row.name, repeats, params, RUN_HOLDS)
+            }
             ServedBy::Supervisor => Err(Error::not_supported(
                 row.name,
                 format!(
@@ -709,7 +760,8 @@ impl Driver {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidArgument`] when a trace is being recorded already, or the directory holds
+    /// [`Error::InvalidArgument`] when a trace is being recorded already, a sink takes the session's
+    /// events ([`Self::observe_events`]), or the directory holds
     /// one; [`Error::Io`] when it cannot be written; the app's refusal of its recording.
     pub fn start_trace(&mut self, options: TraceOptions) -> Result<()> {
         use flui_protocol::record::{RecordLayer, RecordParams};
@@ -717,6 +769,12 @@ impl Driver {
         if self.trace.is_some() {
             return Err(Error::invalid_argument(
                 "a trace is being recorded already: finish it first",
+            ));
+        }
+        if self.has_sink {
+            return Err(Error::invalid_argument(
+                "this session's events go to the sink it was made with, and a trace's rows are \
+                 events: record it on a session of its own",
             ));
         }
         let placement = self

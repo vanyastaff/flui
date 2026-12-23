@@ -26,6 +26,11 @@
 //!   over every complete line it read, and those the stream has ready up to [`INCOMING_BYTES`] bytes
 //!   more, before why it ended, which names what was not handed over; a send that finds the
 //!   thread ended keeps the lines it reads off the channel to learn why.
+//! - **An event has one reader.** With a sink ([`EventSink`]) each event goes to it on the thread, in the
+//!   order the app sent it, before anything behind it is read: an answer that reaches the caller
+//!   finds every event sent before it with the sink. A sink that blocks stops the reading, so
+//!   the app's bound applies to it as to a caller. A sink that panics loses the event it held,
+//!   which is counted with the events dropped. Without a sink the caller takes them.
 //! - A call takes the first line that answers its id: a late answer to an earlier call that timed
 //!   out is passed over.
 
@@ -33,19 +38,22 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use flui_foundation::panic::catch;
 use flui_protocol::endpoint::{PollPace, PolledStream};
+use flui_protocol::envelope::ServerLine;
 use flui_protocol::events::Event;
 use flui_protocol::framing::{Frame, FrameReader, FramingError, MAX_PAYLOAD};
 use flui_protocol::session::{ClientRole, HelloReply};
 use interprocess::local_socket::Stream;
 use interprocess::local_socket::traits::Stream as _;
+use serde_json::Value;
 
-use super::{Call, Events, Heard, MAX_REPLY, PendingReply, Reply, Transport};
+use super::{Call, EventSink, Events, Heard, MAX_REPLY, PendingReply, Reply, Transport};
 use crate::error::{Error, Result};
 
 /// How long the hello's answer may take.
@@ -116,13 +124,14 @@ pub(crate) struct SocketConnection {
 impl SocketConnection {
     /// Connect to `endpoint` and present `token` in `role`, retrying a refused connection until
     /// `wait` has passed or `alive` says the app it waits for is gone: a launched app may still be
-    /// starting.
+    /// starting. Every event goes to `sink` when there is one.
     pub(crate) fn connect(
         endpoint: &Endpoint,
         token: &str,
         role: ClientRole,
         wait: Duration,
         alive: &mut dyn FnMut() -> bool,
+        sink: Option<EventSink>,
     ) -> Result<(Self, HelloReply)> {
         // A wait past what an `Instant` names waits for as long as the app lives.
         let deadline = Instant::now().checked_add(wait);
@@ -149,7 +158,7 @@ impl SocketConnection {
         };
         let io = thread::Builder::new()
             .name("flui-driver-connection".into())
-            .spawn(move || converse(&stream, &to_send, &caller))?;
+            .spawn(move || converse(&stream, &to_send, &caller, sink))?;
         let mut connection = Self {
             outgoing: Some(outgoing),
             incoming,
@@ -298,13 +307,15 @@ impl Transport for SocketConnection {
         }
     }
 
-    fn is_open(&mut self) -> bool {
+    fn ended(&mut self) -> Option<String> {
         self.keep_events();
-        self.broken.is_none()
+        self.broken.clone()
     }
 
     fn take_events(&mut self) -> (Vec<Event>, u64) {
         self.keep_events();
+        self.events
+            .count_dropped(self.caller.lost.swap(0, Ordering::AcqRel));
         self.events.take()
     }
 
@@ -476,6 +487,8 @@ struct CallerState {
     /// Whether the driver has left. The channel of lines says so too, but not to a thread that is
     /// writing one.
     left: AtomicBool,
+    /// How many events the sink lost by panicking over them.
+    lost: AtomicU64,
 }
 
 /// The thread's side of the hand-over: frames wait for the caller up to [`INCOMING_ROOM`] of them
@@ -534,10 +547,16 @@ fn frame_len(frame: &Frame) -> usize {
 
 /// The connection's thread: send what the driver hands over, hand over what the app sends, until
 /// the driver leaves or the conversation ends. See the [module docs](self).
-fn converse(stream: &Io, to_send: &mpsc::Receiver<Vec<u8>>, caller: &HandOver) {
+fn converse(
+    stream: &Io,
+    to_send: &mpsc::Receiver<Vec<u8>>,
+    caller: &HandOver,
+    sink: Option<EventSink>,
+) {
     let mut conversation = Conversation {
         stream,
         caller,
+        sink,
         reader: FrameReader::new(MAX_REPLY, MAX_PAYLOAD),
         chunk: vec![0_u8; 64 << 10],
         waiting: None,
@@ -556,6 +575,8 @@ fn converse(stream: &Io, to_send: &mpsc::Receiver<Vec<u8>>, caller: &HandOver) {
 struct Conversation<'a> {
     stream: &'a Io,
     caller: &'a HandOver,
+    /// Who takes the events, when it is not the caller.
+    sink: Option<EventSink>,
     reader: FrameReader,
     /// Where a read goes first.
     chunk: Vec<u8>,
@@ -651,13 +672,30 @@ impl Conversation<'_> {
         })
     }
 
+    /// `frame`, unless it is an event for the sink, which has it now.
+    fn past_sink(&mut self, frame: Frame) -> Option<Frame> {
+        let (Some(sink), Frame::Line(line)) = (&mut self.sink, &frame) else {
+            return Some(frame);
+        };
+        let Ok(ServerLine::Event(event)) = serde_json::from_slice::<ServerLine<Value>>(line) else {
+            return Some(frame);
+        };
+        if catch(|| sink(event)).is_err() {
+            self.caller.state.lost.fetch_add(1, Ordering::AcqRel);
+        }
+        None
+    }
+
     /// Hand over the whole frames, while the caller has room.
     fn hand_over(&mut self) -> std::result::Result<(), Stop> {
         loop {
             let frame = match self.waiting.take() {
                 Some(frame) => frame,
                 None => match self.reader.next_frame() {
-                    Ok(Some(frame)) => frame,
+                    Ok(Some(frame)) => match self.past_sink(frame) {
+                        Some(frame) => frame,
+                        None => continue,
+                    },
                     Ok(None) => return Ok(()),
                     Err(_) => return Err(Stop::Unframed),
                 },
@@ -688,7 +726,10 @@ impl Conversation<'_> {
             let frame = match self.waiting.take() {
                 Some(frame) => frame,
                 None => match self.reader.next_frame() {
-                    Ok(Some(frame)) => frame,
+                    Ok(Some(frame)) => match self.past_sink(frame) {
+                        Some(frame) => frame,
+                        None => continue,
+                    },
                     Ok(None) => {
                         // Once the bound is spent, one byte more tells whether the app sent
                         // anything past it.
@@ -740,8 +781,13 @@ impl Conversation<'_> {
     }
 }
 
-/// The endpoint's name for `address`, as the app binds it.
-pub(crate) fn local_name(address: &str) -> io::Result<interprocess::local_socket::Name<'_>> {
+/// The name of the local endpoint at `address`, for the side that binds it and the side that
+/// connects to it.
+///
+/// # Errors
+///
+/// `address` is no name of a local endpoint on this system.
+pub fn local_name(address: &str) -> io::Result<interprocess::local_socket::Name<'_>> {
     #[cfg(windows)]
     {
         use interprocess::local_socket::{GenericNamespaced, ToNsName as _};
@@ -981,7 +1027,7 @@ mod tests {
                 frames,
                 state: Arc::clone(&state),
             };
-            let thread = std::thread::spawn(move || converse(&stream, &to_send, &caller));
+            let thread = std::thread::spawn(move || converse(&stream, &to_send, &caller, None));
             let driver = Driver {
                 lines,
                 frames: incoming,

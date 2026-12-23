@@ -10,21 +10,15 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use flui_protocol::native_recording::{MAX_LINE_BYTES, MAX_RECORDING_BYTES, MAX_ROWS};
-use flui_protocol::session::ClientRole;
 use flui_protocol::{record::RecordLayer, record::RecordParams, tree::WindowId};
 
-use crate::agent::Credentials;
-use crate::agent::client::{Connection, Failure};
-use crate::agent::record::{Ending, RecordFailure, Recorded, record};
+use crate::agent::observe_app_events;
+use crate::agent::record::{Ending, RecordFailure, Recorded, Recording};
 use crate::error::{CliError, CliResult};
 use crate::ui;
 use flui_driver::trace::native::{FullBound, NativeFiles, WrittenStream};
-
-/// How long the command waits for the app to accept it: it may still be building.
-const CONNECT_WAIT: Duration = Duration::from_secs(10);
 
 /// What `flui record` was asked for.
 #[derive(Debug)]
@@ -58,19 +52,12 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
     if args.native.is_some() {
         params.layers.push(RecordLayer::Native);
     }
-    let credentials = Credentials::find(args.session.as_deref()).map_err(CliError::Missing)?;
-    let mut connection = Connection::connect(&credentials, ClientRole::Observer, CONNECT_WAIT)
-        .map_err(|why| {
-            CliError::Missing(format!(
-                "{why}. Is the app running? Start it with `flui run --agent`."
-            ))
-        })?;
 
     let to_stdout = args.output == Path::new("-");
     // Nothing is written until the app has started the recording: one it refuses leaves an
     // earlier recording of the name as it was.
-    let mut out: Box<dyn Write> = if to_stdout {
-        Box::new(io::stdout().lock())
+    let out: Box<dyn Write + Send> = if to_stdout {
+        Box::new(io::stdout())
     } else {
         Box::new(OnFirstWrite {
             path: args.output.clone(),
@@ -83,18 +70,16 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
         args.output.display().to_string()
     };
 
-    let mut native = args.native.map(NativeFiles::new);
+    let (recording, sink) = Recording::new(out, args.native.map(NativeFiles::new));
+    let mut app = observe_app_events(args.session.as_deref(), sink)?;
 
     let interrupted = crate::interrupt::listen();
     interrupted.store(false, Ordering::SeqCst);
     ui::step(format!("Recording to {shown}; Ctrl-C stops"))?;
-    let outcome = record(&mut connection, &params, &mut out, native.as_mut(), || {
-        interrupted.load(Ordering::SeqCst)
-    });
-    drop(out);
+    let outcome = recording.run(&mut app, params, || interrupted.load(Ordering::SeqCst));
     // What arrived of the native streams is written whichever way the recording ended, once
     // something of it was kept.
-    if let Some(native) = native
+    if let Some(native) = recording.into_native(app)
         && !matches!(
             outcome,
             Err(RecordFailure::Start(_) | RecordFailure::Create(_))
@@ -136,14 +121,12 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
             }
             Ok(())
         }
-        Err(RecordFailure::Start(failure)) => Err(CliError::Missing(format!(
-            "the app did not start a recording: {}",
-            describe(&failure)
+        Err(RecordFailure::Start(error)) => Err(CliError::Missing(format!(
+            "the app did not start a recording: {error}"
         ))),
         Err(RecordFailure::Broken { rows, why }) => Err(CliError::Missing(format!(
-            "the recording broke off after {rows} rows ({}); {shown} holds them but no end, \
-             so a replay refuses it",
-            describe(&why)
+            "the recording broke off after {rows} rows ({why}); {shown} holds them but no end, \
+             so a replay refuses it"
         ))),
         Err(RecordFailure::Create(error) | RecordFailure::Write(error)) => Err(CliError::context(
             error,
@@ -217,15 +200,4 @@ fn report_native(dir: &str, streams: &[WrittenStream]) -> CliResult<()> {
         }
     }
     Ok(())
-}
-
-/// `failure` as a sentence part.
-fn describe(failure: &Failure) -> String {
-    match failure {
-        Failure::Wire(error) => error
-            .get("message")
-            .and_then(serde_json::Value::as_str)
-            .map_or_else(|| error.to_string(), str::to_owned),
-        Failure::Transport(why) | Failure::Unsent(why) => why.clone(),
-    }
 }

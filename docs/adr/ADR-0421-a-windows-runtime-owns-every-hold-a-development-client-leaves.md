@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
-- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's)
+- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §8, the connection's sink: it takes an event, and one it loses is counted with the events dropped)
 - **Supersedes:** the sections §12 names, each for the clause it quotes there:
   [ADR-0238](ADR-0238-flui-driver-protocol.md) §5 and §9;
   [ADR-0239](ADR-0239-every-debug-app-hosts-the-driver-agent.md) §5's first sentence;
@@ -920,15 +920,15 @@ driver otherwise, calls once and exits; a driver refused `not_driver` exits 1 wi
   refused `invalid_argument`, unless the person started the server with `--keep-text`.
 - **The connection's sink.** `flui mcp`, `flui record`, `flui perf record` and `flui run`'s two
   reporters read through `flui-driver`'s connection, and `crates/flui-cli/src/agent/client.rs`
-  is deleted (§12). The connection takes its sink by value (`impl FnMut(Line) + Send`) and runs
-  it on the reading thread, contained, for each line that answers no request (an event, a
-  recording's row), before it reads the next line: a sink that blocks stops the reading, and
-  the app closes the conversation at its bound (§4). An answer goes to its request's slot, so a
-  caller waiting for a stop is answered however many rows arrive before it. A sink that panics
-  loses the line it held, counted in the connection's `lost_lines`, and the next line reaches
-  it. The adapter's sink is the file append above; `flui record`'s writes the row to its
-  output; a `Device` built with none keeps `Events`, the ring of 1024 that drops the oldest and
-  counts it. The front end keeps no line of its own.
+  is deleted (§12). The connection takes its sink by value (`impl FnMut(Event) + Send`) and runs
+  it on the reading thread, contained, for each event the app sends (a frame, a recording's
+  row), before it reads the next line: a sink that blocks stops the reading, and the app closes
+  the conversation at its bound (§4). An answer goes to its request's slot, so a caller waiting
+  for a stop is answered however many rows arrive before it. A sink that panics loses the event
+  it held, counted with the events dropped (`Driver::take_events`), and the next reaches it. The
+  adapter's sink is the file append above; `flui record`'s writes the row to its output, holding
+  a bounded number that come before the command has read the header; a `Device` built with none
+  keeps `Events`, the ring of 1024 that drops the oldest and counts it.
 - **A filter is refused when it can select nothing.** `events.subscribe` with a filter for an
   event sent unasked (`events.gap`, `recording.row`, `recording.native_line`) is
   `invalid_argument`, and for an event this build emits nowhere (`window.opened`,

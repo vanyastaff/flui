@@ -5,20 +5,14 @@
 use std::path::Path;
 use std::time::Duration;
 
-use flui_protocol::act::{Effect, EffectKind};
 use flui_protocol::error::{ErrorCode, ErrorObject, HandleKind, Retry};
 use flui_protocol::session::ClientRole;
 use serde_json::Value;
 
-use super::client::{Connection, Failure};
 use super::{Credentials, Endpoint};
 
 /// How long a call waits for the run's endpoint to accept it.
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
-
-/// How long a call may take before it times out: a build of a workspace whose dependencies
-/// changed can take minutes. A reload that times out may have run, and is not sent again.
-const ANSWER_WAIT: Duration = Duration::from_secs(600);
 
 /// Calls `method` of the run that started the app `session`, or discovery, names. The
 /// connection lasts for the call.
@@ -43,25 +37,15 @@ pub(crate) fn call(
         )));
     };
     credentials.endpoint = Endpoint::Local(run);
-    let mut connection = Connection::connect(&credentials, ClientRole::Driver, CONNECT_WAIT)
-        .map_err(|why| {
+    let mut run = credentials
+        .connect(ClientRole::Driver, CONNECT_WAIT)
+        .map_err(|error| {
             no_app(format!(
-                "{why}. Is the app running? Start it with `flui run --agent`."
+                "{error}. Is the app running? Start it with `flui run --agent`."
             ))
         })?;
-    let repeats = flui_driver::call_repeats(method, &params);
-    let answer = connection.request(method, params, ANSWER_WAIT);
-    answer.map_err(|failure| match failure {
-        Failure::Wire(error) => serde_json::from_value(error.clone())
-            .unwrap_or_else(|_| Box::new(ErrorObject::new(ErrorCode::Platform, error.to_string()))),
-        Failure::Unsent(why) => no_app(why),
-        Failure::Transport(why) if repeats => no_app(why),
-        Failure::Transport(why) => {
-            let mut error = no_app(format!("{why}; the run may have taken `{method}`"));
-            error.effect = Some(Effect::new(EffectKind::MayHaveRun));
-            error
-        }
-    })
+    run.call_value(method, params)
+        .map_err(|error| Box::new(error.to_wire()))
 }
 
 /// The answer to a call there is no app, or no run, to make it to.

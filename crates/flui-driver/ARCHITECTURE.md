@@ -49,6 +49,15 @@ app's trees, frames and input, and this crate composes that with what only the O
   `INCOMING_BYTES` past the failure and one more to learn whether anything followed, and why it
   ended names what it did not hand over (an unfinished last line, a line too long, what the app
   sent past the bound); a send that finds the thread ended keeps the lines it reads to learn why.
+- **An event goes to one reader.** `Driver::observe_events` gives the connection a sink, which its
+  thread runs on each event as it reads it, in the order the app sent them and contained: an
+  answer that reaches the caller finds every event sent before it with the sink, however many
+  there were, and nothing is kept for a caller that does not ask. A sink that blocks stops the
+  reading, so what the app may leave unread bounds it; a sink that panics loses the event it held,
+  which `Driver::take_events` counts; and the sink is dropped after the last event of the
+  conversation, which tells who waits on it that no more come (ADR-0421 §8). Without a sink the
+  connection keeps the newest `EVENT_ROOM` events for `take_events`. A trace is made of its
+  recording's events, so a session with a sink records none.
 - **A timed-out call is resent only when it repeats.** A call with no answer in its budget is
   `timeout`, with `may_have_run` and retry `never` for a call that does not repeat
   (`Method::repeats`, ADR-0421 §4: an act, a start, a stop), and retry `soon` for one that does
