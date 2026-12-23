@@ -7,7 +7,7 @@
 - `EventTime::now`, this reading of the event clock.
 - Win32 reports presentation from the DXGI frame statistics of the swap chain the renderer
   presents through, once per shown present and never measuring a period across a break in the
-  statistics; the native Wayland host from `wp_presentation_time`. The web and X11 answer
+  statistics; the native Wayland host from `wp_presentation_time`. The web answers
   `NotOnThisPlatform`; winit, AppKit, UIKit and Android `NotYetOnThisHost`.
 - `FrameClock::record_presentation` and `next_presentation_after` (`flui-scheduler`): a
   presentation's frame clock keeps the newest report, and a frame whose request names no present

@@ -39,9 +39,9 @@
 //! even value, `i64::MAX - 1`.
 //!
 //! A frame is answered once its handler has returned, which is when it has
-//! been handed to the GPU, not when it is shown: the X11 host hears no
-//! presentation (the Present extension tells the GPU driver's connection), and
-//! with a FIFO swap chain the driver presents at a later refresh.
+//! been handed to the GPU, not when it is shown, which the window hears later
+//! (`presented`): with a FIFO swap chain the driver presents at a later
+//! refresh.
 
 #![forbid(unsafe_code)]
 
