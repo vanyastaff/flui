@@ -2,6 +2,7 @@
 //! the answers each request gets once, and the threads that run them, which
 //! the last cases start for real.
 
+use crate::host::{MAX_TRANSFERS, MAX_WAITING_TRANSFERS, TRANSFER_TIMEOUT};
 use std::future::Future;
 use std::num::NonZeroU64;
 use std::pin::Pin;
@@ -14,10 +15,7 @@ use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex};
 use flui_foundation::{DataTransferId, generation::Generation};
 use flui_platform::transfer::data::{TransferError, TransferPayload, TransferRequest};
 
-use super::{
-    After, CANCEL_RETRY, MAX_READS, MAX_WAITING, Placed, READ_TIMEOUT, ReadSource, Reads, Spawn,
-    run,
-};
+use super::{After, CANCEL_RETRY, Placed, ReadSource, Reads, Spawn, run};
 
 /// What a read of these tests reads: the text it answers.
 type Job = &'static str;
@@ -47,7 +45,7 @@ fn reads_wait_for_a_place() {
     let mut reads = Reads::default();
     let mut after = After::default();
     let jobs = ["first", "second", "third", "fourth", "fifth"];
-    assert_eq!(jobs.len(), MAX_READS + 1);
+    assert_eq!(jobs.len(), MAX_TRANSFERS + 1);
     let mut requests: Vec<TransferRequest> = jobs
         .iter()
         .map(|job| reads.ask(offer(0), *job, Instant::now(), &mut after))
@@ -58,7 +56,7 @@ fn reads_wait_for_a_place() {
         started
             .iter()
             .map(|read| read.job)
-            .eq(jobs[..MAX_READS].iter().copied()),
+            .eq(jobs[..MAX_TRANSFERS].iter().copied()),
         "in the order they were asked for, the fifth waiting: {started:?}"
     );
     assert!(started.iter().all(|read| reads.begin(read.ticket)));
@@ -112,7 +110,7 @@ fn a_read_learns_that_nobody_waits_for_it() {
     assert_eq!(still_wanted(&reads), [false, true, true]);
     reads.retire(offer(1), &mut After::default());
     assert_eq!(still_wanted(&reads), [false, false, true]);
-    let _ = reads.expire(now + READ_TIMEOUT, &mut After::default());
+    let _ = reads.expire(now + TRANSFER_TIMEOUT, &mut After::default());
     assert_eq!(still_wanted(&reads), [false, false, false]);
 }
 
@@ -125,12 +123,12 @@ fn a_retired_offer_answers_its_reads() {
     let (first, second) = (offer(0), offer(1));
     let mut after = After::default();
     assert!(!reads.owes(first), "nothing was asked for");
-    let mut ours: Vec<TransferRequest> = (0..=MAX_READS)
+    let mut ours: Vec<TransferRequest> = (0..=MAX_TRANSFERS)
         .map(|_| wanted(&mut reads, first, Instant::now(), &mut after))
         .collect();
     let mut theirs = reads.ask(second, "theirs", Instant::now(), &mut after);
     let running = std::mem::take(&mut after.start);
-    assert_eq!(running.len(), MAX_READS);
+    assert_eq!(running.len(), MAX_TRANSFERS);
     assert!(reads.owes(first) && reads.owes(second));
 
     reads.retire(first, &mut after);
@@ -140,7 +138,7 @@ fn a_retired_offer_answers_its_reads() {
     );
     assert_eq!(
         after.gone.len(),
-        MAX_READS + 1,
+        MAX_TRANSFERS + 1,
         "the running and the waiting"
     );
     for completer in std::mem::take(&mut after.gone) {
@@ -188,7 +186,7 @@ fn a_dropped_request_gives_up_its_read() {
     let mut reads = Reads::default();
     let id = offer(0);
     let mut after = After::default();
-    let mut requests: Vec<TransferRequest> = (0..MAX_READS)
+    let mut requests: Vec<TransferRequest> = (0..MAX_TRANSFERS)
         .map(|_| wanted(&mut reads, id, Instant::now(), &mut after))
         .collect();
     let running = std::mem::take(&mut after.start);
@@ -196,7 +194,7 @@ fn a_dropped_request_gives_up_its_read() {
     let kept = wanted(&mut reads, id, Instant::now(), &mut after);
     drop(requests.pop());
     assert!(
-        !reads.begin(running[MAX_READS - 1].ticket),
+        !reads.begin(running[MAX_TRANSFERS - 1].ticket),
         "its request is gone"
     );
 
@@ -213,7 +211,7 @@ fn a_dropped_request_gives_up_its_read() {
     drop(kept);
 }
 
-/// While every place is held by a read that blocks, at most `MAX_WAITING`
+/// While every place is held by a read that blocks, at most `MAX_WAITING_TRANSFERS`
 /// reads wait and the next request is refused `Busy`; a request dropped while
 /// it waits gives its entry back at the next request, so asking and dropping
 /// without end never fills the queue.
@@ -221,20 +219,20 @@ fn waiting_reads_are_bounded() {
     let mut reads = Reads::default();
     let id = offer(0);
     let mut after = After::default();
-    let _running: Vec<TransferRequest> = (0..MAX_READS)
+    let _running: Vec<TransferRequest> = (0..MAX_TRANSFERS)
         .map(|_| wanted(&mut reads, id, Instant::now(), &mut after))
         .collect();
-    assert_eq!(after.start.len(), MAX_READS, "every place is held");
+    assert_eq!(after.start.len(), MAX_TRANSFERS, "every place is held");
 
-    for _ in 0..4 * MAX_WAITING {
+    for _ in 0..4 * MAX_WAITING_TRANSFERS {
         drop(wanted(&mut reads, id, Instant::now(), &mut after));
     }
-    let mut waiting: Vec<TransferRequest> = (0..MAX_WAITING)
+    let mut waiting: Vec<TransferRequest> = (0..MAX_WAITING_TRANSFERS)
         .map(|_| wanted(&mut reads, id, Instant::now(), &mut after))
         .collect();
     assert_eq!(
         after.gone.len(),
-        4 * MAX_WAITING,
+        4 * MAX_WAITING_TRANSFERS,
         "each dropped request gave its entry back at the next request"
     );
     assert!(waiting.iter_mut().all(|request| poll(request).is_pending()));
@@ -243,10 +241,10 @@ fn waiting_reads_are_bounded() {
         matches!(poll(&mut refused), Poll::Ready(Err(TransferError::Busy))),
         "past the bound the request is refused"
     );
-    assert_eq!(after.start.len(), MAX_READS, "nothing else started");
+    assert_eq!(after.start.len(), MAX_TRANSFERS, "nothing else started");
 }
 
-/// A read past `READ_TIMEOUT` is answered `TimedOut` and, once inside its
+/// A read past `TRANSFER_TIMEOUT` is answered `TimedOut` and, once inside its
 /// Java read, is asked to stop exactly once; it keeps its place until its
 /// thread ends, while a request waiting for that place times out where it
 /// waits. One that never entered its Java read is sent no cancellation and
@@ -263,13 +261,13 @@ fn a_read_past_its_deadline_times_out() {
         std::mem::take(&mut after.watch),
         "the first read starts the watch"
     );
-    let mut rest: Vec<TransferRequest> = (1..MAX_READS)
+    let mut rest: Vec<TransferRequest> = (1..MAX_TRANSFERS)
         .map(|_| wanted(&mut reads, id, later, &mut after))
         .collect();
     let mut queued = wanted(&mut reads, id, later, &mut after);
     assert!(!after.watch, "one watch at a time");
     let running = std::mem::take(&mut after.start);
-    assert_eq!(running.len(), MAX_READS);
+    assert_eq!(running.len(), MAX_TRANSFERS);
     assert!(
         reads.begin(running[0].ticket),
         "the first enters its Java read"
@@ -277,13 +275,16 @@ fn a_read_past_its_deadline_times_out() {
 
     assert_eq!(
         reads.expire(start + Duration::from_secs(4), &mut after),
-        Some(start + READ_TIMEOUT),
+        Some(start + TRANSFER_TIMEOUT),
         "nothing is due yet"
     );
     assert!(after.is_empty());
 
-    let due = start + READ_TIMEOUT;
-    assert_eq!(reads.expire(due, &mut after), Some(later + READ_TIMEOUT));
+    let due = start + TRANSFER_TIMEOUT;
+    assert_eq!(
+        reads.expire(due, &mut after),
+        Some(later + TRANSFER_TIMEOUT)
+    );
     assert!(
         std::mem::take(&mut after.cancel_worker),
         "its Java read is unblocked by the cancel worker"
@@ -302,17 +303,20 @@ fn a_read_past_its_deadline_times_out() {
         after.is_empty(),
         "the queued read waits: the place is still held"
     );
-    assert_eq!(reads.expire(due, &mut after), Some(later + READ_TIMEOUT));
+    assert_eq!(
+        reads.expire(due, &mut after),
+        Some(later + TRANSFER_TIMEOUT)
+    );
     assert!(after.is_empty(), "a read times out once");
 
     assert_eq!(
-        reads.expire(later + READ_TIMEOUT, &mut after),
+        reads.expire(later + TRANSFER_TIMEOUT, &mut after),
         None,
         "the watch ends"
     );
     assert_eq!(
         after.timed_out.len(),
-        MAX_READS,
+        MAX_TRANSFERS,
         "the queued request times out where it waits, with the reads ahead of it"
     );
     assert!(!after.cancel_worker, "no thread entered those Java reads");
@@ -330,7 +334,7 @@ fn a_read_past_its_deadline_times_out() {
         "a timed-out read reads nothing"
     );
 
-    let late = later + READ_TIMEOUT + Duration::from_secs(1);
+    let late = later + TRANSFER_TIMEOUT + Duration::from_secs(1);
     assert!(
         reads.finish(running[0].ticket, late, &mut after).is_none(),
         "what it read late answers nothing"
@@ -341,12 +345,15 @@ fn a_read_past_its_deadline_times_out() {
         .try_into()
         .expect("its place goes to the next request once its thread ends");
     assert!(after.watch, "the next request starts another watch");
-    assert_eq!(reads.expire(late, &mut after), Some(late + READ_TIMEOUT));
+    assert_eq!(
+        reads.expire(late, &mut after),
+        Some(late + TRANSFER_TIMEOUT)
+    );
     assert!(reads.begin(next.ticket));
     assert!(poll(&mut fresh).is_pending());
 }
 
-/// Two reads that entered their Java reads, `MAX_READS` placed in all: the
+/// Two reads that entered their Java reads, `MAX_TRANSFERS` placed in all: the
 /// handle the tests keep of them.
 fn entered_reads(
     reads: &mut Reads<Job>,
@@ -354,7 +361,7 @@ fn entered_reads(
     after: &mut After<Job>,
 ) -> (Vec<TransferRequest>, Vec<Placed<Job>>) {
     let id = offer(0);
-    let requests: Vec<TransferRequest> = (0..MAX_READS)
+    let requests: Vec<TransferRequest> = (0..MAX_TRANSFERS)
         .map(|at| {
             let at = u32::try_from(at).expect("BUG: four reads");
             wanted(reads, id, start + Duration::from_secs(at.into()), after)
@@ -379,7 +386,7 @@ fn a_stalled_cancel_delays_no_deadline() {
     let mut after = After::default();
     let (mut requests, running) = entered_reads(&mut reads, start, &mut after);
 
-    reads.expire(start + READ_TIMEOUT, &mut after);
+    reads.expire(start + TRANSFER_TIMEOUT, &mut after);
     assert!(
         std::mem::take(&mut after.cancel_worker),
         "the worker starts"
@@ -393,7 +400,7 @@ fn a_stalled_cancel_delays_no_deadline() {
         "and is stuck in it"
     );
 
-    let later = start + READ_TIMEOUT + Duration::from_secs(2);
+    let later = start + TRANSFER_TIMEOUT + Duration::from_secs(2);
     reads.expire(later, &mut after);
     assert!(!after.cancel_worker, "one worker at a time");
     assert_eq!(after.timed_out.len(), 2, "the later deadlines still pass");
@@ -414,7 +421,10 @@ fn a_stalled_cancel_delays_no_deadline() {
         "an ended read is not cancelled"
     );
     assert_eq!(reads.next_cancel(), None);
-    reads.expire(start + READ_TIMEOUT + Duration::from_secs(3), &mut after);
+    reads.expire(
+        start + TRANSFER_TIMEOUT + Duration::from_secs(3),
+        &mut after,
+    );
     assert!(after.cancel_worker, "the next stop starts the worker again");
 }
 
@@ -469,7 +479,9 @@ fn a_panic_in_one_cancel_unblocks_the_rest() {
     let start = Instant::now();
     let mut after = After::default();
     let (_requests, running) = entered_reads(&mut reads.lock(), start, &mut after);
-    reads.lock().expire(start + READ_TIMEOUT * 2, &mut after);
+    reads
+        .lock()
+        .expire(start + TRANSFER_TIMEOUT * 2, &mut after);
     assert!(after.cancel_worker);
     let cancelled = CrossThreadMutex::new(Vec::new());
     std::thread::scope(|scope| {
@@ -497,7 +509,9 @@ fn a_panic_in_one_cancel_unblocks_the_rest() {
     for read in std::mem::take(&mut again.start) {
         assert!(reads.lock().begin(read.ticket));
     }
-    reads.lock().expire(start + READ_TIMEOUT * 3, &mut again);
+    reads
+        .lock()
+        .expire(start + TRANSFER_TIMEOUT * 3, &mut again);
     assert!(again.cancel_worker, "the worker's flag was cleared");
 }
 
@@ -506,7 +520,7 @@ fn no_thread() -> std::io::Result<()> {
     Err(std::io::Error::other("no thread"))
 }
 
-/// `MAX_READS + 1` requests for the image of a fresh drop: the requests, and
+/// `MAX_TRANSFERS + 1` requests for the image of a fresh drop: the requests, and
 /// what placing them left.
 fn more_than_a_place_each(
     reads: &CrossThreadMutex<Reads<Job>>,
@@ -514,7 +528,7 @@ fn more_than_a_place_each(
 ) -> (Vec<TransferRequest>, After<Job>) {
     let mut after = After::default();
     let id = offer(0);
-    let requests = (0..=MAX_READS)
+    let requests = (0..=MAX_TRANSFERS)
         .map(|_| wanted(&mut reads.lock(), id, now, &mut after))
         .collect();
     (requests, after)
@@ -588,7 +602,11 @@ fn a_read_that_cannot_start_is_refused() {
     );
     assert_eq!(watches, 1);
     tried.dedup();
-    assert_eq!(tried.len(), MAX_READS + 1, "the waiting read was tried too");
+    assert_eq!(
+        tried.len(),
+        MAX_TRANSFERS + 1,
+        "the waiting read was tried too"
+    );
     for request in &mut requests {
         assert!(matches!(
             poll(request),
@@ -606,7 +624,7 @@ fn a_cancel_worker_that_cannot_start_is_tried_again() {
     let start = Instant::now();
     let mut after = After::default();
     let (mut requests, running) = entered_reads(&mut reads.lock(), start, &mut after);
-    let late = start + READ_TIMEOUT * 2;
+    let late = start + TRANSFER_TIMEOUT * 2;
     assert_eq!(
         reads.lock().expire(late, &mut after),
         None,
@@ -656,7 +674,7 @@ fn with_no_thread_every_request_is_answered() {
     let start = Instant::now();
     let mut after = After::default();
     let (mut requests, running) = entered_reads(&mut reads.lock(), start, &mut after);
-    let late = start + READ_TIMEOUT * 2;
+    let late = start + TRANSFER_TIMEOUT * 2;
     reads.lock().expire(late, &mut after);
     super::settle(&reads, after, || late, |_| no_thread());
     for request in &mut requests {
@@ -714,7 +732,7 @@ fn a_waiting_request_times_out_behind_blocked_reads() {
     assert!(
         matches!(
             answered,
-            Some((Err(TransferError::TimedOut), at)) if at == asked + READ_TIMEOUT
+            Some((Err(TransferError::TimedOut), at)) if at == asked + TRANSFER_TIMEOUT
         ),
         "it times out at the deadline it was accepted with, not {answered:?}"
     );
@@ -773,7 +791,7 @@ impl ReadSource for Told {
 
 /// Wait until `request` is answered, as its waker would tell.
 fn answered(mut request: TransferRequest) -> Result<TransferPayload, TransferError> {
-    let until = Instant::now() + READ_TIMEOUT * 2;
+    let until = Instant::now() + TRANSFER_TIMEOUT * 2;
     loop {
         if let Poll::Ready(answer) = poll(&mut request) {
             return answer;
@@ -799,7 +817,7 @@ fn reads_run_on_threads_of_their_own() {
         run(&source, after);
         request
     };
-    let until = Instant::now() + READ_TIMEOUT;
+    let until = Instant::now() + TRANSFER_TIMEOUT;
     let wait = |what: &str, done: &dyn Fn() -> bool| {
         while !done() {
             assert!(Instant::now() < until, "never: {what}");
@@ -807,10 +825,12 @@ fn reads_run_on_threads_of_their_own() {
         }
     };
 
-    let blocked: Vec<_> = (0..MAX_READS).map(|_| ask(offer(0), "blocks")).collect();
+    let blocked: Vec<_> = (0..MAX_TRANSFERS)
+        .map(|_| ask(offer(0), "blocks"))
+        .collect();
     let next = ask(offer(1), "next");
     wait("every place is held by a read inside the source", &|| {
-        source.0.entered.lock().0.len() == MAX_READS
+        source.0.entered.lock().0.len() == MAX_TRANSFERS
     });
     assert!(source.held().lock().owes(offer(1)), "the next read waits");
 

@@ -26,10 +26,11 @@
 //! (`ContentProvider.openFile` does unless the provider overrides it), so a
 //! worker whose open was abandoned may stay inside it: once every worker is
 //! inside such an open, a job waiting starts another, up to
-//! [`MAX_WORKERS`]. Past them the jobs wait for a worker to come back and are
+//! [`MAX_TRANSFERS`]. Past them the jobs wait for a worker to come back and are
 //! refused at their own deadlines, so their intents are still delivered and
 //! the owner thread never waits.
 
+use crate::host::MAX_TRANSFERS;
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -52,11 +53,6 @@ pub(crate) const OPEN_DEADLINE: Duration = Duration::from_secs(30);
 /// The most intents waiting for their documents at once: the most `FluiHost`
 /// queues ([`MAX_OPENED_ITEMS`]). An intent past it is refused whole.
 pub(crate) const MAX_WAITING_INTENTS: usize = MAX_OPENED_ITEMS;
-
-/// The most workers opening documents at once, those inside an abandoned
-/// open included: the most reads of another application's content the host
-/// runs at once ([`MAX_PROVIDER_READS`](crate::host::MAX_PROVIDER_READS)).
-pub(crate) const MAX_WORKERS: usize = crate::host::MAX_PROVIDER_READS;
 
 /// Why a document an intent named was not opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,7 +309,7 @@ struct Shared<S> {
     /// The open each worker holds, at most one per worker.
     running: Vec<Current<S>>,
     finished: Vec<(NonZeroU64, Outcome)>,
-    /// How many workers run, at most [`MAX_WORKERS`].
+    /// How many workers run, at most [`MAX_TRANSFERS`].
     workers: usize,
     /// The platform ended: nothing more is opened.
     retired: bool,
@@ -332,7 +328,7 @@ impl<S> Shared<S> {
         let start = !self.retired
             && !self.queue.is_empty()
             && self.workers == self.abandoned()
-            && self.workers < MAX_WORKERS;
+            && self.workers < MAX_TRANSFERS;
         self.workers += usize::from(start);
         start
     }

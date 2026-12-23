@@ -35,7 +35,8 @@
 
 mod clipboard;
 mod drag;
-mod provider;
+#[cfg(any(windows, target_os = "android", wayland_host, x11_host, test))]
+mod transfer_bounds;
 
 #[cfg(any(
     wayland_host,
@@ -58,8 +59,6 @@ pub(crate) use clipboard::SyncClipboard;
 pub(crate) use clipboard::admit_payload_bytes;
 #[cfg(any(target_arch = "wasm32", wayland_host, x11_host, test))]
 pub(crate) use clipboard::owned_text;
-#[cfg(windows)]
-pub(crate) use clipboard::text_fits;
 #[cfg(x11_host)]
 pub(crate) use clipboard::text_read_as_payload;
 #[cfg(any(windows, target_os = "android", target_os = "macos", target_os = "ios"))]
@@ -78,8 +77,10 @@ pub(crate) use clipboard::{admit_text, host_text};
     test
 ))]
 pub(crate) use drag::{MAX_OFFERED_TYPES, MAX_TYPE_LEN};
-#[cfg(any(windows, target_os = "android", test))]
-pub(crate) use provider::MAX_PROVIDER_READS;
+#[cfg(x11_host)]
+pub(crate) use transfer_bounds::MAX_CHUNK;
+#[cfg(any(windows, target_os = "android", wayland_host, x11_host, test))]
+pub(crate) use transfer_bounds::{MAX_TRANSFERS, MAX_WAITING_TRANSFERS, TRANSFER_TIMEOUT};
 
 use std::marker::PhantomData;
 use std::rc::Rc;

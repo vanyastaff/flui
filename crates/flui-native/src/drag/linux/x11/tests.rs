@@ -40,7 +40,8 @@ use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME, NONE};
 
 use super::X11Drag;
 use super::model::{self, ActionAtoms, Message, MessageAtoms};
-use super::source::{FINISH_TIMEOUT, MAX_CHUNK};
+use super::source::FINISH_TIMEOUT;
+use crate::host::{MAX_CHUNK, MAX_TRANSFERS, TRANSFER_TIMEOUT};
 use crate::owner::linux::x11::{
     InputTarget, LoopDrag as _, PeerWindows, WindowRef, WindowScale, X11Connection,
 };
@@ -1317,7 +1318,7 @@ fn a_dropped_offer_whose_source_goes_answers_gone_at_once() {
     let started = Instant::now();
     assert_same!(settle(&target, under_way), Err(TransferError::SourceGone));
     assert!(
-        started.elapsed() < super::TRANSFER_TIMEOUT,
+        started.elapsed() < TRANSFER_TIMEOUT,
         "answered as the source went, not at the fetch's timeout"
     );
     let after = target
@@ -1479,7 +1480,7 @@ fn a_retired_offer_frees_its_fetches_for_the_requests_waiting() {
     };
 
     let woken = target.wakes.load(Ordering::SeqCst);
-    let held: Vec<TransferRequest> = (0..super::MAX_FETCHES)
+    let held: Vec<TransferRequest> = (0..MAX_TRANSFERS)
         .map(|_| {
             target
                 .drag
@@ -1490,7 +1491,7 @@ fn a_retired_offer_frees_its_fetches_for_the_requests_waiting() {
         target.wakes.load(Ordering::SeqCst) > woken,
         "a fetch started off the loop wakes it"
     );
-    let unanswered = conversions(&target, &source, super::MAX_FETCHES);
+    let unanswered = conversions(&target, &source, MAX_TRANSFERS);
     let waiting = target
         .drag
         .request(hovering, RepresentationIndex(0), TransferLimits::default());

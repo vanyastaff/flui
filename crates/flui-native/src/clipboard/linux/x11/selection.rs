@@ -12,7 +12,7 @@
 //!   ownership, or a `MULTIPLE`, is refused with property `None`. Text
 //!   larger than one request goes `INCR`: the property says how much is
 //!   coming, and each time the requestor deletes it the next chunk is
-//!   written, a zero-length one last. At most [`MAX_WRITERS`] such
+//!   written, a zero-length one last. At most [`MAX_TRANSFERS`] such
 //!   transfers run at once, each given [`TRANSFER_TIMEOUT`] between
 //!   chunks.
 //! - **A requestor that goes is not answered.** The server may hand a gone
@@ -79,7 +79,7 @@
 //!   asks the owner through the [`Notice`], which wakes the owner's loop; at
 //!   its turn the loop asks the closure and sends the text back
 //!   ([`Command::Answer`]), and every request waiting on that offer is
-//!   answered with it. While [`MAX_WRITERS`] transfers run, a request is
+//!   answered with it. While [`MAX_TRANSFERS`] transfers run, a request is
 //!   refused without asking the closure. One that waits past
 //!   [`TRANSFER_TIMEOUT`], or whose offer stopped being the selection, is
 //!   refused.
@@ -139,15 +139,7 @@ use crate::clipboard::text::{CONCEALED_HINT, CONCEALED_HINT_VALUE, TextForm};
 use crate::host::{
     ExpiredClear, ExpiredEntry, MAX_TEXT, admit_text, owned_text, text_read_as_payload,
 };
-
-/// How long a transfer may wait for its peer: a whole read, the next chunk
-/// of an `INCR` write, or the owner thread's text for the primary
-/// selection.
-pub(super) const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The most `INCR` writes at once: a requestor that never deletes its
-/// property holds one until its timeout, and more are refused.
-pub(super) const MAX_WRITERS: usize = 4;
+use crate::host::{MAX_CHUNK, MAX_TRANSFERS, TRANSFER_TIMEOUT};
 
 /// The most bytes of text the `INCR` writes hold at once, each shared text
 /// counted once: room for the text owned now and one an ended ownership
@@ -191,10 +183,6 @@ fn transfer_events() -> EventMask {
 /// The bit an event's code carries when another client sent it
 /// (`SendEvent`) rather than the server reporting it.
 const SENT_EVENT: u8 = 0x80;
-
-/// The largest chunk written in one request, below the server's request
-/// limit whatever it is.
-const MAX_CHUNK: usize = 256 * 1024;
 
 /// How many properties a read is converted into in turn.
 const DESTINATIONS: usize = 4;
@@ -612,7 +600,7 @@ enum Verdict {
 /// Why an `INCR` transfer did not start; its requestor is refused.
 #[derive(Debug, Clone, Copy)]
 enum TransferRefused {
-    /// [`MAX_WRITERS`] transfers run.
+    /// [`MAX_TRANSFERS`] transfers run.
     Writers,
     /// The text would take the transfers past [`TRANSFER_BUDGET`].
     Budget,
@@ -658,7 +646,9 @@ impl Diagnostic {
     fn report(self) {
         match self {
             Self::Transfer(TransferRefused::Writers) => {
-                tracing::debug!("an X11 selection transfer past {MAX_WRITERS} at once was refused");
+                tracing::debug!(
+                    "an X11 selection transfer past {MAX_TRANSFERS} at once was refused"
+                );
             }
             Self::Transfer(TransferRefused::Budget) => {
                 tracing::debug!(
@@ -672,7 +662,7 @@ impl Diagnostic {
                 tracing::debug!("an X11 selection transfer was refused as the clipboard ended");
             }
             Self::PrimaryPastWriters => tracing::debug!(
-                "an X11 primary selection request while {MAX_WRITERS} transfers run was refused"
+                "an X11 primary selection request while {MAX_TRANSFERS} transfers run was refused"
             ),
             Self::PrimaryPastAsks => {
                 tracing::debug!(
@@ -1805,7 +1795,7 @@ impl Selections {
         // With every transfer held, a long text could not be written: the
         // closure is not asked at all, so a requestor that holds the writers
         // and keeps asking costs the application no work.
-        if self.transfers.len() >= MAX_WRITERS {
+        if self.transfers.len() >= MAX_TRANSFERS {
             self.diagnostics.push(Diagnostic::PrimaryPastWriters);
             return Ok(REFUSED);
         }
@@ -2100,7 +2090,7 @@ impl Selections {
         }
         self.transfers
             .retain(|transfer| transfer.requestor != requestor || transfer.property != property);
-        if self.transfers.len() >= MAX_WRITERS {
+        if self.transfers.len() >= MAX_TRANSFERS {
             return Ok(Err(TransferRefused::Writers));
         }
         if !self.within_budget(&text) {

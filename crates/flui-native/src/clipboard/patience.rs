@@ -1,6 +1,5 @@
 //! How long the Win32 clipboard keeps trying to open a clipboard another
-//! process holds, and how long a request may wait for its turn
-//! (ADR-0337 §2).
+//! process holds (ADR-0337 §2).
 //!
 //! `OpenClipboard` fails while any other window holds the clipboard open,
 //! and clipboard managers, remote-desktop clients (`rdpclip.exe`) and
@@ -8,10 +7,9 @@
 //! written. Win32 offers no wait for the clipboard to close, so a request
 //! tries again on a schedule: first after [`FIRST_DELAY`], each delay twice
 //! the one before up to [`LONGEST_DELAY`], the last attempt at the moment its
-//! [`PATIENCE`] runs out, counted from when the request's turn came, so a
-//! request queued behind a slow one keeps its full patience. Its time in the
-//! queue has a bound of its own, [`LONGEST_QUEUED`]: a request still waiting
-//! for its turn past it is refused `Timeout` without an attempt.
+//! [`PATIENCE`] runs out. The patience counts from the request's turn, so one
+//! queued behind a slow one keeps it whole; the wait for the turn has a bound
+//! of its own, [`LONGEST_QUEUED`](super::lane::LONGEST_QUEUED).
 //!
 //! The schedule is pure: the clipboard's thread hands it the clock, and a
 //! test drives it with instants of its own.
@@ -32,38 +30,6 @@ pub(crate) const FIRST_DELAY: Duration = Duration::from_millis(4);
 
 /// The longest delay between two attempts.
 pub(crate) const LONGEST_DELAY: Duration = Duration::from_millis(64);
-
-/// The longest a request waits for its turn before it is refused
-/// `Timeout`. It bounds the wait for a request's turn, not its answer: a
-/// request whose turn comes just inside it still makes its attempts and its
-/// own call to Win32, which a late or hung owner can keep thirty seconds,
-/// so a request answers within `LONGEST_QUEUED`, [`PATIENCE`] and thirty
-/// seconds at worst.
-pub(crate) const LONGEST_QUEUED: Duration = Duration::from_secs(40);
-
-/// A request waiting for its turn, since it was accepted: the only state
-/// [`LONGEST_QUEUED`] is measured in. Its turn consumes it, so a request
-/// attempting to open the clipboard is never measured against the bound
-/// again.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Waiting {
-    accepted: Instant,
-}
-
-impl Waiting {
-    /// A request accepted at `accepted`.
-    pub(crate) const fn since(accepted: Instant) -> Self {
-        Self { accepted }
-    }
-
-    /// The request's turn came at `now`: its attempts, whose patience counts
-    /// from `now`, or `None` when it waited past [`LONGEST_QUEUED`] and is
-    /// refused `Timeout` without an attempt.
-    pub(crate) fn turn(self, now: Instant) -> Option<OpenAttempts> {
-        (now.saturating_duration_since(self.accepted) <= LONGEST_QUEUED)
-            .then(|| OpenAttempts::new(now))
-    }
-}
 
 /// One request's attempts to open the clipboard.
 #[derive(Clone, Copy, Debug)]
@@ -138,30 +104,6 @@ mod tests {
             "no wait is longer than the longest delay: {tried:?}"
         );
         assert_eq!(tried.len(), 12, "{tried:?}");
-    }
-
-    /// A request's time in the queue is bounded apart from its patience: a
-    /// request that waited behind a late renderer keeps its patience, and
-    /// one that waited past the queue's bound is refused.
-    #[test]
-    fn the_queue_has_a_bound_of_its_own() {
-        let accepted = Instant::now();
-        let waiting = Waiting::since(accepted);
-        let behind_a_render = accepted + LONGEST_QUEUED;
-        let mut attempts = waiting
-            .turn(behind_a_render)
-            .expect("a turn inside the bound makes its attempts");
-        assert_eq!(
-            attempts.failed(behind_a_render + PATIENCE / 2),
-            Some(behind_a_render + PATIENCE / 2 + FIRST_DELAY),
-            "a request whose turn came keeps its patience past the bound"
-        );
-        assert!(
-            waiting
-                .turn(accepted + LONGEST_QUEUED + Duration::from_millis(1))
-                .is_none(),
-            "a turn past the bound is refused"
-        );
     }
 
     /// The delay saturates at the longest however many attempts failed,

@@ -28,9 +28,20 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use flui_platform::ClipboardExpiry;
+use windows::Win32::Foundation::HGLOBAL;
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    SetClipboardData,
+};
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, WM_RENDERFORMAT};
 
+use super::session::{CONCEALMENT_FORMATS, EXCLUDE, FAIL_NEXT_PREPARE, Prepared, registered};
 use super::*;
+use crate::clipboard::cf_html;
+use crate::clipboard::lane::MAX_WAITING;
 use crate::clipboard::patience::PATIENCE;
 use crate::testing::clipboard::{SettlingOwner, read_within};
 
@@ -157,38 +168,10 @@ fn try_inspect<T: Send + 'static>(
     look: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
     let (sent, seen) = mpsc::channel();
-    submit(
-        Task::Inspect(Box::new(move || {
-            let _ = sent.send(look());
-        })),
-        Answer::Nobody,
-    );
+    submit(Task::Look(Box::new(move || {
+        let _ = sent.send(look());
+    })));
     seen.recv_timeout(within).ok()
-}
-
-/// The measure matches what the lossy decode writes, surrogate pairs and
-/// an unpaired surrogate included.
-#[test]
-fn decoded_len_matches_the_lossy_decode() {
-    for text in [
-        &[0x61, 0x44a, 0x20ac][..],
-        &[0xd83d, 0xde00],
-        &[0xd800, 0x61],
-        &[],
-    ] {
-        assert_eq!(decoded_len(text), String::from_utf16_lossy(text).len());
-    }
-}
-
-/// Only an owner that did not render in time answers `Timeout`.
-#[test]
-fn only_an_owner_that_did_not_render_in_time_answers_timeout() {
-    let timeout = windows::core::Error::from_hresult(ERROR_TIMEOUT.to_hresult());
-    assert_eq!(read_failure(&timeout), ClipboardError::Timeout);
-    let other = windows::core::Error::from_hresult(
-        windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult(),
-    );
-    assert_eq!(read_failure(&other), ClipboardError::Unavailable);
 }
 
 /// Run `look` on the clipboard thread inside a session, and wait for it.
@@ -277,16 +260,12 @@ fn a_concealed_write_stays_out_of_the_windows_history() {
     let missing = inspect(|| {
         CONCEALMENT_FORMATS
             .iter()
-            .filter(|(name, _)| {
-                // SAFETY: plain FFI calls; `name` is a static NUL-terminated
-                // wide string, and the session holds the clipboard open.
-                let available = unsafe {
-                    let format = RegisterClipboardFormatW(*name);
-                    IsClipboardFormatAvailable(format).is_ok()
-                };
-                !available
+            .filter(|name| {
+                let format = registered(name).expect("a registered format");
+                // SAFETY: plain FFI call; the session holds the clipboard open.
+                unsafe { IsClipboardFormatAvailable(format) }.is_err()
             })
-            .map(|(_, label)| *label)
+            .copied()
             .collect::<Vec<_>>()
     });
     assert_eq!(
@@ -378,6 +357,41 @@ fn a_write_that_cannot_be_made_leaves_the_clipboard_as_it_was() {
         Err(ClipboardError::Unavailable)
     );
     assert_eq!(read_and_wait(&clipboard), Ok(Some("before".to_owned())));
+}
+
+/// A write whose representation Windows has no format for (a name past the 255
+/// characters it registers) is refused whole, the clipboard as it was; asked
+/// for in a read, such a name is on no clipboard.
+#[test]
+fn a_write_whose_format_cannot_be_registered_is_refused_whole() {
+    use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+    use flui_platform::{ClipboardAsk, ClipboardFormat, ClipboardPayloadRead};
+
+    let _test = ClipboardTest::begin();
+    let clipboard = WindowsClipboard::new();
+    assert_eq!(write_and_wait(&clipboard, "before"), Ok(()));
+    let mime = Mime::new(&format!("application/x-{}", "a".repeat(256)));
+    let write = ClipboardWrite::text("after").with(TransferPayload::Custom {
+        mime: mime.clone(),
+        bytes: Arc::from([1_u8]),
+    });
+    assert_eq!(
+        write_entry_and_wait(&clipboard, write),
+        Err(ClipboardError::Unavailable)
+    );
+    assert_eq!(read_and_wait(&clipboard), Ok(Some("before".to_owned())));
+
+    let owner = SettlingOwner::new();
+    let (mut read, answer) = owner.pending::<ClipboardPayloadRead>();
+    let formats = vec![ClipboardFormat::Media(mime), ClipboardFormat::Text];
+    clipboard.read(
+        ClipboardAsk::new(formats, TransferLimits::default()),
+        answer,
+    );
+    assert_eq!(
+        owner.settle_within(&mut read, ANSWER_WITHIN),
+        Some(Ok(Ok(Some(TransferPayload::Text("before".to_owned())))))
+    );
 }
 
 thread_local! {
@@ -673,6 +687,13 @@ fn a_burst_of_clipboard_writes_is_answered_in_full() {
     assert!(refused >= MAX_WAITING - 1, "{refused} refused");
 }
 
+/// [`submit`], the request accepted at `accepted`.
+fn submit_accepted_at(task: Task, accepted: Instant) {
+    let thread = ClipboardThread::get().expect("the clipboard thread runs");
+    assert!(thread.requests.submit_accepted_at((), task, accepted));
+    thread.wake();
+}
+
 /// The queue's bound covers the wait for a request's turn alone: a write
 /// whose turn comes just inside it, against a clipboard another window
 /// holds, keeps its whole patience past the bound and lands once the holder
@@ -680,7 +701,7 @@ fn a_burst_of_clipboard_writes_is_answered_in_full() {
 /// the clipboard is free.
 #[test]
 fn the_queue_bound_ends_at_a_requests_turn() {
-    use crate::clipboard::patience::LONGEST_QUEUED;
+    use crate::clipboard::lane::LONGEST_QUEUED;
     let _test = ClipboardTest::begin();
     let owner = SettlingOwner::new();
     let ago = |waited: Duration| {
@@ -692,8 +713,7 @@ fn the_queue_bound_ends_at_a_requests_turn() {
     let holder = hold_clipboard(PATIENCE * 4 / 5);
     let (mut completion, answer) = owner.pending::<ClipboardWritten>();
     submit_accepted_at(
-        Task::Write(ClipboardWrite::text("its turn came")),
-        Answer::Written(answer),
+        Task::write(ClipboardWrite::text("its turn came"), answer),
         ago(LONGEST_QUEUED.saturating_sub(PATIENCE / 5)),
     );
     let written = owner
@@ -713,8 +733,7 @@ fn the_queue_bound_ends_at_a_requests_turn() {
 
     let (mut completion, answer) = owner.pending::<ClipboardWritten>();
     submit_accepted_at(
-        Task::Write(ClipboardWrite::text("waited too long")),
-        Answer::Written(answer),
+        Task::write(ClipboardWrite::text("waited too long"), answer),
         ago(LONGEST_QUEUED + Duration::from_secs(1)),
     );
     assert_eq!(
@@ -730,122 +749,9 @@ fn the_queue_bound_ends_at_a_requests_turn() {
     );
 }
 
-/// A request the thread can no longer serve, dropped from its queue or at
-/// its turn, answers `Gone` rather than nothing.
-#[test]
-fn a_request_dropped_unanswered_answers_gone() {
-    let owner = SettlingOwner::new();
-    let (mut completion, answer) = owner.pending::<ClipboardWritten>();
-    drop(Owed(Some(Answer::Written(answer))));
-    assert_eq!(
-        owner
-            .settle_within(&mut completion, ANSWER_WITHIN)
-            .expect("the write is answered in time")
-            .expect("the write is answered, not abandoned"),
-        Err(ClipboardError::Gone)
-    );
-}
-
-/// The text is encoded into the clipboard's memory whole, NUL-terminated,
-/// a pair of surrogates and an empty text included.
-#[test]
-fn a_writes_text_is_encoded_straight_into_its_memory() {
-    for text in ["", "plain", "a \u{1F980} crab"] {
-        let prepared = Prepared::utf16(CF_UNICODETEXT.0 as u32, text).expect("memory for it");
-        let expected: Vec<u8> = text
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        // SAFETY: `prepared` owns the allocation, unlocked, which this test
-        // alone reaches; it is locked for the copy and unlocked after.
-        let held = unsafe {
-            let ptr = GlobalLock(prepared.global);
-            assert!(!ptr.is_null());
-            let held = std::slice::from_raw_parts(ptr.cast::<u8>(), expected.len()).to_vec();
-            let _ = GlobalUnlock(prepared.global);
-            held
-        };
-        assert_eq!(held, expected, "{text:?}");
-    }
-}
-
-/// The clear's decision over the stamps Win32 answers, scripted: the entry
-/// is cleared only while the sequence number is the one its write left and
-/// the thread's window owns the clipboard. Another process's copy moves both,
-/// an ordinary write of this application moves the sequence number, and an
-/// entry the stamp missed once is not cleared later.
-#[test]
-fn an_expiring_entry_is_cleared_only_under_its_stamp() {
-    let ours = |sequence| Stamp {
-        sequence,
-        owned: true,
-    };
-    let theirs = |sequence| Stamp {
-        sequence,
-        owned: false,
-    };
-    let entry = expiring_write("secret").entry().expect("an expiring write");
-    let other = expiring_write("other").entry().expect("an expiring write");
-    for (name, now, which, decision) in [
-        (
-            "unchanged",
-            ours(10),
-            ExpiredEntry::Entry(entry),
-            ClearDecision::Clear,
-        ),
-        (
-            "at a lock",
-            ours(10),
-            ExpiredEntry::Any,
-            ClearDecision::Clear,
-        ),
-        (
-            "another process copied",
-            theirs(12),
-            ExpiredEntry::Entry(entry),
-            ClearDecision::NotHeld,
-        ),
-        (
-            "another process emptied it",
-            theirs(11),
-            ExpiredEntry::Any,
-            ClearDecision::NotHeld,
-        ),
-        (
-            "an ordinary write of ours",
-            ours(12),
-            ExpiredEntry::Entry(entry),
-            ClearDecision::NotHeld,
-        ),
-        (
-            "another entry's clear",
-            ours(10),
-            ExpiredEntry::Entry(other),
-            ClearDecision::NotHeld,
-        ),
-    ] {
-        let mut record = ExpiringRecord::<Stamp>::default();
-        record.landed(Some(entry), ours(10));
-        assert_eq!(record.decide(which, &now), decision, "{name}");
-    }
-    let mut record = ExpiringRecord::<Stamp>::default();
-    record.landed(Some(entry), ours(10));
-    assert_eq!(
-        record.decide(ExpiredEntry::Entry(entry), &theirs(11)),
-        ClearDecision::NotHeld
-    );
-    assert_eq!(
-        record.decide(ExpiredEntry::Entry(entry), &ours(10)),
-        ClearDecision::NotHeld,
-        "a missed entry stays forgotten"
-    );
-}
-
 fn expiring_write(text: &str) -> ClipboardWrite {
     ClipboardWrite::text(text).expires_after(
-        flui_platform::ClipboardExpiry::try_new(Duration::from_secs(30))
-            .expect("thirty seconds expire"),
+        ClipboardExpiry::try_new(Duration::from_secs(30)).expect("thirty seconds expire"),
     )
 }
 
@@ -906,8 +812,8 @@ fn copy_from_another_window(text: &'static str) {
                 std::thread::sleep(Duration::from_millis(2));
             }
             EmptyClipboard().expect("the clipboard empties");
-            for (name, _) in CONCEALMENT_FORMATS {
-                let format = RegisterClipboardFormatW(name);
+            for name in CONCEALMENT_FORMATS {
+                let format = registered(name).expect("a registered format");
                 let marker = Prepared::try_new(format, &EXCLUDE.to_le_bytes()).expect("memory");
                 assert!(marker.hand_over(), "a marker lands");
             }
@@ -1015,6 +921,18 @@ fn windows_clipboard_round_trips_html_and_custom_mime_and_enforces_limits() {
         )),
         Ok(Some(TransferPayload::Html("<b>hello</b>".into())))
     );
+    let html = Mime::new("text/html");
+    assert_eq!(
+        read_payload(ClipboardAsk::new(
+            vec![ClipboardFormat::Media(html.clone())],
+            TransferLimits::default(),
+        )),
+        Ok(Some(TransferPayload::Custom {
+            mime: html,
+            bytes: Arc::from(&b"<b>hello</b>"[..]),
+        })),
+        "HTML asked for as a media type is its markup"
+    );
     assert_eq!(
         read_payload(ClipboardAsk::new(
             vec![ClipboardFormat::Media(custom_mime.clone())],
@@ -1036,4 +954,25 @@ fn windows_clipboard_round_trips_html_and_custom_mime_and_enforces_limits() {
         read_and_wait(&clipboard),
         Ok(Some("plain-fallback".to_owned()))
     );
+}
+
+/// `text/html` written as a media type has the form other applications read
+/// HTML in, as markup written as HTML has.
+#[test]
+fn html_written_as_a_media_type_carries_the_header_of_html_format() {
+    use flui_platform::transfer::data::{Mime, TransferPayload};
+
+    let _test = ClipboardTest::begin();
+    let clipboard = WindowsClipboard::new();
+    let write = ClipboardWrite::text("hello").with(TransferPayload::Custom {
+        mime: Mime::new("text/html"),
+        bytes: Arc::from(&b"<b>hello</b>"[..]),
+    });
+    assert_eq!(write_entry_and_wait(&clipboard, write), Ok(()));
+    let format = registered(cf_html::NAME).expect("a registered format");
+    let written = try_inspect(ANSWER_WITHIN, move || copy_global(format))
+        .flatten()
+        .expect("the clipboard holds HTML Format");
+    assert!(written.starts_with(b"Version:"), "{written:?}");
+    assert_eq!(cf_html::decode(&written), Some("<b>hello</b>"));
 }
