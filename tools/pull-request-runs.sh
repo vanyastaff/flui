@@ -44,15 +44,27 @@ runs() {
         return name == "push" && (filter ~ / branches: main ([a-z-]+:|$)/ ||
           (filter ~ / tags: / && filter !~ / branches/))
       }
-      # An `if:` that no pull request passes, whatever stands beside it. An alternative or a negation
-      # around it may let one in.
-      function elsewhere(condition) {
-        if (condition ~ /\|\||![[:space:]]*\(|==[[:space:]]*false|!=[[:space:]]*true/) return 0
-        if (index(condition, "needs.plan.outputs.lane == \047full\047")) return 1
-        if (!only_pull_request) return 0
-        return condition ~ /github\.event_name == \047(push|schedule|workflow_dispatch|merge_group)\047/ ||
-          index(condition, "github.event_name != \047pull_request\047") ||
-          index(condition, "github.ref == \047refs/heads/main\047")
+      # An `if:` that no pull request passes: terms joined by && alone, one of them false for each. In
+      # any other form the same words may stand under a negation or beside an alternative.
+      function elsewhere(condition,    terms, count, i, term, never) {
+        sub(/^[>|][-+]?[[:space:]]+/, "", condition)
+        if (index(condition, "${{")) {
+          # Text around an expression makes a string of it, which is true.
+          if (condition !~ /^[$][{][{][^}]*[}][}]$/) return 0
+          condition = substr(condition, 4, length(condition) - 5)
+        }
+        if (index(condition, "||")) return 0
+        count = split(condition, terms, /&&/)
+        for (i = 1; i <= count; i++) {
+          term = terms[i]
+          gsub(/^[[:space:]]+|[[:space:]]+$/, "", term)
+          if (gsub(/[(]/, "(", term) != gsub(/[)]/, ")", term)) return 0
+          if (term == "needs.plan.outputs.lane == \047full\047") never = 1
+          if (only_pull_request && (term == "github.event_name != \047pull_request\047" ||
+              term == "github.ref == \047refs/heads/main\047" ||
+              term ~ /^github[.]event_name == \047(push|schedule|workflow_dispatch|merge_group)\047$/)) never = 1
+        }
+        return never
       }
 
       /^[[:space:]]*(#|$)/ { next }
@@ -64,7 +76,7 @@ runs() {
           if (gsub(/"/, "\"", before) % 2 == 0 && gsub(/\047/, "\047", before) % 2 == 0) text = before
         }
         sub(/[[:space:]]+$/, "", text)
-        item = (text ~ /^- /)
+        item = (text ~ /^-( |$)/)
       }
 
       depth == 0 && !item {
@@ -112,7 +124,9 @@ runs() {
       key == "steps" && item && depth == inner {
         steps++
         of_job[steps] = jobs
-        match(text, /^- +/); depth += RLENGTH; text = substr(text, RLENGTH + 1); field = depth
+        # Behind a dash alone the keys begin on the next line, two columns in.
+        if (match(text, /^- +/)) { depth += RLENGTH; text = substr(text, RLENGTH + 1); field = depth }
+        else field = depth + 2
       }
       key == "steps" && depth == field { in_if = (key_of(text) == "if"); if (in_if) text = value_of(text) }
       key == "steps" && in_if { step_if[steps] = joined(step_if[steps], text) }

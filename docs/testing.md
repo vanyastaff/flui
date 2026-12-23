@@ -1778,8 +1778,8 @@ Each CI run takes one of four lanes. The `plan` job picks it with a shell step
   (`gh workflow run CI --ref <branch>`), and a Windows or macOS backend change
   `cargo nextest run -p flui-native` on that host.
 - **Full lane**: main every four hours, the merge queue and manual runs add the
-  remaining Linux checks (ADR-0493). The scheduled run takes the lane `none` when a full
-  lane has already passed over main's commit; a red one is run again on the next schedule.
+  remaining Linux checks (ADR-0493). The scheduled run takes the lane `none` when the last full
+  lane over main's commit passed; a red one is run again on the next schedule.
   Labels do not change the lane.
 
   A red run of a merge opens (or comments on) the "CI is red on main" issue, a

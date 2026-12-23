@@ -46,6 +46,8 @@ $one"
 expect "a map over lines" $'a.yml on { pull_request: {} }\na.yml one: 1' $'on: {\n  pull_request: {}\n  }\n'"$one"
 expect "a list below" $'a.yml on pull_request\na.yml one: 1' $'on:\n  - "schedule"\n  - "pull_request"\n'"$one"
 expect "a list at the margin" $'a.yml on pull_request\na.yml one: 1' $'on:\n- pull_request\n'"$one"
+expect "a dash alone in the list of triggers" $'a.yml on  (pull_request)\na.yml one: 1' \
+  $'on:\n  - schedule\n  - # why\n    pull_request\n'"$one"
 expect "a quoted key, and jobs before it" $'a.yml on pull_request_target\na.yml one: 1' \
   "$one"$'\n"on":\n  pull_request_target:'
 expect "a push to any branch" $'a.yml on push (paths: [a])\na.yml one: 1' $'on:\n  push:\n    paths: [a]\n'"$one"
@@ -70,6 +72,9 @@ expect "steps beside their key" $'a.yml on pull_request\na.yml one: 2' \
   $'on: pull_request\njobs:\n  one:\n    "steps":\n    - run: go\n    - run: go'
 expect "a list inside a step" $'a.yml on pull_request\na.yml one: 1' \
   $'on: pull_request\njobs:\n  one:\n    steps:\n      - name: go\n        run: |\n          - no step'
+expect "a dash alone, and one before a comment" $'a.yml on pull_request\na.yml one: 3\na.yml two: 1' \
+  $'on: pull_request\njobs:\n  one:\n    steps:\n      - run: go\n      - # why\n        run: go\n      -\n        run: go
+  two:\n    steps:\n    - # why\n      if: needs.plan.outputs.lane == \'full\'\n      run: go\n    - run: go'
 expect "a job in another workflow" $'a.yml on pull_request\na.yml one: uses ./.github/workflows/b.yml' \
   $'on: pull_request\njobs:\n  one:\n    uses: ./.github/workflows/b.yml'
 expect "the workflow it calls" $'a.yml on workflow_call\na.yml one: 1' $'on:\n  workflow_call:\n'"$one"
@@ -110,6 +115,12 @@ condition "a pull request" 1 "github.event_name == 'pull_request'"
 condition "the wide lane or the full one" 1 "needs.plan.outputs.lane == 'wide' || $full"
 condition "not the full lane" 1 "needs.plan.outputs.lane != 'full'"
 condition "a negation around it" 1 "\${{ !($full) }}"
+condition "a negation around several" 1 "\${{ !(matrix.a && $full && matrix.b) }}"
+condition "an alternative behind it" 1 "$full && matrix.a || matrix.b"
+condition "a function of it" 1 "case($full, false, true)"
+condition "text beside the expression" 1 "\${{ $full }} && true"
+condition "text before an expression of several" 1 "x \${{ matrix.a && $full && matrix.b }}"
+condition "two expressions" 1 "\${{ $full }} && \${{ $full }}"
 condition "a comparison with false" 1 "($full) == false"
 condition "a comparison with what is not true" 1 "($full) != true"
 condition "a push, the trigger on the line" 0 "github.event_name == 'push'" pull_request

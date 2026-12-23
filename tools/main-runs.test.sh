@@ -34,13 +34,16 @@ expect() {
   fi
 }
 
-# given <event>:<id>:<commit>:<lane>...: the green runs, newest first, and their jobs
+# given <event>:<id>:<commit>:<lane>[:<conclusion>[:<branch>]]...: the runs, newest first, and their jobs
 given() {
-  local run event id sha lane list=
+  local run event id sha lane conclusion branch list=
   rm -f "$tmp"/repos_o_r_actions_runs_*
   for run in "$@"; do
-    IFS=: read -r event id sha lane <<< "$run"
-    list+="${list:+,}{\"event\":\"$event\",\"id\":$id,\"head_sha\":\"$sha\",\"html_url\":\"u$id\"}"
+    IFS=: read -r event id sha lane conclusion branch <<< "$run"
+    conclusion=${conclusion:-success}
+    list+="${list:+,}{\"event\":\"$event\",\"id\":$id,\"head_sha\":\"$sha\",\"head_branch\":\"${branch:-main}\""
+    list+=",\"html_url\":\"u$id\",\"conclusion\":\"$conclusion\""
+    list+=",\"status\":\"$([ "$conclusion" = running ] && echo in_progress || echo completed)\"}"
     printf '{"jobs":[{"name":"ci","conclusion":"success"},{"name":"miri","conclusion":"%s"}]}' \
       "$([ "$lane" = full ] && echo success || echo skipped)" > "$tmp/repos_o_r_actions_runs_${id}_jobs"
   done
@@ -55,13 +58,21 @@ given schedule:4:W:full schedule:3:X:full push:2:X:wide schedule:1:V:full
 expect "a scheduled full lane" "u3" passed
 given workflow_dispatch:3:X:full
 expect "one started by hand" "u3" passed
+given workflow_dispatch:3:X:full:success:topic
+expect "one started by hand on another branch" "" passed
 given schedule:5:X:none schedule:4:X:none schedule:3:X:full
 expect "the pass behind the runs that took none" "u3" passed
-given schedule:4:X:full schedule:3:X:full
-expect "two of them" "u3" passed
 given schedule:5:X:none schedule:4:X:none
-expect "runs that took none, their pass since failed" "" passed
-rm "$tmp/repos_o_r_actions_runs_5_jobs"
+expect "runs that took none alone" "" passed
+given schedule:4:X:full schedule:3:X:full
+expect "two of them" "u4" passed
+given schedule:5:X:none workflow_dispatch:4:X:full:failure schedule:3:X:full
+expect "one that failed after a pass" "" passed
+given schedule:4:X:full schedule:3:X:full:failure
+expect "a pass after one that failed" "u4" passed
+given workflow_dispatch:4:X:full:running schedule:3:X:full
+expect "a pass while another runs" "u3" passed
+rm "$tmp/repos_o_r_actions_runs_3_jobs"
 expect "the jobs of a run that cannot be read" "fails" passed
 rm "$runs"
 expect "runs that cannot be read" "fails" passed

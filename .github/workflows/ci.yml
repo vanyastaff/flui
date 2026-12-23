@@ -2254,11 +2254,11 @@ jobs:
   # issue, so a broken main is never silent, and a green run closes it again. A
   # merge's run and the full lane, scheduled or started by hand, keep an issue
   # each: a green gate says nothing of the jobs only the full lane has. The full
-  # lane holds the whole gate, so a green one closes both. A scheduled run in the
-  # lane `none` checked nothing and says nothing. tools/main-runs.sh decides it.
-  # The job runs only on main: on a PR the red check on the PR is the
-  # notification. The team rule for a red main (AGENTS.md): fix forward within
-  # the hour or revert.
+  # lane holds the whole gate, so a green one at main's head closes both. A
+  # scheduled run in the lane `none` checked nothing and says nothing.
+  # tools/main-runs.sh decides it. The job runs only on main: on a PR the red
+  # check on the PR is the notification. The team rule for a red main
+  # (AGENTS.md): fix forward within the hour or revert.
   # ─────────────────────────────────────────────────────────────────────────
   notify-main-red:
     name: notify-main-red

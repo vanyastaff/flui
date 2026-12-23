@@ -72,7 +72,7 @@ tells within two of its own runs: the one under way and the next.
 |---|---|
 | `pull_request` | `docs` or `wide`, by its changed files (ADR-0376 §1) |
 | `push` to main | `wide` |
-| `schedule`, every four hours, over main | `full`, or `none` when a full lane, scheduled or started by hand, has passed over the same commit |
+| `schedule`, every four hours, over main | `full`, or `none` when the last full lane over the same commit of main, scheduled or started by hand, passed |
 | `merge_group`, `workflow_dispatch` | `full` |
 
 `none` runs `checks`, `plan` and `ci`, the jobs of every lane, and nothing else.
@@ -88,9 +88,9 @@ waits. The same run saves build caches the pull requests read, which GitHub shar
 default branch.
 
 A commit whose full lane failed takes `full` again on the next schedule: a runner's failure heals and
-a real one stays red. An earlier run that took `none` is no pass. A lookup of the earlier runs that
-fails takes `full` and says so in the run. The `ci` job fails a run whose event took another lane than
-the table's.
+a real one stays red. A run that took `none` is no pass, nor is one started by hand on another branch,
+which reports to no issue. A lookup of the earlier runs that fails takes `full` and says so in the run.
+The `ci` job fails a run whose event took another lane than the table's.
 
 Merges and full lanes wait in queues of their own. In one queue a merge would take the place of a full
 lane that waits, and wait for one that runs. A run started again waits in neither, where it would take
