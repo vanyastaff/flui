@@ -5,8 +5,7 @@
 - **Related:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
   (§4's footprint and kernel and §6's read closure hold a filter's bounds and damage; "What
   acceptance changes in accepted records" quotes the clauses this record would change),
-  [ADR-0411](ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md) and
-  [ADR-0442](ADR-0442-a-paint-leaves-out-a-hidden-repaint-boundary-past-a-cache-extent.md) (the
+  [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md) (the
   paint walk's reach and cull, which §6 gives an effect's reach to),
   [ADR-0102](ADR-0102-immutable-geometric-clip-composition.md) §6 (a layer composites its whole
   region with its recorded mode),
@@ -56,7 +55,7 @@ Four effects have no producer, and the pipeline answers for them in several plac
 | A foreground blur's sigma is device pixels whatever the transform. A backdrop blur's sigma is scaled by the transform on each axis, and a transform under which the device axes do not hold the kernel is a typed error | `push_image_filter` (`state_stack.rs`), `record::filter_chain::lower` (`crates/flui-engine/src/record/filter_chain.rs`), `quarter_turn_backdrops_match_baked_axes` |
 | The scene keeps a filter's spread as device pixels beside each stored bound, since a bound in a boundary's space cannot hold them | `Scope::kernel` (`crates/flui-layer/src/scene/geometry.rs`), `device_spread` (`crates/flui-layer/src/damage/closure.rs`) |
 | A colour or image filter that colours transparent pixels has an unbounded read closure, and one such entry makes every partial frame a full one | `read_closure` and `close_over` (`closure.rs`), `direct_closures` (`crates/flui-layer/src/scene/footprint.rs`) |
-| The paint walk opens its cull and widens a node's reach for the node's own transform alone | `paint_subtree_impl` (`crates/flui-rendering/src/pipeline/owner/paint.rs`), `ScopeReach::of` (`paint/reach.rs`) |
+| The paint walk opens its cull and widens a node's reach for the node's own transform alone | `FragmentReach::new` and `finish`, `ScopeReach::of` (`crates/flui-rendering/src/pipeline/owner/paint/reach.rs`) |
 
 Flutter gives each effect a render object and a composited layer, in the order the widgets nest.
 Its record for the same behaviours, read at 3.50.3:
@@ -623,7 +622,7 @@ blur an infinite growth (`transform_renderer_growth`, `crates/flui-layer/src/dam
 while `ImageFilter::modifies_transparent_black` answers false for every blur. So a tiled blur
 has no local reach, and its class below is `Everywhere`.
 
-**The paint walk's cull (ADR-0411).** The walk leaves out a child whose kept reach its clips
+**The paint walk's cull (ADR-0490).** The walk leaves out a child whose kept reach its clips
 hide, and it knows a node's effects only by what a composited-layer update cannot change. An
 effect answers the walk with one function:
 
@@ -722,7 +721,7 @@ since its halo may reach in. Where the edge has no measure the reach is `Unbound
 - **What it does not cover.** Under a map above the content that shears, or that turns an
   uneven scale, §5 draws a kernel wider than the stated one, and the margin is measured from
   the stated one. A row whose stated kernel misses the clip is left out while the drawn one
-  reaches into it. The walk cannot see a map the scene applies above a content (ADR-0411 §3),
+  reaches into it. The walk cannot see a map the scene applies above a content (ADR-0490 §3),
   which is the reason its edge is too narrow under an ancestor's scale below 1. The entry of
   `docs/gaps.md` for that case
   ([gaps.md](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)) gains
@@ -730,10 +729,10 @@ since its halo may reach in. Where the edge has no measure the reach is `Unbound
 - **A sigma is patched in both directions.** A blur is `Near` at every sigma, so a change of
   sigma is no change of class. Nothing kept depends on the old sigma. The cull below the node
   is `Open` at every sigma. A composited-layer update forgets the reach kept for the node and
-  for every node above it (`forget_reaches_over`, ADR-0411 §3), so the next paint of its
+  for every node above it (`forget_reaches_over`, ADR-0490 §3), so the next paint of its
   parent measures it again. An update of a node that is left out has no layer to patch, so
   the boundary repaints, walks down to the node and decides by the reach that paint returns
-  (ADR-0411 §3): a row whose blur grows until its halo reaches the clip comes into the
+  (ADR-0490 §3): a row whose blur grows until its halo reaches the clip comes into the
   content. A refusal of a larger sigma would repaint the subtree on every frame of a blur
   that grows, against the first driver, and is not made.
 
@@ -1174,10 +1173,10 @@ A `Proposed` record supersedes nothing. Accepting this one supersedes these clau
 | ADR-0304 §4 | "A filter adds its own kernel to the maximum of its children's" and "inside a boundary a filter moves what it takes and leaves its spread to the kernel" | A filter with a local reach grows its scope's bound by it and adds one device pixel to the kernel for each kernel stage (§6). A transform stage keeps the rule the section gives it |
 | ADR-0304 §6 | A filter that colours transparent pixels has `Closure::Unbounded` (`read_closure`) | A filter whose stages each read one pixel has `Closure::None`, whatever it writes. One with a kernel keeps the closure of its content's footprint. One that holds a tiled blur has the bounded closure of its scope's reach, and `Unbounded` only where no clip bounds it (§6) |
 | ADR-0304 §6 | "for a blur, the kernel's reach as the renderer implements it, under the norm of the CTM" | Under the device kernel of §5, on each axis |
-| ADR-0411 §1 | "a transform scope or the node's own transform effect makes a bounded reach `Unbounded`" | A node's own effects close over its reach by their greatest class: `Near` grows a bounded reach by its margin, `Moved` makes it `Unbounded`, and `Everywhere` makes the reach `Unbounded` whatever the node inked (§6) |
-| ADR-0411 §2 | "Inside a transform scope, under a node's own transform effect and inside a pinned scope it is `Open` again" | Also under a node whose own effects hold one whose `effect_reach` is not `Ink` (§6) |
-| ADR-0411 §2 | "An update of a node's own effects can bring or take a transform and so open or close the cull below it" | An update that raises an effect's class of reach is also refused and repaints (§6) |
-| ADR-0411 §3 | "A scale the scene applies above the content is the one case the walk cannot see" | A shear or a turned uneven scale above the content is another, for a node under a blur of its own (§6) |
+| ADR-0490 §1 | "a transform scope or the node's own transform effect makes a bounded reach `Unbounded`" | A node's own effects close over its reach by their greatest class: `Near` grows a bounded reach by its margin, `Moved` makes it `Unbounded`, and `Everywhere` makes the reach `Unbounded` whatever the node inked (§6) |
+| ADR-0490 §2 | "Inside a transform scope, under a node's own transform effect and inside a pinned scope it is `Open` again" | Also under a node whose own effects hold one whose `effect_reach` is not `Ink` (§6) |
+| ADR-0490 §2 | "An update of a node's own effects can bring or take a transform and so open or close the cull below it" | An update that raises an effect's class of reach is also refused and repaints (§6) |
+| ADR-0490 §3 | "A scale the scene applies above the content is the one case the walk cannot see" | A shear or a turned uneven scale above the content is another, for a node under a blur of its own (§6) |
 | ADR-0425 §8 | "a node does not know the scale above it", for the stored bounds | Stands, and is why a stored bound holds a filter's reach in local units. Both `StoredBounds` members take it |
 | ADR-0321 §1 | `opacity`: "its own, every ancestor's and their paint scopes', multiplied" | Each factor is the composite's `shown_alpha` (§3): a subtree drawn under a mode that shows no colour of its source is presented at 0 |
 

@@ -32,6 +32,7 @@ use crate::text_layout::font_resolve::{Family, resolve_family_name};
 use crate::text_layout::{TextContext, TextLayoutError, TextLayoutResult, paint_color};
 
 mod display;
+pub(super) use display::InkBox;
 
 /// What one paragraph is shaped from.
 #[derive(Clone, Copy, Debug)]
@@ -91,10 +92,10 @@ pub struct ParagraphLayout {
     pub(super) kept_text: usize,
     /// The kept lines' clusters where they are painted, for the caret
     /// queries; built on the first one.
-    pub(super) placed: OnceLock<Vec<PlacedLine>>,
+    pub(super) placed: OnceLock<Box<[PlacedLine]>>,
     /// The kept lines by run and grapheme, for `TextPainter::line_layouts`;
     /// built on the first query.
-    pub(super) line_layouts: OnceLock<Vec<crate::typography::TextLineLayout>>,
+    pub(super) line_layouts: OnceLock<Box<[crate::typography::TextLineLayout]>>,
     /// The colour each paint run paints with when a recolour replaced the
     /// shaped ones ([`Shaping::run_colors`]): a colour is not shaped, so
     /// [`recolor`](Self::recolor) gives the runs new ones beside the layout.
@@ -1164,6 +1165,7 @@ impl TextContext {
                 run_colors: shaped.run_colors.into_boxed_slice(),
                 content_widths: shaped.content_widths,
                 steps_back: shaped.steps_back,
+                ink: OnceLock::new(),
             }),
             line_height,
             lines,

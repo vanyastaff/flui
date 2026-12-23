@@ -85,7 +85,7 @@ impl PipelineOwner {
             scene_frame: None,
             staged_scene: None,
             paint_scratch: None,
-            orphaned_nodes: Vec::new(),
+            orphans: Vec::new(),
             subtree_buffers: crate::storage::SubtreeBuffers::default(),
             removed_nodes: Vec::new(),
             removal_batch: super::tree_edit::RemovalBatch::default(),

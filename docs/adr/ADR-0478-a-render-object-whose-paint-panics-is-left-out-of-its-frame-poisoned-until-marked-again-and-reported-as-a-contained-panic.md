@@ -16,7 +16,8 @@
   (the engine side: a panic there stays a frame error),
   [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   (the raster side's contained panic)
-- **Revised:** 2026-12-17: rewritten after its design read. The hole draws the fill a failed
+- **Revised:** 2026-12-23: §1 states where a panicked recording drops and what a panic in a measure
+  is (ADR-0490 §4). 2026-12-17: rewritten after its design read. The hole draws the fill a failed
   build shows, hit testing and semantics follow what it drew, poison has a table of its own that
   only the node's own invalidation lifts, and the report is a kind of its own, sent once per
   failure streak, bounded, and raised by the test hosts.
@@ -112,11 +113,16 @@ and costs nothing on a frame without a panic.
 - **Form.** One `flui_foundation::panic::catch` per node wraps `paint_raw`, `paint_effects` and
   `own_effect_layers`; its `CaughtPanic` keeps the text, and the
   `#[expect(clippy::disallowed_methods)]` at the two catch sites goes.
-- **Recorder.** On a panic the walk takes the node's effects and calls
-  `FragmentRecorder::abandon`, which hands back what the node recorded; the walk records the
-  panic first and then drops both under containment
-  (`flui_foundation::panic::drop_contained`), so a destructor that panics is discarded and the
-  paint's panic stays the one reported.
+- **Recorder.** On a panic the walk takes the node's effects, which are plain values of the
+  framework, and calls `FragmentRecorder::abandon`, which hands back what the node recorded. What of
+  it can run a caller's code when it drops goes to the scene's owner (`SceneWriter::discard`,
+  ADR-0490 §4) before the panic is recorded, since recording it runs a subscriber's code. It drops
+  with what the frame releases, once the pass has committed, so a destructor that panics there fails
+  that release and the paint's panic stays the one reported for the node.
+- **A measure.** The paint that learns how far a hidden subtree draws (ADR-0490 §4) is caught here
+  as well, and a panic in it is a paint panic of the node: reported once, and the node is poisoned.
+  Only a painter that had read its commands back (ADR-0490 §4) is not told of, since a measuring canvas
+  keeps no command of a text: the paint that follows in the same pass calls it again and decides.
 - **The fill.** The walk records one run for the node: its box filled with
   `flui_rendering::error::error_fill()`, at the node's origin and without its effects. The box is
   a box node's committed size, or a sliver's paint extent across its cross-axis extent on the
@@ -341,7 +347,7 @@ PaintPanic {
 | A pass that unwinds after its walk; rows: a node caught then failing again, caught then painting, poisoned then painting | the pass reports and poisons nothing; the retry paints the node, reports once at most, and the table and the frame follow the retry | `a_pass_that_unwinds_after_its_walk_leaves_the_retry_whole` |
 | A pass that unwinds after its commit, in a residue event | the poison, its report and its semantics marks kept together; the retry's semantics leave the hole's subtree out | `a_pass_that_unwinds_after_its_commit_keeps_its_semantics_marks` |
 | A repaint boundary inside a hole, queued in the pass the node panics in | left out of the frame; its entry cleared without a warning; back when the node paints | `a_boundary_inside_a_hole_stays_out_until_its_node_paints` |
-| A sliver hole over its child; a box hole of no area; a node whose recording's destructor panics; a removed poisoned node | the child not hit; no fill; the paint's panic reported and the node poisoned; the node out of the table | `a_sliver_hole_hits_none_of_its_children`, `a_paint_panic_at_no_area_draws_no_fill`, `a_recording_whose_destructor_panics_keeps_the_paints_panic`, `a_removed_poisoned_node_leaves_the_table` |
+| A sliver hole over its child; a box hole of no area; a node whose recording's destructor panics; a removed poisoned node | the child not hit; no fill; the paint's panic reported, the node poisoned, and the destructor's panic out of the release of the frame; the node out of the table | `a_sliver_hole_hits_none_of_its_children`, `a_paint_panic_at_no_area_draws_no_fill`, `a_recording_whose_destructor_panics_keeps_the_paints_panic`, `a_removed_poisoned_node_leaves_the_table` |
 | Ten new panics in each of two passes between takes; 20 in one runtime frame; 20 on a test host | 16 reports and 4 counted; the runtime's last report carries the 4, the others 0; the host keeps 16 and its raise counts 19 more | `paint_panic_reports_are_bounded_across_passes`, `a_frame_past_the_report_bound_counts_the_rest_on_its_last_report`, `a_frame_past_the_report_bound_keeps_sixteen_and_counts_the_rest` |
 | A paint panic in the window's journal, each site, with and without a path | a `paint_panic` entry with its site, text, path and invariant | `each_kind_of_failure_is_an_entry_of_its_kind` |
 | Every `RenderTester` runner without a `try_` form; a frame that fails after its paint | each panics naming the object; `try_pump` keeps the failed frame's report | `every_runner_without_a_try_form_refuses_a_paint_panic`, `a_failed_frame_keeps_its_paint_panics_in_its_run` |
