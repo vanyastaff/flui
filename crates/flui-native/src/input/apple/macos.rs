@@ -175,4 +175,5 @@ fn marked_first_click(input: flui_platform::PlatformInput) -> flui_platform::Pla
 }
 
 mod events;
+pub(crate) mod keyboard;
 mod keyboard_layout;

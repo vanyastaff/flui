@@ -726,3 +726,30 @@ mod mouse_button_codes {
         }
     }
 }
+
+#[cfg(test)]
+mod key_message {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+
+    use super::super::KeyMessage;
+
+    /// A key a program sends by its virtual key alone is the key the layout has it
+    /// on; one sent with a scancode is that key, whatever the virtual key says.
+    #[test]
+    fn a_key_sent_without_a_scancode_is_where_the_layout_has_it() {
+        const EXTENDED: isize = 1 << 24;
+        for (vk, lparam, scan_code, extended) in [
+            (0x0D, 0, 0x1C, false),
+            (0x1B, 0, 0x01, false),
+            (0x27, EXTENDED, 0x4D, true),
+            (0x41, 0x10 << 16, 0x10, false),
+        ] {
+            let key = KeyMessage::new(WPARAM(vk), LPARAM(lparam));
+            assert_eq!(
+                (key.scan_code, key.extended),
+                (scan_code, extended),
+                "virtual key {vk:#x}"
+            );
+        }
+    }
+}

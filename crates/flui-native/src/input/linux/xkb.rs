@@ -4,8 +4,7 @@
 //!
 //! Two halves:
 //!
-//! - the tables, pure and compiled on every host: an evdev key code's
-//!   [`Code`](flui_platform::input::keyboard::Code) ([`code_of`]), a keysym's
+//! - the tables, pure and compiled on every host: a keysym's
 //!   [`NamedKey`](flui_platform::input::keyboard::NamedKey) ([`keysym_key`]), the
 //!   [`Key`](flui_platform::input::keyboard::Key) a press means from its keysym and the text it spells
 //!   ([`key_of`]), the [`Modifiers`](flui_platform::input::keyboard::Modifiers) the named XKB modifiers hold
@@ -24,15 +23,13 @@
 
 pub use meaning::*;
 
-/// The tables: what a key code, a keysym and the named modifiers mean.
+/// The tables: what a keysym and the named modifiers mean.
 mod meaning {
     #![forbid(unsafe_code)]
 
     use std::ops::Range;
 
-    use flui_platform::input::keyboard::{Code, Key, Modifiers, NamedKey};
-
-    use crate::input::keys::scancode_to_code;
+    use flui_platform::input::keyboard::{Key, Modifiers, NamedKey};
 
     /// What XKB adds to a kernel key code to name the key.
     pub const EVDEV_OFFSET: u32 = 8;
@@ -53,100 +50,6 @@ mod meaning {
         pub const DEAD_ACUTE: u32 = 0xfe51;
         /// `a`.
         pub const LATIN_A: u32 = 0x61;
-    }
-
-    /// The physical key the kernel's evdev `code` names (`linux/input-event-codes.h`).
-    ///
-    /// The codes up to `KEY_KPDOT` (83) are the PC keyboard's set-1 scan codes,
-    /// which the one scan-code table reads; the keys above it are numbered by the
-    /// kernel alone.
-    #[must_use]
-    pub fn code_of(code: u32) -> Code {
-        match code {
-            1..=83 => {
-                u16::try_from(code).map_or(Code::Unidentified, |code| scancode_to_code(code, false))
-            }
-            85 => Code::Lang5,
-            86 => Code::IntlBackslash,
-            87 => Code::F11,
-            88 => Code::F12,
-            89 => Code::IntlRo,
-            90 => Code::Katakana,
-            91 => Code::Hiragana,
-            92 => Code::Convert,
-            93 => Code::KanaMode,
-            94 => Code::NonConvert,
-            95 | 121 => Code::NumpadComma,
-            96 => Code::NumpadEnter,
-            97 => Code::ControlRight,
-            98 => Code::NumpadDivide,
-            99 => Code::PrintScreen,
-            100 => Code::AltRight,
-            102 => Code::Home,
-            103 => Code::ArrowUp,
-            104 => Code::PageUp,
-            105 => Code::ArrowLeft,
-            106 => Code::ArrowRight,
-            107 => Code::End,
-            108 => Code::ArrowDown,
-            109 => Code::PageDown,
-            110 => Code::Insert,
-            111 => Code::Delete,
-            113 => Code::AudioVolumeMute,
-            114 => Code::AudioVolumeDown,
-            115 => Code::AudioVolumeUp,
-            116 => Code::Power,
-            117 => Code::NumpadEqual,
-            119 => Code::Pause,
-            122 => Code::Lang1,
-            123 => Code::Lang2,
-            124 => Code::IntlYen,
-            125 => Code::MetaLeft,
-            126 => Code::MetaRight,
-            127 => Code::ContextMenu,
-            129 => Code::Again,
-            130 => Code::Props,
-            131 => Code::Undo,
-            133 => Code::Copy,
-            134 => Code::Open,
-            135 => Code::Paste,
-            136 => Code::Find,
-            137 => Code::Cut,
-            138 => Code::Help,
-            140 => Code::LaunchApp2,
-            142 => Code::Sleep,
-            143 => Code::WakeUp,
-            155 => Code::LaunchMail,
-            156 => Code::BrowserFavorites,
-            157 => Code::LaunchApp1,
-            158 => Code::BrowserBack,
-            159 => Code::BrowserForward,
-            161 => Code::Eject,
-            163 => Code::MediaTrackNext,
-            164 => Code::MediaPlayPause,
-            165 => Code::MediaTrackPrevious,
-            166 => Code::MediaStop,
-            172 => Code::BrowserHome,
-            173 => Code::BrowserRefresh,
-            183 => Code::F13,
-            184 => Code::F14,
-            185 => Code::F15,
-            186 => Code::F16,
-            187 => Code::F17,
-            188 => Code::F18,
-            189 => Code::F19,
-            190 => Code::F20,
-            191 => Code::F21,
-            192 => Code::F22,
-            193 => Code::F23,
-            194 => Code::F24,
-            217 => Code::BrowserSearch,
-            224 => Code::BrightnessDown,
-            225 => Code::BrightnessUp,
-            226 => Code::MediaSelect,
-            0x1d0 => Code::Fn,
-            _ => Code::Unidentified,
-        }
     }
 
     /// The keysyms that name a key rather than type text (`xkbcommon-keysyms.h`),
@@ -575,10 +478,11 @@ mod keyboard {
         xkb_state_component,
     };
 
-    use super::{EVDEV_OFFSET, XkbModifier, code_of, dead_key, key_of, modifiers_of};
+    use super::{EVDEV_OFFSET, XkbModifier, dead_key, key_of, modifiers_of};
     #[cfg(wayland_host)]
     use super::{group_names, keymap_text};
     use crate::input::keys::{PressedAs, location_for_code};
+    use crate::input::physical_keys::code_of_evdev;
     #[cfg(x11_host)]
     use crate::owner::linux::x11::X11Connection;
 
@@ -1113,7 +1017,7 @@ mod keyboard {
             let keysym =
                 unsafe { (self.api.xkb_state_key_get_one_sym)(self.state.as_ptr(), keycode) };
             let key = key_of(keysym, &self.keysym_text(keysym));
-            let code = code_of(keycode.saturating_sub(EVDEV_OFFSET));
+            let code = code_of_evdev(keycode.saturating_sub(EVDEV_OFFSET));
             let event = KeyEvent::new(state, key, code, time)
                 .with_location(location_for_code(code))
                 .with_modifiers(self.modifiers());
@@ -1139,7 +1043,7 @@ mod keyboard {
             let keycode = keycode.or_else(|| self.key_making(keysym));
             let key = key_of(keysym, &self.keysym_text(keysym));
             let code = keycode.map_or(Code::Unidentified, |keycode| {
-                code_of(keycode.saturating_sub(EVDEV_OFFSET))
+                code_of_evdev(keycode.saturating_sub(EVDEV_OFFSET))
             });
             KeyEvent::new(state, key, code, time)
                 .with_location(location_for_code(code))
@@ -1401,37 +1305,9 @@ xkb_symbols \"flui\" { };
 
 #[cfg(test)]
 mod tests {
-    use flui_platform::input::keyboard::{Code, Key, Modifiers, NamedKey};
+    use flui_platform::input::keyboard::{Key, Modifiers, NamedKey};
 
     use super::*;
-
-    /// A key code names its physical key: the codes the kernel shares with
-    /// the PC scan codes through the one table, the rest by the kernel's own
-    /// numbers.
-    #[test]
-    fn an_evdev_code_names_its_physical_key() {
-        for (code, expected) in [
-            (1, Code::Escape),
-            (30, Code::KeyA),
-            (42, Code::ShiftLeft),
-            (68, Code::F10),
-            (82, Code::Numpad0),
-            (86, Code::IntlBackslash),
-            (96, Code::NumpadEnter),
-            (97, Code::ControlRight),
-            (100, Code::AltRight),
-            (103, Code::ArrowUp),
-            (111, Code::Delete),
-            (125, Code::MetaLeft),
-            (127, Code::ContextMenu),
-            (183, Code::F13),
-            (84, Code::Unidentified),
-            (0, Code::Unidentified),
-            (u32::MAX, Code::Unidentified),
-        ] {
-            assert_eq!(code_of(code), expected, "code {code}");
-        }
-    }
 
     /// A keysym that names a key is that key, function and dead keys
     /// included; one that types text is its text; a control character is no
