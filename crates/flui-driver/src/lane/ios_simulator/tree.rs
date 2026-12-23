@@ -1251,7 +1251,7 @@ struct Candidate<'n> {
 struct Walk {
     placing: Placing,
     tolerance: i64,
-    next_id: u64,
+    next_id: u32,
     truncated: bool,
     used: BTreeSet<ElementId>,
     matched: Vec<(ElementId, Vec<usize>)>,
@@ -1259,7 +1259,7 @@ struct Walk {
 
 impl Walk {
     fn next(&mut self) -> ElementId {
-        let id = ElementId::from_u64(self.next_id)
+        let id = ElementId::nth(self.next_id)
             .expect("BUG: node numbers start at one and stay under the walk's node budget");
         self.next_id += 1;
         id
@@ -1299,7 +1299,7 @@ impl Walk {
             .map(|element| {
                 describe(
                     element,
-                    ElementId::from_u64(1).expect("BUG: one is a handle"),
+                    ElementId::nth(1).expect("BUG: one is a handle"),
                     self.placing,
                 )
             })

@@ -10,6 +10,9 @@
 //! `controls` once with the device open, the app on its inner screen. The screen's groups and the
 //! app's elements are framed outside DeviceHub's window, at the app's own points: the lane places
 //! an element only from its screen's frame. Simulator.app is not recorded here.
+//!
+//! The recorded apps spoke protocol 0.60. Their handles are restated here as protocol 0.65 writes
+//! them, `e5` for `e4294967300`; everything else is as it was served.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

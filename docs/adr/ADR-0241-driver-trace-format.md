@@ -11,7 +11,7 @@
   [ADR-0238](ADR-0238-flui-driver-protocol.md),
   [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md) (§11: the recording a
   trace holds, its input layer and its native streams)
-- **Revised:** 2026-12-23 (§2: the header names the main window, a command's row holds the locators of what it is aimed at by handle, and a failure says whether another run refused the command; §1: the recordings are of the UI runtime that hosts that window, and there are none where the app has no window; §7: the reading of the tree an act was asked for with is no part of the test)
+- **Revised:** 2026-12-23 (§5: a reader refuses every version but its own; §2: the header names the main window, a command's row holds the locators of what it is aimed at by handle, and a failure says whether another run refused the command; §1: the recordings are of the UI runtime that hosts that window, and there are none where the app has no window; §7: the reading of the tree an act was asked for with is no part of the test)
 - **Spec:** [flui-driver](../plans/specs/flui-driver/design.md), "Trace"
 
 ## Context
@@ -36,7 +36,7 @@ versioned header (ADR-0215 §3).
 
    `flui drive trace pack` zips it for transport; readers accept both.
 2. `trace.jsonl` opens with a header:
-   `{"flui_trace": 1, "protocol", "target": {kind, backend, os, app, profile}, "window": {id, width, height, scale}, "isolation", "fidelity": {positions: "exact" | "order"}, "seed"?, "started_unix_ms", "privacy"}`.
+   `{"flui_trace": 2, "protocol", "target": {kind, backend, os, app, profile}, "window": {id, width, height, scale}, "isolation", "fidelity": {positions: "exact" | "order"}, "seed"?, "started_unix_ms", "privacy"}`.
    Rows are tagged objects:
    - `command{seq, t_ms, method, params, locators?}`, with params as the caller wrote them, locators
      included, and `locators` the ones the app wrote for the elements the params aim at by handle, by their
@@ -79,8 +79,10 @@ versioned header (ADR-0215 §3).
      carries `withheld`, how many it left out. `keep_captures` keeps the captures alone, for an
      app whose screen shows nothing to withhold while what is typed into it is.
    - Captures cover the target's windows only.
-5. The format version is `flui_trace`. A change that is not additive bumps it and names its ADR. A
-   reader refuses a newer major version with the version it found.
+5. The format version is `flui_trace`, 2 since a handle is written as its place (ADR-0238 §4). A change
+   that is not additive bumps it and names its ADR. A reader reads the version it writes and refuses
+   every other with the version it found: before the first release a trace is recorded again, not
+   carried over.
 6. A replay re-issues commands and compares results modulo frame ids and times, which are the
    fields the wire ends with a unit of time (ADR-0403 §4).
    - The names a run mints are paired by first appearance: handles, and the numbers of recordings

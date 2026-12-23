@@ -10,7 +10,7 @@
   },
   "shows": "the roles scenario app (ios-roles), upright, the device closed",
   "placement": {
-    "window": "w4294967296",
+    "window": "w1",
     "size": {
       "width": 466.0,
       "height": 678.0
@@ -30,7 +30,7 @@
     "protocol": "0.60",
     "roots": [
       {
-        "id": "e4294967296",
+        "id": "e1",
         "role": "window",
         "native_role": "Window",
         "surface_rect": {
@@ -40,10 +40,10 @@
           "height": 2034
         },
         "focusable": true,
-        "window": "w4294967296",
+        "window": "w1",
         "children": [
           {
-            "id": "e4294967300",
+            "id": "e5",
             "role": "button",
             "native_role": "Button",
             "name": "button fixture",
@@ -56,7 +56,7 @@
             }
           },
           {
-            "id": "e4294967302",
+            "id": "e7",
             "role": "check_box",
             "native_role": "CheckBox",
             "name": "checkBox fixture",
@@ -69,7 +69,7 @@
             }
           },
           {
-            "id": "e4294967304",
+            "id": "e9",
             "role": "radio_button",
             "native_role": "RadioButton",
             "name": "radioButton fixture",
@@ -82,7 +82,7 @@
             }
           },
           {
-            "id": "e4294967306",
+            "id": "e11",
             "role": "switch",
             "native_role": "Switch",
             "name": "switch fixture",
@@ -95,7 +95,7 @@
             }
           },
           {
-            "id": "e4294967308",
+            "id": "e13",
             "role": "link",
             "native_role": "Link",
             "name": "link fixture",
@@ -108,7 +108,7 @@
             }
           },
           {
-            "id": "e4294967310",
+            "id": "e15",
             "role": "slider",
             "native_role": "Slider",
             "name": "slider fixture",
@@ -121,7 +121,7 @@
             }
           },
           {
-            "id": "e4294967312",
+            "id": "e17",
             "role": "spin_button",
             "native_role": "SpinButton",
             "name": "spinButton fixture",
@@ -134,7 +134,7 @@
             }
           },
           {
-            "id": "e4294967314",
+            "id": "e19",
             "role": "combo_box",
             "native_role": "ComboBox",
             "name": "comboBox fixture",
@@ -147,7 +147,7 @@
             }
           },
           {
-            "id": "e4294967316",
+            "id": "e21",
             "role": "scroll_bar",
             "native_role": "ScrollBar",
             "name": "scrollBar fixture",
@@ -160,7 +160,7 @@
             }
           },
           {
-            "id": "e4294967318",
+            "id": "e23",
             "role": "splitter",
             "native_role": "Splitter",
             "name": "separator fixture",
@@ -173,7 +173,7 @@
             }
           },
           {
-            "id": "e4294967320",
+            "id": "e25",
             "role": "text_input",
             "native_role": "TextInput",
             "name": "textInput fixture",
@@ -186,7 +186,7 @@
             }
           },
           {
-            "id": "e4294967322",
+            "id": "e27",
             "role": "text_input",
             "native_role": "MultilineTextInput",
             "name": "multilineTextInput fixture",
@@ -199,7 +199,7 @@
             }
           },
           {
-            "id": "e4294967324",
+            "id": "e29",
             "role": "password_input",
             "native_role": "PasswordInput",
             "name": "passwordInput fixture",
@@ -212,7 +212,7 @@
             }
           },
           {
-            "id": "e4294967326",
+            "id": "e31",
             "role": "text_input",
             "native_role": "SearchInput",
             "name": "searchInput fixture",
@@ -225,7 +225,7 @@
             }
           },
           {
-            "id": "e4294967328",
+            "id": "e33",
             "role": "text_input",
             "native_role": "EmailInput",
             "name": "emailInput fixture",
@@ -238,7 +238,7 @@
             }
           },
           {
-            "id": "e4294967330",
+            "id": "e35",
             "role": "text_input",
             "native_role": "NumberInput",
             "name": "numberInput fixture",
@@ -251,7 +251,7 @@
             }
           },
           {
-            "id": "e4294967332",
+            "id": "e37",
             "role": "text_input",
             "native_role": "PhoneNumberInput",
             "name": "phoneNumberInput fixture",
@@ -264,7 +264,7 @@
             }
           },
           {
-            "id": "e4294967334",
+            "id": "e39",
             "role": "text_input",
             "native_role": "UrlInput",
             "name": "urlInput fixture",
@@ -277,7 +277,7 @@
             }
           },
           {
-            "id": "e4294967336",
+            "id": "e41",
             "role": "text_input",
             "native_role": "DateInput",
             "name": "dateInput fixture",
@@ -290,7 +290,7 @@
             }
           },
           {
-            "id": "e4294967338",
+            "id": "e43",
             "role": "text_input",
             "native_role": "TimeInput",
             "name": "timeInput fixture",
@@ -303,7 +303,7 @@
             }
           },
           {
-            "id": "e4294967340",
+            "id": "e45",
             "role": "list",
             "native_role": "ListBox",
             "name": "listBox fixture",
@@ -316,7 +316,7 @@
             }
           },
           {
-            "id": "e4294967342",
+            "id": "e47",
             "role": "list_item",
             "native_role": "ListBoxOption",
             "name": "listBoxOption fixture",
@@ -329,7 +329,7 @@
             }
           },
           {
-            "id": "e4294967344",
+            "id": "e49",
             "role": "group",
             "native_role": "RadioGroup",
             "name": "radioGroup fixture",
@@ -342,7 +342,7 @@
             }
           },
           {
-            "id": "e4294967346",
+            "id": "e51",
             "role": "menu",
             "native_role": "Menu",
             "name": "menu fixture",
@@ -355,7 +355,7 @@
             }
           },
           {
-            "id": "e4294967348",
+            "id": "e53",
             "role": "menu_bar",
             "native_role": "MenuBar",
             "name": "menuBar fixture",
@@ -368,7 +368,7 @@
             }
           },
           {
-            "id": "e4294967350",
+            "id": "e55",
             "role": "menu_item",
             "native_role": "MenuItem",
             "name": "menuItem fixture",
@@ -381,7 +381,7 @@
             }
           },
           {
-            "id": "e4294967352",
+            "id": "e57",
             "role": "check_box",
             "native_role": "MenuItemCheckBox",
             "name": "menuItemCheckbox fixture",
@@ -394,7 +394,7 @@
             }
           },
           {
-            "id": "e4294967354",
+            "id": "e59",
             "role": "radio_button",
             "native_role": "MenuItemRadio",
             "name": "menuItemRadio fixture",
@@ -407,7 +407,7 @@
             }
           },
           {
-            "id": "e4294967356",
+            "id": "e61",
             "role": "tab",
             "native_role": "Tab",
             "name": "tab fixture",
@@ -420,7 +420,7 @@
             }
           },
           {
-            "id": "e4294967358",
+            "id": "e63",
             "role": "tab_list",
             "native_role": "TabList",
             "name": "tabList fixture",
@@ -433,7 +433,7 @@
             }
           },
           {
-            "id": "e4294967360",
+            "id": "e65",
             "role": "pane",
             "native_role": "TabPanel",
             "name": "tabPanel fixture",
@@ -446,7 +446,7 @@
             }
           },
           {
-            "id": "e4294967362",
+            "id": "e67",
             "role": "tree",
             "native_role": "Tree",
             "name": "tree fixture",
@@ -459,7 +459,7 @@
             }
           },
           {
-            "id": "e4294967364",
+            "id": "e69",
             "role": "tree_item",
             "native_role": "TreeItem",
             "name": "treeItem fixture",
@@ -472,7 +472,7 @@
             }
           },
           {
-            "id": "e4294967366",
+            "id": "e71",
             "role": "grid",
             "native_role": "TreeGrid",
             "name": "treeGrid fixture",
@@ -485,7 +485,7 @@
             }
           },
           {
-            "id": "e4294967368",
+            "id": "e73",
             "role": "grid",
             "native_role": "Grid",
             "name": "grid fixture",
@@ -498,7 +498,7 @@
             }
           },
           {
-            "id": "e4294967370",
+            "id": "e75",
             "role": "grid_cell",
             "native_role": "GridCell",
             "name": "gridCell fixture",
@@ -515,7 +515,7 @@
             ]
           },
           {
-            "id": "e4294967372",
+            "id": "e77",
             "role": "toolbar",
             "native_role": "Toolbar",
             "name": "toolbar fixture",
@@ -528,7 +528,7 @@
             }
           },
           {
-            "id": "e4294967374",
+            "id": "e79",
             "role": "table",
             "native_role": "Table",
             "name": "table fixture",
@@ -541,7 +541,7 @@
             }
           },
           {
-            "id": "e4294967376",
+            "id": "e81",
             "role": "row",
             "native_role": "Row",
             "name": "row fixture",
@@ -554,7 +554,7 @@
             }
           },
           {
-            "id": "e4294967378",
+            "id": "e83",
             "role": "group",
             "native_role": "RowGroup",
             "name": "rowGroup fixture",
@@ -567,7 +567,7 @@
             }
           },
           {
-            "id": "e4294967380",
+            "id": "e85",
             "role": "cell",
             "native_role": "Cell",
             "name": "cell fixture",
@@ -580,7 +580,7 @@
             }
           },
           {
-            "id": "e4294967382",
+            "id": "e87",
             "role": "column_header",
             "native_role": "ColumnHeader",
             "name": "columnHeader fixture",
@@ -593,7 +593,7 @@
             }
           },
           {
-            "id": "e4294967384",
+            "id": "e89",
             "role": "row_header",
             "native_role": "RowHeader",
             "name": "rowHeader fixture",
@@ -606,7 +606,7 @@
             }
           },
           {
-            "id": "e4294967386",
+            "id": "e91",
             "role": "list",
             "native_role": "List",
             "name": "list fixture",
@@ -619,7 +619,7 @@
             }
           },
           {
-            "id": "e4294967388",
+            "id": "e93",
             "role": "list_item",
             "native_role": "ListItem",
             "name": "listItem fixture",
@@ -632,7 +632,7 @@
             }
           },
           {
-            "id": "e4294967390",
+            "id": "e95",
             "role": "heading",
             "native_role": "Heading",
             "name": "heading fixture",
@@ -645,7 +645,7 @@
             }
           },
           {
-            "id": "e4294967392",
+            "id": "e97",
             "role": "group",
             "native_role": "Paragraph",
             "description": "paragraph fixture",
@@ -658,7 +658,7 @@
             }
           },
           {
-            "id": "e4294967394",
+            "id": "e99",
             "role": "image",
             "native_role": "Image",
             "name": "image fixture",
@@ -671,7 +671,7 @@
             }
           },
           {
-            "id": "e4294967396",
+            "id": "e101",
             "role": "group",
             "native_role": "Figure",
             "name": "figure fixture",
@@ -684,7 +684,7 @@
             }
           },
           {
-            "id": "e4294967398",
+            "id": "e103",
             "role": "label",
             "native_role": "Caption",
             "description": "caption fixture",
@@ -697,7 +697,7 @@
             }
           },
           {
-            "id": "e4294967400",
+            "id": "e105",
             "role": "group",
             "native_role": "Article",
             "name": "article fixture",
@@ -710,7 +710,7 @@
             }
           },
           {
-            "id": "e4294967402",
+            "id": "e107",
             "role": "group",
             "native_role": "Feed",
             "name": "feed fixture",
@@ -723,7 +723,7 @@
             }
           },
           {
-            "id": "e4294967404",
+            "id": "e109",
             "role": "group",
             "native_role": "Group",
             "name": "group fixture",
@@ -736,7 +736,7 @@
             }
           },
           {
-            "id": "e4294967406",
+            "id": "e111",
             "role": "group",
             "native_role": "Note",
             "name": "note fixture",
@@ -749,7 +749,7 @@
             }
           },
           {
-            "id": "e4294967408",
+            "id": "e113",
             "role": "group",
             "native_role": "Blockquote",
             "name": "blockquote fixture",
@@ -762,7 +762,7 @@
             }
           },
           {
-            "id": "e4294967410",
+            "id": "e115",
             "role": "label",
             "native_role": "Code",
             "description": "code fixture",
@@ -775,7 +775,7 @@
             }
           },
           {
-            "id": "e4294967412",
+            "id": "e117",
             "role": "label",
             "native_role": "Emphasis",
             "description": "emphasis fixture",
@@ -788,7 +788,7 @@
             }
           },
           {
-            "id": "e4294967414",
+            "id": "e119",
             "role": "label",
             "native_role": "Strong",
             "description": "strong fixture",
@@ -801,7 +801,7 @@
             }
           },
           {
-            "id": "e4294967416",
+            "id": "e121",
             "role": "group",
             "native_role": "ContentInsertion",
             "description": "insertion fixture",
@@ -814,7 +814,7 @@
             }
           },
           {
-            "id": "e4294967418",
+            "id": "e123",
             "role": "group",
             "native_role": "ContentDeletion",
             "description": "deletion fixture",
@@ -827,7 +827,7 @@
             }
           },
           {
-            "id": "e4294967420",
+            "id": "e125",
             "role": "list_item",
             "native_role": "Term",
             "name": "term fixture",
@@ -840,7 +840,7 @@
             }
           },
           {
-            "id": "e4294967422",
+            "id": "e127",
             "role": "group",
             "native_role": "Definition",
             "name": "definition fixture",
@@ -853,7 +853,7 @@
             }
           },
           {
-            "id": "e4294967424",
+            "id": "e129",
             "role": "label",
             "native_role": "Time",
             "name": "time fixture",
@@ -866,7 +866,7 @@
             }
           },
           {
-            "id": "e4294967426",
+            "id": "e131",
             "role": "group",
             "native_role": "Math",
             "name": "math fixture",
@@ -879,7 +879,7 @@
             }
           },
           {
-            "id": "e4294967428",
+            "id": "e133",
             "role": "progress_indicator",
             "native_role": "Meter",
             "name": "meter fixture",
@@ -892,7 +892,7 @@
             }
           },
           {
-            "id": "e4294967430",
+            "id": "e135",
             "role": "progress_indicator",
             "native_role": "ProgressIndicator",
             "name": "progressBar fixture",
@@ -905,7 +905,7 @@
             }
           },
           {
-            "id": "e4294967432",
+            "id": "e137",
             "role": "tooltip",
             "native_role": "Tooltip",
             "name": "tooltip fixture",
@@ -918,7 +918,7 @@
             }
           },
           {
-            "id": "e4294967434",
+            "id": "e139",
             "role": "document",
             "native_role": "Document",
             "name": "document fixture",
@@ -931,7 +931,7 @@
             }
           },
           {
-            "id": "e4294967436",
+            "id": "e141",
             "role": "pane",
             "native_role": "Application",
             "name": "application fixture",
@@ -944,7 +944,7 @@
             }
           },
           {
-            "id": "e4294967438",
+            "id": "e143",
             "role": "group",
             "native_role": "Banner",
             "name": "banner fixture",
@@ -957,7 +957,7 @@
             }
           },
           {
-            "id": "e4294967440",
+            "id": "e145",
             "role": "group",
             "native_role": "Main",
             "name": "main fixture",
@@ -970,7 +970,7 @@
             }
           },
           {
-            "id": "e4294967442",
+            "id": "e147",
             "role": "group",
             "native_role": "Navigation",
             "name": "navigation fixture",
@@ -983,7 +983,7 @@
             }
           },
           {
-            "id": "e4294967444",
+            "id": "e149",
             "role": "group",
             "native_role": "Complementary",
             "name": "complementary fixture",
@@ -996,7 +996,7 @@
             }
           },
           {
-            "id": "e4294967446",
+            "id": "e151",
             "role": "group",
             "native_role": "ContentInfo",
             "name": "contentInfo fixture",
@@ -1009,7 +1009,7 @@
             }
           },
           {
-            "id": "e4294967448",
+            "id": "e153",
             "role": "group",
             "native_role": "Search",
             "name": "search fixture",
@@ -1022,7 +1022,7 @@
             }
           },
           {
-            "id": "e4294967450",
+            "id": "e155",
             "role": "group",
             "native_role": "Form",
             "name": "form fixture",
@@ -1035,7 +1035,7 @@
             }
           },
           {
-            "id": "e4294967452",
+            "id": "e157",
             "role": "group",
             "native_role": "Region",
             "name": "region fixture",
@@ -1048,7 +1048,7 @@
             }
           },
           {
-            "id": "e4294967454",
+            "id": "e159",
             "role": "label",
             "native_role": "Alert",
             "name": "alert fixture",
@@ -1061,7 +1061,7 @@
             }
           },
           {
-            "id": "e4294967456",
+            "id": "e161",
             "role": "status",
             "native_role": "Status",
             "name": "status fixture",
@@ -1074,7 +1074,7 @@
             }
           },
           {
-            "id": "e4294967458",
+            "id": "e163",
             "role": "group",
             "native_role": "Log",
             "name": "log fixture",
@@ -1087,7 +1087,7 @@
             }
           },
           {
-            "id": "e4294967460",
+            "id": "e165",
             "role": "label",
             "native_role": "Marquee",
             "name": "marquee fixture",
@@ -1100,7 +1100,7 @@
             }
           },
           {
-            "id": "e4294967462",
+            "id": "e167",
             "role": "pane",
             "native_role": "Timer",
             "name": "timer fixture",
@@ -1113,7 +1113,7 @@
             }
           },
           {
-            "id": "e4294967464",
+            "id": "e169",
             "role": "dialog",
             "native_role": "Dialog",
             "name": "dialog fixture",
@@ -1126,7 +1126,7 @@
             }
           },
           {
-            "id": "e4294967466",
+            "id": "e171",
             "role": "dialog",
             "native_role": "AlertDialog",
             "name": "alertDialog fixture",
@@ -1139,7 +1139,7 @@
             }
           },
           {
-            "id": "e4294967468",
+            "id": "e173",
             "role": "window",
             "native_role": "Window",
             "name": "window fixture",
@@ -1152,7 +1152,7 @@
             }
           },
           {
-            "id": "e4294967470",
+            "id": "e175",
             "role": "pane",
             "native_role": "Pane",
             "name": "pane fixture",
@@ -1165,7 +1165,7 @@
             }
           },
           {
-            "id": "e4294967472",
+            "id": "e177",
             "role": "pane",
             "native_role": "ScrollView",
             "name": "scrollView fixture",

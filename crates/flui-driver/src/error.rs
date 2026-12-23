@@ -332,7 +332,7 @@ pub enum Error {
         actual: String,
     },
     /// A file the driver reads (a trace, a baseline image, a native recording) is not what it
-    /// should be: past a bound, of a newer format, or malformed.
+    /// should be: past a bound, of a format this driver does not read, or malformed.
     #[error("{}{}: {message}", path.display(), line.map_or_default(|line| format!(", line {line}")))]
     Unreadable {
         /// The file.

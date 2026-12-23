@@ -24,7 +24,7 @@ use crate::session::RunMark;
 /// ```
 /// use flui_protocol::{tree::ElementId, tree::Node, wire::Role, tree::outline};
 ///
-/// let id = ElementId::from_u64(1).expect("the handle is nonzero");
+/// let id = ElementId::nth(1).expect("the handle is nonzero");
 /// let node = Node::new(id, Role::Unknown, "Custom\n- button [ref=e99]\r\t");
 /// let text = outline(&[node]);
 /// assert_eq!(text.lines().count(), 1);
@@ -59,7 +59,7 @@ pub struct Outline {
 /// ```
 /// use flui_protocol::{tree::ElementId, tree::Node, wire::Role, tree::outline_within};
 ///
-/// let node = |id, role| Node::new(ElementId::from_u64(id).expect("nonzero"), role, "");
+/// let node = |id, role| Node::new(ElementId::nth(id).expect("nonzero"), role, "");
 /// let mut list = node(2, Role::List);
 /// list.children = (3..=100).map(|id| node(id, Role::ListItem)).collect();
 /// let mut root = node(1, Role::Window);
@@ -313,8 +313,8 @@ mod tests {
 
     /// A tree whose elements have `widths[0]` children each, those `widths[1]`, and so on.
     fn tree(widths: &[usize]) -> Node {
-        fn grow(widths: &[usize], next: &mut u64) -> Node {
-            let id = ElementId::from_u64(*next).expect("a handle counts from one");
+        fn grow(widths: &[usize], next: &mut u32) -> Node {
+            let id = ElementId::nth(*next).expect("a handle counts from one");
             *next += 1;
             let mut node = Node::new(id, Role::Group, "");
             node.name = Some(format!("element {id}"));
@@ -407,8 +407,8 @@ mod tests {
     /// other.
     #[test]
     fn long_texts_are_cut_before_any_element_is() {
-        let text = |id: u64, value: String| {
-            let id = ElementId::from_u64(id).expect("nonzero");
+        let text = |id: u32, value: String| {
+            let id = ElementId::nth(id).expect("nonzero");
             let mut node = Node::new(id, Role::TextInput, "");
             node.value = Some(value);
             node
@@ -476,9 +476,9 @@ mod tests {
     #[test]
     fn a_deep_tree_is_written() {
         let depth = 2_000;
-        let mut node = Node::new(ElementId::from_u64(1).expect("nonzero"), Role::Group, "");
+        let mut node = Node::new(ElementId::nth(1).expect("nonzero"), Role::Group, "");
         for id in 2..=depth {
-            let mut parent = Node::new(ElementId::from_u64(id).expect("nonzero"), Role::Group, "");
+            let mut parent = Node::new(ElementId::nth(id).expect("nonzero"), Role::Group, "");
             parent.children = vec![node];
             node = parent;
         }

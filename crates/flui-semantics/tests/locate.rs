@@ -364,7 +364,7 @@ fn a_locator_matches_what_it_describes_and_nothing_else() {
 #[test]
 fn a_locator_for_another_window_matches_nothing() {
     let f = mail();
-    let other = flui_protocol::tree::WindowId::from_u64(2).expect("non-zero");
+    let other = flui_protocol::tree::WindowId::nth(2).expect("non-zero");
     assert_eq!(
         located(&f, Locator::named("Save").in_window(other)),
         Vec::<u32>::new()

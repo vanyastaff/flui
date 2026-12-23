@@ -229,7 +229,7 @@ fn an_act_through_a_locator_that_matches_no_single_element_runs_nothing() {
 fn a_call_that_addresses_another_window_is_refused_where_it_is_made() {
     let (mut host, _agent, window, presses) = shown();
     let element = locate(&mut host, &window, Locator::named("Go")).matches[0].element;
-    let other = WindowId::from_u64(window.id().get() + 1).expect("non-zero");
+    let other = WindowId::from_u64(window.id().as_u64() + 1).expect("non-zero");
 
     let refused = host
         .lease(&window, ClientRole::Observer)

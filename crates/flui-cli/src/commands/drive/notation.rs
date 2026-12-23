@@ -379,7 +379,7 @@ mod tests {
             (
                 r#"name="Save, then \"close\"",window=w3"#,
                 Locator::named(r#"Save, then "close""#)
-                    .in_window(WindowId::from_u64(3).expect("3 is a handle's number")),
+                    .in_window(WindowId::nth(3).expect("3 is a handle's number")),
             ),
             ("name=a=b", Locator::named("a=b")),
             ("identifier=save-button", Locator::identifier("save-button")),

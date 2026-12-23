@@ -73,7 +73,7 @@ fn window() -> (SemanticsOwner, SemanticsId) {
 fn agent_read(c: &mut Criterion) {
     let placement = Placement::new(
         DevicePixelRatio::try_new(1.0).expect("a ratio"),
-        WindowId::from_u64(1).expect("a window"),
+        WindowId::nth(1).expect("a window"),
     );
     let facts = WaitFacts {
         frames: 0,

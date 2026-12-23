@@ -614,7 +614,7 @@ fn a_file_is_named_for_an_image_and_for_nothing_else() {
 }
 
 /// A call that names no window goes to the app's only one. With several, none is guessed at, and
-/// before the first there is none: each is refused as the app's own refusals are.
+/// where the app shows none there is none: each is refused as the app's own refusals are.
 #[test]
 fn a_call_that_names_no_window_is_refused_unless_there_is_one() {
     let table = [
@@ -624,7 +624,7 @@ fn a_call_that_names_no_window_is_refused_unless_there_is_one() {
             "invalid_argument",
             "2 windows (w1@0001, w4@0001): name one with --window, or in the element (`w1/e12@0001`)",
         ),
-        (json!([]), 1, "not_found", "no window with content yet"),
+        (json!([]), 1, "not_found", "the app shows no window"),
     ];
     for (windows, code, error, says) in table {
         let (project, listener) = app();
@@ -641,6 +641,27 @@ fn a_call_that_names_no_window_is_refused_unless_there_is_one() {
         let said = events[1]["message"].as_str().expect("a message");
         assert!(said.contains(says), "{said}");
     }
+}
+
+/// An app that starts answers before it has a window, and the command meant the one that comes.
+#[test]
+fn a_command_right_after_the_start_waits_for_the_apps_window() {
+    let (project, listener) = app();
+    let call = flui_drive(project.path(), &["wait", "settled"]);
+    let mut peer = Peer::serving(&listener, &["window.list", "wait.settled"]);
+    let starts = json!({ "windows": [], "starting": true });
+    for listed in [starts.clone(), starts, json!({ "windows": ["w1"] })] {
+        let (id, method, _) = peer.request();
+        assert_eq!(method, "window.list");
+        peer.answer(&id, &listed);
+    }
+    let (id, method, params) = peer.request();
+    assert_eq!(
+        (method.as_str(), &params["window"]),
+        ("wait.settled", &json!("w1"))
+    );
+    peer.answer(&id, &json!({ "frames": 1 }));
+    drop(call.wait_with_output().expect("the command ends"));
 }
 
 /// Ctrl-C withdraws what the command asked: the app hears the request's own id, and what it says came

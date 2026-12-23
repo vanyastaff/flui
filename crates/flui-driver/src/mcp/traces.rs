@@ -4,7 +4,6 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use flui_protocol::session::ClientRole;
 
@@ -16,10 +15,6 @@ use crate::{Driver, Result};
 const START: &str = "mcp-";
 
 const END: &str = ".flui-trace";
-
-/// How long a trace that starts holds out for the app's first window, whose input it records. An app
-/// that starts answers before it has one.
-const WINDOW_WAIT: Duration = Duration::from_secs(2);
 
 /// Where the traces go, what they keep, and what is traced.
 #[derive(Debug)]
@@ -54,7 +49,6 @@ impl Traces {
         let mut options = self.options.clone();
         options.dir = next(&self.options.dir)?;
         let dir = options.dir.clone();
-        connection.hold_out_for_a_window(WINDOW_WAIT);
         if let Err(error) = connection.start_trace(options) {
             // It holds nothing: the trace took back what it wrote.
             let _ = fs::remove_dir(dir);

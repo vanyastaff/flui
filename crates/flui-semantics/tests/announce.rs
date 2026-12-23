@@ -314,7 +314,7 @@ fn the_agent_journal_holds_each_delivered_announcement() {
     let announcements = announcements();
     let (mut owner, _, failing) = owner_with(&announcements);
     let announcer = quiet_announcer(&announcements);
-    let window = WindowId::from_u64(1).expect("non-zero");
+    let window = WindowId::nth(1).expect("non-zero");
     announcer
         .announce("Saved", Urgency::Polite)
         .expect("accepted");
@@ -378,7 +378,7 @@ fn the_agent_journal_counts_what_it_no_longer_holds() {
             .expect("accepted");
         owner.flush();
     }
-    let window = WindowId::from_u64(1).expect("non-zero");
+    let window = WindowId::nth(1).expect("non-zero");
     let journal = owner.announcement_journal(&AnnouncementsParams::new(window));
     assert_eq!(journal.entries.len(), 256);
     assert_eq!(journal.entries[0].seq, 45);
@@ -440,7 +440,7 @@ fn a_root_that_clips_its_content_keeps_both_announcers() {
 fn journaled(owner: &SemanticsOwner) -> Vec<String> {
     use flui_protocol::{events::AnnouncementsParams, tree::WindowId};
 
-    let window = WindowId::from_u64(1).expect("non-zero");
+    let window = WindowId::nth(1).expect("non-zero");
     owner
         .announcement_journal(&AnnouncementsParams::new(window))
         .entries

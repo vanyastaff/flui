@@ -435,7 +435,7 @@ fn announcer_shaped(os: &UiNode) -> bool {
 struct Walk<'a> {
     package: &'a str,
     mapping: Mapping,
-    next_id: u64,
+    next_id: u32,
     truncated: bool,
 }
 
@@ -447,7 +447,7 @@ impl Walk<'_> {
         app: Option<&Node>,
         depth: usize,
     ) -> Result<Node, TreeError> {
-        let id = ElementId::from_u64(self.next_id)
+        let id = ElementId::nth(self.next_id)
             .expect("BUG: node numbers start at one and stay under the node budget");
         self.next_id += 1;
         let mut node = self.node(os, app, id);

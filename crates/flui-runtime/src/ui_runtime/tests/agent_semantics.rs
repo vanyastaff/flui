@@ -191,14 +191,12 @@ fn an_agent_reads_a_widget_tree_as_wire_nodes_that_round_trip_through_json() {
     let root = &tree.roots[0];
     assert_eq!(
         outline(&tree.roots),
-        format!(
-            "- window [ref={}] [window=w{window_number}]\n  - label \"Count: 0\" [ref={}]\n  - button \
-             \"Increment\" [ref={}] [actions=invoke,focus]\n",
-            root.id, root.children[0].id, button.id
-        )
+        "- window [ref=e1] [window=w1]\n  - label \"Count: 0\" [ref=e3]\n  - button \"Increment\" [ref=e4] \
+         [actions=invoke,focus]\n",
+        "each handle is its place in a tree this small"
     );
     assert_eq!(
-        root.window.map(flui_protocol::tree::WindowId::get),
+        root.window.map(flui_protocol::tree::WindowId::as_u64),
         Some(window_number)
     );
     assert_eq!(button.rect, None, "no screen rect is claimed in process");
@@ -536,7 +534,7 @@ fn an_agent_for_a_closed_presentation_answers_gone() {
         (ErrorCode::Gone, Some(HandleKind::Window))
     );
     assert!(!window.agent().is_open());
-    let element = ElementId::from_u64(1).expect("non-zero");
+    let element = ElementId::nth(1).expect("non-zero");
     let fault = window
         .call::<method::ElementPerformAction>(act_params(&window, element, ActionName::Invoke))
         .expect_err("an action on a closed window answers at once");
@@ -720,7 +718,9 @@ fn agent_traces_carry_no_label_or_value() {
         "the code is traced\n{log}"
     );
     assert!(
-        log.contains(&target.get().to_string()),
+        log.records()
+            .iter()
+            .any(|record| record.field("element") == Some(target.to_string().as_str())),
         "the element is traced\n{log}"
     );
     assert!(!log.contains(LABEL), "a label reached the log\n{log}");

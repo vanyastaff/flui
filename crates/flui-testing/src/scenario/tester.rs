@@ -1657,7 +1657,6 @@ fn nearest(find: &Locator, tree: &Tree) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU64;
 
     use flui_protocol::client::CallError;
     use flui_protocol::locator::STRICT_CANDIDATES;
@@ -1706,7 +1705,7 @@ mod tests {
             may_have_run: true,
             released: false,
         };
-        let window = WindowId::new(NonZeroU64::MIN);
+        let window = WindowId::nth(1).expect("one is a handle");
         let mut t = Tester::over(WindowlessConnection::new(silent), window);
         let unanswered = t.try_read(&find::text("Hello"));
         assert!(

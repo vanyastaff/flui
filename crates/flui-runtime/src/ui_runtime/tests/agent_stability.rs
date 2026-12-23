@@ -7,10 +7,10 @@ use flui_protocol::{geometry::LogicalRect, tree::ElementId, tree::ElementRef, tr
 use crate::epoch::TreeRevision;
 use crate::ui_runtime::AgentStability;
 
-fn element(number: u64) -> ElementRef {
+fn element(number: u32) -> ElementRef {
     ElementRef::new(
-        WindowId::from_u64(1).expect("non-zero"),
-        ElementId::from_u64(number).expect("non-zero"),
+        WindowId::nth(1).expect("non-zero"),
+        ElementId::nth(number).expect("non-zero"),
     )
 }
 

@@ -366,7 +366,7 @@ impl Frame<'_, Observed> {
     ) -> Result<RenderId, TestError> {
         // A render-formed node's id is its render object's packed id; an authored region's
         // carries a domain bit no render id has.
-        let render = RenderId::from_u64(found.element.element.get()).filter(|render| {
+        let render = RenderId::from_u64(found.element.element.as_u64()).filter(|render| {
             self.with_pipeline(|owner| owner.render_tree().get(*render).is_some())
         });
         render.ok_or_else(|| TestError::NoRenderObject {

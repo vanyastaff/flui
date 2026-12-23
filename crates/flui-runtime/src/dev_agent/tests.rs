@@ -351,7 +351,7 @@ fn a_published_window_is_read_until_the_host_detaches() {
     assert_eq!(record.counts(), (1, 0, 1, 0));
     let window = record.windows.lock()[0].clone();
     assert_eq!(
-        window.id().get(),
+        window.id().as_u64(),
         ui_runtime.presentation_id().as_u64(),
         "the handle is the presentation's"
     );

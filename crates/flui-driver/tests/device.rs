@@ -107,12 +107,11 @@ fn starting(shown: Option<u32>) -> ScriptedAgent {
         Box::new(move |name, _| match name {
             "window.list" => {
                 asked += 1;
-                let windows: &[&str] = if shown.is_some_and(|shown| asked >= shown) {
-                    &["w1"]
+                Reply::Result(if shown.is_some_and(|shown| asked >= shown) {
+                    json!({ "windows": ["w1"] })
                 } else {
-                    &[]
-                };
-                Reply::Result(json!({ "windows": windows }))
+                    json!({ "windows": [], "starting": true })
+                })
             }
             _ => Reply::Result(json!({
                 "window": "w1",

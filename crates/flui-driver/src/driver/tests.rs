@@ -84,7 +84,7 @@ fn a_call_the_agent_leaves_unanswered_is_asked_again_only_when_it_repeats() {
         method::PerfStart::NAME,
         method::ElementTap::NAME,
     ]);
-    let window = flui_protocol::tree::WindowId::from_u64(1).expect("a window handle");
+    let window = flui_protocol::tree::WindowId::nth(1).expect("a window handle");
     let again = (false, Retry::Soon);
     let ran = (true, Retry::Never);
 

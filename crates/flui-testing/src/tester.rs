@@ -679,7 +679,7 @@ impl Tester {
             let found = self.resolve(locator)?;
             // A render-formed node's id is its render object's packed id;
             // an authored region's carries a domain bit no render id has.
-            let Some(render) = flui_foundation::RenderId::from_u64(found.element.element.get())
+            let Some(render) = flui_foundation::RenderId::from_u64(found.element.element.as_u64())
             else {
                 return Err(TestError::NoRenderObject {
                     element: line_of(&found.node),

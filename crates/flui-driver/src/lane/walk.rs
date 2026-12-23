@@ -287,7 +287,7 @@ pub fn read<P: Provider>(provider: &mut P, root: &P::Element, timeout: Duration)
 }
 
 struct Walk {
-    next_id: u64,
+    next_id: u32,
     /// The most lasting cut the walk met, which `Tree::truncated` reads.
     cut: Option<Cut>,
     timeout: Duration,
@@ -307,7 +307,7 @@ impl Walk {
         element: &P::Element,
         depth: usize,
     ) -> Result<Option<Node>> {
-        let id = ElementId::from_u64(self.next_id)
+        let id = ElementId::nth(self.next_id)
             .expect("BUG: element numbers start at one and stay under the node budget");
         self.next_id += 1;
         let mut node = match provider.node(element, id) {
@@ -415,7 +415,7 @@ pub fn find_by<P: Provider>(
             break;
         }
         visited += 1;
-        let id = ElementId::from_u64(u64::try_from(visited).unwrap_or(u64::MAX))
+        let id = ElementId::nth(u32::try_from(visited).unwrap_or(u32::MAX))
             .expect("BUG: a visit count starts at one");
         let node = match provider.node(&element, id) {
             Ok(node) => Some(node),

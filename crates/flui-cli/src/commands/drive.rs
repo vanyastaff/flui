@@ -36,9 +36,9 @@ use flui_driver::pixels::{Image, encode_png};
 use flui_driver::{Driver, Error};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::method::{
-    AppLaunch, Change, Method as _, ServedBy, SessionAttach, SessionClose, SessionHolds, WindowList,
+    AppLaunch, Change, Method as _, ServedBy, SessionAttach, SessionClose, SessionHolds,
 };
-use flui_protocol::session::{ClientRole, Empty, Qualified, RunMark};
+use flui_protocol::session::{ClientRole, Qualified, RunMark};
 use flui_protocol::window::{Pixels, Screenshot};
 use serde::Deserialize as _;
 use serde_json::{Value, json};
@@ -335,13 +335,12 @@ fn refused_by_the_run(row: &Row, error: ErrorObject) -> CliError {
 /// The app's window, for a call of `row` that names none.
 fn only_window(driver: &mut Driver, row: &Row) -> CliResult<String> {
     let windows = driver
-        .call::<WindowList>(Empty {})
-        .map_err(|error| refused(row, &error.to_wire(), error.to_string()))?
-        .windows;
+        .windows_once_shown()
+        .map_err(|error| refused(row, &error.to_wire(), error.to_string()))?;
     match windows.as_slice() {
         [only] => Ok(only.to_string()),
         [] => {
-            let none = "the app has no window with content yet";
+            let none = "the app shows no window";
             let error = ErrorObject::new(ErrorCode::NotFound, none);
             report(row, &error);
             Err(CliError::Refused(none.to_owned()))

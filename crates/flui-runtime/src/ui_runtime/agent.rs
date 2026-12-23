@@ -14,7 +14,6 @@
 
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
-use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
@@ -604,20 +603,18 @@ impl IssuedHandles {
     /// The most runs of reported generations one slot keeps.
     pub(super) const MAX_RUNS: usize = 16;
 
-    fn split(element: ElementId) -> (u32, Option<NonZeroU32>) {
-        let packed = element.get();
+    /// The element's place, and which of the things that stood in it it is.
+    fn split(element: ElementId) -> (u32, u32) {
+        let packed = element.as_u64();
         let slot = u32::try_from(packed & u64::from(u32::MAX))
             .expect("BUG: the low half of a u64 fits a u32");
         let generation =
             u32::try_from(packed >> 32).expect("BUG: the high half of a u64 fits a u32");
-        (slot, NonZeroU32::new(generation))
+        (slot, generation)
     }
 
     pub(super) fn record(&mut self, element: ElementId) {
-        let (slot, Some(generation)) = Self::split(element) else {
-            return;
-        };
-        let generation = generation.get();
+        let (slot, generation) = Self::split(element);
         let runs = self.runs.entry(slot).or_default();
         // The first run that ends at or after the generation's predecessor:
         // the only runs the generation can fall in, extend or join.
@@ -646,12 +643,9 @@ impl IssuedHandles {
 
     pub(super) fn was_issued(&self, element: ElementId) -> bool {
         let (slot, generation) = Self::split(element);
-        generation.is_some_and(|generation| {
-            let generation = generation.get();
-            self.runs.get(&slot).is_some_and(|runs| {
-                let at = runs.partition_point(|&(_, end)| end < generation);
-                runs.get(at).is_some_and(|&(start, _)| start <= generation)
-            })
+        self.runs.get(&slot).is_some_and(|runs| {
+            let at = runs.partition_point(|&(_, end)| end < generation);
+            runs.get(at).is_some_and(|&(start, _)| start <= generation)
         })
     }
 
@@ -853,7 +847,7 @@ pub(super) fn send_reply<T>(
     };
     if !reply.reply.send(answer) {
         tracing::trace!(
-            element = element.map(ElementId::get),
+            element = element.map(tracing::field::display),
             code = code.map(ErrorCode::name),
             "dropping a development agent reply nobody waits for"
         );

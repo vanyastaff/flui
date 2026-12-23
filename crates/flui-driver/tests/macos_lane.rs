@@ -1565,12 +1565,8 @@ fn a_window_capture_is_cut_to_its_content() {
     );
 }
 
-fn node(id: u64, role: Role, native: &str, name: Option<&str>) -> Node {
-    let mut node = Node::new(
-        ElementId::from_u64(id).expect("a non-zero handle"),
-        role,
-        native,
-    );
+fn node(id: u32, role: Role, native: &str, name: Option<&str>) -> Node {
+    let mut node = Node::new(ElementId::nth(id).expect("a non-zero handle"), role, native);
     node.name = name.map(str::to_owned);
     node
 }
