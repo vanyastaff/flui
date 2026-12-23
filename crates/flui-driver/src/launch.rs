@@ -501,6 +501,7 @@ pub(crate) struct HeadlessLaunch {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) insets: flui_platform::WindowInsets,
+    pub(crate) platform: flui_platform::TargetPlatform,
     pub(crate) reply_timeout: Duration,
     /// How far each frame moves the app's virtual clock.
     pub(crate) frame: Duration,
@@ -528,6 +529,7 @@ impl Launch {
                 width: 800,
                 height: 600,
                 insets: flui_platform::WindowInsets::ZERO,
+                platform: flui_platform::TargetPlatform::Unknown,
                 reply_timeout: Duration::from_secs(5),
                 frame: crate::connection::in_process::FRAME,
                 attach: Box::new(move |host| {
@@ -572,6 +574,24 @@ impl Launch {
             ));
         };
         headless.insets = insets;
+        Ok(self)
+    }
+
+    /// Open the headless window following `platform`'s conventions, which its widgets read and a client
+    /// types and presses its shortcuts by. Those of no one platform when not named.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] for a launch of anything but a headless view, whose windows follow the
+    /// system they run on.
+    pub fn window_platform(mut self, platform: flui_platform::TargetPlatform) -> Result<Self> {
+        let Target::Headless(headless) = &mut self.target else {
+            return Err(Error::invalid_argument(
+                "only a headless window takes its platform from the launch; a native window follows \
+                 the system it runs on",
+            ));
+        };
+        headless.platform = platform;
         Ok(self)
     }
 

@@ -10,6 +10,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use flui_protocol::app::AppConfigReading;
 use flui_protocol::error::HandleKind;
 use flui_protocol::events::Event;
 use flui_protocol::input::{InputParams, InputPath, InputPolicy, PointerDevice};
@@ -1169,6 +1170,26 @@ impl Driver {
             }
             other => other,
         }
+    }
+
+    /// The app's build as it stands now: a development restart composes another application in the
+    /// same process, which [`app`](Self::app), read at the hello, does not follow.
+    ///
+    /// # Errors
+    ///
+    /// When the app cannot answer.
+    pub fn app_build(&mut self) -> Result<AppDescription> {
+        self.agent::<method::AppBuild>(Empty {}, Duration::ZERO)
+    }
+
+    /// What the app that runs was configured with.
+    ///
+    /// # Errors
+    ///
+    /// `not_supported` when the app's host composed no configuration, as the testing kit's; as a
+    /// call fails otherwise.
+    pub fn app_config(&mut self) -> Result<AppConfigReading> {
+        self.agent::<method::AppConfig>(Empty {}, Duration::ZERO)
     }
 
     /// The app's windows with content, in the order they opened.

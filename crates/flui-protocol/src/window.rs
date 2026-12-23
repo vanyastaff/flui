@@ -1,13 +1,18 @@
 //! What a window answers about itself: [`Screenshot`], the capture `window.screenshot` and
-//! `window.rendered_screenshot` describe, and [`Windows`], the list `window.list` answers. The
-//! pixels never travel inside a JSON line: a capture announces a [`BlobRef`], and the bytes follow
-//! as a frame of their own ([`Frame::Payload`](crate::framing::Frame::Payload), ADR-0238 §2).
+//! `window.rendered_screenshot` describe, [`Environment`], what `window.environment` says its
+//! widgets are built in, and [`Windows`], the list `window.list` answers. The pixels never travel
+//! inside a JSON line: a capture announces a [`BlobRef`], and the bytes follow as a frame of their
+//! own ([`Frame::Payload`](crate::framing::Frame::Payload), ADR-0238 §2).
 
 use std::fmt;
 
 use crate::framing::BlobId;
 use crate::geometry::LogicalRect;
 use crate::tree::WindowId;
+
+mod environment;
+
+pub use environment::{Environment, MotionPolicy, TextSizing};
 
 vocabulary! {
     /// Where a capture's pixels came from.

@@ -56,6 +56,7 @@ where
                 &disconnect,
                 journals,
             )
+            .is_some()
         },
     )?;
 

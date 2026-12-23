@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 66);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 67);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -439,6 +439,16 @@ pub const BREAKING: &[Break] = &[
             "/$defs/InspectReading/required/nodes",
             "/$defs/InspectValue/oneOf/type=link/properties/value/required/node",
         ],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 67),
+        adr: "ADR-0403",
+        // The platform whose conventions a window's widgets follow is part of its environment
+        // (`window.environment`), beside the preferences they follow, where the window's placement
+        // said it: an app speaking 0.67 refuses older clients, which read it there.
+        renamed: &[],
+        removed: &["/$defs/Placement/properties/platform"],
+        required: &[],
     },
 ];
 

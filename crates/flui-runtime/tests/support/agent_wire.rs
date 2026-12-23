@@ -83,6 +83,7 @@ pub(crate) fn service(
 ) -> Service {
     Service::new(ServiceConfig {
         records_native: false,
+        config: None,
         serves_window_screenshot: false,
         token: TOKEN.to_owned(),
         epoch: "0000001".parse::<Epoch>().expect("an epoch"),

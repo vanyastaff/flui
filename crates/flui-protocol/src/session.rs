@@ -148,6 +148,30 @@ pub struct AppDescription {
     pub pid: Option<u32>,
     /// The target it runs on, such as `windows`, `android` or `headless`.
     pub target: String,
+    /// The identifier it declares, such as `com.example.notes`, where it declares one.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub id: Option<String>,
+    /// The architecture it was built for, such as `x86_64` or `aarch64`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub arch: Option<String>,
+    /// Whether the crate that hosts its agent was built with debug assertions.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub debug_assertions: Option<bool>,
+    /// The version of FLUI it was built with: the agent's service fills it.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub flui: Option<String>,
 }
 
 impl AppDescription {
@@ -158,6 +182,10 @@ impl AppDescription {
             name: name.into(),
             pid: None,
             target: target.into(),
+            id: None,
+            arch: None,
+            debug_assertions: None,
+            flui: None,
         }
     }
 
@@ -167,6 +195,61 @@ impl AppDescription {
         self.pid = Some(pid);
         self
     }
+
+    /// The most bytes a text of a description, or of the configuration beside it, has in an
+    /// answer.
+    pub const MAX_TEXT: usize = 256;
+
+    /// This description with each text cut to [`Self::MAX_TEXT`] bytes, at a character.
+    #[must_use]
+    pub fn bounded(self) -> Self {
+        let Self {
+            name,
+            pid,
+            target,
+            id,
+            arch,
+            debug_assertions,
+            flui,
+        } = self;
+        Self {
+            name: cut_text(name),
+            pid,
+            target: cut_text(target),
+            id: id.map(cut_text),
+            arch: arch.map(cut_text),
+            debug_assertions,
+            flui: flui.map(cut_text),
+        }
+    }
+
+    /// Built with FLUI `version`.
+    #[must_use]
+    pub fn with_flui(mut self, version: impl Into<String>) -> Self {
+        self.flui = Some(version.into());
+        self
+    }
+
+    /// Declaring the identifier `id`.
+    #[must_use]
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// Built for `arch`, with debug assertions when `debug_assertions`.
+    #[must_use]
+    pub fn with_build(mut self, arch: impl Into<String>, debug_assertions: bool) -> Self {
+        self.arch = Some(arch.into());
+        self.debug_assertions = Some(debug_assertions);
+        self
+    }
+}
+
+/// `text` within [`AppDescription::MAX_TEXT`], cut at a character.
+pub(crate) fn cut_text(mut text: String) -> String {
+    text.truncate(text.floor_char_boundary(AppDescription::MAX_TEXT));
+    text
 }
 
 /// What an app answers a hello with.
@@ -459,12 +542,6 @@ pub struct Placement {
     pub visible: bool,
     /// Whether it has keyboard focus.
     pub focused: bool,
-    /// The platform whose conventions its widgets follow, where the app says.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
-    pub platform: Option<Platform>,
     /// The safe-area insets the platform reserves on its surface (a notch, a status bar, a home
     /// indicator), whether or not other system UI covers them, where the app says.
     #[cfg_attr(
@@ -475,7 +552,7 @@ pub struct Placement {
 }
 
 impl Placement {
-    /// `window`'s surface of `size` at `scale`: untitled, its position, platform and safe area
+    /// `window`'s surface of `size` at `scale`: untitled, its position and safe area
     /// unknown, neither shown nor focused.
     #[must_use]
     pub const fn new(window: WindowId, size: LogicalSize, scale: f64) -> Self {
@@ -487,7 +564,6 @@ impl Placement {
             position: None,
             visible: false,
             focused: false,
-            platform: None,
             safe_area: None,
         }
     }
@@ -503,13 +579,6 @@ impl Placement {
     #[must_use]
     pub const fn focused(mut self, focused: bool) -> Self {
         self.focused = focused;
-        self
-    }
-
-    /// Following `platform`'s conventions.
-    #[must_use]
-    pub const fn platform(mut self, platform: Platform) -> Self {
-        self.platform = Some(platform);
         self
     }
 

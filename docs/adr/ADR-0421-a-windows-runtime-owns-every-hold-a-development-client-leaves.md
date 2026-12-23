@@ -1083,7 +1083,7 @@ agent_input,agent_perf,agent_record,agent_serve,agent_side,commands}.rs` (`comma
 `src/connection/in_process.rs`; the comment at `flui-protocol`'s `src/input.rs:257`. The tests
 that ask a window directly ask through a `WindowLease`: `flui-runtime`'s
 `src/dev_agent/tests.rs`, `src/ui_runtime/tests/{agent_act_read,agent_admission,agent_audit,
-agent_events,agent_inspect,agent_locate,agent_perf,agent_placement,agent_semantics,agent_wait,
+agent_events,agent_inspect,agent_locate,agent_perf,agent_environment,agent_semantics,agent_wait,
 build_overlay,frame_clock_segment_gate,hot_reload_recovery,pump_transaction}.rs` and
 `tests/contracts/{agent_act,agent_gesture_composition,agent_gesture_unwinding,agent_gestures,
 agent_input,agent_log,agent_rig,announce,input_lowering,settledness}.rs`, and `flui-testing`'s

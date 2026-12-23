@@ -203,7 +203,7 @@
 - `Error::Timeout` carries `awaited`.
 - A trace replays only against the protocol it was recorded at: `trace::replay` refuses another
   with `Error::Version` before any command.
-- `window.placement` answers the window's platform convention and its safe area.
+- `window.placement` answers the window's safe area.
 - An act of the development agent leaves a key its input lease held as the act started as it
   was: a chord naming it sends no second press and no release. `flui_testing::tester::Tester`'s
   `press_keys` is now that act, and the tester keeps no record of held keys of its own.

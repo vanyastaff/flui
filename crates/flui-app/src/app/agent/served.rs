@@ -2,6 +2,7 @@
 //! feature, on a system with local sockets, or in a page. The conversation itself is
 //! [`flui_runtime::agent`]'s.
 
+mod account;
 #[cfg(any(unix, windows))]
 mod connection;
 #[cfg(any(unix, windows))]
@@ -20,6 +21,9 @@ use self::page::web as transport;
 #[cfg(any(unix, windows))]
 use flui_foundation::panic::catch;
 
+pub(crate) use self::account::AppAccount;
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+pub(crate) use self::account::LaterAccount;
 pub(crate) use self::hook::DriverAgent;
 pub(crate) use self::launch::Launch;
 #[cfg(all(test, any(unix, windows)))]
@@ -34,17 +38,20 @@ pub(super) fn trace(event: impl FnOnce()) {
 }
 
 /// Install an agent for `launch` on `config`, after the application's own
-/// hooks. The hello names the app by `config`'s title, and the system it runs on, and lists
-/// the `native` recording layer when `records_native`.
+/// hooks. The agent answers for the application as `config` says it was before that: the hooks
+/// `app.config` names are the application's own. The hello lists the `native` recording layer
+/// when `records_native`. Returns what the agent answers of the application, for the loop to
+/// replace when it composes another.
 pub(crate) fn install(
     config: &mut crate::AppConfig,
     launch: Launch,
     disconnect: &std::sync::Arc<super::Disconnect>,
     records_native: bool,
-) {
+) -> AppAccount {
+    let account = AppAccount::new(account::Composed::of(config));
     let agent = DriverAgent::new(
         launch,
-        app_description(&config.title),
+        account.clone(),
         std::sync::Arc::clone(disconnect),
         records_native,
     );
@@ -52,20 +59,7 @@ pub(crate) fn install(
         config.dev_agent.take(),
         agent,
     ));
-}
-
-/// What the hello says of the app titled `title`: its system, and its process where it has one.
-fn app_description(title: &str) -> flui_protocol::session::AppDescription {
-    #[cfg(target_arch = "wasm32")]
-    {
-        // A page has no process ID to give.
-        flui_protocol::session::AppDescription::new(title, "web")
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        flui_protocol::session::AppDescription::new(title, std::env::consts::OS)
-            .with_pid(std::process::id())
-    }
+    account
 }
 
 #[cfg(all(test, any(unix, windows)))]

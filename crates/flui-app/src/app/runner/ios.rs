@@ -282,7 +282,7 @@ where
                 &std::sync::Arc::default(),
                 super::journals_native(),
             );
-            super::keep_native_journal(served);
+            super::keep_native_journal(served.is_some());
             let reload = CodeReload::from_config(&config);
             let reload_hook = reload.attach(runtime_wake_callback());
             // The loop takes the hooks and owns them until the process stops

@@ -29,7 +29,8 @@ use interprocess::local_socket::traits::Stream as _;
 use serde_json::{Value, json};
 
 use super::super::Disconnect;
-use super::{DriverAgent, Launch, Limits};
+use super::account::Composed;
+use super::{AppAccount, DriverAgent, Launch, Limits};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef-test";
 /// How long a whole scenario may take before the test fails instead of hanging.
@@ -140,7 +141,10 @@ fn driver_agent_journaling(
     });
     let agent = DriverAgent::new(
         launch,
-        AppDescription::new("counter", "headless").with_pid(7),
+        AppAccount::new(Composed {
+            app: AppDescription::new("counter", "headless").with_pid(7),
+            config: None,
+        }),
         Arc::clone(&disconnect),
         records_native,
     );
@@ -650,6 +654,55 @@ fn an_app_with_no_source_of_random_numbers_serves_no_agent() {
     let mut agent = agent.drawing_from(|| Err(getrandom::Error::UNSUPPORTED));
     assert!(!agent.attach(), "nothing is served");
     assert!(connect(&address.address).is_err(), "nothing is bound");
+}
+
+/// A development restart composes another application on the loop the agent serves: the agent
+/// answers for the earlier one until the later takes over, and for the later one from then on, to
+/// a client that was already talking to it. Fails if the service keeps what it was made with.
+#[test]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn an_application_composed_after_a_restart_is_the_one_the_agent_answers_for() {
+    let address = Address::new();
+    let earlier = crate::AppConfig::new().title("Ledger");
+    let account = AppAccount::new(Composed::of(&earlier));
+    let agent = DriverAgent::new(address.launch(), account.clone(), Arc::default(), false);
+    let mut owner = Owner::new(agent);
+    let at = address.address;
+    owner.drive(move |_| {
+        let mut client = Client::hello(&at);
+        let mut answered = || {
+            let build = client.call("app.build", json!({}));
+            let config = client.call("app.config", json!({}));
+            assert_eq!(
+                build["result"]["name"], config["result"]["window"]["title"],
+                "{build} {config}"
+            );
+            (
+                build["result"]["name"].as_str().map(str::to_owned),
+                config["result"]["exit_policy"].as_str().map(str::to_owned),
+            )
+        };
+        let ledger = (
+            Some("Ledger".to_owned()),
+            Some("on_last_window_closed".to_owned()),
+        );
+        assert_eq!(answered(), ledger);
+
+        let later = crate::AppConfig::new()
+            .title("Journal")
+            .exit_policy(crate::ExitPolicy::ExplicitQuit);
+        let later = account.later(&later);
+        assert_eq!(
+            answered(),
+            ledger,
+            "the later application has not started yet"
+        );
+        later.take_over();
+        assert_eq!(
+            answered(),
+            (Some("Journal".to_owned()), Some("explicit_quit".to_owned()))
+        );
+    });
 }
 
 #[test]

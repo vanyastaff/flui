@@ -42,8 +42,8 @@ use flui_protocol::{
     overlay::BuildStatusParams, overlay::DebugOverlaysParams, session::ClientRole, session::Empty,
     session::Placement, session::WindowHolds, session::WindowParams, tree::ReadParams, tree::Tree,
     tree::WindowId, wait::Condition, wait::FramesParams, wait::SettledParams, wait::WaitOutcome,
-    wait::WaitParams, window::CaptureSource, window::Pixels, window::Screenshot,
-    window::ScreenshotParams,
+    wait::WaitParams, window::CaptureSource, window::Environment, window::Pixels,
+    window::Screenshot, window::ScreenshotParams,
 };
 use flui_view::__runtime::{LeaseId, Reply, TakenCall, WindowCall};
 
@@ -52,12 +52,12 @@ use super::agent::{
     self, AgentError, IssuedHandles, ReplySender, Served, record_issued, record_issued_matches,
     record_issued_outcome, record_issued_wait, send_reply,
 };
+use super::agent_environment;
 use super::agent_input;
 use super::agent_inspect::InspectTarget;
 use super::agent_journal;
 use super::agent_log;
 use super::commands::DrainReport;
-use crate::agent::wire_platform;
 use crate::build_overlay::{BuildBanner, UnknownBuildState};
 use crate::presentation::PresentationState;
 
@@ -737,12 +737,17 @@ fn logical_to_device_region(logical: LogicalRect, scale: f64) -> Option<DeviceRe
     ))
 }
 
+impl Serve for method::WindowEnvironment {
+    fn serve(ctx: &mut ServeContext<'_, Environment>, _: WindowParams) -> Answer<Environment> {
+        Answer::Now(agent_environment::read(ctx.runtime, ctx.state, ctx.window))
+    }
+}
+
 impl Serve for method::WindowPlacement {
     /// The surface's logical size, scale and safe area as the presentation's root media query
-    /// holds them, the platform whose conventions the runtime installs above its root, and
-    /// whether the window is shown and focused as the host last reported. Where the surface
-    /// sits on screen is the platform's to say, which this runtime is not told, so `position` is
-    /// left out: an OS lane locates the window itself.
+    /// holds them, and whether the window is shown and focused as the host last reported. Where
+    /// the surface sits on screen is the platform's to say, which this runtime is not told, so
+    /// `position` is left out: an OS lane locates the window itself.
     fn serve(ctx: &mut ServeContext<'_, Placement>, _: WindowParams) -> Answer<Placement> {
         let media = ctx.state.media_query.snapshot();
         let size = LogicalSize::new(media.size.width, media.size.height);
@@ -756,10 +761,7 @@ impl Serve for method::WindowPlacement {
                 safe.bottom,
                 safe.left,
             ));
-        Answer::Now(Ok(match wire_platform(ctx.state.platform) {
-            Some(platform) => placement.platform(platform),
-            None => placement,
-        }))
+        Answer::Now(Ok(placement))
     }
 }
 

@@ -14,12 +14,13 @@ use flui_native::page_export::{
 };
 use flui_protocol::events::ReloadEvent;
 use flui_protocol::framing::MAX_LINE;
-use flui_protocol::session::{AppDescription, Epoch};
+use flui_protocol::session::Epoch;
 use flui_runtime::agent::{Service, ServiceConfig};
 use flui_view::dev_agent::AgentWindow;
 use web_time::Instant;
 
 use super::super::super::Disconnect;
+use super::super::account::Composed;
 use super::super::launch::Launch;
 use super::{Conversation, Peer, converse};
 
@@ -48,6 +49,11 @@ struct ExportTask {
 }
 
 impl Running {
+    /// The service the page admits its conversations to.
+    pub(in super::super) fn service(&self) -> Service {
+        self.service.clone()
+    }
+
     /// Serve `window` to the drivers that connect.
     pub(in super::super) fn window_opened(&self, window: AgentWindow) {
         self.service.window_opened(window);
@@ -81,7 +87,7 @@ impl Drop for Running {
 pub(in super::super) fn listen(
     launch: &Launch,
     epoch: Epoch,
-    app: AppDescription,
+    composed: Composed,
     disconnect: Option<Arc<Disconnect>>,
     records_native: bool,
 ) -> Result<Running, PlatformError> {
@@ -89,10 +95,11 @@ pub(in super::super) fn listen(
         .map(|disconnect| -> Box<dyn Fn() + Send + Sync> { Box::new(move || disconnect.fire()) });
     let service = Service::new(ServiceConfig {
         records_native,
+        config: composed.config,
         serves_window_screenshot: true,
         token: launch.token.clone(),
         epoch,
-        app,
+        app: composed.app,
         limits: launch.limits,
         on_driver_gone,
     });

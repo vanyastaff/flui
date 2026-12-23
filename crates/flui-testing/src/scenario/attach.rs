@@ -5,7 +5,7 @@
 use std::panic::Location;
 
 use flui_protocol::client::{CallError, Connection};
-use flui_protocol::method::WindowPlacement;
+use flui_protocol::method::{WindowEnvironment, WindowPlacement};
 use flui_protocol::session::WindowParams;
 
 use super::error::{Diagnosis, TestError};
@@ -48,21 +48,33 @@ impl<C: Connection> Tester<C> {
     #[track_caller]
     pub fn try_attach(mut connection: C, spec: WindowSpec) -> Result<Self, TestError> {
         let caller = Location::caller();
-        let placement = connection
-            .window()
-            .and_then(|window| connection.call::<WindowPlacement>(WindowParams::new(window)));
-        let placement = match placement {
-            Ok(placement) => placement,
+        let read = connection.window().and_then(|window| {
+            let params = WindowParams::new(window);
+            let placement = connection.call::<WindowPlacement>(params)?;
+            // Asked only by a spec that fixes a platform, so one that does not runs against an
+            // application that answers no such read.
+            let environment = spec
+                .names_a_platform()
+                .then(|| connection.call::<WindowEnvironment>(params))
+                .transpose()?;
+            Ok((placement, environment))
+        });
+        let (placement, environment) = match read {
+            Ok(read) => read,
             Err(error) => return Err(unplaced(&connection, caller, error)),
         };
         let mut tester = Self::over(connection, placement.window);
-        if spec.differences(&placement).is_empty() {
+        if spec
+            .differences(&placement, environment.as_ref())
+            .is_empty()
+        {
             return Ok(tester);
         }
         let (step, _running) = tester.begin("attach", caller);
         Err(TestError::WindowMismatch {
             spec: Box::new(spec),
             placement: Box::new(placement),
+            environment: environment.map(Box::new),
             diagnosis: Box::new(tester.diagnosis(&step, Vec::new(), Vec::new())),
         })
     }
@@ -101,8 +113,10 @@ mod tests {
     use flui_protocol::client::CallError;
     use flui_protocol::error::{ErrorCode, ErrorObject};
     use flui_protocol::geometry::{LogicalInsets, LogicalSize};
+    use flui_protocol::input_recording::Brightness;
     use flui_protocol::session::{Placement, Platform};
     use flui_protocol::tree::WindowId;
+    use flui_protocol::window::Environment;
     use flui_widgets::{RawTextField, Text, TextEditingController};
 
     use super::super::headless::Headless;
@@ -169,8 +183,8 @@ mod tests {
         Tester::attach(hello(spec), spec).finish();
     }
 
-    /// The spec's size and safe area hold within half a pixel along each side, and a fact the window does not
-    /// say is a difference where the spec fixes it.
+    /// The spec's size and safe area hold within half a pixel along each side, and a fact the window does
+    /// not say is a difference where the spec fixes it.
     #[test]
     fn a_placement_differs_by_more_than_half_a_pixel_and_by_what_it_does_not_say() {
         let spec = WindowSpec::new(390, 844);
@@ -178,10 +192,13 @@ mod tests {
             let window = WindowId::nth(1).expect("one is a handle");
             Placement::new(window, LogicalSize::new(width, height), 1.0)
         };
-        assert_eq!(spec.differences(&sized(390.5, 843.5)), Vec::<String>::new());
+        assert_eq!(
+            spec.differences(&sized(390.5, 843.5), None),
+            Vec::<String>::new()
+        );
         for (width, height) in [(391.0, 844.0), (390.0, 843.0)] {
             assert_eq!(
-                spec.differences(&sized(width, height)),
+                spec.differences(&sized(width, height), None),
                 [format!("its size is {width} x {height}, not 390 x 844")]
             );
         }
@@ -189,17 +206,18 @@ mod tests {
             .platform(TargetPlatform::iOS)
             .safe_area(EdgeInsets::new(47.0, 0.0, 34.0, 0.0));
         assert_eq!(
-            fixed.differences(&sized(390.0, 844.0)),
+            fixed.differences(&sized(390.0, 844.0), None),
             [
                 "it does not say whose conventions it follows, not of ios",
                 "it does not say its safe area, not top 47, right 0, bottom 34, left 0",
             ]
         );
+        let mut on_ios = Environment::new(sized(0.0, 0.0).window, Brightness::Light);
+        on_ios.platform = Some(Platform::Ios);
         let safe = |top, right, bottom, left| {
             fixed.differences(
-                &sized(390.0, 844.0)
-                    .platform(Platform::Ios)
-                    .safe_area(LogicalInsets::new(top, right, bottom, left)),
+                &sized(390.0, 844.0).safe_area(LogicalInsets::new(top, right, bottom, left)),
+                Some(&on_ios),
             )
         };
         assert_eq!(safe(47.5, 0.5, 33.5, 0.0), Vec::<String>::new());

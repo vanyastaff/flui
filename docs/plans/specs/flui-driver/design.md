@@ -101,8 +101,8 @@ payload passes over it. A page's script takes strings, so there the frame is its
 no binary frame either.
 
 ```text
-→ {"hello":{"token":"…","protocol":"0.66","client":"flui-driver/0.1.0"}}
-← {"hello":{"protocol":"0.66","epoch":"3k7f2m9","app":{…},"capabilities":{…}}}
+→ {"hello":{"token":"…","protocol":"0.67","client":"flui-driver/0.1.0"}}
+← {"hello":{"protocol":"0.67","epoch":"3k7f2m9","app":{…},"capabilities":{…}}}
 → {"id":7,"epoch":"3k7f2m9","method":"element.locate","params":{…}}   (another run answers `stale`)
 ← {"id":7,"result":{…}}            | {"id":7,"error":{"code":…,"message":…,"retry":…,"effect":…}}
 → {"cancel":7}                             (nobody waits for request 7: it does not run if it had not begun)
@@ -125,7 +125,7 @@ An older reader still reads every new code as `platform` (ADR-0095 versioning ru
 ### The method table
 
 The names, groups and tiers below are ADR-0403's, built in protocol 0.43, and since 0.55 the tools of
-`flui mcp` are read from the table too. The reads of ADR-0403 §6 are not built (`docs/gaps.md`); a type
+`flui mcp` are read from the table too. The reads of ADR-0403 §6 came with 0.67; a type
 or a test this spec cites as evidence is spelled as the code spells it.
 
 ```rust
@@ -929,8 +929,8 @@ becomes a cannot-verify check, never a failure.
     delta by default.
   - **Groups (`--caps a,b`):** `control` (`app_launch`, `session_attach`, `session_capabilities`,
     `app_reload`, `window_placement`, `wait_frames`, `wait_settled`, `clock_set`,
-    `overlay_show_build_status`, and `app_build`, `app_config` and `window_environment` when
-    they exist), `input` (`input_perform_actions`, `input_inject`, `os_perform_actions`, the
+    `overlay_show_build_status`, `app_build`, `app_config`, `window_environment`), `input`
+    (`input_perform_actions`, `input_inject`, `os_perform_actions`, the
     other gestures), `inspect`, `pixels`, `record` (with `trace_*`), `perf`, `audit`, `explore`,
     `layout` (assertions, snapshots, annotated screenshots) and `vision` (coordinate targets and
     `os.screenshot`, as Playwright MCP gates coordinate tools).

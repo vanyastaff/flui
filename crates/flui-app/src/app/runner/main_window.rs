@@ -24,7 +24,6 @@ use flui_foundation::panic::catch;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_native::{HostWindow, PendingWindow, PlatformProxy, WindowOpen};
 use flui_view::View;
-use flui_view::dev_reload::Unapplied;
 use std::{
     cell::RefCell,
     future::Future,
@@ -1177,7 +1176,7 @@ where
                     &ended,
                     super::journals_native(),
                 );
-                super::keep_native_journal(served);
+                super::keep_native_journal(served.is_some());
                 // The loop takes the hooks and owns them until it ends
                 // (`shutdown_main_window`), across a development restart too.
                 super::dev_agents::start(&application.config);
@@ -1199,6 +1198,7 @@ where
                     slot.borrow_mut().desktop_loop = Some(DesktopLoop {
                         reload,
                         disconnect: ended,
+                        served,
                         fatal: recorded,
                         kept: None,
                         restart_turn_asked: false,
@@ -1265,6 +1265,8 @@ pub(in crate::app) struct DesktopLoop {
     /// What the driver agent's disconnect quits; each composed application
     /// arms it with its own ingress.
     disconnect: Arc<Disconnect>,
+    /// What the driver agent answers of the application, when the launch asked for one.
+    pub(super) served: Option<crate::app::agent::AppAccount>,
     /// The loop's terminal launch failure, which the exit returns.
     fatal: Rc<RefCell<Option<LaunchError>>>,
     /// The main window a restart kept open, from the retirement of the
@@ -1274,10 +1276,10 @@ pub(in crate::app) struct DesktopLoop {
     /// A restart was due while a UI runtime was checked out, and the owner's
     /// next turn was asked for once; cleared when a restart runs.
     pub(super) restart_turn_asked: bool,
-    /// The restart that composed and what it left unapplied, while its
+    /// The restart that composed and what it composed, while its
     /// install into the kept window still commits: the restart is reported
     /// once that install settles, and the next one waits for it.
-    pub(super) restarting: Option<(crate::app::hot_reload::DueRestart, Unapplied)>,
+    pub(super) restarting: Option<(crate::app::hot_reload::DueRestart, super::restart::Composed)>,
     /// The loop's window table (ADR-0446): every UI runtime's widgets and the
     /// launch callbacks open windows through it. Kept across a development
     /// restart and dropped with the loop, which ends every record.

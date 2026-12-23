@@ -19,6 +19,7 @@ use flui_protocol::session::{Placement, WindowParams};
 use flui_protocol::snapshot::Snapshot;
 use flui_protocol::tree::{ElementRef, Preorder, ReadParams, ReadQuery, Tree, WindowId};
 use flui_protocol::wait::{Condition, WaitOutcome};
+use flui_protocol::window::Environment;
 
 use crate::compose;
 use crate::driver::Driver;
@@ -96,6 +97,17 @@ impl<'d> Window<'d> {
     pub fn placement(&mut self) -> Result<Placement> {
         self.driver
             .agent::<method::WindowPlacement>(WindowParams::new(self.id), Duration::ZERO)
+    }
+
+    /// What the window follows: the user's preferences as its host observed them, and the motion
+    /// and text sizing its root made of them.
+    ///
+    /// # Errors
+    ///
+    /// When the app cannot answer.
+    pub fn environment(&mut self) -> Result<Environment> {
+        self.driver
+            .agent::<method::WindowEnvironment>(WindowParams::new(self.id), Duration::ZERO)
     }
 
     /// The window as the OS accessibility API shows it, through the session's lane, projected

@@ -17,11 +17,14 @@ use flui_driver::protocol::input::{
     ActionSequence, InputSource, PointerAction, PointerButton, PointerDevice, ScrollPrecision,
     ScrollUnit, TapParams, TypeMode, WheelAction,
 };
+use flui_driver::protocol::input_recording::Brightness;
 use flui_driver::protocol::locator::Target;
 use flui_driver::protocol::method::{self, Method};
 use flui_driver::protocol::report::Report;
+use flui_driver::protocol::session::Platform;
 use flui_driver::protocol::tree::{ElementRef, WindowId};
 use flui_driver::protocol::verdict::Verdict;
+use flui_driver::protocol::window::Environment;
 use flui_driver::steps::OsEvent;
 use flui_driver::testing::{LaneLog, Reply, ScriptedAgent, ScriptedLane};
 use flui_driver::{
@@ -29,6 +32,7 @@ use flui_driver::{
     WindowSpec,
 };
 
+use flui_platform::TargetPlatform;
 use serde_json::json;
 
 use crate::fixtures::{Counter, Probe};
@@ -181,8 +185,8 @@ fn a_certification_scenario_takes_the_os_path_announced_once_before_its_first_ev
 }
 
 /// Over the operating system's input the driver replaces a field's text as a person does: the chord
-/// that selects all, then the text, or a deletion where there is none. At the caret it sends no
-/// chord, and it taps no field that already holds the focus.
+/// that selects all by the conventions the window follows, then the text, or a deletion where there is
+/// none. At the caret it sends no chord, and it taps no field that already holds the focus.
 #[test]
 fn text_over_the_os_lane_takes_the_place_of_a_selection_of_all() {
     let key = |down: bool, name: &str| {
@@ -192,41 +196,52 @@ fn text_over_the_os_lane_takes_the_place_of_a_selection_of_all() {
             OsEvent::KeyUp(name.to_owned())
         }
     };
-    let chord = [
-        key(true, "Control"),
-        key(true, "a"),
-        key(false, "a"),
-        key(false, "Control"),
-    ];
-    let text = OsEvent::Text("hi".to_owned());
+    let chord = |modifier: &str| {
+        vec![
+            key(true, modifier),
+            key(true, "a"),
+            key(false, "a"),
+            key(false, modifier),
+        ]
+    };
+    let text = vec![OsEvent::Text("hi".to_owned())];
+    let deletion = vec![key(true, "Backspace"), key(false, "Backspace")];
+    let (neutral, macos) = (TargetPlatform::Unknown, TargetPlatform::MacOS);
     let rows = [
         (
+            neutral,
             "hi",
             TypeMode::Replace,
-            [&chord[..], std::slice::from_ref(&text)].concat(),
+            [chord("Control"), text.clone()].concat(),
         ),
         (
+            neutral,
             "",
             TypeMode::Replace,
-            [
-                &chord[..],
-                &[key(true, "Backspace"), key(false, "Backspace")],
-            ]
-            .concat(),
+            [chord("Control"), deletion].concat(),
         ),
-        ("hi", TypeMode::Insert, vec![text]),
+        (neutral, "hi", TypeMode::Insert, text.clone()),
+        (
+            macos,
+            "hi",
+            TypeMode::Replace,
+            [chord("Meta"), text].concat(),
+        ),
     ];
-    for (typed, mode, wanted) in rows {
+    for (platform, typed, mode, wanted) in rows {
         let dir = tempfile::tempdir().expect("a temporary directory");
-        let (driver, log) = lane_over(Launch::headless(|| Form), &dir);
+        let app = Launch::headless(|| Form)
+            .window_platform(platform)
+            .expect("a headless window follows any platform");
+        let (driver, log) = lane_over(app, &dir);
         let mut driver = driver.with_input_policy(InputPolicy::require(InputPath::Os));
         driver
             .main_window()
             .expect("a window")
             .locate(Locator::identifier("name"))
             .type_text_with(typed, mode)
-            .unwrap_or_else(|error| panic!("{typed:?} {mode:?}: {error:?}"));
-        assert_eq!(log.sent(), wanted, "{typed:?} {mode:?}");
+            .unwrap_or_else(|error| panic!("{platform:?} {typed:?} {mode:?}: {error:?}"));
+        assert_eq!(log.sent(), wanted, "{platform:?} {typed:?} {mode:?}");
     }
 }
 
@@ -385,7 +400,7 @@ fn focus_agent(
     let mut read = 0;
     ScriptedAgent::start(
         &[
-            method::WindowPlacement::NAME,
+            method::WindowEnvironment::NAME,
             method::ElementActionability::NAME,
             method::ElementPerformAction::NAME,
             method::WaitUntil::NAME,
@@ -432,17 +447,18 @@ fn focus_agent(
                 log.lock().push(kind);
                 inject(kind)
             }
-            _ => Reply::Result(json!({
-                "window": "w1",
-                "size": { "width": 100.0, "height": 100.0 },
-                "scale": 1.0,
-                "visible": true,
-                "focused": true,
-                "platform": "linux",
-            })),
+            _ => environment(Platform::Linux),
         }),
     )
     .expect("the stand-in binds its endpoint")
+}
+
+/// What `window.environment` answers for `w1` on `platform`.
+fn environment(platform: Platform) -> Reply {
+    let window = "w1".parse().expect("a window handle");
+    let mut environment = Environment::new(window, Brightness::Light);
+    environment.platform = Some(platform);
+    Reply::Result(json!(environment))
 }
 
 /// The answer to injected input that ran.
@@ -593,7 +609,7 @@ fn point_agent(
     let mut shown = before[0];
     ScriptedAgent::start(
         &[
-            method::WindowPlacement::NAME,
+            method::WindowEnvironment::NAME,
             method::ElementActionability::NAME,
             method::ElementLocate::NAME,
             method::WaitUntil::NAME,
@@ -656,14 +672,7 @@ fn point_agent(
                 log.lock().push(kind.expect("a kind of input"));
                 ran()
             }
-            _ => Reply::Result(json!({
-                "window": "w1",
-                "size": { "width": 100.0, "height": 100.0 },
-                "scale": 1.0,
-                "visible": true,
-                "focused": true,
-                "platform": "linux",
-            })),
+            _ => environment(Platform::Linux),
         }),
     )
     .expect("the stand-in binds its endpoint")
@@ -672,11 +681,15 @@ fn point_agent(
 /// The chord that selects all is the window's: a Mac's fields select with the Command key.
 #[test]
 fn the_chord_that_selects_all_follows_the_windows_conventions() {
-    for (platform, modifier) in [("macos", "Meta"), ("ios", "Meta"), ("linux", "Control")] {
+    for (platform, modifier) in [
+        (Platform::Macos, "Meta"),
+        (Platform::Ios, "Meta"),
+        (Platform::Linux, "Control"),
+    ] {
         let played = Arc::new(CrossThreadMutex::new(Vec::new()));
         let log = Arc::clone(&played);
         let agent = ScriptedAgent::start(
-            &[method::WindowPlacement::NAME, method::InputInject::NAME],
+            &[method::WindowEnvironment::NAME, method::InputInject::NAME],
             Box::new(move |name, params| {
                 if name == method::InputInject::NAME {
                     log.lock().push(params.clone());
@@ -684,14 +697,7 @@ fn the_chord_that_selects_all_follows_the_windows_conventions() {
                         json!({ "via": "synthetic", "effect": { "kind": "ran" } }),
                     );
                 }
-                Reply::Result(json!({
-                    "window": "w1",
-                    "size": { "width": 100.0, "height": 100.0 },
-                    "scale": 1.0,
-                    "visible": true,
-                    "focused": true,
-                    "platform": platform,
-                }))
+                environment(platform)
             }),
         )
         .expect("the stand-in binds its endpoint");
@@ -703,7 +709,7 @@ fn the_chord_that_selects_all_follows_the_windows_conventions() {
         });
         driver
             .call_value(method::ElementTypeText::NAME, typed)
-            .unwrap_or_else(|error| panic!("{platform}: {error:?}"));
+            .unwrap_or_else(|error| panic!("{platform:?}: {error:?}"));
         let played = played.lock();
         assert_eq!(played.len(), 3, "a tap, a chord, a text: {played:?}");
         let chord = played[1].to_string();
@@ -711,7 +717,7 @@ fn the_chord_that_selects_all_follows_the_windows_conventions() {
             assert_eq!(
                 chord.contains(other),
                 other == modifier,
-                "{platform}: {chord}"
+                "{platform:?}: {chord}"
             );
         }
     }

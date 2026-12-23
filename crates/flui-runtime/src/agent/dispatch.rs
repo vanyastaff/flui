@@ -32,8 +32,8 @@ use std::time::Duration;
 
 use flui_foundation::CreationSite;
 use flui_protocol::method::{
-    Addressed, AppTrail, EventsSubscribe, EventsUnsubscribe, Method, SessionHolds, WindowList,
-    WindowMethod, WindowRenderedScreenshot, WindowScreenshot,
+    Addressed, AppBuild, AppConfig, AppTrail, EventsSubscribe, EventsUnsubscribe, Method,
+    SessionHolds, WindowList, WindowMethod, WindowRenderedScreenshot, WindowScreenshot,
 };
 use flui_protocol::{
     act::Effect, act::EffectKind, envelope::RequestId, error::ErrorCode, error::ErrorObject,
@@ -53,13 +53,20 @@ use super::process_events::{Cursor, ProcessEvents};
 use super::registry::{Lookup, Registry};
 use super::service::Shared;
 
-/// The methods the conversation answers itself, not through one window's lease: the code of the
-/// app that ran, which needs no turn of the windows' owner (ADR-0496), the app's
-/// windows, and what its leases hold, which it asks of each.
-const APPS_OWN: &[&str] = &[AppTrail::NAME, SessionHolds::NAME, WindowList::NAME];
+/// The methods the conversation answers itself, not through one window's lease: the app's build,
+/// the code of it that ran, which needs no turn of the windows' owner (ADR-0496), its windows, and
+/// what its leases hold, which it asks of each. `app.config` is one more, where the host handed
+/// the service a configuration.
+const APPS_OWN: &[&str] = &[
+    AppBuild::NAME,
+    AppTrail::NAME,
+    SessionHolds::NAME,
+    WindowList::NAME,
+];
 
 /// Whether the agent answers `method`: the app's own, or a window method this build's windows
-/// answer (`window.screenshot` only when the host draws pixels, ADR-0472 §4).
+/// answer (`window.screenshot` only when the host draws pixels, ADR-0472 §4, and `app.config` only
+/// when it handed a configuration, ADR-0403 §6).
 pub(super) fn serves(shared: &Shared, method: &MethodRow) -> bool {
     if method.served_by != ServedBy::Agent {
         return false;
@@ -70,6 +77,9 @@ pub(super) fn serves(shared: &Shared, method: &MethodRow) -> bool {
     if method.name == AppTrail::NAME {
         // A build that keeps no creation sites records nothing to answer.
         return CreationSite::KEPT;
+    }
+    if method.name == AppConfig::NAME {
+        return shared.described.has_config();
     }
     APPS_OWN.contains(&method.name) || crate::ui_runtime::window_answers(method.name)
 }
@@ -300,6 +310,13 @@ pub(super) fn start(
         AppTrail::NAME => Routed::done(serve::<AppTrail>(params, |asked| {
             let trail = shared.registry.trail();
             Ok(trail.map_or_default(|trail| crate::ui_runtime::read_trail(&trail, asked)))
+        })),
+        AppBuild::NAME => Routed::done(serve::<AppBuild>(params, |_| Ok(shared.described.app()))),
+        AppConfig::NAME => Routed::done(serve::<AppConfig>(params, |_| {
+            shared
+                .described
+                .config()
+                .ok_or_else(|| not_supported(method))
         })),
         WindowList::NAME => {
             Routed::done(serve::<WindowList>(params, |_| Ok(shared.registry.list())))
@@ -1016,6 +1033,7 @@ mod tests {
             limits: Limits::default(),
             on_driver_gone: None,
             records_native: false,
+            config: None,
             serves_window_screenshot: false,
         });
         service

@@ -5,13 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use flui_protocol::error::Retry;
 use flui_protocol::input_recording::REDACTED;
 use flui_protocol::method::{
-    self, AppTrail, EventsSubscribe, Method as _, PerfStart, PerfStop, RecordingStart,
-    RecordingStop, SessionHolds,
+    self, AppBuild, AppTrail, EventsSubscribe, Method as _, PerfStart, PerfStop, RecordingStart,
+    RecordingStop, SessionHolds, WindowEnvironment,
 };
 use flui_protocol::session::{Qualified, RunMark};
 use flui_protocol::tree::line_of_run;
 use flui_protocol::version::ProtocolVersion;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::format::{Positions, Privacy, TraceError, leave_out_trail};
 use super::handles::{HeldAs, Hold, WireSchema, kind_of};
@@ -39,24 +39,41 @@ const HELD: [(&str, &str); 3] = [
     ("app_subscriptions", EventsSubscribe::NAME),
 ];
 
-/// The fields of `method`'s answer that are the run's own and never compared: the number of what
-/// it left held, which is paired, the environment a recording starts in, which another host has
-/// otherwise, what a recording or a perf span measured, which is the run's pace, and the lines of the
-/// application that ran, which are its build's.
-fn of_the_run(method: &str) -> &'static [&'static str] {
+/// Whether the field `name` at the top of `method`'s answer is the run's own and never compared: the
+/// number of what it left held, which is paired; what the host tells the app, which another host tells
+/// otherwise (the preferences a window or a recording starts in, the process and the machine of the
+/// build); what a recording or a perf span measured, which is the run's pace; and the lines of the
+/// application that ran, which are its build's. What a window's widgets make of a preference is the
+/// app's where both answers, `recorded` and `replayed`, hold the same preference.
+fn is_of_the_run(
+    method: &str,
+    name: &str,
+    recorded: &Map<String, Value>,
+    replayed: &Map<String, Value>,
+) -> bool {
+    let told_alike = |preference| recorded.get(preference) == replayed.get(preference);
     match method {
-        RecordingStart::NAME => &["recording", "header"],
-        RecordingStop::NAME => &["rows", "lost_rows", "native_lost_rows"],
-        AppTrail::NAME => &[
+        // All else of the build and of the environment is the host's, a field added later included.
+        AppBuild::NAME => !["name", "id"].contains(&name),
+        WindowEnvironment::NAME => match name {
+            "window" | "platform" => false,
+            "motion" => !told_alike("motion_preference"),
+            "text_sizing" => !told_alike("text_scale"),
+            _ => true,
+        },
+        RecordingStart::NAME => ["recording", "header"].contains(&name),
+        RecordingStop::NAME => ["rows", "lost_rows", "native_lost_rows"].contains(&name),
+        AppTrail::NAME => [
             "entries",
             "since",
             "dropped",
             "omitted",
             "framework",
             "marks_unseen",
-        ],
-        EventsSubscribe::NAME => &["subscription"],
-        PerfStop::NAME => &[
+        ]
+        .contains(&name),
+        EventsSubscribe::NAME => name == "subscription",
+        PerfStop::NAME => [
             "frame_time",
             "refresh_period_ms",
             "dropped",
@@ -64,8 +81,9 @@ fn of_the_run(method: &str) -> &'static [&'static str] {
             "input_to_present",
             "worst",
             "views",
-        ],
-        _ => &[],
+        ]
+        .contains(&name),
+        _ => false,
     }
 }
 
@@ -101,8 +119,9 @@ impl ReplayReport {
     /// Whether the target answered as the whole trace did: it is complete and holds a command, and
     /// each command was sent, answered and matched in what [`replay()`] compares. What a run
     /// measured is not compared (its times and frames, what a perf span reported, what a recording
-    /// counted and started from), nor are the events, the captures and the app's own recording a
-    /// trace holds, nor the texts it redacted ([`Self::redacted_texts`]).
+    /// counted), nor is what its host told the app (the preferences a window or a recording starts in,
+    /// the process and the machine of the build), nor are the events, the captures and the app's own
+    /// recording a trace holds, nor the texts it redacted ([`Self::redacted_texts`]).
     #[must_use]
     pub fn matched(&self) -> bool {
         self.complete
@@ -193,6 +212,9 @@ impl Divergence {
 ///   sent, and what a run measured: the environment a recording starts in, the rows it counted, and
 ///   what a perf span reports. So is which code of the application ran, in `app.trail` as in an act,
 ///   whose answer a trace keeps without it.
+/// - **What a host tells its app** (in `app.build` all but the name and the identifier, in
+///   `window.environment` the brightness, the insets and the preferences) is left out as well. The motion
+///   and the text sizing in force are compared where both runs hold the same preference for them.
 /// - **Positions** (`rect`, `surface_rect`, `point`, `at`, `x`, `y`) are compared only when the
 ///   header's fidelity is exact.
 /// - **Text** in a redacted trace is compared redacted: the replay's result is redacted the same
@@ -356,7 +378,7 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             handle_positions: expected
                 .as_ref()
                 .map_or_default(|ok| schema.handles(row.name, true, ok)),
-            own: of_the_run(row.name),
+            method: row.name,
             redacted_texts: 0,
         };
         let divergence = match (&expected, &recorded.error, &answered) {
@@ -586,8 +608,8 @@ struct Compare<'a> {
     handles: &'a mut Handles,
     /// Where the recorded result holds handles, as JSON pointers.
     handle_positions: BTreeSet<String>,
-    /// The fields of the result that are the run's own ([`of_the_run`]).
-    own: &'static [&'static str],
+    /// The method whose result it is, which says what of it is the run's own ([`is_of_the_run`]).
+    method: &'a str,
     /// The strings that are the redaction mark on both sides.
     redacted_texts: u64,
 }
@@ -610,7 +632,7 @@ impl Compare<'_> {
                 let keys: std::collections::BTreeSet<&String> =
                     left.keys().chain(right.keys()).collect();
                 for key in keys {
-                    let own = at.is_empty() && self.own.contains(&key.as_str());
+                    let own = at.is_empty() && is_of_the_run(self.method, key, left, right);
                     if own
                         || is_of_the_clock(key)
                         // A payload's number counts what one connection sent.

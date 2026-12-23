@@ -171,21 +171,20 @@ graph LR
   That record is [ADR-0421](../../../adr/ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md), Accepted: a window's runtime owns every hold a client leaves, under the client's lease, which opens and ends by a command of the owner's inbox; a row states what it leaves and what authority it needs, and `repeats` is the one rule for a request sent again; a request the client stops waiting for is withdrawn; the hello names the run by its epoch, and a handle a front end shows carries a mark of it (ADR-0502); `session.holds` says what is held; `flui mcp` reads as an observer and keeps no record of holds, and `flui drive` keeps a hold only in a `flui drive session`. Its §11 answers each question by its number here, and its §12 states the rewrite of R28, R28a, R29, R29a, R30 and this card that the change building it makes, with every record, test and code user of the forms it removes.
 - **Tracked from ADR-0403's last read.** Each is owed by the change that builds the part it
   names, and is not decided in ADR-0403:
-  1. A Restart reload and the agent's service: which service outlives the composition, and
-     where in a composition `app.config`'s reading is taken, so that `installed` names the dev
-     agent that serves the call. With ADR-0393's Restart. (third read 4)
-  2. A connection's hello after `Service::describe`: its `app` and its method list are a copy
-     from the handshake; whether a client is told, by an event or a stamp. With `app.build`
-     and `app.config`. (third read 5)
+  1. A Restart reload and the agent's service. Answered with `app.config` (§6): the loop's service
+     outlives the application, the reading is taken from the configuration the entry handed over,
+     and `installed` names the application's own hooks. (third read 4)
+  2. A connection's hello after `Service::describe`. Answered with `app.config` (§6): the hello stays
+     the copy it is, and `app.reloaded`, reported after the readings are replaced, tells a client
+     to ask again. (third read 5)
   3. `recording.start`, `perf.start` and `events.subscribe` are read-only rows that leave
      state: a start that timed out is answered retry `soon` and a retry starts a second. With
      question 2 of "Open design", which ADR-0421 §4 answers; the rows keep their effect until the change that builds that section. (third read 7)
   4. The audits have no bound: `AuditParams` gains a `max_findings` and `AuditReport` an
      `omitted`, or the reads are shown to be bounded another way. With the audit tasks.
      (third read 13)
-  5. `StorageDir` and `InstalledHook` are closed unions on the wire: each hook stated later is
-     a break unless the reader has a fallback for an unknown one. With `app.config`. (third
-     read 15)
+  5. `StorageDir` and `InstalledHook` are closed unions on the wire. Answered with `app.config`: a hook
+     stated later is a new version, as for every vocabulary. (third read 15)
   6. The performance overlay's live state has no read; `app.config` answers what was
      configured. With the `overlay` rows. (third read 16)
 

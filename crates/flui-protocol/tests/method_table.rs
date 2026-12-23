@@ -293,7 +293,13 @@ fn every_method_the_agent_serves_is_a_window_method_but_the_apps_own() {
         };
     }
     let window_methods: &[&str] = &flui_protocol::for_each_window_method!(names);
-    let apps_own = ["app.trail", "session.holds", "window.list"];
+    let apps_own = [
+        "app.build",
+        "app.config",
+        "app.trail",
+        "session.holds",
+        "window.list",
+    ];
     let expected: Vec<&str> = METHODS
         .iter()
         .filter(|row| row.served_by == ServedBy::Agent && !apps_own.contains(&row.name))

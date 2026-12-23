@@ -61,6 +61,46 @@
 // with local sockets, or in a page.
 #[cfg(driver_agent)]
 mod served;
+#[cfg(driver_agent)]
+pub(crate) use self::served::AppAccount;
+#[cfg(all(
+    driver_agent,
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
+pub(crate) use self::served::LaterAccount;
+
+/// What a served agent answers of the application: a build without the agent makes none.
+#[cfg(not(driver_agent))]
+#[derive(Debug, Clone)]
+pub(crate) enum AppAccount {}
+
+/// [`AppAccount::later`]'s, which no build without the agent makes.
+#[cfg(all(
+    not(driver_agent),
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
+#[derive(Debug)]
+pub(crate) enum LaterAccount {}
+
+#[cfg(all(
+    not(driver_agent),
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
+impl AppAccount {
+    pub(crate) fn later(&self, _config: &crate::AppConfig) -> LaterAccount {
+        match *self {}
+    }
+}
+
+#[cfg(all(
+    not(driver_agent),
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
+impl LaterAccount {
+    pub(crate) fn take_over(self) {
+        match self {}
+    }
+}
 
 // A build without the server links nothing of its sockets and draws no epoch, which the manifest
 // cannot say: it knows neither the profile nor the features (cargo's `unused_dependencies`).
@@ -171,21 +211,21 @@ impl fmt::Debug for Disconnect {
 /// (ADR-0288 §7); otherwise `config` is left alone and nothing is created.
 /// `disconnect` is what the driver's going does under `EXIT_ON_DISCONNECT`, and
 /// `records_native` whether the loop journals its backend, so a recording can hold the
-/// `native` layer (§11). Whether the agent was installed.
+/// `native` layer (§11). What the installed agent answers of the application, which the loop
+/// replaces when it composes another; `None` when no agent was installed.
 pub(crate) fn install_from_launch(
     config: &mut crate::AppConfig,
     value: impl Fn(flui_platform::LaunchKey) -> Option<String>,
     disconnect: &Arc<Disconnect>,
     records_native: bool,
-) -> bool {
+) -> Option<AppAccount> {
     #[cfg(driver_agent)]
     if let Some(launch) = served::Launch::read(value) {
-        served::install(config, launch, disconnect, records_native);
-        return true;
+        return Some(served::install(config, launch, disconnect, records_native));
     }
     #[cfg(not(driver_agent))]
     let _ = (config, value, disconnect, records_native);
-    false
+    None
 }
 
 /// A build without the driver agent: one without debug assertions or the
@@ -214,7 +254,7 @@ mod without_the_agent {
             &Arc::new(Disconnect::default()),
             false,
         );
-        assert!(!installed, "no agent is installed");
+        assert!(installed.is_none(), "no agent is installed");
         assert_eq!(read.get(), 0, "no launch value is read");
     }
 }
