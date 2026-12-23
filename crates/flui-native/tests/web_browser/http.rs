@@ -272,6 +272,10 @@ async fn a_silent_server_ends_the_request_at_its_idle_limit() {
         wait(120).await;
         assert_eq!((calls(), aborted()), (1, 0));
         drop(pending);
+        // The task hears of it on its next turn, which the next page would
+        // count as its own.
+        wait(0).await;
+        assert_eq!(aborted(), 1, "nobody waits for the head");
     }
     {
         let _page = StandIn::answering("stalled");
