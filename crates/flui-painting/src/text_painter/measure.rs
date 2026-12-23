@@ -1,6 +1,8 @@
 //! `TextPainter` layout and measurement: `layout`, the cached metrics it
 //! produces, and the size / baseline / overflow queries over them.
 
+use std::sync::OnceLock;
+
 use smallvec::SmallVec;
 
 use crate::typography::{InlineSpan, TextStyle};
@@ -46,13 +48,13 @@ impl TextPainter {
         sizing: super::TextSizing,
     ) -> Result<(), TextLayoutError> {
         let fonts = Self::font_key(text_ctx);
-        let (mut before, painted) = match self.layout_cache.take_dropped() {
-            Some(Dropped::Shaping(layout, painted)) => (Some(layout), Some(painted)),
+        let before = match self.layout_cache.take_dropped() {
+            Some(Dropped::Shaping(layout)) => Some(layout),
             Some(Dropped::Buffers(layout)) => {
                 text_ctx.recycle(layout);
-                (None, None)
+                None
             }
-            None => (None, None),
+            None => None,
         };
 
         let spec = self.paragraph_spec(
@@ -61,27 +63,8 @@ impl TextPainter {
             shape_widths.1,
             LineOverflow::Enforce,
         );
-        // One layout measures and paints: the paragraph the display list
-        // carries is built from the layout the metrics are read from. Widths
-        // that move nothing keep both.
-        let unmoved = before.take_if(|before| before.move_to_widths(&spec));
-        let (layout, result, painted) = if let Some(layout) = unmoved {
-            let result = layout.metrics();
-            (layout, result, painted)
-        } else {
-            let (layout, result) = text_ctx.relayout_measured(&spec, before)?;
-            (layout, result, None)
-        };
-        let metrics = Self::metrics_from(&result, min_width);
-        let root = self
-            .text
-            .as_ref()
-            .and_then(InlineSpan::style)
-            .and_then(crate::text_layout::paint_color);
-        // A fresh layout: its run colours are those of the text it shaped,
-        // and `set_text` keeps them, and what they paint, current while the
-        // layout is cached.
-        let paragraph = painted.unwrap_or_else(|| layout.painted(root));
+        let layout = text_ctx.relayout(&spec, before)?;
+        let metrics = Self::metrics_from(&layout.metrics(), min_width);
         let decor =
             super::decor::SpanDecor::of(resolved.spans.iter().map(|(_, style)| style.as_ref()));
 
@@ -102,7 +85,7 @@ impl TextPainter {
             alphabetic_baseline: metrics.alphabetic_baseline,
             ideographic_baseline: metrics.ideographic_baseline,
             did_exceed_max_lines: metrics.did_exceed_max_lines,
-            paragraph,
+            paragraph: OnceLock::new(),
             layout,
             decor,
             min_intrinsic_width,
@@ -172,8 +155,8 @@ impl TextPainter {
         min_width: f32,
         max_width: Option<f32>,
         line_overflow: LineOverflow,
-    ) -> Result<(crate::parley_text::ParagraphLayout, TextLayoutResult), TextLayoutError> {
-        text_ctx.shape_measured(&self.paragraph_spec(text, min_width, max_width, line_overflow))
+    ) -> Result<crate::parley_text::ParagraphLayout, TextLayoutError> {
+        text_ctx.shape(&self.paragraph_spec(text, min_width, max_width, line_overflow))
     }
 
     /// What [`Self::parley_paragraph`] shapes.
@@ -232,7 +215,6 @@ impl TextPainter {
                 None,
                 LineOverflow::IgnoreForWidthIntrinsic,
             )?
-            .0
             .content_widths();
         self.floored_at_ellipsis(text_ctx, text, widths)
     }
@@ -275,7 +257,7 @@ impl TextPainter {
         let first = text.spans.first().and_then(|(_, style)| style.clone());
         let spans = vec![(ellipsis.to_string(), first)];
         Ok(text_ctx
-            .shape_measured(&crate::parley_text::ParagraphSpec {
+            .shape(&crate::parley_text::ParagraphSpec {
                 font_weight_adjustment: self.font_weight_adjustment,
                 spans: &spans,
                 default_style: text.default_style.as_ref(),
@@ -288,8 +270,7 @@ impl TextPainter {
                 max_lines: None,
                 ellipsis: None,
             })?
-            .1
-            .width)
+            .width())
     }
 
     // ===== Metrics =====

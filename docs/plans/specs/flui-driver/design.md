@@ -170,7 +170,7 @@ placed by that record's procedure.
 | os | lane | `os.snapshot`, `os.compare_projection`, `os.perform_actions`, `os.screenshot` (L) |
 | device | lane | `device.list`, `device.create`, `device.boot`, `device.wipe`, `device.shutdown` (L) |
 | layout | reserved | `layout.facts`, `layout.snapshot` (A); `layout.expect`, `layout.expect_snapshot`, `layout.annotated_screenshot` (D) |
-| pixels, baseline, trace, report, explore | reserved | `pixels.expect_baseline`, `pixels.check`, `pixels.capture` (a capture the app answered, as a trace names it); `baseline.list`, `baseline.accept`, `baseline.reject`; `trace.replay`, `trace.codegen`; `report.write`; `explore.run`, `explore.shrink` (D) |
+| pixels, baseline, trace, report, explore | reserved | `pixels.capture` (a capture the app answered, as a trace names it), `pixels.capture_stable`, `pixels.expect_baseline`, `pixels.check`; `baseline.list`, `baseline.accept`, `baseline.reject`; `trace.replay`, `trace.codegen`; `report.write`; `explore.run`, `explore.shrink` (D) |
 
 `window.screenshot` is the last presented frame's image (ADR-0472) and
 `window.rendered_screenshot` the layer tree
@@ -413,7 +413,7 @@ virtual time has no latency.
 `recording.start{layers}` installs the ADR-0215 recording tap (input layer) and, where the build
 carries `flui-native`'s `native-capture`, the native capture hook (native layer). Rows stream to
 the driver as `recording.row` events. `recording.stop` ends the recording with its `End` row. Privacy
-follows ADR-0215 §5: text is redacted unless `keep_text` is set.
+follows ADR-0215 §5: text, and the keys that spell it, are redacted unless `keep_text` is set.
 
 ### Transports and launch contract
 
@@ -705,13 +705,17 @@ with `end`, and a crash leaves an incomplete trace that readers report as such (
 Modes: `off`, `on`, `retain_on_failure` (written in place, removed when the report passes; a
 `cannot_verify` run keeps it).
 
-- `trace.replay(trace, target)` re-issues the commands and compares each result with the recorded
-  one modulo volatile fields: handles renumbered by first appearance, times, frame ids. Evidence is
-  compared through `pixels` with the trace's recorded tolerances. It answers a divergence report
-  (first divergent seq, expected against actual).
-- `trace.codegen(trace)` emits a Rust test using the API above: locators become `Locator`
-  builders, waits become `expect`/`wait`, and captures become `expect_baseline` with the trace's
-  evidence as the new baseline.
+Text is redacted unless `keep_text` is set, and the captures that show it are left out and counted
+(`withheld`) unless `keep_captures` keeps them alone (ADR-0241 §4).
+
+- `trace::replay(trace, target)` re-issues the commands and compares each result with the recorded
+  one modulo volatile fields: times and frame ids. The names a run mints (handles, the numbers of
+  recordings and subscriptions) are paired by first appearance. It answers a divergence report
+  (first divergent seq, expected against actual); captures and events are not compared
+  (ADR-0241 §6).
+- `trace::codegen(trace)` emits a Rust test using the API above: locators become `Locator`
+  builders, checks become assertions, and what cannot be written, a capture among it, is a marked
+  comment (ADR-0241 §7).
 
 ### Accessibility audit
 

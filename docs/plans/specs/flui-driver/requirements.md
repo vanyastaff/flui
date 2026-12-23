@@ -236,9 +236,10 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
 - **R26.** Native recordings captured through the driver are the golden files of
   `crates/flui-platform/tests/native_recording/`. Blessing them is an explicit driver option that
   replaces `FLUI_NATIVE_RECORDING_BLESS`, and the existing hold tests read them unchanged.
-- **R27.** Text in recordings and traces is redacted by default (ADR-0215 §5). Keeping it is an
-  explicit `keep_text` choice. Captures cover the target's own windows only, never the whole
-  screen.
+- **R27.** Text in recordings and traces is redacted by default (ADR-0215 §5), the keys that spell
+  it and the captures that show it with it. Keeping it is an explicit `keep_text` choice, and
+  keeping the captures alone an explicit `keep_captures`. Captures cover the target's own windows
+  only, never the whole screen.
 
 ### Surfaces
 

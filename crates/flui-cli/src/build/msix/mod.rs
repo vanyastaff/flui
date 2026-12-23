@@ -54,9 +54,10 @@ pub(crate) use tools::ToolSearch;
 
 use self::identity::MAX_VERSION_PART;
 use self::logo::LogoFile;
-use self::manifest::{Extensions, MAX_PROTOCOL_CHARS, ManifestFacts, appx_manifest};
+use self::manifest::{Extensions, MAX_PROTOCOL_CHARS, ManifestFacts, appx_manifest, oldest_build};
 use self::signing::Signer;
 use self::tools::Packager;
+use crate::build::app_floor::AppFloorError;
 use crate::build::app_version::AppVersionError;
 use crate::build::assets::PackagedAsset;
 use crate::build::error::{BuildError, BuildResult};
@@ -83,6 +84,7 @@ pub(crate) struct DeclaredPackage {
     identity: Identity,
     signer: Option<Signer>,
     shown_name: String,
+    oldest_build: u32,
     project_dir: PathBuf,
 }
 
@@ -93,6 +95,8 @@ impl DeclaredPackage {
     ///
     /// # Errors
     ///
+    /// [`Error::Floor`] for a `[platforms]` table that states no floor and
+    /// [`Error::FloorPart`] for one no package version holds,
     /// [`Error::Version`] for a release build of a pre-release without
     /// `[app] build`, the identity's refusals ([`Identity::try_new`]) and
     /// the signing key's ([`Signer::resolve`]).
@@ -112,11 +116,16 @@ impl DeclaredPackage {
             signing.and_then(|signing| signing.publisher.as_ref()),
             triple,
         )?;
+        let oldest_build = oldest_build(project.config.platforms.floors()?.windows_build());
+        if u64::from(oldest_build) > MAX_VERSION_PART {
+            return Err(Error::FloorPart { min: oldest_build });
+        }
         let signer = Signer::resolve(signing, &project.dir, windows_host, env)?;
         Ok(Self {
             identity,
             signer,
             shown_name: app.shown_name().to_owned(),
+            oldest_build,
             project_dir: project.dir.clone(),
         })
     }
@@ -134,6 +143,7 @@ impl DeclaredPackage {
 pub(crate) struct Plan {
     identity: Identity,
     shown_name: String,
+    oldest_build: u32,
     /// The signer and the `signtool` it runs.
     signing: Option<(Signer, PathBuf)>,
     packager: Packager,
@@ -213,6 +223,7 @@ impl Plan {
         Ok(Self {
             identity: declared.identity,
             shown_name: declared.shown_name,
+            oldest_build: declared.oldest_build,
             signing,
             packager,
             logos,
@@ -236,6 +247,7 @@ impl Plan {
             identity: &self.identity,
             shown_name: &self.shown_name,
             executable: executable_name(executable)?,
+            oldest_build: self.oldest_build,
             extensions: &self.extensions,
         });
         let layout_dir = self.output_dir.join(LAYOUT_DIR);
@@ -388,6 +400,15 @@ pub(crate) enum Error {
         .dir.display()
     )]
     NoProject { dir: PathBuf },
+    /// A `[platforms]` table states no floor an application may have.
+    #[error(transparent)]
+    Floor(#[from] AppFloorError),
+    /// The Windows floor is above what a package version holds.
+    #[error(
+        "flui.toml: [platforms.windows] min = {min} is above {MAX_VERSION_PART}, the largest part \
+         of the Windows version an MSIX package names"
+    )]
+    FloorPart { min: u32 },
     /// `[app] version` has no form the build can state.
     #[error("flui.toml: [app] {0}")]
     Version(#[from] AppVersionError),

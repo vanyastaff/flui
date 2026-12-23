@@ -82,15 +82,21 @@ fn publication_rolls_back_and_retains_backup_when_rollback_fails() {
         }
     }
 
-    let dir = tempfile::tempdir().expect("temp");
-    let output = earlier_output(dir.path(), "Notes.app");
-    let work = Publication::begin(dir.path(), "Notes.app", None).expect("work");
-    let staged = work.path().join("Notes.app");
-    fs::create_dir(&staged).expect("staged");
-    fs::write(staged.join("sentinel"), "new").expect("new sentinel");
-    work.publish(&staged).expect("published");
-    assert_eq!(fs::read(output.join("sentinel")).expect("new"), b"new");
-    assert_eq!(entries_but(dir.path(), "Notes.app"), Vec::<String>::new());
+    // Over an earlier output, and where there is none.
+    for earlier in [true, false] {
+        let dir = tempfile::tempdir().expect("temp");
+        let output = dir.path().join("Notes.app");
+        if earlier {
+            earlier_output(dir.path(), "Notes.app");
+        }
+        let work = Publication::begin(dir.path(), "Notes.app", None).expect("work");
+        let staged = work.path().join("Notes.app");
+        fs::create_dir(&staged).expect("staged");
+        fs::write(staged.join("sentinel"), "new").expect("new sentinel");
+        work.publish(&staged).expect("published");
+        assert_eq!(fs::read(output.join("sentinel")).expect("new"), b"new");
+        assert_eq!(entries_but(dir.path(), "Notes.app"), Vec::<String>::new());
+    }
 }
 
 /// A cancelled build publishes nothing and leaves the earlier output; a

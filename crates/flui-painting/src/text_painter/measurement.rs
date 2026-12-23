@@ -35,26 +35,29 @@ impl<'a> TextMeasurement<'a> {
         max_width: f64,
     ) -> Result<(), TextMeasurementError> {
         self.context.note_lent();
-        if let Err(error) = shaping_widths(min_width, max_width) {
-            painter.mark_needs_layout();
-            return Err(error.into());
-        }
+        let shape_widths = match shaping_widths(min_width, max_width) {
+            Ok(widths) => widths,
+            Err(error) => {
+                painter.mark_needs_layout();
+                return Err(error.into());
+            }
+        };
         let sizing = self.effective_sizing(painter);
         let fonts = TextPainter::font_key(self.context);
-        if let Some(cache) = painter.layout_cache.current()
+        if let Some(cache) = painter.layout_cache.current_mut()
             && cache.fonts.matches(&fonts)
             && cache.sizing.matches(&sizing)
         {
-            if (cache.min_width == min_width || (cache.min_width - min_width).abs() < f64::EPSILON)
-                && (cache.max_width == max_width
-                    || (cache.max_width - max_width).abs() < f64::EPSILON)
+            let same = |was: f64, is: f64| was == is || (was - is).abs() < f64::EPSILON;
+            // Every setter that changes what is shaped drops the current
+            // layout, so only the widths can have changed here.
+            if (same(cache.min_width, min_width) && same(cache.max_width, max_width))
+                || cache.move_to_widths((min_width, max_width), shape_widths)
             {
                 sizing.retain_resolved(&cache.answers);
                 return Ok(());
             }
-            // Only the widths changed: every setter that changes what is
-            // shaped drops the current layout, so the next layout breaks its
-            // shaping into lines again.
+            // The next layout breaks its shaping into lines again.
             painter.layout_cache.resize();
         } else {
             painter.mark_needs_layout();
@@ -64,13 +67,12 @@ impl<'a> TextMeasurement<'a> {
             .text_direction
             .ok_or(TextLayoutError::TextDirectionNotSet)?;
         let resolved = prepare(text, &sizing, self.context.spare_spans())?;
-        let (shape_min, shape_max) = shaping_widths(min_width, max_width)?;
         painter.commit_layout(
             self.context,
             resolved,
             min_width,
             max_width,
-            (shape_min, shape_max),
+            shape_widths,
             sizing,
         )?;
         Ok(())
@@ -126,17 +128,18 @@ impl<'a> TextMeasurement<'a> {
         let sizing = self.effective_sizing(painter);
         let resolved = prepare(text, &sizing, self.context.spare_spans())?;
         let (shape_min, shape_max) = shaping_widths(0.0, max_width)?;
-        let result = painter
-            .parley_paragraph(
-                self.context,
-                &resolved,
-                shape_min,
-                shape_max,
-                LineOverflow::Enforce,
-            )?
-            .1;
+        let layout = painter.parley_paragraph(
+            self.context,
+            &resolved,
+            shape_min,
+            shape_max,
+            LineOverflow::Enforce,
+        )?;
         self.context.keep_spans(resolved.spans);
-        Ok(Some(TextPainter::metrics_from(&result, min_width)))
+        Ok(Some(TextPainter::metrics_from(
+            &layout.metrics(),
+            min_width,
+        )))
     }
 
     /// Both intrinsic heights use the same resolved paragraph at `width`.

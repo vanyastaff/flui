@@ -10,7 +10,7 @@ use crate::typography::{
 use flui_foundation::geometry::Offset;
 
 use super::decoration::{self, Drawn, Pass};
-use super::{TextLayoutCache, TextPainter};
+use super::{TextLayoutCache, TextPainter, built_once};
 use crate::Canvas;
 
 impl TextPainter {
@@ -208,10 +208,8 @@ impl TextPainter {
             .current()
             .expect("BUG: TextPainter::layout() must be called before paint() — it reads the cached layout that layout() populates");
 
-        let color = text
-            .style()
-            .and_then(crate::text_layout::paint_color)
-            .unwrap_or(crate::styling::Color::BLACK);
+        let root = text.style().and_then(crate::text_layout::paint_color);
+        let color = root.unwrap_or(crate::styling::Color::BLACK);
         let mut stretches = std::borrow::Cow::Borrowed(&[][..]);
         if let Some(decor) = &cache.decor {
             decor.paint_backgrounds_and_shadows(canvas, &cache.layout, offset);
@@ -231,7 +229,8 @@ impl TextPainter {
         decoration::draw(canvas, &stretches, offset, Pass::UnderGlyphs);
         // The very paragraph this painter measured: what the engine
         // rasterises is, by identity, what was laid out.
-        canvas.draw_paragraph(&cache.paragraph, offset, color);
+        let paragraph = built_once(&cache.paragraph, || cache.layout.painted(root));
+        canvas.draw_paragraph(paragraph, offset, color);
         decoration::draw(canvas, &stretches, offset, Pass::OverGlyphs);
     }
 }

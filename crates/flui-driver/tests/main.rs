@@ -49,10 +49,13 @@ mod socket;
 mod steps;
 mod trace;
 mod trace_bounds;
+mod trace_codegen;
 // The test `trace::codegen` writes from a trace of the counter, compiled and run here as it was
 // written: rustfmt would rewrite what the comparison holds.
 #[rustfmt::skip]
 mod trace_generated;
+mod trace_privacy;
+mod trace_replay;
 mod wayland_lane;
 #[cfg(windows)]
 mod windows_desktop;
