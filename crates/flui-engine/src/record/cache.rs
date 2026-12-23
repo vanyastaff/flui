@@ -720,8 +720,8 @@ mod tests {
     use super::{
         AmbientKey, ChunkOrigin, ChunkRecording, ChunkSlot, RasterKey, RecordingCache, RecordingKey,
     };
+    use crate::record::clip_slot::ClipSlot;
     use crate::record::pixel_shift::PixelOrigin;
-    use crate::record::state_stack::ResolvedClip;
     use crate::resources::memory::{DrawTick, MemoryClass, MemoryHolder, MemoryLedger, evict_to};
 
     fn translated(x: f64, y: f64) -> Matrix4 {
@@ -818,7 +818,7 @@ mod tests {
             sweep_gradient_runs: Vec::new(),
             cached_images: Vec::new(),
             runs: Vec::new(),
-            clip: ResolvedClip::NONE,
+            clip: ClipSlot::NONE,
             origin: PixelOrigin::from_bounded(0.0, 0.0),
             glyph_placements: Vec::new(),
             glyph_extent: None,

@@ -9,7 +9,7 @@ use crate::{
         encoder::{CountedPass, FrameEncoder},
     },
     error::{Error, Result},
-    record::{command_ir::ClipUniform, state_stack::ResolvedClip},
+    record::clip_slot::ClipSlot,
     resources::{
         GpuResources,
         uniform_pool::{DynamicUniformBinding, RingBlock},
@@ -17,7 +17,7 @@ use crate::{
     shaders::keys::PipelineKey,
 };
 
-type UniformBytes = [u8; std::mem::size_of::<ClipUniform>()];
+type UniformBytes = [u8; std::mem::size_of::<ClipSlot>()];
 
 /// The distinct clip uniforms of a segment, in the order its batches first
 /// name them.
@@ -76,14 +76,14 @@ impl BatchClips {
     /// Every batch of the flush lands in one submission, so each distinct clip
     /// has a ring offset of its own.
     pub(super) fn prepare(
-        batches: impl ExactSizeIterator<Item = (ResolvedClip, PipelineKey)>,
+        batches: impl ExactSizeIterator<Item = (ClipSlot, PipelineKey)>,
         unclipped: &mut Option<wgpu::BindGroup>,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         resources: &mut GpuResources,
         encoder: &mut FrameEncoder,
     ) -> Result<Self> {
-        let no_clip: UniformBytes = bytemuck::cast(ClipUniform::from_resolved(ResolvedClip::NONE));
+        let no_clip: UniformBytes = bytemuck::cast(ClipSlot::NONE);
         let batch_count = batches.len();
         let mut slots = SmallVec::new();
         slots
@@ -95,7 +95,7 @@ impl BatchClips {
             })?;
         let mut distinct = DistinctClips::default();
         for (clip, key) in batches {
-            let uniform = bytemuck::cast(ClipUniform::from_resolved(clip).for_key(key));
+            let uniform = bytemuck::cast(clip.for_key(key));
             let slot = if let Some(slot) = distinct.find(&uniform) {
                 slot
             } else {

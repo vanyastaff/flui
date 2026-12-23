@@ -5,6 +5,7 @@ use crate::{
     error::{Error, GeometryError, Result},
     record::budget::RecordingBudget,
     record::clip_geometry::{ValidatedAffine, ValidatedClip},
+    record::clip_slot::ClipSlot,
     record::command_ir::RecordError,
 };
 
@@ -47,9 +48,8 @@ pub(crate) enum ClipForm {
     /// The draw's scissor: every link is an upright hard rectangle whose edges
     /// lie on whole root pixels.
     Scissor,
-    /// The draw's slot of the clip table, inside its scissor: one link is a
-    /// rounded shape the slot is (`clip_geometry::rrect_slot`,
-    /// `rsuperellipse_slot`), and the scissor holds the rest.
+    /// The draw's slot of the clip table, inside its scissor: the slot is one
+    /// link's rounded shape ([`ClipSlot`]), and the scissor holds the rest.
     Slot,
     /// A coverage mask alone.
     Mask,
@@ -70,6 +70,7 @@ impl ClipForm {
         if op != ClipOp::Intersect {
             return Self::Mask;
         }
+        let matrix = affine.matrix();
         let slot = match shape {
             ValidatedClip::Rect(rect) => {
                 return if hard && lies_on_root_pixels(*rect, affine) {
@@ -78,17 +79,13 @@ impl ClipForm {
                     Self::Mask
                 };
             }
-            ValidatedClip::RRect(rrect) => super::clip_geometry::rrect_slot(*rrect),
-            ValidatedClip::RSuperellipse(rse) => super::clip_geometry::rsuperellipse_slot(*rse),
+            ValidatedClip::RRect(rrect) => ClipSlot::rrect(*rrect, &matrix, hard),
+            ValidatedClip::RSuperellipse(rse) => ClipSlot::rsuperellipse(*rse, &matrix, hard),
             ValidatedClip::Path(_) => None,
         };
-        // The slot `GpuStateStack` installs is mapped by the same matrix. A
+        // `GpuStateStack` installs the slot of the same shape and matrix. A
         // shape no mask holds is drawn by its slot, near or not.
-        let cut_by_slot = slot.is_some_and(|slot| {
-            slot.mapped(&affine.matrix()).is_some_and(|mapping| {
-                slot.is_as_near_as_a_mask(mapping) || !mask_holds(shape, affine)
-            })
-        });
+        let cut_by_slot = slot.is_some_and(|fitted| fitted.is_near || !mask_holds(shape, affine));
         if cut_by_slot { Self::Slot } else { Self::Mask }
     }
 }
