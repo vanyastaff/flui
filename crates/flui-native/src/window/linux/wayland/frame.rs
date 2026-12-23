@@ -8,10 +8,12 @@
 //! callback never comes: after its grace the window stops waiting for it.
 //! A window the compositor does not draw, without saying so, sends no `done`
 //! either, so its callbacks go unanswered one after another: each one the
-//! window gives up doubles the grace of the next, from [`HOLD_GRACE`]
-//! up to [`MAX_HOLD_GRACE`], so an unpaced window is asked for a frame
-//! less and less often, down to once per ceiling, and never polled. The
-//! first `done` the compositor sends ends the backoff: the window is paced
+//! window gives up doubles the grace of the next, from
+//! [`HOLD_GRACE`](crate::owner::frame_hold::HOLD_GRACE) up to
+//! [`MAX_HOLD_GRACE`](crate::owner::frame_hold::MAX_HOLD_GRACE), so an
+//! unpaced window is asked for a frame less and less often, down to once
+//! per ceiling, and never polled. The first `done` the compositor sends
+//! ends the backoff: the window is paced
 //! again. Each callback carries a ticket, so a `done` of an older one ends
 //! the backoff but never releases the callback that is out now: the
 //! compositor showed an earlier commit, not the one the window waits on.
