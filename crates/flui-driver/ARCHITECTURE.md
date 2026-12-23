@@ -477,23 +477,45 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **The app records only while a trace holds its recording.** `start_trace` makes the trace's
   files before it sends `recording.start`, and every way out after it (a recording file that cannot
   be made, a panic) sends `recording.stop` and removes what it made, never what was there: each
-  file is made new (`create_new`), and the directory goes only if the trace made it.
+  file is made new (`create_new`), and the directory goes only if the trace made it and nothing
+  else is in it. A passing run that keeps no trace removes the same files by the same rule
+  (`TraceWriter::remove`).
   `finish_trace` takes the trace out of the session before its own stop, so the stop is no row.
 - **One writer of native recordings.** `trace::native::NativeFiles` writes a recording's native
   layer for a trace and for `flui record --native` alike, and `trace::native::read` reads one
   back through `flui-protocol`'s schema, without the core.
-- **Redaction is by field over the JSON a row carries** (`trace::TEXT_FIELDS`), a command's
-  `TextMatch` kept as the caller's own; `trace::every_text_field_of_the_wire_is_redacted_or_named_as_kept`
-  holds every free string field of the protocol's schema to one side of the list. A replay never
-  sends redacted text: a redacted row ends it, refused there.
+- **Redaction follows the protocol's schema** (`trace::redact` over `trace::handles::WireSchema`).
+  A string whose schema closes it (a word, a handle, a pattern) is kept; free text is redacted
+  under the names of `trace::TEXT_FIELDS`, a command's `TextMatch` kept as the caller's own; what
+  the schema does not describe, and every string and number of a command its method does not
+  read, are redacted, since nothing says what they are.
+  `trace::every_text_field_of_the_wire_is_redacted_or_named_as_kept` holds every free string field
+  of the schema to one side of the list, so a new field cannot join the wire unread. A string that
+  names keys (`trace::KEY_FIELDS`) is kept only when none of them may have typed a character: the
+  names kept are listed (`trace::NAMED_KEYS`), since a word put where a key goes has the shape of
+  a name. A capture is text too, kept only with `keep_text` or `keep_captures` and else counted in
+  its result's `withheld`. A replay never sends redacted text (a redacted row ends it, refused
+  there) and redacts what the target answers before it compares or reports it.
+- **A replay that matched replayed the whole trace.** `ReplayReport::matched` needs the trace's
+  `end`, a command, an answer to each and no difference; what a redacted trace could not compare is
+  counted (`redacted_texts`). A failure is compared by its cause (`TraceError::cause`: the wire's
+  code, or the name of the driver's own failure), since a message is prose.
+- **A generated test claims what the trace shows** (`trace::codegen`): a statement is written for a
+  command that succeeded and a check that held, each check asserted (`Check::of`), and every other
+  command that acts is a comment with its reason. A trace can come from elsewhere, so its text
+  reaches the test only through `{:?}`, as a literal, or through `in_comment`; a handle of the
+  recorded run other than the main window's is never sent, and a recording's or a subscription's
+  number is the one the test's own start answered.
 - **A trace replays against the protocol it was recorded at.** A replay compares each result
   field by field, so `trace::replay` refuses a trace whose header names another protocol than the
   app speaks (`Error::Version`), before any command.
 - **A replay reads handles only where the method's schema has one** (`trace::handles` walks
   each value along the protocol's own schema of its method, made with `schemars`): a text, a
   locator's name or an input source's id shaped like `e1` is text, though a node's `id` is a
-  handle. `trace::no_field_the_trace_redacts_holds_a_handle` keeps the redaction, which goes by
-  name, off every name that is a handle anywhere.
+  handle. The numbers of recordings and subscriptions are plain integers in the schema, and a perf
+  span has none, so `trace::handles::Hold` names each start with its stop.
+  `trace::no_field_the_trace_redacts_holds_a_handle` keeps the names the redaction goes by off
+  every name that is a handle anywhere.
 - **The verdict rule is one function.** `flui_protocol::report::Report::verdict`: `fail` when a
   check failed, else `cannot_verify` when a check could not be made or nothing was checked, else
   `pass`.

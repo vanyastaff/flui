@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flui_protocol::events::Event;
-use flui_protocol::input_recording::{self, REDACTED};
+use flui_protocol::input_recording;
 use flui_protocol::record::{RecordEvent, RecordNativeEvent, RecordSummary};
 use flui_protocol::verdict::Verdict;
 use serde::Serialize;
@@ -18,7 +18,8 @@ use sha2::{Digest, Sha256};
 use super::format::{
     CommandRow, EndRow, EventRow, GapReason, GapRow, Header, Privacy, ResultRow, Row, TraceError,
 };
-use super::native::{NativeFiles, WrittenStream};
+use super::handles::WireSchema;
+use super::native::{INDEX_FILE, NativeFiles, WrittenStream, at};
 use super::reader::{EVIDENCE_DIR, INPUT_FILE, NATIVE_DIR, ROWS_FILE};
 use super::redact;
 use crate::error::{Error, Result};
@@ -46,26 +47,29 @@ pub enum TraceMode {
 /// incomplete. A write that fails (a full disk) is kept as the trace's first failure and nothing
 /// more is written, never an earlier row rewritten; the session goes on, and finishing the trace
 /// answers that failure. Evidence is content-addressed under `evidence/`, so a capture taken
-/// twice is stored once, and evidence past the trace's budget becomes a `gap` row instead.
+/// twice is stored once, and evidence past the trace's budget becomes a `gap` row instead. A
+/// capture shows the app's text, so it is kept only when the session keeps text or captures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct TraceOptions {
     pub(crate) dir: PathBuf,
     pub(crate) mode: TraceMode,
     pub(crate) keep_text: bool,
+    pub(crate) keep_captures: bool,
     pub(crate) evidence_budget: u64,
     pub(crate) record_layers: bool,
 }
 
 impl TraceOptions {
     /// A trace in the directory `dir` (by convention `<name>.flui-trace`), always kept, text
-    /// redacted, with the default evidence budget, holding the app's recording layers where it
-    /// serves them.
+    /// redacted and captures left out, with the default evidence budget, holding the app's
+    /// recording layers where it serves them.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
             mode: TraceMode::On,
             keep_text: false,
+            keep_captures: false,
             evidence_budget: DEFAULT_EVIDENCE_BUDGET,
             record_layers: true,
         }
@@ -77,9 +81,19 @@ impl TraceOptions {
         self
     }
 
-    /// Keeping typed text and the app's text when `keep_text` (ADR-0215 §5).
+    /// Keeping typed text, the app's text and the captures that show it when `keep_text`
+    /// (ADR-0215 §5).
     pub fn keep_text(mut self, keep_text: bool) -> Self {
         self.keep_text = keep_text;
+        self
+    }
+
+    /// Keeping the captures the session takes as evidence when `keep_captures`, the text of the
+    /// rows still redacted: for an app whose screen shows nothing to withhold (a password field
+    /// draws its text obscured) while what is typed into it is. A trace that keeps text keeps
+    /// them anyway; any other says in a result's `withheld` how many it left out.
+    pub fn keep_captures(mut self, keep_captures: bool) -> Self {
+        self.keep_captures = keep_captures;
         self
     }
 
@@ -107,6 +121,9 @@ pub struct TraceSummary {
     pub commands: u64,
     /// The rows and evidence files its `gap` rows stand for.
     pub gaps: u64,
+    /// The captures it left out because they show the app's text
+    /// ([`TraceOptions::keep_captures`]).
+    pub withheld: u64,
     /// What the app's recording came to, when the trace held one.
     pub recording: Option<RecordSummary>,
     /// The native streams written, when the recording held the native layer.
@@ -129,24 +146,36 @@ struct Recorder {
 pub(crate) struct TraceWriter {
     dir: PathBuf,
     mode: TraceMode,
-    privacy: Privacy,
+    /// What the protocol's rows hold, which a redaction goes along; none in a trace that keeps
+    /// text.
+    schema: Option<WireSchema>,
+    keep_captures: bool,
     rows: File,
     started: Duration,
     seq: u64,
     commands: u64,
     gaps: u64,
+    withheld: u64,
     evidence_left: u64,
     evidence_seen: BTreeSet<String>,
     pending_evidence: Vec<String>,
     pending_gap: u64,
+    pending_withheld: u64,
     recorder: Option<Recorder>,
     /// The first write that failed; nothing is written after it.
     failure: Option<io::Error>,
-    /// The recording's files this writer made, removed if the trace never starts.
-    created: Vec<PathBuf>,
-    /// Whether this writer made the trace's directory, which it then removes if the trace
-    /// never starts.
+    /// What this writer made in the trace's directory beside its rows, in the order it made it.
+    created: Vec<Made>,
+    /// Whether this writer made the trace's directory.
     made_dir: bool,
+}
+
+/// What a writer made, which it removes when the trace is not kept.
+#[derive(Debug)]
+enum Made {
+    File(PathBuf),
+    /// Removed only when it is empty: another's file in it stays.
+    Directory(PathBuf),
 }
 
 impl TraceWriter {
@@ -160,7 +189,7 @@ impl TraceWriter {
         let rows_path = options.dir.join(ROWS_FILE);
         let made_dir = fs::symlink_metadata(&options.dir).is_err();
         fs::create_dir_all(&options.dir)?;
-        let mut rows = create_new(&rows_path).map_err(|error| {
+        let rows = create_new(&rows_path).map_err(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {
                 Error::invalid_argument(format!(
                     "{} already holds a trace; a trace never writes over another",
@@ -170,25 +199,34 @@ impl TraceWriter {
                 error.into()
             }
         })?;
-        rows.write_all(&line(header)?)?;
-        Ok(Self {
+        let mut writer = Self {
             dir: options.dir.clone(),
             mode: options.mode,
-            privacy: header.privacy,
+            schema: (header.privacy != Privacy::KeepText).then(WireSchema::of_the_protocol),
+            keep_captures: options.keep_captures || options.keep_text,
             rows,
             started: now,
             seq: 0,
             commands: 0,
             gaps: 0,
+            withheld: 0,
             evidence_left: options.evidence_budget,
             evidence_seen: BTreeSet::new(),
             pending_evidence: Vec::new(),
             pending_gap: 0,
+            pending_withheld: 0,
             recorder: None,
             failure: None,
             created: Vec::new(),
             made_dir,
-        })
+        };
+        let written = line(header).and_then(|header| Ok(writer.rows.write_all(&header)?));
+        if let Err(error) = written {
+            // A file of rows left here would refuse the next trace of the directory.
+            writer.abandon();
+            return Err(error);
+        }
+        Ok(writer)
     }
 
     /// Hold the app's recording number `number` of `window`, which starts from `header`, with
@@ -208,13 +246,13 @@ impl TraceWriter {
         // is another's, and is refused rather than written over.
         let input_path = self.dir.join(INPUT_FILE);
         let mut input = create_new(&input_path).map_err(|error| refused(&input_path, error))?;
-        self.created.push(input_path);
+        self.created.push(Made::File(input_path));
         input.write_all(&line(header)?)?;
         let native = if native {
             let native_path = self.dir.join(NATIVE_DIR);
             fs::create_dir(&native_path).map_err(|error| refused(&native_path, error))?;
-            self.created.push(native_path.clone());
-            Some(NativeFiles::create(&native_path)?)
+            self.created.push(Made::Directory(native_path.clone()));
+            Some(NativeFiles::new(native_path))
         } else {
             None
         };
@@ -228,29 +266,48 @@ impl TraceWriter {
         Ok(())
     }
 
-    /// Remove what this writer made, the trace never started: its rows' file and the recording's
-    /// files, and the directory when this writer made it and it is left empty. Nothing it did
-    /// not make is touched, and a removal that fails leaves the file behind.
+    /// Remove what this writer made, the trace never started ([`Self::remove`]); a removal that
+    /// fails leaves the file behind.
     pub(crate) fn abandon(self) {
+        let _ = self.remove();
+    }
+
+    /// Remove what this writer made: its rows, the recordings and the evidence, and each directory
+    /// it made once nothing else is in it. A file of another's stays, wherever it was put, and
+    /// the directory with it. Every removal is tried; the first that fails is the answer.
+    fn remove(self) -> io::Result<()> {
         let Self {
             dir,
             rows,
+            recorder,
             created,
             made_dir,
             ..
         } = self;
-        drop(rows);
+        // Closed before they are removed: Windows removes no file that is open.
+        drop((rows, recorder));
+        let gone = |path: &Path, removed: io::Result<()>| match removed {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed.map_err(|error| at(path, error)),
+        };
+        let remove_file = |path: &Path| gone(path, fs::remove_file(path));
+        let remove_dir = |path: &Path| match fs::remove_dir(path) {
+            Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
+            removed => gone(path, removed),
+        };
+        let mut removed = Ok(());
+        // A directory was made before what is in it, so it is emptied first.
         for path in created.iter().rev() {
-            let _ = if path.is_dir() {
-                fs::remove_dir_all(path)
-            } else {
-                fs::remove_file(path)
-            };
+            removed = removed.and(match path {
+                Made::File(path) => remove_file(path),
+                Made::Directory(path) => remove_dir(path),
+            });
         }
-        let _ = fs::remove_file(dir.join(ROWS_FILE));
+        removed = removed.and(remove_file(&dir.join(ROWS_FILE)));
         if made_dir {
-            let _ = fs::remove_dir(&dir);
+            removed = removed.and(remove_dir(&dir));
         }
+        removed
     }
 
     /// The app's recording the trace holds: its window and its number there.
@@ -262,18 +319,19 @@ impl TraceWriter {
 
     /// Whether the trace keeps text.
     pub(crate) fn keeps_text(&self) -> bool {
-        self.privacy == Privacy::KeepText
+        self.schema.is_none()
     }
 
     /// Write the command `method` with `params`, sent at `now`; its number.
     pub(crate) fn command(&mut self, method: &str, mut params: Value, now: Duration) -> u64 {
-        if !self.keeps_text() {
-            redact::params(&mut params);
+        if let Some(schema) = &self.schema {
+            redact::params(schema, method, &mut params);
         }
         self.seq += 1;
         self.commands += 1;
         self.pending_evidence.clear();
         self.pending_gap = 0;
+        self.pending_withheld = 0;
         let row = Row::Command(CommandRow {
             seq: self.seq,
             t_ms: self.millis(now),
@@ -284,10 +342,11 @@ impl TraceWriter {
         self.seq
     }
 
-    /// Write what command `seq` came to at `now`, with the evidence it left.
+    /// Write what command `seq`, a call to `method`, came to at `now`, with the evidence it left.
     pub(crate) fn result(
         &mut self,
         seq: u64,
+        method: &str,
         outcome: std::result::Result<Value, &Error>,
         now: Duration,
     ) {
@@ -299,14 +358,16 @@ impl TraceWriter {
                 reason: GapReason::EvidenceBudget,
             }));
         }
+        let withheld = std::mem::take(&mut self.pending_withheld);
+        self.withheld = self.withheld.saturating_add(withheld);
         let (ok, error) = match outcome {
             Ok(mut value) => {
-                if !self.keeps_text() {
-                    redact::output(&mut value);
+                if let Some(schema) = &self.schema {
+                    redact::output(schema, method, &mut value);
                 }
                 (Some(value), None)
             }
-            Err(error) => (None, Some(self.error(error))),
+            Err(error) => (None, Some(TraceError::of(error, self.keeps_text()))),
         };
         let row = Row::Result(ResultRow {
             seq,
@@ -314,21 +375,9 @@ impl TraceWriter {
             ok,
             error,
             evidence: std::mem::take(&mut self.pending_evidence),
+            withheld,
         });
         self.write_row(&row);
-    }
-
-    /// `error` as the trace keeps it: its message redacted unless the trace keeps text, since a
-    /// failure can quote what the app shows.
-    pub(crate) fn error(&self, error: &Error) -> TraceError {
-        TraceError {
-            code: error.code(),
-            message: if self.keeps_text() {
-                error.to_string()
-            } else {
-                REDACTED.to_owned()
-            },
-        }
     }
 
     /// Take `events`, of which the connection dropped `dropped` before they were taken, at
@@ -410,24 +459,29 @@ impl TraceWriter {
         let Ok(mut value) = serde_json::to_value(event) else {
             return;
         };
+        if let Some(schema) = &self.schema {
+            redact::event(schema, &mut value);
+        }
         let name = value
             .get("event")
             .and_then(Value::as_str)
             .unwrap_or("unknown")
             .to_owned();
-        let mut params = value
+        let params = value
             .as_object_mut()
             .and_then(|fields| fields.remove("params"))
             .unwrap_or(Value::Null);
-        if !self.keeps_text() {
-            redact::output(&mut params);
-        }
         self.write_row(&Row::Event(EventRow { t_ms, name, params }));
     }
 
     /// Keep `image` as evidence of the command being run, or count it in that command's `gap`
-    /// when it is past the budget.
+    /// when it is past the budget, and in its result's `withheld` when the trace keeps no
+    /// captures.
     pub(crate) fn evidence_png(&mut self, image: &Image) {
+        if !self.keep_captures {
+            self.pending_withheld = self.pending_withheld.saturating_add(1);
+            return;
+        }
         let Ok(bytes) = codec::encode(image) else {
             self.pending_gap = self.pending_gap.saturating_add(1);
             return;
@@ -442,9 +496,7 @@ impl TraceWriter {
             self.pending_gap = self.pending_gap.saturating_add(1);
             return;
         }
-        let folder = self.dir.join(EVIDENCE_DIR);
-        let written =
-            fs::create_dir_all(&folder).and_then(|()| fs::write(self.dir.join(&name), &bytes));
+        let written = self.write_evidence(&name, &bytes);
         if written.is_ok() {
             self.evidence_left -= size;
             self.evidence_seen.insert(name.clone());
@@ -453,6 +505,41 @@ impl TraceWriter {
             self.pending_gap = self.pending_gap.saturating_add(1);
         }
         self.keep_failure(written);
+    }
+
+    /// Write `bytes` at `name` under the trace's directory. A file that is there already is left
+    /// as it is: the one its name says when it holds `bytes`, and another's, refused, when not.
+    fn write_evidence(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let folder = self.dir.join(EVIDENCE_DIR);
+        match fs::create_dir(&folder) {
+            Ok(()) => self.created.push(Made::Directory(folder)),
+            // A link there would take the captures elsewhere, where no reader follows it.
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists
+                    && fs::symlink_metadata(&folder)?.is_dir() => {}
+            Err(error) => return Err(at(&folder, error)),
+        }
+        let path = self.dir.join(name);
+        let mut file = match create_new(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return if fs::read(&path).is_ok_and(|there| there == bytes) {
+                    Ok(())
+                } else {
+                    Err(at(&path, error))
+                };
+            }
+            Err(error) => return Err(at(&path, error)),
+        };
+        let written = file.write_all(bytes);
+        if let Err(error) = written {
+            // Part of a capture under the name of the whole one would be refused as another's.
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(at(&path, error));
+        }
+        self.created.push(Made::File(path));
+        Ok(())
     }
 
     /// End the trace with its `end` row after `stopped`, what the app's recording came to: its
@@ -469,7 +556,24 @@ impl TraceWriter {
         verdict: Verdict,
     ) -> Result<TraceSummary> {
         let native = match self.recorder.take().and_then(|recorder| recorder.native) {
-            Some(native) => native.finish()?,
+            Some(native) => {
+                let dir = native.dir().to_owned();
+                match native.finish() {
+                    Ok(streams) => {
+                        let files = streams.iter().filter_map(|stream| stream.file.as_deref());
+                        self.created.extend(
+                            files
+                                .chain([INDEX_FILE])
+                                .map(|file| Made::File(dir.join(file))),
+                        );
+                        streams
+                    }
+                    Err(error) => {
+                        self.keep_failure(Err(error));
+                        Vec::new()
+                    }
+                }
+            }
             None => Vec::new(),
         };
         self.write_row(&Row::End(EndRow::default()));
@@ -484,16 +588,18 @@ impl TraceWriter {
         }
         self.rows.flush()?;
         let kept = self.mode == TraceMode::On || verdict != Verdict::Pass;
-        if !kept {
-            fs::remove_dir_all(&self.dir)?;
-        }
-        Ok(TraceSummary {
+        let summary = TraceSummary {
             dir: kept.then(|| self.dir.clone()),
             commands: self.commands,
             gaps: self.gaps,
+            withheld: self.withheld,
             recording: stopped,
             native,
-        })
+        };
+        if !kept {
+            self.remove()?;
+        }
+        Ok(summary)
     }
 
     /// The directory.

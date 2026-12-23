@@ -67,13 +67,15 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
         })?;
 
     let to_stdout = args.output == Path::new("-");
+    // Nothing is written until the app has started the recording: one it refuses leaves an
+    // earlier recording of the name as it was.
     let mut out: Box<dyn Write> = if to_stdout {
         Box::new(io::stdout().lock())
     } else {
-        let file = File::create(&args.output).map_err(|e| {
-            CliError::context(e, format!("could not create {}", args.output.display()))
-        })?;
-        Box::new(BufWriter::new(file))
+        Box::new(OnFirstWrite {
+            path: args.output.clone(),
+            file: None,
+        })
     };
     let shown = if to_stdout {
         "stdout".to_owned()
@@ -81,12 +83,7 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
         args.output.display().to_string()
     };
 
-    let mut native = args
-        .native
-        .as_deref()
-        .map(NativeFiles::create)
-        .transpose()
-        .map_err(|e| CliError::context(e, "could not create the native directory"))?;
+    let mut native = args.native.map(NativeFiles::new);
 
     let interrupted = super::run::install_interrupt_flag();
     interrupted.store(false, Ordering::SeqCst);
@@ -95,13 +92,26 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
         interrupted.load(Ordering::SeqCst)
     });
     drop(out);
-    // What arrived of the native streams is written whichever way the recording ended.
-    if let Some(native) = native {
+    // What arrived of the native streams is written whichever way the recording ended, once
+    // something of it was kept.
+    if let Some(native) = native
+        && !matches!(
+            outcome,
+            Err(RecordFailure::Start(_) | RecordFailure::Create(_))
+        )
+    {
         let dir = native.dir().display().to_string();
-        let streams = native
-            .finish()
-            .map_err(|e| CliError::context(e, "could not write the native streams"))?;
-        report_native(&dir, &streams)?;
+        match native.finish() {
+            Ok(streams) => report_native(&dir, &streams)?,
+            Err(error) if outcome.is_ok() => {
+                return Err(CliError::context(
+                    error,
+                    "could not write the native streams",
+                ));
+            }
+            // How the recording itself ended is the first failure, and the one to answer.
+            Err(error) => ui::warning(format!("could not write the native streams: {error}"))?,
+        }
     }
     match outcome {
         Ok(Recorded { summary, ending }) => {
@@ -135,13 +145,33 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
              so a replay refuses it",
             describe(&why)
         ))),
-        Err(RecordFailure::Write(error)) => Err(CliError::context(
+        Err(RecordFailure::Create(error) | RecordFailure::Write(error)) => Err(CliError::context(
             error,
             format!("could not write the recording to {shown}"),
         )),
         Err(RecordFailure::Native(error)) => {
             Err(CliError::context(error, "could not write a native stream"))
         }
+    }
+}
+
+/// The file at `path`, made or emptied at the first write.
+struct OnFirstWrite {
+    path: PathBuf,
+    file: Option<BufWriter<File>>,
+}
+
+impl Write for OnFirstWrite {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let file = match &mut self.file {
+            Some(file) => file,
+            None => self.file.insert(BufWriter::new(File::create(&self.path)?)),
+        };
+        file.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.as_mut().map_or(Ok(()), BufWriter::flush)
     }
 }
 
