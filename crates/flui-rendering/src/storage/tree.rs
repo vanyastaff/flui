@@ -7,6 +7,7 @@ use super::node_slab::{NodeSlab, TreeLease};
 use flui_foundation::{RenderId, SlotSet};
 
 use super::node::RenderNode;
+#[cfg(any(test, feature = "testing"))]
 use crate::protocol::{BoxProtocol, RenderObject, SliverProtocol};
 
 // ============================================================================
