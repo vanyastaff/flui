@@ -38,7 +38,7 @@ use flui_interaction::{
 use flui_platform::TargetPlatform;
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_view::environment::{GestureArenaScope, GesturePolicy, PlatformConvention};
-use flui_view::handler::Handler;
+use flui_view::handler::{Handler, ValueCallback, value_callback};
 use flui_view::prelude::*;
 use flui_view::{InheritedView, RebuildHandle, RebuildReason, WriterSource, impl_inherited_view};
 use smallvec::SmallVec;
@@ -407,17 +407,14 @@ impl fmt::Debug for ControlSpec {
 /// let alternative = SwipeAlternative::PresentedMenu(presenter);
 /// ```
 #[derive(Clone)]
-pub struct MenuPresenter(Rc<dyn Fn(&mut EventContext<'_>, MenuRequest)>);
+pub struct MenuPresenter(ValueCallback<MenuRequest>);
 
 impl MenuPresenter {
     /// Shows a menu through `present`.
     #[must_use]
     #[track_caller]
     pub fn new(present: impl Fn(&mut EventContext<'_>, MenuRequest) + 'static) -> Self {
-        let present = Handler::new(present);
-        Self(Rc::new(move |ctx, request| {
-            present.enter(ctx)(ctx, request)
-        }))
+        Self(value_callback(present))
     }
 
     /// Present `request`.
