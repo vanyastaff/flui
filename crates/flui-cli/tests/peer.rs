@@ -132,15 +132,20 @@ impl<S: Wire> Peer<S> {
             .expect("send");
     }
 
-    /// The next request: its id and method.
+    /// The next request: its id, its method and its parameters.
     pub(crate) fn request(&mut self) -> (Value, String, Value) {
-        let line = self.lines.next().expect("a request").expect("a line");
+        self.next_request().expect("a request")
+    }
+
+    /// The next request; `None` once the client left.
+    pub(crate) fn next_request(&mut self) -> Option<(Value, String, Value)> {
+        let line = self.lines.next()?.ok()?;
         let request: Value = serde_json::from_str(&line).expect("json");
-        (
+        Some((
             request["id"].clone(),
             request["method"].as_str().expect("a method").to_owned(),
             request["params"].clone(),
-        )
+        ))
     }
 
     pub(crate) fn answer(&mut self, id: &Value, result: &Value) {

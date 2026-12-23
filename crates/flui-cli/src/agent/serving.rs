@@ -298,6 +298,15 @@ impl Served {
         &self.address
     }
 
+    /// Takes no more calls and lets go of those whose turn has not come, without waiting for the
+    /// answers that are still owed; dropping it does wait.
+    pub(super) fn begin_to_end(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
+        }
+    }
+
     /// Whether the endpoint's thread ended though nobody ended the endpoint: it panicked.
     pub(super) fn has_failed(&self) -> bool {
         self.thread.as_ref().is_some_and(JoinHandle::is_finished)
@@ -306,9 +315,8 @@ impl Served {
 
 impl Drop for Served {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.begin_to_end();
         if let Some(thread) = self.thread.take() {
-            thread.thread().unpark();
             let _ = thread.join();
         }
     }

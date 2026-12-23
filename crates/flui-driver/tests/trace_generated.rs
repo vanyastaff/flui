@@ -11,9 +11,7 @@ fn a_generated_test_taps_the_counter() -> flui_driver::Result<()> {
     expect(driver.main_window()?.locate(Locator::default().name_matching(TextMatch::prefix("Count:")))).timeout(std::time::Duration::from_millis(5000)).to_have_name("Count: 1")?;
     expect(driver.main_window()?.locate(Locator::role(Role::Button).name("Increment"))).timeout(std::time::Duration::from_millis(5000)).to_be_enabled()?;
     driver.main_window()?.locate(Locator::role(Role::Button).name("Increment").within(Locator::root())).tap()?;
-    let window = driver.main_window()?.id();
-    let answer = driver.call_value("wait.until", serde_json::json!({"condition": {"appears": {"name": {"ignore_case": true, "match": "prefix", "text": "count: 2"}}}, "timeout_ms": 1000, "window": window}))?;
-    assert_eq!(answer["end"], "satisfied", "{answer}");
+    expect(driver.main_window()?.locate(Locator::default().name_matching(TextMatch::prefix("count: 2").ignoring_case()))).timeout(std::time::Duration::from_millis(1000)).to_appear()?;
     // not generated: wait.until (seq 12): its `end` was `idle` in the trace, not `satisfied`; it would be `expect(driver.main_window()?.locate(Locator::default().name_matching(TextMatch::prefix("Count:")))).timeout(std::time::Duration::from_millis(100)).to_have_name("Count: 9")?;`
     // not generated: os.screenshot (seq 14): not a method of the protocol's table yet, which a replay skips too
     let window = driver.main_window()?.id();
@@ -25,6 +23,7 @@ fn a_generated_test_taps_the_counter() -> flui_driver::Result<()> {
     let window = driver.main_window()?.id();
     let answer = driver.call_value("wait.settled", serde_json::json!({"window": window}))?;
     assert_eq!(answer["end"], "satisfied", "{answer}");
+    driver.main_window()?.locate(Locator::identifier("increment")).tap()?;
     let window = driver.main_window()?.id();
     driver.call_value("input.perform_actions", serde_json::json!({"actions": {"sources": [{"text": "\u{1}", "type": "text"}]}, "window": window}))?;
     Ok(())

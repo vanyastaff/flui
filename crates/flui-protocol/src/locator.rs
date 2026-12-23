@@ -507,6 +507,49 @@ impl Matches {
     }
 }
 
+/// `element.locator`: the element to find a locator for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct LocatorParams {
+    /// The element.
+    pub element: ElementRef,
+}
+
+impl LocatorParams {
+    /// A locator for `element`.
+    #[must_use]
+    pub const fn new(element: ElementRef) -> Self {
+        Self { element }
+    }
+}
+
+/// What `element.locator` answers: a locator that resolves to the element asked about and to no
+/// other, so what was done by a handle can be written down for another run to do.
+///
+/// It names no window and reads no state and no value, which a run changes. Its `pick` is strict
+/// unless nothing the tree says tells the element from another like it: then it is the element's
+/// place among them (`nth`), which one more of them before it moves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct DerivedLocator {
+    /// The locator.
+    pub locator: Locator,
+    /// The revision of the window's tree it was derived on.
+    pub revision: TreeRevision,
+}
+
+impl DerivedLocator {
+    /// `locator`, derived on the tree at `revision`.
+    #[must_use]
+    pub const fn new(locator: Locator, revision: TreeRevision) -> Self {
+        Self { locator, revision }
+    }
+}
+
 /// How many candidates a strict locator that matches several elements names (ADR-0238 §3), and so
 /// the most matches a resolver needs reported ([`LocateParams::max_matches`]) to tell one match
 /// from several and name them: [`resolve_strict`] counts the rest from

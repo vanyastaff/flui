@@ -18,14 +18,16 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use flui_driver::trace::{TraceOptions, TraceSummary};
 use flui_driver::{Driver, Error};
 use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::method::{self, Hold, Method as _, MethodRow, SessionClose};
+use flui_protocol::report::Report;
 use flui_protocol::session::{ClientRole, Closed, Epoch, HelloReply};
 use serde_json::Value;
 
@@ -40,6 +42,10 @@ use crate::error::{CliError, CliResult, ResultExt as _};
 /// and so, for a moment, does a command that looks whether a session lives.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 const _: () = assert!(LOCK_WAIT.as_millis() > FLUSH_WAIT.as_millis());
+
+/// How long a session that was interrupted waits for its last call, to end its trace after it.
+const TRACE_WAIT: Duration = Duration::from_secs(2);
+const _: () = assert!(TRACE_WAIT.as_millis() > FLUSH_WAIT.as_millis());
 
 /// How long a command waits for a session that starts to name itself, or for one that ends to be
 /// gone.
@@ -237,11 +243,21 @@ pub(crate) enum Ended {
     Failed,
 }
 
+/// The trace a session was to keep of what its commands did (ADR-0241).
+#[derive(Debug)]
+pub(crate) enum Traced {
+    /// It runs to the session's end; its `gaps` count what the app sent and it has not.
+    Whole(TraceSummary),
+    /// It stops before the session did, for this reason: it still reads, up to there.
+    CutShort(String),
+}
+
 /// A session, from its start to its end.
 pub(crate) struct Session {
     app: Option<String>,
     ends: Receiver<End>,
     calls: thread::JoinHandle<()>,
+    is_traced: bool,
     // Before the claim: until the lock goes, nobody else begins a session.
     served: Served,
     claim: Claim,
@@ -275,14 +291,16 @@ impl Drop for Claim {
 
 impl Session {
     /// Serves the app `session`, or discovery, names over the driver `connect` makes, until
-    /// [`Self::run`] ends.
+    /// [`Self::run`] ends, and keeps `trace` of its calls.
     ///
     /// # Errors
     ///
-    /// No file names the app; another session keeps its file there; `connect` failed; or the
+    /// No file names the app; another session keeps its file there; `connect` failed; the trace could
+    /// not be started, as where its directory holds one already; or the
     /// session's own endpoint or file could not be made.
     pub(crate) fn start(
         session: Option<&Path>,
+        trace: Option<TraceOptions>,
         connect: impl FnOnce(&Credentials) -> CliResult<Driver>,
     ) -> CliResult<Self> {
         let app = Credentials::find(session).map_err(CliError::Missing)?;
@@ -300,27 +318,22 @@ impl Session {
         };
         // What a session that was killed left.
         claim.remove_file();
-        let driver = connect(&app)?;
+        let mut driver = connect(&app)?;
         let name = driver.app().map(|app| app.name.clone());
         let mut hello = driver.hello().clone();
         let mut capabilities = driver.capabilities();
         capabilities.methods.push(SessionClose::NAME.to_owned());
         hello.capabilities = Some(capabilities);
         let queue = Arc::new(Queue::default());
-        let (ended, ends) = mpsc::channel();
-        let calls = thread::Builder::new()
-            .name("flui-drive-calls".into())
-            .spawn({
-                let queue = Arc::clone(&queue);
-                move || make_calls(driver, &queue, &ended)
-            })
-            .context("could not start the drive session's thread")?;
         let token = launch_token()?;
         let served = Served::start(
             "drive",
             token.clone(),
             GREETING_WAIT,
-            Turnstile { hello, queue },
+            Turnstile {
+                hello,
+                queue: Arc::clone(&queue),
+            },
         )?;
         let named = Named {
             app: app.endpoint,
@@ -331,12 +344,32 @@ impl Session {
                 run: None,
             },
         };
+        // The trace begins after the endpoint and the file, so a session that could not make one of them
+        // leaves no trace. A command that finds the session before its trace began waits for its turn.
         write_private(&claim.place.file, &named)
             .context("could not write the drive session's file")?;
+        let is_traced = trace.is_some();
+        if let Some(trace) = trace {
+            driver.start_trace(trace).map_err(|error| match error {
+                Error::InvalidArgument { message, .. } => CliError::Usage(message),
+                error => CliError::Refused(format!("could not start the trace: {error}")),
+            })?;
+        }
+        let (ended, ends) = mpsc::channel();
+        let calls = thread::Builder::new()
+            .name("flui-drive-calls".into())
+            .spawn({
+                let calls = Calls { driver, is_traced };
+                move || {
+                    let _ = ended.send(calls.make(&queue));
+                }
+            })
+            .context("could not start the drive session's thread")?;
         Ok(Self {
             app: name,
             ends,
             calls,
+            is_traced,
             served,
             claim,
         })
@@ -347,44 +380,60 @@ impl Session {
         self.app.as_deref()
     }
 
-    /// Serves until a command closes the session, the app goes, or `stop` is set. A call that waits
-    /// for its turn then is not made, and its command is told so.
-    pub(crate) fn run(self, stop: &AtomicBool) -> Ended {
+    /// Serves until a command closes the session, the app goes, or `stop` is set, and answers which,
+    /// with what came of the trace when it keeps one. A call that waits for its turn then is not made,
+    /// and its command is told so.
+    pub(crate) fn run(self, stop: &AtomicBool) -> (Ended, Option<Traced>) {
         let Self {
             ends,
             calls,
             served,
             claim,
+            is_traced,
             ..
         } = self;
         let ended = loop {
             match ends.recv_timeout(LOOK) {
-                Ok(End::AppWent(why)) => break Ended::AppWent(why),
-                Ok(End::Closed { asked, closed }) => {
-                    // A command that reads the answer to its `session.close` finds no session after
-                    // it.
-                    claim.remove_file();
-                    asked.with(Answer::of(&closed));
-                    break Ended::Closed;
+                Ok(end) => break end.settle(&claim),
+                Err(RecvTimeoutError::Timeout) if served.has_failed() => {
+                    break (Ended::Failed, None);
                 }
-                Err(RecvTimeoutError::Timeout) if served.has_failed() => break Ended::Failed,
                 Err(RecvTimeoutError::Timeout) if stop.load(Ordering::SeqCst) => {
-                    break Ended::Interrupted;
+                    break (Ended::Interrupted, None);
                 }
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => match calls.join() {
-                    // It makes calls for as long as the endpoint is there to ask for them.
-                    Ok(()) => break Ended::Failed,
-                    Err(payload) => std::panic::resume_unwind(payload),
-                },
+                Err(RecvTimeoutError::Disconnected) => Self::resume_panic(calls),
             }
         };
         claim.remove_file();
+        let (ended, mut traced) = ended;
+        if is_traced && traced.is_none() {
+            // The thread that makes the calls writes the trace, and ends it once nobody asks for more.
+            served.begin_to_end();
+            traced = Some(match ends.recv_timeout(TRACE_WAIT) {
+                Ok(end) => end
+                    .settle(&claim)
+                    .1
+                    .expect("BUG: a traced session's calls end its trace"),
+                Err(RecvTimeoutError::Timeout) => {
+                    Traced::CutShort("the app had not answered its last call".into())
+                }
+                Err(RecvTimeoutError::Disconnected) => Self::resume_panic(calls),
+            });
+        }
         // Before the endpoint: a `session.close` that comes to its turn only now is let go, not left
         // for its client to wait on.
         drop(ends);
         drop(served);
-        ended
+        (ended, traced)
+    }
+
+    /// Goes on with the panic of `calls`, which ended without a word of why.
+    fn resume_panic(calls: thread::JoinHandle<()>) -> ! {
+        match calls.join() {
+            Ok(()) => unreachable!("BUG: the calls ended and did not say why"),
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
     }
 }
 
@@ -445,46 +494,102 @@ impl Queue {
     }
 }
 
-/// What ended the calls.
+/// What ended the calls, and what came of the trace of them.
 #[derive(Debug)]
-enum End {
-    Closed { asked: Answering, closed: Closed },
-    AppWent(String),
+struct End {
+    why: Why,
+    traced: Option<Traced>,
 }
 
-/// Makes each call of `queue` over `driver`, one after another, until one closes the session, the
-/// app goes, or the endpoint that asks for them does. A call nobody waits for at its turn is not
-/// made.
-fn make_calls(mut driver: Driver, queue: &Arc<Queue>, ended: &Sender<End>) {
-    // The endpoint holds the queue's other end.
-    while Arc::strong_count(queue) > 1 {
-        if let Some(Asked {
-            row,
-            params,
-            answer,
-        }) = queue.next()
-            && answer.begin()
-        {
-            if row.name == SessionClose::NAME {
-                let closed = driver.close();
-                let _ = ended.send(End::Closed {
-                    asked: answer,
-                    closed,
-                });
-                return;
+#[derive(Debug)]
+enum Why {
+    Closed {
+        asked: Answering,
+        closed: Closed,
+    },
+    AppWent(String),
+    /// The endpoint that asked for them is gone.
+    NobodyAsks,
+}
+
+impl End {
+    /// What it is for the session of `claim`; the command that closed it is answered.
+    fn settle(self, claim: &Claim) -> (Ended, Option<Traced>) {
+        let ended = match self.why {
+            Why::Closed { asked, closed } => {
+                // A command that reads the answer to its `session.close` finds no session after it.
+                claim.remove_file();
+                asked.with(Answer::of(&closed));
+                Ended::Closed
             }
-            answer.with(match driver.call_with_payload(row.name, params) {
-                Ok((result, payload)) => Answer {
-                    result: Ok(result),
-                    payload,
-                },
-                Err(error) => error.to_wire().into(),
-            });
+            Why::AppWent(why) => Ended::AppWent(why),
+            Why::NobodyAsks => Ended::Failed,
+        };
+        (ended, self.traced)
+    }
+}
+
+/// The driver of a session, which keeps a trace of its calls when `is_traced`.
+struct Calls {
+    driver: Driver,
+    is_traced: bool,
+}
+
+impl Calls {
+    /// Makes each call of `queue`, one after another, until one closes the session, the app goes, or
+    /// the endpoint that asks for them does; then ends the trace. A call nobody waits for at its turn
+    /// is not made.
+    fn make(mut self, queue: &Arc<Queue>) -> End {
+        // The endpoint holds the queue's other end.
+        while Arc::strong_count(queue) > 1 {
+            if let Some(Asked {
+                row,
+                params,
+                answer,
+            }) = queue.next()
+                && answer.begin()
+            {
+                if row.name == SessionClose::NAME {
+                    // The app still answers what ends the trace's own recording.
+                    let traced = self.end_trace();
+                    return End {
+                        why: Why::Closed {
+                            asked: answer,
+                            closed: self.driver.close(),
+                        },
+                        traced,
+                    };
+                }
+                answer.with(match self.driver.call_with_payload(row.name, params) {
+                    Ok((result, payload)) => Answer {
+                        result: Ok(result),
+                        payload,
+                    },
+                    Err(error) => error.to_wire().into(),
+                });
+            }
+            if let Some(why) = self.driver.ended() {
+                return self.ended(Why::AppWent(why.to_string()));
+            }
         }
-        if let Some(why) = driver.ended() {
-            let _ = ended.send(End::AppWent(why.to_string()));
-            return;
+        self.ended(Why::NobodyAsks)
+    }
+
+    fn ended(mut self, why: Why) -> End {
+        End {
+            why,
+            traced: self.end_trace(),
         }
+    }
+
+    fn end_trace(&mut self) -> Option<Traced> {
+        self.is_traced.then(|| {
+            // Kept whatever the calls came to: the verdict is of whoever made them.
+            match self.driver.finish_trace(&mut Report::new()) {
+                Ok(summary) => Traced::Whole(summary),
+                Err(error) => Traced::CutShort(error.to_string()),
+            }
+        })
     }
 }
 
@@ -629,6 +734,7 @@ mod tests {
                 let _ = waits.recv();
                 drop(ended);
             }),
+            is_traced: false,
             served,
             claim: Claim {
                 _lock: locked(&place).expect("the lock"),
@@ -637,8 +743,44 @@ mod tests {
         };
         let client = credentials.connect(ClientRole::Observer, Duration::ZERO);
         assert!(client.is_err(), "nobody greets it");
-        let ended = session.run(&AtomicBool::new(false));
-        assert!(matches!(ended, Ended::Failed), "{ended:?}");
+        let (ended, traced) = session.run(&AtomicBool::new(false));
+        assert!(
+            matches!(ended, Ended::Failed) && traced.is_none(),
+            "{ended:?}"
+        );
+    }
+
+    /// A panic of the thread that makes the calls is this program's own, and goes on as one: a trace
+    /// that is waited for after an interrupt does not lay it on the app.
+    #[test]
+    fn a_panic_of_the_calls_is_not_said_of_the_app() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let place = Place::of(Some(&dir.path().join("app.json"))).expect("a place");
+        let file = place.file.clone();
+        fs::write(&file, "the session's").expect("its file");
+        let (ended, ends) = mpsc::channel();
+        let session = Session {
+            app: None,
+            ends,
+            calls: thread::spawn(move || {
+                let _ended = ended;
+                // The session ended and waits for its trace once its file is gone.
+                while file.exists() {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                panic!("a bug of the calls")
+            }),
+            is_traced: true,
+            served: Served::start("calls", "token".into(), GREETING_WAIT, Panics)
+                .expect("the endpoint is served"),
+            claim: Claim {
+                _lock: locked(&place).expect("the lock"),
+                place,
+            },
+        };
+        let run = std::panic::AssertUnwindSafe(|| session.run(&AtomicBool::new(true)));
+        let panic = std::panic::catch_unwind(run).expect_err("the panic goes on");
+        assert_eq!(panic.downcast_ref(), Some(&"a bug of the calls"));
     }
 
     /// Each session file has a drive session of its own, whatever `--session` is given.

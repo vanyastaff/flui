@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use flui_driver::pixels::CaptureSource;
 use flui_driver::protocol::input::{ActionSequence, InputSource};
+use flui_driver::protocol::input_recording::REDACTED;
 use flui_driver::protocol::version::PROTOCOL_VERSION;
 use flui_driver::protocol::wait::Condition;
 use flui_driver::testing::ScriptedLane;
@@ -292,6 +293,7 @@ fn codegen_asserts_every_wait_it_writes() {
     let total = json!({ "identifier": "total" });
     let matches = |expect: Value| json!({ "matches": { "locator": total, "expect": expect } });
     let assertions = [
+        (json!({ "appears": total }), "to_appear()"),
         (json!({ "gone": total }), "to_be_gone()"),
         (
             matches(json!({ "name": { "match": "exact", "text": "1" } })),
@@ -327,7 +329,6 @@ fn codegen_asserts_every_wait_it_writes() {
 
     let sent = [
         json!("settled"),
-        json!({ "appears": total }),
         json!({ "any": [{ "appears": total }, { "gone": total }] }),
         matches(json!("visible")),
         matches(json!({ "name": { "match": "contains", "text": "1" } })),
@@ -819,6 +820,97 @@ fn codegen_sends_no_handle_of_the_recorded_run() {
     assert!(test.contains("// not generated: element.tap (seq 5)"));
 }
 
+/// An element acted on by its handle is written by the locator the trace holds beside it, in the
+/// main window alone: the header's until the app lists its windows. One the trace holds redacted, or
+/// not at all, is marked.
+#[test]
+fn codegen_names_an_element_by_the_locator_its_trace_holds() {
+    let button =
+        |name: &str| json!({ "role": "button", "name": { "match": "exact", "text": name } });
+    let aimed = |method: &str, params: Value, locators: Value| {
+        let mut row = command(1, method, params);
+        row["command"]["locators"] = locators;
+        row
+    };
+    let of = |privacy: &str, row: Value| {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let header = json!({
+            "flui_trace": 1, "protocol": PROTOCOL_VERSION.to_string(), "isolation": "in_process",
+            "started_unix_ms": 0, "target": { "kind": "headless", "os": "any", "app": "counter" },
+            "window": { "id": "w5", "width": 800.0, "height": 600.0, "scale": 1.0 },
+            "fidelity": { "positions": "exact" }, "privacy": privacy,
+        });
+        let text = format!("{header}\n{row}\n{}\n", ok(1, json!({})));
+        std::fs::write(root.path().join("trace.jsonl"), text).expect("the rows");
+        generated(&Trace::open(root.path()).expect("it reads"))
+    };
+    let kept = |method: &str, params: Value, locators: Value| {
+        of("keep_text", aimed(method, params, locators))
+    };
+
+    let test = kept(
+        "element.tap",
+        // As the command line sends it.
+        json!({ "target": { "element": "w5/e4" }, "via": {} }),
+        json!({ "/target": button("Save") }),
+    );
+    assert_eq!(
+        code(&test)[2],
+        "driver.main_window()?.locate(Locator::role(Role::Button).name(\"Save\")).tap()?;"
+    );
+    let test = kept(
+        "element.drag_to",
+        json!({ "target": { "element": "w5/e4" }, "to": { "element": "w5/e7" } }),
+        json!({ "/target": button("Card"), "/to": { "identifier": "bin" } }),
+    );
+    assert_eq!(
+        code(&test)[2..4],
+        [
+            "let window = driver.main_window()?.id();",
+            "driver.call_value(\"element.drag_to\", serde_json::json!({\"target\": {\"locator\": \
+             {\"name\": {\"match\": \"exact\", \"text\": \"Card\"}, \"role\": \"button\", \"window\": \
+             window}}, \"to\": {\"locator\": {\"identifier\": \"bin\", \"window\": window}}}))?;",
+        ]
+    );
+
+    let by_handle = "it names an element or a window by the recorded run's handle";
+    let marked = [
+        // Another window's element, which the main window does not have.
+        (
+            kept(
+                "element.tap",
+                json!({ "target": { "element": "w8/e4" } }),
+                json!({ "/target": button("Save") }),
+            ),
+            by_handle,
+        ),
+        // One of the two has no locator.
+        (
+            kept(
+                "element.drag_to",
+                json!({ "target": { "element": "w5/e4" }, "to": { "element": "w5/e7" } }),
+                json!({ "/target": button("Card") }),
+            ),
+            by_handle,
+        ),
+        (
+            of(
+                "redact",
+                aimed(
+                    "element.tap",
+                    json!({ "target": { "element": "w5/e4" } }),
+                    json!({ "/target": button(REDACTED) }),
+                ),
+            ),
+            "its text was redacted, so the trace does not hold it; record with `keep_text`",
+        ),
+    ];
+    for (test, reason) in marked {
+        assert_eq!(code(&test), LAUNCH_ALONE, "{test}");
+        assert!(test.contains(reason), "{reason}: {test}");
+    }
+}
+
 /// A locator is written with the builder that makes it, criterion for criterion.
 #[test]
 fn codegen_writes_a_locator_as_its_builder() {
@@ -1167,6 +1259,10 @@ fn codegen_writes_the_checked_in_test_from_a_trace() {
                 json!({ "window": window, "recording": recorded["recording"] }),
             )?;
             driver.call_value("wait.settled", json!({ "window": window }))?;
+            // A handle, as an agent that read the tree acts by: the test finds the element.
+            let button = Locator::identifier("increment").within(Locator::root());
+            let button = driver.main_window()?.locate(button).resolve()?.reference();
+            driver.main_window()?.element(button).tap()?;
             // Text with a control character, sent as recorded: the generated literal compiles.
             driver
                 .main_window()?

@@ -1,10 +1,13 @@
 //! The rows of `trace.jsonl` (ADR-0241 §2): a header, then tagged rows. Unknown fields are
 //! ignored and an unknown row tag is an error, as in ADR-0215.
 
+use std::collections::BTreeMap;
+
 use flui_protocol::error::ErrorCode;
 use flui_protocol::input_recording::REDACTED;
 use flui_protocol::record::RecordLayer;
 use flui_protocol::session::Isolation;
+use flui_protocol::tree::WindowId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -64,6 +67,9 @@ pub struct TraceTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TraceWindow {
+    /// Its handle in this run, which tells a command aimed at it from one aimed at another window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<WindowId>,
     /// Logical width.
     pub width: f64,
     /// Logical height.
@@ -119,7 +125,7 @@ pub enum Row {
     End(EndRow),
 }
 
-/// `command{seq, t_ms, method, params}`.
+/// `command{seq, t_ms, method, params, locators?}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CommandRow {
@@ -131,6 +137,13 @@ pub struct CommandRow {
     pub method: String,
     /// Its parameters, locators included as written.
     pub params: Value,
+    /// A locator of each element the command is aimed at by its handle, by the place of the target in
+    /// `params` (a JSON pointer): it found that element and no other just before the command was
+    /// sent, so another run, whose handles are others, finds it again (ADR-0497 §3). It quotes the
+    /// app, so a trace that keeps no text holds it redacted. None for an app that serves no
+    /// `element.locator`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub locators: BTreeMap<String, Value>,
 }
 
 /// Takes from an act's answer which of the application's code ran (`trail`, ADR-0496): its lines are

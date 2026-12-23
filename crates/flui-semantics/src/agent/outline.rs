@@ -5,6 +5,7 @@
 //! the one field it compares, and only a match is written out as a wire [`Node`].
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use accesskit_consumer::{FilterResult, NodeRef, TreeState};
 use flui_protocol::{
@@ -94,8 +95,32 @@ impl<'s> Outline<'s> {
         }
     }
 
+    /// The entries, by their place in tree order.
+    pub(super) fn indices(&self) -> Range<usize> {
+        0..self.entries.len()
+    }
+
+    /// The entry `element` names, when the tree shows it.
+    pub(super) fn index_of(&self, element: ElementId) -> Option<usize> {
+        self.entries.iter().position(|entry| entry.id == element)
+    }
+
     pub(super) fn entry(&self, index: usize) -> &Entry<'s> {
         &self.entries[index]
+    }
+
+    pub(super) fn parent(&self, index: usize) -> Option<usize> {
+        self.entries[index].parent
+    }
+
+    /// The entries above entry `index`, the nearest first.
+    pub(super) fn ancestors(&self, index: usize) -> impl Iterator<Item = usize> {
+        std::iter::successors(self.parent(index), |&above| self.parent(above))
+    }
+
+    /// The entries under entry `index`.
+    pub(super) fn under(&self, index: usize) -> Range<usize> {
+        index + 1..self.entries[index].end + 1
     }
 
     /// The entries `locator` names, in tree order: every one it describes, or the one its `pick`
@@ -188,7 +213,7 @@ impl<'s> Outline<'s> {
             })
     }
 
-    fn fields<'e>(&self, entry: &'e Entry<'s>) -> WireFields<'e, 's> {
+    pub(super) fn fields<'e>(&self, entry: &'e Entry<'s>) -> WireFields<'e, 's> {
         WireFields {
             node: &entry.node,
             root_claims_focus: self.root_claims_focus,

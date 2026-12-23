@@ -53,21 +53,11 @@ fn scenario_app(app: &str) -> Launch {
         .connect_wait(Duration::from_secs(60))
 }
 
-/// How long a launched app may take to put up its window with content.
-const WINDOW_WITHIN: Duration = Duration::from_secs(60);
-
 /// A session of the scenario app `app` with the Windows lane attached, its OS-input lock in
 /// `dir`, once the app shows its window.
 pub fn session(_live: &LiveDesktop, app: &str, dir: &tempfile::TempDir) -> Driver {
     let mut driver = Driver::launch(scenario_app(app)).expect("the scenario app starts");
-    let deadline = Instant::now() + WINDOW_WITHIN;
-    while driver.windows().expect("the app answers").is_empty() {
-        assert!(
-            Instant::now() < deadline,
-            "the app showed no window with content within {WINDOW_WITHIN:?}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    driver.main_window().expect("the app shows its window");
     let pid = driver.app_pid().expect("a launched app has a process");
     driver
         .with_os_input_lock(dir.path().join("os-input.lock"))

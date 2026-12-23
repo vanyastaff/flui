@@ -9,12 +9,16 @@ use std::time::Duration;
 
 use flui_protocol::events::Event;
 use flui_protocol::input_recording;
+use flui_protocol::locator::DerivedLocator;
+use flui_protocol::method::{ElementLocator, Method as _};
 use flui_protocol::record::{RecordEvent, RecordNativeEvent, RecordSummary};
+use flui_protocol::tree::ElementRef;
 use flui_protocol::verdict::Verdict;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::aimed;
 use super::format::{
     CommandRow, EndRow, EventRow, GapReason, GapRow, Header, Privacy, ResultRow, Row, TraceError,
     leave_out_trail,
@@ -147,9 +151,10 @@ struct Recorder {
 pub(crate) struct TraceWriter {
     dir: PathBuf,
     mode: TraceMode,
-    /// What the protocol's rows hold, which a redaction goes along; none in a trace that keeps
-    /// text.
-    schema: Option<WireSchema>,
+    /// What the protocol's rows hold, which a redaction and a search for a command's targets go along.
+    schema: WireSchema,
+    /// Whether the trace keeps the text of the app and the person.
+    keeps_text: bool,
     keep_captures: bool,
     rows: File,
     started: Duration,
@@ -203,7 +208,8 @@ impl TraceWriter {
         let mut writer = Self {
             dir: options.dir.clone(),
             mode: options.mode,
-            schema: (header.privacy != Privacy::KeepText).then(WireSchema::of_the_protocol),
+            schema: WireSchema::of_the_protocol(),
+            keeps_text: header.privacy == Privacy::KeepText,
             keep_captures: options.keep_captures || options.keep_text,
             rows,
             started: now,
@@ -325,14 +331,42 @@ impl TraceWriter {
 
     /// Whether the trace keeps text.
     pub(crate) fn keeps_text(&self) -> bool {
-        self.schema.is_none()
+        self.keeps_text
     }
 
-    /// Write the command `method` with `params`, sent at `now`; its number.
-    pub(crate) fn command(&mut self, method: &str, mut params: Value, now: Duration) -> u64 {
-        if let Some(schema) = &self.schema {
-            redact::params(schema, method, &mut params);
+    /// The elements the call to `method` with `params` acts on by their handles, each with the place
+    /// of its target in `params`.
+    pub(crate) fn elements_aimed_at(
+        &self,
+        method: &str,
+        params: &Value,
+    ) -> Vec<(String, ElementRef)> {
+        aimed::elements(&self.schema, method, params)
+    }
+
+    /// Write the command `method` with `params`, sent at `now`, with `locators` of the elements it is
+    /// aimed at by handle, each at the place of its target; its number.
+    pub(crate) fn command(
+        &mut self,
+        method: &str,
+        mut params: Value,
+        locators: Vec<(String, DerivedLocator)>,
+        now: Duration,
+    ) -> u64 {
+        if !self.keeps_text {
+            redact::params(&self.schema, method, &mut params);
         }
+        let locators = locators
+            .into_iter()
+            .filter_map(|(place, derived)| {
+                let mut answer = serde_json::to_value(derived).ok()?;
+                // A derived locator quotes the app, where one the caller wrote quotes the test.
+                if !self.keeps_text {
+                    redact::output(&self.schema, ElementLocator::NAME, &mut answer);
+                }
+                Some((place, answer.get_mut("locator")?.take()))
+            })
+            .collect();
         self.seq += 1;
         self.commands += 1;
         self.pending_evidence.clear();
@@ -343,6 +377,7 @@ impl TraceWriter {
             t_ms: self.millis(now),
             method: method.to_owned(),
             params,
+            locators,
         });
         self.write_row(&row);
         self.seq
@@ -369,8 +404,8 @@ impl TraceWriter {
         let (ok, error) = match outcome {
             Ok(mut value) => {
                 leave_out_trail(&mut value);
-                if let Some(schema) = &self.schema {
-                    redact::output(schema, method, &mut value);
+                if !self.keeps_text {
+                    redact::output(&self.schema, method, &mut value);
                 }
                 (Some(value), None)
             }
@@ -466,8 +501,8 @@ impl TraceWriter {
         let Ok(mut value) = serde_json::to_value(event) else {
             return;
         };
-        if let Some(schema) = &self.schema {
-            redact::event(schema, &mut value);
+        if !self.keeps_text {
+            redact::event(&self.schema, &mut value);
         }
         let name = value
             .get("event")

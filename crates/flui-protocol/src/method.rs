@@ -362,6 +362,14 @@ impl Addressed for crate::act::ActionabilityParams {
     fn address(&mut self, _: WindowId) {}
 }
 
+impl Addressed for crate::locator::LocatorParams {
+    fn window(&self) -> Option<WindowId> {
+        Some(self.element.window)
+    }
+
+    fn address(&mut self, _: WindowId) {}
+}
+
 impl Addressed for crate::act::ActParams {
     fn window(&self) -> Option<WindowId> {
         target_window(&self.target)
@@ -648,6 +656,10 @@ macro_rules! __method_table {
             /// The elements a locator matches now.
             ElementLocate = "element.locate", Agent(window), ReadOnly, leaves nothing, Core,
                 $crate::locator::LocateParams => $crate::locator::Matches;
+            /// A locator that finds the element again in another run, where its handle names
+            /// nothing: its identifier, its role and name, or what stands around it.
+            ElementLocator = "element.locator", Agent(window), ReadOnly, leaves nothing, Record,
+                $crate::locator::LocatorParams => $crate::locator::DerivedLocator;
             /// Press and hold.
             ElementLongPress = "element.long_press", Agent(window), Acts, plays input, Input,
                 $crate::input::LongPressParams => $crate::act::ActOutcome;

@@ -507,7 +507,14 @@ fn unclipped_filter(node: &NodeRef<'_>) -> FilterResult {
 fn own_filter(node: &NodeRef<'_>) -> Option<FilterResult> {
     if node.is_focused() {
         Some(FilterResult::Include)
-    } else if node.is_hidden() {
+    } else {
+        unfocused_filter(node)
+    }
+}
+
+/// [`own_filter`] of a node that does not hold the focus.
+fn unfocused_filter(node: &NodeRef<'_>) -> Option<FilterResult> {
+    if node.is_hidden() {
         Some(FilterResult::ExcludeSubtree)
     } else if node.is_graft()
         || matches!(
@@ -519,6 +526,12 @@ fn own_filter(node: &NodeRef<'_>) -> Option<FilterResult> {
     } else {
         None
     }
+}
+
+/// Whether the tree shows `node`, one it shows now, only while it holds the
+/// focus.
+fn needs_the_focus(node: &NodeRef<'_>) -> bool {
+    unfocused_filter(node).is_some()
 }
 
 /// A read's budget and what it left out.
@@ -1107,6 +1120,7 @@ pub(crate) enum Published {
 
 mod actionability;
 mod delta;
+mod derive;
 mod focus;
 mod kept;
 mod locate;

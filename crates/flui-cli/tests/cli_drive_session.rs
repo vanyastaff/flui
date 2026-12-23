@@ -47,13 +47,13 @@ fn endpoint(app: &TcpListener) -> Value {
 }
 
 /// A project whose session file names an app.
-struct Project {
-    dir: TempDir,
-    app: TcpListener,
+pub(super) struct Project {
+    pub(super) dir: TempDir,
+    pub(super) app: TcpListener,
 }
 
 impl Project {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = TempDir::new().expect("a directory");
         std::fs::create_dir(dir.path().join("target")).expect("the target directory");
         let project = Self { dir, app: app() };
@@ -83,12 +83,12 @@ impl Project {
         self.target("flui-agent.drive.lock")
     }
 
-    fn drive(&self, args: &[&str]) -> Child {
+    pub(super) fn drive(&self, args: &[&str]) -> Child {
         drive(self.dir.path(), args)
     }
 
     /// What `args` came to, for a command that ends with nothing asked of the app.
-    fn ended(&self, args: &[&str]) -> Output {
+    pub(super) fn ended(&self, args: &[&str]) -> Output {
         self.drive(args).wait_with_output().expect("it ends")
     }
 
@@ -98,21 +98,32 @@ impl Project {
     }
 
     /// The session `process` starts, once it serves.
-    fn begun(&self, mut process: Child) -> (Session, Peer) {
+    fn begun(&self, process: Child) -> (Session, Peer) {
         let peer = Peer::serving(&self.app, METHODS);
         let Greeting { hello, .. } = serde_json::from_str(&peer.hello).expect("a hello");
         assert_eq!(hello.role, ClientRole::Driver);
+        (self.started(process), peer)
+    }
+
+    /// The session `process` starts, once it serves.
+    pub(super) fn started(&self, mut process: Child) -> Session {
         let mut lines = BufReader::new(process.stdout.take().expect("its output"));
         let started = next_event(&mut lines);
         assert_eq!(started["event"], "drive.session", "{started}");
         assert_eq!(started["state"], "started", "{started}");
         assert!(self.file().exists(), "the session named itself first");
-        (Session { process, lines }, peer)
+        Session { process, lines }
     }
 }
 
 fn drive(dir: &Path, args: &[&str]) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_flui"))
+    command(dir, args).spawn().expect("spawn flui drive")
+}
+
+/// The command `drive` starts, for a test that starts it otherwise.
+pub(super) fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_flui"));
+    command
         .current_dir(dir)
         .env_remove("FLUI_AGENT_ENDPOINT")
         .env_remove("FLUI_AGENT_TOKEN")
@@ -120,29 +131,34 @@ fn drive(dir: &Path, args: &[&str]) -> Child {
         .arg("drive")
         .args(args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn flui drive")
+        .stderr(Stdio::piped());
+    command
 }
 
-fn next_event(lines: &mut BufReader<ChildStdout>) -> Value {
+pub(super) fn next_event(lines: &mut BufReader<ChildStdout>) -> Value {
     let mut line = String::new();
     lines.read_line(&mut line).expect("its output");
     serde_json::from_str(&line).unwrap_or_else(|_| panic!("a line of JSON: {line:?}"))
 }
 
 /// A running `flui drive session start`, killed with the test.
-struct Session {
-    process: Child,
+pub(super) struct Session {
+    pub(super) process: Child,
     lines: BufReader<ChildStdout>,
 }
 
 impl Session {
     /// Waits for it to end, and answers why it said it did and its exit code.
-    fn end(mut self) -> (Value, Option<i32>) {
-        let mut event = next_event(&mut self.lines);
-        let code = self.process.wait().expect("it ends").code();
+    fn end(self) -> (Value, Option<i32>) {
+        let (mut event, code) = self.ended();
         (event["why"].take(), code)
+    }
+
+    /// Waits for it to end, and answers what it said then and its exit code.
+    pub(super) fn ended(mut self) -> (Value, Option<i32>) {
+        let event = next_event(&mut self.lines);
+        let code = self.process.wait().expect("it ends").code();
+        (event, code)
     }
 }
 
@@ -160,7 +176,7 @@ fn answer(peer: &mut Peer, method: &str, params: &Value, result: &Value) {
     peer.answer(&id, result);
 }
 
-fn succeeded(command: Child) -> Output {
+pub(super) fn succeeded(command: Child) -> Output {
     let output = command.wait_with_output().expect("the command ends");
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{said}");
@@ -413,7 +429,7 @@ const WAIT_FOR_SAVED: [&str; 7] = [
     "name=Saved",
 ];
 
-fn satisfied() -> Value {
+pub(super) fn satisfied() -> Value {
     json!({
         "end": "satisfied",
         "frames": 1,

@@ -1168,7 +1168,9 @@ falls behind has the overflow counted and the next line that fits is preceded by
 (`src/ui_runtime/tests/lease_table.rs`) and `tests/contracts/agent_service.rs`.
 **Locate and actionability.** `element.locate` and `element.actionability` are served like
 `window.snapshot`. A locate resolves the locator over the committed tree
-(`SemanticsOwner::locate_wire`) and records the handles it reports like a read. A
+(`SemanticsOwner::locate_wire`) and records the handles it reports like a read, and
+`element.locator` answers the other way, a locator for a handle
+(`SemanticsOwner::derive_locator_wire`, ADR-0497). A
 `element.perform_action` whose target is a locator resolves it in the same owner turn that runs the
 action, so the element acted on is the one the locator matched on the tree the action starts on:
 no match is `not_found` (retry when it appears), and a strict pick that matches several is

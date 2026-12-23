@@ -354,11 +354,7 @@ fn not_found(locator: &Locator) -> Error {
 
 /// The app's first window.
 pub(crate) fn main_window(driver: &mut Driver) -> Result<WindowId> {
-    driver
-        .windows()?
-        .into_iter()
-        .next()
-        .ok_or_else(|| Error::not_found("the app has no window with content"))
+    driver.main_window().map(|window| window.id())
 }
 
 /// Wait in `window` for `condition`, at most `timeout` of the app's clock.

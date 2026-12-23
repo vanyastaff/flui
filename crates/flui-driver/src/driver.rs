@@ -13,11 +13,12 @@ use std::time::{Duration, Instant};
 use flui_protocol::error::HandleKind;
 use flui_protocol::events::Event;
 use flui_protocol::input::{InputParams, InputPath, InputPolicy, PointerDevice};
-use flui_protocol::method::{self, Method, ServedBy};
+use flui_protocol::locator::{DerivedLocator, LocatorParams};
+use flui_protocol::method::{self, ElementLocator, Method, ServedBy};
 use flui_protocol::session::{
     AppDescription, Capabilities, ClientRole, Closed, Empty, HelloReply, Isolation,
 };
-use flui_protocol::tree::WindowId;
+use flui_protocol::tree::{ElementRef, WindowId};
 use flui_protocol::version::ProtocolVersion;
 use flui_protocol::wait::{FramesParams, SettledParams, WaitParams};
 use flui_protocol::window::{Pixels, Screenshot, Windows};
@@ -95,9 +96,9 @@ pub struct Driver {
     /// The window the driver drives as a [`flui_protocol::client::Connection`], resolved at the
     /// connection's first call and kept for the session.
     connection_window: Option<WindowId>,
-    /// How long that first call holds out for the app's first window with content: as long as the
-    /// session waited for the app itself, and not at all in process, where no window opens while
-    /// the caller waits.
+    /// How long the session holds out for the app's first window with content, once: as long as it
+    /// waited for the app itself, and not at all in process, where no window opens while the caller
+    /// waits, nor after the first look that held out.
     window_wait: Duration,
 }
 
@@ -349,7 +350,7 @@ impl Driver {
         }
     }
 
-    /// This session, whose first use of its window holds out for it at most `wait`.
+    /// This session, whose first look for the app's window holds out for it at most `wait`.
     fn waiting_for_a_window(mut self, wait: Duration) -> Self {
         self.window_wait = wait;
         self
@@ -452,13 +453,23 @@ impl Driver {
     /// Whether the conversation with the app still goes on, as far as is known without asking the
     /// app: false once the app closed it or went, and a call then fails before anything is sent.
     pub fn is_connected(&mut self) -> bool {
-        self.connection.ended().is_none()
+        self.look().is_none()
     }
 
     /// Why the conversation with the app ended, once [`Self::is_connected`] is false.
+    ///
+    /// Either look also hands a trace what the app sent meanwhile: the connection keeps a bounded number
+    /// of events, so a session that waits for its next command with a trace open looks now and then.
     pub fn ended(&mut self) -> Option<Error> {
-        let why = self.connection.ended()?;
+        let why = self.look()?;
         Some(self.with_exit(Error::process_gone(why, None)))
+    }
+
+    /// Why the conversation ended, once it did; what the app sent until now goes to the trace.
+    fn look(&mut self) -> Option<String> {
+        let ended = self.connection.ended();
+        self.drain_into_trace();
+        ended
     }
 
     /// The process id of a launched app.
@@ -706,27 +717,19 @@ impl Driver {
         params: P,
         run: impl FnOnce(&mut Self, P) -> Result<O>,
     ) -> Result<O> {
-        if self.trace.is_none() || self.command_depth > 0 {
+        let Some(trace) = self.trace.as_ref().filter(|_| self.command_depth == 0) else {
             return run(self, params);
-        }
+        };
         let written = serde_json::to_value(&params)
             .unwrap_or_else(|error| serde_json::json!({ "unserializable": error.to_string() }));
+        let named = trace.elements_aimed_at(method, &written);
+        let locators = self.inside_a_command(|driver| driver.locators_of(named));
         let now = self.clock();
         let seq = self
             .trace
             .as_mut()
-            .map_or(0, |trace| trace.command(method, written, now));
-        self.command_depth += 1;
-        let mut first = FirstPanic::new();
-        let result = first.contain(|| run(&mut *self, params));
-        self.command_depth -= 1;
-        let Some(result) = result else {
-            std::panic::resume_unwind(
-                first
-                    .into_payload()
-                    .expect("BUG: a command that returned nothing held its panic"),
-            );
-        };
+            .map_or(0, |trace| trace.command(method, written, locators, now));
+        let result = self.inside_a_command(|driver| run(driver, params));
         self.drain_into_trace();
         let now = self.clock();
         if let Some(trace) = self.trace.as_mut() {
@@ -737,6 +740,37 @@ impl Driver {
             trace.result(seq, method, outcome, now);
         }
         result
+    }
+
+    /// Run `run` as the work of the command being traced: what it calls is no row of its own. A
+    /// panic out of it is resumed after the depth is restored.
+    fn inside_a_command<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        self.command_depth += 1;
+        let mut first = FirstPanic::new();
+        let result = first.contain(|| run(&mut *self));
+        self.command_depth -= 1;
+        result.unwrap_or_else(|| {
+            std::panic::resume_unwind(
+                first
+                    .into_payload()
+                    .expect("BUG: a command that returned nothing held its panic"),
+            )
+        })
+    }
+
+    /// The locators the app derives for the elements `named`, for a trace to hold beside their
+    /// handles (ADR-0497 §3). An element the app has none for is left out: the act that names it
+    /// says why, as its own refusal.
+    fn locators_of(&mut self, named: Vec<(String, ElementRef)>) -> Vec<(String, DerivedLocator)> {
+        if named.is_empty() || !self.serves(ElementLocator::NAME) {
+            return Vec::new();
+        }
+        let derive = |(place, element)| {
+            let params = LocatorParams::new(element);
+            let derived = self.agent::<ElementLocator>(params, Duration::ZERO);
+            derived.ok().map(|derived| (place, derived))
+        };
+        named.into_iter().filter_map(derive).collect()
     }
 
     /// Hand the events the app sent to the trace, keeping for the caller every one that is not
@@ -912,6 +946,7 @@ impl Driver {
                 lane: self.lane_name().map(str::to_owned),
             },
             window: placement.map(|placement| trace::TraceWindow {
+                id: Some(placement.window),
                 width: placement.size.width,
                 height: placement.size.height,
                 scale: placement.scale,
@@ -992,18 +1027,26 @@ impl Driver {
             .map(|Windows { windows, .. }| windows)
     }
 
-    /// The app's first window.
+    /// The app's first window. An app that was just launched or attached to may still be starting, so the
+    /// first look holds out for its window, as long as the session may for the app itself; one that
+    /// has none later closed it.
     ///
     /// # Errors
     ///
     /// [`Error::NotFound`] when the app has no window with content; when the app cannot answer.
     pub fn main_window(&mut self) -> Result<Window<'_>> {
-        let first = self
-            .windows()?
-            .into_iter()
-            .next()
-            .ok_or_else(|| Error::not_found("the app has no window with content"))?;
-        Ok(Window::new(self, first))
+        let asked = Instant::now();
+        let first = loop {
+            let first = self.windows()?.into_iter().next();
+            if first.is_some() || asked.elapsed() >= self.window_wait {
+                break first;
+            }
+            std::thread::sleep(WINDOW_RETRY);
+        };
+        self.window_wait = Duration::ZERO;
+        first
+            .map(|first| Window::new(self, first))
+            .ok_or_else(|| Error::not_found("the app has no window with content"))
     }
 
     /// The window `id`.
@@ -1081,23 +1124,12 @@ impl Driver {
     }
 
     /// The window the connection drives: the first window with content when the connection is
-    /// first used, kept afterwards, so a window the app opens later never takes its place. An app
-    /// still starting is asked again until it shows one or the session's wait for it passes.
+    /// first used, kept afterwards, so a window the app opens later never takes its place.
     pub(crate) fn connection_window(&mut self) -> Result<WindowId> {
         if let Some(window) = self.connection_window {
             return Ok(window);
         }
-        let asked = Instant::now();
-        let window = loop {
-            let first = self.main_window().map(|window| window.id());
-            match first {
-                Ok(window) => break window,
-                Err(Error::NotFound { .. }) if asked.elapsed() < self.window_wait => {
-                    std::thread::sleep(WINDOW_RETRY);
-                }
-                Err(error) => return Err(error),
-            }
-        };
+        let window = self.main_window()?.id();
         self.connection_window = Some(window);
         Ok(window)
     }

@@ -230,6 +230,8 @@ fn every_read_names_its_bound_or_is_fixed_size() {
         ("audit.screen", Unbounded),
         ("element.actionability", FixedSize),
         ("element.locate", Parameter("max_matches")),
+        // One element: its own text, and at most three scopes of one label each.
+        ("element.locator", FixedSize),
         ("events.subscribe", Stream),
         ("events.unsubscribe", FixedSize),
         ("input.journal", Parameter("max_entries")),

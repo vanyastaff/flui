@@ -21,6 +21,7 @@ mod command;
 mod flag;
 mod notation;
 mod row;
+mod trace;
 
 pub(crate) use command::DriveArgs;
 
@@ -28,22 +29,25 @@ use std::path::Path;
 use std::time::Duration;
 
 use flui_driver::pixels::{Image, encode_png};
+use flui_driver::trace::TraceSummary;
 use flui_driver::{Driver, Error};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::method::{
     AppLaunch, Change, Method as _, ServedBy, SessionAttach, SessionClose, SessionHolds, WindowList,
 };
+use flui_protocol::record::RecordSummary;
 use flui_protocol::session::{ClientRole, Empty};
 use flui_protocol::window::{Pixels, Screenshot};
 use serde::Deserialize as _;
 use serde_json::{Value, json};
 
-use crate::agent::drive_session::{self, Ended, Session};
+use crate::agent::drive_session::{self, Ended, Session, Traced};
 use crate::agent::{Credentials, run};
 use crate::error::{CliError, CliResult};
 use crate::ui;
 use command::{Call, Task};
 use flui_driver::rows::Row;
+use trace::Kept;
 
 /// How long a command waits for the app to accept it: it may still be starting.
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
@@ -51,7 +55,8 @@ const CONNECT_WAIT: Duration = Duration::from_secs(10);
 /// The window a call that names none is checked with before the app is asked which it has.
 const ANY_WINDOW: &str = "w1";
 
-/// Makes the call and prints its answer, or keeps the session the calls after it go through.
+/// Makes the call and prints its answer, keeps the session the calls after it go through, or reads the
+/// trace of one.
 ///
 /// # Errors
 ///
@@ -64,7 +69,8 @@ pub(crate) fn execute(args: DriveArgs) -> CliResult<()> {
     let session = args.session.as_deref();
     match args.task {
         Task::Call(call) => make(call, session),
-        Task::StartSession => keep_session(session),
+        Task::StartSession(kept) => keep_session(session, &kept),
+        Task::Trace(task) => trace::execute(task, session),
     }
 }
 
@@ -123,22 +129,26 @@ fn goes_through_a_session(row: &Row) -> bool {
         && row.name != SessionAttach::NAME
 }
 
-/// Runs a drive session until it is closed or interrupted, or its app goes.
-fn keep_session(session: Option<&Path>) -> CliResult<()> {
+/// Runs a drive session until it is closed or interrupted, or its app goes, and keeps a trace of it
+/// as `kept` asks.
+fn keep_session(session: Option<&Path>, kept: &Kept) -> CliResult<()> {
     let stop = crate::interrupt::listen();
-    let held = Session::start(session, |app| {
-        app.connect(ClientRole::Driver, CONNECT_WAIT)
-            .map_err(|error| {
-                unreachable_app(&error).unwrap_or_else(|| CliError::Refused(error.to_string()))
-            })
-    })?;
+    let held = Session::start(session, kept.options(), connect_to_drive)?;
     let app = held.app().unwrap_or("the app").to_owned();
     ui::emit("drive.session", &json!({ "state": "started", "app": app }));
     ui::info(format!(
         "Driving {app}. What each `flui drive` command leaves stays until `flui drive session \
          close` or Ctrl-C"
     ))?;
-    let (why, outcome) = match held.run(stop) {
+    if kept.leaves_text_out() {
+        ui::info(
+            "The trace leaves out what the app shows and what is typed, but keeps the names the \
+             commands give. A test written from it finds an element named by its handle by its \
+             identifier or its role alone; `--keep-text` keeps the rest",
+        )?;
+    }
+    let (ended, traced) = held.run(stop);
+    let (why, outcome) = match ended {
         Ended::Closed => ("closed", Ok(())),
         Ended::Interrupted => ("interrupted", Ok(())),
         Ended::AppWent(why) => (
@@ -152,8 +162,83 @@ fn keep_session(session: Option<&Path>) -> CliResult<()> {
             )),
         ),
     };
-    ui::emit("drive.session", &json!({ "state": "ended", "why": why }));
+    let mut event = json!({ "state": "ended", "why": why });
+    match &traced {
+        Some(Traced::Whole(summary)) => {
+            event["trace"] = json!({
+                "dir": summary.dir,
+                "commands": summary.commands,
+                "complete": true,
+                "gaps": summary.gaps,
+            });
+            if let Some(recording) = &summary.recording {
+                event["trace"]["recording"] = json!(recording);
+            }
+        }
+        Some(Traced::CutShort(why)) => event["trace"] = json!({ "complete": false, "why": why }),
+        None => {}
+    }
+    ui::emit("drive.session", &event);
+    match traced {
+        Some(Traced::Whole(TraceSummary {
+            dir: Some(dir),
+            commands,
+            gaps,
+            recording,
+            ..
+        })) => {
+            ui::success(format!(
+                "Kept {commands} commands in {dir}. `flui drive trace codegen {dir}` writes them as a \
+                 test",
+                dir = dir.display()
+            ))?;
+            warn_of_missing(gaps, recording.as_ref())?;
+        }
+        Some(Traced::CutShort(why)) => {
+            // Why the session ended says more, when that is what cut the trace short.
+            return outcome.and(Err(CliError::Refused(format!(
+                "the trace ends before the session did: {why}"
+            ))));
+        }
+        _ => {}
+    }
     outcome
+}
+
+/// Says what a trace lacks: `gaps` of its own rows and captures, and what the app's `recording` lost
+/// before it came.
+fn warn_of_missing(gaps: u64, recording: Option<&RecordSummary>) -> CliResult<()> {
+    if gaps > 0 {
+        ui::warning(format!(
+            "{gaps} events and captures are missing from it, marked where each was: the app sent more \
+             than was taken in time, or than a trace holds"
+        ))?;
+    }
+    let lost = recording.map_or(0, |recording| {
+        recording
+            .lost_rows
+            .saturating_add(recording.native_lost_rows)
+    });
+    if lost > 0 {
+        ui::warning(format!(
+            "The recording of its input lost {lost} rows, so the recording cannot be replayed; the \
+             commands can"
+        ))?;
+    }
+    Ok(())
+}
+
+/// The app `session`, or discovery, names.
+fn app(session: Option<&Path>) -> CliResult<Credentials> {
+    Credentials::find(session).map_err(CliError::Missing)
+}
+
+/// The driver's seat of `app`.
+fn connect_to_drive(app: &Credentials) -> CliResult<Driver> {
+    app.connect(ClientRole::Driver, CONNECT_WAIT)
+        .map_err(|error| {
+            unreachable_app(&error).unwrap_or_else(|| CliError::Refused(error.to_string()))
+        })
 }
 
 /// Writes the pixels that followed `answer` to `file`, as a PNG.
@@ -240,8 +325,7 @@ fn role_for(row: &Row) -> ClientRole {
 
 /// Connects to the app for a call of `row`.
 fn connect(session: Option<&Path>, row: &Row) -> CliResult<Driver> {
-    Credentials::find(session)
-        .map_err(CliError::Missing)?
+    app(session)?
         .connect(role_for(row), CONNECT_WAIT)
         .map_err(|error| {
             unreachable_app(&error)
