@@ -82,6 +82,10 @@ struct Order {
     /// this order's set: the context going while a set is built.
     #[cfg(test)]
     closes: Option<mpsc::Sender<Message>>,
+    /// What a test does while this order's key space is built: the worker runs it once the
+    /// first deferred pipeline is there.
+    #[cfg(test)]
+    midway: Option<Box<dyn FnOnce() + Send>>,
 }
 
 /// What the worker hands back.
@@ -234,6 +238,8 @@ impl PipelineWarmup {
             panics: std::mem::take(&mut self.panic_in_next_order),
             #[cfg(test)]
             closes: None,
+            #[cfg(test)]
+            midway: None,
         };
         if orders.send(Message::Build(order)).is_err() {
             return false;
@@ -446,6 +452,8 @@ fn work(
     let mut warm_wide_pending = false;
     let mut waiting: VecDeque<Message> = VecDeque::new();
     let mut growing: VecDeque<Growing> = VecDeque::new();
+    #[cfg(test)]
+    let mut midway = None;
     // Whether anything was built or ordered since the last save.
     let mut unsaved = false;
     // How many orders the worker has taken, and how many it had built when it
@@ -489,6 +497,10 @@ fn work(
             assert!(!order.panics, "injected panic in a pipeline warm-up");
             #[cfg(test)]
             let closes = order.closes;
+            #[cfg(test)]
+            if order.midway.is_some() {
+                midway = order.midway;
+            }
             // A pipeline a frame built since the last save reaches the
             // stored cache with this order.
             unsaved = true;
@@ -612,6 +624,10 @@ fn work(
             held.unsent = held
                 .unsent
                 .saturating_add(set.build_deferred(device, which));
+            #[cfg(test)]
+            if let Some(midway) = midway.take() {
+                midway();
+            }
         }
         let was_complete = set.is_deferred_complete();
         if next.is_some() && held.left.is_empty() {
@@ -879,6 +895,7 @@ mod tests {
                     programs: Programs::default(),
                     panics: false,
                     closes: None,
+                    midway: None,
                 }))
                 .expect("the worker takes orders");
             settle(through);
@@ -902,34 +919,66 @@ mod tests {
     /// before the next deferred pipeline: a second format's first frame
     /// waits for its own set, not for the first format's list.
     ///
-    /// Red-check: look at the orders in `work` only when nothing is growing
-    /// and the second format's set crosses after the first format's grown
-    /// sets.
+    /// Red-check: look at the orders in `work`, or answer them, only when
+    /// nothing is growing and the second format's set crosses after the
+    /// first format's grown sets.
     #[test]
     fn a_second_formats_set_is_built_ahead_of_the_first_formats_key_space() {
-        let (mut warmup, _domain) = started_warmup();
-        assert!(warmup.order(FORMAT, WarmupScope::EveryKey, WarmupStart::Library));
-        assert!(warmup.order(SECOND, WarmupScope::FirstFrame, WarmupStart::Set(None)));
-        assert!(warmup.owes(SECOND));
+        let build = |format, scope, start, midway| {
+            Message::Build(Order {
+                format,
+                scope,
+                start,
+                programs: Programs::default(),
+                panics: false,
+                closes: None,
+                midway,
+            })
+        };
+        let domain = noop_domain();
+        let (orders, taken) = mpsc::channel();
+        let (hand_over, built) = mpsc::channel();
+        let later = orders.clone();
+        let second = build(
+            SECOND,
+            WarmupScope::FirstFrame,
+            WarmupStart::Set(None),
+            None,
+        );
+        orders
+            .send(build(
+                FORMAT,
+                WarmupScope::EveryKey,
+                WarmupStart::Library,
+                Some(Box::new(move || {
+                    later.send(second).expect("the worker takes orders");
+                })),
+            ))
+            .expect("the channel is open");
+        let worker =
+            std::thread::spawn(move || super::work(&domain, None, false, &taken, &hand_over));
         let mut crossed = Vec::new();
         loop {
-            match warmup.wait() {
-                Some(Warmed::Library(_)) => crossed.push("library"),
-                Some(Warmed::Set(FORMAT, _)) => crossed.push("grown"),
-                Some(Warmed::Set(..)) => crossed.push("second"),
-                Some(Warmed::Settled(2)) => break,
-                Some(Warmed::Settled(_)) => {}
-                None => panic!("the worker runs until it is dropped"),
+            match built
+                .recv()
+                .expect("the worker runs until its orders close")
+            {
+                Warmed::Library(_) => crossed.push("library"),
+                Warmed::Set(FORMAT, _) => crossed.push("grown"),
+                Warmed::Set(..) => crossed.push("second"),
+                Warmed::Settled(2) => break,
+                Warmed::Settled(_) => {}
             }
         }
-        assert_eq!(
-            crossed[..2],
-            ["library", "second"],
-            "both first sets cross before any grown set"
+        drop(orders);
+        worker.join().expect("the worker ends without a panic");
+        assert_eq!(crossed[0], "library");
+        let second = crossed.iter().position(|what| *what == "second");
+        assert!(
+            second.is_some_and(|at| at <= 2),
+            "no more than the pipeline under way crosses first: {crossed:?}"
         );
-        assert!(crossed[2..].iter().all(|what| *what == "grown"));
-        assert!(crossed.len() > 2, "and the key space follows");
-        assert!(!warmup.owes(SECOND));
+        assert!(crossed.len() > 4, "and the key space follows: {crossed:?}");
     }
 
     /// A worker whose orders are closed ends before it builds the orders it
@@ -956,6 +1005,7 @@ mod tests {
                     programs: Programs::default(),
                     panics: false,
                     closes: None,
+                    midway: None,
                 }))
                 .expect("the channel is open");
         }
@@ -988,6 +1038,7 @@ mod tests {
                 panics: false,
                 // The worker drops the last sender as it starts the set.
                 closes: Some(last),
+                midway: None,
             }))
             .expect("the channel is open");
         drop(orders);
@@ -1030,6 +1081,20 @@ mod tests {
         assert!(older > 0, "the first format's hand-overs came ahead of it");
         assert!(!warmup.owes(SECOND));
         assert!(!warmup.owes_library());
+
+        // A set ordered without a library is owed the same way.
+        let third = wgpu::TextureFormat::Rgba16Float;
+        assert!(warmup.order(third, WarmupScope::FirstFrame, WarmupStart::Set(None)));
+        assert!(warmup.owes(third));
+        let brought = loop {
+            match warmup.wait() {
+                Some(Warmed::Set(format, _)) => break format,
+                Some(Warmed::Settled(_)) => {}
+                Some(Warmed::Library(_)) | None => panic!("the third order asks for a set"),
+            }
+        };
+        assert_eq!(brought, third);
+        assert!(!warmup.owes(third));
     }
 
     /// A device lost before a key space is built ends the list: the worker

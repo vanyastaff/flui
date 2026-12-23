@@ -780,7 +780,7 @@ mod start {
     use flui_driver::Endpoint;
     use flui_driver::lane::ios_simulator::SimulatorApp;
     use flui_driver::lane::ios_simulator::xcrun::{XcrunCommand, XcrunReply};
-    use flui_driver::protocol::launch::{ENDPOINT_ENV, TOKEN_ENV};
+    use flui_driver::protocol::launch::{ENDPOINT_ENV, RUN_TAG_ENV, TOKEN_ENV};
 
     use super::{BUNDLE, connect, scripted, udid};
 
@@ -808,6 +808,7 @@ mod start {
             .env("FLUI_DRIVER_SCENARIO_APP", "insets")
             .and_then(|app| app.env(TOKEN_ENV, "a token of the app's own"))
             .and_then(|app| app.env(ENDPOINT_ENV, "/a/socket/of/the/apps/own"))
+            .and_then(|app| app.env(RUN_TAG_ENV, "2"))
             .expect("environment variables");
         let started = lane.start(&app).expect("the app starts");
         assert_eq!(started.pid, Some(4321));
@@ -856,6 +857,7 @@ mod start {
                 (child("FLUI_DRIVER_SCENARIO_APP"), "insets".to_owned()),
                 (child(ENDPOINT_ENV), address.clone()),
                 (child(TOKEN_ENV), started.token.clone()),
+                (child(RUN_TAG_ENV), "1".to_owned()),
             ],
             "the app's own values, and the agent's the lane's alone"
         );

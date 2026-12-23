@@ -295,11 +295,8 @@ impl Leases {
     }
 
     /// The next number of a recording or a subscription in the window.
-    pub(super) fn next_number(&self) -> Option<u64> {
-        self.numbers
-            .next()
-            .ok()
-            .map(|number| u64::from(number.get()))
+    pub(super) fn next_number(&self) -> Option<NonZeroU32> {
+        self.numbers.next().ok()
     }
 
     /// Lease `id` set the build status the window draws; `None` when its report cleared it.

@@ -58,6 +58,8 @@ impl Peer {
         let mut peer = Self { lines, out, hello };
         let hello = json!({ "hello": {
             "protocol": PROTOCOL_VERSION,
+            "epoch": "0000001",
+            "run_tag": "1",
             "capabilities": {
                 "paths": [], "pointers": [], "captures": [], "methods": methods,
             },

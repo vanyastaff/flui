@@ -21,7 +21,7 @@
 //!
 //! ```text
 //! → {"hello":{"token":"…","protocol":"0.24","client":"flui-driver/0.1.0"}}
-//! ← {"hello":{"protocol":"0.24","app":{…},"capabilities":{…}}}
+//! ← {"hello":{"protocol":"0.24","epoch":"3k7f2m9","run_tag":"1","app":{…},"capabilities":{…}}}
 //! → {"id":7,"method":"element.locate","params":{…}}
 //! ← {"id":7,"result":{…}}  |  {"id":7,"error":{"code":…,"message":…,"retry":…}}
 //! ← {"event":"window.frame","params":{…}}   (after events.subscribe)
@@ -39,6 +39,12 @@
 //! sets its hold) is retried `soon`, and any other answers the `may_have_run` effect, so a start
 //! is not made twice and a stop's report is not lost. A build status repeats: the window keeps
 //! only the last report, so a resend shows what the queued one does.
+//!
+//! The hello names the run of the app: the [epoch](flui_protocol::session::Epoch) the host drew as it started, and
+//! the tag its supervisor counted. A request may carry the epoch of the hello its handles came
+//! with (`"epoch":"3k7f2m9"`), and one that carries another run's is answered `stale` before its
+//! method or parameters are looked at: a handle of that run would name whatever this one numbered
+//! so (ADR-0421 §5).
 //!
 //! Events of the conversation's subscriptions are written between answers, a bounded number at a
 //! time; a stream that is not read keeps its own events, and counts the ones it has no room for.

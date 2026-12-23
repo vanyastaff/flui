@@ -135,7 +135,7 @@ pub struct TraceSummary {
 struct Recorder {
     /// The window it records, and its number there.
     window: flui_protocol::tree::WindowId,
-    number: u64,
+    number: flui_protocol::record::RecordingNumber,
     input: File,
     native: Option<NativeFiles>,
     ended: bool,
@@ -238,7 +238,7 @@ impl TraceWriter {
     pub(crate) fn hold_recording(
         &mut self,
         window: flui_protocol::tree::WindowId,
-        number: u64,
+        number: flui_protocol::record::RecordingNumber,
         header: &input_recording::Header,
         native: bool,
     ) -> Result<()> {
@@ -311,7 +311,12 @@ impl TraceWriter {
     }
 
     /// The app's recording the trace holds: its window and its number there.
-    pub(crate) fn recording(&self) -> Option<(flui_protocol::tree::WindowId, u64)> {
+    pub(crate) fn recording(
+        &self,
+    ) -> Option<(
+        flui_protocol::tree::WindowId,
+        flui_protocol::record::RecordingNumber,
+    )> {
         self.recorder
             .as_ref()
             .map(|recorder| (recorder.window, recorder.number))

@@ -522,8 +522,7 @@ impl ImageSession {
         cmd.arg(self.manifest()?);
         cmd.envs(self.floor_env.iter().map(|(name, value)| (*name, value)));
         if let Some(session) = &self.agent {
-            session.clear_endpoint();
-            session.apply(&mut cmd);
+            session.next_run()?.apply(&mut cmd);
         }
         with_registration(&mut cmd, self.register_associations);
         with_asset_root(&mut cmd, &self.project.workspace_root);

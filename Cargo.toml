@@ -201,7 +201,8 @@ crossbeam-channel = "0.5"
 # synchronous: `flui-app`'s driver agent endpoint (ADR-0239). No default
 # features, so no tokio integration.
 interprocess = { version = "2.4", default-features = false }
-# OS random bytes: `flui run --agent`'s launch token (flui-cli). Already in the
+# OS random bytes: `flui run --agent`'s launch token (flui-cli) and the epoch of an
+# app's driver agent (flui-app). Already in the
 # graph through the networking and hashing crates, so no new copy.
 getrandom = "0.4"
 # The SDDL string of the driver agent's user-only pipe security descriptor

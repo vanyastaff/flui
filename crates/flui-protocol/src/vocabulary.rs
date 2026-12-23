@@ -47,3 +47,40 @@ macro_rules! vocabulary {
         }
     };
 }
+
+/// The number a hold is given as it starts, by which a later call stops it. A type for each kind,
+/// so that a schema says of a number which kind of hold it names, as it says of a string which
+/// kind of handle it is (ADR-0421 §5).
+macro_rules! hold_number {
+    ($(#[$meta:meta])* pub struct $name:ident;) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[cfg_attr(
+            feature = "serde",
+            derive(serde::Serialize, serde::Deserialize),
+            serde(transparent)
+        )]
+        #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+        pub struct $name(std::num::NonZeroU32);
+
+        impl $name {
+            /// The hold numbered `number`.
+            #[must_use]
+            pub const fn new(number: std::num::NonZeroU32) -> Self {
+                Self(number)
+            }
+
+            /// The number.
+            #[must_use]
+            pub const fn get(self) -> u32 {
+                self.0.get()
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                std::fmt::Display::fmt(&self.0, f)
+            }
+        }
+    };
+}
