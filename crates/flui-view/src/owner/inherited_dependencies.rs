@@ -253,37 +253,28 @@ impl InheritedDependencies {
         })
     }
 
-    /// Give back the room the ledger grew beyond the edges it holds: the free
-    /// places are closed up, so the edges move and the order of no list does.
+    /// Give back the room the ledger grew beyond the edges it holds, and ask
+    /// for none to do it: each edge past the count of those held moves into a
+    /// free place before it. The order of no list changes.
     pub(super) fn release_room(&mut self) {
-        let mut moved = vec![EdgeAt::END; self.edges.len()];
-        let mut kept = Vec::new();
-        for first in &mut self.of_dependent {
-            let mut at = *first;
-            if at != EdgeAt::END {
-                *first = EdgeAt::new(kept.len());
+        let free = std::iter::successors(self.free.position(), |&place| {
+            self.edges[place].next_of_dependent.position()
+        });
+        let held = self.edges.len() - free.count();
+        for slot in 0..self.of_dependent.len() {
+            let mut before = EdgeAt::END;
+            let mut at = self.of_dependent[slot];
+            while let Some(mut position) = at.position() {
+                if position >= held {
+                    let place = self.take_place_before(held);
+                    self.move_edge(position, before, place);
+                    position = place;
+                }
+                before = EdgeAt::new(position);
+                at = self.edges[position].next_of_dependent;
             }
-            while let Some(position) = at.position() {
-                let edge = self.edges[position];
-                moved[position] = EdgeAt::new(kept.len());
-                kept.push(edge);
-                at = edge.next_of_dependent;
-            }
         }
-        let moved = |at: EdgeAt| {
-            at.position()
-                .map_or(EdgeAt::END, |position| moved[position])
-        };
-        for edge in &mut kept {
-            edge.next_of_dependent = moved(edge.next_of_dependent);
-            edge.previous_of_provider = moved(edge.previous_of_provider);
-            edge.next_of_provider = moved(edge.next_of_provider);
-        }
-        for ends in self.of_provider.values_mut() {
-            ends.first = moved(ends.first);
-            ends.last = moved(ends.last);
-        }
-        self.edges = kept;
+        self.edges.truncate(held);
         self.free = EdgeAt::END;
         let read_up_to = self
             .of_dependent
@@ -296,6 +287,48 @@ impl InheritedDependencies {
         self.of_dependent.shrink_to_fit();
         self.of_provider.shrink_to_fit();
         self.inactive.shrink_to_fit();
+    }
+
+    /// Take the next free place before `held` off the free list, and every one
+    /// past it on the way.
+    fn take_place_before(&mut self, held: usize) -> usize {
+        loop {
+            let place = self
+                .free
+                .position()
+                .expect("BUG: as many places are free before `held` as edges stand past it");
+            self.free = self.edges[place].next_of_dependent;
+            if place < held {
+                return place;
+            }
+        }
+    }
+
+    /// Move the edge at `from`, which follows `before` on the list of its
+    /// dependent, to `place`, which no list names.
+    fn move_edge(&mut self, from: usize, before: EdgeAt, place: usize) {
+        let edge = self.edges[from];
+        self.edges[place] = edge;
+        let to = EdgeAt::new(place);
+        self.link_after(edge.dependent, before, to);
+        let Some(provider) = edge.provider else {
+            return;
+        };
+        match edge.previous_of_provider.position() {
+            Some(previous) => self.edges[previous].next_of_provider = to,
+            None => self.ends_of(provider).first = to,
+        }
+        match edge.next_of_provider.position() {
+            Some(next) => self.edges[next].previous_of_provider = to,
+            None => self.ends_of(provider).last = to,
+        }
+    }
+
+    /// The ends of the list of `provider`, which something reads.
+    fn ends_of(&mut self, provider: ElementId) -> &mut ProviderEdges {
+        self.of_provider
+            .get_mut(&provider)
+            .expect("BUG: a provider with an edge has a list")
     }
 
     /// The bytes the edges and the table of each element's first one hold, used
@@ -419,19 +452,13 @@ impl InheritedDependencies {
             (None, None) => {
                 self.of_provider.remove(&provider);
             }
-            (before, after) => {
-                let ends = self
-                    .of_provider
-                    .get_mut(&provider)
-                    .expect("BUG: a provider with an edge has a list");
-                if let Some(before) = before {
-                    ends.last = previous;
-                    self.edges[before].next_of_provider = EdgeAt::END;
-                }
-                if let Some(after) = after {
-                    ends.first = next;
-                    self.edges[after].previous_of_provider = EdgeAt::END;
-                }
+            (Some(before), None) => {
+                self.edges[before].next_of_provider = EdgeAt::END;
+                self.ends_of(provider).last = previous;
+            }
+            (None, Some(after)) => {
+                self.edges[after].previous_of_provider = EdgeAt::END;
+                self.ends_of(provider).first = next;
             }
         }
     }
