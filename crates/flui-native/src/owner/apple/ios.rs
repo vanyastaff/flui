@@ -1018,6 +1018,10 @@ impl host::Loop for IOSLoop {
         }
         tracing::info!("Starting iOS platform event loop (UIApplicationMain)");
 
+        // Before any window: the renderer opens its device with the first one.
+        #[cfg(target_abi = "sim")]
+        crate::window::apple::ios::simulator_metal::decline_indirect_command_buffers();
+
         self.running.set(true);
 
         DELEGATE_STATE.with(|state| {
@@ -1958,13 +1962,23 @@ define_class!(
 /// scheme, a document handed over) and its web browsing activities (a
 /// universal link), bounded as [`absolute_strings`] bounds them.
 ///
+/// UIKit declares both sets nonnull, and answers nil for the contexts of a scene
+/// that no link opened, where the generated getter panics.
+///
 /// [`absolute_strings`]: super::opened_urls::absolute_strings
 fn connection_urls(options: &UISceneConnectionOptions) -> Vec<String> {
-    let mut urls = context_urls(&options.URLContexts());
-    let activities = options.userActivities();
+    // SAFETY: a getter of `UISceneConnectionOptions` that takes nothing and
+    // answers an autoreleased set of these elements, or nil.
+    let contexts: Option<Retained<NSSet<UIOpenURLContext>>> =
+        unsafe { objc2::msg_send![options, URLContexts] };
+    // SAFETY: as above.
+    let activities: Option<Retained<NSSet<NSUserActivity>>> =
+        unsafe { objc2::msg_send![options, userActivities] };
+    let mut urls = contexts.map_or_else(Vec::new, |contexts| context_urls(&contexts));
     urls.extend(
         activities
             .iter()
+            .flat_map(|activities| activities.iter())
             .filter_map(|activity| activity_url(&activity))
             .take(flui_platform::MAX_OPENED_ITEMS.saturating_sub(urls.len())),
     );

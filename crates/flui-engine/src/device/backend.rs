@@ -138,9 +138,9 @@ where
             Ok(device) => return Ok((attempt.backend, device)),
             Err(Refused { reason, detail }) => {
                 tracing::warn!(
-                    backend = %attempt.backend,
-                    %reason,
-                    %detail,
+                    backend.public = %attempt.backend,
+                    reason.public = %reason,
+                    detail.public = %detail,
                     "GPU backend unavailable"
                 );
                 failures.push(BackendFailure {

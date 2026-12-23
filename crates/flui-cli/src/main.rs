@@ -230,8 +230,8 @@ enum Commands {
         #[arg(long)]
         no_open: bool,
 
-        /// Serve the app to an AI agent (this desktop, an Android device or a
-        /// browser): starts it with a local endpoint and a launch token (a
+        /// Serve the app to an AI agent (this desktop, an Android device, an iOS
+        /// Simulator or a browser): starts it with a local endpoint and a launch token (a
         /// release build with the `driver` feature), then `flui mcp` connects
         /// to it. In a browser, this command starts the browser and carries
         /// the endpoint to the page
@@ -632,6 +632,29 @@ enum PerfSubcommand {
         /// The commit the app was built from
         #[arg(long, default_value = "")]
         commit: String,
+        /// Session file written by `flui run --agent` (default: the nearest
+        /// `target/flui-agent.json`, or FLUI_AGENT_ENDPOINT and FLUI_AGENT_TOKEN)
+        #[arg(long, value_name = "FILE")]
+        session: Option<std::path::PathBuf>,
+    },
+
+    /// Name the views that build while you use a running app, and what asks for it
+    ///
+    /// Counts from now until Enter or the end of input, as an observer, beside a
+    /// `flui mcp` or a person who drives the app. Prints one line per view type and
+    /// place of creation, the longest to build first: how often it built, how often its
+    /// parent handed it an equal one, the time its own builds took, what asked for them,
+    /// and the field that keeps it from being skipped when its parent builds. A release
+    /// build of the app names no places and no fields. Start the app with
+    /// `flui run --agent`.
+    Views {
+        /// The most views named, 64 at most
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=64))]
+        top: u32,
+        /// The window measured, as `flui drive window list` names it (`w3`);
+        /// may be left out when the app has one window
+        #[arg(long, value_name = "WINDOW")]
+        window: Option<String>,
         /// Session file written by `flui run --agent` (default: the nearest
         /// `target/flui-agent.json`, or FLUI_AGENT_ENDPOINT and FLUI_AGENT_TOKEN)
         #[arg(long, value_name = "FILE")]
@@ -1120,11 +1143,18 @@ fn main() {
             } => commands::perf::execute_record(commands::perf::RecordArgs {
                 output,
                 scenario,
-                window,
+                target: commands::perf::SpanTarget { window, session },
                 run,
                 platform,
                 commit,
+            }),
+            PerfSubcommand::Views {
+                top,
+                window,
                 session,
+            } => commands::perf::execute_views(commands::perf::ViewsArgs {
+                target: commands::perf::SpanTarget { window, session },
+                top,
             }),
             PerfSubcommand::Trend {
                 tonight,

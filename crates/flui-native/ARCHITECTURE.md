@@ -3456,7 +3456,7 @@ posts a window makes to itself, the surface target, the pacer of a modal loop.
   during an unwind. The owner hooks the delivery holds weakly are declared
   before the teardown guard, so they outlive it.
 
-Tests (CI only type-checks Win32, on main; the nightly `windows-latest` run executes them): the owner-affinity refusal order is pinned
+Tests (CI only type-checks Win32, in its full lane; the nightly `windows-latest` run executes them): the owner-affinity refusal order is pinned
 by `refusal_precedence_is_gone_then_foreign_thread_then_class_then_slot`
 (`owner/hwnd_affinity.rs`), and the callback panic and re-entrancy rules by
 `tests/window_callback_unwind.rs` and `tests/handler_reentry.rs`.
@@ -4213,12 +4213,12 @@ quit handler from it and the runner runs the teardown.
 0.6/0.3 (already there via `wgpu-hal`), while `accesskit_macos` 0.27 and
 `accesskit_ios` 0.3 still pull 0.5.2/0.2.2. The duplicate resolves when
 AccessKit's adapters move, not by anything here. A real device is not
-covered — the simulator slice is, by a manual run — and no CI job boots a
-simulator; `cross-typecheck` gained an `aarch64-apple-ios` clippy line so a
-broken iOS build is at least loud.
+covered. `cross-typecheck` lints `aarch64-apple-ios`, and the nightly run builds
+for a Simulator and boots one for the counter scenario: that run alone compiles
+the module only a Simulator has (`window/apple/ios/simulator_metal.rs`).
 
-**Replacement coverage.** A manual simulator run (a Metal device and a rendered
-frame from the app's own log, plus a screenshot) for the
+**Replacement coverage.** The counter scenario on a Simulator
+(`an_agent_presses_the_counter_on_a_live_device`) for the
 end-to-end path, and three host-run unit tests on `display.rs`'s bounds
 arithmetic. The engine-side portability fix this uncovered, the requested
 device limits lowered to the adapter's own (`negotiated_limits`) because the
@@ -4357,7 +4357,7 @@ window or UI runtime frame. It is not a generic closure executor.
 A live macOS run needs a GUI session. External counters assert owner affinity, nonrecursive delivery, shutdown capture
 release and rejected work after quit. On Windows, a turn through the real
 message loop runs on the owner and is released there. **Unasserted:** no test
-pins this. CI only type-checks Win32, on main. UIKit, Android and the web register
+pins this. CI only type-checks Win32, in its full lane. UIKit, Android and the web register
 the same way over their loop's slot; proxy window creation support is separate from wake/quit support.
 
 ### Reveal without changing window mode

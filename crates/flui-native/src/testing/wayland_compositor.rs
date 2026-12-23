@@ -629,6 +629,9 @@ pub struct Heard {
     pub holds: u32,
     /// How many toplevels the client exported (`xdg-foreign`).
     pub exports: u32,
+    /// How many toplevels named another open one as their parent
+    /// (`xdg_toplevel.set_parent`).
+    pub owned: u32,
     /// The handles of the exports the client has not destroyed yet, oldest
     /// first.
     pub exported: Vec<String>,
@@ -2092,14 +2095,22 @@ impl Dispatch<XdgSurface, WlSurface> for Compositor {
 
 impl Dispatch<XdgToplevel, ()> for Compositor {
     fn request(
-        _: &mut Self,
+        state: &mut Self,
         _: &Client,
-        _: &XdgToplevel,
-        _: xdg_toplevel::Request,
+        toplevel: &XdgToplevel,
+        request: xdg_toplevel::Request,
         (): &(),
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
+        if let xdg_toplevel::Request::SetParent {
+            parent: Some(parent),
+        } = request
+            && parent.is_alive()
+            && parent.id() != toplevel.id()
+        {
+            state.shared.note(|heard| heard.owned += 1);
+        }
     }
 
     fn destroyed(state: &mut Self, _: ClientId, toplevel: &XdgToplevel, (): &()) {

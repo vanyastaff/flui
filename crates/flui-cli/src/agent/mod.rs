@@ -105,7 +105,7 @@ pub(crate) struct Credentials {
     pub(crate) pid: u32,
     /// Where that `flui run` serves `app.reload`, on this host, admitting the same token
     /// ([`supervisor`], ADR-0401); absent when the run does not rebuild the app on saves
-    /// (`--no-hot-reload`, `--release`), and in the credentials the
+    /// (`--no-hot-reload`, `--release`, an iOS Simulator), and in the credentials the
     /// environment names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) run: Option<String>,
@@ -441,6 +441,15 @@ impl AppLaunch<'_> {
         cmd.env(ENDPOINT_ENV, self.endpoint)
             .env(TOKEN_ENV, self.token)
             .env(RUN_TAG_ENV, &self.run_tag);
+    }
+
+    /// Gives `cmd` (the `simctl launch` that starts the app on an iOS Simulator) the values as the
+    /// app's own environment: `simctl` hands the app each `SIMCTL_CHILD_` variable without the
+    /// prefix.
+    pub(crate) fn apply_to_simulator(&self, cmd: &mut Command) {
+        cmd.env(format!("SIMCTL_CHILD_{ENDPOINT_ENV}"), self.endpoint)
+            .env(format!("SIMCTL_CHILD_{TOKEN_ENV}"), self.token)
+            .env(format!("SIMCTL_CHILD_{RUN_TAG_ENV}"), &self.run_tag);
     }
 
     /// The `am start` arguments that hand an Android app the values as the launching intent's

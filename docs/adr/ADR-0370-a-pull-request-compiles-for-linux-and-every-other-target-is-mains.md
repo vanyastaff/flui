@@ -11,6 +11,8 @@
   [ADR-0376](ADR-0376-ci-decides-its-lane-in-the-workflow-and-a-pull-request-names-no-expectations.md)
   for §2 only for the native-host workflow on a pull request (the workflow is gone, see ADR-0383 §9), and for the Confirmation: CI decides its
   lane and judges its run in shell steps.
+  [ADR-0493](ADR-0493-a-merge-runs-the-pull-requests-gate-and-the-full-lane-reads-main-on-a-schedule.md)
+  for §2 only for the event: main takes the lane `full` on a schedule, not on a push.
 - **Related:** [ADR-0324](ADR-0324-the-facade-api-is-a-committed-snapshot.md) (`public-api` stays
   in the pull-request gate under its §3, which also says when it leaves).
 

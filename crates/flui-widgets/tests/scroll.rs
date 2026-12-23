@@ -5544,12 +5544,12 @@ pub(crate) fn sliver_fill_viewport_fraction_reaches_the_render_object() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// A scrolled column paints the rows its viewport shows, not the column (ADR-0411): a scroll
+/// A scrolled column paints the rows its viewport shows, not the column (ADR-0490): a scroll
 /// frame walks the rows in view of the 200, and the scene with the hidden rows left out is
 /// the one a recomputation of the window gives, before the scroll, after it and back. A row
 /// that holds a viewport of its own, with a sliver scrolled out of it, is left out the same
 /// once it is farther from the view than a viewport's cache extent: the viewport is a repaint
-/// boundary (ADR-0441), and a boundary nearer than that keeps its layer (ADR-0442).
+/// boundary (ADR-0441), and a boundary nearer than that keeps its layer (ADR-0490 §6).
 pub(crate) fn a_scrolled_column_paints_its_visible_rows_and_matches_its_recomputation() {
     use flui_testing::fixture::Constrain;
     use flui_testing::scenario::Tester;

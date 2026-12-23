@@ -3,13 +3,13 @@
 # counts, not timings.
 
 [dashboard_live_tick_300]
-allocated_bytes = 1084631
-allocations = 1331
-builds_run = 150
+allocated_bytes = 1081346
+allocations = 1307
+builds_run = 126
 damage_full = 0
 damage_rects = 1
 elements_mounted = 0
-elements_rebuilt = 150
+elements_rebuilt = 126
 elements_unmounted = 0
 frames_produced = 19
 hit_test_nodes_visited = 779
@@ -19,6 +19,7 @@ layers_reused = 405
 layout_passes = 3
 layout_roots = 3
 nodes_laid_out = 108
+nodes_measured = 0
 nodes_painted = 1169
 paragraphs_shaped = 12
 reallocations = 236

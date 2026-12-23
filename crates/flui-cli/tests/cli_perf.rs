@@ -319,8 +319,9 @@ fn a_recorded_span_is_a_records_line_the_trend_reads() {
     peer.answer(&id, &json!({ "windows": ["w1"] }));
     let (id, method, params) = peer.request();
     assert_eq!(
-        (method.as_str(), &params["window"]),
-        ("perf.start", &json!("w1"))
+        (method.as_str(), &params),
+        ("perf.start", &json!({ "window": "w1", "views": 0 })),
+        "a trend judges frames: no build is timed"
     );
     peer.answer(&id, &json!({}));
     // The steps are done: a line stops the span, whatever its bytes.
@@ -388,6 +389,107 @@ fn a_recorded_span_is_a_records_line_the_trend_reads() {
         ),
         "{stdout}"
     );
+}
+
+/// `flui perf views` against a stand-in agent, asked for `args` beside: it measures the window it
+/// was given until its input ends, with as many views as it was told to name, and gives its output
+/// for the `views` the app reports.
+#[cfg(unix)]
+fn perf_views(args: &[&str], asked: u32, views: &Value) -> std::process::Output {
+    use std::os::unix::net::UnixListener;
+    use std::process::{Command, Stdio};
+
+    use super::cli_record::{Peer, TOKEN};
+
+    let dir = TempDir::new().expect("temp dir");
+    let listener = UnixListener::bind(dir.path().join("agent.sock")).expect("bind");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_flui"))
+        .current_dir(dir.path())
+        .env("FLUI_AGENT_ENDPOINT", dir.path().join("agent.sock"))
+        .env("FLUI_AGENT_TOKEN", TOKEN)
+        .args(["perf", "views", "--window", "w2"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn flui perf views");
+    let mut peer = Peer::accept(&listener);
+    assert!(peer.hello.contains("\"observer\""), "{}", peer.hello);
+    let (id, method, params) = peer.request();
+    assert_eq!(
+        (method.as_str(), params),
+        ("perf.start", json!({ "window": "w2", "views": asked }))
+    );
+    peer.answer(&id, &json!({}));
+    // The script is done: its pipe closes.
+    drop(child.stdin.take());
+    let (id, method, params) = peer.request();
+    assert_eq!(
+        (method.as_str(), params),
+        ("perf.stop", json!({ "window": "w2" }))
+    );
+    peer.answer(
+        &id,
+        &json!({
+            "frames": 12,
+            "frame_time": { "p50": 4.0, "p90": 7.5, "p95": 8.0, "p99": 11.0, "max": 16.0 },
+            "refresh_period_ms": 16.67,
+            "dropped": 0,
+            "janky": 0,
+            "views": views,
+        }),
+    );
+    let output = child.wait_with_output().expect("flui perf views ends");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+/// The views an app reports are a table, or one event with `--json`; an app that built none is said
+/// to have built none.
+#[cfg(unix)]
+#[test]
+fn the_views_that_built_are_printed() {
+    let views = json!([{
+        "view": "Row", "type_name": "todo::Row", "builds": 40, "skips": 3, "ms": 1.5,
+        "causes": [{ "cause": "parent_update", "builds": 40 }], "uncompared": "on_open",
+    }]);
+    let output = perf_views(&[], 20, &views);
+    let table = String::from_utf8_lossy(&output.stdout);
+    let row: Vec<&str> = table
+        .lines()
+        .find(|line| line.starts_with("Row"))
+        .unwrap_or_else(|| panic!("no row: {table}"))
+        .split_whitespace()
+        .collect();
+    assert_eq!(
+        row,
+        ["Row", "40", "3", "1.50", "parent_update", "40", "on_open"]
+    );
+
+    let output = perf_views(&["--top", "3"], 3, &json!([]));
+    let said = [output.stdout, output.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    assert!(said.contains("No view built"), "{said}");
+    assert!(said.contains("12 frames"), "{said}");
+
+    let output = perf_views(&["--json"], 20, &views);
+    let events = String::from_utf8_lossy(&output.stdout);
+    let event = events
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| event.to_string().contains("perf.views"))
+        .unwrap_or_else(|| panic!("no event: {events}"));
+    let said = event.to_string();
+    assert!(
+        said.contains("\"todo::Row\"") && said.contains("\"frames\":12"),
+        "{said}"
+    );
+    assert!(!events.contains("Builds"), "no table: {events}");
 }
 
 /// `flui perf record` in `dir` against the stand-in agent there, appending to `records`.
