@@ -843,6 +843,14 @@ pub(crate) struct SubtreeBuffers {
     stack: Vec<RenderId>,
 }
 
+#[cfg(test)]
+impl SubtreeBuffers {
+    /// The ids both buffers have room for, 0 once they hold no memory.
+    pub(crate) fn capacity(&self) -> usize {
+        self.members.capacity() + self.stack.capacity()
+    }
+}
+
 /// The live ids of one subtree, as one walk of [`RenderTree::collect_subtree`] found them: in
 /// pre-order, children in their stored order, each once.
 #[derive(Debug)]

@@ -117,19 +117,36 @@ mod tests {
         }
     }
 
+    /// The room of the three buffers a teardown fills: its members, the ids of the subtree it
+    /// takes out and the nodes.
+    fn removal_room(owner: &PipelineOwner) -> [usize; 3] {
+        [
+            owner.teardown.capacity(),
+            owner.subtree_buffers.capacity(),
+            owner.removed_nodes.capacity(),
+        ]
+    }
+
     #[test]
     fn the_buffers_a_removal_grew_are_given_back() {
-        let mut owner = PipelineOwner::new(TextContextHandle::standalone());
         let holder = || Box::new(Holder) as Box<dyn RenderObject<BoxProtocol>>;
-        let root = owner.insert(holder());
-        for _ in 0..100 {
-            owner
-                .insert_child_render_object(root, holder())
-                .expect("the root is in the tree");
-        }
-        assert_eq!(owner.remove_render_object(root), 101);
-        assert!(owner.removed_nodes.capacity() > 100);
-        owner.reclaim(MemoryPressureLevel::Moderate);
-        assert_eq!(owner.removed_nodes.capacity(), 0);
+        let cell = PipelineCell::new(PipelineOwner::new(TextContextHandle::standalone()));
+        let page = cell.with_mut(|owner| {
+            let root = owner.insert(holder());
+            let rows = (0..100).map(|_| {
+                owner
+                    .insert_child_render_object(root, holder())
+                    .expect("the root is in the tree")
+            });
+            std::iter::once(root).chain(rows).collect::<Vec<_>>()
+        });
+        cell.with_teardown(&page, || {});
+        cell.with(|owner| {
+            assert!(!owner.render_tree().contains(page[0]), "the page left");
+            let room = removal_room(owner);
+            assert!(room.iter().all(|&room| room > 100), "{room:?}");
+        });
+        assert!(cell.reclaim(MemoryPressureLevel::Moderate));
+        assert_eq!(cell.with(removal_room), [0; 3]);
     }
 }

@@ -7,10 +7,30 @@
 //! look every one of its nodes up in every table.
 
 use flui_foundation::{RenderId, SlotSet};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The buckets a hash table skips at once when it walks past empty ones.
 const BUCKET_GROUP: usize = 16;
+
+/// Whether a walk over a table of `len` entries costs no more than a lookup for each of
+/// `removed`. A table that was large once keeps its buckets, and a walk passes them all.
+fn walk_costs_less(len: usize, capacity: usize, removed: &SlotSet<RenderId>) -> bool {
+    len + capacity / BUCKET_GROUP <= removed.len()
+}
+
+/// Takes the `removed` nodes out of `nodes`.
+pub(super) fn evict_nodes(nodes: &mut FxHashSet<RenderId>, removed: &SlotSet<RenderId>) {
+    if nodes.is_empty() {
+        return;
+    }
+    if walk_costs_less(nodes.len(), nodes.capacity(), removed) {
+        nodes.retain(|id| !removed.contains(*id));
+    } else {
+        for id in removed.as_slice() {
+            nodes.remove(id);
+        }
+    }
+}
 
 /// Takes the records of the `removed` nodes out of `records` and hands each
 /// to `dropped`, in no particular order.
@@ -22,9 +42,7 @@ pub(super) fn evict_records<R>(
     if records.is_empty() {
         return;
     }
-    // A table that was large once keeps its buckets, and a walk passes them all.
-    let walk = records.len() + records.capacity() / BUCKET_GROUP;
-    if walk <= removed.len() {
+    if walk_costs_less(records.len(), records.capacity(), removed) {
         for (id, record) in records.extract_if(|id, _| removed.contains(*id)) {
             dropped(id, record);
         }

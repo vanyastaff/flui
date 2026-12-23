@@ -40,7 +40,9 @@ mod tests {
     use flui_foundation::ElementId;
     use flui_foundation::memory::MemoryPressureLevel;
 
+    use crate::context::DependentRecord;
     use crate::owner::{BuildOwner, RebuildReason};
+    use crate::view::FieldSet;
 
     /// An owner whose queue held 1 000 elements and still holds `pending`.
     fn grown_owner(pending: usize) -> BuildOwner {
@@ -65,6 +67,34 @@ mod tests {
             owner.reclaim(level);
             assert_eq!(owner.dirty_queue_room_bytes(), 0, "{level:?}");
             assert_eq!(owner.dirty_count(), 0);
+        }
+    }
+
+    /// A page of 1 000 readers left and the shell above it still reads: the ledger keeps the
+    /// shell's reads and gives back the page's.
+    #[test]
+    fn the_ledger_of_reads_gives_back_the_page_that_left() {
+        let provider = ElementId::new(1);
+        let shell = [ElementId::new(2), ElementId::new(3)];
+        for level in [MemoryPressureLevel::Moderate, MemoryPressureLevel::Critical] {
+            let mut owner = BuildOwner::new();
+            for raw in (4..=1_003).chain([2, 3]) {
+                owner.inherited_dependencies.record(&DependentRecord {
+                    provider: Some(provider),
+                    dependent: ElementId::new(raw),
+                    depth: 1,
+                    mask: FieldSet::ALL,
+                    lifecycle: false,
+                });
+            }
+            let page = owner.inherited_dependencies.room_bytes();
+            for raw in 4..=1_003 {
+                owner.inherited_dependencies.unmount(ElementId::new(raw));
+            }
+            owner.reclaim(level);
+            let kept = owner.inherited_dependencies.room_bytes();
+            assert!(kept * 100 < page, "{level:?}: {kept} of {page} bytes");
+            assert_eq!(owner.inherited_dependents(provider), shell, "{level:?}");
         }
     }
 

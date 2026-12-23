@@ -1544,7 +1544,6 @@ impl<V: InheritedView> InheritedBehavior<V> {
         Self {
             data: view.data().clone(),
             view_cache: std::rc::Rc::clone(view),
-
             _phantom: PhantomData,
         }
     }

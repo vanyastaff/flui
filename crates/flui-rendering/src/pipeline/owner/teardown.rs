@@ -33,6 +33,12 @@ impl Teardown {
             self.members = SlotSet::new();
         }
     }
+
+    /// The members the buffer has room for, 0 once it holds no memory.
+    #[cfg(test)]
+    pub(super) fn capacity(&self) -> usize {
+        self.members.capacity()
+    }
 }
 
 impl PipelineOwner {

@@ -663,9 +663,10 @@ registries, feeding the same owner scheduler and depth-ordered build drain (ADR-
 
 **Cost.** The build owner keeps one ledger of the reads, `InheritedDependencies`: a read is one
 48-byte edge on the list of its provider and on the list of its reader. A provider that changed
-walks its readers in the order they came, a build or a removal walks the few edges of its own
-element, and only a provider's first edge is found by hash. So neither thousands of readers of one
-provider nor a page of them leaving at once hash or search anything per reader.
+walks its readers in the order they came, and a build or a removal walks the few edges of its own
+element. An edge that begins or ends costs at most one lookup, of its provider in a table that
+holds only the providers something reads, however many readers that provider has. A memory notice
+closes the ledger up to the reads it holds.
 
 ### An element of any kind publishes values to its subtree
 

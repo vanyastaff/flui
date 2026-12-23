@@ -10,6 +10,8 @@
 use flui_foundation::{RenderId, SlotSet};
 use rustc_hash::FxHashSet;
 
+use super::eviction::evict_nodes;
+
 /// The render objects whose last paint panicked.
 #[derive(Debug, Default)]
 pub(super) struct PaintPoison {
@@ -49,9 +51,7 @@ impl PaintPoison {
 
     /// Forgets the nodes that left the tree.
     pub(super) fn evict(&mut self, removed: &SlotSet<RenderId>) {
-        if !self.nodes.is_empty() {
-            self.nodes.retain(|id| !removed.contains(*id));
-        }
+        evict_nodes(&mut self.nodes, removed);
     }
 
     /// Lifts every node's poison: a hot reload may have replaced the code that panicked.

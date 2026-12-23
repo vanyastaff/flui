@@ -235,7 +235,8 @@ The reader set keyed by `SignalSlot` is the same kind of edge #1090 needs keyed 
 (`RebuildReason::DependencyChange`) and the same re-derive-per-build discipline, but its own
 registry, `InheritedDependencies` in the build owner. There a read is one edge on two linked lists,
 the provider's in the order its dependents came and the dependent's, so both questions (who
-reads this, what does this read) walk a list and hash no edge. Unifying the two registries is
+reads this, what does this read) walk a list. No edge is hashed: a dependent's list starts at its
+slot, a provider's at its entry in a table of the providers something reads. Unifying the two registries is
 #1254's question.
 
 - `FieldMask<D>` — a 64-bit field set typed by the provider's data type — and the opt-in
@@ -261,15 +262,17 @@ reads this, what does this read) walk a list and hash no edge. Unifying the two 
 once keeps rebuilding on size changes after it stopped reading it. Here the fields recorded for
 an element are those of its **latest** build: in `BuildOwner::drain_build_scope`, right after the
 element's `build`, its masks at previous providers reset to `NONE`, the build's reads
-re-accumulate, and an entry still at `NONE` is removed. The `LayoutBuilder`-scoped drain uses the
-same function (`an_element_is_woken_by_what_its_last_build_read`). Cost: a walk of the element's own
-edges, one per provider it reads.
+re-accumulate, and an entry still at `NONE` is removed
+(`an_element_is_woken_by_what_its_last_build_read`). The `LayoutBuilder`-scoped drain uses the
+same function. Cost: a walk of the element's own edges, one per provider it reads, and at most one
+lookup of the provider for an edge that begins or ends.
 
 - Reads in `init_state` / `did_change_dependencies` stay apart on the edge, where they **accumulate
   until unmount**, as in Flutter. They are not re-derived per `did_change_dependencies` (that hook
   does not run on the first build after `init_state`, so resetting would drop `init_state`'s
   reads). States such as `FocusState` and `DraggableState` acquire an inherited value in a
-  lifecycle hook and must stay subscribed. **Unasserted:** no test pins this.
+  lifecycle hook and must stay subscribed
+  (`what_a_state_read_when_created_wakes_its_element_after_later_builds`).
 - A build that panics is not evidence of what the element reads: when `build_or_recover`
   recovers it with an `ErrorView`, previous masks are kept and new records only added; the signal
   registry likewise restores the previous read set

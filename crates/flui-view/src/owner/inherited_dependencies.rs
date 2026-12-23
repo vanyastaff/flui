@@ -4,8 +4,9 @@
 //! element that builds again, or leaves, asks what it reads. A read is one
 //! [`Edge`] on both lists, so the two answers cannot disagree and an edge leaves
 //! both without a search. A page of a thousand texts puts thousands of edges on
-//! the few providers above it and takes them all off when it goes, so neither
-//! list hashes its edges.
+//! the few providers above it and takes them all off when it goes, so no edge is
+//! hashed: a list is entered by its element's slot, or by a lookup in the small
+//! table of the providers something reads.
 //!
 //! A read is recorded with the fields it named. Those of a build stand until the
 //! element's next build; those of a lifecycle hook stand until it leaves
@@ -91,8 +92,6 @@ pub(crate) struct InheritedDependencies {
     edges: Vec<Edge>,
     /// The first free place of `edges`.
     free: EdgeAt,
-    /// The places of `edges` in use.
-    live: usize,
     /// Each element's first edge, by its slot. The edge names the element, so a
     /// slot that another element took since is no answer for it (ADR-0313).
     of_dependent: Vec<EdgeAt>,
@@ -108,7 +107,6 @@ impl Default for InheritedDependencies {
         Self {
             edges: Vec::new(),
             free: EdgeAt::END,
-            live: 0,
             of_dependent: Vec::new(),
             of_provider: FxHashMap::default(),
             inactive: FxHashSet::default(),
@@ -255,17 +253,57 @@ impl InheritedDependencies {
         })
     }
 
-    /// Give back the room the ledger grew beyond the edges it holds.
+    /// Give back the room the ledger grew beyond the edges it holds: the free
+    /// places are closed up, so the edges move and the order of no list does.
     pub(super) fn release_room(&mut self) {
-        if self.live == 0 {
-            self.edges = Vec::new();
-            self.free = EdgeAt::END;
-            self.of_dependent = Vec::new();
+        let mut moved = vec![EdgeAt::END; self.edges.len()];
+        let mut kept = Vec::new();
+        for first in &mut self.of_dependent {
+            let mut at = *first;
+            if at != EdgeAt::END {
+                *first = EdgeAt::new(kept.len());
+            }
+            while let Some(position) = at.position() {
+                let edge = self.edges[position];
+                moved[position] = EdgeAt::new(kept.len());
+                kept.push(edge);
+                at = edge.next_of_dependent;
+            }
         }
+        let moved = |at: EdgeAt| {
+            at.position()
+                .map_or(EdgeAt::END, |position| moved[position])
+        };
+        for edge in &mut kept {
+            edge.next_of_dependent = moved(edge.next_of_dependent);
+            edge.previous_of_provider = moved(edge.previous_of_provider);
+            edge.next_of_provider = moved(edge.next_of_provider);
+        }
+        for ends in self.of_provider.values_mut() {
+            ends.first = moved(ends.first);
+            ends.last = moved(ends.last);
+        }
+        self.edges = kept;
+        self.free = EdgeAt::END;
+        let read_up_to = self
+            .of_dependent
+            .iter()
+            .rposition(|&first| first != EdgeAt::END)
+            .map_or(0, |last| last + 1);
+        self.of_dependent.truncate(read_up_to);
+
         self.edges.shrink_to_fit();
         self.of_dependent.shrink_to_fit();
         self.of_provider.shrink_to_fit();
         self.inactive.shrink_to_fit();
+    }
+
+    /// The bytes the edges and the table of each element's first one hold, used
+    /// or not.
+    #[cfg(test)]
+    pub(super) fn room_bytes(&self) -> usize {
+        self.edges.capacity() * size_of::<Edge>()
+            + self.of_dependent.capacity() * size_of::<EdgeAt>()
     }
 
     /// The first edge of `dependent`.
@@ -300,7 +338,20 @@ impl InheritedDependencies {
                 .is_none_or(|first| self.edges[first].dependent == dependent),
             "the slot of {dependent:?} still holds the reads of another element",
         );
-        let previous = provider.and_then(|provider| self.of_provider.get(&provider));
+        let at = match self.free {
+            EdgeAt::END => EdgeAt::new(self.edges.len()),
+            free => free,
+        };
+        let mut previous = EdgeAt::END;
+        if let Some(provider) = provider {
+            self.of_provider
+                .entry(provider)
+                .and_modify(|ends| previous = std::mem::replace(&mut ends.last, at))
+                .or_insert(ProviderEdges {
+                    first: at,
+                    last: at,
+                });
+        }
         let edge = Edge {
             provider,
             dependent,
@@ -308,7 +359,7 @@ impl InheritedDependencies {
             lifecycle: FieldSet::NONE,
             depth: 0,
             next_of_dependent: self.first_edge(dependent),
-            previous_of_provider: previous.map_or(EdgeAt::END, |edges| edges.last),
+            previous_of_provider: previous,
             next_of_provider: EdgeAt::END,
         };
         let position = if let Some(position) = self.free.position() {
@@ -319,20 +370,9 @@ impl InheritedDependencies {
             self.edges.push(edge);
             self.edges.len() - 1
         };
-        let at = EdgeAt::new(position);
-        self.live += 1;
         self.of_dependent[slot] = at;
-        if let Some(last) = edge.previous_of_provider.position() {
-            self.edges[last].next_of_provider = at;
-        }
-        if let Some(provider) = provider {
-            self.of_provider
-                .entry(provider)
-                .and_modify(|edges| edges.last = at)
-                .or_insert(ProviderEdges {
-                    first: at,
-                    last: at,
-                });
+        if let Some(previous) = previous.position() {
+            self.edges[previous].next_of_provider = at;
         }
         position
     }
@@ -400,7 +440,6 @@ impl InheritedDependencies {
     fn free_edge(&mut self, position: usize) {
         self.edges[position].next_of_dependent = self.free;
         self.free = EdgeAt::new(position);
-        self.live -= 1;
     }
 }
 
@@ -468,7 +507,14 @@ mod tests {
     }
 
     fn assert_agrees(ledger: &InheritedDependencies, reads: &[Read], step: usize) {
-        assert_eq!(ledger.live, reads.len(), "step {step}");
+        let free = std::iter::successors(ledger.free.position(), |&position| {
+            ledger.edges[position].next_of_dependent.position()
+        });
+        assert_eq!(
+            ledger.edges.len(),
+            reads.len() + free.count(),
+            "step {step}: a place is read or free"
+        );
         for raw in 1..=12 {
             let id = ElementId::new(raw);
             let dependents: Vec<_> = reads
@@ -489,8 +535,16 @@ mod tests {
         }
     }
 
+    /// The room `reads` need: a place each, and the first edge of every slot up to the last
+    /// reader's.
+    fn needed(reads: &[Read]) -> usize {
+        let slots = reads.iter().map(|read| read.dependent.slot() + 1).max();
+        reads.len() * size_of::<Edge>() + slots.unwrap_or(0) * size_of::<EdgeAt>()
+    }
+
     /// The ledger answers as a plain list of the reads in the order they came does, after any
-    /// sequence of builds, hooks and departures, and gives back all its room once nothing reads.
+    /// sequence of builds, hooks, departures and memory notices, and a notice leaves it the room
+    /// of the reads it holds.
     #[test]
     fn the_ledger_answers_as_a_list_of_the_reads_does() {
         let mut sequence = Sequence(1);
@@ -563,13 +617,11 @@ mod tests {
                 }
             }
             assert_agrees(&ledger, &reads, step);
+            if sequence.below(8) == 0 {
+                ledger.release_room();
+                assert_eq!(ledger.room_bytes(), needed(&reads), "step {step}");
+                assert_agrees(&ledger, &reads, step);
+            }
         }
-
-        for raw in 5..=12 {
-            ledger.unmount(ElementId::new(raw));
-        }
-        assert_agrees(&ledger, &[], 5_000);
-        ledger.release_room();
-        assert_eq!(ledger.edges.capacity() + ledger.of_dependent.capacity(), 0);
     }
 }

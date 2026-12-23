@@ -1408,3 +1408,61 @@ fn an_element_is_woken_by_what_its_last_build_read() {
         }
     }
 }
+
+/// Reads a number when its state is created, and in no build.
+#[derive(Clone)]
+struct ReadsWhenMounted {
+    builds: Rc<Cell<usize>>,
+}
+
+impl StatefulView for ReadsWhenMounted {
+    type State = Self;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let read = ctx.depend_on::<Number<0>, _>(|_| ());
+        assert!(read.is_some());
+        self.clone()
+    }
+}
+
+impl ViewState<ReadsWhenMounted> for ReadsWhenMounted {
+    fn build(&self, _view: &ReadsWhenMounted, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.builds.set(self.builds.get() + 1);
+        crate::first_build::Row::default()
+    }
+}
+
+impl View for ReadsWhenMounted {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateful(self)
+    }
+}
+
+/// What an element read when its state was created wakes it however many builds went by without
+/// that read (ADR-0074 §5.5).
+///
+/// Red-check: forget the reads of a lifecycle hook with those of a build.
+#[test]
+fn what_a_state_read_when_created_wakes_its_element_after_later_builds() {
+    let builds = Rc::new(Cell::new(0));
+    let reader = || {
+        ReadsWhenMounted {
+            builds: Rc::clone(&builds),
+        }
+        .boxed()
+    };
+    let mut trees = Trees::new();
+    let mut show = |number: u32, child: &BoxedView| {
+        let child = child.clone();
+        builds.set(0);
+        trees.declare(vec![PublishesNumber::<0> { number, child }.boxed()]);
+        trees.build();
+        builds.get()
+    };
+
+    let mounted = reader();
+    assert_eq!(show(0, &mounted), 1, "it mounts");
+    let updated = reader();
+    assert_eq!(show(0, &updated), 1, "it builds again and reads nothing");
+    assert_eq!(show(1, &updated), 1, "the number its state read changed");
+}

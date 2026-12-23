@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_foundation::RenderId;
+use flui_foundation::memory::MemoryPressureLevel;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::storage::RenderTree;
 use flui_rendering::testing::raw_tree::{self, RawTree};
@@ -450,6 +451,22 @@ fn a_teardown_takes_each_member_out_with_its_topmost_member() {
         let tree = owner.render_tree();
         assert!(![row, inner, leaf].iter().any(|&id| tree.contains(id)));
         assert_eq!(tree.children(top), []);
+    });
+}
+
+/// A memory notice that arrives while a teardown is open leaves it its members.
+#[test]
+fn a_memory_notice_leaves_an_open_teardown_its_members() {
+    let log = DropLog::default();
+    let (cell, top, _) = parent_of_rows(0, &log);
+    let [row, inner, leaf] = row_of_three(&cell, top, &log);
+
+    cell.with_teardown(&[row, inner, leaf], || {
+        assert!(cell.reclaim(MemoryPressureLevel::Critical));
+        for id in [leaf, inner] {
+            assert_eq!(cell.with_mut(|owner| owner.remove_render_object(id)), 0);
+        }
+        assert_eq!(cell.with_mut(|owner| owner.remove_render_object(row)), 3);
     });
 }
 
