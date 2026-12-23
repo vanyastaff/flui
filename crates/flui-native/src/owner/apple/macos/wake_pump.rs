@@ -231,7 +231,7 @@ impl WakePump {
         capabilities: InputCapabilities,
     ) -> FollowedDelivery {
         let ticks = Arc::downgrade(&self.ticks);
-        pump_delivery::window_delivery(handler, capabilities, self.frames.counter(), move || {
+        pump_delivery::window_delivery(handler, capabilities, self.frames.clone(), move || {
             if let Some(ticks) = ticks.upgrade() {
                 ticks.look_soon();
             }

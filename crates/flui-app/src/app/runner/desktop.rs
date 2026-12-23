@@ -251,10 +251,9 @@ where
     let agent_window = super::dev_agents::vend(&ui_runtime, ui_runtime.presentation_id());
 
     // 3c. Construct the per-window owner and its bounded command inbox.
-    // The wake is the existing chain: `wake_frame` sets
-    // `needs_redraw` and queues a `RedrawRequested`, so a command sent to an
-    // idle loop produces the frame whose drain observes it.
-    //
+    // The wake is the existing chain: `wake_frame` sets `needs_redraw` and
+    // asks the window for a frame, so a command sent to an idle loop produces
+    // the frame whose drain observes it.
     tracing::info!(
         { flui_foundation::diagnostics::PRESENTATION_ID } = ui_runtime.presentation_id().as_u64(),
         inbox_capacity = ui_runtime.command_sender().capacity(),

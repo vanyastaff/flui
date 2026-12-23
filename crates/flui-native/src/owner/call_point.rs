@@ -76,15 +76,7 @@ impl<R> Called<R> {
     /// What the handler returned, or `fallback` when none ran or it panicked,
     /// for a caller with no frame to unwind into (an OS callback): the panic
     /// is logged under `handler` and its payload discarded (ADR-0281).
-    #[cfg(any(
-        target_os = "windows",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android",
-        target_arch = "wasm32",
-        all(target_os = "linux", any(feature = "x11", feature = "wayland")),
-        all(test, not(target_arch = "wasm32"))
-    ))]
+    #[cfg(any(native_loop, all(test, not(target_arch = "wasm32"))))]
     pub(crate) fn or_contain(self, fallback: R, handler: &'static str) -> R {
         match self {
             Self::Vacant => fallback,

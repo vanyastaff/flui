@@ -19,7 +19,7 @@ use std::collections::VecDeque;
 use std::marker::PhantomData;
 use std::rc::{self, Rc};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use flui_foundation::panic::catch;
 use static_assertions::assert_not_impl_any;
@@ -35,6 +35,7 @@ use super::call_point::{Called, Failure, HandlerSlot, call};
 use super::frame_timing::{PresentationReports, frame_request_now};
 use super::panic_boundary::contain_owner_callback;
 use super::signal::WindowWake;
+use super::wake_deadline::FrameCount;
 
 /// Keys remembered as answered "not handled" while queued; a platform sends
 /// its follow-up right after the answer, so a few suffice.
@@ -380,11 +381,11 @@ pub struct WindowDelivery {
     /// newest last, whose platform follow-up must not be delivered again.
     unanswered_keys: RefCell<VecDeque<flui_platform::input::keyboard::KeyEvent>>,
     dispatch: RefCell<DispatchState>,
-    /// Incremented each time `frame_requested` produces a frame (or fails, or panics),
-    /// nested requests delivered later included; a declined request, or one
-    /// with no handler to run, leaves it unchanged. Shareable so a backend can count frames across every window
-    /// it opens ([`Self::counting_frames`]).
-    frames_run: Arc<AtomicU64>,
+    /// Raised each time `frame_requested` produces a frame (or fails, or
+    /// panics), nested requests delivered later included; a declined request,
+    /// or one with no handler to run, leaves it unchanged. A backend shares
+    /// one count among the windows it opens ([`Self::counting_frames`]).
+    frames_run: FrameCount,
     /// Called on the owner thread, the only one it is reached from, at the
     /// end of each run of the FIFO, one that unwinds included
     /// (`after_each_run`). Runs no user code.
@@ -443,10 +444,10 @@ impl WindowDelivery {
     /// Called on the owner thread, which is the only one the handler is
     /// reached from.
     pub(crate) fn new(handler: Rc<dyn WindowHandler>, capabilities: InputCapabilities) -> Self {
-        Self::counting_frames(handler, capabilities, Arc::default())
+        Self::counting_frames(handler, capabilities, FrameCount::default())
     }
 
-    /// [`Self::new`], incrementing `frames_run` each time the handler's
+    /// [`Self::new`], raising `frames_run` each time the handler's
     /// `frame_requested` produces a frame. A declined request, or one with no
     /// handler to run (the window already let go of it), does not count, so a backend sharing one counter
     /// across its windows can tell a request a frame serviced from one that
@@ -454,7 +455,7 @@ impl WindowDelivery {
     pub(crate) fn counting_frames(
         handler: Rc<dyn WindowHandler>,
         capabilities: InputCapabilities,
-        frames_run: Arc<AtomicU64>,
+        frames_run: FrameCount,
     ) -> Self {
         Self {
             handler: RefCell::new(Some(handler)),
@@ -869,7 +870,7 @@ impl WindowDelivery {
                     Called::Returned(FrameOutcome::Produced | FrameOutcome::Failed)
                         | Called::Panicked(_)
                 ) {
-                    self.frames_run.fetch_add(1, Ordering::Relaxed);
+                    self.frames_run.raise();
                 }
                 called.or_resume(FrameOutcome::Declined);
             }

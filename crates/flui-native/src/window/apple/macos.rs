@@ -39,6 +39,7 @@ pub use ext::{
     MacOSWindowLevel, TabJoinError,
 };
 
+use std::any::Any;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
@@ -150,8 +151,8 @@ pub struct MacOSWindow {
     /// method AppKit sends from inside one finds it free.
     state: RefCell<MacOSWindowState>,
 
-    /// Reference to all windows
-    windows_map: WindowRegistry,
+    /// The windows the loop holds, which this one leaves as it closes.
+    registry: WindowRegistry,
 
     /// Per-window callbacks (input, resize, close, ...)
     delivery: Rc<WindowDelivery>,
@@ -410,7 +411,13 @@ impl MacOSWindow {
         objc_address(&self.view)
     }
 
-    /// The native window's address, which keys it in the loop's registry.
+    /// `window` as the AppKit window it is, where one of this host opened it.
+    fn among(window: &dyn HostWindow) -> Option<&Self> {
+        let window: &dyn Any = window;
+        window.downcast_ref::<Self>()
+    }
+
+    /// The native window's address.
     fn native_key(&self) -> u64 {
         Retained::as_ptr(&self.ns_window).addr() as u64
     }
@@ -451,11 +458,11 @@ impl MacOSWindow {
         id: WindowId,
         opening: Opening,
         delivery: FollowedDelivery,
-        windows_map: WindowRegistry,
+        registry: WindowRegistry,
         windows: &MacOSWindows,
         view_hooks: ViewHooks,
     ) -> Result<UnshownWindow, OpenWindowError> {
-        Self::new_inner(mtm, id, opening, delivery, windows_map, windows, view_hooks)
+        Self::new_inner(mtm, id, opening, delivery, registry, windows, view_hooks)
     }
 
     /// Hand this window the platform's display registry, and read which display
@@ -543,7 +550,7 @@ impl MacOSWindow {
         id: WindowId,
         opening: Opening,
         delivery: FollowedDelivery,
-        windows_map: WindowRegistry,
+        registry: WindowRegistry,
         windows: &MacOSWindows,
         view_hooks: ViewHooks,
     ) -> Result<UnshownWindow, OpenWindowError> {
@@ -789,7 +796,7 @@ impl MacOSWindow {
                 frame: options.frame,
                 system_controls: None,
             }),
-            windows_map: Rc::clone(&windows_map),
+            registry: Rc::clone(&registry),
             delivery,
             closed,
             loop_control: OnceCell::new(),
@@ -888,7 +895,7 @@ impl UnshownWindow {
     /// and the delegate's `windowDidBecomeKey:` publishes its first snapshot
     /// and runs the application's handler, which by then reaches a window
     /// that names its display, wakes its loop and is in the window map.
-    fn show(self, owner: &MacOSLoop, shared: &MacOSWindows) -> Rc<MacOSWindow> {
+    fn show(self, owner: &MacOSLoop) -> Rc<MacOSWindow> {
         let Self {
             window,
             visible,
@@ -905,28 +912,20 @@ impl UnshownWindow {
         window.install_wake_pump(owner.wake_pump.downgrade_ticks());
         window.bind_displays(Arc::clone(&owner.displays));
 
-        // The map is the owner thread's, where the window is made.
+        // The registry is the owner thread's, where the window is made.
         let tracked: Rc<dyn HostWindow> = Rc::clone(&window) as _;
-        let inserted = window
-            .windows_map
-            .borrow_mut()
-            .insert(window.native_key(), tracked);
-        assert!(
-            inserted.is_none(),
-            "BUG: a new window's key is held by no open window (a window leaves the map before \
-             AppKit can reuse its address)"
-        );
-        shared
-            .by_id
-            .borrow_mut()
-            .insert(window.id, Rc::downgrade(&window));
-        let parent_window = owner_id.and_then(|id| shared.window_of(id));
+        owner
+            .windows
+            .add(window.id, tracked)
+            .map_err(drop)
+            .expect("BUG: a window's id is minted once");
+        let parent_window = owner_id.and_then(|id| owner.windows.get(id));
 
         // The rectangle the window returns to is what it has now, placed as
         // asked; then it is shown and enters the mode it opens in. A hidden
         // window enters it when it is first shown.
         window.state.borrow_mut().normal = window.outer_geometry();
-        if let Some(parent) = parent_window {
+        if let Some(parent) = parent_window.as_deref().and_then(MacOSWindow::among) {
             #[expect(
                 unsafe_code,
                 reason = "NSWindow::addChildWindow_ordered is unsafe in objc2-app-kit; called on the main thread with two live windows"
@@ -1378,10 +1377,7 @@ pub struct MacOSWindows {
     /// Issues the id of every window the platform opens, on the main thread
     /// that built the platform, never one twice: AppKit reuses the address
     /// of a released `NSWindow`, so an address is never an id.
-    ids: RefCell<WindowIdMint>,
-    /// Live windows by `WindowId` (weak so closed windows release cleanly),
-    /// used by `WindowOptions::owner` to attach child windows via AppKit.
-    by_id: RefCell<rustc_hash::FxHashMap<WindowId, std::rc::Weak<MacOSWindow>>>,
+    ids: WindowIdMint,
     /// Why the machine's display tells no window when its frames reached the
     /// screen, read once with the platform; `None` where it tells.
     presentation: Option<flui_platform::CapabilityAbsence>,
@@ -1393,22 +1389,9 @@ impl MacOSWindows {
     pub(crate) fn new(positions: WindowPositions<ContentViewRef>) -> Self {
         Self {
             positions,
-            ids: RefCell::new(WindowIdMint::new()),
-            by_id: RefCell::new(rustc_hash::FxHashMap::default()),
+            ids: WindowIdMint::new(),
             presentation: appkit_presentation(hypervisor_guest()),
         }
-    }
-
-    fn window_of(&self, id: WindowId) -> Option<Rc<MacOSWindow>> {
-        let found = self
-            .by_id
-            .borrow()
-            .get(&id)
-            .and_then(std::rc::Weak::upgrade);
-        if found.is_none() {
-            self.by_id.borrow_mut().remove(&id);
-        }
-        found
     }
 }
 
@@ -1473,7 +1456,7 @@ impl host::Window<MacOSLoop> for MacOSWindow {
         // turned into a point of the desktop.
         let opening = options.geometry()?;
         let (at, returns_to) = desktop_placement(owner.displays.as_ref(), &options);
-        let id = windows.ids.borrow_mut().next()?;
+        let id = windows.ids.next()?;
         let window = MacOSWindow::try_new(
             owner.main,
             id,
@@ -1493,7 +1476,7 @@ impl host::Window<MacOSLoop> for MacOSWindow {
             windows,
             owner.view_hooks,
         )?;
-        Ok(window.show(owner, windows))
+        Ok(window.show(owner))
     }
 
     fn capabilities(_: &MacOSLoop, windows: &MacOSWindows) -> WindowCapabilities {

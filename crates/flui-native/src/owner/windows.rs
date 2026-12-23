@@ -1238,11 +1238,11 @@ impl WindowsLoop {
         // Shared with every window this platform opens; without an owner
         // there are no windows, so the count never moves.
         let shares = self.owner_control.shares("run message loop").ok();
-        let frames = shares.as_ref().map(|shares| Rc::clone(&shares.frames));
+        let frames = shares.as_ref().map(|shares| shares.frames.clone());
         let preferences = shares.map(|shares| shares.preferences);
         let wake = Arc::clone(&self.owner_control.wake);
         let wait = DeadlineWait::new();
-        let frame_count = || frames.as_ref().map_or(0, |frames| frames.get());
+        let frame_count = || frames.as_ref().map_or(0, FrameCount::get);
 
         // SAFETY: `msg` is a stack-local, default-initialized `MSG` that
         // outlives every call here. `&raw mut msg` is the only pointer

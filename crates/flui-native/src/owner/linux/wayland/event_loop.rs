@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -31,14 +31,16 @@ use web_time::Instant;
 
 use super::PointerOffer;
 use super::activation::{ActivationToken, LAUNCH_TOKEN_VARIABLE, launch_token};
-use super::wait::{BeforePoll, Flush, LoopTurn, before_poll, deadline_wake, poll_timeout};
+use super::wait::{
+    BeforePoll, Flush, FrameHold, LoopTurn, before_poll, deadline_wake, poll_timeout,
+};
 use crate::error::PlatformError;
 use crate::executor::NativeExecutor;
 use crate::host;
 use crate::owner::app_delivery::AppDelivery;
 use crate::owner::call_point::Called;
 use crate::owner::linux::single_instance::FirstInstance;
-use crate::owner::linux::{LinuxNotices, LinuxPreferences, PortalSlot, SessionLoop};
+use crate::owner::linux::{LinuxNotices, LinuxPreferences, PortalSlot, SessionLoop, earlier};
 use crate::owner::notices::{LifecycleHooks, NoticeChannel};
 use crate::owner::panic_boundary::contain_owner_callback;
 use crate::owner::signal::{OwnerSignal, OwnerTurnSlot};
@@ -149,7 +151,7 @@ pub(crate) struct WindowSeed {
     pub(crate) notices: Rc<dyn NoticeChannel>,
     /// The loop's frame count, which the window's handler counts into
     /// each frame it produces.
-    pub(crate) frames: Arc<AtomicU64>,
+    pub(crate) frames: FrameCount,
     /// The seats' input, which the window joins as it opens and leaves
     /// as it closes, and which shows its cursor.
     pub(crate) input: Rc<dyn WaylandInput>,
@@ -445,7 +447,7 @@ impl WaylandLoop {
             turn: Rc::clone(&self.turn),
             waker: Arc::downgrade(&self.waker),
             notices: Rc::clone(&self.notices),
-            frames: self.frames.counter(),
+            frames: self.frames.clone(),
             input: Rc::clone(&self.input),
             drag: Rc::clone(&self.drag),
             executor: self.executor.clone(),
@@ -632,8 +634,10 @@ impl WaylandLoop {
         // The drags the devices recorded reach their windows, and each
         // drag's source is answered, with no lock of the loop held.
         failure.contain(|| self.drag.deliver());
-        for window in self.windows.values() {
-            failure.contain(|| window.settle());
+        for window in self.windows.walk() {
+            // The handle goes inside the containment: it is the last one of a
+            // window its handler closed, which lets go of the handler.
+            failure.contain(move || window.settle());
         }
         failure.resume();
         // A due turn deadline is the owner's turn below, window or not,
@@ -648,23 +652,22 @@ impl WaylandLoop {
             return Ok(true);
         }
         let now = Instant::now();
-        let windows = self.windows.values();
         let due = self.deadline.borrow_mut().take_due(now, self.frames.get());
-        if due {
-            for window in &windows {
-                window.request_frame();
-            }
-        }
-        let frame_due = windows.iter().any(|window| window.frame_due());
-        let frame_wait = windows
-            .iter()
-            .filter_map(|window| window.frame_wait())
-            .min();
-        let mode_due = windows.iter().filter_map(|window| window.mode_due()).min();
+        let mut frame_due = false;
+        let mut frame_wait: Option<Instant> = None;
+        let mut mode_due: Option<Instant> = None;
         // The wake deadline is served by the windows' frames: the loop
         // wakes for it once one of them can take a frame.
-        let first_release = windows.iter().map(|window| window.frame_hold()).min();
-        drop(windows);
+        let mut first_release: Option<FrameHold> = None;
+        for window in self.windows.walk() {
+            if due {
+                window.request_frame();
+            }
+            frame_due |= window.frame_due();
+            frame_wait = earlier(frame_wait, window.frame_wait());
+            mode_due = earlier(mode_due, window.mode_due());
+            first_release = earlier(first_release, Some(window.frame_hold()));
+        }
         // A loop that stopped accepting work asks for no deadline, as the
         // X11 and Win32 loops do.
         let answer = if self.signal.accepting() {
@@ -863,7 +866,7 @@ impl WaylandLoop {
     /// before its handler is released.
     fn finish(&self, mut failure: FirstPanic) {
         self.stop_sources();
-        for window in self.windows.values() {
+        for window in self.windows.walk() {
             window.release();
         }
         self.input.release();
@@ -1108,11 +1111,7 @@ mod tests {
         let issue = || table.issue().expect("the table issues an id");
         let (first, second, third) = (issue(), issue(), issue());
         assert!(
-            table
-                .windows
-                .borrow_mut()
-                .insert(first, Rc::new(Idle))
-                .is_none(),
+            table.windows.add(first, Rc::new(Idle)).is_ok(),
             "a window held before"
         );
         assert!(

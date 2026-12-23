@@ -98,16 +98,7 @@ pub(crate) mod linux;
 #[cfg(any(test, windows))]
 pub(crate) mod modal_pace;
 pub(crate) mod notices;
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(native_loop, test))]
 pub(crate) mod opened;
 // The rules by which the Win32 loop and its windows reach a window's context
 // across threads: pure, so `test` compiles them on every host. Beside the
@@ -137,16 +128,11 @@ pub(crate) mod wake_deadline;
 ))]
 pub(crate) mod watch;
 pub(crate) mod window_delivery;
+#[cfg(any(windows, x11_host, wayland_host, target_os = "macos", test))]
+pub(crate) mod window_roster;
 // Every native host keeps a source; the headless host keeps none, so a Linux
 // build without a Linux host has no loop to keep one.
-#[cfg(any(
-    windows,
-    target_os = "android",
-    target_os = "macos",
-    target_os = "ios",
-    target_arch = "wasm32",
-    linux_host
-))]
+#[cfg(native_loop)]
 pub(crate) mod sources;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod web;

@@ -26,6 +26,7 @@ use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 use super::{NativeFate, WindowDelivery};
 use crate::input::assembly::{DeviceRegistry, NativeDevice};
 use crate::owner::frame_timing::frame_request_now;
+use crate::owner::wake_deadline::FrameCount;
 
 fn ime() -> PlatformInput {
     PlatformInput::Ime(ImeEvent::Enabled)
@@ -596,13 +597,13 @@ fn closed_is_the_last_call_and_the_window_lets_go() {
 /// when it declined or no handler took it.
 fn a_frame_counts_when_the_handler_runs() {
     let handler = RecordingWindowHandler::new();
-    let frames = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let frames = FrameCount::default();
     let delivery = WindowDelivery::counting_frames(
         handler.clone(),
         InputCapabilities::UNAVAILABLE,
-        Arc::clone(&frames),
+        frames.clone(),
     );
-    let counted = || frames.load(std::sync::atomic::Ordering::Relaxed);
+    let counted = || frames.get();
     delivery.dispatch_frame(FrameRequest::new(EventTime::from_nanos(1)));
     assert_eq!(counted(), 0, "a declined frame serviced nothing");
     handler.react_to_frame(|_| {});
@@ -633,15 +634,15 @@ fn a_failed_frame_counts_and_does_not_unwind() {
         fn surface_changed(&self, _: SurfaceChange) {}
         fn back_requested(&self) {}
     }
-    let frames = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let frames = FrameCount::default();
     let delivery = WindowDelivery::counting_frames(
         Rc::new(FailedFrames),
         InputCapabilities::UNAVAILABLE,
-        Arc::clone(&frames),
+        frames.clone(),
     );
     delivery.dispatch_frame(FrameRequest::new(EventTime::from_nanos(1)));
     assert_eq!(
-        frames.load(std::sync::atomic::Ordering::Relaxed),
+        frames.get(),
         1,
         "a failed frame had its chance at what was due"
     );

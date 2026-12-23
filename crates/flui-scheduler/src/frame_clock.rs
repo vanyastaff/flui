@@ -121,8 +121,8 @@ bitflags::bitflags! {
         /// A registered, running [`AnimationController`](https://docs.rs/flui-animation)
         /// (or another vsync-ticked consumer) wants the next frame.
         const ANIMATION = 1 << 1;
-        /// The host platform asked for a frame directly (a compositor-paced
-        /// `RedrawRequested`, or an explicit embedder request) with no
+        /// The host platform asked for a frame directly (one its compositor
+        /// paces, or an explicit embedder request) with no
         /// framework-side dirty state of its own.
         const HOST = 1 << 2;
         /// Accepted presentation callbacks need a coherent completion epoch,
@@ -559,9 +559,9 @@ impl FrameClock {
     }
 
     // ------------------------------------------------------------------
-    // Compositor pacing feedback — a caller that owns an actual display
+    // Compositor pacing feedback: a caller that owns an actual display
     // surface feeds this clock the instants a compositor-paced signal (a
-    // Wayland frame callback delivering `RedrawRequested`, for instance)
+    // Wayland frame callback, for instance)
     // arrived. Bookkeeping ONLY: this clock never reaches out to read a
     // display's refresh rate itself, and recording a tick NEVER marks
     // demand — a tick fires on every production pump on the desktop

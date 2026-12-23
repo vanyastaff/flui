@@ -27,14 +27,7 @@
 pub(crate) mod android;
 #[cfg(any(target_os = "macos", target_os = "ios", test))]
 pub(crate) mod apple;
-#[cfg(any(
-    target_os = "windows",
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    linux_host
-))]
+#[cfg(native_loop)]
 mod bridge;
 pub(crate) mod headless;
 #[cfg(linux_host)]

@@ -37,8 +37,8 @@ use crate::input::event_timestamp_ns;
 use crate::input::linux::xkb::{Keyboard, KeymapSource, core_mask_modifiers};
 use crate::owner::layout_callback::LayoutCallback;
 use crate::owner::linux::x11::{
-    ForwardedKey, InputTarget, KeyTypist, LoopInput, LoopText, PointerRun, WindowRef,
-    X11Connection, X11Key,
+    ForwardedKey, Heard, InputTarget, KeyTypist, LoopInput, LoopText, WindowRef, X11Connection,
+    X11Key,
 };
 
 use crate::owner::window_delivery::WindowDelivery;
@@ -652,7 +652,7 @@ impl X11Input {
 
     /// What a pointer's motion over `window` delivers: `last`, and the
     /// motions `passed` it came through in the same turn (the rest of
-    /// its [`PointerRun`]), as one move.
+    /// its [`Heard`]), as one move.
     fn pointer_motions(
         &self,
         window: xproto::Window,
@@ -1314,8 +1314,8 @@ impl LoopInput for X11Input {
         true
     }
 
-    fn motions(&self, run: &PointerRun) -> bool {
-        let Some((window, last)) = copied_event(run.last()) else {
+    fn motions(&self, run: &Heard<'_>) -> bool {
+        let Some((window, last)) = copied_event(run.event()) else {
             return false;
         };
         // A run is one pointer's over one window: held in place, it is

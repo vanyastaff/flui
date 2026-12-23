@@ -80,7 +80,7 @@ pub(crate) struct OwnerControlContext {
     signal: Arc<OwnerSignal>,
     app_hooks: Rc<RefCell<super::AppHooks>>,
     turn: Rc<OwnerTurnSlot>,
-    frames: Rc<FrameCount>,
+    frames: FrameCount,
     preferences: Rc<dyn OwnerPreferences>,
     /// The hidden top-level window that hears the system's broadcasts and
     /// tells the host's subscribers. Declared after the preference source,
@@ -243,7 +243,7 @@ pub(crate) struct OwnerShares {
     /// Where the owner-turn callback waits between turns.
     pub(crate) turn: Rc<OwnerTurnSlot>,
     /// Frame callbacks dispatched by every window this platform opens.
-    pub(crate) frames: Rc<FrameCount>,
+    pub(crate) frames: FrameCount,
     /// The system preference source the host's table built.
     pub(crate) preferences: Rc<dyn OwnerPreferences>,
     /// The lifecycle the host's table built: the system events the receiver
@@ -513,13 +513,13 @@ impl OwnerControl {
         })?;
         let owner_hooks: Rc<[Rc<dyn OwnerMessages>]> = owner_hooks.into();
         let queue_knock = modal_loops.wake().clone();
-        let frames = Rc::new(FrameCount::default());
+        let frames = FrameCount::default();
         let context = Box::new(OwnerControlContext {
             identity,
             signal: Arc::clone(&signal),
             app_hooks: Rc::clone(&app_hooks),
             turn: Rc::new(OwnerTurnSlot::default()),
-            frames: Rc::clone(&frames),
+            frames: frames.clone(),
             preferences,
             broadcasts,
             lifecycle,
@@ -689,7 +689,7 @@ impl OwnerGate {
                 Ok(OwnerShares {
                     app_hooks: Rc::clone(&context.app_hooks),
                     turn: Rc::clone(&context.turn),
-                    frames: Rc::clone(&context.frames),
+                    frames: context.frames.clone(),
                     preferences: Rc::clone(&context.preferences),
                     lifecycle: Rc::clone(&context.lifecycle),
                     window_hooks: Rc::clone(&context.window_hooks),

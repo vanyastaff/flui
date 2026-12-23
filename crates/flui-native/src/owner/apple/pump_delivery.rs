@@ -13,12 +13,11 @@
 //! unseen. A look is one owner-queue post, coalesced with any already queued.
 
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
 
 use flui_platform::WindowHandler;
 use flui_platform::input::capabilities::InputCapabilities;
 
+use crate::owner::wake_deadline::FrameCount;
 use crate::owner::window_delivery::WindowDelivery;
 
 /// An AppKit window's delivery that reports to the wake pump: the only form
@@ -41,7 +40,7 @@ impl FollowedDelivery {
 pub(crate) fn window_delivery(
     handler: Rc<dyn WindowHandler>,
     capabilities: InputCapabilities,
-    frames: Arc<AtomicU64>,
+    frames: FrameCount,
     look: impl Fn() + 'static,
 ) -> FollowedDelivery {
     FollowedDelivery(
@@ -53,14 +52,13 @@ pub(crate) fn window_delivery(
 mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     use flui_platform::input::capabilities::InputCapabilities;
     use flui_platform::{DispatchEventResult, EventTime, FrameRequest, ImeEvent, PlatformInput};
     use flui_testing::window_handler::RecordingWindowHandler;
 
     use super::window_delivery;
+    use crate::owner::wake_deadline::FrameCount;
 
     /// What reaches the pump from a window's runs: a frame that ran raises
     /// the pump's count, so the deadline it was asked for can be armed again,
@@ -73,14 +71,14 @@ mod tests {
     #[test]
     fn each_window_run_asks_the_pump_for_a_look() {
         let handler = RecordingWindowHandler::new();
-        let frames = Arc::new(AtomicU64::new(0));
+        let frames = FrameCount::default();
         let looks = Rc::new(Cell::new(0_u32));
         let counted = Rc::clone(&looks);
         let delivery = Rc::new(
             window_delivery(
                 handler.clone(),
                 InputCapabilities::UNAVAILABLE,
-                Arc::clone(&frames),
+                frames.clone(),
                 move || counted.set(counted.get() + 1),
             )
             .into_inner(),
@@ -105,11 +103,7 @@ mod tests {
 
         handler.react_to_frame(|_| {});
         delivery.dispatch_frame(FrameRequest::new(EventTime::from_nanos(1)));
-        assert_eq!(
-            frames.load(Ordering::Relaxed),
-            1,
-            "a frame that ran is counted"
-        );
+        assert_eq!(frames.get(), 1, "a frame that ran is counted");
         assert_eq!(looks.get(), 3, "and followed by a look");
     }
 }

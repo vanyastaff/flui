@@ -38,15 +38,7 @@ pub(crate) mod locales;
     test
 ))]
 pub(crate) mod read;
-#[cfg(any(
-    target_arch = "wasm32",
-    windows,
-    linux_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    test
-))]
+#[cfg(any(native_loop, test))]
 pub(crate) mod regional;
 #[cfg(any(
     target_arch = "wasm32",

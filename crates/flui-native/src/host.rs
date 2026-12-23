@@ -67,15 +67,7 @@ pub(crate) use clipboard::{ClearDecision, ExpiringRecord};
 pub use clipboard::{
     ExpiredClear, ExpiredEntry, MemoryClipboard, NativeClipboard, NativePrimarySelection,
 };
-#[cfg(any(
-    windows,
-    target_os = "android",
-    target_os = "macos",
-    target_os = "ios",
-    target_arch = "wasm32",
-    wayland_host,
-    x11_host,
-))]
+#[cfg(native_loop)]
 pub(crate) use clipboard::{admit_text, host_text};
 #[cfg(any(
     windows,
