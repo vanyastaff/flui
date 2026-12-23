@@ -6,22 +6,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_foundation::sync::CrossThreadMutex;
-use flui_interaction::focus::KeyEventResult;
+use flui_interaction::focus::{FocusNode, KeyEventResult};
 use flui_protocol::method::{self, Method, WindowMethod};
 use flui_protocol::{
     act::ActOutcome, act::ActParams, input::InputPath, input::InputPolicy, input::PressKeysParams,
-    input::ScrollUntilVisibleParams, input::TapParams, locator::Locator, locator::Target,
-    session::ClientRole, snapshot::Snapshot, trail::Trail, trail::TrailEntry, trail::TrailKind,
-    wire::ActionName,
+    input::ScrollUntilVisibleParams, input::TapParams, input::TypeTextParams, locator::Locator,
+    locator::Target, session::ClientRole, snapshot::Snapshot, trail::Trail, trail::TrailEntry,
+    trail::TrailKind, wire::ActionName,
 };
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::Signal;
 use flui_view::dev_agent::{AgentWindow, DevAgentHook, WindowLease};
 use flui_view::prelude::*;
 use flui_widgets::{
-    ActivateIntent, Alternative, Column, Focus, GestureAlternatives, GestureCommand,
+    ActivateIntent, Alternative, Column, EditableText, Focus, GestureAlternatives, GestureCommand,
     GestureDetector, ListView, MenuPresenter, MenuSpec, RawButton, SizedBox, SwipeAction,
-    SwipeActions, SwipeAlternative, Text,
+    SwipeActions, SwipeAlternative, Text, TextEditingController,
 };
 
 /// Buttons, a label and a field whose handlers' lines the tests look up by the comments on them.
@@ -117,7 +117,8 @@ impl Shown {
     fn of(root: &(impl View + Clone + 'static)) -> Self {
         let windows = Arc::new(CrossThreadMutex::new(None));
         let mut agent = HeadlessDevAgent::attach(Windows(Arc::clone(&windows)));
-        let mut host = HeadlessHost::new(HeadlessWindow::new(200, 400)).with_dev_agent(&mut agent);
+        let mut host = HeadlessHost::new(HeadlessWindow::new(200, 400).with_text_input())
+            .with_dev_agent(&mut agent);
         host.attach(root).expect("mount");
         let _ = host.pump(Duration::from_millis(16));
         let window = windows.lock().take().expect("the agent has its window");
@@ -249,6 +250,29 @@ fn a_key_somebody_takes_says_so() {
         let entry = (TrailKind::Handler, line_of(tag));
         assert!(ran.contains(&entry), "{tag}: {trail:?}");
     }
+}
+
+/// Text typed into a field that had no focus: the act that types answers for the focus it moved and
+/// for the field's own callback, in that order.
+#[test]
+fn typing_answers_with_what_the_focus_and_the_text_ran() {
+    let field = EditableText::new(
+        TextEditingController::new(),
+        FocusNode::with_debug_label("typed"),
+    )
+    .semantic_label("Note")
+    .on_changed(|_ctx, _text| {}); // changed
+    let row = Focus::new(SizedBox::new(200.0, 30.0).child(field)).on_focus_change(|_ctx, _on| {}); // entered
+    let mut shown = Shown::of(&row.into_view().boxed());
+    let typed = TypeTextParams::new(named("Note"), "ab");
+    let trail = shown.act::<method::ElementTypeText>(typed);
+    let ran = lines(&trail);
+    let at = |tag| {
+        let entry = (TrailKind::Handler, line_of(tag));
+        ran.iter().position(|ran| *ran == entry)
+    };
+    let (entered, changed) = (at("entered"), at("changed"));
+    assert!(entered.is_some() && entered < changed, "{trail:?}");
 }
 
 /// One tap of a double tap runs nothing yet, so its answer says that a gesture waits and not that
