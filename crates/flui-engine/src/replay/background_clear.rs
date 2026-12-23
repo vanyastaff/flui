@@ -9,26 +9,15 @@
 //! needs dual-source blending. For a damage rect whose first pass draws at
 //! one sample or draws nothing, the clear draws into the retained image in
 //! place in a one-sample pass before that rect's items
-//! (`GpuReplay::draw_background_clear_for_rect`, ADR-0464 §4); a damage rect
+//! (`ReplayContext::clear_waiting_rect`, ADR-0464 §4); a damage rect
 //! whose first pass opens at four samples clears its rect-sized attachment
 //! directly without opening a one-sample clear pass (ADR-0454 §3).
 
-use std::sync::Arc;
-
 use crate::{
-    device::{
-        RenderTarget,
-        encoder::{CountedPass, FrameEncoder},
-        samples::Samples,
-    },
-    pixel_space::{AttachmentOrigin, TexelRect},
-    record::command_ir::BackgroundClearOp,
-    replay::GpuReplay,
-    replay::pipeline_set::PipelineSet,
-    resources::{
-        GpuResources,
-        uniform_pool::{DynamicUniformBinding, RingBlock},
-    },
+    device::{RenderTarget, samples::Samples},
+    pixel_space::AttachmentOrigin,
+    replay::ReplayContext,
+    resources::uniform_pool::RingBlock,
 };
 
 /// The clear's pipeline for one content format, and its bind group layout.
@@ -59,12 +48,7 @@ impl BackgroundClearPipeline {
                 count: None,
             }],
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Background Clear Shader"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(
-                crate::shaders::BACKGROUND_CLEAR,
-            )),
-        });
+        let shader = gpu.shader_module("Background Clear Shader", crate::shaders::BACKGROUND_CLEAR);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Background Clear Pipeline Layout"),
             bind_group_layouts: &[Some(&layout)],
@@ -104,126 +88,50 @@ impl BackgroundClearPipeline {
     }
 }
 
-/// A frame's clears, ready to draw in their pass: the pipeline and, per
-/// clear, its scissor in attachment texels and the bind group of its colour.
-/// Prepared before the pass opens, since a colour's uniform is allocated
-/// outside any pass.
-pub(crate) struct PreparedClears {
-    pipeline: Option<wgpu::RenderPipeline>,
-    draws: Vec<(TexelRect, DynamicUniformBinding)>,
-}
-
-impl PreparedClears {
-    /// No clear to draw.
-    pub(crate) const NONE: Self = Self {
-        pipeline: None,
-        draws: Vec::new(),
-    };
-
-    /// Draws every clear into `pass`, each a triangle over the attachment
-    /// under its own scissor, after whatever the pass drew before.
-    pub(crate) fn draw(&self, pass: &mut CountedPass<'_>) {
-        let Some(pipeline) = &self.pipeline else {
-            return;
+impl ReplayContext<'_> {
+    /// Clears the damage rect that still waits for its clear, in a
+    /// one-sample pass that loads the rest of `target`'s image, and answers
+    /// whether one waited. Called before a pass that loads the rect: one that
+    /// opens at four samples over it clears it itself (ADR-0464 §4). Opens no
+    /// pass when the rect misses the image.
+    pub(super) fn clear_waiting_rect(&mut self, target: RenderTarget<'_>) -> bool {
+        let Some(waiting) = self
+            .partial_rect
+            .as_deref_mut()
+            .filter(|partial| partial.needs_clear)
+        else {
+            return false;
         };
-        pass.set_pipeline(pipeline);
-        for (scissor, binding) in &self.draws {
-            binding.bind(0, pass);
-            pass.set_scissor(*scissor);
-            pass.draw(0..3, 0..1);
-        }
-    }
-}
-
-impl GpuReplay {
-    /// Draws one damage rect's background clear into `target`'s image in a
-    /// one-sample pass that loads it: called only for a damage rect whose first
-    /// pass draws at one sample or draws nothing (ADR-0464 §4).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "device, pipelines, resources and encoder are independent borrows of the frame's state that the painter holds apart"
-    )]
-    pub(crate) fn draw_background_clear_for_rect(
-        &mut self,
-        device: &Arc<wgpu::Device>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        size: (u32, u32),
-        encoder: &mut FrameEncoder,
-        target: RenderTarget<'_>,
-        rect: flui_layer::DamageRect,
-        clear: crate::device::clear::ClearColor,
-    ) {
-        let op = BackgroundClearOp {
-            scissor: Some(crate::pixel_space::RootRect::new(
-                i64::from(rect.left()),
-                i64::from(rect.top()),
-                rect.right().saturating_sub(rect.left()),
-                rect.bottom().saturating_sub(rect.top()),
-            )),
-            color: clear.rgba(),
+        waiting.needs_clear = false;
+        let (rect, clear) = (waiting.rect, waiting.clear);
+        let rect = crate::pixel_space::RootRect::new(
+            i64::from(rect.left()),
+            i64::from(rect.top()),
+            rect.right().saturating_sub(rect.left()),
+            rect.bottom().saturating_sub(rect.top()),
+        );
+        let Some(scissor) =
+            super::flush::scissor_texels(Some(rect), self.viewport_size, AttachmentOrigin::ROOT)
+        else {
+            return true;
         };
-        self.draw_background_clears(device, pipelines, resources, size, encoder, target, &[op]);
-    }
-
-    /// Draws `clears` into `target`'s image, of `size`, in a one-sample pass
-    /// of their own that loads it: the first pass of a partial frame, before
-    /// any item. Opens no pass when every clear misses the image.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "device, pipelines, resources and encoder are independent borrows of the frame's state that the painter holds apart"
-    )]
-    pub(crate) fn draw_background_clears(
-        &mut self,
-        device: &Arc<wgpu::Device>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        size: (u32, u32),
-        encoder: &mut FrameEncoder,
-        target: RenderTarget<'_>,
-        clears: &[BackgroundClearOp],
-    ) {
-        let origin = std::mem::replace(&mut self.attachment_origin, AttachmentOrigin::ROOT);
-        let prepared = self.prepare_background_clears(device, pipelines, resources, size, clears);
-        self.attachment_origin = origin;
-        if prepared.pipeline.is_none() {
-            return;
-        }
-        let mut pass =
-            target.begin_single_sample_pass(encoder, "FLUI Background Clear", wgpu::LoadOp::Load);
-        prepared.draw(&mut pass);
-    }
-
-    /// Prepares `clears` for an attachment of `size` at the replay's
-    /// attachment origin: a clear whose scissor misses the attachment is
-    /// dropped, and the pipeline is taken from `pipelines` only when one is
-    /// drawn.
-    pub(crate) fn prepare_background_clears(
-        &self,
-        device: &wgpu::Device,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        size: (u32, u32),
-        clears: &[BackgroundClearOp],
-    ) -> PreparedClears {
-        let mut prepared = PreparedClears::NONE;
-        for clear in clears {
-            let Some(scissor) =
-                super::flush::scissor_texels(clear.scissor, size, self.attachment_origin)
-            else {
-                continue;
-            };
-            let pipeline = pipelines.background_clear(device);
-            let binding = resources.uniform_pool_mut().alloc_block(
-                RingBlock::BackgroundClear,
-                bytemuck::bytes_of(&clear.color),
-                &pipeline.layout,
-            );
-            prepared
-                .pipeline
-                .get_or_insert_with(|| pipeline.pipeline.clone());
-            prepared.draws.push((scissor, binding));
-        }
-        prepared
+        let clear_pipeline = self.pipelines.background_clear(self.device);
+        // The colour's uniform is allocated outside any pass.
+        let binding = self.resources.uniform_pool_mut().alloc_block(
+            RingBlock::BackgroundClear,
+            bytemuck::bytes_of(&clear.rgba()),
+            &clear_pipeline.layout,
+        );
+        let mut pass = target.begin_single_sample_pass(
+            self.encoder,
+            "FLUI Background Clear",
+            wgpu::LoadOp::Load,
+        );
+        pass.set_pipeline(&clear_pipeline.pipeline);
+        binding.bind(0, &mut pass);
+        pass.set_scissor(scissor);
+        // One triangle over the attachment.
+        pass.draw(0..3, 0..1);
+        true
     }
 }

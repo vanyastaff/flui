@@ -13,6 +13,8 @@
 //! `wgpu::PipelineCache` is the driver's compiled-pipeline cache that
 //! `pipelines/store.rs` keeps between runs.
 
+use std::borrow::Cow;
+
 use rustc_hash::FxHashMap;
 
 use flui_painting::paint::{BlendMode, CoverageClass};
@@ -355,48 +357,63 @@ pub(crate) fn coverage_blend_state_for(mode: BlendMode) -> wgpu::BlendState {
 /// `override_constant_names_match_their_shaders` pins the two together.
 const DESTINATION_ALPHA_SCALE_OVERRIDE: &str = "destination_alpha_scale";
 
-/// The shader assembly a blend mode must be drawn with, and the blend state and
-/// override constants that must accompany it.
-///
-/// Generic over how the caller holds a shader — a [`wgpu::ShaderModule`] the
-/// cache compiled up front, or the `&'static str` source a lazily-built
-/// pipeline still has to compile — because the DECISION is the same for both
-/// and only the representation differs.
 const DESTINATION_ALPHA_SCALE_ZERO: &[(&str, f64)] = &[(DESTINATION_ALPHA_SCALE_OVERRIDE, 0.0)];
 const DESTINATION_ALPHA_SCALE_ONE: &[(&str, f64)] = &[(DESTINATION_ALPHA_SCALE_OVERRIDE, 1.0)];
 
-pub(crate) struct CoverageBlendSelection<S> {
-    /// The assembly to build the pipeline from.
-    pub(crate) shader: S,
-    /// The blend state that assembly's output is valid for.
-    pub(crate) blend_state: wgpu::BlendState,
-    /// Pipeline-override constants the assembly reads, empty for the folded one.
+/// The shader assembly a pipeline of one [`BlendKey`] is built from, with the
+/// blend state and the override constants its output is valid for: three
+/// parts of one decision, since a pipeline that mixes them draws wrong and
+/// still validates.
+///
+/// The assemblies emit premultiplied alpha, so a blended pipeline takes the
+/// premultiplied Porter-Duff factors of its mode. A mode whose destination
+/// factor cannot absorb `1 - coverage` takes the second-source assembly and
+/// the `OneMinusSrc1` factors instead, so a partially covered fragment
+/// feathers the blend. Where the device has no second source, ordered replay
+/// isolates fractional coverage before such a pipeline is selected, and the
+/// folded factors remain exact for binary coverage. Fractional `Plus` is
+/// isolated on either device.
+pub(crate) struct BlendAssembly {
+    pub(crate) wgsl: Cow<'static, str>,
+    /// `None` draws without blending.
+    pub(crate) blend_state: Option<wgpu::BlendState>,
     pub(crate) constants: &'static [(&'static str, f64)],
 }
 
-/// Pick the assembly, blend state, and constants for `mode`.
-pub(crate) fn select_coverage_blend<S>(
-    mode: BlendMode,
-    folded: S,
-    second_source: Option<S>,
-) -> CoverageBlendSelection<S> {
-    match destination_alpha_scale_for(mode).zip(second_source) {
-        Some((destination_alpha_scale, shader)) => CoverageBlendSelection {
-            shader,
-            blend_state: coverage_blend_state_for(mode),
-            constants: if destination_alpha_scale == 0.0 {
-                DESTINATION_ALPHA_SCALE_ZERO
-            } else {
-                DESTINATION_ALPHA_SCALE_ONE
+impl BlendAssembly {
+    /// The assembly of `sources` for `blend`, on a device that has a second
+    /// blend source ([`folds_porter_duff`]) or not.
+    pub(crate) fn of(blend: BlendKey, sources: &CoverageShaderSources, folds: bool) -> Self {
+        match blend {
+            BlendKey::Opaque => Self {
+                wgsl: Cow::Borrowed(sources.folded),
+                blend_state: None,
+                constants: &[],
             },
-        },
-        None => CoverageBlendSelection {
-            shader: folded,
-            blend_state: blend_state_for(mode).expect(
-                "BUG: an advanced mode diverts to an isolated composite before a pipeline is selected",
-            ),
-            constants: &[],
-        },
+            BlendKey::Folded => Self {
+                wgsl: Cow::Owned(sources.folded_modes()),
+                blend_state: Some(folded_blend_state()),
+                constants: &[],
+            },
+            BlendKey::Fixed(mode) => match destination_alpha_scale_for(mode) {
+                Some(destination_alpha_scale) if folds => Self {
+                    wgsl: Cow::Borrowed(sources.second_source),
+                    blend_state: Some(coverage_blend_state_for(mode)),
+                    constants: if destination_alpha_scale == 0.0 {
+                        DESTINATION_ALPHA_SCALE_ZERO
+                    } else {
+                        DESTINATION_ALPHA_SCALE_ONE
+                    },
+                },
+                _ => Self {
+                    wgsl: Cow::Borrowed(sources.folded),
+                    blend_state: Some(blend_state_for(mode).expect(
+                        "BUG: an advanced mode diverts to an isolated composite before a pipeline is selected",
+                    )),
+                    constants: &[],
+                },
+            },
+        }
     }
 }
 
@@ -421,29 +438,19 @@ pub(crate) struct PipelineVariants {
     /// Pipelines created so far, by the blend, sample count, and depth mode
     /// they were built for.
     cache: FxHashMap<(BlendKey, Samples, PassDepth), RenderPipeline>,
-    /// The assembly of [`BlendKey::Folded`], compiled with the first
-    /// folded pipeline; `None` on a device that does not fold.
-    folded_modes_shader: Option<wgpu::ShaderModule>,
+    /// The assemblies of the shape shader, compiled as pipelines ask for them.
     shader_sources: CoverageShaderSources,
+    /// Whether the device has a second blend source ([`folds_porter_duff`]):
+    /// [`FOLDED_MODES`] then share one pipeline, and a mode that cannot
+    /// absorb `1 - coverage` takes the second-source assembly. Without it,
+    /// partial coverage under such a mode uses the portable isolation
+    /// pipeline rather than this cache.
+    folds: bool,
     // Isolation has no blend state and draws into single-sample scratch,
     // indexed by `StrokeDepth::index()` (`Absent` depth-free, `Present`
     // single-coverage `Depth16Unorm`).
     isolation: [Option<RenderPipeline>; 2],
-    isolation_shader: Option<wgpu::ShaderModule>,
-    isolation_source: &'static str,
     isolation_bind_group_layout: wgpu::BindGroupLayout,
-
-    /// Shader module folding clip coverage into the source alpha. Used by every
-    /// pipeline whose blend mode absorbs `1 - coverage` anyway, and by every
-    /// pipeline at all when [`Self::second_source_shader`] is `None`.
-    shader: wgpu::ShaderModule,
-
-    /// Shader module emitting clip coverage as a second blend source.
-    ///
-    /// `None` when the device lacks [`wgpu::Features::DUAL_SOURCE_BLENDING`],
-    /// in which case destination-sensitive partial coverage uses the portable
-    /// isolation pipeline rather than this direct fixed-function cache.
-    second_source_shader: Option<wgpu::ShaderModule>,
 
     /// Surface format
     format: wgpu::TextureFormat,
@@ -478,21 +485,6 @@ impl PipelineVariants {
         viewport_bind_group_layout: wgpu::BindGroupLayout,
     ) -> Self {
         let device = gpu.device();
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Shape Shader"),
-            source: wgpu::ShaderSource::Wgsl(shader_sources.folded.into()),
-        });
-
-        let second_source_shader = device
-            .features()
-            .contains(wgpu::Features::DUAL_SOURCE_BLENDING)
-            .then(|| {
-                device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Shape Shader (coverage as second blend source)"),
-                    source: wgpu::ShaderSource::Wgsl(shader_sources.second_source.into()),
-                })
-            });
-
         let clip_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Tessellated Clip Bind Group Layout"),
@@ -510,36 +502,19 @@ impl PipelineVariants {
                     count: None,
                 }],
             });
-
-        let can_isolate = validate_portable_coverage_limits(device, format).is_ok();
-        let isolation_shader = can_isolate.then(|| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Shape isolation shader"),
-                source: wgpu::ShaderSource::Wgsl(shader_sources.isolation.into()),
-            })
-        });
-
-        let mut variants = Self {
-            geometry: ShapeGeometry::Baked,
-            cache: FxHashMap::with_capacity_and_hasher(16, rustc_hash::FxBuildHasher),
-            folded_modes_shader: None,
+        let mut variants = Self::without_pipelines(
+            device,
+            ShapeGeometry::Baked,
             shader_sources,
-            isolation: [None, None],
-            isolation_shader,
-            isolation_source: shader_sources.isolation,
-            isolation_bind_group_layout: create_isolation_bind_group_layout(device),
-            shader,
-            second_source_shader,
             format,
             viewport_bind_group_layout,
             clip_bind_group_layout,
-        };
+        );
 
-        // Pre-warm the opaque and SrcOver one-sample variants from the
-        // pre-compiled ShaderModules. The context's worker builds the other
-        // Porter-Duff modes and the four-sample twins (ADR-0456 §6, ADR-0454
-        // §1); a painter that no worker served builds one on the frame that
-        // first draws with it.
+        // Pre-warm the opaque and SrcOver one-sample variants. The context's
+        // worker builds the other Porter-Duff modes and the four-sample twins
+        // (ADR-0456 §6, ADR-0454 §1); a painter that no worker served builds
+        // one on the frame that first draws with it.
         for key in [
             PipelineKey::opaque(),
             PipelineKey::with_blend(BlendMode::SrcOver),
@@ -564,50 +539,35 @@ impl PipelineVariants {
         viewport_bind_group_layout: wgpu::BindGroupLayout,
         clip_bind_group_layout: wgpu::BindGroupLayout,
     ) -> Self {
-        let device = gpu.device();
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Instanced Shape Shader"),
-            source: wgpu::ShaderSource::Wgsl(shader_sources.folded.into()),
-        });
-
-        let second_source_shader = device
-            .features()
-            .contains(wgpu::Features::DUAL_SOURCE_BLENDING)
-            .then(|| {
-                device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Instanced Shape Shader (coverage as second blend source)"),
-                    source: wgpu::ShaderSource::Wgsl(shader_sources.second_source.into()),
-                })
-            });
-
-        let can_isolate = validate_portable_coverage_limits(device, format).is_ok();
-        let isolation_shader = can_isolate.then(|| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Instanced Shape isolation shader"),
-                source: wgpu::ShaderSource::Wgsl(shader_sources.isolation.into()),
-            })
-        });
-
-        Self {
-            geometry: ShapeGeometry::Instanced,
-            cache: FxHashMap::with_capacity_and_hasher(16, rustc_hash::FxBuildHasher),
-            folded_modes_shader: None,
+        Self::without_pipelines(
+            gpu.device(),
+            ShapeGeometry::Instanced,
             shader_sources,
+            format,
+            viewport_bind_group_layout,
+            clip_bind_group_layout,
+        )
+    }
+
+    fn without_pipelines(
+        device: &wgpu::Device,
+        geometry: ShapeGeometry,
+        shader_sources: CoverageShaderSources,
+        format: wgpu::TextureFormat,
+        viewport_bind_group_layout: wgpu::BindGroupLayout,
+        clip_bind_group_layout: wgpu::BindGroupLayout,
+    ) -> Self {
+        Self {
+            geometry,
+            cache: FxHashMap::with_capacity_and_hasher(16, rustc_hash::FxBuildHasher),
+            shader_sources,
+            folds: folds_porter_duff(device),
             isolation: [None, None],
-            isolation_shader,
-            isolation_source: shader_sources.isolation,
             isolation_bind_group_layout: create_isolation_bind_group_layout(device),
-            shader,
-            second_source_shader,
             format,
             viewport_bind_group_layout,
             clip_bind_group_layout,
         }
-    }
-
-    /// Whether this cache's device folds [`FOLDED_MODES`] into one pipeline.
-    fn folds(&self) -> bool {
-        self.second_source_shader.is_some()
     }
 
     /// How many pipelines this cache holds, the isolation pipeline apart.
@@ -636,7 +596,7 @@ impl PipelineVariants {
              divert to DrawItem::AdvancedShape via add_tessellated_with_key",
             key.blend_mode()
         );
-        let blend = BlendKey::of_key(key, self.folds());
+        let blend = BlendKey::of_key(key, self.folds);
         if !self.cache.contains_key(&(blend, samples, depth)) {
             let pipeline = self.create_pipeline_inner(gpu, blend, samples, depth, false);
             self.cache.insert((blend, samples, depth), pipeline);
@@ -652,14 +612,6 @@ impl PipelineVariants {
     /// single-sample isolation pair, with or without single-coverage
     /// `Depth16Unorm` (ADR-0481 §3 & §4).
     pub(crate) fn ensure_isolation(&mut self, gpu: PipelineDevice<'_>, stroke_depth: StrokeDepth) {
-        if self.isolation_shader.is_none() {
-            self.isolation_shader = Some(gpu.device().create_shader_module(
-                wgpu::ShaderModuleDescriptor {
-                    label: Some("Shape isolation shader"),
-                    source: wgpu::ShaderSource::Wgsl(self.isolation_source.into()),
-                },
-            ));
-        }
         let slot = stroke_depth.index();
         if self.isolation[slot].is_none() {
             self.isolation[slot] = Some(self.create_pipeline_inner(
@@ -686,14 +638,10 @@ impl PipelineVariants {
             geometry: _,
             cache,
             isolation,
-            isolation_shader,
-            folded_modes_shader,
             // What `new` built, the same objects in both.
             shader_sources: _,
-            isolation_source: _,
+            folds: _,
             isolation_bind_group_layout: _,
-            shader: _,
-            second_source_shader: _,
             format: _,
             viewport_bind_group_layout: _,
             clip_bind_group_layout: _,
@@ -706,16 +654,10 @@ impl PipelineVariants {
                 *mine = theirs;
             }
         }
-        if self.isolation_shader.is_none() {
-            self.isolation_shader = isolation_shader;
-        }
-        if self.folded_modes_shader.is_none() {
-            self.folded_modes_shader = folded_modes_shader;
-        }
     }
 
     fn create_pipeline_inner(
-        &mut self,
+        &self,
         gpu: PipelineDevice<'_>,
         blend: BlendKey,
         samples: Samples,
@@ -724,17 +666,6 @@ impl PipelineVariants {
     ) -> RenderPipeline {
         #[cfg(debug_assertions)]
         tracing::trace!("PipelineVariants::create_pipeline: blend={:?}", blend);
-        if blend == BlendKey::Folded && self.folded_modes_shader.is_none() {
-            self.folded_modes_shader = Some(gpu.device().create_shader_module(
-                wgpu::ShaderModuleDescriptor {
-                    label: Some("Shape Shader (folded Porter-Duff modes)"),
-                    source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(
-                        self.shader_sources.folded_modes(),
-                    )),
-                },
-            ));
-        }
-
         let mut bind_group_layouts = vec![
             Some(&self.viewport_bind_group_layout),
             Some(&self.clip_bind_group_layout),
@@ -751,69 +682,30 @@ impl PipelineVariants {
                 immediate_size: 0,
             });
 
-        // Configure the shader module, blend state, and coverage constant
-        // together — they are three parts of one decision, and a pipeline that
-        // mixes them is silently wrong rather than invalid.
-        //
-        // The tessellated fragment shader emits PREMULTIPLIED alpha, so blended
-        // pipelines use the premultiplied Porter-Duff factors for
-        // `key.blend_mode()`. SrcOver maps to PREMULTIPLIED_ALPHA_BLENDING —
-        // visually identical to the previous straight-alpha output now that the
-        // shader premultiplies.
-        //
-        // A mode whose destination factor cannot absorb `1 - coverage` takes
-        // the second-source shader and the `OneMinusSrc1` factors instead, so a
-        // partially covered fragment feathers the blend. Where that shader does
-        // not exist, ordered replay isolates fractional coverage before this
-        // native pipeline is selected; folded factors remain exact for binary
-        // coverage. Fractional Plus is isolated on either device.
-        let (shader, blend_state, constants): (
-            &wgpu::ShaderModule,
-            Option<wgpu::BlendState>,
-            &[(&'static str, f64)],
-        ) = if isolation {
+        // The isolation pass writes source and coverage to attachments of
+        // their own, unblended; every other draw takes its key's assembly.
+        let (wgsl, targets, constants) = if isolation {
             (
-                self.isolation_shader
-                    .as_ref()
-                    .expect("BUG: isolation shader ensured before pipeline"),
-                None,
-                &[],
+                Cow::Borrowed(self.shader_sources.isolation),
+                isolation_targets(self.format).to_vec(),
+                [].as_slice(),
             )
         } else {
-            match blend {
-                BlendKey::Fixed(mode) => {
-                    let selection = select_coverage_blend(
-                        mode,
-                        &self.shader,
-                        self.second_source_shader.as_ref(),
-                    );
-                    (
-                        selection.shader,
-                        Some(selection.blend_state),
-                        selection.constants,
-                    )
-                }
-                BlendKey::Folded => (
-                    self.folded_modes_shader
-                        .as_ref()
-                        .expect("BUG: the folded shader is compiled above"),
-                    Some(folded_blend_state()),
-                    &[],
-                ),
-                // Opaque - no blending (faster!)
-                BlendKey::Opaque => (&self.shader, None, &[]),
-            }
-        };
-
-        let targets = if isolation {
-            isolation_targets(self.format).to_vec()
-        } else {
-            vec![Some(wgpu::ColorTargetState {
+            let assembly = BlendAssembly::of(blend, &self.shader_sources, self.folds);
+            let target = wgpu::ColorTargetState {
                 format: self.format,
-                blend: blend_state,
+                blend: assembly.blend_state,
                 write_mask: wgpu::ColorWrites::ALL,
-            })]
+            };
+            (assembly.wgsl, vec![Some(target)], assembly.constants)
         };
+        let shader = gpu.shader_module(
+            match self.geometry {
+                ShapeGeometry::Baked => "Shape Shader",
+                ShapeGeometry::Instanced => "Instanced Shape Shader",
+            },
+            wgsl,
+        );
 
         let baked_buffers = [Some(crate::record::vertex::Vertex::layout())];
         let instanced_buffers = [
@@ -833,13 +725,13 @@ impl PipelineVariants {
             }),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
-                module: shader,
+                module: &shader,
                 entry_point: Some(if isolation { "vs_isolation" } else { "vs_main" }),
                 buffers: vertex_buffers,
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
-                module: shader,
+                module: &shader,
                 entry_point: Some("fs_main"),
                 targets: &targets,
                 compilation_options: wgpu::PipelineCompilationOptions {

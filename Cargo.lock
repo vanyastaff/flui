@@ -1947,11 +1947,13 @@ name = "flui-cli"
 version = "0.1.1-dev"
 dependencies = [
  "assert_cmd",
+ "aws-lc-rs",
  "cargo-platform",
  "cargo_metadata",
  "clap",
  "clap_complete",
  "console",
+ "data-encoding",
  "dialoguer",
  "flui-driver",
  "flui-foundation",
@@ -1971,6 +1973,7 @@ dependencies = [
  "roxmltree 0.21.2",
  "rustix 1.1.6",
  "rustls",
+ "schemars",
  "serde",
  "serde-saphyr",
  "serde_json",

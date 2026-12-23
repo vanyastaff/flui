@@ -94,6 +94,7 @@ mod crossing {
     };
     use flui_platform::transfer::drag::IDENTITY_ESSENCE;
 
+    use crate::clipboard::cf_html;
     use crate::drag::offers::{PathStyle, TransferUri};
 
     /// `DROPEFFECT_COPY`.
@@ -268,7 +269,7 @@ mod crossing {
     pub(super) fn encode(native: &NativeFormat, payload: &TransferPayload) -> Option<Vec<u8>> {
         match (native, payload) {
             (NativeFormat::UnicodeText, TransferPayload::Text(text)) => Some(encode_text(text)),
-            (NativeFormat::Html, TransferPayload::Html(markup)) => Some(encode_html(markup)),
+            (NativeFormat::Html, TransferPayload::Html(markup)) => Some(cf_html::encode(markup)),
             (NativeFormat::FileDrop, payload) => {
                 let uris = TransferUri::list_of(payload, PathStyle::Windows)?;
                 let paths: Vec<&std::path::Path> = uris
@@ -301,7 +302,9 @@ mod crossing {
         };
         match (native, format) {
             (NativeFormat::UnicodeText, _) => decode_text(bytes).map(TransferPayload::Text),
-            (NativeFormat::Html, _) => decode_html(bytes).map(TransferPayload::Html),
+            (NativeFormat::Html, _) => cf_html::decode(bytes)
+                .map(|markup| TransferPayload::Html(markup.to_owned()))
+                .ok_or(()),
             (NativeFormat::FileDrop, _) => decode_file_drop(bytes).map(|paths| {
                 TransferUri::list_payload(
                     paths.into_iter().map(TransferUri::Path),
@@ -353,65 +356,6 @@ mod crossing {
     fn decode_text(bytes: &[u8]) -> Result<String, ()> {
         let units: Vec<u16> = utf16_units(bytes).take_while(|unit| *unit != 0).collect();
         String::from_utf16(&units).map_err(|_| ())
-    }
-
-    const HTML_PREFIX: &str = "<html><body>\r\n<!--StartFragment-->";
-    const HTML_SUFFIX: &str = "<!--EndFragment-->\r\n</body></html>";
-
-    /// CF_HTML: the offset header, then the markup as the fragment of a
-    /// document.
-    #[must_use]
-    pub(super) fn encode_html(markup: &str) -> Vec<u8> {
-        let header_len = header(0, 0, 0, 0).len();
-        let start_html = header_len;
-        let start_fragment = start_html + HTML_PREFIX.len();
-        let end_fragment = start_fragment + markup.len();
-        let end_html = end_fragment + HTML_SUFFIX.len();
-        let mut out = header(start_html, end_html, start_fragment, end_fragment).into_bytes();
-        out.extend_from_slice(HTML_PREFIX.as_bytes());
-        out.extend_from_slice(markup.as_bytes());
-        out.extend_from_slice(HTML_SUFFIX.as_bytes());
-        out
-    }
-
-    fn header(
-        start_html: usize,
-        end_html: usize,
-        start_fragment: usize,
-        end_fragment: usize,
-    ) -> String {
-        format!(
-            "Version:0.9\r\nStartHTML:{start_html:010}\r\nEndHTML:{end_html:010}\r\n\
-             StartFragment:{start_fragment:010}\r\nEndFragment:{end_fragment:010}\r\n"
-        )
-    }
-
-    /// The fragment of a CF_HTML document, or its whole HTML span when the
-    /// fragment offsets are absent or out of range.
-    fn decode_html(bytes: &[u8]) -> Result<String, ()> {
-        let end = bytes
-            .iter()
-            .position(|byte| *byte == 0)
-            .unwrap_or(bytes.len());
-        let bytes = &bytes[..end];
-        // The header is ASCII and short; the markup after it may be anything.
-        let header = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]);
-        let offset = |key: &str| -> Option<usize> {
-            header
-                .lines()
-                .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
-                .and_then(|value| value.trim().parse().ok())
-        };
-        let span = |start: Option<usize>, end: Option<usize>| match (start, end) {
-            (Some(start), Some(end)) if start <= end && end <= bytes.len() => {
-                Some(&bytes[start..end])
-            }
-            _ => None,
-        };
-        let chosen = span(offset("StartFragment"), offset("EndFragment"))
-            .or_else(|| span(offset("StartHTML"), offset("EndHTML")))
-            .ok_or(())?;
-        String::from_utf8(chosen.to_vec()).map_err(|_| ())
     }
 
     /// The size of a `DROPFILES` header.
@@ -634,6 +578,7 @@ use windows_core::{ComObject, HSTRING};
 
 #[cfg(windows)]
 use crate::{
+    clipboard::cf_html,
     drag::offers::OfferTable,
     owner::panic_boundary::contain_owner_callback,
     owner::windows::control::{OwnerMessages, OwnerPost, OwnerWindow},
@@ -649,10 +594,6 @@ use crossing::{
 use com::WindowDropTarget;
 #[cfg(windows)]
 use foreign::{ForeignObject, ForeignReads, ObjectRead};
-
-/// The registered name of the `text/html` clipboard format (CF_HTML).
-#[cfg(windows)]
-const HTML_FORMAT_NAME: &str = "HTML Format";
 
 /// Posted to the owner window: run the session [`OleTransfer::start`] recorded.
 #[cfg(windows)]
@@ -1417,7 +1358,7 @@ fn clipboard_format(native: &NativeFormat) -> Option<u16> {
     match native {
         NativeFormat::UnicodeText => Some(CF_UNICODETEXT.0),
         NativeFormat::FileDrop => Some(CF_HDROP.0),
-        NativeFormat::Html => registered(HTML_FORMAT_NAME),
+        NativeFormat::Html => registered(cf_html::NAME),
         NativeFormat::Named(name) => registered(name),
     }
 }
@@ -1439,7 +1380,7 @@ fn native_of(format: u16) -> Option<NativeFormat> {
             let written = unsafe { GetClipboardFormatNameW(u32::from(format), &mut name) };
             let written = usize::try_from(written).ok().filter(|count| *count > 0)?;
             let name = String::from_utf16(&name[..written]).ok()?;
-            Some(if name == HTML_FORMAT_NAME {
+            Some(if name == cf_html::NAME {
                 NativeFormat::Html
             } else {
                 NativeFormat::Named(name)

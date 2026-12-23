@@ -430,7 +430,10 @@ the dispatch layer moves there too.
   of a test, and a test runs both
   (`the_runtime_launches_one_host_feed_for_every_ui_runtime`,
   `the_host_feed_runs_off_the_owner_thread_and_wakes_once`,
-  `a_landed_host_feed_wakes_every_ui_runtime_window`).
+  `a_landed_host_feed_wakes_every_ui_runtime_window`). An application a test
+  runs whole (`flui_app::testing::HeadlessRun`) drops the feed unrun
+  (`AppRuntime::leave_out_host_fonts`,
+  `a_headless_run_launches_no_host_font_feed`).
 
 - **State only the loop's thread reaches holds no lock (ADR-0323 §1, §5).**
   The close-request router and the handlers it calls, the host's memory

@@ -8,13 +8,15 @@
 //! (ADR-0456 §6), or on the first frame that opens a four-sample pass before
 //! the warm-up reaches it.
 
+use std::borrow::Cow;
+
 use crate::device::{
     pipeline_device::PipelineDevice,
     samples::{PassDepth, Samples, StrokeDepth},
 };
 use crate::pipelines::{
     textures::TextureCompositePipelines,
-    unit_quad::{QuadPipelineSpec, create_unit_quad_pipeline},
+    unit_quad::{QuadPipelineSpec, blended_target, create_unit_quad_pipeline},
 };
 
 /// The pipeline layouts the run pipelines are built against; every count
@@ -59,24 +61,25 @@ impl RunPipelines {
         stroke_depth: StrokeDepth,
     ) -> Self {
         let depth = PassDepth::passthrough(stroke_depth);
+        let targets = blended_target(surface_format, wgpu::BlendState::ALPHA_BLENDING);
         let quad = |layout: &wgpu::PipelineLayout,
                     label: &'static str,
                     source: &'static str,
                     instance_layout: wgpu::VertexBufferLayout<'static>| {
             create_unit_quad_pipeline(
                 gpu,
-                surface_format,
                 layout,
-                &QuadPipelineSpec {
+                &targets,
+                QuadPipelineSpec {
                     shader_label: label,
                     pipeline_label: label,
-                    shader_source: source,
+                    shader_source: Cow::Borrowed(source),
+                    vertex_entry: "vs_main",
                     instance_layout,
-                    blend: wgpu::BlendState::ALPHA_BLENDING,
                     constants: &[],
                 },
                 samples,
-                depth,
+                depth.state(),
             )
         };
         use crate::record::instancing as instance;
@@ -193,10 +196,7 @@ impl SampleSeed {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Sample Seed Shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::shaders::SAMPLE_SEED.into()),
-        });
+        let shader = gpu.shader_module("Sample Seed Shader", crate::shaders::SAMPLE_SEED);
         let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Sample Seed Pipeline"),
             layout: Some(&pipeline_layout),

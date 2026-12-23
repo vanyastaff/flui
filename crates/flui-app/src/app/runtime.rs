@@ -516,6 +516,8 @@ pub(crate) struct AppRuntime {
     /// Process-level engine services. Deliberately **not** resolved in
     /// [`AppRuntime::new`] -- see [`AppRuntime::ensure_services`] for why.
     services: OnceCell<SharedEngineServices>,
+    /// How the services' host font feed starts when they resolve.
+    launch_host_feed: Cell<LaunchHostFeed>,
     /// The collection's generation the UI runtimes were last told of
     /// ([`Self::take_font_change`]).
     fonts_announced: Cell<u64>,
@@ -668,6 +670,7 @@ impl AppRuntime {
             ))]
             main_host_lifecycle: flui_scheduler::AppLifecycleState::Detached,
             services: OnceCell::new(),
+            launch_host_feed: Cell::new(LAUNCH_HOST_FEED),
             fonts_announced: Cell::new(0),
             fallback_locale: RefCell::new(None),
             preference_reads: Cell::new(0),
@@ -797,15 +800,35 @@ impl AppRuntime {
                 .take()
                 .expect("BUG: the fallback requests are launched with the feed");
             let ask = Arc::clone(&services.ask_host);
-            if let Some((order, requests)) =
-                LAUNCH_HOST_FEED(feed, requests, Arc::clone(&ask), self.frame_wake_callback())
-            {
+            if let Some((order, requests)) = self.launch_host_feed.get()(
+                feed,
+                requests,
+                Arc::clone(&ask),
+                self.frame_wake_callback(),
+            ) {
                 // Before the first frame: the generation the change raises
                 // is announced like the feed's own.
                 services.fallback.keep_inline(order, requests, ask);
             }
         }
         services
+    }
+
+    /// Has this thread's applications shape over the faces their collection is
+    /// built with and those registered on it: the host font feed is dropped
+    /// unrun. The feed lands from a thread of its own at a moment no test
+    /// chooses, and its faces differ from machine to machine.
+    ///
+    /// The choice is the thread's, as the collection is, and nothing takes it
+    /// back: every later application of the thread runs without the host's
+    /// fonts too. On a thread whose services resolved before, it changes
+    /// nothing: the faces a feed added stay, and a feed still running lands.
+    #[cfg(all(
+        any(test, feature = "testing"),
+        not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+    ))]
+    pub(super) fn leave_out_host_fonts(&self) {
+        self.launch_host_feed.set(|_, _, _, _| None);
     }
 
     /// Starts a preference read: what [`Self::follow_locale`] takes, so the
@@ -1669,7 +1692,8 @@ impl AppRuntime {
 /// feed ran on the owner thread, so the owner serves the requests. This
 /// crate's unit tests park it instead (`park_host_feed`), so no feed lands
 /// in the middle of a test that counts generations or redraws;
-/// `spawn_host_feed` has its own test.
+/// `spawn_host_feed` has its own test. A headless run launches none
+/// (`AppRuntime::leave_out_host_fonts`).
 type LaunchHostFeed = fn(
     HostFontFeed,
     Receiver<Request>,

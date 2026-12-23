@@ -22,8 +22,8 @@ use windows_core::w;
 
 use super::is_foreign;
 use super::testing::{Conduct, SourceThread, TEXT, object_of};
-use crate::drag::reads::MAX_READS;
 use crate::drag::windows::{OleTransfer, describe};
+use crate::host::MAX_TRANSFERS;
 use crate::owner::windows::com_apartment::ComApartment;
 
 fn poll(request: &mut TransferRequest) -> Poll<Result<TransferPayload, TransferError>> {
@@ -127,7 +127,9 @@ fn a_concluded_drop_answers_the_read_it_no_longer_wants() {
     let transfer = OleTransfer::new();
     let reading = offered(&transfer, thread.proxy());
     let concluded = offered(&transfer, thread.proxy());
-    let places: Vec<TransferRequest> = (0..MAX_READS).map(|_| ask(&transfer, reading)).collect();
+    let places: Vec<TransferRequest> = (0..MAX_TRANSFERS)
+        .map(|_| ask(&transfer, reading))
+        .collect();
     let mut waiting = ask(&transfer, concluded);
     assert!(poll(&mut waiting).is_pending(), "every place is taken");
     transfer.conclude_drop(concluded);

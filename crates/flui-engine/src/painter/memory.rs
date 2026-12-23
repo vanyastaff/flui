@@ -142,8 +142,7 @@ impl FramePainter {
         // an entry dropped at insert may be read by it.
         self.sweep_memory();
         let evicted = self.with_holders(|ledger, holders| {
-            let memory = ledger.measure(holders);
-            let held = memory.total().saturating_sub(ledger.retiring_bytes());
+            let held = ledger.read(holders);
             let budget = ledger.budget();
             if held <= budget {
                 return Evicted::default();
@@ -161,10 +160,7 @@ impl FramePainter {
     #[cfg(test)]
     pub(crate) fn note_chunk_boundary(&mut self) {
         self.with_holders(|ledger, holders| {
-            let held = ledger
-                .measure(holders)
-                .total()
-                .saturating_sub(ledger.retiring_bytes());
+            let held = ledger.read(holders);
             ledger.note_held(held);
         });
     }
@@ -281,9 +277,6 @@ impl FramePainter {
 /// Notes the bytes the draw still holds past the budget once the order has
 /// evicted all it could.
 fn note_overrun(ledger: &mut MemoryLedger, holders: &mut [&mut dyn MemoryHolder]) {
-    let held = ledger
-        .measure(holders)
-        .total()
-        .saturating_sub(ledger.retiring_bytes());
+    let held = ledger.read(holders);
     ledger.note_overrun(held);
 }

@@ -34,7 +34,7 @@
 //!   that fetch alone and destroyed as it ends, so an answer a source writes
 //!   late reaches no later fetch. It is read on the owner thread as the
 //!   loop hands over the `SelectionNotify`, `INCR` a chunk at a time. At
-//!   most [`MAX_FETCHES`] run at once, more wait their turn; each is held to
+//!   most [`MAX_TRANSFERS`] run at once, more wait their turn; each is held to
 //!   its request's limit and gets [`TRANSFER_TIMEOUT`] between answers,
 //!   which the loop wakes for, rung when a request from another thread
 //!   starts a fetch.
@@ -66,7 +66,6 @@ use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use flui_foundation::DataTransferId;
 use flui_foundation::geometry::Point;
@@ -92,22 +91,12 @@ use x11rb::{COPY_FROM_PARENT, CURRENT_TIME, NONE};
 use crate::drag::offers::{
     Kind, MAX_OFFERED_TYPES, MAX_TYPE_LEN, OfferTable, representations, too_large,
 };
+use crate::host::{MAX_TRANSFERS, MAX_WAITING_TRANSFERS, TRANSFER_TIMEOUT};
 use crate::owner::linux::x11::{
     InputTarget, LoopDrag, PeerHeard, PeerInterest, PeerSelect, PeerWindows, WindowRef,
     X11Connection,
 };
 use model::{Message, MessageAtoms};
-
-/// How long a fetch waits for the source between answers.
-const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The most fetches converting at once, one property each; more wait.
-const MAX_FETCHES: usize = 4;
-
-/// At most this many requests wait for a fetch slot; a request past this cap
-/// is refused [`TransferError::Busy`]. Dropped requests are pruned before
-/// checking the cap so cancelled waiters do not starve new ones.
-const MAX_WAITING: usize = 64;
 
 /// The most bytes an `INCR` fetch reserves on its announcement.
 const RESERVED: usize = 4 * 1024 * 1024;
@@ -838,7 +827,7 @@ struct State {
     windows: FxHashMap<xproto::Window, InputTarget>,
     hover: Option<Hover>,
     offers: FxHashMap<DataTransferId, Offer>,
-    /// The fetches converting, at most [`MAX_FETCHES`].
+    /// The fetches converting, at most [`MAX_TRANSFERS`].
     fetches: Vec<Fetch>,
     /// Requests waiting for a fetch to end.
     waiting: VecDeque<Wanted>,
@@ -1070,7 +1059,7 @@ impl State {
     /// Start the waiting requests the fetches have room for, each with a
     /// requestor of its own.
     fn start_waiting(&mut self, wire: &Wire<'_>, after: &mut After) {
-        while self.fetches.len() < MAX_FETCHES {
+        while self.fetches.len() < MAX_TRANSFERS {
             let Some(wanted) = self.waiting.pop_front() else {
                 return;
             };
@@ -2078,7 +2067,7 @@ impl DragTransport for X11Drag {
                 return TransferRequest::ready(Err(TransferError::SourceGone));
             }
             let time = offer.time;
-            // Prune cancelled waiters before enforcing `MAX_WAITING`, dropping
+            // Prune cancelled waiters before enforcing `MAX_WAITING_TRANSFERS`, dropping
             // cancelled completers after the borrow ends (ADR-0287).
             let mut pruned_completers = Vec::new();
             let mut kept = std::collections::VecDeque::with_capacity(state.waiting.len());
@@ -2090,7 +2079,7 @@ impl DragTransport for X11Drag {
                 }
             }
             state.waiting = kept;
-            let request = if state.waiting.len() >= MAX_WAITING {
+            let request = if state.waiting.len() >= MAX_WAITING_TRANSFERS {
                 TransferRequest::ready(Err(TransferError::Busy))
             } else {
                 let (request, completer) = TransferRequest::pending();

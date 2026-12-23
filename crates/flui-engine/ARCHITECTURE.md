@@ -82,7 +82,7 @@ the same row do not import each other.
 | Row | Modules | What lives there |
 |---|---|---|
 | 0 | `error`, `pixel_space` | Error taxonomy (`Error`, `BackendFailure`), root and attachment pixel spaces |
-| 1 | `shaders`, `device` | `shaders`: WGSL shader sources and `PipelineKey` / geometry constants. `device`: adapter and device negotiation (`GpuCapabilities`, `GpuBackend`, `BackendRefusal`, `DeviceRecipe`), `DeviceDomain`, `RenderTarget`, `FrameEncoder`, `PhaseClock`, `DebugGroups`, `EncodeWorker`, `GpuTimestamps`, `OutputEncoding`, `Samples`, `PipelineDevice`, readback helpers, slot/request ids |
+| 1 | `shaders`, `device` | `shaders`: WGSL shader sources and `PipelineKey` / geometry constants. `device`: adapter and device negotiation (`GpuCapabilities`, `GpuBackend`, `BackendRefusal`, `DeviceRecipe`), `DeviceDomain`, `RenderTarget`, `FrameEncoder`, `PhaseClock`, `DebugGroups`, `EncodeWorker`, `GpuTimestamps`, `OutputEncoding`, `Samples`, `PipelineDevice`, `ShaderModules`, readback helpers, slot/request ids |
 | 2 | `resources` | `GpuResources`, `MemoryLedger`, texture/buffer/uniform pools, image `TextureCache`, KTX2 uploads, external textures and imported surfaces, glyph atlas, `SampleAttachments` |
 | 3 | `record` | Command IR (`DrawItem`, `DrawSegment`, `StageId`), `DrawBatcher`, `GpuStateStack` and `Ctm`, clip chains, `RecordingCache`, `PathCache`, `LayerCompositor`, backdrop and blur/shadow stage geometry, `IsolatedSurface` / `SpatialOp` |
 | 4 | `pipelines` | Built-in render/compute pipeline variants, the one creation seam, stored pipeline cache, fragment programs, external YUV pipelines |
@@ -210,6 +210,7 @@ worker records 3D scenes (ADR-0432).
 | `GpuContext::warmup` | `Option<PipelineWarmup>` | The worker holds its own `Arc<DeviceDomain>`, takes orders (a format, a `WarmupScope`, a `WarmupStart`) and answers with a `PipelineLibrary` or a copy of its `PipelineSet`, which `PipelineSet::absorb` merges. Each frame orders what the context lacks before it takes its painter. Dropping the warm-up closes the channel and joins the worker, which checks for the close before each order and entry, so no build outlives the device. A panicked worker stays ended and takes no order, and from the moment its thread has finished it no longer serves: `GpuContext::step_warmup` then builds the sets' deferred lists on the caller's thread, in budgeted calls, as it does on wasm32 and where the OS refused the thread (ADR-0456 §4) |
 | `GpuContext::programs` | `registered::Programs`, an `Arc<[ProgramDraws]>` of at most `MAX_REGISTERED_PROGRAMS` | Owned by the context and replaced whole on each registration or unregistration; every order, the painter's library and each set hold a clone, compared by pointer. A set keeps the pipelines of the keys the list's draws ask for apart from its bounded program cache, through a trim and a device rebuild, and lets go of a key the list no longer asks for (ADR-0456 §1) |
 | `GpuContext::pipeline_store` | `Option<PipelineStore>` | Every pipeline is created through `PipelineDevice::create_render_pipeline`, the one caller of wgpu's method (ADR-0456 §5). The worker (or `step_warmup` when no worker serves) saves the cache after each set it hands over and on completion; a rebuild reseeds the new device's cache from the last valid payload when the adapter key matches, starting cold only on an adapter change or corruption invalidation; `Storage::publish` writes on the store's threads, so no save waits on disk on the frame path |
+| `DeviceDomain::shader_modules` | `ShaderModules`, a `CrossThreadMutex` over the modules by source text | Shared by the warm-up worker, the painters' pipeline sets and the presentation blit, so each of the engine's shaders is compiled once a device (`PipelineDevice::shader_module`, ADR-0456 §5). The lock is held for a lookup or an insert, never while a source compiles. A frame out of memory empties it, and a rebuilt device starts with a new one; an application's program compiles outside it |
 | `RasterExecutor` shared state | a mutex per `SlotInbox`; in `SharedState` a mutex for the device record and one for the held failure, a `Doorbell` (two mutexes and a condvar), atomics, and the bounded `crossbeam_channel` lifecycle queue (`LIFECYCLE_CAPACITY`) | The mutexes are held only to swap values and nothing that can run user code runs under them; the executor only `try_recv`s the queue |
 
 - **Three production `unsafe` sites under `deny(unsafe_code)`, each with its own `expect`.**
@@ -494,17 +495,19 @@ Two IRs sit in a producer/consumer chain
 | Command IR | `record::command_ir::{DrawSegment, DrawItem}` | `DrawBatcher` (`record/batches/`) | `GpuReplay::submit` (`replay/`) |
 
 - **Order is the compositing order.** Recording appends typed `DrawRun` ranges in painter order,
-  and items replay in recorded order through one loop (`replay/items.rs`). Sealing consumes the
-  mutable segment into a `SealedSegment`; nested filters, opacity and advanced shapes carry
+  and items replay in recorded order through one loop (`replay/items.rs`). `SegmentPool::seal`
+  joins a run to the last of its kind where it meets no run between them, in a segment early-Z has
+  no batch for (`record/run_order.rs`, ADR-0488), and consumes the mutable segment into a
+  `SealedSegment`; nested filters, opacity and advanced shapes carry
   the same read-only boundary. Gradient tables and viewport uniforms are immutable per encoded
   flush, and buffer-pool slots stay distinct until the frame's encoders are submitted or
   discarded.
-- **Adjacent geometry shares a pass.** Tessellated and instanced runs replay in recorded order in
+- **Adjacent geometry shares a pass.** Tessellated and instanced runs replay in the sealed order in
   one pass on one attachment; texture runs and portable destination-reading coverage end a pass.
   A tessellated run invalidates the quad state cache, so the next quad restores its inputs,
   pipeline, bindings and scissor (`tess_merge_preserves_order_and_clip_boundaries`). Adjacent
   tessellated geometry merges only when pipeline, scissor, resolved clip and contiguous index
-  ranges match; a solid draw between two paths is a barrier.
+  ranges match; a draw between two paths that the second one meets keeps them apart.
 - **One recording budget per frame.** `RecordingBudget` bounds arena capacity and live elements.
   The segment owns it: `RecordTarget::seal` hands it to the successor from
   `SegmentPool::successor`, and an isolated segment hands its charges and first failure back to
@@ -1337,10 +1340,10 @@ and a glyph run is a primitive family of the segment.
   clears and a window's present blit read it; a render or a test or bench blit with no scene's
   version clears to `ClearColor::default`, white. A partial frame clears each damage rect with
   one triangle over the attachment under the rect's scissor, blending off, so a transparent
-  background needs no dual-source blending, and every such clear is drawn into the image in a
-  one-sample pass of its own before any item (`GpuReplay::draw_background_clears`): the region's
-  rects are disjoint, so clearing them all before any content equals clearing each as its pass
-  opens, and no pass keeps its samples past its end (ADR-0454 §3), so a backdrop or a
+  background needs no dual-source blending. The clear runs just before the first pass that loads
+  the rect, in a one-sample pass of its own (`ReplayContext::clear_waiting_rect`), or is the load
+  of the rect's four-sample attachment when that pass comes first (ADR-0454 §3, ADR-0464 §4). The
+  region's rects are disjoint, so no clear reaches what another rect drew, and a backdrop or a
   destination-reading blend inside a cleared rect reads the background (`damage::begin_partial`,
   `replay::background_clear`; `a_frame_counts_the_gpu_work_it_encodes`,
   `transparent_background_clears_alpha_zero_on_full_and_partial_frames`,

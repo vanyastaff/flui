@@ -322,10 +322,17 @@ impl Fontconfig {
             }
             Some(FaceRef::File {
                 path: PathBuf::from(path),
-                index: u32::try_from(index).unwrap_or(0),
+                index: face_index(index),
             })
         }
     }
+}
+
+/// The index of a face in its file, from fontconfig's `index`, whose upper 16
+/// bits number a variable font's named instance (Thin, Light, …) from one. The
+/// font collection knows the face, and every instance is that face.
+fn face_index(packed: c_int) -> u32 {
+    packed.cast_unsigned() & 0xFFFF
 }
 
 impl Drop for Fontconfig {
@@ -380,7 +387,7 @@ fn fontconfig_language(locale: &str) -> CString {
 
 #[cfg(test)]
 mod tests {
-    use super::{fontconfig_language, system_fallback};
+    use super::{face_index, fontconfig_language, system_fallback};
 
     /// A locale reaches fontconfig as a language and region, whatever
     /// spelling the host reported it in.
@@ -405,6 +412,15 @@ mod tests {
                 expected,
                 "{locale:?}"
             );
+        }
+    }
+
+    /// `fc-query` prints 65536 to 589824 for the named instances of a variable
+    /// font in a file of its own, and a collection's faces count from zero.
+    #[test]
+    fn a_named_instance_is_the_face_it_belongs_to() {
+        for (packed, face) in [(0, 0), (2, 2), (0x1_0000, 0), (0x9_0000, 0), (0x3_0002, 2)] {
+            assert_eq!(face_index(packed), face, "{packed:#x}");
         }
     }
 

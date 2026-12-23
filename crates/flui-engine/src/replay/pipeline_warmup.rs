@@ -33,7 +33,7 @@ use std::{collections::VecDeque, sync::Arc, sync::mpsc};
 use flui_foundation::panic::{FirstPanic, discard_payload};
 
 use crate::{
-    device::{domain::DeviceDomain, pipeline_device::PipelineDevice},
+    device::{domain::DeviceDomain, pipeline_device::PipelineSource},
     pipelines::{WarmupScope, discard_logged, registered::Programs, store::PipelineStore},
     replay::{
         pipeline_deferred::DeferredPipeline, pipeline_library::PipelineLibrary,
@@ -439,7 +439,8 @@ fn work(
     hand_over: &mpsc::Sender<Warmed>,
 ) {
     let device = domain.device();
-    let gpu = PipelineDevice::ahead(device, store.map(PipelineStore::cache));
+    let source = PipelineSource::new(store.map(PipelineStore::cache), domain.shader_modules());
+    let gpu = source.ahead(device);
     let mut sets: Vec<(wgpu::TextureFormat, PipelineSet)> = Vec::new();
     let mut mipmaps: Option<crate::resources::mipmap::GpuMipmapGenerator> = None;
     let mut warm_wide_pending = false;
@@ -1190,7 +1191,7 @@ mod tests {
         };
         let device = domain.device();
         let mut held = PipelineSet::new(
-            crate::device::pipeline_device::PipelineDevice::uncached(device),
+            crate::device::pipeline_device::PipelineSource::default().ahead(device),
             FORMAT,
         );
         for which in held.deferred(device) {

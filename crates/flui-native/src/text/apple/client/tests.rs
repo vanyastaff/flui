@@ -444,15 +444,135 @@ fn an_edit_inside_a_frame_waits_for_it_instead_of_being_dropped() {
     gate.set_open(false);
     client.insert_text("a".into(), None);
     assert_eq!(store.text(), "", "the frame transaction holds the edit");
-    assert_eq!(
-        client.selected_range(),
-        None,
-        "a query is refused, not answered stale"
-    );
 
     gate.set_open(true);
     store.run_deferred_grants();
     assert_eq!(store.text(), "a");
+}
+
+/// `selectedRange` and `markedRange` answered with nothing tell the input
+/// method that the field is gone: a run loop nested in a turn, where the
+/// store grants no lock, gets the ranges of the last lock, whoever made the
+/// change it saw.
+#[test]
+fn the_ranges_are_answered_while_the_field_grants_no_lock() {
+    let store = InMemoryTextStore::new("one");
+    let gate = CommitGate::new();
+    store.set_commit_gate(gate.clone());
+    gate.set_open(false);
+    let (client, _) = serving(&store);
+    assert_eq!(client.selected_range(), None, "nothing was read yet");
+    gate.set_open(true);
+    client.insert_text("s".into(), None);
+    let ranges = || {
+        (
+            client.selected_range(),
+            client.marked_range(),
+            client.document_len().map(Utf16Offset::get),
+        )
+    };
+    let refused = || {
+        gate.set_open(false);
+        assert_eq!(client.substring(span(0, 1)), None, "the lock is refused");
+        let answered = ranges();
+        gate.set_open(true);
+        answered
+    };
+
+    assert_eq!(
+        refused(),
+        (Some(span(4, 4)), None, Some(4)),
+        "after an edit"
+    );
+    client.set_marked_text("か".into(), span(1, 1), None);
+    assert_eq!(
+        refused(),
+        (Some(span(5, 5)), Some(span(4, 5)), Some(5)),
+        "while the keyboard composes"
+    );
+    store.app_replace(span(0, 5), "ab");
+    assert_eq!(
+        refused(),
+        (Some(span(2, 2)), None, Some(2)),
+        "after the application's edit"
+    );
+    store.app_select(caret(1));
+    assert_eq!(
+        refused(),
+        (Some(span(1, 1)), None, Some(2)),
+        "after its selection"
+    );
+
+    let other = InMemoryTextStore::new("other");
+    client.focus_store(Some(as_store(&other)));
+    assert_eq!(
+        ranges(),
+        (Some(span(5, 5)), None, Some(5)),
+        "another field's ranges are its own"
+    );
+    client.focus_store(None);
+    assert_eq!(ranges(), (None, None, None), "no field, no ranges");
+}
+
+/// AppKit and UIKit count UTF-16 units and may name half of an emoji, which
+/// the store refuses: every answer and every edit is about the whole of it.
+#[test]
+fn half_an_emoji_names_the_whole_of_it() {
+    let store = InMemoryTextStore::new("a😀b");
+    let (client, _) = serving(&store);
+
+    assert_eq!(
+        client.substring(span(2, 3)),
+        Some(("😀".into(), span(1, 3)))
+    );
+    assert_eq!(
+        client.substring(span(0, 2)),
+        Some(("a😀".into(), span(0, 3)))
+    );
+    let (bounds, range) = client
+        .first_rect(Some(span(2, 4)))
+        .expect("a laid-out field");
+    assert_eq!(
+        (bounds.origin.x, range),
+        (InMemoryTextStore::ADVANCE, span(1, 4))
+    );
+    assert_eq!(client.selection_rects(span(2, 3)).len(), 1);
+    client.select(span(2, 4));
+    assert_eq!(client.selected_range(), Some(span(1, 4)));
+    client.replace(span(2, 3), "-".into());
+    assert_eq!(store.text(), "a-b");
+}
+
+/// UIKit's text interactions walk the document a unit at a time: a step that
+/// would stand between the halves of an emoji goes on to its far side.
+#[test]
+fn a_step_over_an_emoji_takes_the_whole_of_it() {
+    for protected in [false, true] {
+        let store = InMemoryTextStore::new("a😀b");
+        store.set_protected(protected);
+        let (client, _) = serving(&store);
+        for (from, by, to) in [
+            (0, 1, Some(1)),
+            (1, 1, Some(3)),
+            (3, 1, Some(4)),
+            (4, 1, None),
+            (3, -1, Some(1)),
+            (4, -2, Some(1)),
+            (0, 2, Some(3)),
+            (0, -1, None),
+            (1, 0, Some(1)),
+            (4, isize::MAX, None),
+            (4, isize::MIN, None),
+        ] {
+            assert_eq!(
+                client.moved(Utf16Offset::new(from), by),
+                to.map(Utf16Offset::new),
+                "{from} by {by}, protected={protected}"
+            );
+        }
+        client.focus_store(None);
+        assert_eq!(client.moved(Utf16Offset::ZERO, 1), None, "no field");
+    }
 }
 
 #[test]
@@ -1132,22 +1252,25 @@ fn a_queued_completion_keeps_newer_focus_after_older_requests() {
             let (client, context) = serving(&store);
             *context.on_change.borrow_mut() = Some(Box::new({
                 let client = Rc::clone(&client);
-                let store: Rc<dyn TextStore> = Rc::clone(&store) as Rc<dyn TextStore>;
+                let field = Rc::clone(&store);
                 let other = as_store(&other);
+                let latest = as_store(&latest);
                 move || {
+                    let store: Rc<dyn TextStore> = Rc::clone(&field) as Rc<dyn TextStore>;
                     assert_eq!(
                         client.complete_composition(&store),
                         Ok(CompositionEnd::Deferred)
                     );
                     client.focus_store(Some(Rc::clone(&other)));
-                }
-            }));
-            *store.on_read.borrow_mut() = Some(Box::new({
-                let client = Rc::clone(&client);
-                let latest = as_store(&latest);
-                move || {
-                    client.focus_store(Some(latest));
-                    assert!(!fail_read, "queued completion read failure");
+                    // The next read of the field is the queued completion's.
+                    *field.on_read.borrow_mut() = Some(Box::new({
+                        let client = Rc::clone(&client);
+                        let latest = Rc::clone(&latest);
+                        move || {
+                            client.focus_store(Some(latest));
+                            assert!(!fail_read, "queued completion read failure");
+                        }
+                    }));
                 }
             }));
             *context.on_field.borrow_mut() = Some(Box::new(move || {

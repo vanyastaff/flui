@@ -1,8 +1,8 @@
 //! Per-segment deduplicated SDF clip table for instanced GPU primitives.
 //!
-//! Instead of repeating 80 bytes of clip bounds, radii, inverse transform, and
+//! Instead of repeating 96 bytes of clip bounds, radii, inverse transform, and
 //! mode flags on every instance, each segment interns active SDF clips into a
-//! small uniform table (`MAX_SEGMENT_CLIPS = 64`, 5 120 bytes). Slot `0` is
+//! small uniform table (`MAX_SEGMENT_CLIPS = 64`, 6 144 bytes). Slot `0` is
 //! always [`GpuClipEntry::NONE`], so unclipped segments bind one shared static
 //! uniform buffer with zero GPU uploads or bind-group allocations.
 
@@ -98,15 +98,8 @@ impl ClipTable {
         if entry.kind[0] == 0 {
             return Some(0);
         }
-        if let Some(last) = self.entries.last()
-            && *last == entry
-        {
-            return Some((self.entries.len() - 1) as u32);
-        }
-        for (idx, existing) in self.entries.iter().enumerate().skip(1) {
-            if *existing == entry {
-                return Some(idx as u32);
-            }
+        if let Some(slot) = self.slot_of(&entry) {
+            return Some(slot as u32);
         }
         if self.entries.is_empty() {
             self.entries.push(GpuClipEntry::NONE);
@@ -119,27 +112,24 @@ impl ClipTable {
         Some(idx)
     }
 
+    /// The slot that holds `entry`, tried newest first: draws under one clip
+    /// follow each other. The rows of a list clip to one shape at places of
+    /// their own, so the place is compared before the rest of an entry.
+    #[inline]
+    fn slot_of(&self, entry: &GpuClipEntry) -> Option<usize> {
+        self.entries
+            .iter()
+            .rposition(|held| held.local_origin == entry.local_origin && held == entry)
+    }
+
     /// Whether `clip` is already interned or can be inserted without sealing the segment.
     #[inline]
     pub(crate) fn can_intern(&self, clip: ResolvedClip) -> bool {
         if clip.kind[0] == 0 {
             return true;
         }
-        let entry = GpuClipEntry::from_resolved(clip);
-        if let Some(last) = self.entries.last()
-            && *last == entry
-        {
-            return true;
-        }
-        if self
-            .entries
-            .iter()
-            .skip(1)
-            .any(|existing| *existing == entry)
-        {
-            return true;
-        }
-        self.entries.len().max(1) < MAX_SEGMENT_CLIPS
+        self.slot_of(&GpuClipEntry::from_resolved(clip)).is_some()
+            || self.entries.len().max(1) < MAX_SEGMENT_CLIPS
     }
 
     /// Whether `additional` distinct non-NONE entries are guaranteed to fit
@@ -247,5 +237,41 @@ mod tests {
             device_to_local: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         };
         assert_eq!(table.intern(overflow), None);
+        assert!(!table.can_intern(overflow));
+
+        assert_eq!(
+            table.intern(clip_a),
+            Some(1),
+            "a full table still finds what it holds"
+        );
+        assert!(table.can_intern(clip_a));
+        assert!(table.can_intern(unclipped));
+    }
+
+    #[test]
+    fn clips_that_differ_in_one_field_take_slots_of_their_own() {
+        let base = ResolvedClip {
+            rrect: [10.0, 20.0, 100.0, 50.0, 4.0, 4.0, 4.0, 4.0],
+            radii_y: [4.0; 4],
+            kind: [1, 0, 0, 0],
+            device_to_local: [1.0, 0.0, 0.0, 1.0, -8.0, -16.0],
+        };
+        let mut clips = vec![base; 6];
+        clips[1].rrect[2] = 90.0;
+        clips[2].rrect[4] = 6.0;
+        clips[3].radii_y[3] = 6.0;
+        clips[4].kind[2] = 1;
+        clips[5].device_to_local[5] = -17.0;
+
+        let mut table = ClipTable::default();
+        for pass in 0..2 {
+            for (at, clip) in clips.iter().enumerate() {
+                assert_eq!(
+                    table.intern(*clip),
+                    Some(at as u32 + 1),
+                    "clip {at}, pass {pass}"
+                );
+            }
+        }
     }
 }

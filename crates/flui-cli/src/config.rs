@@ -45,6 +45,13 @@
 //! certificate = "keys/example.pfx"
 //! timestamp_url = "http://timestamp.digicert.com"
 //!
+//! # Optional: the App Store Connect API key `flui upload ios` and `flui build
+//! # macos --notarize` use; an individual key has no issuer.
+//! [app_store]
+//! key = "signing/AuthKey_2X9R4HXF34.p8"
+//! key_id = "2X9R4HXF34"
+//! issuer = "57246542-96fe-1a63-e053-0824d011072a"
+//!
 //! # Optional: the path a web build is served from, its page's `<base href>`.
 //! [web]
 //! base_href = "/apps/demo/"
@@ -89,6 +96,10 @@ pub(crate) struct FluiConfig {
     /// The files the application ships: `[assets] directories`.
     #[serde(default, skip_serializing_if = "AssetsConfig::is_empty")]
     pub(crate) assets: AssetsConfig,
+    /// The API key an upload to App Store Connect and a notarisation are made
+    /// with: `[app_store]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) app_store: Option<crate::app_store::Settings>,
 }
 
 /// `[assets]`: the directories whose files every package carries, each
@@ -588,6 +599,7 @@ mod tests {
             signing: SigningConfig::default(),
             web: WebConfig::default(),
             assets: AssetsConfig::default(),
+            app_store: None,
         }
     }
 

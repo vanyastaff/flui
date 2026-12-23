@@ -534,7 +534,8 @@ impl FramePainter {
         // A painter of its own keeps no pipeline cache: only a `GpuContext`
         // saves one between runs.
         let pipelines = PipelineLibrary::new(
-            crate::device::pipeline_device::PipelineDevice::uncached(domain.device()),
+            crate::device::pipeline_device::PipelineSource::new(None, domain.shader_modules())
+                .ahead(domain.device()),
             surface_format,
         );
         Self::with_pipelines(domain, &mut Some(pipelines), size)

@@ -224,6 +224,10 @@ pub(crate) enum CliError {
     #[error(transparent)]
     AppFloor(#[from] crate::build::app_floor::AppFloorError),
 
+    /// App Store Connect did not take what was uploaded.
+    #[error(transparent)]
+    AppStore(#[from] crate::app_store::Error),
+
     /// Build system error.
     #[error("build failed")]
     Build(#[from] crate::build::error::BuildError),
@@ -240,6 +244,11 @@ pub(crate) enum CliError {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
+
+    /// The application, or the run that started it, refused a call `flui drive` made, or
+    /// answered that what it was asked to check does not hold.
+    #[error("{0}")]
+    Refused(String),
 
     /// A required value was missing.
     ///
@@ -303,7 +312,7 @@ impl CliError {
     /// | code | meaning |
     /// |-----:|---------|
     /// | 0 | success (also: the user cancelled a prompt on purpose) |
-    /// | 1 | generic failure |
+    /// | 1 | generic failure; for `flui drive`, a call refused or a check that does not hold |
     /// | 2 | usage error (clap, or a selector conflict) or an unsupported target |
     /// | 3 | environment: a required tool is missing or `doctor` found errors |
     /// | 4 | the project's build, tests, lints or format check failed |

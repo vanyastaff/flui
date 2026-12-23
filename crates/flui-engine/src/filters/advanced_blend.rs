@@ -671,7 +671,7 @@ mod synthetic_op_tests {
         let half_mask = clip_fixture(&device, &queue, &mask_layout, Some(128));
         let filter_samplers = crate::filters::pass::FilterSamplers::new(&device);
         let pipeline = AdvancedBlendPipeline::new(
-            crate::device::pipeline_device::PipelineDevice::uncached(&device),
+            crate::device::pipeline_device::PipelineSource::default().ahead(&device),
             TEST_FORMAT,
             &mask_layout,
             &filter_samplers,

@@ -259,7 +259,7 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
         let mut resources = crate::resources::GpuResources::new(domain);
         let filter_samplers = crate::filters::pass::FilterSamplers::new(&device);
         let pipeline = crate::filters::resample::ResamplePipeline::new(
-            crate::device::pipeline_device::PipelineDevice::uncached(&device),
+            crate::device::pipeline_device::PipelineSource::default().ahead(&device),
             wgpu::TextureFormat::Rgba16Float,
             &filter_samplers,
         );

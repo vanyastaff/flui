@@ -22,7 +22,7 @@ use flui_protocol::envelope::{Greeting, Request, RequestId, ServerLine};
 use flui_protocol::error::Retry;
 use flui_protocol::events::Event;
 use flui_protocol::method::Method;
-use flui_protocol::session::{Hello, HelloReply};
+use flui_protocol::session::{ClientRole, Hello, HelloReply};
 use flui_protocol::version::PROTOCOL_VERSION;
 use serde::Deserialize as _;
 use serde_json::Value;
@@ -81,9 +81,11 @@ pub(crate) trait Transport: Send {
     fn clock(&self) -> Duration;
 }
 
-/// The hello line presenting `token`, as the app's driver.
-pub(crate) fn hello_line(token: &str) -> Result<Vec<u8>> {
-    let hello = Hello::new(token, PROTOCOL_VERSION).client(CLIENT);
+/// The hello line presenting `token` in `role`.
+pub(crate) fn hello_line(token: &str, role: ClientRole) -> Result<Vec<u8>> {
+    let hello = Hello::new(token, PROTOCOL_VERSION)
+        .client(CLIENT)
+        .with_role(role);
     line(&Greeting::new(hello))
 }
 

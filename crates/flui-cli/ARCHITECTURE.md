@@ -481,12 +481,12 @@ line to add, under the stable ids `project.declarations`, `project.android-manif
 carries a note saying so (`doctor_lists_what_a_manifest_lacks_of_the_crates_declarations`).
 
 `flui doctor --domains` (`commands/doctor/domains.rs`) fetches each associated domain's
-`apple-app-site-association` and `assetlinks.json` with `Https`: `ureq` over rustls with the
-platform's verifier, the client a Linux host's HTTP capability runs (ADR-0280), `https` only, no
-redirect, a 15-second deadline and 128 KiB. The fetch sits behind the `Fetch` trait, so
-`each_associated_domain_is_checked_for_both_files` answers from a table without a network, and
-`doctor_checks_the_associated_domains_only_when_asked` shows that nothing is fetched without
-the flag.
+`apple-app-site-association` and `assetlinks.json` with the client of `https.rs`: `ureq` over
+rustls with the platform's verifier, the client a Linux host's HTTP capability runs (ADR-0280),
+`https` only, no redirect, a 15-second deadline and 128 KiB. The fetch sits behind the `Fetch`
+trait, so `each_associated_domain_is_checked_for_both_files` answers from a table without
+a network, and `doctor_checks_the_associated_domains_only_when_asked` shows that nothing is
+fetched without the flag.
 
 `flui add <capability>` (`commands/add.rs`) links a capability crate: it enables the facade
 feature that carries it (`toml_edit`, the file's formatting kept) or, without the facade, runs
@@ -614,7 +614,7 @@ minimal local dependency identities. They verify admission and execution without
 opening a window; they do not substitute for the generated application's own
 interaction regression or live platform verification.
 
-### `flui run --agent`, `flui mcp`, `flui record` and `flui perf record` share a session file and a contract crate
+### `flui run --agent`, `flui mcp`, `flui drive`, `flui record` and `flui perf record` share a session file and a contract crate
 
 The commands meet at the app's driver agent (ADR-0239) through a small
 credentials file, `target/flui-agent.json` (`CARGO_TARGET_DIR` honoured), and
@@ -703,6 +703,22 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   connection's own thread for a bounded time, so a peer that is not an agent
   cannot hang the MCP client. Element handles are scoped to a window, so a
   call without `window` is resolved only when the app has exactly one.
+- **Drive.** `flui drive <group> <member>` (`commands::drive`) makes one call and exits.
+  Its commands are `flui_protocol::for_each_method!`'s rows (`drive::row`) and
+  its flags the properties of each row's parameter schema, walked by
+  `drive::schema` and written by `drive::flag`, so a method or a field added to
+  the contract is a command or a flag with no code here
+  (`every_method_is_a_command_clap_accepts`,
+  `every_parameter_of_every_method_has_a_flag`). What a flag holds becomes the
+  protocol's own JSON, checked by the row's parameter type before a connection is
+  opened; a locator, a point and a rectangle have a short form (`drive::notation`),
+  every other value is JSON in place or from a file no longer than a call may be. The connection is
+  `flui_driver::Driver`'s, not `agent::client`'s: `Driver::observe` for a row an
+  observer may call, `Driver::attach` for the rest. A call that would only set,
+  make or release a hold is refused before it is sent, since the hold ends with
+  the connection (ADR-0421 §7). `drive::answer` reads each answer as its method's
+  output type and says whether the check it answers passed; one it cannot read
+  passes nothing.
 - **Record.** `flui record` (`agent::record`) connects in the `observer` role
   (ADR-0288 §8), so it records beside the driver `flui mcp` is, and asks
   `recording.start` for the input layer (§11). The answer's header and every row
@@ -749,7 +765,9 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   installed, which CI's Linux image has. `cli_record` runs `flui record`
   against a stand-in agent: a recording the app ends, one Ctrl-C stops, one cut
   off, one refused, and one holding the native layer, whose streams are
-  written with the devices their rows read (Unix).
+  written with the devices their rows read (Unix). `cli_drive` runs `flui drive` against
+  the same stand-in: the role each command connects in, the line it sends, and the exit
+  code of an answer, a refusal and a wait that ran out (Unix).
 
 ### `flui create` writes the agent files; `flui analyze` lints skills
 
@@ -801,6 +819,25 @@ it back with Apple's own tools (`an_ios_release_is_archived_with_what_app_store_
 The icon is one file for the application, not one per platform: it is checked once
 (`build/app_icon.rs`) for the strictest reader, the App Store, which wants 1024 pixels and no alpha
 channel, and every smaller size scales down from it.
+
+### An upload speaks the store's API; a notarisation runs Apple's tools
+
+`flui upload ios` (`app_store/`) could run Apple's uploader: `altool` needs a Mac, Transporter a Mac
+or a Java runtime. App Store Connect has taken builds through its public API since version 4.1, so
+the command asks it directly and the upload needs no Mac: `connect.rs` announces the build and its
+file, puts each part where App Store Connect says once the parts are seen to be the whole archive,
+and asks for the verdict at widening intervals. The storage that takes the parts never sees the
+account's token, and each request to the API carries one of its own that stands ten minutes
+(`an_archive_reaches_the_build_app_store_connect_opened_for_it`). A part is sent again when it is
+lost; an announcement is not, since App Store Connect may have carried it out
+(`a_lost_part_is_sent_again_and_a_lost_announcement_is_not`). The network and the clock sit behind
+the `Wire` trait, and both commands that reach the network share the client of `https.rs`.
+
+A notarisation has a public API too, and it needs a second upload protocol with its own signature.
+The bundle is staged and signed only on a Mac, where Xcode's `notarytool` and `stapler` are, so
+`build/apple_signing/notary.rs` runs those in the bundle's publication: a bundle Apple refuses is
+never published (`a_mac_bundle_is_published_only_once_notarised`). `notarytool` ends well for a
+refused bundle, so the answer is read, not the exit code.
 
 ### One output policy, two audiences
 

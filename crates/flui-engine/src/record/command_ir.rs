@@ -200,6 +200,23 @@ pub(crate) struct TessellatedBatch {
     pub(crate) single_coverage: crate::device::samples::SingleCoverage,
 }
 
+impl TessellatedBatch {
+    /// Whether one draw can cover this batch and `next`: the same pipeline,
+    /// scissor and clip, indices that follow this batch's own, and no
+    /// single-coverage step, which each stroke that needs one takes alone
+    /// (ADR-0481 §2).
+    pub(crate) fn runs_on_into(&self, next: &Self) -> bool {
+        use crate::device::samples::SingleCoverage;
+        self.single_coverage == SingleCoverage::NotNeeded
+            && next.single_coverage == SingleCoverage::NotNeeded
+            && self.pipeline_key == next.pipeline_key
+            && self.scissor == next.scissor
+            && self.clip == next.clip
+            && self.index_start.checked_add(self.index_count) == Some(next.index_start)
+            && next.index_start.checked_add(next.index_count).is_some()
+    }
+}
+
 /// Per-instance GPU data for one draw of a GPU-resident cached path mesh
 /// (ADR-0466 §2): six `f32` affine coefficients (`[m00, m01, m10, m11, tx, ty]`)
 /// and four `f32` straight RGBA channels, 40 bytes.
@@ -570,6 +587,66 @@ pub(crate) enum DrawRun {
     Glyph(std::ops::Range<usize>),
 }
 
+impl DrawRun {
+    /// Whether an early-Z pass has a batch for this kind of run
+    /// (ADR-0427 §3).
+    pub(crate) fn has_early_z_batch(&self) -> bool {
+        match self {
+            Self::Rect(_)
+            | Self::Circle(_)
+            | Self::Shadow(_)
+            | Self::LinearGradient(_)
+            | Self::Glyph(_) => true,
+            Self::EllipticalRect(_)
+            | Self::Arc(_)
+            | Self::RadialGradient(_)
+            | Self::SweepGradient(_)
+            | Self::Tess(_)
+            | Self::ResidentMesh(_)
+            | Self::CachedImage(_)
+            | Self::ExternalImage(_) => false,
+        }
+    }
+
+    /// The instances or batches the run draws, in the arena of its kind.
+    pub(crate) fn range(&self) -> std::ops::Range<usize> {
+        match self {
+            Self::Rect(range)
+            | Self::EllipticalRect(range)
+            | Self::Circle(range)
+            | Self::Arc(range)
+            | Self::Shadow(range)
+            | Self::LinearGradient(range)
+            | Self::RadialGradient(range)
+            | Self::SweepGradient(range)
+            | Self::Tess(range)
+            | Self::ResidentMesh(range)
+            | Self::CachedImage(range)
+            | Self::ExternalImage(range)
+            | Self::Glyph(range) => range.clone(),
+        }
+    }
+
+    /// A run of the same kind over `range`.
+    pub(crate) fn with_range(&self, range: std::ops::Range<usize>) -> Self {
+        match self {
+            Self::Rect(_) => Self::Rect(range),
+            Self::EllipticalRect(_) => Self::EllipticalRect(range),
+            Self::Circle(_) => Self::Circle(range),
+            Self::Arc(_) => Self::Arc(range),
+            Self::Shadow(_) => Self::Shadow(range),
+            Self::LinearGradient(_) => Self::LinearGradient(range),
+            Self::RadialGradient(_) => Self::RadialGradient(range),
+            Self::SweepGradient(_) => Self::SweepGradient(range),
+            Self::Tess(_) => Self::Tess(range),
+            Self::ResidentMesh(_) => Self::ResidentMesh(range),
+            Self::CachedImage(_) => Self::CachedImage(range),
+            Self::ExternalImage(_) => Self::ExternalImage(range),
+            Self::Glyph(_) => Self::Glyph(range),
+        }
+    }
+}
+
 /// Snapshot of `DrawSegment` cached-image state before an inline `ImageRepeat` loop.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CachedImageCheckpoint {
@@ -580,6 +657,19 @@ pub(crate) struct CachedImageCheckpoint {
 }
 
 impl DrawSegment {
+    /// Whether what the segment holds lets an early-Z pass draw it: a
+    /// rectangle to test depth against, a batch for every kind of run, and no
+    /// gradient that blends or takes a mesh. The pass may still refuse it for
+    /// its clips, its transforms or the order its runs overlap in.
+    pub(crate) fn early_z_has_a_batch_for_all(&self) -> bool {
+        !self.rect_batch.is_empty()
+            && self.runs.iter().all(|run| run.kind.has_early_z_batch())
+            && self
+                .linear_gradient_runs
+                .iter()
+                .all(|run| run.blend == BlendMode::SrcOver && run.mesh.is_none())
+    }
+
     /// Whether `run` draws tessellated geometry: a `Tess` run with a batch
     /// that holds indices, or a gradient run with a span that carries a mesh.
     /// A pass that draws such a run opens at four samples (ADR-0454 §3).
@@ -1015,44 +1105,27 @@ impl DrawSegment {
 
     /// Appends a tessellated batch whose indices follow the segment's last,
     /// extending that batch instead when it is the last run, under the same
-    /// clip chain, and draws with the same pipeline, scissor and clip: two
-    /// rounded clips can share one bounding scissor (same rect, different
-    /// radii), and a batch's clip is what its draw binds.
-    ///
-    /// Two draws merge into one batch only when both have
-    /// `SingleCoverage::NotNeeded` (ADR-0481 §2): each
-    /// `SingleCoverage::Required` stroke keeps its own batch boundary so
-    /// replay assigns its own monotonic depth step.
+    /// clip chain, and one draw can cover both
+    /// ([`TessellatedBatch::runs_on_into`]).
     pub(crate) fn push_tess_batch(
         &mut self,
         batch: TessellatedBatch,
         chain: &crate::record::clip_chain::ClipChain,
     ) {
-        use crate::device::samples::SingleCoverage;
         let batch_index = self.tess_batches.len();
-        let adjacent = batch.single_coverage == SingleCoverage::NotNeeded
-            && self.runs.last().is_some_and(|run| {
-                &run.clip == chain
-                    && matches!(&run.kind, DrawRun::Tess(range) if range.end == batch_index)
-            });
-        let merged = adjacent
-            && self.tess_batches.last_mut().is_some_and(|last| {
-                if last.single_coverage == SingleCoverage::NotNeeded
-                    && last.pipeline_key == batch.pipeline_key
-                    && last.scissor == batch.scissor
-                    && last.clip == batch.clip
-                    && last.index_start.checked_add(last.index_count) == Some(batch.index_start)
-                    && let Some(count) = last.index_count.checked_add(batch.index_count)
-                {
-                    last.index_count = count;
-                    return true;
-                }
-                false
-            });
-        if !merged {
-            self.tess_batches.push(&mut self.budget, batch);
-            self.record_run(DrawRun::Tess(batch_index..batch_index + 1), chain);
+        let adjacent = self.runs.last().is_some_and(|run| {
+            &run.clip == chain
+                && matches!(&run.kind, DrawRun::Tess(range) if range.end == batch_index)
+        });
+        if adjacent
+            && let Some(last) = self.tess_batches.last_mut()
+            && last.runs_on_into(&batch)
+        {
+            last.index_count += batch.index_count;
+            return;
         }
+        self.tess_batches.push(&mut self.budget, batch);
+        self.record_run(DrawRun::Tess(batch_index..batch_index + 1), chain);
     }
 
     /// Appends a resident mesh draw batch whose instances follow the segment's
@@ -1382,18 +1455,6 @@ pub(crate) enum DrawItem {
     ShaderFill(ShaderFillOp),
     /// `3D-in-2D` PBR viewport (`Scene3d`) or `2D-in-3D` perspective card group (`CardScene3d`).
     Spatial(crate::record::spatial::SpatialOp),
-}
-
-/// The clear a pass of a partial frame opens with: every texel of `scissor`
-/// written with `color`, whatever the retained image held there. It is no
-/// draw item: the painter keeps a frame's clears apart and draws them in the
-/// pass that seeds the 4x target (ADR-0469 §2).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct BackgroundClearOp {
-    /// The damage rect the clear writes, in root device pixels.
-    pub(crate) scissor: ScissorRect,
-    /// The frame's clear colour, premultiplied.
-    pub(crate) color: [f32; 4],
 }
 
 /// Specific shader payload carried by [`ShaderFillOp`].

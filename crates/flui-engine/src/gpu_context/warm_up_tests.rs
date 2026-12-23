@@ -513,6 +513,28 @@ fn a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline() {
     );
 }
 
+/// The context's worker and its frames compile into the device's one store:
+/// a warmed format's shaders are each compiled once, and neither a second
+/// format's whole key space nor the frames that draw after it compile one.
+///
+/// Red-check: give the worker (`work`) a `PipelineSource` of its own and the
+/// context's store misses what the worker compiled.
+#[test]
+fn a_worker_and_its_frames_compile_each_shader_once() {
+    const SECOND: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+    let Some((mut context, slot, _mint)) = context_and_slot() else {
+        return;
+    };
+    context.warm_every_key(FORMAT);
+    let modules = context.domain.shader_modules().clone();
+    let created = modules.created();
+    assert_eq!(created, modules.sources());
+    context.warm_every_key(SECOND);
+    let _ = builds_of(&mut context, slot, &clipped_scene());
+    let _ = builds_of(&mut context, slot, &card_scene());
+    assert_eq!(modules.created(), created);
+}
+
 /// A format a frame has drawn in, whose set the context holds, is still
 /// ordered its whole key space when a window names it: the worker grows a
 /// copy of the held set, and the frame keeps the program it compiled.

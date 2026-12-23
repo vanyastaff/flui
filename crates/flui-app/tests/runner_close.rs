@@ -20,6 +20,7 @@ use flui_foundation::Leaf;
 use flui_foundation::PresentationAddress;
 use flui_foundation::geometry::Size;
 use flui_foundation::{ManualClock, MonotonicClock};
+use flui_painting::FontCollection;
 use flui_rendering::{
     BoxLayoutContext, PaintContext, parent_data::BoxParentData, traits::RenderBox,
 };
@@ -40,6 +41,15 @@ const TEARDOWN_ORDER: [TeardownStep; 6] = [
 
 /// The exit's budget (ADR-0258 §7) and a second of slack.
 const EXIT_BUDGET_AND_SLACK: Duration = Duration::from_secs(7);
+
+/// A face the frame-failure handler registers on a collection. The handler runs
+/// in the panicked frame's turn, before the turn decides when the window draws
+/// next, as fonts landing from the feed's thread during that frame are there
+/// for the same decision.
+struct LandingFace {
+    fonts: FontCollection,
+    face: &'static [u8],
+}
 
 /// What the observed tree plants and reports.
 #[derive(Clone, Default)]
@@ -68,6 +78,8 @@ struct Observed {
     device_reports: Arc<CrossThreadMutex<Vec<DeviceRecovery>>>,
     /// Frames a panic dropped, as the frame-failure handler was told.
     frame_panics: Arc<std::sync::atomic::AtomicU32>,
+    /// The face the handler registers when the next frame panics.
+    lands_in_a_panic: Arc<CrossThreadMutex<Option<LandingFace>>>,
 }
 
 impl Observed {
@@ -262,15 +274,21 @@ fn observed_app(
 ) -> (Application, ObservedRoot) {
     let device_reports = Arc::clone(&observed.device_reports);
     let frame_panics = Arc::clone(&observed.frame_panics);
+    let lands_in_a_panic = Arc::clone(&observed.lands_in_a_panic);
     let mut config = AppConfig::new()
         .exit_policy(ExitPolicy::OnLastWindowClosed)
         .frame_failure_handler(FrameFailureHandlerFactory::new(move || {
             let reports = Arc::clone(&device_reports);
             let panics = Arc::clone(&frame_panics);
+            let lands_in_a_panic = Arc::clone(&lands_in_a_panic);
             FrameFailureHandler::new(move |report| match report.kind {
                 FrameFailureKind::DeviceLost { recovery, .. } => reports.lock().push(recovery),
                 FrameFailureKind::CallbackPanic { .. } => {
                     panics.fetch_add(1, Ordering::SeqCst);
+                    let landing = lands_in_a_panic.lock().take();
+                    if let Some(LandingFace { fonts, face }) = landing {
+                        fonts.register_font(face).expect("the face is accepted");
+                    }
                 }
                 _ => {}
             })
@@ -1331,15 +1349,15 @@ pub(crate) fn a_panicking_frame_is_reported_and_the_window_draws_again() {
         "the renderer's panic was reported to the frame-failure handler after its frame"
     );
     let paints = observed.paints.load(Ordering::SeqCst);
-    // The loop's own deadlines pass with nothing asked of the window: the
-    // panicked frame is not retried into the same panic.
-    for _ in 0..3 {
-        let Some(deadline) = started.run.wake_deadline() else {
-            break;
-        };
-        pass_to(&started.clock, deadline);
-        started.run.run_owner_turn_at(started.clock.now());
-    }
+    assert_eq!(
+        started.run.wake_deadline(),
+        None,
+        "no retry of the panicked frame is armed"
+    );
+    // A frame the window is asked for with nothing changed does not draw the
+    // panicked one again.
+    let now = started.clock.now();
+    wake_at(&started, now + Duration::from_millis(20));
     assert_eq!(
         observed.frame_panics.load(Ordering::SeqCst),
         1,
@@ -1358,6 +1376,74 @@ pub(crate) fn a_panicking_frame_is_reported_and_the_window_draws_again() {
         "the window's next change drew again after the panic"
     );
     join_ok_after_close(started);
+}
+
+/// Fonts that land in the turn of a panicked frame leave the window with work
+/// that frame did not show, so its next frame waits for a deadline within one
+/// display period (ADR-0353 §4). A change made before that deadline draws in
+/// its frame, and a change made after it draws in a frame of its own.
+///
+/// Fails if the turn at the deadline leaves the window asking for no further
+/// frame, or arms the deadline again. That the landed face reaches the text
+/// is not read here: the tree holds none.
+pub(crate) fn fonts_landing_in_a_panicked_frame_leave_the_next_change_to_draw() {
+    const FACES: [&[u8]; 2] = [
+        include_bytes!("../../flui-painting/assets/fonts/probe-sans-400.ttf"),
+        include_bytes!("../../flui-painting/assets/fonts/probe-mono-600.ttf"),
+    ];
+    // Each case lands a face of its own: a thread's runs share one collection.
+    for (change_before_the_deadline, face) in [true, false].into_iter().zip(FACES) {
+        let case = format!("change_before_the_deadline={change_before_the_deadline}");
+        let observed = Observed::default();
+        let started = start(&observed);
+        let presented = started.renderer.frames_presented();
+        observed.lands_in_a_panic.lock().replace(LandingFace {
+            fonts: started.run.font_collection(),
+            face,
+        });
+        started.renderer.panic_in_next_frames(8);
+        observed.schedule_rebuild();
+        started.run.run_owner_turn();
+        assert_eq!(
+            observed.frame_panics.load(Ordering::SeqCst),
+            1,
+            "{case}: the frame panicked, and the face landed in its turn"
+        );
+        let deadline = started
+            .run
+            .wake_deadline()
+            .expect("the work the panicked frame left waits for a deadline");
+        assert!(
+            deadline <= started.clock.now() + Duration::from_millis(17),
+            "{case}: the wait is within one display period"
+        );
+        if change_before_the_deadline {
+            started.renderer.panic_in_next_frames(0);
+            observed.schedule_rebuild();
+        }
+        wake_at(&started, deadline);
+        assert_eq!(
+            started.run.wake_deadline(),
+            None,
+            "{case}: the frame at the deadline left nothing to wake for"
+        );
+        if !change_before_the_deadline {
+            // The renderer still panics here, so a frame drawn again would count.
+            assert_eq!(
+                observed.frame_panics.load(Ordering::SeqCst),
+                1,
+                "{case}: that frame did not draw the panicked one again"
+            );
+            started.renderer.panic_in_next_frames(0);
+            observed.schedule_rebuild();
+            started.run.run_owner_turn();
+        }
+        assert!(
+            started.renderer.frames_presented() > presented,
+            "{case}: the window's next change drew after the panic"
+        );
+        join_ok_after_close(started);
+    }
 }
 
 /// A window whose surface the run's GPU cannot draw to fails to open with
@@ -1864,6 +1950,10 @@ fn runner_close() {
             (
                 "a_panicking_frame_is_reported_and_the_window_draws_again",
                 a_panicking_frame_is_reported_and_the_window_draws_again,
+            ),
+            (
+                "fonts_landing_in_a_panicked_frame_leave_the_next_change_to_draw",
+                fonts_landing_in_a_panicked_frame_leave_the_next_change_to_draw,
             ),
             (
                 "a_window_the_gpu_refuses_does_not_open",

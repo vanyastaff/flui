@@ -51,12 +51,14 @@ const STYLES: Styles = Styles::styled()
 
 mod agent;
 mod app_id;
+mod app_store;
 mod build;
 mod commands;
 mod config;
 mod declarations;
 mod dependency_skills;
 mod error;
+mod https;
 mod output_lines;
 mod proc;
 mod runner;
@@ -79,7 +81,8 @@ mod watch;
 #[command(styles = STYLES)]
 #[command(after_help = "\
 Exit codes:
-  0 success   2 usage   3 environment   4 build/test failed
+  0 success   1 failed or refused   2 usage   3 environment
+  4 build/test failed
   5 device not found   6 not a FLUI project   7 needs a terminal   130 Ctrl-C
 
 Environment:
@@ -266,6 +269,16 @@ enum Commands {
         session: Option<std::path::PathBuf>,
     },
 
+    /// Call a running app once, from the command line
+    ///
+    /// Each method of the development protocol is a command: `flui drive window
+    /// snapshot` prints the app's accessibility tree, `flui drive element tap
+    /// --name Save` presses a button, `flui drive wait until --appears
+    /// name=Saved` waits for what follows. Start the app with
+    /// `flui run --agent`. Exits 1 when the app refuses the call or a check
+    /// it answers does not hold.
+    Drive(commands::drive::DriveArgs),
+
     /// Record a running app's input to a file
     ///
     /// Writes what the app's UI runtime applies (its input, gesture
@@ -331,6 +344,11 @@ enum Commands {
         /// looked for) and compile nothing
         #[arg(long)]
         dry_run: bool,
+
+        /// macOS: have Apple notarise the signed .app, so that a downloaded copy
+        /// opens, with the API key [app_store] in flui.toml names
+        #[arg(long)]
+        notarize: bool,
 
         /// Windows: package the application as MSIX, its identity from flui.toml
         #[arg(long)]
@@ -474,6 +492,25 @@ enum Commands {
     Perf {
         #[command(subcommand)]
         subcommand: PerfSubcommand,
+    },
+
+    /// Upload a built application to its store
+    ///
+    /// `flui upload ios` hands the `.ipa` of `flui build ios --release --ipa`
+    /// to App Store Connect, from any host, with the API key `[app_store]` in
+    /// `flui.toml` names, and waits for App Store Connect to read it.
+    Upload {
+        /// The store's platform
+        #[arg(value_enum)]
+        target: UploadTarget,
+
+        /// The archive (default: the one the last build left)
+        #[arg(value_name = "FILE")]
+        archive: Option<PathBuf>,
+
+        /// Return once the archive is sent, before App Store Connect has read it
+        #[arg(long)]
+        no_wait: bool,
     },
 
     /// Clean build artifacts
@@ -727,6 +764,13 @@ impl Display for Platform {
     }
 }
 
+/// The stores `flui upload` hands an application to, by platform.
+#[derive(Clone, Copy, ValueEnum, Debug, PartialEq, Eq)]
+enum UploadTarget {
+    /// App Store Connect: the App Store and TestFlight
+    Ios,
+}
+
 /// Build targets for the FLUI application.
 #[derive(Clone, Copy, ValueEnum, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BuildTarget {
@@ -949,6 +993,8 @@ fn main() {
 
         Commands::Mcp { session } => commands::mcp::execute(session),
 
+        Commands::Drive(args) => commands::drive::execute(args),
+
         Commands::Record {
             output,
             window,
@@ -972,6 +1018,7 @@ fn main() {
             library,
             simulator,
             dry_run,
+            notarize,
             msix,
             ipa,
             aab,
@@ -985,6 +1032,7 @@ fn main() {
                 simulator,
                 unit,
                 dry_run,
+                notarize,
                 msix,
                 ipa,
                 aab,
@@ -1081,6 +1129,12 @@ fn main() {
                 github,
             }),
         },
+
+        Commands::Upload {
+            target: UploadTarget::Ios,
+            archive,
+            no_wait,
+        } => commands::upload::execute(archive, no_wait),
 
         Commands::Clean { deep, platform } => commands::clean::execute(deep, platform),
 

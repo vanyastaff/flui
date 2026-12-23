@@ -1,7 +1,7 @@
 //! Splicing a cached [`ChunkRecording`] into a [`DrawSegment`] under an entry
 //! scissor, SDF clip, clip chain, and whole-pixel origin shift (ADR-0306 §2).
 
-use super::capture::{ArenaBases, ChunkRecording, range, with_range};
+use super::capture::{ArenaBases, ChunkRecording};
 use crate::pixel_space::RootRect;
 use crate::record::budget::{BudgetVec, RecordingBudget};
 use crate::record::command_ir::{
@@ -586,7 +586,7 @@ fn rebased_run(
 ) -> Option<DrawRun> {
     let range = match (kept, run) {
         (Some(kept), DrawRun::Glyph(range)) => kept[range.start]..kept[range.end],
-        _ => range(run),
+        _ => run.range(),
     };
     if range.is_empty() {
         return None;
@@ -602,7 +602,7 @@ fn rebased_run(
         ),
         _ => (range.start + base, range.end + base),
     };
-    Some(with_range(run, start..end))
+    Some(run.with_range(start..end))
 }
 
 /// Which of `glyphs`, each moved by `shift`, a recording here would have

@@ -484,7 +484,7 @@ impl FramePainter {
                         } else {
                             PendingOpacityLayer {
                                 items: offscreen_items,
-                                final_segment: offscreen_final_segment.seal_boxed(),
+                                final_segment: self.segment_pool.seal(offscreen_final_segment),
                                 opacity: layer_opacity,
                                 bounds,
                                 blend: layer_blend,
@@ -545,8 +545,8 @@ impl FramePainter {
         if final_segment.is_empty() {
             self.segment_pool.park_segment(final_segment);
         } else {
-            self.draw_order
-                .push(DrawItem::Segment(final_segment.seal_boxed()));
+            let sealed = self.segment_pool.seal(final_segment);
+            self.draw_order.push(DrawItem::Segment(sealed));
         }
     }
 

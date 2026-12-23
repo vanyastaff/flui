@@ -15,7 +15,7 @@
 //!
 //! - **`send`** asks for a type into a pipe: the provider serves the
 //!   representation it names, and a thread of its own writes it, at most
-//!   [`MAX_WRITERS`] at once, each held to [`super::TRANSFER_TIMEOUT`].
+//!   [`MAX_TRANSFERS`] at once, each held to [`TRANSFER_TIMEOUT`].
 //! - **`action`** is what the compositor chose from the source's and the
 //!   target's actions; the last one told is the session's.
 //! - **`dnd_drop_performed`** says the user dropped; the target reads on.
@@ -45,15 +45,12 @@ use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::{Connection, Dispatch, Proxy as _, QueueHandle};
 use web_time::Instant;
 
-use super::{ACTIONS_VERSION, SeatDrag, TRANSFER_TIMEOUT, transfer_actions};
+use super::{ACTIONS_VERSION, SeatDrag, transfer_actions};
 use crate::drag::offers::{bytes_of, names_of};
+use crate::host::{MAX_TRANSFERS, TRANSFER_TIMEOUT};
 use crate::owner::linux::wayland::WaylandState;
 use crate::owner::panic_boundary::contain_owner_callback;
 use crate::transfer::linux::wayland::pipe;
-
-/// The writes of a session's data at once; a `send` past them is answered
-/// with nothing.
-pub(super) const MAX_WRITERS: usize = 4;
 
 /// The session a window started, on the owner thread.
 pub(super) struct Session {
@@ -213,7 +210,7 @@ impl SeatDrag {
     /// ends its reader's read. The provider is asked with no cell borrowed.
     fn serve(&self, mime: &str, fd: OwnedFd) {
         let Some(permit) = self.writers.permit() else {
-            tracing::debug!("a drag's write past {MAX_WRITERS} at once was refused");
+            tracing::debug!("a drag's write past {MAX_TRANSFERS} at once was refused");
             return;
         };
         let taken = (|| {
@@ -372,7 +369,7 @@ impl Dispatch<WlDataSource, SourceData> for WaylandState {
                     .iter()
                     .filter(|(_, queued)| matches!(queued, SourceWire::Send { .. }))
                     .count()
-                    >= MAX_WRITERS
+                    >= MAX_TRANSFERS
             {
                 Some(wire)
             } else {

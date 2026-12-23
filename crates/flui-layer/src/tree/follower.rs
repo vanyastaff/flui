@@ -54,6 +54,7 @@ enum Unresolved {
 /// the layer cannot disagree.
 ///
 /// [`Layer::local_translation`]: crate::Layer::local_translation
+#[must_use]
 pub fn resolve_follower_transform(tree: &LayerTree, follower_layer_id: LayerId) -> Option<Matrix4> {
     match resolve_at_depth(tree, follower_layer_id, 0) {
         Ok(transform) => Some(transform),

@@ -3,7 +3,7 @@
 
 use flui_layer::{YuvPrimaries, YuvTransfer};
 
-use super::textures::{TextureSourceAlpha, create_instanced_texture_pipeline_from_module};
+use super::textures::{TextureSourceAlpha, create_instanced_texture_pipeline};
 use crate::device::{
     pipeline_device::PipelineDevice,
     samples::{PassDepth, Samples, StrokeDepth},
@@ -78,15 +78,11 @@ impl ExternalYuvPipeline {
             ],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("External YUV Shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::shaders::TEXTURE_YUV.into()),
-        });
-        let pipeline = create_instanced_texture_pipeline_from_module(
+        let pipeline = create_instanced_texture_pipeline(
             gpu,
             surface_format,
             &layout,
-            &shader,
+            crate::shaders::TEXTURE_YUV,
             "External YUV Pipeline",
             TextureSourceAlpha::Straight,
             samples,

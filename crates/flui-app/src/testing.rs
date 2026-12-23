@@ -13,6 +13,15 @@
 //! reads and injects faults into. [`HeadlessRunHandle::join`] tears the loop
 //! down as the end of [`Application::run`] does and reports how it ended.
 //!
+//! The run's text shapes over the bundled faces and those registered: the
+//! host's fonts, which a desktop application loads on a thread of its own, are
+//! left out, so no frame of the test waits on that thread and no text measures
+//! by the machine it runs on. The font collection is the thread's. A later run
+//! on the thread has the faces an earlier one registered, and an application
+//! that runs on it after a headless run has no host fonts either. A headless
+//! run started after such an application keeps the host faces it loaded, and
+//! takes those its font thread is still loading.
+//!
 //! One run at a time per thread: the runner keeps its loop in thread-local
 //! state, as it does on a desktop.
 

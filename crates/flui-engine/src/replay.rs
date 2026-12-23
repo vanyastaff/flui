@@ -46,9 +46,10 @@ use crate::{
     resources::glyph_atlas::TextAtlas,
 };
 
-/// Disjoint per-frame GPU borrows passed through 2D and 3D replay stages
-/// without heap allocation.
+/// The borrows of a frame's GPU state every replay stage takes, and the
+/// attachment it draws into.
 pub(crate) struct ReplayContext<'a> {
+    /// The size of the attachment in texels.
     pub viewport_size: (u32, u32),
     pub surface_format: wgpu::TextureFormat,
     pub device: &'a Arc<wgpu::Device>,
@@ -58,9 +59,47 @@ pub(crate) struct ReplayContext<'a> {
     pub replay_resources: &'a mut ReplayResources,
     pub path_cache: Option<&'a crate::record::path_cache::PathCache>,
     pub encoder: &'a mut crate::device::encoder::FrameEncoder,
+    /// The damage rect of the retained image a partial frame redraws
+    /// (ADR-0454 §3, ADR-0464 §4); `None` in a whole frame and in every other
+    /// attachment.
+    pub partial_rect: Option<&'a mut items::PartialRectState>,
 }
 
 impl ReplayContext<'_> {
+    /// The same borrows for a shorter time, for a method to take apart while
+    /// its caller keeps the context.
+    pub(crate) fn reborrow(&mut self) -> ReplayContext<'_> {
+        ReplayContext {
+            viewport_size: self.viewport_size,
+            surface_format: self.surface_format,
+            device: self.device,
+            queue: self.queue,
+            pipelines: self.pipelines,
+            resources: self.resources,
+            replay_resources: self.replay_resources,
+            path_cache: self.path_cache,
+            encoder: self.encoder,
+            partial_rect: self.partial_rect.as_deref_mut(),
+        }
+    }
+
+    /// The context of another attachment, of `size` texels.
+    pub(crate) fn for_attachment(&mut self, size: (u32, u32)) -> ReplayContext<'_> {
+        ReplayContext {
+            viewport_size: size,
+            partial_rect: None,
+            ..self.reborrow()
+        }
+    }
+
+    /// The context of the items a partial frame draws over `rect`.
+    fn over_rect<'s>(&'s mut self, rect: &'s mut items::PartialRectState) -> ReplayContext<'s> {
+        ReplayContext {
+            partial_rect: Some(rect),
+            ..self.reborrow()
+        }
+    }
+
     /// `FrameEncoder::with_debug_group` for a stage that borrows the rest of
     /// the context beside the encoder.
     pub(crate) fn in_debug_group<R>(
@@ -527,6 +566,7 @@ impl GpuReplay {
                 resources,
                 replay_resources,
                 path_cache: Some(path_cache),
+                partial_rect: None,
                 encoder,
             },
             &mut ahead,
@@ -548,6 +588,7 @@ impl GpuReplay {
                 resources,
                 replay_resources,
                 path_cache: Some(path_cache),
+                partial_rect: None,
                 encoder,
             };
             if !partial_rects.is_empty() && matches!(initial_load, wgpu::LoadOp::Load) {
@@ -569,7 +610,6 @@ impl GpuReplay {
                         first_load: initial_load,
                         pool: Some(segment_pool),
                         ahead: Some(&mut ahead),
-                        partial_rect: None,
                     },
                 )
             }
@@ -590,22 +630,6 @@ impl GpuReplay {
         ctx: &mut ReplayContext<'_>,
         target: crate::device::RenderTarget<'_>,
     ) -> crate::error::Result<()> {
-        let viewport_size = ctx.viewport_size;
-        let surface_format = ctx.surface_format;
-        let ReplayContext {
-            device,
-            queue,
-            pipelines,
-            resources,
-            replay_resources,
-            encoder,
-            ..
-        } = ctx;
-        let device = *device;
-        let queue = *queue;
-        let pipelines: &mut PipelineSet = pipelines;
-        let resources: &mut GpuResources = resources;
-        let encoder: &mut crate::device::encoder::FrameEncoder = encoder;
         use bytemuck::cast_slice;
         use flui_foundation::geometry::Rect;
         use flui_painting::paint::{FilterQuality, TileMode};
@@ -615,11 +639,12 @@ impl GpuReplay {
 
         let mesh_buffers = if let Some(mesh) = &op.mesh {
             let (vertices, indices) = mesh.buffers();
-            let (vb, ib) = resources
+            let (vb, ib) = ctx
+                .resources
                 .buffer_pool_mut()
                 .acquire_vertex_and_index_buffers_with_belt(
-                    device,
-                    encoder.untallied(),
+                    ctx.device,
+                    ctx.encoder.untallied(),
                     "FLUI ShaderFill Mesh VB",
                     vertices,
                     "FLUI ShaderFill Mesh IB",
@@ -651,7 +676,7 @@ impl GpuReplay {
         let prepared_image = match &op.payload {
             crate::record::command_ir::ShaderFillPayload::Image(img_shader) => {
                 let Some(image) = &img_shader.image else {
-                    resources.record_shader_image_missing();
+                    ctx.resources.record_shader_image_missing();
                     tracing::warn!("image shader draw refused: image missing");
                     return Ok(());
                 };
@@ -660,7 +685,7 @@ impl GpuReplay {
                     Some(FilterQuality::Medium | FilterQuality::High)
                 );
                 let load_result = {
-                    let (cache, ledger) = resources.texture_cache_and_memory_mut();
+                    let (cache, ledger) = ctx.resources.texture_cache_and_memory_mut();
                     match cache.load_image_admitted(image, wants_mips, ledger) {
                         Ok(entry) => Ok(Some((
                             entry.view.clone(),
@@ -697,13 +722,14 @@ impl GpuReplay {
                     }
                 }?;
                 let Some((view, atlas_uv, mip_count, is_standalone, range)) = load_result else {
-                    resources.record_shader_image_missing();
+                    ctx.resources.record_shader_image_missing();
                     return Ok(());
                 };
-                let range = range.unwrap_or_else(|| resources.texture_cache().sdr_range().clone());
-                resources
+                let range =
+                    range.unwrap_or_else(|| ctx.resources.texture_cache().sdr_range().clone());
+                ctx.resources
                     .texture_cache_mut()
-                    .encode_pending_mipmaps(encoder);
+                    .encode_pending_mipmaps(ctx.encoder);
                 Some((
                     image.width(),
                     image.height(),
@@ -723,7 +749,7 @@ impl GpuReplay {
         let (offscreen, prev_origin, prev_uniform_size, pass_vp, pass_scissor) =
             if needs_isolated_composite {
                 let Some(dev_bounds) =
-                    shader_fill_device_bounds(op, viewport_size, self.attachment_origin)
+                    shader_fill_device_bounds(op, ctx.viewport_size, self.attachment_origin)
                 else {
                     return Ok(());
                 };
@@ -732,22 +758,26 @@ impl GpuReplay {
                 let oy = covered.top().max(0.0) as i64;
                 let tw = (covered.width().ceil() as u32).max(1);
                 let th = (covered.height().ceil() as u32).max(1);
-                let pooled = resources
-                    .layer_texture_pool_mut()
-                    .acquire(tw, th, surface_format);
+                let pooled =
+                    ctx.resources
+                        .layer_texture_pool_mut()
+                        .acquire(tw, th, ctx.surface_format);
                 let new_origin = self.attachment_origin.offset(ox, oy);
                 let prev_origin = std::mem::replace(&mut self.attachment_origin, new_origin);
                 let prev_size = std::mem::replace(&mut self.uniform_size, (tw, th));
-                self.viewport_bind_group =
-                    match self.prepare_unclipped_binding(device, pipelines, resources) {
-                        Ok(bg) => bg,
-                        Err(err) => {
-                            self.attachment_origin = prev_origin;
-                            self.uniform_size = prev_size;
-                            resources.layer_texture_pool_mut().release(pooled);
-                            return Err(err);
-                        }
-                    };
+                self.viewport_bind_group = match self.prepare_unclipped_binding(
+                    ctx.device,
+                    ctx.pipelines,
+                    ctx.resources,
+                ) {
+                    Ok(bg) => bg,
+                    Err(err) => {
+                        self.attachment_origin = prev_origin;
+                        self.uniform_size = prev_size;
+                        ctx.resources.layer_texture_pool_mut().release(pooled);
+                        return Err(err);
+                    }
+                };
                 let tile_bounds = Rect::from_xywh(
                     f64::from(ox as i32) + prev_origin.x as f64,
                     f64::from(oy as i32) + prev_origin.y as f64,
@@ -762,7 +792,7 @@ impl GpuReplay {
                     None,
                 )
             } else {
-                let prev_size = std::mem::replace(&mut self.uniform_size, viewport_size);
+                let prev_size = std::mem::replace(&mut self.uniform_size, ctx.viewport_size);
                 let binding = self.prepare_clip_binding_with_mapping(
                     op.attachment_to_root,
                     false,
@@ -770,14 +800,10 @@ impl GpuReplay {
                     false,
                     clip::MaskFootprint::from_scissor(
                         op.scissor,
-                        viewport_size,
+                        ctx.viewport_size,
                         self.attachment_origin,
                     ),
-                    viewport_size,
-                    device,
-                    pipelines,
-                    resources,
-                    encoder,
+                    ctx,
                 );
                 self.uniform_size = prev_size;
                 self.viewport_bind_group = binding?;
@@ -785,13 +811,13 @@ impl GpuReplay {
                     None,
                     self.attachment_origin,
                     self.uniform_size,
-                    viewport_size,
+                    ctx.viewport_size,
                     op.scissor,
                 )
             };
 
         let draw_result = (|| -> crate::error::Result<bool> {
-            let Some((gpu_dev, frag_pipes)) = pipelines.fragment_programs_on(device) else {
+            let Some((gpu_dev, frag_pipes)) = ctx.pipelines.fragment_programs_on(ctx.device) else {
                 return Err(crate::error::Error::InvalidFragmentShader {
                     label: "fragment_program".to_owned(),
                     reason: "fragment program pipelines unavailable for target format".to_owned(),
@@ -858,15 +884,15 @@ impl GpuReplay {
                             flag_bits,
                         ],
                     };
-                    let u_slice = resources.uniform_pool_mut().alloc(cast_slice(&[u]));
+                    let u_slice = ctx.resources.uniform_pool_mut().alloc(cast_slice(&[u]));
                     let sampler = if use_nearest {
                         frag_pipes.nearest_sampler.bind()
                     } else {
                         frag_pipes.image_sampler.bind()
                     };
                     let [range_map, range_uniform] = range.entries();
-                    encoder.count_bind_group_creations(1);
-                    let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    ctx.encoder.count_bind_group_creations(1);
+                    let bg1 = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("FLUI ImageShader BindGroup"),
                         layout: &frag_pipes.image_shader_layout,
                         entries: &[
@@ -890,8 +916,8 @@ impl GpuReplay {
                         op.single_coverage == crate::device::samples::SingleCoverage::Required,
                     );
                     let mut pass = pass_target.begin_single_sample_pass_with_depth(
-                        encoder,
-                        resources,
+                        ctx.encoder,
+                        ctx.resources,
                         "FLUI ImageShader Pass",
                         pass_load,
                         requested_depth,
@@ -955,10 +981,10 @@ impl GpuReplay {
                         );
                     };
                     let Some(slots) =
-                        crate::filters::program::resolve_program_slots(frag, resources)
+                        crate::filters::program::resolve_program_slots(frag, ctx.resources)
                     else {
                         if is_mask {
-                            clear_mask_target(encoder);
+                            clear_mask_target(ctx.encoder);
                         }
                         return Ok(false);
                     };
@@ -981,10 +1007,10 @@ impl GpuReplay {
                         let copy_len = user_bytes.len().min(dst_bytes.len());
                         dst_bytes[..copy_len].copy_from_slice(&user_bytes[..copy_len]);
                     }
-                    let u_slice = resources.uniform_pool_mut().alloc(cast_slice(&[host]));
-                    encoder.count_bind_group_creations(1);
+                    let u_slice = ctx.resources.uniform_pool_mut().alloc(cast_slice(&[host]));
+                    ctx.encoder.count_bind_group_creations(1);
                     let bg1 = crate::filters::program::build_program_bind_group(
-                        device,
+                        ctx.device,
                         frag_pipes,
                         u_slice.as_binding_resource(),
                         &slots,
@@ -994,8 +1020,8 @@ impl GpuReplay {
                         op.single_coverage == crate::device::samples::SingleCoverage::Required,
                     );
                     let mut pass = pass_target.begin_single_sample_pass_with_depth(
-                        encoder,
-                        resources,
+                        ctx.encoder,
+                        ctx.resources,
                         "FLUI FragmentProgram Pass",
                         pass_load,
                         requested_depth,
@@ -1029,7 +1055,7 @@ impl GpuReplay {
                             );
                             if is_mask {
                                 drop(pass);
-                                clear_mask_target(encoder);
+                                clear_mask_target(ctx.encoder);
                                 return Ok(false);
                             }
                             return Err(error);
@@ -1069,21 +1095,23 @@ impl GpuReplay {
 
         self.attachment_origin = prev_origin;
         self.uniform_size = prev_uniform_size;
-        if let Ok(unclipped_bg) = self.prepare_unclipped_binding(device, pipelines, resources) {
+        if let Ok(unclipped_bg) =
+            self.prepare_unclipped_binding(ctx.device, ctx.pipelines, ctx.resources)
+        {
             self.viewport_bind_group = unclipped_bg;
         }
         let drew = match draw_result {
             Ok(drew) => drew,
             Err(err) => {
                 if let Some((pooled, _, _)) = offscreen {
-                    resources.layer_texture_pool_mut().release(pooled);
+                    ctx.resources.layer_texture_pool_mut().release(pooled);
                 }
                 return Err(err);
             }
         };
         if !drew {
             if let Some((pooled, _, _)) = offscreen {
-                resources.layer_texture_pool_mut().release(pooled);
+                ctx.resources.layer_texture_pool_mut().release(pooled);
             }
             return Ok(());
         }
@@ -1099,7 +1127,7 @@ impl GpuReplay {
                 (!op.clip.is_unclipped()).then(|| crate::record::command_ir::GroupClip {
                     chain: op.clip.clone(),
                 });
-            let composited = self.composite_group_texture_mapped(
+            let composited = self.composite_group_texture(
                 pooled.view(),
                 crate::replay::composite::GroupCompositeSpec {
                     bounds: tile_bounds,
@@ -1113,20 +1141,10 @@ impl GpuReplay {
                     scissor: op.scissor,
                     foreground_is_coverage: false,
                 },
-                &mut ReplayContext {
-                    viewport_size,
-                    surface_format,
-                    device,
-                    queue,
-                    pipelines,
-                    resources,
-                    replay_resources,
-                    path_cache: None,
-                    encoder,
-                },
+                ctx,
                 target,
             );
-            resources.layer_texture_pool_mut().release(pooled);
+            ctx.resources.layer_texture_pool_mut().release(pooled);
             composited?;
         }
         Ok(())
@@ -1208,7 +1226,7 @@ mod tests {
             return;
         };
         let pipelines = PipelineSet::new(
-            crate::device::pipeline_device::PipelineDevice::ahead(&device, None),
+            crate::device::pipeline_device::PipelineSource::default().ahead(&device),
             wgpu::TextureFormat::Rgba8Unorm,
         );
         let mut replay = GpuReplay::new(&device, &pipelines, 64, 64);

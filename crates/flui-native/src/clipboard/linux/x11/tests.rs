@@ -306,7 +306,7 @@ fn a_selection_nobody_owns_reads_as_nothing() {
     let started = Instant::now();
     assert_eq!(answers.read(&reader), None);
     assert!(
-        started.elapsed() < super::selection::TRANSFER_TIMEOUT,
+        started.elapsed() < crate::host::TRANSFER_TIMEOUT,
         "a refused conversion answers at once"
     );
 }
@@ -465,7 +465,7 @@ fn a_withdrawn_offer_reads_as_nothing() {
     assert!(!owner.owns());
     let started = Instant::now();
     assert_eq!(answers.read_primary(&reader, &[&owner]), None);
-    assert!(started.elapsed() < super::selection::TRANSFER_TIMEOUT);
+    assert!(started.elapsed() < crate::host::TRANSFER_TIMEOUT);
     assert_eq!(asked.get(), 1, "a withdrawn offer is not asked");
 }
 
@@ -540,7 +540,7 @@ fn a_failing_selection_answers_its_reader_with_nothing() {
     );
     assert_eq!(read, None);
     assert!(
-        started.elapsed() < super::selection::TRANSFER_TIMEOUT,
+        started.elapsed() < crate::host::TRANSFER_TIMEOUT,
         "the reader is answered as the closure fails, not at the timeout"
     );
     let failure = failure.into_inner().expect("the turn failed");
@@ -607,7 +607,7 @@ fn a_read_past_the_waiting_limit_is_refused_at_once() {
     }
     let (mut past, resolver) = answers.source.pending::<ClipboardRead>();
     NativeClipboard::read_text(&reader, resolver);
-    let deadline = Instant::now() + super::selection::TRANSFER_TIMEOUT / 2;
+    let deadline = Instant::now() + crate::host::TRANSFER_TIMEOUT / 2;
     let outcome = loop {
         let jobs = std::mem::take(&mut *answers.queue.lock());
         let scope = OwnerScope::new(&answers.pending);
@@ -925,7 +925,7 @@ impl Requestor {
     /// Start every `INCR` transfer `owner` writes at once, and never take a
     /// chunk of them: they stay held.
     fn hold_every_writer(&self, owner: &X11Clipboard) {
-        for held in 0..super::selection::MAX_WRITERS {
+        for held in 0..crate::host::MAX_TRANSFERS {
             let property = self.atom(&format!("FLUI_HELD_{held}"));
             assert_eq!(
                 self.ask(owner, property),
@@ -959,7 +959,7 @@ fn requests_while_every_transfer_is_held_do_not_ask_the_selection() {
 
     let requestor = Requestor::new();
     requestor.hold_every_writer(&owner);
-    let writers = u32::try_from(super::selection::MAX_WRITERS).expect("a few writers");
+    let writers = u32::try_from(crate::host::MAX_TRANSFERS).expect("a few writers");
     assert_eq!(asked.get(), writers);
 
     for refused in 0..3 {
@@ -1006,7 +1006,7 @@ fn a_requestor_that_goes_lets_go_of_its_transfers() {
                 // Twice the writers: one asked before the thread holds the
                 // offer is refused at once, and enough are left to hold
                 // every writer were a gone requestor's transfer started.
-                for held in 0..2 * super::selection::MAX_WRITERS {
+                for held in 0..2 * crate::host::MAX_TRANSFERS {
                     gone.send_request(atom(&format!("FLUI_HELD_{held}")));
                 }
                 // Each heard while its window lived: the thread hears the
@@ -1043,7 +1043,7 @@ fn a_requestor_that_goes_lets_go_of_its_transfers() {
             "{goes:?}: the next is served"
         );
         assert!(
-            started.elapsed() < super::selection::TRANSFER_TIMEOUT,
+            started.elapsed() < crate::host::TRANSFER_TIMEOUT,
             "{goes:?}: served at once, not at a transfer's timeout"
         );
     }
@@ -2314,10 +2314,10 @@ fn own_text_and_offer(owner: &X11Clipboard, text: String) {
 /// A requestor whose window went before its `INCR` transfer started holds
 /// no writer: the thread checks that the server lets it hear the window's
 /// property deletions before the transfer is decided, and a window that is
-/// gone is never answered, so every one of [`MAX_WRITERS`] transfers starts
+/// gone is never answered, so every one of [`MAX_TRANSFERS`] transfers starts
 /// for the next requestor at once.
 ///
-/// [`MAX_WRITERS`]: super::selection::MAX_WRITERS
+/// [`MAX_TRANSFERS`]: crate::host::MAX_TRANSFERS
 #[test]
 fn a_requestor_gone_before_its_transfer_starts_holds_no_writer() {
     let Some(_server) = server() else {

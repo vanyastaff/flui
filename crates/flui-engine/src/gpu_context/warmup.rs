@@ -15,7 +15,7 @@ use crate::replay::{
 };
 use crate::{
     blit::SurfaceBlitter,
-    device::domain::DeviceDomain,
+    device::{domain::DeviceDomain, pipeline_device::PipelineSource},
     error::Result,
     executor::SlotId,
     gpu_context::{GpuContext, slots::ContextSlot},
@@ -72,20 +72,15 @@ impl GpuContext {
         self.pipeline_store = PipelineStore::cold(self.domain.device(), &adapter, storage);
     }
 
-    /// The pipeline cache the device's pipelines are created through.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn driver_cache(&self) -> Option<&wgpu::PipelineCache> {
-        self.pipeline_store.as_ref().map(PipelineStore::cache)
-    }
-
-    /// WebGPU has no pipeline cache.
-    #[cfg(target_arch = "wasm32")]
-    #[expect(
-        clippy::unused_self,
-        reason = "WebGPU has no pipeline cache; native targets read the context's"
-    )]
-    pub(super) fn driver_cache(&self) -> Option<&wgpu::PipelineCache> {
-        None
+    /// What the context's pipelines are created from: its driver's pipeline
+    /// cache, where the device has one, and the device's shader modules.
+    pub(super) fn pipeline_source(&self) -> PipelineSource {
+        #[cfg(not(target_arch = "wasm32"))]
+        let cache = self.pipeline_store.as_ref().map(PipelineStore::cache);
+        // WebGPU has no pipeline cache.
+        #[cfg(target_arch = "wasm32")]
+        let cache = None;
+        PipelineSource::new(cache, self.domain.shader_modules())
     }
 
     /// Orders from the context's worker what it lacks of `format`'s
@@ -211,8 +206,11 @@ impl GpuContext {
         };
         self.warm_pipelines(formats.working, WarmupScope::EveryKey);
         if self.blit.is_none() {
-            let cache = self.driver_cache().cloned();
-            self.blit = Some(SurfaceBlitter::with_domain(Arc::clone(&self.domain), cache));
+            let source = self.pipeline_source();
+            self.blit = Some(SurfaceBlitter::with_domain(
+                Arc::clone(&self.domain),
+                source,
+            ));
         }
         if let Some(blit) = self.blit.as_mut() {
             blit.warm_format(formats.presented);
@@ -227,8 +225,11 @@ impl GpuContext {
             return;
         }
         if self.blit.is_none() {
-            let cache = self.driver_cache().cloned();
-            self.blit = Some(SurfaceBlitter::with_domain(Arc::clone(&self.domain), cache));
+            let source = self.pipeline_source();
+            self.blit = Some(SurfaceBlitter::with_domain(
+                Arc::clone(&self.domain),
+                source,
+            ));
         }
         if let Some(blit) = self.blit.as_mut() {
             blit.warm_overlay_format(format);
@@ -322,7 +323,8 @@ impl GpuContext {
 
     #[cfg(feature = "testing")]
     pub(crate) fn seed_unwarmed_library(&mut self, format: wgpu::TextureFormat) {
-        let library = PipelineLibrary::on_frame(self.domain.device(), self.driver_cache(), format);
+        let library =
+            PipelineLibrary::on_frame(self.domain.device(), &self.pipeline_source(), format);
         let _ = library.take_pipeline_builds();
         self.pipelines = Some(library);
     }
@@ -374,7 +376,7 @@ impl GpuContext {
                 }
                 self.pipelines = Some(PipelineLibrary::on_frame(
                     self.domain.device(),
-                    self.driver_cache(),
+                    &self.pipeline_source(),
                     format,
                 ));
             }

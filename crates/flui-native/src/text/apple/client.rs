@@ -41,6 +41,7 @@ use flui_platform::text::store::{
 #[cfg(any(target_os = "ios", test))]
 use flui_platform::text::store::{EditCommand, PressTarget};
 
+use super::lines;
 use crate::owner::panic_boundary::contain_owner_callback;
 use crate::text::host_queue::{HostQueue, MirrorHostOp};
 
@@ -134,10 +135,41 @@ pub(crate) enum Typed {
     Inserted,
 }
 
+/// The field a client serves.
+struct Served {
+    store: Rc<dyn TextStore>,
+    /// The field's ranges as the store gave them under the last lock it
+    /// granted; `None` before the first.
+    ranges: Rc<Cell<Option<Ranges>>>,
+}
+
+/// What an input method asks of a field wherever it stands, a run loop nested
+/// in an owner turn included, where the store grants no lock: told that there
+/// is no selection then, it takes the field for gone and drops what it was
+/// about to insert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ranges {
+    selection: Utf16Range,
+    marked: Option<Utf16Range>,
+    #[cfg(any(target_os = "ios", test))]
+    len: Utf16Offset,
+}
+
+impl Ranges {
+    fn of(session: &dyn TextStoreRead) -> Self {
+        Self {
+            selection: session.selection().range(),
+            marked: session.composition().map(|composition| composition.range),
+            #[cfg(any(target_os = "ios", test))]
+            len: session.document_len(),
+        }
+    }
+}
+
 /// One content view's text input: the store it serves and AppKit's context.
 pub(crate) struct TextClient {
     /// The field the input method composes in; `None` when no field has focus.
-    focused: RefCell<Option<Rc<dyn TextStore>>>,
+    focused: RefCell<Option<Served>>,
     /// The input method's context; `None` until the view binds it and after it
     /// retires.
     context: RefCell<Option<Rc<dyn InputContext>>>,
@@ -248,38 +280,45 @@ fn scalar_range(
     }
 }
 
-/// The span an edit replaces: AppKit's `replacementRange:` when it gives
-/// one, else the composition, else the selection.
-///
-/// AppKit counts UTF-16 units and may name half of a surrogate pair, which
-/// the store refuses: the named range is widened to the whole scalars it
-/// touches, so the edit takes the pair instead of being dropped.
-fn edit_target(session: &dyn TextStoreRead, replacement: Option<Utf16Range>) -> Utf16Range {
-    let len = session.document_len();
-    replacement.map_or_else(
+/// The span an edit replaces or a query is about: the range the input method
+/// names, else the composition, else the selection.
+fn edit_target(session: &dyn TextStoreRead, range: Option<Utf16Range>) -> Utf16Range {
+    range.map_or_else(
         || {
             session.composition().map_or_else(
                 || session.selection().range(),
                 |composition| composition.range,
             )
         },
-        |range| whole_scalars(session, clamped(range, len)),
+        |range| named(session, range),
+    )
+}
+
+/// A range the platform names, as one the store takes: inside the document,
+/// and whole scalars. AppKit and UIKit count UTF-16 units and may name half of
+/// a surrogate pair, which the store refuses: the range is widened to the
+/// scalars it touches, so an edit takes the pair and a query answers it.
+fn named(session: &dyn TextStoreRead, range: Utf16Range) -> Utf16Range {
+    whole_scalars(session, clamped(range, session.document_len()))
+}
+
+/// Whether `at`, inside the document, stands between the halves of a
+/// surrogate pair. A protected field answers too: the store checks offsets
+/// before it refuses the text.
+fn splits_pair(session: &dyn TextStoreRead, at: Utf16Offset) -> bool {
+    use flui_platform::text::store::utf16::OffsetError;
+
+    matches!(
+        session.text(Utf16Range::collapsed(at)),
+        Err(TextStoreError::Offset(OffsetError::SplitsSurrogatePair(_)))
     )
 }
 
 /// `range` with each end that splits a surrogate pair moved outward to the
 /// pair's edge; a collapsed range inside a pair moves before it, so an
-/// insertion never replaces the pair. A protected field answers too: the
-/// store checks offsets before it refuses the text.
+/// insertion never replaces the pair.
 fn whole_scalars(session: &dyn TextStoreRead, range: Utf16Range) -> Utf16Range {
-    use flui_platform::text::store::utf16::OffsetError;
-
-    let splits = |at: Utf16Offset| {
-        matches!(
-            session.text(Utf16Range::collapsed(at)),
-            Err(TextStoreError::Offset(OffsetError::SplitsSurrogatePair(_)))
-        )
-    };
+    let splits = |at| splits_pair(session, at);
     let (start, end) = (range.start(), range.end());
     if range.is_empty() && splits(start) {
         return Utf16Range::collapsed(Utf16Offset::new(start.get() - 1));
@@ -295,15 +334,6 @@ fn whole_scalars(session: &dyn TextStoreRead, range: Utf16Range) -> Utf16Range {
         end
     };
     Utf16Range::try_new(start, end).expect("BUG: widening both ends keeps them ordered")
-}
-
-/// The span a query is about when AppKit names none: the composition, else
-/// the selection.
-fn query_target(session: &dyn TextStoreRead, range: Option<Utf16Range>) -> Utf16Range {
-    range.map_or_else(
-        || edit_target(session, None),
-        |range| clamped(range, session.document_len()),
-    )
 }
 
 /// `selected`, a range within `inserted` text that now spans `change`, as a
@@ -380,7 +410,7 @@ impl TextClient {
         // Withdraw authority before callbacks: even an interrupted keyboard
         // notice cannot leave a retired client serving its previous field.
         let context = self.context.borrow_mut().take();
-        let store = self.focused.borrow_mut().take();
+        let store = self.focused.borrow_mut().take().map(|served| served.store);
         #[cfg(any(target_os = "ios", test))]
         let offered = self.offered.borrow_mut().take();
         self.marked.set(false);
@@ -409,7 +439,8 @@ impl TextClient {
 
     /// The store the client serves now.
     fn focused(&self) -> Option<Rc<dyn TextStore>> {
-        self.focused.borrow().clone()
+        let focused = self.focused.borrow();
+        focused.as_ref().map(|served| Rc::clone(&served.store))
     }
 
     /// AppKit's context, held for no borrow: its calls may come back in.
@@ -697,8 +728,20 @@ impl TextClient {
                 client: self.this.clone(),
                 store: Rc::downgrade(&store),
             });
-            *self.focused.borrow_mut() = Some(Rc::clone(&store));
+            let ranges = Rc::<Cell<Option<Ranges>>>::default();
+            *self.focused.borrow_mut() = Some(Served {
+                store: Rc::clone(&store),
+                ranges: Rc::clone(&ranges),
+            });
             contain_owner_callback(|| store.set_observer(Some(observer)));
+            // The first ranges, from before a run loop can nest in a turn that
+            // refuses the input method's read.
+            contain_owner_callback(|| {
+                let _entered = self.queue.enter();
+                read(&*store, move |session| {
+                    ranges.set(Some(Ranges::of(session)));
+                });
+            });
         }
         self.sync_field();
         self.invalidate_character_coordinates();
@@ -728,21 +771,43 @@ impl TextClient {
         }
     }
 
-    /// Read the focused store under a synchronous lock: `None` when no field
-    /// has focus or the store cannot grant one now.
+    /// The field served, held for no borrow: its store's calls may come back
+    /// in.
+    fn served(&self) -> Option<Served> {
+        let served = self.focused.borrow();
+        served.as_ref().map(|served| Served {
+            store: Rc::clone(&served.store),
+            ranges: Rc::clone(&served.ranges),
+        })
+    }
+
+    /// Read the focused store under a synchronous lock, keeping the ranges it
+    /// has then ([`Served::ranges`]): `None` when no field has focus or the
+    /// store cannot grant a lock now.
     fn read<R: 'static>(&self, body: impl FnOnce(&dyn TextStoreRead) -> R + 'static) -> Option<R> {
-        let store = self.focused()?;
+        let Served { store, ranges } = self.served()?;
         let mut failure = FirstPanic::new();
         let answer = failure
             .contain(|| {
                 let _entered = self.queue.enter();
-                read(&*store, body)
+                read(&*store, move |session| {
+                    ranges.set(Some(Ranges::of(session)));
+                    body(session)
+                })
             })
             .flatten();
         self.drain_after(&mut failure);
         failure.contain(|| drop(store));
         failure.resume();
         answer
+    }
+
+    /// The focused field's ranges: as they are now, or, where the store grants
+    /// no lock, as they were under its last. `None` when no field has focus.
+    fn ranges(&self) -> Option<Ranges> {
+        let kept = self.focused.borrow().as_ref()?.ranges.clone();
+        self.read(|_| ());
+        kept.get()
     }
 
     /// Read the focused field's geometry ([`Self::read`]): a read it refuses
@@ -768,14 +833,18 @@ impl TextClient {
     /// Edit the focused store under an asynchronous lock: now when it is
     /// free, else when its frame transaction lets it.
     fn edit(&self, body: impl FnOnce(&mut dyn TextStoreEdit) + 'static) {
-        let Some(store) = self.focused() else {
+        let Some(Served { store, ranges }) = self.served() else {
             tracing::trace!("an input method edit with no focused field; dropped");
             return;
         };
         let mut failure = FirstPanic::new();
         failure.contain(|| {
             let _entered = self.queue.enter();
-            if let Err(error) = store.request_lock(LockGrant::read_write(body), LockTiming::Async) {
+            let grant = LockGrant::read_write(move |session: &mut dyn TextStoreEdit| {
+                body(session);
+                ranges.set(Some(Ranges::of(session)));
+            });
+            if let Err(error) = store.request_lock(grant, LockTiming::Async) {
                 tracing::debug!(?error, "the focused store refused the input method's edit");
             }
         });
@@ -880,42 +949,36 @@ impl TextClient {
         self.settle_owed_geometry();
     }
 
-    /// `markedRange` — the composition's span; `None` when nothing composes.
+    /// `markedRange`: the composition's span; `None` when nothing composes.
     pub(crate) fn marked_range(&self) -> Option<Utf16Range> {
-        self.read(|session| session.composition().map(|composition| composition.range))
-            .flatten()
+        self.ranges()?.marked
     }
 
-    /// `selectedRange` — the selection's span; `None` when no field has focus.
+    /// `selectedRange`: the selection's span; `None` when no field has focus.
     pub(crate) fn selected_range(&self) -> Option<Utf16Range> {
-        self.read(|session| session.selection().range())
+        Some(self.ranges()?.selection)
     }
 
-    /// `attributedSubstringForProposedRange:actualRange:` — the text of
-    /// `range` clamped to the document, and the range it covers; `None` for a
-    /// protected field or a range that splits a character.
+    /// `attributedSubstringForProposedRange:actualRange:`: the text of
+    /// `range` ([`named`]), and the range it covers; `None` for a protected
+    /// field.
     pub(crate) fn substring(&self, range: Utf16Range) -> Option<(String, Utf16Range)> {
         self.read(move |session| {
-            let range = clamped(range, session.document_len());
+            let range = named(session, range);
             session.text(range).ok().map(|text| (text, range))
         })
         .flatten()
     }
 
-    /// `firstRectForCharacterRange:actualRange:` — the rectangle of `range`
-    /// (the composition, else the selection, when AppKit names none) in the
-    /// window's logical coordinates, and the range it covers. One line: the
-    /// whole range is its first line.
+    /// `firstRectForCharacterRange:actualRange:`: the rectangle of `range`'s
+    /// first line (the composition's, else the selection's, when AppKit names
+    /// none) in the window's logical coordinates, and the part of the range
+    /// on that line.
     pub(crate) fn first_rect(
         &self,
         range: Option<Utf16Range>,
     ) -> Option<(Bounds<f64>, Utf16Range)> {
-        self.read_geometry(move |session| {
-            let range = query_target(session, range);
-            session
-                .rect_for_range(range)
-                .map(|rect| (rect.bounds, range))
-        })
+        self.read_geometry(move |session| lines::first_line(session, edit_target(session, range)))
     }
 
     /// `characterIndexForPoint:` — the character boundary nearest `point`,
@@ -935,7 +998,7 @@ impl TextClient {
     #[cfg(any(target_os = "ios", test))]
     pub(crate) fn replace(&self, range: Utf16Range, text: String) {
         self.edit(move |session| {
-            let range = clamped(range, session.document_len());
+            let range = named(session, range);
             if let Err(error) = session.replace(range, &text) {
                 tracing::debug!(
                     ?error,
@@ -950,7 +1013,7 @@ impl TextClient {
     #[cfg(any(target_os = "ios", test))]
     pub(crate) fn select(&self, range: Utf16Range) {
         self.edit(move |session| {
-            let range = clamped(range, session.document_len());
+            let range = named(session, range);
             let selection = Selection {
                 anchor: range.start(),
                 active: range.end(),
@@ -961,11 +1024,29 @@ impl TextClient {
         });
     }
 
-    /// `endOfDocument` — the document's length in UTF-16 units; `None` when
-    /// no field has focus or the store cannot grant a read now.
+    /// `endOfDocument`: the document's length in UTF-16 units; `None` when no
+    /// field has focus.
     #[cfg(any(target_os = "ios", test))]
     pub(crate) fn document_len(&self) -> Option<Utf16Offset> {
-        self.read(|session| session.document_len())
+        Some(self.ranges()?.len)
+    }
+
+    /// `positionFromPosition:offset:`: the position `by` UTF-16 units from
+    /// `from`; `None` past an end of the document. Where that is inside a
+    /// surrogate pair, the pair's far side as `by` goes: a step of one unit
+    /// over an emoji takes the emoji.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn moved(&self, from: Utf16Offset, by: isize) -> Option<Utf16Offset> {
+        let to = Utf16Offset::new(from.get().checked_add_signed(by)?);
+        if to > self.document_len().unwrap_or(Utf16Offset::ZERO) {
+            return None;
+        }
+        let splits = self.read(move |session| splits_pair(session, to));
+        Some(match (splits, by > 0) {
+            (Some(true), true) => Utf16Offset::new(to.get() + 1),
+            (Some(true), false) => Utf16Offset::new(to.get() - 1),
+            (Some(false) | None, _) => to,
+        })
     }
 
     /// The scalar before or after a position in the focused field.
@@ -984,7 +1065,7 @@ impl TextClient {
         range: Utf16Range,
     ) -> Vec<super::selection_rects::SelectionRect> {
         self.read_geometry(move |session| {
-            super::selection_rects::selection_rects(session, clamped(range, session.document_len()))
+            super::selection_rects::selection_rects(session, named(session, range))
         })
         .unwrap_or_default()
     }
@@ -1012,7 +1093,7 @@ impl TextClient {
     #[cfg(any(target_os = "ios", test))]
     pub(crate) fn perform_edit_command(&self, command: EditCommand) -> bool {
         let offered_here = match (&*self.offered.borrow(), &*self.focused.borrow()) {
-            (Some(offered), Some(focused)) => Rc::ptr_eq(offered, focused),
+            (Some(offered), Some(served)) => Rc::ptr_eq(offered, &served.store),
             _ => false,
         };
         if !offered_here {
@@ -1099,12 +1180,10 @@ impl TextClient {
     /// told of the change, which it did not make.
     fn application_edited(&self, change: DocumentChange) {
         let mut marked_text = MarkedText::Preserve;
-        if self.marked.get() {
-            let composing = self.read(|session| session.composition().is_some());
-            if composing == Some(false) {
-                self.marked.set(false);
-                marked_text = MarkedText::Discard;
-            }
+        let composing = self.read(|session| session.composition().is_some());
+        if self.marked.get() && composing == Some(false) {
+            self.marked.set(false);
+            marked_text = MarkedText::Discard;
         }
         if let Some(context) = self.document_context() {
             // As a call into the focused store: what the input method does
@@ -1266,11 +1345,9 @@ impl ClientObserver {
     /// publication under way when it lost focus) reaches no input method.
     fn serving(&self) -> Option<Rc<TextClient>> {
         let client = self.client.upgrade()?;
-        let serves = client
-            .focused
-            .borrow()
-            .as_ref()
-            .is_some_and(|focused| std::ptr::addr_eq(Rc::as_ptr(focused), self.store.as_ptr()));
+        let serves = client.focused.borrow().as_ref().is_some_and(|served| {
+            std::ptr::addr_eq(Rc::as_ptr(&served.store), self.store.as_ptr())
+        });
         serves.then_some(client)
     }
 }
