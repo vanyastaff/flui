@@ -217,6 +217,11 @@ impl PresentationState {
             && self.redraw_requests.get() != self.redraw_requests_watched.get()
     }
 
+    /// Whether a redraw mark waits for this presentation's next frame.
+    pub(crate) fn is_redraw_pending(&self) -> bool {
+        self.redraw_pending.get()
+    }
+
     /// Read-and-clear this presentation's wake-only redraw bit — called at
     /// the START of this presentation's pump segment, before dirty is
     /// sampled, so a mark that arrives WHILE the segment runs sets the bit

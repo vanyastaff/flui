@@ -6,6 +6,7 @@
 
 use std::fmt::Debug;
 
+use flui_protocol::input::{TypeMode, TypeTextParams};
 use flui_protocol::method::{MethodEffect, ServedBy, Tier};
 use flui_protocol::{
     act::ActOutcome, act::ActParams, act::Actionability, act::ActionabilityCheck, act::EffectKind,
@@ -80,6 +81,7 @@ fn every_vocabulary_enum_is_spelled_as_it_is_named() {
     spelled_as_named(ServedBy::ALL, ServedBy::name);
     spelled_as_named(Snapshot::ALL, Snapshot::name);
     spelled_as_named(Tier::ALL, Tier::name);
+    spelled_as_named(TypeMode::ALL, TypeMode::name);
     spelled_as_named(UnsettledReason::ALL, UnsettledReason::name);
     spelled_as_named(Verdict::ALL, Verdict::name);
     spelled_as_named(ClearedBy::ALL, ClearedBy::name);
@@ -332,6 +334,19 @@ fn an_action_answers_its_path_its_effect_and_a_delta() {
         "snapshot": {"full": {"protocol": "0.5", "revision": 8, "roots": [], "count": 0,
                               "truncated": false}},
     }));
+    let typed: ActOutcome = round_trips(json!({
+        "via": "synthetic",
+        "effect": {"kind": "ran"},
+        "element": "w3/e12",
+        "value": "Notes",
+    }));
+    assert_eq!(typed.value.as_deref(), Some("Notes"));
+    let replaces: TypeTextParams =
+        round_trips(json!({"target": {"element": "w3/e12"}, "text": "Notes"}));
+    assert_eq!(replaces.mode, TypeMode::Replace);
+    round_trips::<TypeTextParams>(
+        json!({"target": {"element": "w3/e12"}, "text": "Notes", "mode": "insert"}),
+    );
     let facts: Actionability = round_trips(json!({
         "attached": true,
         "rect": {"x": 8.0, "y": 8.0, "width": 100.0, "height": 32.0},
@@ -341,6 +356,8 @@ fn an_action_answers_its_path_its_effect_and_a_delta() {
         "receives": false,
         "point": {"x": 58.0, "y": 24.0},
         "covered_by": "- dialog \"Saving\" [ref=e20]",
+        "focus": "around",
+        "editable": true,
         "revision": 8,
     }));
     assert_eq!(facts.first_failed(), Some(ActionabilityCheck::Receives));

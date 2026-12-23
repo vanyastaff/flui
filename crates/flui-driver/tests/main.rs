@@ -17,6 +17,8 @@ mod coordinates;
 mod device;
 mod failure_matrix;
 mod fixtures;
+#[path = "../examples/scenario_app/form.rs"]
+mod form;
 mod gesture_conformance;
 #[cfg(target_os = "linux")]
 mod input_method_recording;

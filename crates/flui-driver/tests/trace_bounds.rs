@@ -12,6 +12,7 @@ use flui_driver::trace::{self, GapReason, Row, Trace, TraceOptions, native};
 use flui_driver::{Driver, Error, Launch, Locator};
 
 use crate::fixtures::{Counter, Probe};
+use crate::trace::notes;
 
 fn counter() -> Driver {
     Driver::launch(
@@ -353,14 +354,14 @@ fn a_native_recording_past_its_byte_or_row_budget_or_reading_an_undeclared_devic
 fn a_redacted_trace_replay_refuses_the_row_that_would_type_the_redaction() {
     let root = tempfile::tempdir().expect("a temporary directory");
     let dir = root.path().join("typed.flui-trace");
-    let mut driver = counter();
+    let mut driver = notes();
     driver
         .start_trace(TraceOptions::new(&dir))
         .expect("the trace starts");
     driver
         .main_window()
         .expect("a window")
-        .locate(Locator::named("Increment"))
+        .locate(Locator::identifier("note"))
         .type_text("hunter2")
         .expect("typed");
     driver.windows().expect("a command after the typing");
@@ -374,7 +375,7 @@ fn a_redacted_trace_replay_refuses_the_row_that_would_type_the_redaction() {
         .command
         .seq;
 
-    let report = trace::replay(&trace, &mut counter()).expect("the replay runs");
+    let report = trace::replay(&trace, &mut notes()).expect("the replay runs");
     let refused = report.refused.clone().expect("the typing is refused");
     assert_eq!(
         (refused.seq, refused.method.as_str()),

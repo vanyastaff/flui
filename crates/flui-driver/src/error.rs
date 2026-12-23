@@ -293,7 +293,8 @@ pub enum Error {
     /// capability, and the wire states it as `first` with `effect` and `retry`. The driver builds
     /// it when an OS sequence fails after some of its events went out
     /// ([`lane::send_guarded`](crate::lane::send_guarded)), with `retry: never`, since the same
-    /// call would send them again; [`Error::from_wire`] reads an app's answer that carries an
+    /// call would send them again, and when an act that types fails after it moved the focus
+    /// (`incidental`, its retry kept); [`Error::from_wire`] reads an app's answer that carries an
     /// effect on a code whose variant holds none as this, its retry kept.
     #[error("{first} (part of the call went out first)")]
     PartlySent {
@@ -461,6 +462,21 @@ impl Error {
         Self::PartlySent {
             effect,
             retry: Retry::Never,
+            first: Box::new(self),
+        }
+    }
+
+    /// This failure of an act that had already moved the focus, or selected what a field holds, and
+    /// sent none of what it was asked for: with the effect `incidental` and its retry kept, or the
+    /// failure itself where it names an effect.
+    #[must_use]
+    pub(crate) fn after_incidental(self) -> Self {
+        if self.effect().is_some() {
+            return self;
+        }
+        Self::PartlySent {
+            effect: Effect::new(EffectKind::Incidental),
+            retry: self.retry(),
             first: Box::new(self),
         }
     }

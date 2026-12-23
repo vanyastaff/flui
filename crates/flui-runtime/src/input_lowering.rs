@@ -509,36 +509,6 @@ impl Script {
     pub(crate) fn plays_within(&self) -> Duration {
         self.plays
     }
-
-    /// This script, then `next`: `next`'s ticks after this one's, its sources as it names them.
-    pub(crate) fn then(mut self, next: Self) -> Self {
-        let offset = self.sources.len();
-        self.plays = self.plays.saturating_add(next.plays);
-        self.inputs = self.inputs.saturating_add(next.inputs);
-        self.sources.extend(next.sources);
-        self.ticks.extend(next.ticks.into_iter().map(|mut tick| {
-            for step in &mut tick.steps {
-                step.input.shift_source(offset);
-            }
-            tick
-        }));
-        self
-    }
-}
-
-impl Input {
-    /// Name the source `offset` places later.
-    fn shift_source(&mut self, offset: usize) {
-        match self {
-            Self::Down { source, .. }
-            | Self::Up { source, .. }
-            | Self::Move { source, .. }
-            | Self::Cancel { source }
-            | Self::Scroll { source, .. }
-            | Self::Trackpad { source, .. } => *source += offset,
-            Self::Key { .. } | Self::Ime(_) => {}
-        }
-    }
 }
 
 /// The kind of pointer a window takes `device`'s input as.

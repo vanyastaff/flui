@@ -1,6 +1,7 @@
 //! The gestures the agent answers in the application (ADR-0400 §2): `element.tap`, `double_tap`,
-//! `long_press`, `drag_to`, `swipe`, `fling`, `pinch`, `type_text`, `press_keys` and
-//! `scroll_into_view` (`scroll_until_visible` is [`agent_scroll`](super::agent_scroll)'s).
+//! `long_press`, `drag_to`, `swipe`, `fling`, `pinch` and `scroll_into_view`
+//! (`scroll_until_visible` is [`agent_scroll`](super::agent_scroll)'s, `type_text` and `press_keys`
+//! are [`agent_typing`](super::agent_typing)'s).
 //!
 //! Each is held ([`agent_held`](super::agent_held)) until its target is ready, then performed in
 //! the turn it passed, aimed at that frame's bounds:
@@ -14,8 +15,8 @@
 //! - **Path.** The call's `via`, synthetic when it names none. Synthetic input is composed by
 //!   [`gestures`] from where the act lands and injected through
 //!   the call's driver lease, as `input.inject` is. The semantic path performs the semantics action
-//!   that does the same where the gesture has one (a primary tap invokes, a focus before typing
-//!   focuses), and otherwise falls back to synthetic input unless the call requires the semantic
+//!   that does the same where the gesture has one (a primary tap invokes),
+//!   and otherwise falls back to synthetic input unless the call requires the semantic
 //!   path; `scroll_into_view`, which has only the semantics action, takes it unless the call
 //!   requires synthetic input. The `os` path is the driver's: the agent refuses it. Every gesture
 //!   asks [`takes_semantic_path`] before it is held.
@@ -36,9 +37,9 @@ use flui_protocol::{
     act::ActOutcome, act::ActionRequest, act::ActionabilityCheck, act::ActionabilityParams,
     geometry::LogicalPoint, input::Direction, input::DragParams, input::GestureOptions,
     input::InputPath, input::LongPressParams, input::PinchParams, input::PointerButton,
-    input::PointerDevice, input::PressKeysParams, input::ScrollIntoViewParams, input::SwipeParams,
-    input::TapParams, input::TypeTextParams, locator::Locator, locator::Target, snapshot::Snapshot,
-    tree::ElementRef, tree::WindowId, wire::ActionName,
+    input::PointerDevice, input::ScrollIntoViewParams, input::SwipeParams, input::TapParams,
+    locator::Locator, locator::Target, snapshot::Snapshot, tree::ElementRef, tree::WindowId,
+    wire::ActionName,
 };
 
 use super::agent::{
@@ -177,7 +178,7 @@ pub(super) fn readiness(ctx: &mut AttemptContext<'_>, aimed: &Aimed, checks: Che
 }
 
 /// Why an act that needs a point has none: its element shows no visible part.
-fn no_point() -> AgentError {
+pub(super) fn no_point() -> AgentError {
     AgentError::NotActionable {
         failed: ActionabilityCheck::Visible,
         covered_by: None,
@@ -326,9 +327,6 @@ fn window_defaults(settings: &WindowGestures, composed: &Composed) -> Result<Def
 pub(super) enum Perform {
     /// Pointer input composed from where it lands.
     Input(Composed),
-    /// Focus the target, then this input: the focusing tap, or the semantics focus on the
-    /// semantic path.
-    FocusThen(Option<Script>),
     /// A semantics action on the element.
     Semantic(ActionName),
 }
@@ -340,8 +338,6 @@ pub(super) struct GestureAct {
     to: Option<Aimed>,
     checks: Checks,
     perform: Perform,
-    /// On the semantic path: a focus is the semantics action.
-    semantic: bool,
     snapshot: Snapshot,
 }
 
@@ -368,8 +364,7 @@ impl GestureAct {
             },
         };
         let snapshot = self.snapshot;
-        let semantic = self.semantic;
-        match &mut self.perform {
+        match &self.perform {
             Perform::Semantic(action) => {
                 let Some(element) = element else {
                     return answer(reply, Err(names_no_element()));
@@ -387,29 +382,6 @@ impl GestureAct {
                     .and_then(|sequence| agent_input::lower(&sequence))
                 {
                     Ok(script) => inject(ctx, reply, element, script, snapshot),
-                    Err(error) => answer(reply, Err(error)),
-                }
-            }
-            Perform::FocusThen(then) if semantic => {
-                let Some(element) = element else {
-                    return answer(reply, Err(names_no_element()));
-                };
-                if let Err(error) = focus(ctx, element) {
-                    return answer(reply, Err(error));
-                }
-                let then = then.take().expect("BUG: a gesture performs once");
-                inject(ctx, reply, Some(element), then, snapshot)
-            }
-            Perform::FocusThen(then) => {
-                let Some(aim) = aim else {
-                    return not_yet(ctx, reply, no_point());
-                };
-                let then = then.take().expect("BUG: a gesture performs once");
-                let focusing = Composed::Tap(PointerButton::Primary)
-                    .sequence(aim, None, &WindowGestures::of(ctx.state))
-                    .and_then(|tap| agent_input::lower(&tap));
-                match focusing {
-                    Ok(tap) => inject(ctx, reply, element, tap.then(then), snapshot),
                     Err(error) => answer(reply, Err(error)),
                 }
             }
@@ -462,6 +434,8 @@ fn inject(
         snapshot,
         before,
         deadline: Some(ctx.deadline),
+        follows: None,
+        value_of: None,
     };
     // Past here only the platform's wake runs, before anything is queued.
     ctx.if_panics.set(AgentError::Panicked);
@@ -509,8 +483,18 @@ fn semantic_act(
     }
 }
 
+/// The tap that gives what `aim` lands on the focus, with the window's primary pointer.
+pub(super) fn focusing_tap(ctx: &AttemptContext<'_>, aim: Aim) -> Result<Script, AgentError> {
+    Composed::Tap(PointerButton::Primary)
+        .sequence(aim, None, &WindowGestures::of(ctx.state))
+        .and_then(|tap| agent_input::lower(&tap))
+}
+
 /// Give `element` focus through its semantics action, reading nothing back.
-fn focus(ctx: &AttemptContext<'_>, element: ElementRef) -> Result<(), AgentError> {
+pub(super) fn focus_by_action(
+    ctx: &AttemptContext<'_>,
+    element: ElementRef,
+) -> Result<(), AgentError> {
     ctx.if_panics.set(AgentError::ResolvePanicked {
         element: element.element,
     });
@@ -590,7 +574,6 @@ struct Asked<'p> {
     perform: Perform,
     /// What the gesture's target must pass, `force` aside.
     checks: Checks,
-    semantic: bool,
 }
 
 /// Hold the gesture `asked` in `ctx`'s window.
@@ -601,7 +584,6 @@ fn hold(ctx: &mut ServeContext<'_, ActOutcome>, asked: Asked<'_>) -> Answer<ActO
         options,
         perform,
         checks,
-        semantic,
     } = asked;
     let target = match Aimed::try_new(target, ctx.window) {
         Ok(target) => target,
@@ -621,7 +603,6 @@ fn hold(ctx: &mut ServeContext<'_, ActOutcome>, asked: Asked<'_>) -> Answer<ActO
         to,
         checks,
         perform,
-        semantic,
         snapshot: options.snapshot,
     };
     let deadline = deadline_of(ctx.state.clock().now(), options);
@@ -651,41 +632,6 @@ fn hold_input(
             options,
             perform: Perform::Input(composed),
             checks: Checks::All,
-            semantic: false,
-        },
-    )
-}
-
-/// Hold a gesture that focuses `target`, then plays `then`: committed text or key chords, which
-/// only synthetic input carries.
-fn hold_focus_then(
-    ctx: &mut ServeContext<'_, ActOutcome>,
-    target: &Target,
-    options: &GestureOptions,
-    then: Script,
-) -> Answer<ActOutcome> {
-    let requires_semantic = options
-        .via
-        .is_some_and(|via| via.require && via.prefer == InputPath::Semantic);
-    if requires_semantic {
-        return Answer::Now(Err(AgentError::NotSupported {
-            capability: "semantic_input",
-            reason: "text and keys have no semantics action that does the same",
-        }));
-    }
-    let semantic = match takes_semantic_path(options, Forms::Both) {
-        Ok(semantic) => semantic && !matches!(target, Target::Point { .. }),
-        Err(error) => return Answer::Now(Err(error)),
-    };
-    hold(
-        ctx,
-        Asked {
-            target,
-            to: None,
-            options,
-            perform: Perform::FocusThen(Some(then)),
-            checks: Checks::All,
-            semantic,
         },
     )
 }
@@ -729,7 +675,6 @@ impl Serve for method::ElementTap {
                 options: &params.options,
                 perform,
                 checks: Checks::All,
-                semantic,
             },
         )
     }
@@ -835,62 +780,8 @@ impl Serve for method::ElementScrollIntoView {
                 options: &params.options,
                 perform: Perform::Semantic(ActionName::ScrollIntoView),
                 checks: Checks::Attached,
-                semantic: true,
             },
         )
-    }
-}
-
-impl Serve for method::ElementTypeText {
-    records_its_element!();
-
-    fn serve(ctx: &mut ServeContext<'_, ActOutcome>, params: TypeTextParams) -> Answer<ActOutcome> {
-        let text = match agent_input::lower(&gestures::text(&params.text)) {
-            Ok(text) => text,
-            Err(error) => return Answer::Now(Err(error)),
-        };
-        hold_focus_then(ctx, &params.target, &params.options, text)
-    }
-}
-
-impl Serve for method::ElementPressKeys {
-    records_its_element!();
-
-    /// Focuses the target when there is one, then presses each chord; with none, the keys go to
-    /// whatever holds the window's focus, at once.
-    fn serve(
-        ctx: &mut ServeContext<'_, ActOutcome>,
-        params: PressKeysParams,
-    ) -> Answer<ActOutcome> {
-        let keys = gestures::chords(&params.keys)
-            .map_err(|error| AgentError::UnplayableInput(error.to_string()))
-            .and_then(|sequence| agent_input::lower(&sequence));
-        let keys = match keys {
-            Ok(keys) => keys,
-            Err(error) => return Answer::Now(Err(error)),
-        };
-        if let Some(target) = &params.target {
-            return hold_focus_then(ctx, target, &params.options, keys);
-        }
-        if let Err(error) = takes_semantic_path(&params.options, Forms::Synthetic) {
-            return Answer::Now(Err(error));
-        }
-        let lease = ctx.lease;
-        let before = match agent::tree_before(ctx.state, ctx.window, params.options.snapshot) {
-            Ok(before) => before,
-            Err(error) => return Answer::Now(Err(error)),
-        };
-        let injecting = Injecting {
-            lease,
-            script: keys,
-            element: None,
-            snapshot: params.options.snapshot,
-            before,
-            deadline: Some(deadline_of(ctx.state.clock().now(), &params.options)),
-        };
-        ctx.runtime
-            .queue_injection(ctx.state, injecting, ctx.park());
-        Answer::Later
     }
 }
 
