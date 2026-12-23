@@ -799,11 +799,11 @@ evidence = '`tab_order_covers_every_screen`, `the_notes_list_moves_by_row_page_a
 
 [[group.section.row]]
 id = "keyboard-layout-and-its-changes"
-nightly = { windows = "windows_window_commands::native_window_commands", wayland = "input::linux::wayland::dispatch::tests::a_layout_switch_reads_no_keymap", x11 = "a_panicking_layout_callback_costs_no_key_of_its_turn" }
+nightly = { windows = "windows_window_commands::native_window_commands", macos = "the_keyboard_layout_is_read_and_its_change_heard", wayland = "input::linux::wayland::dispatch::tests::a_layout_switch_reads_no_keymap", x11 = "a_panicking_layout_callback_costs_no_key_of_its_turn" }
 feature = 'Keyboard layout and its changes'
 position = "input"
-status = { windows = "partial", macos = "missing", wayland = "partial", x11 = "partial", ios = "missing", android = "missing", web = "missing", headless = "missing" }
-note = 'macOS, iOS, Android and the Web read no layout and report none; Wayland and X11 read it through XKB and report its changes. Windows hears the switch and names the layout on the nightly runner (`a_switched_keyboard_layout_is_heard_and_named`). X11 names the layout `setxkbmap` switched to on Xvfb (`a_panicking_layout_callback_costs_no_key_of_its_turn`); Wayland names it from a keymap and the group changes a test hands it (`a_layout_switch_reads_no_keymap`), never switched by a compositor'
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "missing", android = "missing", web = "missing", headless = "missing" }
+note = 'macOS reads the localized name of the current keyboard layout input source through Text Input Sources and hears its change as the distributed notification `com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged`, in an `appkit_window` case the nightly Mac runs, which posts the notice itself (`the_keyboard_layout_is_read_and_its_change_heard`); no run has switched a layout there. Wayland and X11 read it through XKB and report its changes. Windows hears the switch and names the layout on the nightly runner (`a_switched_keyboard_layout_is_heard_and_named`). X11 names the layout `setxkbmap` switched to on Xvfb (`a_panicking_layout_callback_costs_no_key_of_its_turn`); Wayland names it from a keymap and the group changes a test hands it (`a_layout_switch_reads_no_keymap`), never switched by a compositor. iOS, Android and the Web read no layout and report none'
 
 [[group.section.row]]
 id = "gamepad-and-d-pad-a-controller-s-buttons-and-sticks-a-remote-s-keys-moving-focus-by-direction"
