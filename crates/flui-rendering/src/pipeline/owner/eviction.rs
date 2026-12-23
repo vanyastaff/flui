@@ -54,3 +54,38 @@ pub(super) fn evict_records<R>(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A table loses the removed nodes and keeps the others whether fewer nodes leave than it
+    /// holds, so each is looked up, or more, so the table is walked.
+    #[test]
+    fn a_table_loses_the_removed_nodes_and_no_other_by_either_way() {
+        let held = || (1..=100).map(RenderId::new);
+        for removed in [90..=93, 90..=1_000] {
+            let leaves = |id: &RenderId| removed.clone().map(RenderId::new).any(|gone| gone == *id);
+            let gone: SlotSet<RenderId> = removed.clone().map(RenderId::new).collect();
+            let stay: Vec<_> = held().filter(|id| !leaves(id)).collect();
+
+            let mut nodes: FxHashSet<_> = held().collect();
+            evict_nodes(&mut nodes, &gone);
+            let mut kept: Vec<_> = nodes.into_iter().collect();
+            kept.sort_unstable();
+            assert_eq!(kept, stay, "the nodes, {removed:?} leave");
+
+            let mut records: FxHashMap<_, _> = held().map(|id| (id, id)).collect();
+            let mut dropped = Vec::new();
+            evict_records(&mut records, &gone, |id, record| {
+                assert_eq!(id, record);
+                dropped.push(id);
+            });
+            dropped.sort_unstable();
+            assert_eq!(dropped, held().filter(leaves).collect::<Vec<_>>());
+            let mut kept: Vec<_> = records.into_keys().collect();
+            kept.sort_unstable();
+            assert_eq!(kept, stay, "the records, {removed:?} leave");
+        }
+    }
+}
