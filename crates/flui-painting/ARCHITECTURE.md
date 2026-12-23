@@ -204,7 +204,9 @@ width can go on the same way before they move again. In that range left-aligned
 text of a left-to-right paragraph keeps its lines and its `ShapedParagraph`,
 the same `Arc`: that painting is as wide as its lines and not as the box. Text
 its alignment places by the box is broken once more for each box, since Parley
-aligns lines only as a breaking ends. `text_rewrap_contract` holds how often a
+aligns lines only as a breaking ends. Text with a letter spaced back by more
+than its own width has no such range, since the length of its line does not
+tell where the line ends. `text_rewrap_contract` holds how often a
 dragged paragraph is broken in each case, that a left-aligned one keeps its
 painting, and that every one lays out at every width what a fresh one does.
 

@@ -14,8 +14,14 @@
 //! last opportunity before the first cluster past the width, so its end only
 //! moves forward as the width grows, and two widths that end it at one place
 //! end it there at every width between them. Both bounds are widths the
-//! breaker was run at, so they hold whatever reshaping does to a line's edges
-//! and wherever a cluster steps back; only lines that all fit have none above.
+//! breaker was run at, so they hold whatever reshaping does to a line's edges;
+//! only lines that all fit have none above.
+//!
+//! Parley says how long a line is and not where in the text it ends, and the
+//! one tells the other only while every cluster moves the pen on and the line
+//! fits. A letter spaced back over the ones before it can bring two ends to one
+//! length, and a letter wider than the box leaves no room for what has no width.
+//! Text that holds either is broken at every width.
 //!
 //! The search pays for itself only in a drag, so it looks the way the width
 //! moved and stops at the first line that moves before the width a drag at that
@@ -114,7 +120,11 @@ pub(super) fn break_lines(
         };
     // The farthest width known to break every line so far as `width` does, or
     // `None` once one is known to move before the drag's next width.
-    let mut bound = (step.abs() <= reach).then_some(if grows { width + reach } else { 0.0 });
+    let mut bound = (step.abs() <= reach && !steps_back(layout)).then_some(if grows {
+        width + reach
+    } else {
+        0.0
+    });
     let mut breaker = LineBreaker {
         lines: layout.break_lines(),
         line_start: BreakerState::default(),
@@ -128,6 +138,7 @@ pub(super) fn break_lines(
         };
         if let Some(far) = bound {
             bound = match grows {
+                _ if line.visible() > width => None,
                 // Spaces that end a text hang by what the width leaves of them.
                 true if !is_wrapped(line.reason) => (line.hanging <= 0.0).then_some(far),
                 true => breaker.widest_same(line, &search, far),
@@ -146,6 +157,16 @@ pub(super) fn break_lines(
     stable
 }
 
+/// Whether a cluster of `layout` moves the pen back: one spaced closer than it
+/// is wide.
+fn steps_back(layout: &Layout<SpanBrush>) -> bool {
+    layout
+        .lines()
+        .flat_map(|line| line.runs())
+        .flat_map(|run| run.clusters())
+        .any(|cluster| cluster.advance() < 0.0)
+}
+
 fn is_wrapped(reason: BreakReason) -> bool {
     matches!(reason, BreakReason::Regular | BreakReason::Emergency)
 }
@@ -160,9 +181,9 @@ struct Search {
     tolerance: f32,
 }
 
-/// Where a line ends. A line's start and the advance to its end name the end:
-/// two opportunities at one advance fit at the same widths, and the breaker
-/// takes the later one at each.
+/// Where a line ends. A line's start and the advance to its end name the end
+/// where it fits and no cluster [steps back](steps_back): two opportunities at one
+/// advance then fit at the same widths, and the breaker takes the later one at each.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct LineEnd {
     reason: BreakReason,

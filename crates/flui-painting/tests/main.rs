@@ -471,6 +471,10 @@ fn text_rewrap_contract() {
                 tr::a_text_that_fits_moves_where_a_fresh_one_does,
             ),
             (
+                "any_text_dragged_lays_out_what_a_fresh_one_does",
+                tr::any_text_dragged_lays_out_what_a_fresh_one_does,
+            ),
+            (
                 "a_line_past_the_limit_widens_nothing",
                 tr::a_line_past_the_limit_widens_nothing,
             ),

@@ -10,6 +10,10 @@ use flui_painting::styling::Color;
 use flui_painting::testing::{text_context_rebreaks, text_context_shapings};
 use flui_painting::typography::{InlineSpan, TextAlign, TextSpan, TextStyle};
 use flui_painting::{Canvas, DrawOp, FontCollection, ShapedParagraph, TextContext, TextPainter};
+use proptest::collection::vec;
+use proptest::prelude::{ProptestConfig, any, prop_assert_eq};
+use proptest::sample::select;
+use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
 
 const WIDE: f64 = 320.0;
 const NARROW: f64 = 96.0;
@@ -200,9 +204,25 @@ pub(crate) fn a_layout_broken_again_lays_out_what_a_fresh_one_does() {
     }
 }
 
+/// A letter set back over the two before it, so the text comes back to where its
+/// first line could end already: two places to end a line at one advance, with a
+/// wider one between them.
+fn set_back() -> TextSpan {
+    let sized = TextStyle::new().with_font_size(128.0);
+    let mut letter = painter(TextSpan::new("n").with_style(sized.clone()));
+    letter
+        .layout(&mut TextContext::new(&fonts()), 0.0, WIDE)
+        .expect("lays out");
+    let back = -2.0 * letter.line_metrics()[0].width;
+    TextSpan::new("n\u{200b}n")
+        .with_style(sized.clone())
+        .with_child(TextSpan::new("n").with_style(sized.with_letter_spacing(back)))
+        .with_child(TextSpan::new("\u{200b}nnnn"))
+}
+
 /// Text whose line edges change when a line ends there: kerned capitals,
-/// ligatures, words wider than the line, letters set closer than they are
-/// wide, a hanging run of spaces, and lines that end at hard breaks.
+/// ligatures, words wider than the line, letters set closer together and closer
+/// than they are wide, a hanging run of spaces, and lines that end at hard breaks.
 fn edge_cases() -> Vec<(&'static str, TextSpan)> {
     let sized = |size| TextStyle::new().with_font_size(size);
     vec![
@@ -219,6 +239,15 @@ fn edge_cases() -> Vec<(&'static str, TextSpan)> {
         (
             "a word wider than the line",
             TextSpan::new("on Donaudampfschifffahrtsgesellschaftskapitänsmütze off"),
+        ),
+        (
+            "close letters",
+            TextSpan::new(PROSE).with_style(TextStyle::new().with_letter_spacing(-0.5)),
+        ),
+        ("a letter set back", set_back()),
+        (
+            "a letter wider than the line",
+            TextSpan::new("m\u{ad}-m").with_style(sized(160.0)),
         ),
         (
             "tight letters",
@@ -244,10 +273,10 @@ fn dragged(step: f64) -> impl Iterator<Item = f64> {
 
 /// Dragged a pixel at a time, a paragraph is broken again at most twice for
 /// each time a line ends elsewhere or measures another width, and not once per
-/// width. Letters that overlap end
-/// a word every few pixels, where a search seldom reaches the next width: that
-/// text is broken again at a quarter of the widths. Centred text is broken once
-/// more at every width, to be placed in its box.
+/// width. Text with a letter set back by more than its width, or wider than the
+/// line, may be broken at every width, since the width of its line does not tell
+/// where the line ends. Centred text is broken once more at every width, to be
+/// placed in its box.
 pub(crate) fn a_dragged_paragraph_is_broken_about_when_its_lines_move() {
     let aligned = |align| edge_cases().into_iter().map(move |case| (align, case));
     for (align, (name, text)) in aligned(TextAlign::Start).chain(aligned(TextAlign::Center)) {
@@ -273,7 +302,7 @@ pub(crate) fn a_dragged_paragraph_is_broken_about_when_its_lines_move() {
         let rebreaks = text_context_rebreaks(&ctx) - start;
         assert!(moves > 1, "{name}: the drag moves its lines");
         let most = match name {
-            "tight letters" => widths / 4,
+            "tight letters" | "a letter set back" | "a letter wider than the line" => widths,
             _ => 2 * moves + 4,
         };
         let placed = if align == TextAlign::Center {
@@ -377,6 +406,99 @@ pub(crate) fn a_text_that_fits_moves_where_a_fresh_one_does() {
             assert!(lines.len() > 1, "{name}: a narrower width moves its lines");
         }
     }
+}
+
+/// Any text dragged through any widths lays out at each what a painter laid out
+/// at that width alone does: words, zero-width and hanging spaces, hard breaks,
+/// combining marks and right-to-left letters, in spans spaced apart, close and
+/// back over each other.
+pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
+    let piece = select(vec![
+        "n",
+        "ill",
+        "AV",
+        "To.",
+        "waffle",
+        "a long word",
+        " ",
+        "  ",
+        "\u{200b}",
+        "\u{ad}",
+        "\n",
+        "-",
+        "e\u{301}",
+        " \u{301}",
+        "\u{5e9}\u{5dc}",
+    ]);
+    let span = (
+        vec(piece, 1..9),
+        select(vec![10.0, 16.0, 32.0]),
+        select(vec![0.0, -0.5, -3.0, -8.0, 2.0]),
+        select(vec![0.0, 0.0, -10.0]),
+    );
+    let setting = (
+        select(vec![TextAlign::Start, TextAlign::Center]),
+        select(vec![TextDirection::Ltr, TextDirection::Rtl]),
+        select(vec![None, Some(2)]),
+    );
+    let drag = (
+        select(vec![1.0, -1.0, 0.25, -0.25, 7.0, -7.0, 60.0, -60.0]),
+        1..12_u32,
+        any::<bool>(),
+    );
+    let case = (vec(span, 1..4), setting, 0.0..200.0_f64, vec(drag, 1..6));
+    let config = ProptestConfig {
+        cases: 100,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    };
+    // The same cases in every run: a rare one is not another change's failure.
+    let mut runner =
+        TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+    let fonts = fonts();
+    let run = runner.run(
+        &case,
+        |(spans, (align, direction, max_lines), start, drags)| {
+            let text = spans.into_iter().fold(
+                TextSpan::new(""),
+                |text, (pieces, size, letters, words)| {
+                    let style = TextStyle::new()
+                        .with_font_size(size)
+                        .with_letter_spacing(letters)
+                        .with_word_spacing(words);
+                    text.with_child(TextSpan::new(pieces.concat()).with_style(style))
+                },
+            );
+            let set = || {
+                painter(text.clone())
+                    .with_text_align(align)
+                    .with_text_direction(direction)
+                    .with_max_lines(max_lines)
+            };
+            let text_len = text.to_plain_text().len();
+            let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
+            let (mut moved, mut width) = (set(), start);
+            for (step, times, tight) in drags {
+                for _ in 0..times {
+                    width = f64::max(width + step, 0.0);
+                    let min_width = if tight { width } else { 0.0 };
+                    moved.layout(&mut ctx, min_width, width).expect("lays out");
+                    let mut fresh = set();
+                    fresh
+                        .layout(&mut fresh_ctx, min_width, width)
+                        .expect("lays out");
+                    prop_assert_eq!(
+                        everything(&moved, &mut ctx, text_len),
+                        everything(&fresh, &mut fresh_ctx, text_len),
+                        "at {}",
+                        width
+                    );
+                }
+            }
+            Ok(())
+        },
+    );
+    run.unwrap_or_else(|failure| panic!("{failure}"));
 }
 
 /// A space that ends the text hangs past the width by as much of it as does
