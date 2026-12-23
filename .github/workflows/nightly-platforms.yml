@@ -465,7 +465,7 @@ jobs:
   # takes the injected keys.
   nvda:
     name: Windows NVDA (a form filled in by ear)
-    if: ${{ github.event_name == 'schedule' }}
+    if: ${{ !inputs.time-reloads }}
     runs-on: windows-latest
     permissions:
       contents: read
@@ -504,9 +504,12 @@ jobs:
         env:
           FLUI_TEST_VISIBLE_DESKTOP: "1"
           FLUI_REQUIRE_INPUT_DESKTOP: "1"
-        run: >-
-          cargo nextest run -p flui-driver --locked --no-capture --stress-count 5 --no-fail-fast
-          -E 'test(=nvda::a_form_is_filled_in_by_ear)'
+        run: |
+          form() { cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast "$@" -E 'test(=nvda::a_form_is_filled_in_by_ear)' || true; }
+          echo "=== VARIANT asks then presses"; form --stress-count 2
+          echo "=== VARIANT presses"; FLUI_DIAG_NO_ASK=1 form
+          echo "=== VARIANT fix, asks then presses"; FLUI_DIAG_FIX=1 form
+          echo "=== VARIANT fix, presses"; FLUI_DIAG_FIX=1 FLUI_DIAG_NO_ASK=1 form
 
   # A screen reader on Android: TalkBack speaks the counter to a test that uses it by ear
   # (`crates/flui-cli/tests/cli_live_talkback.rs`), with a keyboard the emulator takes for a

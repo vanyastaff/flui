@@ -34,6 +34,10 @@ askedAllowUsageStats = True
 synth = silence
 [braille]
 display = noBraille
+[debugLog]
+MSAA = True
+UIA = True
+events = True
 ";
 
 /// How long NVDA takes to start on a cold runner, and to end.
@@ -70,7 +74,7 @@ impl Nvda {
                     .arg("--disable-addons")
                     .arg("--lang=en")
                     // Input and output: each key it takes and each thing it says.
-                    .arg("--log-level=12")
+                    .arg("--log-level=10")
                     .arg(argument("--log-file=", &home.path().join("nvda.log")))
                     .arg(argument("--config-path=", home.path()))
                     .stdout(Stdio::null())
