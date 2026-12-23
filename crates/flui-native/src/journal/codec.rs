@@ -303,8 +303,8 @@ pub enum Row {
     },
     /// A mouse wheel turned under the primary mouse.
     Wheel(WheelReading),
-    /// An open contact scrolled: a wheel step or a trackpad pan from where
-    /// its cursor rests, with its phase already resolved.
+    /// A contact scrolled: a wheel step or a trackpad pan, with its phase already
+    /// resolved, at the place its event names or else where its cursor rests.
     Scroll(ContactScroll),
     /// A device was announced.
     AddDevice {
