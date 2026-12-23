@@ -125,7 +125,9 @@ impl FallbackRescan {
 
     fn send(&self, request: Request) -> bool {
         if self.requests.send(request).is_err() {
-            tracing::debug!("the host font thread has ended; the fallback order stays as it is");
+            tracing::debug!(
+                "no host font thread takes the request; the fallback order stays as it is"
+            );
             return false;
         }
         // Out of its cell while the host is asked, so a request the query

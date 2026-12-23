@@ -1588,8 +1588,9 @@ those registered on it, so measured geometry and painted glyphs do not depend
 on the host; carets and selection read the same layout. Only the app's
 collection is fed from the host's fonts (`HostFonts::scan`), on a thread of its
 own. A run of `flui_app::testing::HeadlessRun` builds that one and leaves the
-feed out, so there is no font state to pin. A test that wants a host's faces
-builds its own collection with
+feed out. Runs on one thread share it, so a face one run registers is there for
+the next: a test whose text depends on a face being absent runs on a thread of
+its own. A test that wants a host's faces builds its own collection with
 `FontCollection::with_host_fonts(&HostFonts::scan())` and accepts that its
 geometry depends on the machine.
 

@@ -814,11 +814,15 @@ impl AppRuntime {
         services
     }
 
-    /// Has the application this thread runs next shape over the faces its
-    /// collection is built with and those it registers: the host font feed is
-    /// dropped unrun. The feed lands from a thread of its own at a moment no
-    /// test chooses, and its faces differ from machine to machine. Called
-    /// before the services resolve; a feed launched already is not taken back.
+    /// Has this thread's applications shape over the faces their collection is
+    /// built with and those registered on it: the host font feed is dropped
+    /// unrun. The feed lands from a thread of its own at a moment no test
+    /// chooses, and its faces differ from machine to machine.
+    ///
+    /// The choice is the thread's, as the collection is, and nothing takes it
+    /// back: every later application of the thread runs without the host's
+    /// fonts too. On a thread whose services resolved before, it changes
+    /// nothing, and the faces a feed added stay.
     #[cfg(all(
         any(test, feature = "testing"),
         not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
@@ -1688,8 +1692,8 @@ impl AppRuntime {
 /// feed ran on the owner thread, so the owner serves the requests. This
 /// crate's unit tests park it instead (`park_host_feed`), so no feed lands
 /// in the middle of a test that counts generations or redraws;
-/// `spawn_host_feed` has its own test. An application a test runs whole
-/// launches none (`AppRuntime::leave_out_host_fonts`).
+/// `spawn_host_feed` has its own test. A headless run launches none
+/// (`AppRuntime::leave_out_host_fonts`).
 type LaunchHostFeed = fn(
     HostFontFeed,
     Receiver<Request>,

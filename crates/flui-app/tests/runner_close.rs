@@ -42,8 +42,10 @@ const TEARDOWN_ORDER: [TeardownStep; 6] = [
 /// The exit's budget (ADR-0258 §7) and a second of slack.
 const EXIT_BUDGET_AND_SLACK: Duration = Duration::from_secs(7);
 
-/// A face that lands on a collection in the middle of a frame, as the host's
-/// fonts do from the feed's thread.
+/// A face the frame-failure handler registers on a collection. The handler runs
+/// in the panicked frame's turn, before the turn decides when the window draws
+/// next, as fonts landing from the feed's thread during that frame are there
+/// for the same decision.
 struct LandingFace {
     fonts: FontCollection,
     face: &'static [u8],
@@ -76,7 +78,7 @@ struct Observed {
     device_reports: Arc<CrossThreadMutex<Vec<DeviceRecovery>>>,
     /// Frames a panic dropped, as the frame-failure handler was told.
     frame_panics: Arc<std::sync::atomic::AtomicU32>,
-    /// The face that lands in the next panicked frame.
+    /// The face the handler registers when the next frame panics.
     lands_in_a_panic: Arc<CrossThreadMutex<Option<LandingFace>>>,
 }
 
@@ -1376,13 +1378,14 @@ pub(crate) fn a_panicking_frame_is_reported_and_the_window_draws_again() {
     join_ok_after_close(started);
 }
 
-/// Fonts that land while a frame panics leave that frame with work it did not
-/// show, so the window's next frame waits for a deadline within one display
-/// period (ADR-0353 §4). The frame that deadline brings serves the work with
-/// no second panic, and a change made before it or after it draws.
+/// Fonts that land in the turn of a panicked frame leave the window with work
+/// that frame did not show, so its next frame waits for a deadline within one
+/// display period (ADR-0353 §4). A change made before that deadline draws in
+/// its frame, and a change made after it draws in a frame of its own.
 ///
-/// Fails if the frame at the deadline is refused, or leaves the work and the
-/// window with nothing to wake it for.
+/// Fails if the turn at the deadline leaves the window asking for no further
+/// frame, or arms the deadline again. That the landed face reaches the text
+/// is not read here: the tree holds none.
 pub(crate) fn fonts_landing_in_a_panicked_frame_leave_the_next_change_to_draw() {
     const FACES: [&[u8]; 2] = [
         include_bytes!("../../flui-painting/assets/fonts/probe-sans-400.ttf"),
@@ -1404,7 +1407,7 @@ pub(crate) fn fonts_landing_in_a_panicked_frame_leave_the_next_change_to_draw() 
         assert_eq!(
             observed.frame_panics.load(Ordering::SeqCst),
             1,
-            "{case}: the frame panicked, and the face landed in it"
+            "{case}: the frame panicked, and the face landed in its turn"
         );
         let deadline = started
             .run
@@ -1424,12 +1427,13 @@ pub(crate) fn fonts_landing_in_a_panicked_frame_leave_the_next_change_to_draw() 
             None,
             "{case}: the frame at the deadline left nothing to wake for"
         );
-        assert_eq!(
-            observed.frame_panics.load(Ordering::SeqCst),
-            1,
-            "{case}: that frame did not draw the panicked one again"
-        );
         if !change_before_the_deadline {
+            // The renderer still panics here, so a frame drawn again would count.
+            assert_eq!(
+                observed.frame_panics.load(Ordering::SeqCst),
+                1,
+                "{case}: that frame did not draw the panicked one again"
+            );
             started.renderer.panic_in_next_frames(0);
             observed.schedule_rebuild();
             started.run.run_owner_turn();
