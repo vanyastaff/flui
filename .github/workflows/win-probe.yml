@@ -5,15 +5,11 @@ permissions:
   contents: read
 env:
   CARGO_TERM_COLOR: never
-  CARGO_INCREMENTAL: 0
-  CARGO_PROFILE_DEV_DEBUG: 0
-  CARGO_PROFILE_TEST_DEBUG: 0
-  RUST_BACKTRACE: 0
   RUSTUP_HOME: ${{ github.workspace }}/../flui-nightly-rustup
 jobs:
-  probe:
+  dxgi:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 15
     defaults:
       run:
         shell: bash
@@ -22,11 +18,4 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
-        with:
-          tool: cargo-nextest@0.9
-      - run: cargo nextest run -p flui-native --locked --all-features --lib --no-fail-fast -E 'test(/^drag::windows::|deadline_wait/)'
-      - if: ${{ !cancelled() }}
-        env:
-          FLUI_TEST_VISIBLE_DESKTOP: "1"
-        run: cargo nextest run -p flui-native --locked --all-features --lib --no-fail-fast -E 'test(=drag::windows::tests::ole_drag_and_drop_on_real_windows)'
+      - run: cd tools/dxgi-probe && cargo run
