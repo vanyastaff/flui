@@ -98,6 +98,7 @@ fn semantics_assembly_matrix() {
         ("semantics_assembly::a_removed_root_empties_the_semantics_tree", crate::semantics_assembly::a_removed_root_empties_the_semantics_tree),
         ("semantics_assembly::a_run_keeps_its_identity_through_an_edit", crate::semantics_assembly::a_run_keeps_its_identity_through_an_edit),
         ("semantics_assembly::a_run_that_left_comes_back_as_a_new_one", crate::semantics_assembly::a_run_that_left_comes_back_as_a_new_one),
+        ("semantics_assembly::a_field_that_left_gives_its_identities_back", crate::semantics_assembly::a_field_that_left_gives_its_identities_back),
         ("semantics_assembly::excludes_semantics_subtree_drops_descendant_content", crate::semantics_assembly::excludes_semantics_subtree_drops_descendant_content),
         ("semantics_assembly::explicit_child_nodes_forms_direct_contributors", crate::semantics_assembly::explicit_child_nodes_forms_direct_contributors),
         ("semantics_assembly::merge_semantics_boundary_collapses_plain_children_into_one_node", crate::semantics_assembly::merge_semantics_boundary_collapses_plain_children_into_one_node),

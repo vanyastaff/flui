@@ -515,6 +515,52 @@ pub(crate) fn a_run_keeps_its_identity_through_an_edit() {
             &["a\n", "b\n", "c"],
             &[Some(0), Some(1), None],
         ),
+        (
+            "a log drops its first line and takes a new last one",
+            &["one\n", "two\n", "ten\n", ""],
+            &["two\n", "ten\n", "end\n", ""],
+            &[Some(1), Some(2), None, Some(3)],
+        ),
+        (
+            "a line added above, and the first and the last edited",
+            &["one\n", "two\n", "ten\n", "end"],
+            &["zero\n", "ones\n", "two\n", "ten\n", "ends"],
+            &[Some(0), None, Some(1), Some(2), Some(3)],
+        ),
+        (
+            "a word replaced in two lines, with equal ones between them",
+            &["a one\n", "\n", "\n", "mid\n", "\n", "a two\n", "\n"],
+            &["the one\n", "\n", "\n", "mid\n", "\n", "the two\n", "\n"],
+            &[
+                Some(0),
+                Some(1),
+                Some(2),
+                Some(3),
+                Some(4),
+                Some(5),
+                Some(6),
+            ],
+        ),
+        (
+            "a line moved below the next",
+            &["one\n", "two\n", "ten\n", "end"],
+            &["two\n", "ten\n", "one\n", "end"],
+            &[Some(1), Some(2), None, Some(3)],
+        ),
+        (
+            "one of two equal lines between the same ones removed",
+            &["x\n", "=\n", "a\n", "=\n", "=\n", "b\n", "=\n", "y\n"],
+            &["w\n", "=\n", "a\n", "=\n", "b\n", "=\n", "z\n"],
+            &[
+                Some(0),
+                Some(1),
+                Some(2),
+                Some(3),
+                Some(5),
+                Some(6),
+                Some(7),
+            ],
+        ),
     ];
     for &(edit, before, after, expected) in EDITS {
         let mut field = EditedField::publish(before);
@@ -567,6 +613,57 @@ pub(crate) fn a_run_that_left_comes_back_as_a_new_one() {
     assert!(
         returned.iter().all(|id| !again.contains(id)),
         "a text that left and came back is new runs"
+    );
+}
+
+/// A field that leaves the tree gives its runs' identities back: the runs another field adds take
+/// their slots, each under its next generation (ADR-0320), and the space does not run out as
+/// fields come and go.
+///
+/// Fails if a pass forgets a field without giving its identities back.
+pub(crate) fn a_field_that_left_gives_its_identities_back() {
+    let tree = box_node(SemanticsContainer::default().with_boundary())
+        .child(box_node(text_field(&["one\n", "two"])).label("leaves"))
+        .child(box_node(text_field(&["a"])).label("field"));
+    let run = RenderTester::mount(tree)
+        .with_constraints(constraints())
+        .with_semantics_enabled()
+        .run_frame();
+    let mut field = EditedField(run);
+    let owner = field
+        .0
+        .owner()
+        .semantics_owner()
+        .expect("semantics enabled");
+    let both: Vec<AccessibilityNodeId> = owner
+        .tree()
+        .iter()
+        .filter_map(|(_, node)| node.config().text_content()?.run_identities())
+        .flatten()
+        .copied()
+        .collect();
+    assert_eq!(both.len(), 3, "one identity per run of both fields");
+
+    let leaves = field.0.id("leaves");
+    field.0.owner_mut().remove_render_object(leaves);
+    field.0.pump();
+    let stays = field.identities();
+    assert_eq!(stays.len(), 1, "the field that stays");
+
+    field.becomes(text_field(&["a", "b\n", "c"]));
+    let slots = |ids: &[AccessibilityNodeId]| -> std::collections::BTreeSet<u64> {
+        let slot = |id: &AccessibilityNodeId| id.as_u64() & u64::from(u32::MAX);
+        ids.iter().map(slot).collect()
+    };
+    let now = field.identities();
+    assert_eq!(slots(&now), slots(&both), "no slot is lost");
+    assert_eq!(
+        now.iter()
+            .filter(|id| both.contains(id))
+            .copied()
+            .collect::<Vec<_>>(),
+        stays,
+        "and no identity is handed out twice"
     );
 }
 

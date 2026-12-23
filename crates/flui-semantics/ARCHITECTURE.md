@@ -567,9 +567,9 @@ covering the value from its first byte, on lines that never go back, and a `Text
 pipeline moves the runs' geometry into the window's space and gives each run a synthetic
 identity, which it keeps through an edit
 ([ADR-0487](../../docs/adr/ADR-0487-a-text-run-keeps-its-identity-through-an-edit.md)): the runs are
-matched with the ones the field had, equal text at both ends and the edited ones between them in
-order, so only a run the edit added takes a new identity and only one it took away gives its own
-back. A text field publishes its runs as `TextRun` children after its own, linked
+matched with the ones the field had, equal text at both ends and around the runs that stand once in
+each, and the edited ones between them in order, so only a run the edit added takes a new identity
+and only one it took away gives its own back. A text field publishes its runs as `TextRun` children after its own, linked
 `next_on_line`/`previous_on_line` within a line, and its selection as `text_selection`; other
 roles publish none. Content without identities, as when the identity space is exhausted, is
 withheld whole, runs and selection together, and reported as `TextRunsWithheld`; the value

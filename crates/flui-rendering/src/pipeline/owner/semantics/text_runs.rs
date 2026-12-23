@@ -81,9 +81,9 @@ impl TextRunIdentities {
         });
     }
 
-    /// The identities of `runs`, the runs of `field` now, matched with the ones it had: the runs
-    /// at both ends whose text is the same, and between them, where the edit was, one for one from
-    /// the first.
+    /// The identities of `runs`, the runs of `field` now, each the one [`matched`] gives it or a
+    /// new one. Runs at both ends whose text is the same are the same runs: an edit of one place,
+    /// which nearly every edit is, compares the runs around it and no others.
     fn follow(
         &mut self,
         field: SemanticsSource,
@@ -91,7 +91,6 @@ impl TextRunIdentities {
         source: &mut SemanticsIdentitySource,
     ) -> Result<Vec<SemanticsRegionId>, SemanticsIdentityExhausted> {
         let named = self.fields.entry(field).or_default();
-        let same = |(named, run): &(&NamedRun, &TextRun)| *named.text == *run.text();
         let head = named.iter().zip(runs).take_while(same).count();
         let tail = named[head..]
             .iter()
@@ -101,23 +100,123 @@ impl TextRunIdentities {
             .count();
         let before = head..named.len() - tail;
         let edited = &runs[head..runs.len() - tail];
-        let added = source.allocate(edited.len().saturating_sub(before.len()))?;
-        let ids: Vec<SemanticsRegionId> = named[before.clone()]
+        let matched = matched(&named[before.clone()], edited);
+        let added = matched.iter().filter(|run| run.is_none()).count();
+        let mut added = source.allocate(added)?.into_iter();
+        let mut stay = matched.iter().flatten().copied().peekable();
+        let gone = named[before.clone()]
             .iter()
-            .map(|run| run.id)
-            .chain(added)
-            .collect();
-        let (kept, gone) = ids.split_at(edited.len());
-        give_back(source, gone.iter().copied());
-        named.splice(
-            before,
-            edited.iter().zip(kept).map(|(run, &id)| NamedRun {
+            .enumerate()
+            .filter(|&(at, _)| stay.next_if_eq(&at).is_none());
+        give_back(source, gone.map(|(_, run)| run.id));
+        let edited: Vec<NamedRun> = edited
+            .iter()
+            .zip(matched)
+            .map(|(run, was)| NamedRun {
                 text: run.text().into(),
-                id,
-            }),
-        );
+                id: was.map_or_else(
+                    || added.next().expect("BUG: one identity per added run"),
+                    |at| named[head + at].id,
+                ),
+            })
+            .collect();
+        named.splice(before, edited);
         Ok(named.iter().map(|run| run.id).collect())
     }
+}
+
+fn same((named, run): &(&NamedRun, &TextRun)) -> bool {
+    *named.text == *run.text()
+}
+
+/// Which run of `before` each run of `after` is, `None` for an added one; the runs named rise.
+///
+/// A run whose text stands once in each is the same run, and so are the equal ones beside it: a log
+/// that drops its first line as it takes a new last one, or a word replaced in many lines, leaves
+/// every other line itself. The runs between two such are the edited ones, taken one for one from
+/// the first.
+fn matched(before: &[NamedRun], after: &[TextRun]) -> Vec<Option<usize>> {
+    let mut matched = vec![None; after.len()];
+    // Up to where the runs of both are matched.
+    let (mut old, mut new) = (0, 0);
+    for anchor in anchors(before, after)
+        .into_iter()
+        .chain([(before.len(), after.len())])
+    {
+        // Another anchor's equal runs reached past this one, whose text stands nowhere else: they
+        // took it too.
+        if anchor.0 < old {
+            continue;
+        }
+        let ahead = before[old..anchor.0]
+            .iter()
+            .rev()
+            .zip(after[new..anchor.1].iter().rev())
+            .take_while(same)
+            .count();
+        let edited = (new..anchor.1 - ahead).zip(old..anchor.0 - ahead);
+        let along = before[anchor.0..]
+            .iter()
+            .zip(&after[anchor.1..])
+            .take_while(same)
+            .count();
+        let equal = (anchor.1 - ahead..anchor.1 + along).zip(anchor.0 - ahead..);
+        for (new, old) in edited.chain(equal) {
+            matched[new] = Some(old);
+        }
+        (old, new) = (anchor.0 + along, anchor.1 + along);
+    }
+    matched
+}
+
+/// The places in `before` and in `after` of the runs whose text stands once in each, the most of
+/// them that come in the same order in both.
+fn anchors(before: &[NamedRun], after: &[TextRun]) -> Vec<(usize, usize)> {
+    fn once<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<(&'a str, usize)> {
+        let mut sorted: Vec<_> = texts.enumerate().map(|(at, text)| (text, at)).collect();
+        sorted.sort_unstable();
+        sorted
+            .chunk_by(|one, next| one.0 == next.0)
+            .filter_map(|equal| match equal {
+                [alone] => Some(*alone),
+                _ => None,
+            })
+            .collect()
+    }
+    let in_after = once(after.iter().map(TextRun::text));
+    let mut both: Vec<(usize, usize)> = once(before.iter().map(|run| &*run.text))
+        .into_iter()
+        .filter_map(|(text, old)| {
+            let found = in_after
+                .binary_search_by_key(&text, |&(text, _)| text)
+                .ok()?;
+            Some((old, in_after[found].1))
+        })
+        .collect();
+    both.sort_unstable();
+    longest_rising(&both)
+}
+
+/// The longest part of `pairs`, whose first places rise, in which the second ones rise too.
+fn longest_rising(pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    // For each length, the last pair of the rising part of it that ends lowest; and for each pair,
+    // the one before it in the longest part it ends.
+    let mut lowest: Vec<usize> = Vec::new();
+    let mut previous: Vec<Option<usize>> = Vec::with_capacity(pairs.len());
+    for (at, &(_, place)) in pairs.iter().enumerate() {
+        let shorter = lowest.partition_point(|&last| pairs[last].1 < place);
+        previous.push(shorter.checked_sub(1).map(|length| lowest[length]));
+        if shorter == lowest.len() {
+            lowest.push(at);
+        } else {
+            lowest[shorter] = at;
+        }
+    }
+    let mut part: Vec<_> = std::iter::successors(lowest.last().copied(), |&at| previous[at])
+        .map(|at| pairs[at])
+        .collect();
+    part.reverse();
+    part
 }
 
 fn give_back(source: &mut SemanticsIdentitySource, ids: impl Iterator<Item = SemanticsRegionId>) {

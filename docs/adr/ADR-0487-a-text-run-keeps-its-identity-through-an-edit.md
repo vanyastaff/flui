@@ -40,8 +40,8 @@ stop being the run it was?
 
 1. A run is its text, its start and its place (ADR-0204).
 2. A run is its place: line and position in the line.
-3. A run is matched with the runs published before: equal text at both ends, and what is between
-   them one for one.
+3. A run is matched with the runs published before: equal text at both ends and around the runs that
+   stand once in each, and what is between them one for one.
 4. A run follows the edits themselves, reported by the text's owner.
 
 ## Decision outcome
@@ -54,15 +54,19 @@ keeps a position both answerable in the edited line and right in every other.
 
 - from the first run on, and from the last run back, runs with the same text keep their
   identities, wherever they start now;
-- the runs left in the middle, where the edit was, give their identities in order to the runs that
-  took their place;
+- between them, a run whose text stands once before and once now keeps its identity, and so do the
+  equal runs beside it (of these, the most that come in the same order in both: Cohen's patience
+  diff). A log that drops its first line as it takes a new last one, or a word replaced in many
+  lines, leaves every other line itself;
+- the runs left between two such are the edited ones: they give their identities in order to the
+  runs that took their place;
 - a run left over on the new side takes an identity from the source, and one left over on the old
   side gives its own back.
 
 An inbound `SetTextSelection` names the runs the text has now. A position taken before an edit of its
 line is the same character index of that line after it. One in a run that is gone is refused as
 before (`ActionDecodeError::InvalidTextPosition`), and so is one past the end of a field's line; a
-document reads that one as the line's end (ADR-0214 §4).
+document reads that one as the line's end (`SemanticsOwner`'s decoding of a document selection).
 
 ### Consequences
 
@@ -81,7 +85,7 @@ document reads that one as the line's end (ADR-0214 §4).
 
 - `a_run_keeps_its_identity_through_an_edit` in `crates/flui-rendering/tests/semantics_assembly.rs`:
   for each kind of edit, which old run each new one is; `a_run_that_left_comes_back_as_a_new_one`
-  beside it.
+  and `a_field_that_left_gives_its_identities_back` beside it.
 - `a_position_a_screen_reader_holds_outlives_an_edit` in `crates/flui-widgets/tests/editable_text.rs`,
   through the consumer the platform adapters read.
 - `nvda::a_form_is_filled_in_by_ear` in `crates/flui-driver/tests`, by the real NVDA, which logs each
@@ -109,6 +113,8 @@ only the text changed
 - Good, because it keeps the edited line answerable and every other line exact.
 - Neutral, because lines rewrapped by an edit are paired in order, so a position in one of them is as
   near as its place.
+- Neutral, because of lines that are equal to others and lie between two edits, with no line that
+  stands alone beside them, the match may take one for another: they read the same.
 - Bad, because the last published text of each field is held once more while semantics is on, as it
   was under ADR-0204.
 
