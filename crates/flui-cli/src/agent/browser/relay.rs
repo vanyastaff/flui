@@ -38,7 +38,7 @@ use super::super::listener::{bind, polled};
 use super::super::unwritten::Unwritten;
 use super::{
     ABANDON_FUNCTION, BrowserLink, COMMAND_TIMEOUT, HOUSEKEEPING_TIMEOUT, LinkError, LinkEvent,
-    Remote, SEND_FUNCTION, connect_function, read_report,
+    PageOrigin, Remote, SEND_FUNCTION, connect_function, read_report,
 };
 
 /// The longest pause between two turns of the relay, and the longest one client is read or written
@@ -76,8 +76,8 @@ pub(crate) struct Relay {
 }
 
 impl Relay {
-    /// Serves `endpoint`, carrying each connection to the export named `export` in the tab
-    /// `link` drives.
+    /// Serves `endpoint`, carrying each connection to the export named `export` of the app served
+    /// at `origin`, in the tab `link` drives.
     ///
     /// # Errors
     ///
@@ -86,8 +86,9 @@ impl Relay {
         link: Box<dyn BrowserLink>,
         endpoint: &str,
         export: String,
+        origin: &PageOrigin,
     ) -> io::Result<Self> {
-        Self::serve(link, endpoint, export, ABANDON_BACKOFF)
+        Self::serve(link, endpoint, export, origin, ABANDON_BACKOFF)
     }
 
     /// [`Self::start`], pausing `abandon_backoff` before the second try of an unanswered
@@ -96,9 +97,11 @@ impl Relay {
         link: Box<dyn BrowserLink>,
         endpoint: &str,
         export: String,
+        origin: &PageOrigin,
         abandon_backoff: Duration,
     ) -> io::Result<Self> {
         let listener = bind(endpoint)?;
+        let connect = connect_function(origin);
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let thread = thread::Builder::new()
@@ -107,7 +110,7 @@ impl Relay {
                 let mut relay = Turns {
                     link,
                     export,
-                    connect: connect_function(),
+                    connect,
                     clients: BTreeMap::new(),
                     next_id: 0,
                     drains: 0,

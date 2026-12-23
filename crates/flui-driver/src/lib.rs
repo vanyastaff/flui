@@ -48,6 +48,7 @@ mod launch;
 #[cfg(all(feature = "mcp", any(unix, windows)))]
 pub mod mcp;
 pub mod os_input;
+pub mod page_launch;
 pub mod pixels;
 pub mod projection;
 pub mod rows;
@@ -60,7 +61,7 @@ mod window;
 
 pub use connection::call_repeats;
 #[cfg(any(unix, windows))]
-pub use connection::socket::Endpoint;
+pub use connection::socket::{Endpoint, connect_local};
 pub use driver::Driver;
 pub use error::{Awaited, Error, Result};
 pub use expect::{Expect, SoftExpect, expect, expect_soft};

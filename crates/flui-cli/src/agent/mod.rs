@@ -156,13 +156,100 @@ impl Credentials {
         }
     }
 
-    /// Reads a session file.
+    /// Reads a session file, which must be the current user's own: the search for one goes up from
+    /// the working directory, where another user could have left a file that names an endpoint of
+    /// theirs.
+    ///
+    /// Who answers at a [`Endpoint::Local`] is asked as a client connects
+    /// ([`flui_driver::connect_local`]). A forwarded port names nobody, and any user may take one
+    /// that its run let go of, so the session of a run that ended is refused.
     pub(crate) fn read(path: &Path) -> Result<Self, String> {
         let bytes =
-            fs::read(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
-        serde_json::from_slice(&bytes)
-            .map_err(|e| format!("{} is not a flui agent session: {e}", path.display()))
+            read_own(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
+        let credentials: Self = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("{} is not a flui agent session: {e}", path.display()))?;
+        #[cfg(unix)]
+        if matches!(credentials.endpoint, Endpoint::Forwarded(_)) && !is_running(credentials.pid) {
+            return Err(format!(
+                "the `flui run` that wrote {} (process {}) has ended: start it again with \
+                 `flui run --agent`",
+                path.display(),
+                credentials.pid
+            ));
+        }
+        Ok(credentials)
     }
+
+    /// Whether the file at `path` is the session of process `pid`, whoever a mount says owns it.
+    fn is_of(path: &Path, pid: u32) -> bool {
+        fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+            .is_some_and(|credentials| credentials.pid == pid)
+    }
+}
+
+/// Whether `pid` names a process this user may signal: one of another user has taken the number.
+#[cfg(unix)]
+fn is_running(pid: u32) -> bool {
+    i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+}
+
+/// The bytes of the file at `path`, refused when another user put it there. On Windows nothing asks
+/// who did (`docs/gaps.md`).
+#[cfg(windows)]
+fn read_own(path: &Path) -> io::Result<Vec<u8>> {
+    fs::read(path)
+}
+
+#[cfg(unix)]
+fn read_own(path: &Path) -> io::Result<Vec<u8>> {
+    read_as(path, rustix::process::geteuid().as_raw())
+}
+
+/// The bytes of the regular file at `path`, which `user` or the superuser owns, as `sshd` asks of
+/// its files. The mode is not asked about: `flui` writes for its user alone, and a mount that keeps
+/// no modes (a Windows drive under WSL) answers one for every file, whatever was asked for.
+#[cfg(unix)]
+fn read_as(path: &Path, user: u32) -> io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+    // Asked of the open file, so what is read is what was checked; a pipe put in its place does not
+    // hold the open.
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it is not a regular file",
+        ));
+    }
+    let owner = metadata.uid();
+    if !is_trusted(owner, user) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "it belongs to user {owner}, and this command runs as user {user}; on a mount that \
+                 gives every file one owner, build into a directory elsewhere (CARGO_TARGET_DIR)"
+            ),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Whether the user `current` takes a file of `owner` for its own.
+#[cfg(unix)]
+const fn is_trusted(owner: u32, current: u32) -> bool {
+    owner == current || owner == 0
 }
 
 /// Where `start` or a directory above it keeps its session file.
@@ -482,7 +569,7 @@ impl Drop for Session {
         self.clear_endpoint();
         // Only our own file: a newer session in the same project replaced it.
         if let Some(file) = &self.file
-            && Credentials::read(file).is_ok_and(|c| c.pid == self.credentials.pid)
+            && Credentials::is_of(file, self.credentials.pid)
         {
             let _ = fs::remove_file(file);
         }
@@ -767,6 +854,77 @@ mod tests {
         assert_eq!(mode(session.file().expect("a listed session")), 0o600);
         let socket_dir = Path::new(session.app_endpoint()).parent().unwrap();
         assert_eq!(mode(socket_dir), 0o700, "the app refuses anything wider");
+    }
+
+    /// A session file another user made is no session of this user's, whatever mode its mount
+    /// answers; the session removes its file whoever its mount says owns it.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_file_another_user_made_is_refused() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        assert!(is_trusted(1000, 1000), "its own");
+        assert!(is_trusted(0, 1000), "the superuser's");
+        assert!(!is_trusted(1001, 1000), "another user's");
+        assert!(!is_trusted(1000, 0), "a user's, to the superuser");
+
+        let project = tempfile::tempdir().expect("a project directory");
+        let session = Session::create(project.path(), None, None).expect("a session");
+        let file = session.file().expect("a listed session").to_owned();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o777)).expect("the file is ours");
+        Credentials::read(&file).expect("a mount without modes still holds a session");
+
+        // The superuser owns nothing another user would refuse, so it gives the file away.
+        if fs::metadata(&file).expect("the file").uid() == 0 {
+            std::os::unix::fs::chown(&file, Some(1001), None).expect("the superuser may");
+        }
+        let owner = fs::metadata(&file).expect("the file").uid();
+        let refused = read_as(&file, owner + 1).expect_err("another user's file");
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+        assert!(
+            refused
+                .to_string()
+                .contains(&format!("belongs to user {owner}")),
+            "{refused}"
+        );
+        drop(session);
+        assert!(!file.exists(), "the session removes its file");
+    }
+
+    /// A pipe in the file's place neither holds the reader nor is read.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_file_is_a_regular_file() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join(SESSION_FILE);
+        let made = Command::new("mkfifo").arg(&path).status().expect("mkfifo");
+        assert!(made.success(), "{made}");
+        let refused = Credentials::read(&path).expect_err("a pipe");
+        assert!(refused.contains("not a regular file"), "{refused}");
+    }
+
+    /// Whoever took the port of a run that was killed is not told its token.
+    #[cfg(unix)]
+    #[test]
+    fn a_forwarded_session_ends_with_its_run() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join(SESSION_FILE);
+        let write = |pid| {
+            let credentials = Credentials {
+                endpoint: Endpoint::Forwarded(([127, 0, 0, 1], 9).into()),
+                token: "t".repeat(32),
+                pid,
+                run: None,
+            };
+            let bytes = serde_json::to_vec(&credentials).expect("credentials are JSON");
+            fs::write(&path, bytes).expect("a file");
+        };
+        write(std::process::id());
+        Credentials::read(&path).expect("its run goes on");
+        let mut run = Command::new("true").spawn().expect("a process");
+        run.wait().expect("it ends");
+        write(run.id());
+        let refused = Credentials::read(&path).expect_err("its run ended");
+        assert!(refused.contains("has ended"), "{refused}");
     }
 
     /// A run that opens a session only to report its builds leaves the session `flui mcp` finds

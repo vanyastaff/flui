@@ -121,7 +121,7 @@
   `LaunchKey::is_spelling` checks a key read at run time.
 - **`flui run --agent` in a browser** (`--device browser:chrome`, `firefox`, `edge`, `chromium`,
   `brave`, `opera`): the run starts the browser with its remote protocol on and a profile of its
-  own, installs the launch in each top-level document before the app's module runs, and carries
+  own, installs the launch in each top-level document of the app's origin before its module runs, and carries
   every `flui mcp` connection to the session's usual local endpoint on to a connection of the
   page's; a reload ends them, and the client connects again. Firefox is driven over WebDriver
   BiDi and the Chromium family over the DevTools protocol, with no driver binary; a browser has

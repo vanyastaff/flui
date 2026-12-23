@@ -44,6 +44,8 @@ use flui_protocol::framing::{Frame, FrameReader, FramingError, MAX_PAYLOAD};
 use flui_protocol::session::{ClientRole, HelloReply};
 use interprocess::local_socket::Stream;
 use interprocess::local_socket::traits::Stream as _;
+#[cfg(unix)]
+use interprocess::local_socket::traits::StreamCommon as _;
 
 use super::{Call, Events, Heard, MAX_REPLY, PendingReply, Reply, Transport};
 use crate::error::{Error, Result};
@@ -347,7 +349,7 @@ impl Io {
     fn open(endpoint: &Endpoint) -> io::Result<Self> {
         match endpoint {
             Endpoint::Local(address) => {
-                let stream = Stream::connect(local_name(address)?)?;
+                let stream = connect_local(address)?;
                 stream.set_nonblocking(true)?;
                 Ok(Self::Local(PolledStream::new(stream)))
             }
@@ -740,6 +742,36 @@ impl Conversation<'_> {
     }
 }
 
+/// A connection to the local endpoint at `address` (a pipe name on Windows, a socket's path or on
+/// Linux `@name` elsewhere), which on Unix this process's own user has to serve.
+///
+/// A run that was killed leaves its session file. Once its directory is gone from the temporary
+/// directory any user may make one of that name and listen there, to be told the token and answer
+/// in the app's place. The kernel names the user whose process listens, so neither the directory
+/// nor the socket has to be asked who made it. On Windows nothing asks (`docs/gaps.md`).
+///
+/// # Errors
+///
+/// Nothing listens there, or, as [`io::ErrorKind::PermissionDenied`], another user does.
+pub fn connect_local(address: &str) -> io::Result<Stream> {
+    let stream = Stream::connect(local_name(address)?)?;
+    #[cfg(unix)]
+    refuse_unless_served_by(&stream, rustix::process::geteuid().as_raw())?;
+    Ok(stream)
+}
+
+/// Refuses `stream` unless a process of `user` listens at its other end.
+#[cfg(unix)]
+fn refuse_unless_served_by(stream: &Stream, user: u32) -> io::Result<()> {
+    if stream.peer_creds()?.euid() == Some(user) {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "another user listens there",
+    ))
+}
+
 /// The endpoint's name for `address`, as the app binds it.
 pub(crate) fn local_name(address: &str) -> io::Result<interprocess::local_socket::Name<'_>> {
     #[cfg(windows)]
@@ -940,6 +972,21 @@ mod tests {
             caller.offer(line(1)),
             Err(NotHandedOver::NoCaller)
         ));
+    }
+
+    /// An endpoint is told the token only where a process of the driver's own user listens.
+    #[cfg(unix)]
+    #[test]
+    fn an_endpoint_another_user_serves_is_refused() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("agent.sock");
+        let _app = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+        let address = path.to_str().expect("a UTF-8 path");
+        let stream = super::connect_local(address).expect("this user's own process listens");
+        let another = rustix::process::geteuid().as_raw() + 1;
+        let refused = super::refuse_unless_served_by(&stream, another)
+            .expect_err("a listener of another user than the one that asks");
+        assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
     }
 
     /// The connection's thread over a real socket, against an app played by the test.

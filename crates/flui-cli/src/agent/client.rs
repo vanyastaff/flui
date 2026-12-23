@@ -30,9 +30,7 @@ use flui_protocol::{
     envelope::Greeting, envelope::Request, envelope::RequestId, envelope::ServerLine,
     error::ErrorCode, events::Event,
 };
-use interprocess::local_socket::Name;
-#[cfg(not(unix))]
-use interprocess::local_socket::{Stream, traits::Stream as _};
+use interprocess::local_socket::{Name, Stream};
 use serde_json::Value;
 
 use super::{Credentials, Endpoint};
@@ -384,23 +382,12 @@ struct Opened {
 /// A connection to `endpoint`.
 fn open(endpoint: &Endpoint) -> io::Result<Opened> {
     match endpoint {
-        #[cfg(unix)]
         Endpoint::Local(address) => {
-            // The app binds a socket at this path (`name`, `GenericFilePath`).
-            let stream = std::os::unix::net::UnixStream::connect(address)?;
-            Ok(Opened {
-                reader: Box::new(stream.try_clone()?),
-                writer: Box::new(stream.try_clone()?),
-                closer: Closer::Local(stream),
-            })
-        }
-        #[cfg(not(unix))]
-        Endpoint::Local(address) => {
-            let stream = Arc::new(Stream::connect(name(address)?)?);
+            let stream = Arc::new(flui_driver::connect_local(address)?);
             Ok(Opened {
                 reader: Box::new(SharedStream(Arc::clone(&stream))),
-                writer: Box::new(SharedStream(stream)),
-                closer: Closer::Pipe,
+                writer: Box::new(SharedStream(Arc::clone(&stream))),
+                closer: Closer::local(stream),
             })
         }
         Endpoint::Forwarded(address) => {
@@ -425,18 +412,32 @@ fn open(endpoint: &Endpoint) -> io::Result<Opened> {
 /// no such handle: its reader ends when the app closes the pipe.
 enum Closer {
     #[cfg(unix)]
-    Local(std::os::unix::net::UnixStream),
+    Local(Arc<Stream>),
     Forwarded(Arc<TcpStream>),
     #[cfg(not(unix))]
     Pipe,
 }
 
 impl Closer {
+    #[cfg(unix)]
+    const fn local(stream: Arc<Stream>) -> Self {
+        Self::Local(stream)
+    }
+
+    /// Keeps nothing of the pipe: a handle held here would only keep it open.
+    #[cfg(not(unix))]
+    fn local(_: Arc<Stream>) -> Self {
+        Self::Pipe
+    }
+
     fn close(&self) {
         // The app may have closed its end first; a socket already shut down needs nothing more.
         let _ = match self {
             #[cfg(unix)]
-            Self::Local(stream) => stream.shutdown(Shutdown::Both),
+            Self::Local(stream) => {
+                let Stream::UdSocket(stream) = &**stream;
+                stream.inner().shutdown(Shutdown::Both)
+            }
             Self::Forwarded(stream) => stream.shutdown(Shutdown::Both),
             #[cfg(not(unix))]
             Self::Pipe => Ok(()),
@@ -467,17 +468,14 @@ impl Write for SharedTcp {
 
 /// One local-socket connection read by one owner and written by another. `&Stream` reads and
 /// writes, so both owners share the stream; the socket closes when the last one drops.
-#[cfg(not(unix))]
 struct SharedStream(Arc<Stream>);
 
-#[cfg(not(unix))]
 impl Read for SharedStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         (&*self.0).read(buf)
     }
 }
 
-#[cfg(not(unix))]
 impl Write for SharedStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         (&*self.0).write(buf)

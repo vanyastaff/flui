@@ -1,9 +1,14 @@
 //! Starting a browser with its remote protocol on, in a profile of its own, and linking to it.
 //!
-//! The browser picks a free port (`--remote-debugging-port=0`) and prints the WebSocket it
-//! listens on to its stderr, which is read until that line comes and drained afterwards, so the
-//! browser never blocks on a full pipe. Chromium also writes the port to `DevToolsActivePort`
-//! in its profile, read as well in case its stderr is not a console's.
+//! A Chromium on Linux and macOS is given two pipes (`--remote-debugging-pipe`), which only this
+//! process holds: a debugging port would let whoever finds it on the machine drive the browser.
+//! The others are reached over a port of the loopback, a free one the browser picks
+//! (`--remote-debugging-port=0`): Firefox has no pipes and takes one session, the link's, and on
+//! Windows the pipes would have to be named by handles `std::process` does not tell. Such a browser
+//! prints the WebSocket it listens on to its stderr, and Chromium also writes the port to
+//! `DevToolsActivePort` in its profile, read as well in case its stderr is not a console's.
+//!
+//! The browser's stderr is drained to its end, so it never blocks on a full pipe.
 
 use flui_foundation::sync::CrossThreadMutex;
 use std::collections::VecDeque;
@@ -45,6 +50,7 @@ user_pref("startup.homepage_welcome_url.additional", "");
 user_pref("datareporting.policy.dataSubmissionEnabled", false);
 user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
 user_pref("app.update.disabledForTesting", true);
+user_pref("browser.sessionhistory.max_total_viewers", 0);
 user_pref("app.normandy.enabled", false);
 user_pref("network.captive-portal-service.enabled", false);
 user_pref("browser.sessionstore.resume_from_crash", false);
@@ -239,13 +245,16 @@ impl LaunchedBrowser {
             std::fs::write(profile.path().join("user.js"), FIREFOX_PREFERENCES)
                 .map_err(LaunchError::Start)?;
         }
-        let mut command = Command::new(executable);
-        command.args(arguments(dialect, profile.path(), headless));
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        let child = command.spawn().map_err(LaunchError::Start)?;
+        let reach = Reach::of(dialect);
+        // The shell a piped browser starts through would name a missing one only on its stderr.
+        std::fs::metadata(executable).map_err(LaunchError::Start)?;
+        let child = command(
+            executable,
+            reach,
+            &arguments(dialect, reach, profile.path(), headless),
+        )
+        .spawn()
+        .map_err(LaunchError::Start)?;
         let ready_by = Instant::now() + START_TIMEOUT;
         let mut browser = Self { child, profile };
         let stderr = browser.child.stderr.take();
@@ -271,18 +280,31 @@ impl LaunchedBrowser {
                 })
                 .map_err(LaunchError::Start)?;
         }
-        let url = browser
-            .wait_for_url(dialect, &said, ready_by)
-            .map_err(|why| LaunchError::Silent {
-                why,
-                stderr: tail.lines(),
+        let socket = browser
+            .socket(dialect, reach, &said, ready_by)
+            .map_err(|failure| match failure {
+                NotReached::Silent(why) => LaunchError::Silent {
+                    why,
+                    stderr: tail.lines(),
+                },
+                NotReached::Broken(error) => LaunchError::Link {
+                    error,
+                    stderr: tail.lines(),
+                },
             })?;
-        let socket = Socket::connect(&url, CONNECT_TIMEOUT).map_err(|error| LaunchError::Link {
-            error,
-            stderr: tail.lines(),
+        let link = attach(dialect, socket, ready_by).map_err(|failure| {
+            // A browser that exits as it starts closes its pipes with nothing said on them.
+            let exited = matches!(failure.error, LinkError::Gone(_))
+                .then(|| browser.exit(&said, Instant::now() + STDERR_DRAIN))
+                .flatten();
+            match exited {
+                Some(why) => LaunchError::Silent {
+                    why,
+                    stderr: tail.lines(),
+                },
+                None => LaunchError::linking(failure, tail.lines()),
+            }
         })?;
-        let link = attach(dialect, socket, ready_by)
-            .map_err(|failure| LaunchError::linking(failure, tail.lines()))?;
         Ok((browser, link))
     }
 
@@ -290,6 +312,63 @@ impl LaunchedBrowser {
     #[cfg(test)]
     pub(crate) fn profile(&self) -> &Path {
         self.profile.path()
+    }
+
+    /// Whether the browser exited.
+    #[cfg(test)]
+    pub(crate) fn has_ended(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)))
+    }
+
+    /// The browser's end of the link, reached as `reach` says.
+    fn socket(
+        &mut self,
+        dialect: Dialect,
+        reach: Reach,
+        said: &mpsc::Receiver<String>,
+        deadline: Instant,
+    ) -> Result<Socket, NotReached> {
+        match reach {
+            #[cfg(unix)]
+            Reach::Pipes => {
+                let commands = self.child.stdin.take();
+                let messages = self.child.stdout.take();
+                let (commands, messages) = commands
+                    .zip(messages)
+                    .expect("BUG: a browser reached over its pipes is started with both");
+                Socket::piped(commands, messages).map_err(NotReached::Broken)
+            }
+            Reach::Port => {
+                let url = self
+                    .wait_for_url(dialect, said, deadline)
+                    .map_err(NotReached::Silent)?;
+                Socket::connect(&url, CONNECT_TIMEOUT).map_err(NotReached::Broken)
+            }
+        }
+    }
+
+    /// How the browser exited, waiting no later than `deadline` for it to: `None` while it runs.
+    fn exit(&mut self, said: &mpsc::Receiver<String>, deadline: Instant) -> Option<String> {
+        let status = loop {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        // What it wrote before it went is still being read: its reader ends when the pipe closes,
+        // which a helper of the browser may hold open a while longer.
+        let drained_by = Instant::now() + STDERR_DRAIN;
+        while let Err(mpsc::RecvTimeoutError::Timeout) | Ok(_) =
+            said.recv_timeout(drained_by.saturating_duration_since(Instant::now()))
+        {
+            if Instant::now() >= drained_by {
+                break;
+            }
+        }
+        Some(format!("it exited ({status})"))
     }
 
     /// The WebSocket the browser says it listens on.
@@ -309,18 +388,8 @@ impl LaunchedBrowser {
             {
                 return Ok(url);
             }
-            if let Ok(Some(status)) = self.child.try_wait() {
-                // What it wrote before it went is still being read: its reader ends when the
-                // pipe closes, which a helper of the browser may hold open a while longer.
-                let drained_by = Instant::now() + STDERR_DRAIN;
-                while let Err(mpsc::RecvTimeoutError::Timeout) | Ok(_) =
-                    said.recv_timeout(drained_by.saturating_duration_since(Instant::now()))
-                {
-                    if Instant::now() >= drained_by {
-                        break;
-                    }
-                }
-                return Err(format!("it exited ({status})"));
+            if let Some(why) = self.exit(said, Instant::now()) {
+                return Err(why);
             }
             if Instant::now() >= deadline {
                 return Err(format!(
@@ -352,6 +421,66 @@ impl Drop for LaunchedBrowser {
     }
 }
 
+/// How a browser this command starts is reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// Over two pipes it is started with, which nothing but this process holds.
+    #[cfg(unix)]
+    Pipes,
+    /// Over a port of the loopback it picks, at the WebSocket it names.
+    Port,
+}
+
+impl Reach {
+    /// The way to a browser that speaks `dialect`: its pipes, where it can be given any.
+    const fn of(dialect: Dialect) -> Self {
+        match dialect {
+            #[cfg(unix)]
+            Dialect::Cdp => Self::Pipes,
+            #[cfg(not(unix))]
+            Dialect::Cdp => Self::Port,
+            Dialect::Bidi => Self::Port,
+        }
+    }
+}
+
+/// Why a browser that started was not reached.
+enum NotReached {
+    /// It exited, or named no WebSocket in time.
+    Silent(String),
+    /// Its end of the link broke.
+    Broken(LinkError),
+}
+
+/// What the shell runs to start a browser on its pipes: a browser reads its commands from
+/// descriptor 3 and writes its messages to descriptor 4, which `std::process` hands no child, so
+/// the shell moves the stdin and stdout it was given there and becomes the browser.
+#[cfg(unix)]
+const ONTO_PIPES: &str = r#"exec "$0" "$@" 3<&0 4>&1 </dev/null >/dev/null"#;
+
+/// The command that starts `executable` with `arguments`, its stdio as `reach` has it.
+fn command(executable: &Path, reach: Reach, arguments: &[String]) -> Command {
+    let mut command = match reach {
+        #[cfg(unix)]
+        Reach::Pipes => {
+            let mut command = Command::new("/bin/sh");
+            command
+                .args(["-c", ONTO_PIPES])
+                .arg(executable)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped());
+            command
+        }
+        Reach::Port => {
+            let mut command = Command::new(executable);
+            command.stdin(Stdio::null()).stdout(Stdio::null());
+            command
+        }
+    };
+    command.args(arguments).stderr(Stdio::piped());
+    command
+}
+
 /// Links to the browser on `socket`, which speaks `dialect`. The browser is still starting, so
 /// each of its answers may take until `ready_by`.
 fn attach(
@@ -365,10 +494,17 @@ fn attach(
     })
 }
 
-/// The browser's command line: its remote protocol on a port it picks, a profile of its own
+/// The browser's command line: its remote protocol as `reach` has it, a profile of its own
 /// and no first-run pages, on a blank tab.
-fn arguments(dialect: Dialect, profile: &Path, headless: bool) -> Vec<String> {
-    let mut arguments = vec!["--remote-debugging-port=0".to_owned()];
+fn arguments(dialect: Dialect, reach: Reach, profile: &Path, headless: bool) -> Vec<String> {
+    let mut arguments = vec![
+        match reach {
+            #[cfg(unix)]
+            Reach::Pipes => "--remote-debugging-pipe",
+            Reach::Port => "--remote-debugging-port=0",
+        }
+        .to_owned(),
+    ];
     match dialect {
         Dialect::Cdp => {
             arguments.extend([
@@ -381,6 +517,8 @@ fn arguments(dialect: Dialect, profile: &Path, headless: bool) -> Vec<String> {
                 // nothing and publish no tree. It changes nothing where a GPU answers, and the
                 // page it draws is the developer's own.
                 "--enable-unsafe-swiftshader".to_owned(),
+                // A document brought back from the cache keeps connections the relay ended with it.
+                "--disable-back-forward-cache".to_owned(),
             ]);
             if headless {
                 arguments.push("--headless=new".to_owned());
@@ -464,9 +602,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_browser_is_started_on_a_port_it_picks_and_says_where_it_listens() {
+    fn a_browser_is_started_on_pipes_or_on_a_port_it_picks_and_names() {
         let profile = Path::new("/tmp/profile");
-        let chromium = arguments(Dialect::Cdp, profile, true);
+        let chromium = arguments(Dialect::Cdp, Reach::Port, profile, true);
         assert_eq!(chromium[0], "--remote-debugging-port=0");
         assert!(chromium.contains(&"--user-data-dir=/tmp/profile".to_owned()));
         assert!(chromium.contains(&"--headless=new".to_owned()));
@@ -474,7 +612,19 @@ mod tests {
             chromium.contains(&"--enable-unsafe-swiftshader".to_owned()),
             "an app draws where the machine has no GPU"
         );
-        let firefox = arguments(Dialect::Bidi, profile, false);
+        #[cfg(unix)]
+        {
+            assert_eq!(Reach::of(Dialect::Cdp), Reach::Pipes);
+            let piped = arguments(Dialect::Cdp, Reach::Pipes, profile, true);
+            assert_eq!(piped[0], "--remote-debugging-pipe");
+            assert!(
+                !piped.iter().any(|argument| argument.contains("port")),
+                "a piped browser opens no port: {piped:?}"
+            );
+            assert_eq!(piped[1..], chromium[1..]);
+        }
+        assert_eq!(Reach::of(Dialect::Bidi), Reach::Port);
+        let firefox = arguments(Dialect::Bidi, Reach::Port, profile, false);
         assert!(
             firefox
                 .windows(2)
@@ -585,6 +735,57 @@ mod tests {
             text.contains("its last lines of stderr:\n  line 10\n"),
             "{text}"
         );
+    }
+
+    /// A Chromium is spoken to on the two descriptors `--remote-debugging-pipe` names, and one that
+    /// exits as it starts is reported with its status and its stderr, as one on a port is.
+    #[cfg(unix)]
+    #[test]
+    fn a_piped_browser_reads_descriptor_3_and_writes_descriptor_4() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let bin = tempfile::tempdir().expect("a temporary directory");
+        let browser = bin.path().join("browser");
+        // It answers the link's first command with a tab, names on stderr the two it was asked
+        // and what its own stdin and stdout are, and goes.
+        std::fs::write(
+            &browser,
+            r#"#!/bin/sh
+printf '{"id":1,"result":{"targetInfos":[{"type":"page","targetId":"tab"}]}}\000' >&4
+for part in 1 2 3 4 5 6 7 8; do
+    dd bs=4096 count=1 <&3 2>/dev/null >>"$0.asked"
+    [ "$(tr -cd '\000' <"$0.asked" | wc -c)" -ge 2 ] && break
+done
+echo "asked: $(tr '\000' '\n' <"$0.asked")" >&2
+echo "stdin: $(cat)" >&2
+echo "lost"
+exit 3
+"#,
+        )
+        .expect("the stand-in is written");
+        std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755))
+            .expect("the stand-in is executable");
+
+        let failure = LaunchedBrowser::start(&browser, Dialect::Cdp, true)
+            .map(drop)
+            .expect_err("a browser that exits does not start");
+        let LaunchError::Silent { why, stderr } = &failure else {
+            panic!("an exited browser is silent, not {failure:?}");
+        };
+        assert!(why.contains("exited"), "{why}");
+        let stderr = stderr.join("\n");
+        for asked in ["Target.getTargets", "Target.attachToTarget", "\"tab\""] {
+            assert!(stderr.contains(asked), "{asked} came on 3: {stderr}");
+        }
+        assert!(
+            stderr.contains("stdin: \n") || stderr.ends_with("stdin:"),
+            "{stderr}"
+        );
+
+        let missing = LaunchedBrowser::start(&bin.path().join("none"), Dialect::Cdp, true)
+            .map(drop)
+            .expect_err("there is no such browser");
+        assert!(matches!(missing, LaunchError::Start(_)), "{missing:?}");
     }
 
     #[test]
@@ -710,6 +911,7 @@ mod linking {
                         json!({ "targetInfos": [{ "type": "page", "targetId": "tab" }] })
                     }
                     "Target.attachToTarget" => json!({ "sessionId": "session" }),
+                    "Page.getFrameTree" => json!({ "frameTree": { "frame": { "id": "top" } } }),
                     "session.new" => json!({
                         "capabilities": { "browserVersion": answers.version }
                     }),

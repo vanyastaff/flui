@@ -15,6 +15,9 @@
 mod bidi;
 mod cdp;
 pub(crate) mod launch;
+mod message;
+#[cfg(unix)]
+mod pipe;
 pub(crate) mod relay;
 mod socket;
 
@@ -22,7 +25,8 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use flui_protocol::launch::{PAGE_EXPORT_VERSION, PAGE_LAUNCH_GLOBAL};
+pub(crate) use flui_driver::page_launch::{PageOrigin, preload};
+use flui_protocol::launch::PAGE_EXPORT_VERSION;
 
 /// How long the browser has to answer a command a client waits on: a connect call, a line.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -45,9 +49,10 @@ pub(crate) const PAGE_EXPORT: &str = "__flui_agent";
 /// The remote protocol a browser speaks with no driver of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Dialect {
-    /// WebDriver BiDi, over the WebSocket `--remote-debugging-port` opens (Firefox).
+    /// WebDriver BiDi, over a WebSocket (Firefox).
     Bidi,
-    /// The Chrome DevTools protocol, over the same (Chromium and the browsers built on it).
+    /// The Chrome DevTools protocol, over two pipes or a WebSocket (Chromium and the browsers built
+    /// on it).
     Cdp,
 }
 
@@ -167,22 +172,6 @@ pub(crate) trait BrowserLink: Send {
     fn next_event(&mut self, deadline: Instant) -> Result<Option<LinkEvent>, LinkError>;
 }
 
-/// The preload that installs the page's launch object: `values` are the launch's keys
-/// (`flui_protocol::launch::ENDPOINT_EXTRA`, …) and their values. Only a top-level document is
-/// given it: a frame inside the page is no app this session started.
-pub(crate) fn preload(values: &[(&str, &str)]) -> String {
-    let object = values
-        .iter()
-        .map(|&(key, value)| (key.to_owned(), serde_json::Value::from(value)))
-        .collect::<serde_json::Map<String, serde_json::Value>>();
-    format!(
-        "() => {{ if (globalThis.parent !== globalThis) {{ return; }} globalThis[{global}] = \
-         {object}; }}",
-        global = serde_json::Value::from(PAGE_LAUNCH_GLOBAL),
-        object = serde_json::Value::Object(object),
-    )
-}
-
 /// The page's record of the relay's connections, made on first use: the connections open, by
 /// the relay's ID, and the IDs the relay abandoned ([`ABANDON_FUNCTION`]). An expression every
 /// function below reads it through; it lives as long as the document.
@@ -193,12 +182,16 @@ macro_rules! relay_record {
 }
 
 /// Connects to the page's export: called with the export's name, the connection's ID and the
-/// report function. `null` while the page defines no export yet, and for an ID the relay
-/// abandoned; it throws when the export refuses the connection or speaks another version. Every
-/// line of the connection is reported as `[id, line]`, and its end as `[id, null]`.
-pub(crate) fn connect_function() -> String {
+/// report function. `null` while the tab shows no document of `origin`, or one that defines no
+/// export yet, and for an ID the relay abandoned; it throws when the export refuses the connection
+/// or speaks another version. Every line of the connection is reported as `[id, line]`, and its end
+/// as `[id, null]`.
+pub(crate) fn connect_function(origin: &PageOrigin) -> String {
     format!(
         "(name, id, report) => {{
+            if ({foreign}) {{
+                return null;
+            }}
             const relay = {relay};
             if (relay.abandoned.has(id)) {{
                 return null;
@@ -226,6 +219,7 @@ pub(crate) fn connect_function() -> String {
             }}
             return connection;
         }}",
+        foreign = origin.is_foreign(),
         relay = relay_record!(),
     )
 }

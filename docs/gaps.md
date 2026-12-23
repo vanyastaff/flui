@@ -661,6 +661,22 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The likely shape is a third dialect of the CLI's `BrowserLink` once `safaridriver` serves WebDriver BiDi, or one over classic WebDriver that polls the page for its lines.
 - The check is `flui run --agent` in Safari on macOS, `flui mcp` reading the app and acting on it, and a reload reconnecting.
 
+### A Chromium on Windows listens on a debugging port
+
+> **Environments:** Web (Chromium and Firefox started by `flui run --agent`) · **Who it hurts:** A developer whose machine runs something hostile while an agent's browser is open · **Parity:** none yet (the driver agent has no row)
+
+- `flui run --agent` starts a Chromium on Linux and macOS with `--remote-debugging-pipe`, over two pipes only the command holds. On Windows the browser takes its pipes as inherited handles named by `--remote-debugging-io-pipes`, which `std::process` cannot pass, so it is started with `--remote-debugging-port=0`: any process of the machine that finds the port can drive that browser, which runs in a profile of its own with no sign-ins, until the run ends. Firefox has no pipes on any system; it takes one session, the command's, and refuses the next. A message of a page longer than 96 MiB, which the pipes skip, ends the link over the WebSocket of either.
+- The likely shape is `CreateProcessW` with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` in the CLI, or `std::os::windows::process::ProcThreadAttributeList` once it is stable, and the pipes read through `flui_protocol::endpoint::PolledStream`'s Windows half.
+- The check is `chromium_is_driven_over_the_devtools_protocol` on Windows over `Reach::Pipes`: `a_browser_is_started_on_pipes_or_on_a_port_it_picks_and_names` holds that such a command line names no port, and the first ends by seeing the browser go with its pipes.
+
+### On Windows a session file is read whoever wrote it
+
+> **Environments:** Windows · **Who it hurts:** A developer whose machine other people sign in to · **Parity:** none yet (the driver agent has no row)
+
+- `flui mcp`, `flui drive`, `flui record` and `flui perf record` look for the session file in the `target/` of the working directory and of every directory above it. On Unix a file another user owns is refused, a local endpoint is told the token only where the same user serves it, and a forwarded Android port only while its `flui run` goes on; Windows asks none of the three. Any user may make a directory at the root of a drive, so for a project under `C:\dev` another user's `C:\target\flui-agent.json` is found when the project has none of its own, and names a pipe of theirs; and a killed run leaves the developer's own file, whose pipe name or port another user may take.
+- The likely shape is the file's owner read through `GetSecurityInfo` on the open handle, and the pipe's server through `GetNamedPipeServerProcessId` and its process's token, each taken when it is the user of the caller's own token, Administrators or SYSTEM; and `OpenProcess` for a forwarded session's `pid`.
+- The check is a file and a pipe of another account refused by `Credentials::read` and `flui_driver::connect_local` on Windows.
+
 ### `flui run` reaches no iOS device
 
 > **Environments:** iOS · **Who it hurts:** Agents, tests and developers that run a FLUI app on an iPhone or iPad · **Parity:** none yet (the driver agent has no row)

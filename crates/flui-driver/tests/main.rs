@@ -46,6 +46,7 @@ mod nvda;
 mod nvda_log;
 #[cfg(target_os = "linux")]
 mod orca;
+mod page_launch;
 mod pixels;
 mod policy;
 mod private_desktop;
