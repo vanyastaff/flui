@@ -11,7 +11,9 @@ use std::num::NonZeroU8;
 use std::time::Duration;
 
 use flui_platform::EventTime;
-use flui_platform::input::keyboard::{Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey};
+use flui_platform::input::keyboard::{
+    Code, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey,
+};
 use flui_platform::input::pointer::{
     MotionAcceleration, MotionDelta, PanZoomEvent, PenTool, PointerButton, PointerButtons,
     PointerEvent, PointerKind, PointerPosition, ScrollInversion, ScrollPhase, SmartZoomEvent,
@@ -93,7 +95,7 @@ impl MacInputState {
         let event_type = event.r#type();
         if event_type == NSEventType::KeyDown || event_type == NSEventType::KeyUp {
             let key_code = event.keyCode();
-            let code = crate::input::apple::keys::keycode_to_code(key_code);
+            let code = super::keyboard::physical_key(event);
             let key = KeyEvent::new(
                 if event_type == NSEventType::KeyDown && event.isARepeat() {
                     KeyState::Down(KeyPress::AutoRepeat)
@@ -102,7 +104,7 @@ impl MacInputState {
                 } else {
                     KeyState::Up
                 },
-                extract_key(event, key_code),
+                extract_key(event, code),
                 code,
                 time,
             )
@@ -113,16 +115,15 @@ impl MacInputState {
             )];
         }
         if event_type == NSEventType::FlagsChanged {
-            let key_code = event.keyCode();
+            let code = super::keyboard::physical_key(event);
             let Some(down) =
-                crate::input::apple::keys::modifier_down(key_code, event.modifierFlags().bits())
+                crate::input::apple::keys::modifier_down(code, event.modifierFlags().bits())
             else {
                 return Vec::new();
             };
-            let Some(key) = crate::input::apple::keys::keycode_to_key(key_code) else {
+            let Some(key) = crate::input::apple::keys::named_key(code) else {
                 return Vec::new();
             };
-            let code = crate::input::apple::keys::keycode_to_code(key_code);
             return vec![PlatformInput::Keyboard(
                 KeyEvent::new(
                     if down {
@@ -549,10 +550,10 @@ fn scroll_phase(
     phases.phase(NativeSurface::default(), None, reading)
 }
 
-fn extract_key(event: &NSEvent, key_code: u16) -> Key {
-    // Check for special keys via key code first.
-    if let Some(special_key) = crate::input::apple::keys::keycode_to_key(key_code) {
-        return special_key;
+fn extract_key(event: &NSEvent, code: Code) -> Key {
+    // A key that types no text is named by where it is.
+    if let Some(named) = crate::input::apple::keys::named_key(code) {
+        return named;
     }
 
     // `characters` is `None` only when the event has no character mapping;
