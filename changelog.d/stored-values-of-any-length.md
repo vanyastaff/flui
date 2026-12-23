@@ -14,8 +14,9 @@
 - What a killed write left in the storage directory is removed by a later write whatever its mode: the
   application's first, or one a minute after it for a file too young by then. It stayed for ever in an
   application that writes only with `WriteMode::Replace`. A write slower than a minute no longer loses its
-  file to another process's sweep.
-- A copy `copy_aside` was killed in the middle of is not left under the copy's name.
+  file to another process's sweep. On a file system without locks nothing is removed.
+- A copy `copy_aside` was killed in the middle of is not left under the copy's name. On Android, and on a file
+  system without hard links, an empty file still can be.
 - A file saved through the save dialog keeps its new contents through a power loss right after the save on
   Unix, and so does the first value stored in a new directory: the folders are synced after the names in them
   change.

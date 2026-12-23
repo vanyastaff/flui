@@ -4,7 +4,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use flui_foundation::durable::{sync_file, sync_folder};
 use flui_foundation::sync::CrossThreadMutex;
@@ -36,9 +36,9 @@ const STAGED_PREFIX: &str = ".flui-staged-";
 const COPY_INFIX: &str = ".corrupt-";
 
 /// How old a staged file no writer holds locked must be before a sweep removes
-/// it as the leftover of a killed one. A live writer lets go of its lock only
-/// for the moment before it takes it and the one before the rename; where the
-/// file system has no locks, the age alone tells a leftover.
+/// it as the leftover of a killed one. A live writer's is without a lock only
+/// between its making and the lock, and on Windows from the moment before the
+/// rename to the rename ([`held_until_named`]).
 const STALE_STAGED_AGE: Duration = Duration::from_secs(60);
 
 /// How much of a value is in memory at once while it is compared or copied.
@@ -227,8 +227,11 @@ impl FileStore {
             return Err(interrupted(staged.into_temp_path()));
         }
 
-        // Closed before the rename; deleted on drop unless the rename took it.
-        let mut staged = staged.into_temp_path();
+        // Deleted on drop unless the rename took it.
+        let (_held, mut staged) = held_until_named(staged);
+        if self.reach(Step::Unnamed).is_break() {
+            return Err(interrupted(staged));
+        }
         // `std::fs::rename`, not `NamedTempFile::persist`: on Windows `std`
         // passes a `\\?\` path, so a target past 260 characters works, and
         // falls back to POSIX-semantics replacement when the plain move is
@@ -246,12 +249,15 @@ impl FileStore {
     /// `<name>.corrupt-<n>` beside it, counting `n` from 1, and leave `name`
     /// as it is.
     ///
-    /// The copy is staged as a write's bytes are, and takes a name it claimed
-    /// with an exclusive create: two copies, from this process or another, never
-    /// share one, and a copy cut short never has one. It is flushed to the disk
-    /// before this returns. The value is read once, a piece at a time, so one of
-    /// any length takes little memory and the returned version is the version of
-    /// exactly the bytes copied.
+    /// The copy is staged as a write's bytes are, and takes a name no file has:
+    /// two copies, from this process or another, never share one, and one cut
+    /// short has none. It is flushed to the disk before this returns. The value
+    /// is read once, a piece at a time, so one of any length takes little memory
+    /// and the returned version is the version of exactly the bytes copied.
+    ///
+    /// On a file system without hard links, and on Android, which refuses an
+    /// application any, a process killed in the moment the copy takes its name
+    /// can leave an empty file under it.
     ///
     /// # Errors
     ///
@@ -272,16 +278,13 @@ impl FileStore {
         if self.reach(Step::Flushed).is_break() {
             return Err(interrupted(staged.into_temp_path()));
         }
-        let mut staged = staged.into_temp_path();
-        let kept_as = claim_copy(root, name)?;
-        let kept = root.join(&kept_as);
-        if let Err(error) = fs::rename(&staged, &kept) {
-            if let Err(removal) = fs::remove_file(&kept) {
-                tracing::debug!(%removal, kept_as, "removing a failed copy failed");
-            }
-            return Err(replace_error(&error, &kept));
+        let (_held, staged) = held_until_named(staged);
+        if self.reach(Step::Unnamed).is_break() {
+            return Err(interrupted(staged));
         }
-        staged.disable_cleanup(true);
+        let kept_as = name_copy(root, name, staged, |staged, kept| {
+            fs::hard_link(staged, kept)
+        })?;
         sync_folder(root);
         Ok(CopiedAside { kept_as, version })
     }
@@ -316,6 +319,8 @@ enum Step {
     HalfWritten,
     /// Every byte is in the staged file and flushed to the disk.
     Flushed,
+    /// The staged file takes its name next.
+    Unnamed,
     /// The staged file replaced the target.
     Replaced,
 }
@@ -352,18 +357,67 @@ fn stage(root: &Path) -> io::Result<tempfile::NamedTempFile> {
     Ok(staged)
 }
 
-/// Claim the first free `<name>.corrupt-<n>` in `root` with an empty file made
-/// exclusively; its file name.
-fn claim_copy(root: &Path, name: &StorageName) -> Result<String, StorageError> {
-    for n in 1_u64.. {
-        let kept_as = format!("{}{COPY_INFIX}{n}", name.as_str());
-        match create_owner_only(&root.join(&kept_as)) {
-            Ok(_claimed) => return Ok(kept_as),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+/// The path of a file staged whole, to be given its name, and what keeps it from
+/// a sweep until then: the file, still locked.
+///
+/// On Windows a lock keeps readers out of a file under any name, so the file is
+/// closed there first, with the time of now on it: the bytes may have taken
+/// longer to reach the disk than a leftover has to be old.
+fn held_until_named(staged: tempfile::NamedTempFile) -> (Option<File>, tempfile::TempPath) {
+    let (file, path) = staged.into_parts();
+    if cfg!(not(windows)) {
+        return (Some(file), path);
+    }
+    if let Err(error) = file.set_modified(SystemTime::now()) {
+        tracing::debug!(%error, "a staged file keeps the time of its last bytes");
+    }
+    drop(file);
+    (None, path)
+}
+
+/// Give the copy `staged` in `root` the first free `<name>.corrupt-<n>`; its
+/// file name.
+///
+/// `link` makes the name one more of the staged file, which only a name no file
+/// has can become ([`fs::hard_link`]). Where it is refused for another reason,
+/// an empty file made exclusively claims the name, and the copy replaces it.
+fn name_copy(
+    root: &Path,
+    name: &StorageName,
+    mut staged: tempfile::TempPath,
+    link: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> Result<String, StorageError> {
+    let (mut number, mut links) = (1_u64, true);
+    let (kept_as, kept) = loop {
+        let kept_as = format!("{}{COPY_INFIX}{number}", name.as_str());
+        let kept = root.join(&kept_as);
+        let made = if links {
+            link(&staged, &kept)
+        } else {
+            create_owner_only(&kept).map(drop)
+        };
+        match made {
+            Ok(()) => break (kept_as, kept),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
+            Err(error) if links => {
+                tracing::debug!(%error, "a copy's name is claimed by an empty file, not linked");
+                links = false;
+            }
             Err(error) => return Err(storage_error(&error)),
         }
+    };
+    if links {
+        // The name the copy was staged under goes as `staged` is dropped.
+        return Ok(kept_as);
     }
-    unreachable!("BUG: a root holds fewer than 2^64 copies of one value")
+    if let Err(error) = fs::rename(&staged, &kept) {
+        if let Err(removal) = fs::remove_file(&kept) {
+            tracing::debug!(%removal, kept_as, "removing a failed copy failed");
+        }
+        return Err(replace_error(&error, &kept));
+    }
+    staged.disable_cleanup(true);
+    Ok(kept_as)
 }
 
 /// Open the value at `target`; the file and its length, or `None` where
@@ -445,19 +499,26 @@ fn holds_version(target: &Path, base: StoredVersion) -> Result<bool, StorageErro
 }
 
 /// Remove files staged in `root` whose writer was killed before its rename.
-/// Returns whether none is left: a live writer's, one too young to tell, and
-/// one that cannot be inspected or removed are for a later sweep.
+/// Returns whether none is left: a live writer's, one too young to tell, one
+/// that cannot be inspected or removed, and any on a file system without locks,
+/// which cannot tell a leftover, are for a later sweep.
 fn sweep_staged_files(root: &Path) -> bool {
     let Ok(entries) = fs::read_dir(root) else {
         return false;
     };
     let mut none_left = true;
-    for entry in entries.filter_map(Result::ok) {
-        if !entry
+    for entry in entries {
+        let Ok(entry) = entry else {
+            none_left = false;
+            continue;
+        };
+        let staged = entry
             .file_name()
             .to_str()
-            .is_some_and(|name| name.starts_with(STAGED_PREFIX))
-        {
+            .is_some_and(|name| name.starts_with(STAGED_PREFIX));
+        // The store stages plain files alone: a link or a directory of the
+        // prefix is not its own.
+        if !staged || entry.file_type().is_ok_and(|kind| !kind.is_file()) {
             continue;
         }
         if let Err(error) = remove_leftover(&entry.path()) {
@@ -470,18 +531,26 @@ fn sweep_staged_files(root: &Path) -> bool {
 
 /// Remove the staged file at `path` unless its writer may still rename it.
 fn remove_leftover(path: &Path) -> io::Result<()> {
+    // Before the lock too: the lock of a file made just now is its writer's to
+    // take.
+    has_age_of_leftover(&fs::symlink_metadata(path)?)?;
     let file = File::options().read(true).write(true).open(path)?;
-    // Held until the file is gone. An error other than a holder's lock is a
-    // file system without locks, where the age decides.
-    if let Err(TryLockError::WouldBlock) = file.try_lock() {
-        return Err(ErrorKind::ResourceBusy.into());
-    }
-    let age = file.metadata()?.modified()?.elapsed();
-    // A time in the future is no age.
-    if age.is_ok_and(|age| age > STALE_STAGED_AGE) {
-        fs::remove_file(path)
-    } else {
-        Err(ErrorKind::ResourceBusy.into())
+    // Held until the file is gone. Without locks nothing tells a killed writer
+    // from a slow one, and the age is by the clock of another machine.
+    file.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => ErrorKind::ResourceBusy.into(),
+        TryLockError::Error(error) => error,
+    })?;
+    has_age_of_leftover(&file.metadata()?)?;
+    fs::remove_file(path)
+}
+
+/// Refuse a staged file last written less than [`STALE_STAGED_AGE`] ago. A time
+/// in the future is no age.
+fn has_age_of_leftover(staged: &fs::Metadata) -> io::Result<()> {
+    match staged.modified()?.elapsed() {
+        Ok(age) if age > STALE_STAGED_AGE => Ok(()),
+        _ => Err(ErrorKind::ResourceBusy.into()),
     }
 }
 
@@ -639,28 +708,82 @@ mod tests {
         }
     }
 
-    /// A write whose disk is slow keeps its staged file for longer than a
-    /// leftover has to be old. The store of another process leaves it alone,
-    /// since its writer holds it locked, and the write lands.
+    /// A write or a copy whose disk is slow keeps its staged file for longer
+    /// than a leftover has to be old. The store of another process leaves it
+    /// alone until it has its name, and the write lands: its writer holds it
+    /// locked, or on Windows put the time of now on it as it let go.
     #[test]
     fn a_sweep_leaves_a_live_writers_staged_file() {
+        for copies in [false, true] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let (dirs, root) = (dirs_in(&dir), dirs_in(&dir).roaming);
+            FileStore::new(dirs.clone())
+                .write(&NOTES, OLD, WriteMode::Replace)
+                .expect("a value is stored");
+            let swept = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let slow = FileStore::new(dirs.clone()).with_step_hook({
+                let swept = std::sync::Arc::clone(&swept);
+                move |step| {
+                    if !matches!(step, Step::Flushed | Step::Unnamed) {
+                        return ControlFlow::Continue(());
+                    }
+                    let staged = staged_files(&root);
+                    if step == Step::Flushed || cfg!(not(windows)) {
+                        age(&staged[0]);
+                    }
+                    FileStore::new(dirs.clone())
+                        .write(&NOTES, OLD, WriteMode::Replace)
+                        .expect("another process writes meanwhile");
+                    assert_eq!(staged_files(&root), staged, "at {step:?}");
+                    swept.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    ControlFlow::Continue(())
+                }
+            });
+            let (kept_as, bytes) = if copies {
+                let copied = slow.copy_aside(&NOTES).expect("the slow copy lands");
+                (copied.kept_as, OLD)
+            } else {
+                slow.write(&NOTES, NEW, WriteMode::Replace)
+                    .expect("the slow write lands");
+                (NOTES.as_str().to_owned(), NEW)
+            };
+            assert_eq!(swept.load(std::sync::atomic::Ordering::SeqCst), 2);
+            let root = dirs_in(&dir).roaming;
+            assert_eq!(std::fs::read(root.join(kept_as)).expect("it reads"), bytes);
+            assert_eq!(staged_files(&root).len(), 0, "copies: {copies}");
+        }
+    }
+
+    /// What a sweep cannot tell for a leftover stays: a file its writer holds, a
+    /// link and a directory of the prefix. The store lists the directory again
+    /// for the first alone, as the others are not its own.
+    #[test]
+    fn a_sweep_removes_plain_files_alone() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let (dirs, root) = (dirs_in(&dir), dirs_in(&dir).roaming);
-        let slow = FileStore::new(dirs_in(&dir)).with_step_hook(move |step| {
-            if step == Step::Flushed {
-                let staged = staged_files(&root);
-                age(&staged[0]);
-                FileStore::new(dirs.clone())
-                    .write(&NOTES, OLD, WriteMode::Replace)
-                    .expect("another process writes meanwhile");
-                assert_eq!(staged_files(&root), staged, "the live writer's file");
-            }
-            ControlFlow::Continue(())
-        });
-        slow.write(&NOTES, NEW, WriteMode::Replace)
-            .expect("the slow write lands");
-        let stored = slow.read(&NOTES, 1024).expect("the value reads");
-        assert_eq!(stored.bytes.as_deref(), Some(NEW));
+        let root = dir.path().join("root");
+        let staged = |name: &str| root.join(format!("{STAGED_PREFIX}{name}"));
+        std::fs::create_dir_all(staged("a-directory")).expect("a directory of the prefix");
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("outside");
+            std::fs::write(&outside, OLD).expect("a file outside");
+            age(&outside);
+            std::os::unix::fs::symlink(&outside, staged("a-link")).expect("a link");
+        }
+        std::fs::write(staged("leftover"), OLD).expect("a leftover");
+        age(&staged("leftover"));
+        let left = staged_files(&root).len() - 1;
+        assert!(super::sweep_staged_files(&root), "none of its own is left");
+        assert!(!staged("leftover").exists());
+        assert_eq!(staged_files(&root).len(), left);
+
+        let held = std::fs::File::create(staged("held")).expect("a file");
+        age(&staged("held"));
+        held.lock().expect("its writer holds it");
+        assert!(!super::sweep_staged_files(&root), "one is held");
+        drop(held);
+        assert!(super::sweep_staged_files(&root), "its writer is gone");
+        assert!(!staged("held").exists());
     }
 
     /// A process killed while it copies a value aside leaves no copy: a cut
@@ -672,16 +795,52 @@ mod tests {
         store
             .write(&NOTES, OLD, WriteMode::Replace)
             .expect("the value is stored");
-        assert_eq!(
-            interrupted_at(&dir, Step::Flushed).copy_aside(&NOTES),
-            Err(StorageError::Cancelled)
-        );
         let root = dirs_in(&dir).roaming;
-        assert!(!root.join("notes.corrupt-1").exists());
+        for step in [Step::Flushed, Step::Unnamed] {
+            assert_eq!(
+                interrupted_at(&dir, step).copy_aside(&NOTES),
+                Err(StorageError::Cancelled)
+            );
+            assert!(!root.join("notes.corrupt-1").exists(), "at {step:?}");
+        }
         let copied = store.copy_aside(&NOTES).expect("the next copy lands");
         assert_eq!(copied.kept_as, "notes.corrupt-1");
         let copy = std::fs::read(root.join(copied.kept_as)).expect("the copy reads");
         assert_eq!(copy, OLD);
+    }
+
+    /// A copy takes the first name no file has, whole from the moment it has
+    /// one. Where the file system refuses it a second name, it claims the name
+    /// first and leaves nothing else behind either.
+    #[test]
+    fn a_copy_takes_the_first_free_name() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        std::fs::write(root.join("notes.corrupt-1"), OLD).expect("an earlier copy");
+        let refused = |_: &std::path::Path, _: &std::path::Path| {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        };
+        let whole = std::cell::Cell::new(false);
+        let linked = |staged: &std::path::Path, kept: &std::path::Path| {
+            std::fs::hard_link(staged, kept)?;
+            whole.set(true);
+            assert_eq!(std::fs::read(kept)?, NEW, "whole from the first moment");
+            Ok(())
+        };
+        let copy = |link: &dyn Fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>| {
+            let staged = super::stage(root).expect("a staged file");
+            std::io::Write::write_all(&mut staged.as_file(), NEW).expect("the bytes");
+            let (_held, staged) = super::held_until_named(staged);
+            super::name_copy(root, &NOTES, staged, link).expect("the copy lands")
+        };
+        assert_eq!(copy(&linked), "notes.corrupt-2");
+        assert!(whole.get(), "it had no name before its bytes");
+        assert_eq!(copy(&refused), "notes.corrupt-3");
+        for (number, bytes) in [(1, OLD), (2, NEW), (3, NEW)] {
+            let kept = std::fs::read(root.join(format!("notes.corrupt-{number}")));
+            assert_eq!(kept.expect("it reads"), bytes);
+        }
+        assert_eq!(staged_files(root).len(), 0);
     }
 
     fn dirs_in(dir: &tempfile::TempDir) -> DataDirs {
@@ -746,6 +905,7 @@ mod tests {
 
     fn interrupted_after_the_flush_keeps_the_old_value() {
         interrupt(Step::Flushed, true, Some(OLD));
+        interrupt(Step::Unnamed, true, Some(OLD));
     }
 
     fn interrupted_after_the_replace_reads_the_new_value() {

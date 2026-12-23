@@ -5520,14 +5520,24 @@ refuses such a write as `Unsupported` (`NotOnThisDevice`) rather than writing un
 recognised by code.
 
 Each write, and each copy set aside, stages its bytes in a `.flui-staged-*` file
-that it holds locked until the bytes are on the disk. A writer killed before its
-rename leaves that file behind, unlocked. A store's first write into a root, in
-either mode, removes the staged files that nobody holds and that are older than
-60 seconds, and a write a minute later sweeps again while any was left; once none
-is, the store lists the directory no more. The age covers the moments a live
-writer holds no lock (before it takes it, and between closing the file and the
-rename) and a file system without locks. Another program's files never carry the
-prefix.
+that it holds locked until the file has its name. A writer killed before that
+leaves the file behind, unlocked. A store's first write into a root, in either
+mode, removes the staged files that nobody holds and that are older than 60
+seconds, and a write a minute later sweeps again while any was left; once none
+is, the store lists the directory no more. The age covers the moment before a
+live writer takes the lock, and on Windows the one between closing the file and
+the rename: there a lock keeps readers out of a file under any name, so the
+writer lets go first, with the time of now on the file. On a file system without
+locks nothing tells a killed writer from a slow one on another machine, whose
+clock the age would be read by, so nothing is swept there. Another program's
+files never carry the prefix, and a link or a directory that does is not the
+store's.
+
+A copy takes its name by a hard link, which fails where the name exists, so the
+name holds the whole copy from the first moment. Android refuses an application
+hard links, and some file systems have none: there an empty file made exclusively
+claims the name and the copy replaces it, and a process killed between the two
+leaves the empty file.
 
 A read, a comparison with a base and a copy open the value through `open_value`,
 which refuses a directory, a pipe or a device in its place without waiting for
@@ -5535,11 +5545,12 @@ it. A comparison and a copy read it in pieces of 64 KiB, versioned by
 `StoredVersionBuilder` as they go; the page's IndexedDB hands a value over whole,
 so on the Web both hold it. `WriteMode::Replace` never opens the value.
 
-What is stored outlasts a power loss through `flui_foundation::durable`: the
-staged file is synced before the rename, the directory after it, and the parent
-of each directory the first write makes. On Apple systems a network share
-refuses the full sync `std` asks for (`F_FULLFSYNC`), and `sync_file` falls back
-to `fsync` there; without it every write to such a share fails.
+What is stored outlasts a loss of power through `flui_foundation::durable`: the
+staged file is synced before the rename and, on Unix, the directory after it and
+the parent of each directory the first write makes. On Windows a power loss right
+after a write may bring back the previous whole value. On Apple systems a network
+share refuses the full sync `std` asks for (`F_FULLFSYNC`), and `sync_file` falls
+back to `fsync` there; without it every write to such a share fails.
 
 Windows reports a sharing violation (32) and a lock violation (33) only by code;
 both are `Busy`. `ERROR_ACCESS_DENIED` (5) is both lasting (a read-only file,
@@ -5564,8 +5575,9 @@ its comparison and its rename until the other has tried, and fails without the
 lock; `a_store_sweeps_stale_staged_files_until_none_is_left` ages one orphan,
 keeps a young one until it is old enough, and a foreign file;
 `a_sweep_leaves_a_live_writers_staged_file` holds a writer whose staged file has
-the age of a leftover, and `a_copy_cut_short_has_no_name` stops a copy before it
-takes its name. `storage::os_error::tests::os_error_classification_table`
+the age of a leftover, `a_copy_cut_short_has_no_name` stops a copy before it
+takes its name, and `a_copy_takes_the_first_free_name` refuses it the hard link.
+`storage::os_error::tests::os_error_classification_table`
 pins the mapping of codes to `StorageError`, including the lock codes. The
 `file_store_contract` table in `tests/file_store.rs` covers the directory
 created on the first write, a directory in the file's place, the lock, the
