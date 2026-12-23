@@ -36,7 +36,7 @@
 
 The native Wayland host paces a window by its compositor: `pre_present_notify` arms the surface's
 frame callback with every present, and the window asks for its next frame only once the compositor
-answers it, or once `CALLBACK_GRACE` (one second) has run out, because a present that commits
+answers it, or once `HOLD_GRACE` (one second) has run out, because a present that commits
 nothing never brings its callback (`flui-native` `window::linux::wayland::frame`). A compositor
 answers no callback for a surface it does not draw: a minimized window, one on a hidden workspace,
 one covered on a compositor older than `xdg_toplevel` version 6's `suspended`.
@@ -65,7 +65,7 @@ How does a surface present so that no present waits on a compositor that does no
   enters.
 - On Wayland that pacer exists: the host withholds the next frame until the callback the present
   carried is answered, so one frame per compositor refresh is the most a window draws.
-- On X11 and Win32 nothing else paces a frame: there the `Fifo` block is the pacer (ADR-0353).
+- On X11 and Win32 no callback paces a frame: there the swap chain's own room does (ADR-0489).
 
 ## Considered options
 

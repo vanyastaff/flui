@@ -57,6 +57,7 @@ use super::set::{
 use crate::host::WindowFacets;
 use crate::owner::hwnd_affinity::HandleNames;
 use crate::owner::windows::WINDOW_CLASS_NAME;
+use crate::owner::windows::room::SwapChainRoom;
 use crate::text::WindowTextInput;
 use crate::version::gate::Since;
 use crate::window::desktop::DisplayFrame;
@@ -122,7 +123,11 @@ pub struct WindowsWindow {
 
     /// The window's frame requests, shared with its context and its
     /// surfaces.
-    frame_post: super::proc::FramePost,
+    frame_post: super::frames::FramePost,
+
+    /// The room in the swap chain its surface presents to, shared with its
+    /// context, whose frames wait for it.
+    room: Arc<SwapChainRoom>,
 
     /// The owner thread's COM apartment, kept entered while any wrapper of the
     /// window lives. Declared last: the last wrapper's drop detaches the UIA
@@ -551,7 +556,8 @@ impl WindowsWindow {
                 std::sync::Weak::clone(&app_hooks.borrow().signal),
                 modal_loops.wake().clone(),
             );
-            let frame_post = super::proc::FramePost::new(hwnd, identity, queue.clone());
+            let frame_post = super::frames::FramePost::new(hwnd, identity, queue.clone());
+            let room = Arc::new(SwapChainRoom::default());
             // What another thread raises for the window is delivered in a
             // turn of the window's own message queue, asked for once until
             // that turn comes.
@@ -609,6 +615,7 @@ impl WindowsWindow {
                 timed_frame: std::cell::RefCell::default(),
                 in_ole_drag: std::cell::Cell::new(false),
                 frame_post: frame_post.clone(),
+                frame_room: super::frames::FrameRoom::of(Arc::clone(&room)),
                 delivery: Rc::clone(&delivery),
                 hooks: Rc::clone(&window_hooks),
                 preferences: Rc::clone(&preferences),
@@ -687,6 +694,7 @@ impl WindowsWindow {
                 drag_source: Rc::clone(&drag).drag_source(this),
                 delivery: Rc::clone(&delivery),
                 frame_post,
+                room,
                 apartment: Rc::clone(&apartment),
             });
             // The wrapper owns the window from here: a panic out of a hook
@@ -916,6 +924,7 @@ impl WindowsWindow {
             retirement: self.delivery.retirement(),
             presented: self.delivery.presentation_reports(),
             frame_post: self.frame_post.clone(),
+            room: Arc::clone(&self.room),
             tracker: CrossThreadMutex::default(),
         }
     }
@@ -2066,10 +2075,66 @@ pub(crate) struct Win32Surface {
     /// present.
     tracker: CrossThreadMutex<super::frame_timing::PresentTracker>,
     /// The window's frame requests.
-    frame_post: super::proc::FramePost,
+    frame_post: super::frames::FramePost,
+    /// The room in the swap chain the renderer makes for it.
+    room: Arc<SwapChainRoom>,
 }
 
 impl Win32Surface {
+    /// Report the newest present the display showed, as the statistics `read`
+    /// before the present of `frame` name it: the frame its own present carried
+    /// (kept by the present's DXGI number), at the refresh it began on, rebased
+    /// from the performance counter onto the event clock, with the refresh
+    /// period two reports measure. A read naming the present or the refresh
+    /// already reported reports nothing, a shown present that carried no frame
+    /// reports nothing, and a disjoint read forgets the last refresh
+    /// ([`PresentTracker`](super::frame_timing::PresentTracker)).
+    fn report_shown(
+        &self,
+        frame: Option<flui_foundation::FrameStamp>,
+        read: flui_platform::DxgiStatistics,
+    ) {
+        use std::num::NonZeroU64;
+        use windows::Win32::System::Performance::{
+            QueryPerformanceCounter, QueryPerformanceFrequency,
+        };
+
+        let (mut now, mut frequency) = (0_i64, 0_i64);
+        // SAFETY: each call writes one `i64` through a pointer to an
+        // initialized local that outlives it.
+        let read_counter = unsafe {
+            QueryPerformanceCounter(&raw mut now).is_ok()
+                && QueryPerformanceFrequency(&raw mut frequency).is_ok()
+        };
+        let (true, Ok(now), Some(frequency)) = (
+            read_counter,
+            u64::try_from(now),
+            u64::try_from(frequency).ok().and_then(NonZeroU64::new),
+        ) else {
+            return;
+        };
+        let shown = self.tracker.lock().observe(read, frame, now, frequency);
+        let Some(shown) = shown else {
+            return;
+        };
+        let mut presented = flui_platform::FramePresented::new(
+            shown.frame,
+            crate::owner::frame_timing::rebased(shown.read_at, shown.shown_at),
+        );
+        if let Some(refresh) = shown.refresh {
+            presented = presented.refresh(refresh);
+        }
+        tracing::trace!(
+            target: "flui.present",
+            epoch = shown.frame.epoch.get(),
+            made = read.last_present_count,
+            at_ns = presented.at.as_nanos(),
+            refresh_ns = presented.refresh.map(|refresh| refresh.get().as_nanos()),
+            "DXGI reported a present shown"
+        );
+        self.presented.report(presented);
+    }
+
     fn hwnd(&self) -> HWND {
         HWND(self.hwnd as *mut std::ffi::c_void)
     }
@@ -2126,66 +2191,31 @@ impl HasDisplayHandle for Win32Surface {
 }
 
 impl flui_platform::SurfaceTarget for Win32Surface {
-    /// Win32 has no frame callback to arm before a present. DXGI frame
-    /// statistics the renderer read become the window's presentation report:
-    /// the newest present the display showed, named by the frame its own
-    /// present carried (kept by the present's DXGI number), at the refresh it
-    /// began on, rebased from the performance counter onto the event clock,
-    /// with the refresh period two reports measure. A read naming the present
-    /// or the refresh already reported reports nothing, a shown present that
-    /// carried no frame reports nothing, and a disjoint read forgets the last
-    /// refresh ([`PresentTracker`](super::frame_timing::PresentTracker)).
+    /// Win32 has no frame callback to arm before a present. The statistics the
+    /// renderer read become the window's presentation report, and the present is
+    /// counted against the room of its swap chain.
     fn pre_present_notify(
         &self,
         frame: Option<flui_foundation::FrameStamp>,
         statistics: flui_platform::SwapChainStatistics,
     ) {
-        use std::num::NonZeroU64;
-        use windows::Win32::System::Performance::{
-            QueryPerformanceCounter, QueryPerformanceFrequency,
-        };
-
         if self.retirement.is_retired() {
             return;
         }
         self.presented.presenting(frame);
-        let flui_platform::SwapChainStatistics::Dxgi(read) = statistics else {
-            return;
-        };
-        let (mut now, mut frequency) = (0_i64, 0_i64);
-        // SAFETY: each call writes one `i64` through a pointer to an
-        // initialized local that outlives it.
-        let read_counter = unsafe {
-            QueryPerformanceCounter(&raw mut now).is_ok()
-                && QueryPerformanceFrequency(&raw mut frequency).is_ok()
-        };
-        let (true, Ok(now), Some(frequency)) = (
-            read_counter,
-            u64::try_from(now),
-            u64::try_from(frequency).ok().and_then(NonZeroU64::new),
-        ) else {
-            return;
-        };
-        let shown = self.tracker.lock().observe(read, frame, now, frequency);
-        let Some(shown) = shown else {
-            return;
-        };
-        let mut presented = flui_platform::FramePresented::new(
-            shown.frame,
-            crate::owner::frame_timing::rebased(shown.read_at, shown.shown_at),
-        );
-        if let Some(refresh) = shown.refresh {
-            presented = presented.refresh(refresh);
+        if let flui_platform::SwapChainStatistics::Dxgi(read) = statistics {
+            self.report_shown(frame, read);
         }
-        tracing::trace!(
-            target: "flui.present",
-            epoch = shown.frame.epoch.get(),
-            made = read.last_present_count,
-            at_ns = presented.at.as_nanos(),
-            refresh_ns = presented.refresh.map(|refresh| refresh.get().as_nanos()),
-            "DXGI reported a present shown"
-        );
-        self.presented.report(presented);
+        // Last: what runs above may be a subscriber's code, whose panic makes no
+        // present, and one counted and not made holds a later frame back for its
+        // whole grace.
+        self.room.presents();
+    }
+
+    /// The window's frames wait for the chain's signal from here on, where it has
+    /// one ([`SwapChainRoom`]).
+    fn swap_chain_notify(&self, chain: Option<flui_platform::NewSwapChain>) {
+        self.room.chain(chain);
     }
 
     /// Records the keep and changes nothing else: a window still open keeps
@@ -2202,7 +2232,7 @@ impl flui_platform::SurfaceTarget for Win32Surface {
 impl flui_platform::RedrawRequester for Win32Surface {
     /// `InvalidateRect` and `PostMessageW` take a window handle from any
     /// thread, so the request goes to the window system directly, coalesced
-    /// until the window takes it ([`FramePost`](super::proc::FramePost)).
+    /// until the window takes it ([`FramePost`](super::frames::FramePost)).
     fn request_redraw(&self) {
         if self.is_live() {
             self.frame_post.request();
@@ -2230,6 +2260,7 @@ impl Clone for WindowsWindow {
             drag_source: Rc::clone(&self.drag_source),
             delivery: Rc::clone(&self.delivery),
             frame_post: self.frame_post.clone(),
+            room: Arc::clone(&self.room),
             apartment: Rc::clone(&self.apartment),
         }
     }

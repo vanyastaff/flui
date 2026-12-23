@@ -28,7 +28,8 @@
 //!   and [`headless`]: each platform's loop, its wakes and what it owns of the
 //!   thread, each on the targets its host runs on (headless everywhere);
 //!   `redraw_poll`, the redraw decision around one native poll,
-//!   `wake_deadline`, the rules by which a loop arms and delivers the
+//!   `frame_hold`, how long a desktop window's frame waits for its present to be
+//!   taken, `wake_deadline`, the rules by which a loop arms and delivers the
 //!   application's turn and wake deadlines, and `modal_pace`, when a
 //!   Windows modal loop asks for frames, each pure and checked on every host. A loop
 //!   that serves several features through one operating-system object
@@ -88,6 +89,8 @@ pub(crate) mod call_point;
 pub(crate) mod file_uri;
 #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32", test))]
 pub(crate) mod frame_demand;
+#[cfg(any(windows, x11_host, wayland_host, test))]
+pub(crate) mod frame_hold;
 pub mod frame_timing;
 pub(crate) mod headless;
 #[cfg(any(windows, x11_host, wayland_host, test))]

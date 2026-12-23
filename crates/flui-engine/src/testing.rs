@@ -2087,12 +2087,15 @@ pub fn limit_reduction(
 }
 
 /// A window on [`FakeDisplay`], named by an Xlib window id: a target a
-/// [`noop_surface_factory`] makes a surface for, which no real adapter
-/// ([`SurfaceTarget::keep_past_close`](flui_platform::SurfaceTarget::keep_past_close))
-/// ([`SurfaceTarget::keep_past_close`](flui_platform::SurfaceTarget::keep_past_close)), the frame each
-/// pass named when it told the window a present follows
-/// ([`SurfaceTarget::pre_present_notify`](flui_platform::SurfaceTarget::pre_present_notify)), and how
-/// often it was told no frame is on its way to a present
+/// [`noop_surface_factory`] makes a surface for, which no real adapter presents
+/// to. It records what a renderer tells it: how often it was asked to be kept
+/// past its close
+/// ([`SurfaceTarget::keep_past_close`](flui_platform::SurfaceTarget::keep_past_close)),
+/// each swap chain the surface had
+/// ([`SurfaceTarget::swap_chain_notify`](flui_platform::SurfaceTarget::swap_chain_notify)),
+/// the frame each pass named when it told the window a present follows
+/// ([`SurfaceTarget::pre_present_notify`](flui_platform::SurfaceTarget::pre_present_notify)),
+/// and how often it was told no frame is on its way to a present
 /// ([`SurfaceTarget::frames_settled_notify`](flui_platform::SurfaceTarget::frames_settled_notify)).
 #[derive(Debug)]
 pub struct FakeWindow {
@@ -2100,6 +2103,7 @@ pub struct FakeWindow {
     kept_past_close: std::sync::atomic::AtomicUsize,
     frames_settled: std::sync::atomic::AtomicUsize,
     announced: flui_foundation::sync::CrossThreadMutex<Vec<AnnouncedPresent>>,
+    swap_chains: flui_foundation::sync::CrossThreadMutex<Vec<AnnouncedSwapChain>>,
     pacing: flui_platform::FramePacing,
 }
 
@@ -2108,6 +2112,17 @@ pub struct FakeWindow {
 struct AnnouncedPresent {
     frame: Option<flui_foundation::FrameStamp>,
     statistics: flui_platform::SwapChainStatistics,
+}
+
+/// A change of its swap chain a renderer announced to a [`FakeWindow`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AnnouncedSwapChain {
+    /// How many presents were announced before it, of the chains before it.
+    pub presents_before: usize,
+    /// How many presents the new one holds between the application and the
+    /// screen; `None` where the surface has none any more.
+    pub latency: Option<flui_foundation::FrameLatency>,
 }
 
 impl FakeWindow {
@@ -2119,6 +2134,7 @@ impl FakeWindow {
             kept_past_close: std::sync::atomic::AtomicUsize::new(0),
             frames_settled: std::sync::atomic::AtomicUsize::new(0),
             announced: flui_foundation::sync::CrossThreadMutex::new(Vec::new()),
+            swap_chains: flui_foundation::sync::CrossThreadMutex::new(Vec::new()),
             pacing: flui_platform::FramePacing::Display,
         }
     }
@@ -2158,6 +2174,12 @@ impl FakeWindow {
             .iter()
             .map(|present| present.frame)
             .collect()
+    }
+
+    /// The changes of its swap chain a renderer announced to this window, in order.
+    #[must_use]
+    pub fn announced_swap_chains(&self) -> Vec<AnnouncedSwapChain> {
+        self.swap_chains.lock().clone()
     }
 
     /// What the renderer said of its swap chain with each of those presents,
@@ -2204,6 +2226,14 @@ impl flui_platform::SurfaceTarget for FakeWindow {
         self.announced
             .lock()
             .push(AnnouncedPresent { frame, statistics });
+    }
+
+    fn swap_chain_notify(&self, chain: Option<flui_platform::NewSwapChain>) {
+        let presents_before = self.announced.lock().len();
+        self.swap_chains.lock().push(AnnouncedSwapChain {
+            presents_before,
+            latency: chain.map(|chain| chain.latency),
+        });
     }
 
     fn frame_pacing(&self) -> flui_platform::FramePacing {

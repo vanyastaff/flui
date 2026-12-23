@@ -342,7 +342,11 @@ this one path (ADR-0151 §9).
   `HandleError::Unavailable` once the window is gone, does not keep the
   window open (it may keep the native object its surface draws into alive,
   as wgpu needs), and has the required `pre_present_notify` the raster side
-  calls before each present. The Apple targets hand out their view on the
+  calls before each present. `swap_chain_notify`, which most hosts ignore, tells it
+  of each swap chain before the chain's first present, and of a surface left with
+  none, so an X11 or Win32 host
+  counts the chain's room and starts a frame once there is some (ADR-0489).
+  The Apple targets hand out their view on the
   main thread only, where AppKit and UIKit make a surface, and Android's on
   its looper thread. A thread that wants a frame asks
   `redraw_requester()`, a `RedrawRequester`; any `Fn() + Send + Sync` closure
@@ -357,7 +361,10 @@ this one path (ADR-0151 §9).
   answers and keeps answering it after any window closed; Win32, AppKit,
   UIKit, Android and the web their pointerless handle; headless none
   (`HandleError::NotSupported`). No window target implements it, since a
-  target answers `Unavailable` once its window is gone.
+  target answers `Unavailable` once its window is gone. It says too whether its
+  host waits for the room of a swap chain by the chain's own signal
+  (`waits_for_room`, Win32 alone), since the instance made on it then waits for
+  none itself (ADR-0489).
 - **A frame request carries when earlier frames reached the screen, on the
   event timeline, each report naming its frame (ADR-0347).**
   `FrameRequest::presented` is a `FramePresented { frame, at, refresh }`: the

@@ -7,8 +7,8 @@ use flui_platform::{WindowId, WindowIdMint};
 use web_time::Instant;
 
 use crate::owner::OpenWindowError;
+use crate::owner::frame_hold::FrameHold;
 use crate::owner::linux::wayland::activation::ActivationToken;
-use crate::owner::linux::wayland::wait::FrameHold;
 use crate::owner::panic_boundary::contain_owner_callback;
 use crate::owner::window_roster::{Walk, WindowRoster};
 

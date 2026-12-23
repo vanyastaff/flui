@@ -80,11 +80,11 @@ in every snapshot, and option 3 is the tracker read above.
    The UI runtime's retry of a dropped or withheld frame uses it from one display period to
    `FAILURE_RETRY_CAP`, with ADR-0258 §6's ten doublings, armed through `next_wake`; a present
    ends it, and ADR-0335's budget keeps the first withheld attempts at the display rate. The
-   Wayland host's wait on an unanswered frame callback uses it from `CALLBACK_GRACE` (1 s) to
-   `MAX_CALLBACK_GRACE` (8 s), as the loop's wait deadline; the compositor's next `done` ends it.
-   The other hosts pace frames by a signal that always comes (a blocking present, AppKit's display
-   pass, a display link, the choreographer, the browser's animation frame) and wait on nothing a
-   surface can withhold.
+   Wayland host's wait on an unanswered frame callback, and the X11 and Win32 hosts' on a swap
+   chain that gives no room (ADR-0489), use it from `HOLD_GRACE` (1 s) to `MAX_HOLD_GRACE` (8 s), as
+   the loop's wait deadline; the system's next answer ends it. The other hosts pace frames by a
+   signal that always comes (AppKit's display pass, a display link, the choreographer, the browser's
+   animation frame) and wait on nothing a surface can withhold.
 4. **A frame callback's answer is matched by ticket.** A `done` releases the callback out only
    when it answers that callback or a later one; an older one ends the backoff and gives the
    callback out the first grace.

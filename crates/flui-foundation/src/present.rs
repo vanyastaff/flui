@@ -99,10 +99,9 @@ pub enum PresentedMode {
 }
 
 impl PresentedMode {
-    /// Whether a present in this mode waits for the refresh once the
-    /// swapchain is full, so the present itself paces production: `Fifo` and
-    /// `FifoRelaxed`. A host paces `Mailbox` and `Immediate` by the refresh
-    /// period instead (ADR-0462 §2).
+    /// Whether a present in this mode waits for the refresh once the swap chain is
+    /// full, so the chain's room paces production: `Fifo` and `FifoRelaxed`. A host
+    /// paces `Mailbox` and `Immediate` by the refresh period instead (ADR-0462 §2).
     #[must_use]
     pub const fn waits_for_refresh(self) -> bool {
         match self {

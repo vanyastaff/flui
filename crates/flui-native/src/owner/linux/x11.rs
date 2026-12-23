@@ -30,10 +30,11 @@
 //!    each window the turn's events may have changed read itself once
 //!    ([`LoopWindows::read_stale`]), and drives the turn (the application's
 //!    wake callback, a window's work raised on another thread);
-//! 5. delivers the frames the windows asked for, then asks the exit policy if a
+//! 5. delivers the frames the windows asked for whose swap chain has room for
+//!    their present (ADR-0489), then asks the exit policy if a
 //!    window closed or the application asked again;
 //! 6. looks for an event already read, and waits only when none is and no
-//!    window waits for a frame.
+//!    window's frame can start.
 //!
 //! `X11Loop::turn` is steps 1 to 5, and the one turn there is: `run` and a
 //! test's `pump_for` both take it.
@@ -103,6 +104,7 @@ use crate::executor::NativeExecutor;
 use crate::host;
 use crate::owner::OpenWindows;
 use crate::owner::app_delivery::AppDelivery;
+use crate::owner::frame_hold::{FrameHold, deadline_wake};
 use crate::owner::linux::single_instance::FirstInstance;
 use crate::owner::linux::{LinuxNotices, LinuxPreferences, PortalSlot, SessionLoop, earlier};
 use crate::owner::notices::{LifecycleHooks, NoticeChannel, StaleOnWake};
@@ -726,9 +728,10 @@ pub(crate) trait LoopWindows: OpenWindows {
     fn read_stale(&self);
 
     /// The earliest instant a window stops waiting: for the window manager
-    /// to carry out a mode change it asked for, or for the server to show the
-    /// frame of a resize it is to answer. It does what is left at
-    /// [`read_stale`](Self::read_stale): the loop wakes for it.
+    /// to carry out a mode change it asked for, for the server to show the frame of
+    /// a resize it is to answer, or for its swap chain to take the frame it asked
+    /// for. It does what is left at [`read_stale`](Self::read_stale) or
+    /// [`deliver_frames`](Self::deliver_frames): the loop wakes for it.
     fn wait_deadline(&self) -> Option<web_time::Instant>;
 
     /// A pointer event the server sent, asked before the input hears it:
@@ -738,11 +741,17 @@ pub(crate) trait LoopWindows: OpenWindows {
     fn chrome_event(&self, event: &Event) -> bool;
 
     /// Deliver a frame request to every window that asked for one since the
-    /// last call.
+    /// last call and whose swap chain has room for it.
     fn deliver_frames(&self);
 
-    /// Whether a window waits for a frame, so the loop must not wait.
+    /// Whether a window's frame can start now, so the loop must not wait. One
+    /// held back until its swap chain has room is not: the server's completion
+    /// of a present wakes the loop, or [`wait_deadline`](Self::wait_deadline).
     fn wants_frame(&self) -> bool;
+
+    /// What holds back a frame asked of every window now, the soonest of them;
+    /// `None` without a window.
+    fn frame_hold(&self) -> Option<FrameHold>;
 
     /// The application's wake deadline came due: every window is asked for a
     /// frame, the one path the deadline's work reaches.
@@ -1226,14 +1235,16 @@ impl X11Loop {
     }
 
     /// The instant the application asks the loop to wake at, armed by the
-    /// rule of [`WakeDeadline`].
+    /// rule of [`WakeDeadline`]: its work is done in the windows' frames, so the loop
+    /// wakes for it once one of them can start.
     fn wake_deadline(&self, deadline: &mut WakeDeadline) -> Option<web_time::Instant> {
         let answer = if self.signal.accepting() {
             self.app.wake_deadline().or_resume(None)
         } else {
             None
         };
-        deadline.arm(answer, self.windows.frames())
+        let armed = deadline.arm(answer, self.windows.frames());
+        deadline_wake(armed, self.windows.frame_hold())
     }
 }
 
