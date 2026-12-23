@@ -34,6 +34,17 @@ pub(crate) enum SpatialPayload {
     },
 }
 
+impl SpatialPayload {
+    /// The surfaces recorded for this operation.
+    pub(crate) fn surfaces_mut(&mut self) -> impl Iterator<Item = &mut IsolatedSurface> {
+        let surfaces = match self {
+            Self::Scene3d { live_surfaces, .. } => live_surfaces,
+            Self::CardScene3d { card_surfaces, .. } => card_surfaces,
+        };
+        surfaces.iter_mut().flatten()
+    }
+}
+
 /// Ordered `DrawItem::Spatial` command recorded into `FramePainter::draw_order`.
 pub(crate) struct SpatialOp {
     pub(crate) payload: SpatialPayload,

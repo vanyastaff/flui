@@ -20,7 +20,7 @@ use crate::{
         LinearGradientInstance, RadialGradientInstance, RectInstance, ShadowInstance,
         SweepGradientInstance, TextureInstance,
     },
-    record::vertex::Vertex,
+    record::{run_order::RunOrder, vertex::Vertex},
     resources::{generation::Generation, texture_cache::TextureKey},
     shaders::keys::PipelineKey,
 };
@@ -543,6 +543,11 @@ pub(crate) struct SealedSegment(Box<DrawSegment>);
 impl SealedSegment {
     pub(crate) fn into_boxed(self) -> Box<DrawSegment> {
         self.0
+    }
+
+    /// Joins the segment's runs, which nothing recorded after may name.
+    pub(crate) fn join_runs(&mut self, order: &mut RunOrder) {
+        order.join(&mut self.0);
     }
 }
 impl std::ops::Deref for SealedSegment {
