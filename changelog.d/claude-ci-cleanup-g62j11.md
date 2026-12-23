@@ -1,9 +1,9 @@
 ### Changed
 
-- CI: `ci.yml` has four lanes; a push to `main`, the merge queue and a manual run take `full`,
-  and the nightly run is gone. New RustSec advisories are checked daily by `advisories.yml`,
-  which keeps a "RustSec advisory on main" issue open while a finding stands, and the "CI is red
-  on main" issue now closes itself on the next green run of `main`.
+- CI: `ci.yml` has four lanes: a merge into `main` runs the pull request's gate, and a schedule over
+  `main` every four hours, the merge queue and a manual run take `full`. New RustSec advisories are
+  checked daily by `advisories.yml`, which keeps a "RustSec advisory on main" issue open while a
+  finding stands, and the "CI is red on main" issue now closes itself on the next green run of `main`.
 
 ### Removed
 

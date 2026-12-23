@@ -6,14 +6,20 @@ For `.github/`, `tools/`, `.claude/`, the Cargo manifests and the configuration 
 
 ## Before the change
 
-- Of `ci.yml` a pull request runs only the `docs` or the `wide` lane; main runs the rest, the nightly,
-  weekly and store workflows run on a schedule, and Perf only on request. A change to the steps of a job
-  no pull request runs, or one that can move a size (a manifest, `Cargo.lock`, the toolchain, the
-  `flui create` templates), runs on its branch first with `gh workflow run <workflow> --ref <branch>`,
-  and the body links the run of the head that merges. The nightly platforms are the owner's to start
-  ([hosts](hosts.md)).
-- New checks do not make a pull request wait longer: a heavy one runs nightly on main or on request,
-  never by a pull request label.
+- Of `ci.yml` a pull request runs the `docs` or the `wide` lane and a merge the `wide` one. The full
+  lane runs the rest over main every four hours (ADR-0493), the nightly, weekly and store workflows run
+  on a schedule, and Perf only on request. A change to the steps of a job no pull request runs, or one
+  that can move a size (a manifest, `Cargo.lock`, the toolchain, the `flui create` templates), runs on
+  its branch first with `gh workflow run <workflow> --ref <branch>`, and the body links the run of the
+  head that merges. The nightly platforms are the owner's to start ([hosts](hosts.md)).
+- **What a pull request runs is a closed list** (ADR-0493 §3), `.github/pull-request-runs.txt`: each
+  workflow it starts, its trigger, its jobs, their matrices and numbers of steps. The list grows only
+  when the owner asks for it, because every branch pays for a line of it on each push, and the pull
+  request that adds the line quotes the request. A feature's check is a test of its crate, which the
+  `test` parts already run. A check that fits no test goes into a job the full lane or a nightly
+  workflow already has, never behind a pull request label, and a step that is there takes in nothing
+  that lasts more than seconds. The `checks` job compares the list with the workflows;
+  `tools/pull-request-runs.sh > .github/pull-request-runs.txt` writes it.
 
 ## Rules a reader holds
 

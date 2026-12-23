@@ -28,6 +28,9 @@
   each target with `cargo +nightly --config .cargo/fuzz.toml run`; §9: the tools for working in
   the repository are removed, the source checks are steps, and `test-desktop` is a crate; §10: the
   generators are tests of the crates that own their output, and `tools/xtask` is deleted.
+  2026-12-23: §6, the Consequences and the Confirmation name the full lane where they said main,
+  because a merge no longer runs it
+  ([ADR-0493](ADR-0493-a-merge-runs-the-pull-requests-gate-and-the-full-lane-reads-main-on-a-schedule.md)).
 - **Superseded-by:** [ADR-0396](ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md)
   for §7 only for the perf scenarios' counts and the `perf_scaling_` instructions: one holder in
   `flui_testing::perf` holds every perf target's files, `perf.yml`'s `perf-counts` job checks them
@@ -174,7 +177,7 @@ names as the leg's subcommand. The options for which packages a leg lints, judge
 only on that native target, which no other job builds. Neither of those runs is an application's
 build: `--all-targets` compiles the tests in the same invocation, so the features a crate's own
 dev-dependency on itself names (flui-native's `testing`, `http` and `single-instance`) are on in
-its library in both. So each leg, and the `clippy` job on main for Linux, also runs `cargo clippy
+its library in both. So each leg, and the full lane's `clippy` job for Linux, also runs `cargo clippy
 --workspace --lib --bins --locked --target <triple> -- -D warnings`, the configuration an
 application builds, where the arms it gets without those features (flui-native's
 `single_instance` stub) compile. The required-features run the discovery built had the same
@@ -316,7 +319,7 @@ generator is too much logic for shell), or the owning crate's tests (chosen): th
   the `wasm-check` job holds them (AGENTS.md "Rules a reader holds"): the discovery (a normal
   dependency, or a dev-dependency only a non-wasm32 target table declares, does not opt a package
   in) and the count of passed assertions (which lines of the runner's output count). The job runs
-  only on main, so such a change is run on its branch at the head that merges (Confirmation).
+  only in the full lane, so such a change is run on its branch at the head that merges (Confirmation).
 - Bad, because the import check's own tests go with `wasm-imports` (a malformed module, compact
   import groups, the committed allowlist refusing `env`): node's WebAssembly compiler parses the
   module, and the two allowed names live in the step, which a wasm-bindgen that renames them fails.
@@ -337,7 +340,8 @@ generator is too much logic for shell), or the owning crate's tests (chosen): th
 - Bad, because the callgrind, package-count, binary-size and record comparisons lose their tests
   with `perf` (the tolerance arithmetic, the parsers of callgrind's and libtest's output, the
   distinct package count) or never had one: the reader of a change to those steps holds them, and
-  the steps run only on main, except the package count, which `deps` runs on every pull request.
+  the steps run only in the full lane, except the package count, which `deps` runs on every pull
+  request.
 - Bad, because the measured window's name, the `perf_scaling_` prefix and the size values were
   written in both the perf target and the callgrind step, tied by a comment; ADR-0396 §3 moved
   the window and the count into `flui_testing::perf`, where a hold runs its own test under
@@ -371,10 +375,10 @@ generator is too much logic for shell), or the owning crate's tests (chosen): th
   `only_a_run_with_a_mode_records_its_counts`,
   `every_baseline_file_is_a_scenario`), and `perf.yml`'s `perf-counts` holds the files, and requires
   a record for each, on request.
-- `cross-typecheck` runs its six legs on every main run. Its scope (`--workspace`, `--all-targets`
+- `cross-typecheck` runs its six legs in every full lane. Its scope (`--workspace`, `--all-targets`
   with the two feature sets, `--lib --bins` with default features, the six triples) is read in the
   diff of a change to the job, against §6.
-- A pull request that changes the steps of a job only main runs (`wasm-check`,
+- A pull request that changes the steps of a job only the full lane runs (`wasm-check`,
   `cross-typecheck` and `size` among them) runs
   that job on its branch at the head that merges: `gh workflow run CI --ref <branch>` takes the
   full lane, and the pull request's body links the run. AGENTS.md "Before each push" item 14 asks
