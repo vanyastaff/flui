@@ -697,20 +697,17 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   by on Windows as on Unix. The WebSocket is
   `tungstenite`'s handshake and framing over a loopback `TcpStream`, no TLS.
   Safari is refused ([The driver agent cannot reach a page in Safari](../../docs/gaps.md#the-driver-agent-cannot-reach-a-page-in-safari)).
-- **Serve.** `flui mcp` speaks MCP over stdio (hand-written JSON-RPC, no
-  SDK, so the CLI's graph does not grow) and forwards each call as
-  one protocol method, its parameters checked against the method's parameter
-  type before anything is sent. It connects on the first call and reconnects
-  once per call, because the app restarts under `flui run`: a request that
-  never reached the app goes again, one that did goes again only when its
-  method reads, since one that acts may have run. A reply is awaited on the
-  connection's own thread for a bounded time, so a peer that is not an agent
-  cannot hang the MCP client. Element handles are scoped to a window, so a
-  call without `window` is resolved only when the app has exactly one.
+- **Serve.** `flui mcp` (`commands::mcp`) serves `flui_driver::mcp` on stdio (ADR-0421
+  §7 to §10). The tools, their schemas and the connections are the driver's
+  ([its `ARCHITECTURE.md`](../flui-driver/ARCHITECTURE.md)); the command turns its flags
+  into the `Grant` of what a model may call and is the server's `Host`: it reads the
+  session file at every connection, because the app moves when `flui run` restarts it, and
+  asks the run for `app.reload` and `app.process` (`agent::run`, which `flui drive`
+  shares).
 - **Drive.** `flui drive <group> <member>` (`commands::drive`) makes one call and exits.
   Its commands are `flui_protocol::for_each_method!`'s rows (`drive::row`) and
   its flags the properties of each row's parameter schema, walked by
-  `drive::schema` and written by `drive::flag`, so a method or a field added to
+  `flui_driver::rows::schema` and written by `drive::flag`, so a method or a field added to
   the contract is a command or a flag with no code here
   (`every_method_is_a_command_clap_accepts`,
   `every_parameter_of_every_method_has_a_flag`). What a flag holds becomes the
@@ -722,8 +719,9 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   make or release a hold is refused before it is sent, since the hold ends with
   the connection (ADR-0421 §7). `drive::answer` reads each answer as its method's
   output type and says whether the check it answers passed; one it cannot read
-  passes nothing. A row whose output is a `Screenshot` takes `-o`, the file its pixels
-  go to as a PNG, and no other row does; `agent::client`, which asks for no image, passes
+  passes nothing. Elements are printed as the driver writes them (`Row::text`), with no budget.
+  A row whose output is a `Screenshot` takes `-o`, the file its pixels go to as a PNG, and no other
+  row does; `agent::client`, which asks for no image, passes
   over payloads, and the browser relay writes the page's base64 as the frame it spells.
 - **Record.** `flui record` (`agent::record`) connects in the `observer` role
   (ADR-0288 §8), so it records beside the driver `flui mcp` is, and asks
@@ -755,7 +753,8 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   `MAX_HISTORY_FILES` in `commands::perf`), and
   leaves out a history file it cannot read whole, naming it, while the others
   still count.
-- **Tests.** `agent::mcp::tests` pin the tool-to-method mapping;
+- **Tests.** The server is tested in `flui-driver`; `the_flags_of_mcp_say_which_tools_it_lists`
+  pins the flags;
   `an_agent_reads_and_taps_the_app_run_with_agent_through_mcp` runs
   `flui run --agent`, `flui mcp` and a fixture app end to end, and
   `an_optimized_agent_build_turns_on_the_driver_feature_and_a_debug_one_needs_none`

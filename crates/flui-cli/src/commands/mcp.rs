@@ -1,18 +1,215 @@
-//! `flui mcp`: the MCP server an AI agent uses to drive a running app.
+//! `flui mcp`: the MCP server an AI agent drives a running app with (ADR-0421 §7 to §10).
 //!
-//! See [`crate::agent::mcp`]. stdout carries the protocol and nothing else,
-//! so this command prints no banner and no `--json` events; a failure ends
-//! the process through the usual error path on stderr.
+//! The server is [`flui_driver::mcp`]; this command says which app it drives, asks the
+//! `flui run` that started it for what the run answers, and turns the flags into the
+//! [`Grant`] of what a model may call. stdout carries the protocol and nothing else, so it
+//! prints no banner and no `--json` events; a failure ends the process through the usual
+//! error path on stderr.
 
 use std::io;
 use std::path::PathBuf;
+use std::str::FromStr;
+use std::time::Duration;
 
-use crate::agent::mcp::{Live, serve};
-use crate::error::{CliResult, ResultExt};
+use clap::builder::{PossibleValuesParser, TypedValueParser as _};
+use flui_driver::mcp::{App, Grant, Host, IDLE_TIMEOUT, groups, serve};
+use flui_protocol::error::ErrorObject;
+use flui_protocol::method::Tier;
+use serde_json::Value;
 
-/// Serve MCP on stdio until the client closes stdin.
-pub(crate) fn execute(session: Option<PathBuf>) -> CliResult<()> {
-    let mut agent = Live::new(session);
-    serve(io::stdin().lock(), io::stdout().lock(), &mut agent)
-        .context("the MCP session ended with an I/O error")
+use crate::agent::{Credentials, run};
+use crate::error::{CliError, CliResult, ResultExt};
+
+/// The arguments of `flui mcp`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct McpArgs {
+    /// Groups of tools to serve beside the core one
+    #[arg(
+        long,
+        value_name = "GROUP",
+        value_delimiter = ',',
+        value_parser = PossibleValuesParser::new(groups().into_iter().map(Tier::name))
+            .map(|name| tier(&name)),
+    )]
+    caps: Vec<Tier>,
+
+    /// Serve only these tools, of the ones the groups grant (`window_snapshot`)
+    #[arg(long, value_name = "TOOL", value_delimiter = ',')]
+    tools: Vec<String>,
+
+    /// Leave these tools out
+    #[arg(long, value_name = "TOOL", value_delimiter = ',')]
+    exclude_tools: Vec<String>,
+
+    /// Serve only the tools that read the app, and never take the driver's
+    /// seat, so a person or a test can drive it meanwhile
+    #[arg(long)]
+    read_only: bool,
+
+    /// Let the app go after this long without a call, unless a call left
+    /// something in it (a paused clock, a recording): `90s`, `5m`, `1h` or
+    /// `never`
+    #[arg(long, value_name = "TIME", default_value_t = IdleTimeout(Some(IDLE_TIMEOUT)))]
+    idle_timeout: IdleTimeout,
+
+    /// Session file written by `flui run --agent` (default: the nearest
+    /// `target/flui-agent.json`, or FLUI_AGENT_ENDPOINT and FLUI_AGENT_TOKEN)
+    #[arg(long, value_name = "FILE")]
+    session: Option<PathBuf>,
+}
+
+fn tier(name: &str) -> Tier {
+    groups()
+        .into_iter()
+        .find(|tier| tier.name() == name)
+        .expect("BUG: clap takes the names of `groups` alone")
+}
+
+/// How long an idle connection is kept; `None` keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IdleTimeout(Option<Duration>);
+
+impl FromStr for IdleTimeout {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        const EXPECTED: &str = "expected a time above zero, like `90s`, `5m` or `1h`, or `never`";
+        if text == "never" {
+            return Ok(Self(None));
+        }
+        let split = text.len() - text.chars().next_back().map_or(0, char::len_utf8);
+        let (number, unit) = text.split_at(split);
+        let seconds = match unit {
+            "s" => 1,
+            "m" => 60,
+            "h" => 60 * 60,
+            _ => return Err(EXPECTED),
+        };
+        number
+            .parse::<u32>()
+            .ok()
+            .filter(|number| *number > 0)
+            .map(|number| Self(Some(Duration::from_secs(u64::from(number) * seconds))))
+            .ok_or(EXPECTED)
+    }
+}
+
+impl std::fmt::Display for IdleTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Some(time) = self.0 else {
+            return f.write_str("never");
+        };
+        match time.as_secs() {
+            seconds if seconds % 3600 == 0 => write!(f, "{}h", seconds / 3600),
+            seconds if seconds % 60 == 0 => write!(f, "{}m", seconds / 60),
+            seconds => write!(f, "{seconds}s"),
+        }
+    }
+}
+
+/// Serves MCP on stdio until the client closes stdin.
+///
+/// # Errors
+///
+/// [`CliError::Usage`] for a tool the flags name that the server does not have or the groups do
+/// not grant; an I/O error when stdin or stdout fails.
+pub(crate) fn execute(args: McpArgs) -> CliResult<()> {
+    let grant = Grant {
+        tiers: args.caps,
+        only: args.tools,
+        except: args.exclude_tools,
+        read_only: args.read_only,
+        idle_timeout: args.idle_timeout.0,
+    };
+    grant.check().map_err(CliError::Usage)?;
+    let project = Project {
+        session: args.session,
+    };
+    serve(
+        io::BufReader::new(io::stdin()),
+        io::stdout().lock(),
+        &grant,
+        project,
+    )
+    .context("the MCP session ended with an I/O error")
+}
+
+/// The app `flui run --agent` started, found anew at every connection: a restart moves it.
+struct Project {
+    /// A session file named with `--session`, which wins over discovery.
+    session: Option<PathBuf>,
+}
+
+impl Host for Project {
+    fn app(&mut self) -> Result<App, Box<ErrorObject>> {
+        let credentials = Credentials::find(self.session.as_deref()).map_err(run::no_app)?;
+        Ok(App {
+            endpoint: credentials.endpoint.into(),
+            token: credentials.token,
+        })
+    }
+
+    fn run(&mut self, method: &str, params: Value) -> Result<Value, Box<ErrorObject>> {
+        run::call(self.session.as_deref(), method, params)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_idle_timeout_reads_as_it_prints() {
+        let seconds = |seconds| IdleTimeout(Some(Duration::from_secs(seconds)));
+        for (text, timeout) in [
+            ("90s", seconds(90)),
+            ("5m", seconds(300)),
+            ("1h", seconds(3600)),
+            ("never", IdleTimeout(None)),
+        ] {
+            assert_eq!(text.parse(), Ok(timeout), "{text}");
+            assert_eq!(timeout.to_string(), text);
+        }
+        for text in ["", "m", "5", "0s", "-1m", "5 m", "1.5h", "5м"] {
+            assert!(text.parse::<IdleTimeout>().is_err(), "{text}");
+        }
+    }
+
+    /// The README's table of groups names tools there are, each under the group that lists it.
+    #[test]
+    fn the_readme_names_the_tools_of_each_group() {
+        let readme = include_str!("../../README.md");
+        let table = readme
+            .split_once("| Group | Tools |\n")
+            .and_then(|(_, rest)| rest.split_once("\n\n"))
+            .expect("the table of groups")
+            .0;
+        let mut told = Vec::new();
+        for line in table.lines().skip(1) {
+            let mut quoted = line.split('`').skip(1).step_by(2);
+            let group = if line.starts_with("| core |") {
+                Tier::Core
+            } else {
+                tier(quoted.next().expect("a group"))
+            };
+            let grant = Grant {
+                tiers: vec![group],
+                ..Grant::default()
+            };
+            let listed: Vec<String> = grant
+                .listed()
+                .iter()
+                .map(|row| row.method())
+                .filter(|method| method.tier == group)
+                .map(flui_protocol::method::MethodRow::tool_name)
+                .collect();
+            for tool in quoted.filter(|word| word.contains('_')) {
+                assert!(listed.contains(&tool.to_owned()), "{tool} in {group:?}");
+            }
+            told.push(group);
+        }
+        let mut offered = vec![Tier::Core];
+        offered.extend(groups());
+        assert_eq!(told, offered);
+    }
 }

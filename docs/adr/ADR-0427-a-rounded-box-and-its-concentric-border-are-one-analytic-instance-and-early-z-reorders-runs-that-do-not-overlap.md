@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-09)
 - **Date:** 2026-12-09
+- **Superseded-by:** [ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)
+  for which clipped runs §3 admits only
 - **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (every pipeline
   here is built with the set, none on the frame path),
   [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
@@ -133,11 +135,12 @@ draw before the other, or past `MAX_REORDERED_RUNS` runs, the segment takes the 
 Shadows are a family whose depth rides in `ShadowInstance`'s second flag word (zero outside
 early-Z), drawn by `shadow_z` from the same shader.
 
-A clipped run is admitted when no coverage mask is needed: its clip chain is a pixel-exact
-rectangle its instances' scissors hold, or one intersecting rounded rectangle its instances'
-`clip_id` names. A clip table entry carries both horizontal and vertical semi-axes per corner
-(`radii`, `radii_y`), so the table names any finite rounded rectangle with positive area,
-circular or elliptical (`RRECT` or `RRECT_ELLIPTICAL`). A box without area installs no entry,
+A clipped run is admitted when its scissor or its slot is the clip
+([ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)):
+its chain is rectangles on whole pixels its instances' scissors hold, with at most one rounded
+shape among them, which its instances' `clip_id` names. A clip table entry carries both
+horizontal and vertical semi-axes per corner (`radii`, `radii_y`), so the table names any
+rounded rectangle with positive area up to 2^62 across, circular or elliptical (`RRECT` or `RRECT_ELLIPTICAL`). A box without area installs no entry,
 and its segment takes the ordered path. Compact rounded and glyph instances carry `clip_id` and their scissor, packed as
 four `u16` attachment texels, which the vertex shader applies by clamping the quad; a segment
 with a clip table draws them with the clipped Z variants, and an unclipped segment keeps the

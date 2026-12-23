@@ -13,18 +13,19 @@
 //! topological order of those constraints. When two families must each draw
 //! before the other the segment takes the ordered path.
 //!
-//! A run under a clip is admitted when its pipelines hold the clip without a
-//! coverage mask: an exact pixel-aligned rectangle the scissor holds, or one
-//! rounded rectangle every instance names in the clip table. Compact rounded
-//! and glyph instances carry their clip slot and scissor, so runs under
-//! different clips share one draw.
+//! A run under a clip is admitted when its draws carry the clip and no
+//! coverage mask is read for it (`run_clip`): their scissor holds the hard
+//! rectangles on whole pixels, and the slot they name in the clip table one
+//! rounded shape among them. Compact rounded and glyph instances carry both,
+//! so runs under different clips share one draw.
 
-use super::{DrawRun, DrawSegment, GpuResources, ScissorRect, scissor_texels};
+use super::{DrawRun, DrawSegment, GpuResources, ScissorRect, run_clip::run_clip, scissor_texels};
 use flui_foundation::MemoryHolderKind;
 
 use crate::{
     pixel_space::TexelRect,
     record::{
+        clip_chain::ClipForm,
         command_ir::spans_within,
         instancing::{
             CircleInstance, GlyphInstance, GlyphPageKind, RectInstance, pack_texel_scissor,
@@ -46,8 +47,6 @@ const MAX_REORDERED_RUNS: usize = 1024;
 /// fringe `rect_rounded_z.wgsl` and the circle shader expand by, in device
 /// pixels.
 const FRINGE: f32 = 1.5;
-
-const IDENTITY_MAPPING: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 struct DepthAttachment {
     _texture: wgpu::Texture,
@@ -338,17 +337,6 @@ fn union(a: Option<[f32; 4]>, b: [f32; 4]) -> [f32; 4] {
     })
 }
 
-/// How a run's pipelines hold its clip chain without a coverage mask.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RunClip {
-    /// No clip.
-    None,
-    /// A pixel-exact rectangle the instance scissors hold.
-    Scissor,
-    /// One rounded rectangle each instance names in the clip table.
-    Table,
-}
-
 /// Spatial grid dimension for `BatchOrder` overlap lookup (`8x8 = 64` cells).
 const GRID_DIM: usize = 8;
 const GRID_CELLS: usize = GRID_DIM * GRID_DIM;
@@ -554,7 +542,6 @@ impl GpuReplay {
         {
             return Ok(false);
         }
-        let identity_mapping = segment.attachment_to_root == IDENTITY_MAPPING;
         let clipped_segment = !segment.clip_table.is_unclipped_only();
 
         // The pass scissor: the one scissor of every family that has no
@@ -600,25 +587,15 @@ impl GpuReplay {
                 if super::coverage::run_needs_portable(ctx.device, segment, run) {
                     return false;
                 }
-                let run_clip = if run.clip.is_empty() {
-                    RunClip::None
-                } else if !identity_mapping {
+                let clip = run_clip(ctx.device, segment, run);
+                if clip == ClipForm::Mask {
                     return false;
-                } else if run.clip.integral_rect_scissor().is_some() {
-                    RunClip::Scissor
-                } else if run.clip.is_one_rounded_link() {
-                    RunClip::Table
-                } else {
-                    return false;
-                };
+                }
                 let (family, bounds) = match &run.kind {
                     DrawRun::Rect(range) => {
                         let mut bounds = None;
                         for (piece, region) in spans_within(&segment.rect_scissors, range.clone()) {
                             for inst in &segment.rect_batch.instances[piece] {
-                                if run_clip == RunClip::Table && inst.clip_id == 0 {
-                                    return false;
-                                }
                                 if is_strictly_opaque_rect(inst) && region.scissor == pass_scissor {
                                     continue;
                                 }
@@ -650,16 +627,13 @@ impl GpuReplay {
                                 return false;
                             }
                             for glyph in &segment.glyph_batch.instances[piece] {
-                                if run_clip == RunClip::Table && glyph.clip_id == 0 {
-                                    return false;
-                                }
                                 bounds = Some(union(bounds, edges(glyph.dst_rect, 0.0)));
                             }
                         }
                         let Some(bounds) = bounds else { continue };
                         (FAMILY_GLYPH, bounds)
                     }
-                    DrawRun::Circle(range) if run_clip != RunClip::Table => {
+                    DrawRun::Circle(range) if clip != ClipForm::Slot => {
                         let mut bounds = None;
                         for inst in &segment.circle_batch.instances[range.clone()] {
                             if !is_compact_circle(inst) {
@@ -676,7 +650,7 @@ impl GpuReplay {
                         let Some(bounds) = bounds else { continue };
                         (FAMILY_CIRCLE, bounds)
                     }
-                    DrawRun::Shadow(range) if run_clip != RunClip::Table => {
+                    DrawRun::Shadow(range) if clip != ClipForm::Slot => {
                         let mut bounds = None;
                         for inst in &segment.shadow_batch.instances[range.clone()] {
                             bounds = Some(union(bounds, edges(inst.bounds, 0.0)));
@@ -684,7 +658,7 @@ impl GpuReplay {
                         let Some(bounds) = bounds else { continue };
                         (FAMILY_SHADOW, bounds)
                     }
-                    DrawRun::LinearGradient(range) if run_clip != RunClip::Table => {
+                    DrawRun::LinearGradient(range) if clip != ClipForm::Slot => {
                         has_linear = true;
                         let mut bounds = None;
                         for inst in &segment.linear_gradient_batch.instances[range.clone()] {

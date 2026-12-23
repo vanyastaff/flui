@@ -1080,9 +1080,11 @@ fn a_screen_of_rectangular_materials_is_one_pass() {
 }
 
 /// The same screen with each card's clip between two others, as a scrolling
-/// list nests them (a hard clip to the viewport above each `Material`, and a
-/// hard clip to the content inside it, 4 in from the card), resolves one mask
-/// a card within a fortieth of the clip membership work a frame admits
+/// list nests them: a hard clip to the viewport above each `Material`, and a
+/// clip to the content inside it, 4 in from the card. Where the content's
+/// clip is hard, the scissor and the slot hold all three and no mask is
+/// resolved. Where it is antialiased, one mask a card is, within a fortieth
+/// of the clip membership work a frame admits
 /// (`GpuResources::admit_clip_work`, 1 000 000 000).
 ///
 /// A mask that reads the shape samples only what the content's clip leaves
@@ -1097,96 +1099,104 @@ fn a_screen_of_nested_material_clips_fits_the_clip_work_of_a_frame() {
     /// A fortieth of what a frame admits.
     const WORK: usize = 25_000_000;
     let fill = Paint::fill(Color::RED);
-    let mut stage = Stage::new(SCREEN);
-    let frame = stage
-        .frame(|painter| {
-            painter.scale(2.0, 2.0);
-            painter.clip_rect_operation(
-                Rect::from_ltrb(0.0, 0.0, 390.0, 800.0),
-                Clip::HardEdge,
-                ClipOp::Intersect,
-            );
-            for card in &cards() {
-                painter.save();
-                painter.clip_path_operation(
-                    &material_shape(*card),
-                    Clip::AntiAlias,
+    for (content, masks) in [(Clip::HardEdge, 0), (Clip::AntiAlias, CARDS)] {
+        let mut stage = Stage::new(SCREEN);
+        let frame = stage
+            .frame(|painter| {
+                painter.scale(2.0, 2.0);
+                painter.clip_rect_operation(
+                    Rect::from_ltrb(0.0, 0.0, 390.0, 800.0),
+                    Clip::HardEdge,
                     ClipOp::Intersect,
                 );
-                painter.clip_rect_operation(card.inset(4.0), Clip::HardEdge, ClipOp::Intersect);
-                painter.draw_rect(*card, &fill);
-                painter.restore();
+                for card in &cards() {
+                    painter.save();
+                    painter.clip_path_operation(
+                        &material_shape(*card),
+                        Clip::AntiAlias,
+                        ClipOp::Intersect,
+                    );
+                    painter.clip_rect_operation(card.inset(4.0), content, ClipOp::Intersect);
+                    painter.draw_rect(*card, &fill);
+                    painter.restore();
+                }
+            })
+            .expect("a screen of nested clips fits the frame's clip work");
+        assert_eq!(
+            frame.work.clip_masks, masks as u64,
+            "{content:?}: {:?}",
+            frame.work
+        );
+        assert_eq!(
+            frame.clip_work,
+            masks * (4 * 48 * 48 * 64 * 3 + (324 * 224 - 4 * 48 * 48)),
+            "{content:?}: 64 samples of three clips in the corner boxes and one for each other pixel"
+        );
+        assert!(frame.clip_work <= WORK, "{} of {WORK}", frame.clip_work);
+        let at = |x: u32, y: u32| pixel_at(&frame.pixels, SCREEN.0, x, y);
+        for (index, card) in cards().iter().enumerate() {
+            let [left, top, right, bottom] = device_edges(card);
+            assert_eq!(
+                at(left + 170, top + 120),
+                RED,
+                "{content:?}, card {index}: its centre"
+            );
+            assert_eq!(
+                at(left + 8, top + 120),
+                RED,
+                "{content:?}, card {index}: the content's first column"
+            );
+            assert_eq!(
+                at(left + 7, top + 120),
+                BLACK,
+                "{content:?}, card {index}: left of the content"
+            );
+            assert_eq!(
+                at(right - 9, top + 120),
+                RED,
+                "{content:?}, card {index}: the content's last column"
+            );
+            assert_eq!(
+                at(right - 8, top + 120),
+                BLACK,
+                "{content:?}, card {index}: right of the content"
+            );
+            assert_eq!(
+                at(left + 170, bottom - 9),
+                RED,
+                "{content:?}, card {index}: the content's last row"
+            );
+            assert_eq!(
+                at(left + 170, bottom - 8),
+                BLACK,
+                "{content:?}, card {index}: below the content"
+            );
+            // Inside the content and past the card's curve.
+            for (x, y) in [
+                (left + 15, top + 15),
+                (right - 16, top + 15),
+                (left + 15, bottom - 16),
+                (right - 16, bottom - 16),
+            ] {
+                assert_eq!(
+                    at(x, y),
+                    BLACK,
+                    "{content:?}, card {index}: past the curve, ({x}, {y})"
+                );
             }
-        })
-        .expect("a screen of nested clips fits the frame's clip work");
-    assert_eq!(
-        frame.work.clip_masks, CARDS as u64,
-        "one mask a card: {:?}",
-        frame.work
-    );
-    assert_eq!(
-        frame.clip_work,
-        CARDS * (4 * 48 * 48 * 64 * 3 + (324 * 224 - 4 * 48 * 48)),
-        "64 samples of three clips in the corner boxes and one for each other pixel"
-    );
-    assert!(frame.clip_work <= WORK, "{} of {WORK}", frame.clip_work);
-    let at = |x: u32, y: u32| pixel_at(&frame.pixels, SCREEN.0, x, y);
-    for (index, card) in cards().iter().enumerate() {
-        let [left, top, right, bottom] = device_edges(card);
-        assert_eq!(at(left + 170, top + 120), RED, "card {index}: its centre");
-        assert_eq!(
-            at(left + 8, top + 120),
-            RED,
-            "card {index}: the content's first column"
-        );
-        assert_eq!(
-            at(left + 7, top + 120),
-            BLACK,
-            "card {index}: left of the content"
-        );
-        assert_eq!(
-            at(right - 9, top + 120),
-            RED,
-            "card {index}: the content's last column"
-        );
-        assert_eq!(
-            at(right - 8, top + 120),
-            BLACK,
-            "card {index}: right of the content"
-        );
-        assert_eq!(
-            at(left + 170, bottom - 9),
-            RED,
-            "card {index}: the content's last row"
-        );
-        assert_eq!(
-            at(left + 170, bottom - 8),
-            BLACK,
-            "card {index}: below the content"
-        );
-        // Inside the content and past the card's curve.
-        for (x, y) in [
-            (left + 15, top + 15),
-            (right - 16, top + 15),
-            (left + 15, bottom - 16),
-            (right - 16, bottom - 16),
-        ] {
-            assert_eq!(at(x, y), BLACK, "card {index}: past the curve, ({x}, {y})");
         }
     }
 }
 
 /// Three clips in one frame, each to the path of a circle or of an oval, cut
 /// at the contours of those paths, antialiased and hard, on the grid, off
-/// it, stretched and turned. Their runs do not overlap, so a frame on the
-/// axes takes the early-Z path (ADR-0427 §3): both a circle (circular slot)
-/// and an oval (elliptical slot, `clip_geometry::rrect_slot`) are carried in
-/// each draw's per-draw clip slot and read no mask. In a turned frame each
-/// reads its mask, resolved from the shape for a sixtieth or less of the clip
-/// work its contour takes edge by edge.
+/// it, stretched and turned. A circle (the circular slot) and an oval (the
+/// elliptical slot, `clip_geometry::rrect_slot`) are carried in each draw's
+/// clip slot and read no mask, whether the frame takes the early-Z path
+/// (ADR-0427 §3) or, turned, the ordered one.
 ///
 /// Red-check: with a clip to a path left at its contour, both circles and
-/// ovals on the axes resolve three masks where this expects none.
+/// ovals resolve three masks where this expects none.
 #[test]
 fn several_circle_and_oval_path_clips_in_a_frame_cut_at_their_contours() {
     const SIZE: (u32, u32) = (400, 300);
@@ -1201,29 +1211,21 @@ fn several_circle_and_oval_path_clips_in_a_frame_cut_at_their_contours() {
         ("circle", |within| Path::circle(within.center(), 52.0)),
         ("oval", Path::oval),
     ];
-    // The transform, and whether its runs stay on the axes, where early-Z
-    // takes them.
-    let transforms: [(&str, Transform, bool); 4] = [
-        ("on the grid", |_| {}, true),
-        (
-            "off the grid",
-            |painter| painter.translate(Offset::new(0.3, 0.6)),
-            true,
-        ),
-        ("stretched", |painter| painter.scale(1.25, 0.75), true),
-        (
-            "turned",
-            |painter| {
-                painter.translate(Offset::new(60.0, -20.0));
-                painter.rotate(0.2);
-            },
-            false,
-        ),
+    let transforms: [(&str, Transform); 4] = [
+        ("on the grid", |_| {}),
+        ("off the grid", |painter| {
+            painter.translate(Offset::new(0.3, 0.6));
+        }),
+        ("stretched", |painter| painter.scale(1.25, 0.75)),
+        ("turned", |painter| {
+            painter.translate(Offset::new(60.0, -20.0));
+            painter.rotate(0.2);
+        }),
     ];
     let fill = Paint::fill(Color::RED);
     let mut stage = Stage::new(SIZE);
     for (name, shape) in shapes {
-        for (place, transform, upright) in transforms {
+        for (place, transform) in transforms {
             let mut clipped = |contour: bool, clip: Clip| {
                 stage
                     .frame(|painter| {
@@ -1245,28 +1247,17 @@ fn several_circle_and_oval_path_clips_in_a_frame_cut_at_their_contours() {
             let soft = clipped(false, Clip::AntiAlias);
             let hard = clipped(false, Clip::HardEdge);
             let what = format!("{name}, {place}");
-            let in_slot = upright;
-            let masks = if in_slot { 0 } else { BOXES.len() as u64 };
-            // A mask reads the area a pixel has inside the shape; a slot adds its ramp.
-            let near = if in_slot { FLATTENED + RAMP } else { FLATTENED };
-            assert_eq!(soft.work.clip_masks, masks, "{what}: {:?}", soft.work);
-            assert_eq!(hard.work.clip_masks, masks, "{what}, hard: {:?}", hard.work);
-            // A mask of the shape tests a sample against one curve, a mask
-            // of its contour against every edge: sixty or more here.
-            assert!(
-                soft.clip_work * 60 <= reference.clip_work,
-                "{what}: {} of clip work for the contour's {}",
-                soft.clip_work,
-                reference.clip_work
-            );
-            assert_eq!(soft.clip_work == 0, in_slot, "{what}: {}", soft.clip_work);
+            for frame in [&soft, &hard] {
+                assert_eq!(frame.work.clip_masks, 0, "{what}: {:?}", frame.work);
+                assert_eq!(frame.clip_work, 0, "{what}: no membership work");
+            }
             let coverage = |frame: &Rendered, at: usize| frame.pixels[at * 4];
             let (mut covered, mut left) = (0, 0);
             for at in 0..(SIZE.0 * SIZE.1) as usize {
                 let (x, y) = (at % SIZE.0 as usize, at / SIZE.0 as usize);
                 let expected = coverage(&reference, at);
                 assert!(
-                    coverage(&soft, at).abs_diff(expected) <= near,
+                    coverage(&soft, at).abs_diff(expected) <= FLATTENED,
                     "{what}, pixel ({x}, {y}): antialiased {} for the contour's {expected}",
                     coverage(&soft, at),
                 );

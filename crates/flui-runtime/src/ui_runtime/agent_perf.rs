@@ -42,7 +42,9 @@
 //! a later frame's request: a frame taken before it counts when it arrives
 //! ([`UiRuntime::sample_agent_shown`]), and one already shown when taken counts then, so each counts once.
 //! A frame shown after `perf.stop` is not counted, nor one no host reports, so a host whose
-//! windows report no presentation reports `input_to_present` as `None`. The last
+//! windows report no presentation reports `input_to_present` as `None`. A window whose
+//! `WindowCapabilities::reports_presentation` is `Emulated` (X11 under a compositing manager)
+//! names the frame's copy for the compositor, one pass before the showing. The last
 //! [`MAX_LATENCIES`] inputs are kept, and a span waits on the showing of its last
 //! [`MAX_AWAITING_SHOWN`] frames with input.
 //!

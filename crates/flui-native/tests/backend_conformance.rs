@@ -48,12 +48,12 @@ use flui_native::input::assembly::{
 use flui_native::input::availability::{
     self as input_availability, AndroidInputApis, WaylandInputGlobals,
 };
-use flui_native::input::keys::vk_to_key;
 use flui_native::input::linux::wayland::wire::WireTime;
 use flui_native::input::linux::x11::decode as x11;
 use flui_native::input::linux::xkb as x11_keys;
 use flui_native::input::linux::xkb::{key_of, keysym as xkb_keysym};
 use flui_native::input::web::keys::key_composition;
+use flui_native::input::windows::keys::vk_to_key;
 use flui_native::testing::{HeadlessHostWindow, HeadlessPlatform};
 #[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
 use flui_native::text::conformance::TextInputV3;

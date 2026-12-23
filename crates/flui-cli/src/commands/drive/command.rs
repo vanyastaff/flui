@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 use super::flag::Flags;
 use super::notation;
-use super::row::{ROWS, Row};
-use super::schema::{Shape, plain};
+use flui_driver::rows::schema::{Shape, plain};
+use flui_driver::rows::{ROWS, Row};
 
 /// The command that takes a method by its wire name.
 const CALL: &str = "call";
@@ -43,7 +43,7 @@ pub(crate) struct Call {
 
 impl Call {
     fn new(row: &'static Row, params: Value, output: Option<PathBuf>) -> Result<Self, clap::Error> {
-        let schema = (row.schema)();
+        let schema = row.params_schema();
         if let Some(key) = Shape::root(&schema).unknown_key(&params) {
             let known: Vec<String> = Shape::root(&schema)
                 .properties()
@@ -59,7 +59,7 @@ impl Call {
                 format!("`{}` takes no `{key}`: {takes}\n", row.name),
             ));
         }
-        if (row.image)() != output.is_some() {
+        if row.is_image() != output.is_some() {
             return Err(if output.is_none() {
                 clap::Error::raw(
                     ErrorKind::MissingRequiredArgument,
@@ -103,12 +103,17 @@ fn written_to(matches: &ArgMatches) -> Option<PathBuf> {
 pub(super) fn with_flags(command: Command, name: &str) -> Command {
     let row = Row::find(name).expect("BUG: a method's command is made from its row");
     // Beside the options every command has, under a heading of their own.
-    let command = if (row.image)() {
+    let command = if row.is_image() {
         command.arg(output())
     } else {
         command
     };
-    Flags::of(&(row.schema)()).args(command.next_help_heading("Parameters"))
+    Flags::of(&row.params_schema()).args(command.next_help_heading("Parameters"))
+}
+
+/// The command of `row`: its member, with `-` for `_` (ADR-0403 §7).
+fn command_name(row: &Row) -> String {
+    row.method().member().replace('_', "-")
 }
 
 /// The methods of `group`, in the table's order.
@@ -119,15 +124,15 @@ fn members(group: &str) -> impl Iterator<Item = &'static Row> {
 impl Subcommand for Call {
     fn augment_subcommands(command: Command) -> Command {
         let groups = GROUPS.iter().map(|(group, _)| {
-            let names: Vec<String> = members(group).map(Row::command_name).collect();
+            let names: Vec<String> = members(group).map(command_name).collect();
             Command::new(*group)
                 .about(names.join(", "))
                 .subcommand_required(true)
                 .arg_required_else_help(true)
                 .subcommands(members(group).map(|row| {
-                    Command::new(row.command_name())
+                    Command::new(command_name(row))
                         .about(plain(row.about))
-                        .defer(row.flags)
+                        .defer(super::row::deferred_flags(row.name))
                 }))
         });
         command
@@ -185,14 +190,14 @@ impl FromArgMatches for Call {
         }
         let (member, matches) = matches.subcommand().ok_or_else(missing)?;
         let row = members(group)
-            .find(|row| row.command_name() == member)
+            .find(|row| command_name(row) == member)
             .expect("BUG: clap admits the group's commands alone");
-        let output = if (row.image)() {
+        let output = if row.is_image() {
             written_to(matches)
         } else {
             None
         };
-        Self::new(row, Flags::of(&(row.schema)()).params(matches), output)
+        Self::new(row, Flags::of(&row.params_schema()).params(matches), output)
     }
 
     fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
@@ -230,7 +235,7 @@ mod tests {
             let method = row.method();
             let found = command
                 .find_subcommand(method.group())
-                .and_then(|group| group.find_subcommand(row.command_name()));
+                .and_then(|group| group.find_subcommand(command_name(row)));
             assert!(found.is_some(), "{} has no command", row.name);
         }
         Drive::command().debug_assert();
@@ -241,7 +246,7 @@ mod tests {
     #[test]
     fn every_parameter_of_every_method_has_a_flag() {
         for row in ROWS {
-            let schema = (row.schema)();
+            let schema = row.params_schema();
             let properties: BTreeSet<String> = Shape::root(&schema)
                 .properties()
                 .map(|property| property.name.to_owned())

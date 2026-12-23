@@ -1036,7 +1036,7 @@ fn hold_mouse_buttons(buttons: u32) {
     let mut keys = [0_u8; 256];
     // SAFETY: `keys` is a live array of the 256 entries both calls take.
     unsafe { GetKeyboardState(&mut keys) }.expect("this thread's key state");
-    for codes in crate::input::keys::MOUSE_BUTTONS {
+    for codes in crate::input::windows::keys::MOUSE_BUTTONS {
         keys[usize::from(codes.virtual_key)] = if buttons & codes.key_state_bit == 0 {
             0
         } else {

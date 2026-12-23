@@ -520,7 +520,7 @@ pub struct Ambiguity {
     /// How many elements it matched, those not reported included.
     pub matched: usize,
     /// The outline line of each of the first [`STRICT_CANDIDATES`] matches
-    /// ([`outline`](crate::tree::outline)), to tell them apart.
+    /// ([`element_line`](crate::tree::element_line)), a long text cut, to tell them apart.
     pub candidates: Vec<String>,
 }
 
@@ -548,11 +548,8 @@ pub fn resolve_strict<'m>(
     let candidates = reported
         .take(shown)
         .map(|found| {
-            crate::tree::outline(std::slice::from_ref(&found.node))
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_owned()
+            let line = crate::tree::element_line(&found.node, crate::tree::TextLimit::LEAST);
+            line.trim_end().to_owned()
         })
         .collect::<Vec<String>>();
     Err(Ambiguity {

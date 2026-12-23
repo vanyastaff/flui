@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use flui_protocol::locator::{Locator, StateFilter, TextMatch};
-use flui_protocol::tree::Node;
+use flui_protocol::tree::{Node, TextLimit, element_line};
 use flui_protocol::wait::{Condition, Expectation, WaitEnd, WaitOutcome};
 use flui_protocol::wire::Checked;
 
@@ -250,9 +250,5 @@ fn describe_matched(outcome: &WaitOutcome, describe: impl Fn(&Node) -> String) -
 }
 
 fn outline(node: &Node) -> String {
-    flui_protocol::tree::outline(std::slice::from_ref(node))
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .to_owned()
+    element_line(node, TextLimit::WHOLE).trim_end().to_owned()
 }

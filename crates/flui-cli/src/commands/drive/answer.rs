@@ -3,11 +3,10 @@
 use std::io::{self, Write as _};
 use std::path::Path;
 
+use flui_driver::rows::Row;
 use flui_protocol::audit::AuditReport;
-use flui_protocol::locator::Matches;
 use flui_protocol::perf::PerfVerdict;
 use flui_protocol::reload::{ReloadReport, Reloaded};
-use flui_protocol::tree::{Tree, outline};
 use flui_protocol::verdict::Verdict;
 use flui_protocol::wait::{WaitEnd, WaitOutcome};
 use flui_protocol::window::{CaptureSource, Screenshot};
@@ -17,11 +16,11 @@ use serde_json::{Value, json};
 use crate::error::CliResult;
 use crate::ui;
 
-/// Prints `answer` of `method` on standard output: a `drive.answer` event with `--json`, else
+/// Prints `answer` of `row` on standard output: a `drive.answer` event with `--json`, else
 /// text a person reads. `file` is where the image that followed it was written.
-pub(super) fn print(method: &str, answer: &Value, file: Option<&Path>) -> CliResult<()> {
+pub(super) fn print(row: &Row, answer: &Value, file: Option<&Path>) -> CliResult<()> {
     if ui::is_json() {
-        let mut event = json!({ "method": method, "result": answer });
+        let mut event = json!({ "method": row.name, "result": answer });
         if let Some(file) = file {
             event["file"] = json!(file);
         }
@@ -30,7 +29,7 @@ pub(super) fn print(method: &str, answer: &Value, file: Option<&Path>) -> CliRes
     }
     let said = match file.zip(read::<Screenshot>(answer).ok()) {
         Some((file, shot)) => image_text(file, &shot),
-        None => text(method, answer),
+        None => text(row, answer),
     };
     let mut out = io::stdout().lock();
     match out.write_all(said.as_bytes()).and_then(|()| out.flush()) {
@@ -40,17 +39,9 @@ pub(super) fn print(method: &str, answer: &Value, file: Option<&Path>) -> CliRes
     }
 }
 
-/// `answer` as text: a tree as its outline, the matches of a locator a line each, anything else
-/// as indented JSON.
-fn text(method: &str, answer: &Value) -> String {
-    let brief = match method {
-        "window.snapshot" => read::<Tree>(answer).ok().map(|tree| tree_text(&tree)),
-        "element.locate" => read::<Matches>(answer)
-            .ok()
-            .map(|found| matches_text(&found)),
-        _ => None,
-    };
-    brief.unwrap_or_else(|| {
+/// `answer` as text: elements as their lines, anything else as indented JSON.
+fn text(row: &Row, answer: &Value) -> String {
+    row.text(answer, usize::MAX).unwrap_or_else(|| {
         let mut whole = serde_json::to_string_pretty(answer).expect("BUG: JSON serializes");
         whole.push('\n');
         whole
@@ -68,37 +59,6 @@ fn image_text(file: &Path, shot: &Screenshot) -> String {
     };
     let Screenshot { width, height, .. } = shot;
     format!("{}: {width} x {height} pixels of {of}\n", file.display())
-}
-
-fn tree_text(tree: &Tree) -> String {
-    let mut text = outline(&tree.roots);
-    if tree.truncated {
-        text.push_str(
-            "(some elements were left out: read one of the elements above with --root, or more \
-             with --max-nodes)\n",
-        );
-    }
-    for diagnostic in &tree.diagnostics {
-        let read = serde_json::to_string(diagnostic).expect("BUG: a diagnostic serializes");
-        text.extend(["(the published tree is wrong: ", &read, ")\n"]);
-    }
-    text
-}
-
-fn matches_text(found: &Matches) -> String {
-    let mut text = String::new();
-    for one in &found.matches {
-        // The handle an action takes comes first; the outline's line says what it is.
-        let line = outline(std::slice::from_ref(&one.node));
-        let line = line.trim_start_matches("- ").trim_end();
-        text.extend([one.element.to_string().as_str(), " ", line, "\n"]);
-    }
-    if found.omitted > 0 {
-        text.extend(["(", &found.omitted.to_string(), " more)\n"]);
-    } else if found.matches.is_empty() {
-        text.push_str("(no element matches)\n");
-    }
-    text
 }
 
 /// Why `answer` is a check that did not pass, when it is one: the command then exits 1, so a
@@ -216,7 +176,7 @@ mod tests {
     /// none of them.
     #[test]
     fn an_unreadable_answer_passes_no_check() {
-        let checks = super::super::row::ROWS.iter().filter(|row| {
+        let checks = flui_driver::rows::ROWS.iter().filter(|row| {
             matches!(row.method().group(), "wait" | "audit")
                 || matches!(row.name, "perf.expect" | "app.reload")
         });
@@ -225,58 +185,26 @@ mod tests {
         }
     }
 
+    /// The text `flui mcp` answers with, whole, since a shell has no context to spare; what holds
+    /// no element is its JSON.
     #[test]
-    fn a_tree_and_the_matches_of_a_locator_are_read_as_lines() {
-        let node = |id: &str, name: &str| json!({ "id": id, "role": "button", "native_role": "button", "name": name });
+    fn elements_are_printed_as_lines_and_anything_else_as_json() {
+        let button =
+            |id: u32| json!({ "id": format!("e{id}"), "role": "button", "native_role": "button" });
+        let row = |name| Row::find(name).expect("a method of the table");
+        let tree = json!({
+            "count": 5000, "truncated": false, "roots": (1..=5000).map(button).collect::<Vec<_>>(),
+        });
+        let said = text(row("window.snapshot"), &tree);
+        assert_eq!(said.lines().count(), 5000);
+        assert!(said.ends_with("- button [ref=e5000]\n"));
+        let ran = json!({ "via": "synthetic", "effect": { "kind": "ran" } });
         assert_eq!(
-            text(
-                "window.snapshot",
-                &json!({ "roots": [node("e1", "Save")], "count": 1, "truncated": true })
-            ),
-            "- button \"Save\" [ref=e1]\n(some elements were left out: read one of the elements \
-             above with --root, or more with --max-nodes)\n"
+            text(row("element.tap"), &ran),
+            "{\"effect\":{\"kind\":\"ran\"},\"via\":\"synthetic\"}\n"
         );
         assert_eq!(
-            text(
-                "element.locate",
-                &json!({
-                    "matches": [{ "element": "w2/e1", "revision": 3, "node": node("e1", "Save") }],
-                    "omitted": 2,
-                })
-            ),
-            "w2/e1 button \"Save\" [ref=e1]\n(2 more)\n"
-        );
-        assert_eq!(
-            text("element.locate", &json!({ "matches": [] })),
-            "(no element matches)\n"
-        );
-        assert_eq!(
-            text(
-                "window.snapshot",
-                &json!({
-                    "roots": [node("e1", "Save")],
-                    "count": 1,
-                    "truncated": false,
-                    "diagnostics": [
-                        { "kind": "duplicate_identifier", "identifier": "a", "parent": "e1", "elements": [] },
-                    ],
-                })
-            ),
-            "- button \"Save\" [ref=e1]\n(the published tree is wrong: \
-             {\"kind\":\"duplicate_identifier\",\"identifier\":\"a\",\"parent\":\"e1\",\
-             \"elements\":[]})\n"
-        );
-        let one = json!({ "element": "w2/e1", "revision": 3, "node": node("e1", "Save") });
-        assert_eq!(
-            text("element.locate", &json!({ "matches": [one], "omitted": 1 })),
-            "w2/e1 button \"Save\" [ref=e1]\n(1 more)\n"
-        );
-        assert_eq!(
-            text("element.locate", &json!({ "matches": [one] })),
-            "w2/e1 button \"Save\" [ref=e1]\n"
-        );
-        assert_eq!(
-            text("window.list", &json!({ "windows": ["w1"] })),
+            text(row("window.list"), &json!({ "windows": ["w1"] })),
             "{\n  \"windows\": [\n    \"w1\"\n  ]\n}\n"
         );
     }

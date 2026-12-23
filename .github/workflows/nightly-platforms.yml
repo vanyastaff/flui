@@ -55,7 +55,7 @@ name: Nightly platforms
 # The acceptance scenario, `an_agent_drives_the_acceptance_app_on_the_desktop` in the same
 # file, runs on the desktop legs: it builds tests/fixtures/acceptance_app/ as a project of
 # its own and, through `flui mcp` alone, goes from its home page to Settings and back, waiting
-# for each page with `flui_wait` instead of reading in a loop. Its build is a test of its own,
+# for each page with `wait_until` instead of reading in a loop. Its build is a test of its own,
 # `the_acceptance_app_builds_and_answers_on_the_desktop`, which nextest runs first with a
 # build's budget (.config/nextest.toml), so the scenario's budget covers only driving the app.
 #

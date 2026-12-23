@@ -13,20 +13,23 @@ use crate::surface::color::OutputEncoding;
 #[cfg(windows)]
 const DXGI_ERROR_FRAME_STATISTICS_DISJOINT: u32 = 0x887A_000B;
 
-/// What the swap chain behind `surface` says about the frames it presented
-/// before the one about to be: DXGI's frame statistics on DX12, and nothing
-/// on the other backends.
+/// What the swap chain behind `surface`, which made `made` presents, says
+/// about them before the next: DXGI's frame statistics on DX12, and on the
+/// systems whose swap chains tell nothing the count itself, which numbers the
+/// next present.
 pub(crate) fn swap_chain_statistics(
     surface: &wgpu::Surface<'static>,
+    made: u64,
 ) -> flui_platform::SwapChainStatistics {
     #[cfg(windows)]
     {
+        let _ = made;
         dxgi_frame_statistics(surface)
     }
     #[cfg(not(windows))]
     {
         let _ = surface;
-        flui_platform::SwapChainStatistics::None
+        flui_platform::SwapChainStatistics::Presents(made)
     }
 }
 

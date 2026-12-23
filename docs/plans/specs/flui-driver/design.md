@@ -79,7 +79,7 @@ built (requirements R3), and Android and web drive no hook. ADR-0239 moves the s
 | Endpoint server, transports, launch contract, presented-frame capture | `flui-app` (`app::agent`) | The composition root owns windows, the raster lane and the platform; ADR-0239 |
 | Client: `Device`, transports, lanes, pixels, trace, reports | **`flui-driver`**, new, tier H between `flui-app` and `flui-cli`, published, Evolving `0.N` | It depends on `flui-protocol`, whose `client::Connection` `Device` implements, and has no edge to `flui-testing` and no `headless` feature (ADR-0400 §1). It never depends on `flui-platform` or `flui-app` |
 | CLI `flui drive …`, `flui mcp`, `flui inspect` | `flui-cli` | The `flui` binary is the user's entry point |
-| MCP adapter | `flui-driver`, feature `mcp` (`rmcp`) | Reused by `flui mcp` and testable without the CLI |
+| MCP adapter | `flui-driver`, feature `mcp`, its JSON-RPC written by hand | Reused by `flui mcp` and testable without the CLI; `rmcp` is async over tokio, for blocking code that makes a call at a time |
 | Inspector | `tools/flui-inspector`, an application on the facade and `flui-driver` | Dogfoods FLUI (D10) |
 | Device scenarios | `tools/xtask/src/device/` (scenarios on `flui-driver`) | `cargo xtask device <check>` stays the entry point |
 
@@ -123,9 +123,9 @@ An older reader still reads every new code as `platform` (ADR-0095 versioning ru
 
 ### The method table
 
-The names, groups and tiers below are ADR-0403's, built in protocol 0.43. The names of `flui mcp`'s
-seven hand-written tools and the reads of ADR-0403 §6 are not built (`docs/gaps.md`); a type or a
-test this spec cites as evidence is spelled as the code spells it.
+The names, groups and tiers below are ADR-0403's, built in protocol 0.43, and since 0.55 the tools of
+`flui mcp` are read from the table too. The reads of ADR-0403 §6 are not built (`docs/gaps.md`); a type
+or a test this spec cites as evidence is spelled as the code spells it.
 
 ```rust
 // flui-protocol::method
@@ -910,16 +910,18 @@ becomes a cannot-verify check, never a failure.
   target, pid). The token itself lives in a `0600` file beside it, never in the JSON or argv.
   Later commands read it (R30). Output follows flui-cli's policy (`--json`, `--quiet`,
   documented exit codes 0/1/2 for checks).
-- **MCP:** `flui mcp` runs the `flui-driver` `mcp` adapter over stdio, `rmcp` at MCP 2026-07-28.
+- **MCP:** `flui mcp` runs the `flui-driver` `mcp` adapter over stdio, at MCP 2026-07-28 and the
+  handshake revisions before it (ADR-0421 §10).
   Each method in `METHODS` has a `tier`: `Core`, or one of the capability groups. Tools are
-  listed in `METHODS` order, each named for its method (`group_member`, ADR-0403 §7), with input
-  and output schemas from `schemars` and annotations from `EFFECT` (ADR-0080's widened error
-  branch stays).
-  - **Core (13, listed by default):** `app_launch`, `session_close`, `window_list`,
-    `window_snapshot`, `element_locate`, `element_perform_action`, `element_tap`,
-    `element_type_text`, `element_press_keys`, `element_scroll_into_view`, `wait_until`,
-    `window_screenshot`, `audit_screen`. Acting tools answer a snapshot delta by default.
-  - **Groups (`--caps a,b`):** `control` (`session_attach`, `session_capabilities`,
+  listed in `METHODS` order, each named for its method (`group_member`, ADR-0403 §7), with its input
+  schema from `schemars` and annotations from `EFFECT`. One whose answer holds elements writes them as
+  lines within a budget; any other has an output schema and structured content (ADR-0486).
+  - **Core (listed by default):** `window_log`, `window_list`, `window_snapshot`, `element_locate`,
+    `element_perform_action`, `element_tap`, `element_type_text`, `element_press_keys`,
+    `element_scroll_into_view`, `wait_until`, `window_screenshot`, and `session_close` and
+    `audit_screen` once the driver composes them (`docs/gaps.md`). Acting tools answer a snapshot
+    delta by default.
+  - **Groups (`--caps a,b`):** `control` (`app_launch`, `session_attach`, `session_capabilities`,
     `app_reload`, `window_placement`, `wait_frames`, `wait_settled`, `clock_set`,
     `overlay_show_build_status`, and `app_build`, `app_config` and `window_environment` when
     they exist), `input` (`input_perform_actions`, `input_inject`, `os_perform_actions`, the
@@ -928,16 +930,14 @@ becomes a cannot-verify check, never a failure.
     `os.screenshot`, as Playwright MCP gates coordinate tools).
 
   Tool failure is `isError` with the error object; protocol failure is a JSON-RPC error. A
-  screenshot returns image content plus `Screenshot`. The adapter keeps no handle state: refs
-  are `w3/e12` strings the app validates. A test checks that the core set stays at 13 tools or
-  fewer and that every method belongs to exactly one tier.
+  screenshot returns image content plus `Screenshot`. Refs are `w3/e12` strings the app validates; the
+  adapter keeps which of them it read only from the time the app was replaced, to refuse one of the
+  app before. `with_no_flag_the_core_methods_are_the_tools` holds the core list and its size, and a
+  method belongs to exactly one tier by the type of its column.
 
-  **The adapter's design is open and owed its own decision record**, written with the task
-  that builds it (tasks.md, the CLI and MCP task, "Open design"). The paragraph above is
-  ADR-0238 §9's shape under ADR-0403's names; it does not say what `flui mcp` and a
-  one-command `flui drive` do with state a call leaves on a connection that can end before
-  the caller's next call, which tools reach beyond the app, which MCP revisions are served, or
-  how events reach a client.
+  What `flui mcp` and a one-command `flui drive` do with state a call leaves on a connection that
+  can end before the caller's next call, which tools reach beyond the app, which MCP revisions are
+  served and how events reach a client is ADR-0421 §7 to §10.
 - **Inspector:** `flui inspect` starts `tools/flui-inspector`. It is a FLUI app with material
   widgets, built on `flui-driver`, with tree panes for semantics, widgets, render and layers
   linked by the `links` ids; a live presented-frame view with click-to-pick (`element.actionability`

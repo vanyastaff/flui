@@ -847,19 +847,20 @@ fn fixture_presentation() -> flui_foundation::PresentationAddress {
 /// the frames the fixture presented ([`fixture_frame`]) and stamped on the
 /// event timeline between the first present and the time the request arrived;
 /// a window that says it does not answers why with a lasting reason and
-/// carries none.
+/// carries none. The capability is read as the request arrives: a host may learn from the first
+/// frame the window system shows whether its windows report (X11's GPU driver).
 fn presentation_is_reported_exactly_when_claimed(
     fixture: &mut dyn WindowFixture,
 ) -> Result<(), String> {
-    // An absent capability names a lasting reason by its type
-    // (`CapabilityAbsence`): there is no answer that asks to be tried again.
-    let claimed = fixture.window().state().capabilities.reports_presentation();
     let mut broken = Vec::new();
     let before = EventTime::now();
     let Some(request) = fixture.present_and_request_frame() else {
         return Ok(());
     };
     let after = EventTime::now();
+    // An absent capability names a lasting reason by its type
+    // (`CapabilityAbsence`): there is no answer that asks to be tried again.
+    let claimed = fixture.window().state().capabilities.reports_presentation();
     match (claimed, request.presented) {
         (WindowCapability::Native | WindowCapability::Emulated, Some(presented))
             if presented.frame.address != fixture_presentation()

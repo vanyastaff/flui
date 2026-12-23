@@ -2,18 +2,17 @@
 //!
 //! The fixture stands in for a FLUI app's driver agent (ADR-0239): it binds
 //! the endpoint it is given, checks the launch token and answers the
-//! protocol's hello and the four methods `flui mcp` calls. The real server's
+//! protocol's hello and three of its methods. The real server's
 //! behaviour is pinned by `flui-app`'s agent tests; what is pinned here is
 //! the CLI's half: the feature and environment it launches the app with, the
 //! session file it writes, and the MCP calls that reach the endpoint.
-use std::io::Write as _;
-#[cfg(unix)]
-use std::io::{BufRead as _, BufReader};
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::io::{BufRead as _, BufReader, Lines, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use assert_cmd::cargo::cargo_bin_cmd;
 use flui_protocol::version::PROTOCOL_VERSION;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 /// The fixture app. It prints whether its facade was built with the
@@ -21,7 +20,7 @@ use tempfile::TempDir;
 /// `FIXTURE_ABORT` set it panics, catches the panic and aborts.
 const FIXTURE_MAIN: &str = r##"
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 
 fn field(line: &str, key: &str) -> Option<String> {
     let at = line.find(key)? + key.len();
@@ -47,39 +46,44 @@ fn main() {
     let endpoint = std::env::var("FLUI_AGENT_ENDPOINT").expect("endpoint");
     let token = std::env::var("FLUI_AGENT_TOKEN").expect("token");
     let listener = UnixListener::bind(&endpoint).expect("bind");
+    // A client reads over one connection and acts over another.
     for stream in listener.incoming() {
-        let stream = stream.expect("accept");
-        let mut writer = stream.try_clone().expect("clone");
-        let mut lines = BufReader::new(stream).lines();
-        let hello = lines.next().expect("hello").expect("line");
-        if !hello.contains(&token) || !hello.contains(r#""protocol":"__PROTOCOL__""#) {
-            continue; // the real server closes unread on a wrong token
-        }
-        writeln!(writer, r#"{{"hello":{{"protocol":"__PROTOCOL__"}}}}"#).unwrap();
-        for line in lines {
-            let line = line.expect("line");
-            let id = field(&line, r#""id":"#).expect("id");
-            let method = field(&line, r#""method":"#).expect("method");
-            let reply = match method.as_str() {
-                "window.list" => {
-                    // An event and a late answer to some earlier request come first: the
-                    // client takes the line that answers its own id.
-                    writeln!(writer, r#"{{"event": "events.gap","params":{{"missed":1}}}}"#).unwrap();
-                    writeln!(writer, r#"{{"id":999,"result":{{"windows":[]}}}}"#).unwrap();
-                    format!(r#"{{"id":{id},"result":{{"windows":["w1"]}}}}"#)
-                }
-                "window.snapshot" => format!(
-                    r#"{{"id":{id},"result":{{"protocol":"__PROTOCOL__","nodes":[{{"id":"e1","role":"button"}}]}}}}"#
-                ),
-                "element.perform_action" => {
-                    writeln!(writer, r#"{{"id":{id},"result":{{"via":"semantic"}}}}"#).unwrap();
-                    println!("FIXTURE_ACTED {line}");
-                    return;
-                }
-                _ => format!(r#"{{"id":{id},"error":{{"code":"invalid_argument","message":"no such method","retry":"never"}}}}"#),
-            };
-            writeln!(writer, "{reply}").unwrap();
-        }
+        let (stream, token) = (stream.expect("accept"), token.clone());
+        std::thread::spawn(move || serve(stream, &token));
+    }
+}
+
+fn serve(stream: UnixStream, token: &str) {
+    let mut writer = stream.try_clone().expect("clone");
+    let mut lines = BufReader::new(stream).lines();
+    let Some(Ok(hello)) = lines.next() else { return };
+    if !hello.contains(token) || !hello.contains(r#""protocol":"__PROTOCOL__""#) {
+        return; // the real server closes unread on a wrong token
+    }
+    writeln!(writer, r#"{{"hello":{{"protocol":"__PROTOCOL__","capabilities":{{"paths":[],"pointers":[],"captures":[],"methods":["window.list","window.snapshot","element.perform_action","clock.set"]}}}}}}"#).unwrap();
+    for line in lines {
+        let Ok(line) = line else { return };
+        let id = field(&line, r#""id":"#).expect("id");
+        let method = field(&line, r#""method":"#).expect("method");
+        let reply = match method.as_str() {
+            "window.list" => {
+                // An event and a late answer to some earlier request come first: the
+                // client takes the line that answers its own id.
+                writeln!(writer, r#"{{"event": "events.gap","params":{{"missed":1}}}}"#).unwrap();
+                writeln!(writer, r#"{{"id":999,"result":{{"windows":[]}}}}"#).unwrap();
+                format!(r#"{{"id":{id},"result":{{"windows":["w1"]}}}}"#)
+            }
+            "window.snapshot" => format!(
+                r#"{{"id":{id},"result":{{"count":1,"truncated":false,"roots":[{{"id":"e1","role":"button","native_role":"button"}}]}}}}"#
+            ),
+            "element.perform_action" => {
+                writeln!(writer, r#"{{"id":{id},"result":{{"via":"semantic"}}}}"#).unwrap();
+                println!("FIXTURE_ACTED {line}");
+                std::process::exit(0);
+            }
+            _ => format!(r#"{{"id":{id},"error":{{"code":"invalid_argument","message":"the fixture does not do that","retry":"never"}}}}"#),
+        };
+        writeln!(writer, "{reply}").unwrap();
     }
 }
 "##;
@@ -144,6 +148,123 @@ fn flui() -> Command {
     Command::new(env!("CARGO_BIN_EXE_flui"))
 }
 
+/// `flui mcp` in a project, one call and its result at a time.
+pub(crate) struct Mcp {
+    child: Child,
+    /// Closed to end the server.
+    stdin: Option<ChildStdin>,
+    replies: Lines<BufReader<ChildStdout>>,
+    next_id: u64,
+    /// Where the server runs, and the target directory it was given: [`Mcp::tree`] reads the app
+    /// of the same session.
+    place: (PathBuf, Option<PathBuf>),
+}
+
+impl Mcp {
+    /// `flui mcp` with `args` in `project`, finding the session file in `target_dir` when the
+    /// app builds into one of its own.
+    pub(crate) fn start(project: &Path, target_dir: Option<&Path>, args: &[&str]) -> Self {
+        let mut command = flui();
+        command
+            .current_dir(project)
+            .env("NO_COLOR", "1")
+            .env_remove("FLUI_AGENT_ENDPOINT")
+            .env_remove("FLUI_AGENT_TOKEN");
+        if let Some(dir) = target_dir {
+            command.env("CARGO_TARGET_DIR", dir);
+        }
+        let mut child = command
+            .arg("mcp")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start flui mcp");
+        let replies = BufReader::new(child.stdout.take().expect("BUG: stdout is piped")).lines();
+        Self {
+            stdin: child.stdin.take(),
+            child,
+            replies,
+            next_id: 1,
+            place: (project.to_owned(), target_dir.map(Path::to_owned)),
+        }
+    }
+
+    /// The result of the JSON-RPC request `method`.
+    pub(crate) fn request(&mut self, method: &str, params: Value) -> Value {
+        let request =
+            json!({ "jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params });
+        self.next_id += 1;
+        let stdin = self.stdin.as_mut().expect("BUG: open until `finish`");
+        writeln!(stdin, "{request}").expect("write to flui mcp");
+        let line = self.replies.next().expect("flui mcp replied");
+        let mut reply: Value = serde_json::from_str(&line.expect("read from flui mcp"))
+            .expect("flui mcp replies in JSON");
+        assert_eq!(reply["id"], request["id"], "{reply}");
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"].take()
+    }
+
+    /// What the tool answered, or the error object of its refusal. An answer that holds elements
+    /// is the lines a model reads.
+    pub(crate) fn call(&mut self, tool: &str, arguments: Value) -> Result<Value, Value> {
+        let mut result = self.request(
+            "tools/call",
+            json!({ "name": tool, "arguments": arguments }),
+        );
+        if result["isError"] != false {
+            return Err(result["structuredContent"].take());
+        }
+        Ok(match result.get_mut("structuredContent") {
+            Some(answer) => answer.take(),
+            None => result["content"][0]["text"].take(),
+        })
+    }
+
+    /// The window's tree with what the lines leave out, the elements' bounds among it, or the
+    /// event of its refusal: `flui drive --json` beside the server, in the same session.
+    pub(crate) fn tree(&self) -> Result<Value, Value> {
+        let (project, target_dir) = &self.place;
+        let mut command = flui();
+        command
+            .current_dir(project)
+            .env_remove("FLUI_AGENT_ENDPOINT")
+            .env_remove("FLUI_AGENT_TOKEN");
+        if let Some(dir) = target_dir {
+            command.env("CARGO_TARGET_DIR", dir);
+        }
+        let output = command
+            .args(["--json", "drive", "window", "snapshot"])
+            .output()
+            .expect("run flui drive");
+        let said = String::from_utf8_lossy(&output.stdout);
+        let first = said
+            .lines()
+            .next()
+            .expect("flui drive says what came of it");
+        let mut event: Value = serde_json::from_str(first).expect("an event in JSON");
+        if output.status.success() {
+            Ok(event["result"].take())
+        } else {
+            Err(event)
+        }
+    }
+
+    /// Closes the server's input, which ends it.
+    fn finish(mut self) {
+        drop(self.stdin.take());
+        let status = self.child.wait().expect("flui mcp ends");
+        assert!(status.success(), "{status}");
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 #[test]
 fn an_optimized_agent_build_is_refused_where_no_crate_keeps_the_agent() {
     let tmp = TempDir::new().unwrap();
@@ -164,8 +285,7 @@ fn app_lines(events: impl std::io::BufRead) -> Vec<String> {
     events
         .lines()
         .filter_map(|line| {
-            let event: serde_json::Value =
-                serde_json::from_str(&line.expect("an event line")).ok()?;
+            let event: Value = serde_json::from_str(&line.expect("an event line")).ok()?;
             (event["event"] == "run.app.log")
                 .then(|| event["line"].as_str().expect("a log line").to_owned())
         })
@@ -205,7 +325,7 @@ fn an_optimized_agent_build_turns_on_the_driver_feature_and_a_debug_one_needs_no
     }
 }
 
-/// `flui_reload` reaches the `flui run --agent` that started the app, at the run endpoint its
+/// `app_reload` reaches the `flui run --agent` that started the app, at the run endpoint its
 /// session file names (ADR-0401): a reload of the build the app runs leaves it running, a save
 /// restarts it once on the executable its build wrote, and a reload of a broken build
 /// answers the compiler's errors. The answer is the report the run writes as
@@ -231,17 +351,17 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
         .spawn()
         .unwrap();
     let stdout = run.stdout.take().unwrap();
-    let (sender, events) = mpsc::channel::<serde_json::Value>();
+    let (sender, events) = mpsc::channel::<Value>();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line)
+            if let Ok(event) = serde_json::from_str::<Value>(&line)
                 && sender.send(event).is_err()
             {
                 break;
             }
         }
     });
-    let next = |name: &str| -> serde_json::Value {
+    let next = |name: &str| -> Value {
         let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -256,8 +376,7 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
     let ready = next("run.agent.ready");
     next("run.watch");
     let session = std::path::PathBuf::from(ready["session"].as_str().unwrap());
-    let listed: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&session).unwrap()).unwrap();
+    let listed: Value = serde_json::from_str(&std::fs::read_to_string(&session).unwrap()).unwrap();
     assert!(
         listed["run"].is_string(),
         "the session file names the run endpoint: {listed}"
@@ -267,34 +386,14 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
         "`run.agent.ready` reports the run endpoint the file names"
     );
 
-    let mut mcp = flui()
-        .current_dir(&app)
-        .env("CARGO_TARGET_DIR", &target)
-        .env_remove("FLUI_AGENT_ENDPOINT")
-        .env_remove("FLUI_AGENT_TOKEN")
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = mcp.stdin.take().unwrap();
-    let mut replies = BufReader::new(mcp.stdout.take().unwrap()).lines();
-    let mut tool =
-        |id: u64, name: &str, arguments: serde_json::Value| -> (bool, serde_json::Value) {
-            let call = serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
-            "params": { "name": name, "arguments": arguments } });
-            writeln!(stdin, "{call}").unwrap();
-            let reply: serde_json::Value =
-                serde_json::from_str(&replies.next().expect("a reply").unwrap()).unwrap();
-            let text = reply["result"]["content"][0]["text"].as_str().unwrap();
-            (
-                reply["result"]["isError"] == true,
-                serde_json::from_str(text).unwrap_or_else(|_| serde_json::json!(text)),
-            )
-        };
+    let mut mcp = Mcp::start(&app, Some(&target), &["--caps", "control"]);
+    let reloaded = |mcp: &mut Mcp| {
+        mcp.call("app_reload", json!({}))
+            .unwrap_or_else(|error| panic!("{error}"))
+    };
 
     // The events up to the next `run.reload`, that report among them.
-    let until_reload = || -> (serde_json::Value, Vec<serde_json::Value>) {
+    let until_reload = || -> (Value, Vec<Value>) {
         let deadline = Instant::now() + Duration::from_secs(300);
         let mut seen = Vec::new();
         loop {
@@ -307,20 +406,25 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
             seen.push(event);
         }
     };
-    let stopped = |seen: &[serde_json::Value]| seen.iter().any(|e| e["event"] == "run.app.stop");
-    let unchanged = serde_json::json!("unchanged");
-    let restarted = serde_json::json!({ "applied": { "tier": "process_restart" } });
+    let stopped = |seen: &[Value]| seen.iter().any(|e| e["event"] == "run.app.stop");
+    let unchanged = json!("unchanged");
+    let restarted = json!({ "applied": { "tier": "process_restart" } });
 
-    // The app's connection opens before the restart, so the call after it has a dead one to
-    // replace.
-    let (failed, windows) = tool(1, "flui_windows", serde_json::json!({}));
-    assert!(!failed, "{windows}");
+    // Both of the server's connections open before the restart, so the calls after it have a
+    // dead one each to replace.
+    let windows = mcp.call("window_list", json!({}));
+    assert_eq!(windows, Ok(json!({ "windows": ["w1"] })));
+    let clock_set = |mcp: &mut Mcp| {
+        mcp.call("clock_set", json!({}))
+            .expect_err("the fixture has no clock")["code"]
+            .clone()
+    };
+    assert_eq!(clock_set(&mut mcp), "invalid_argument");
     // The run idles before it is asked: a report counts from the call, not from the last event.
     std::thread::sleep(Duration::from_millis(1500));
     let asked = Instant::now();
-    let (failed, report) = tool(2, "flui_reload", serde_json::json!({}));
+    let report = reloaded(&mut mcp);
     let took = u64::try_from(asked.elapsed().as_millis()).unwrap();
-    assert!(!failed, "{report}");
     assert!(
         report["elapsed_ms"].as_u64().is_some_and(|ms| ms <= took),
         "the reload took at most the {took} ms of its call: {report}"
@@ -332,11 +436,7 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
     assert_eq!(reported["elapsed_ms"], report["elapsed_ms"], "{reported}");
     // A reload a client asked for, and no edit placed higher, is reported as asked for, with
     // the reason the terminal prints (ADR-0393 §5).
-    assert_eq!(
-        report["reason"],
-        serde_json::json!({ "kind": "requested" }),
-        "{report}"
-    );
+    assert_eq!(report["reason"], json!({ "kind": "requested" }), "{report}");
     assert_eq!(reported["reason"], report["reason"], "{reported}");
     assert!(!stopped(&seen), "an unchanged build leaves the app running");
 
@@ -352,7 +452,7 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
     assert_eq!(saved["outcome"], restarted, "{saved}");
     assert_eq!(
         saved["reason"],
-        serde_json::json!({ "kind": "edited", "file": "src/main.rs" }),
+        json!({ "kind": "edited", "file": "src/main.rs" }),
         "a save is reported by the file it changed, relative to the run: {saved}"
     );
     assert!(stopped(&saved_seen), "the save's build replaced the app");
@@ -388,8 +488,7 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
         );
     }
     // The save and a reload of the same edit restart the app once.
-    let (failed, report) = tool(3, "flui_reload", serde_json::json!({}));
-    assert!(!failed, "{report}");
+    let report = reloaded(&mut mcp);
     assert_eq!(report["outcome"], unchanged, "{report}");
     let (_, seen) = until_reload();
     assert!(!stopped(&seen), "the reload after the save kept the app");
@@ -421,8 +520,7 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
         .expect("the killed app's exit")["event"]
         != "run.app.exit"
     {}
-    let (failed, report) = tool(8, "flui_reload", serde_json::json!({}));
-    assert!(!failed, "{report}");
+    let report = reloaded(&mut mcp);
     assert_eq!(report["outcome"], restarted, "{report}");
     let (_, seen) = until_reload();
     assert!(
@@ -432,22 +530,12 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
 
     // A call that acts, which is never sent twice, reaches the restarted app, not the dead
     // connection to the one the reload stopped: the fixture answers `clock.set` with its own
-    // error. A named window keeps the call from reading the windows first.
-    let (_, motion) = tool(4, "flui_motion", serde_json::json!({ "window": "w1" }));
-    assert_eq!(
-        motion["error"]["code"], "invalid_argument",
-        "the restarted app answers: {motion}"
-    );
+    // error.
+    assert_eq!(clock_set(&mut mcp), "invalid_argument");
     std::fs::write(app.join("src/main.rs"), "fn main() { this is not rust }\n").unwrap();
-    let (failed, report) = tool(
-        5,
-        "flui_reload",
-        serde_json::json!({ "at_least": "restart" }),
-    );
-    assert!(
-        !failed,
-        "a failed build is an outcome, not an error: {report}"
-    );
+    let report = mcp
+        .call("app_reload", json!({ "at_least": "restart" }))
+        .unwrap_or_else(|error| panic!("a failed build is an outcome, not an error: {error}"));
     let errors = &report["outcome"]["failed"]["diagnostics"];
     assert!(
         errors[0]["message"].as_str().is_some_and(|m| !m.is_empty()),
@@ -470,12 +558,13 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
         "a restart whose build failed leaves the app running"
     );
 
-    let (failed, refused) = tool(6, "flui_reload", serde_json::json!({ "at_least": "hot" }));
-    assert!(failed, "an unknown tier is refused: {refused}");
-    assert_eq!(refused["error"]["code"], "invalid_argument", "{refused}");
+    let refused = mcp.call("app_reload", json!({ "at_least": "hot" }));
+    assert_eq!(
+        refused.expect_err("an unknown tier is refused")["code"],
+        "invalid_argument"
+    );
 
-    drop(stdin);
-    mcp.wait().unwrap();
+    mcp.finish();
     run.kill().unwrap();
     run.wait().unwrap();
 }
@@ -522,44 +611,21 @@ fn an_aborted_apps_exit_and_panic_are_read_through_the_run() {
             text
         });
 
-        let mut mcp = flui()
-            .current_dir(&app)
-            .env("CARGO_TARGET_DIR", &target)
-            .env_remove("FLUI_AGENT_ENDPOINT")
-            .env_remove("FLUI_AGENT_TOKEN")
-            .arg("mcp")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = mcp.stdin.take().unwrap();
-        let mut replies = BufReader::new(mcp.stdout.take().unwrap()).lines();
+        let mut mcp = Mcp::start(&app, Some(&target), &["--caps", "control"]);
         // Asked until the run has started the app and seen it end: before that the session
         // file, the run endpoint or the process is not there yet.
         let deadline = Instant::now() + Duration::from_secs(300);
-        let state = (1_u64..)
-            .find_map(|id| {
-                let call = serde_json::json!({ "jsonrpc": "2.0", "id": id,
-                    "method": "tools/call", "params": { "name": "app_process", "arguments": {} } });
-                writeln!(stdin, "{call}").unwrap();
-                let reply: serde_json::Value =
-                    serde_json::from_str(&replies.next().expect("a reply").unwrap()).unwrap();
-                let text = reply["result"]["content"][0]["text"].as_str().unwrap();
-                let state = serde_json::from_str::<serde_json::Value>(text).ok();
-                let ended = reply["result"]["isError"] == false
-                    && state
-                        .as_ref()
-                        .is_some_and(|state| state["running"] == false);
-                assert!(
+        let state = loop {
+            let state = mcp.call("app_process", json!({}));
+            match state {
+                Ok(state) if state["running"] == false => break state,
+                _ => assert!(
                     Instant::now() < deadline,
-                    "the app's end never reached `app_process`: {reply}"
-                );
-                if !ended {
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-                state.filter(|_| ended)
-            })
-            .expect("an ended process");
+                    "the app's end never reached `app_process`: {state:?}"
+                ),
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
         assert_eq!(state["signal"], 6, "SIGABRT ended the app: {state}");
         assert!(state["code"].is_null(), "{state}");
         let tail = state["stderr"]
@@ -572,18 +638,17 @@ fn an_aborted_apps_exit_and_panic_are_read_through_the_run() {
             "the panic's location: {state}"
         );
         assert!(
-            tail.contains(&serde_json::json!("fixture panicked on purpose")),
+            tail.contains(&json!("fixture panicked on purpose")),
             "the panic's text: {state}"
         );
 
-        drop(stdin);
-        mcp.wait().unwrap();
+        mcp.finish();
         run.kill().unwrap();
         run.wait().unwrap();
         let (printed, written) = (printed.join().unwrap(), written.join().unwrap());
         if json {
             let forwarded = printed.lines().any(|line| {
-                serde_json::from_str::<serde_json::Value>(line).is_ok_and(|event| {
+                serde_json::from_str::<Value>(line).is_ok_and(|event| {
                     event["event"] == "run.app.log"
                         && event["stream"] == "stderr"
                         && event["line"] == "fixture panicked on purpose"
@@ -609,29 +674,67 @@ fn an_aborted_apps_exit_and_panic_are_read_through_the_run() {
 #[test]
 fn mcp_without_a_running_app_says_how_to_start_one() {
     let tmp = TempDir::new().unwrap();
-    let mut child = flui()
-        .current_dir(tmp.path())
-        .env_remove("FLUI_AGENT_ENDPOINT")
-        .env_remove("FLUI_AGENT_TOKEN")
-        .env("CARGO_TARGET_DIR", tmp.path().join("target"))
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    writeln!(
-        stdin,
-        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"flui_windows"}}}}"#
-    )
-    .unwrap();
-    drop(stdin);
-    let output = child.wait_with_output().unwrap();
-    let reply: serde_json::Value =
-        serde_json::from_slice(output.stdout.split(|b| *b == b'\n').next().unwrap()).unwrap();
-    assert_eq!(reply["result"]["isError"], true);
-    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("flui run --agent"), "{text}");
+    let target = tmp.path().join("target");
+    let mut mcp = Mcp::start(tmp.path(), Some(&target), &["--caps", "control"]);
+    // The app's side and the run's say the same.
+    for tool in ["window_list", "app_process"] {
+        let refused = mcp.call(tool, json!({})).expect_err("there is no app");
+        assert_eq!(refused["code"], "gone", "{refused}");
+        assert_eq!(refused["kind"], "process", "{refused}");
+        assert_eq!(refused["retry"], "when_appears", "{refused}");
+        let message = refused["message"].as_str().expect("a message");
+        assert!(message.contains("flui run --agent"), "{message}");
+    }
+    mcp.finish();
+}
+
+/// The flags are the server's grant: what the tool list holds is what they gave, and a name
+/// they get wrong is refused before the server starts.
+#[test]
+fn the_flags_of_mcp_say_which_tools_it_lists() {
+    let tmp = TempDir::new().unwrap();
+    let listed = |args: &[&str]| -> Vec<String> {
+        let mut mcp = Mcp::start(tmp.path(), None, args);
+        let list = mcp.request("tools/list", json!({}));
+        mcp.finish();
+        let tools = list["tools"].as_array().expect("a list");
+        let name = |tool: &Value| tool["name"].as_str().expect("a name").to_owned();
+        tools.iter().map(name).collect()
+    };
+    let core = listed(&[]);
+    assert!(core.contains(&"element_tap".to_owned()), "{core:?}");
+    assert!(!core.contains(&"app_reload".to_owned()), "{core:?}");
+    let more = listed(&["--caps", "control,perf"]);
+    for tool in ["app_reload", "perf_start", "element_tap"] {
+        assert!(more.contains(&tool.to_owned()), "{tool}: {more:?}");
+    }
+    assert_eq!(listed(&["--tools", "window_snapshot"]), ["window_snapshot"]);
+    let read_only = listed(&["--read-only"]);
+    assert!(
+        read_only.contains(&"window_snapshot".to_owned())
+            && !read_only.contains(&"element_tap".to_owned()),
+        "{read_only:?}"
+    );
+    let without = listed(&["--exclude-tools", "element_tap"]);
+    assert_eq!(without.len(), core.len() - 1, "{without:?}");
+
+    for (args, said) in [
+        (&["--tools", "app_reload"][..], "`control` group"),
+        (&["--tools", "flui_tap"][..], "no tool is named `flui_tap`"),
+        (
+            &["--caps", "everything"][..],
+            "[possible values: control, input",
+        ),
+        (&["--idle-timeout", "0s"][..], "`never`"),
+    ] {
+        let refused = cargo_bin_cmd!("flui")
+            .arg("mcp")
+            .args(args)
+            .assert()
+            .code(2);
+        let stderr = String::from_utf8_lossy(&refused.get_output().stderr).into_owned();
+        assert!(stderr.contains(said), "{args:?}: {stderr}");
+    }
 }
 
 #[cfg(unix)]
@@ -659,7 +762,7 @@ fn an_agent_reads_and_taps_the_app_run_with_agent_through_mcp() {
     // launches `flui mcp` in the same project, which waits for the endpoint.
     let mut lines = events.lines();
     for line in lines.by_ref() {
-        let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let event: Value = serde_json::from_str(&line.unwrap()).unwrap();
         if event["event"] == "run.agent.ready" {
             ready = Some(event);
             break;
@@ -684,56 +787,24 @@ fn an_agent_reads_and_taps_the_app_run_with_agent_through_mcp() {
         "the token stays out of the event stream"
     );
 
-    let mut mcp = flui()
-        .current_dir(&app)
-        .env("CARGO_TARGET_DIR", &target)
-        .env_remove("FLUI_AGENT_ENDPOINT")
-        .env_remove("FLUI_AGENT_TOKEN")
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = mcp.stdin.take().unwrap();
-    let mut replies = BufReader::new(mcp.stdout.take().unwrap()).lines();
-    let mut ask = |message: serde_json::Value| -> serde_json::Value {
-        writeln!(stdin, "{message}").unwrap();
-        serde_json::from_str(&replies.next().expect("a reply").unwrap()).unwrap()
-    };
-    let call = |id: u64, name: &str, arguments: serde_json::Value| {
-        serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
-                            "params": { "name": name, "arguments": arguments } })
-    };
-
-    let windows = ask(call(1, "flui_windows", serde_json::json!({})));
-    assert_eq!(windows["result"]["isError"], false, "{windows}");
-    assert!(
-        windows["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("w1")
-    );
+    let mut mcp = Mcp::start(&app, Some(&target), &[]);
+    let windows = mcp.call("window_list", json!({}));
+    assert_eq!(windows, Ok(json!({ "windows": ["w1"] })));
 
     // No `window`: the app has exactly one.
-    let tree = ask(call(2, "flui_read", serde_json::json!({ "max_depth": 3 })));
-    assert!(
-        tree["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("\"button\"")
-    );
+    let tree = mcp
+        .call("window_snapshot", json!({ "query": { "max_depth": 3 } }))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let read = tree.as_str().expect("a tree is read as lines");
+    assert!(read.starts_with("- button "), "{read}");
 
-    let tap = ask(call(
-        3,
-        "flui_act",
-        serde_json::json!({ "element": "e1", "action": "invoke" }),
-    ));
-    assert_eq!(tap["result"]["isError"], false, "{tap}");
-    drop(stdin);
-    mcp.wait().unwrap();
+    let act = json!({ "target": { "element": "e1" }, "action": "invoke" });
+    mcp.call("element_perform_action", act)
+        .unwrap_or_else(|error| panic!("{error}"));
+    mcp.finish();
 
     for line in lines {
-        let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let event: Value = serde_json::from_str(&line.unwrap()).unwrap();
         if event["event"] == "run.app.log"
             && event["line"].as_str().unwrap().starts_with("FIXTURE_ACTED")
         {
@@ -751,7 +822,6 @@ fn an_agent_reads_and_taps_the_app_run_with_agent_through_mcp() {
 /// listener stands in for `adb`, which carries each connection to the app's abstract socket.
 #[test]
 fn mcp_reaches_an_android_app_through_its_forwarded_port() {
-    use std::io::{BufRead as _, BufReader};
     use std::net::TcpListener;
 
     let tmp = TempDir::new().unwrap();
@@ -761,7 +831,7 @@ fn mcp_reaches_an_android_app_through_its_forwarded_port() {
     let session = tmp.path().join("flui-agent.json");
     std::fs::write(
         &session,
-        serde_json::json!({
+        json!({
             "endpoint": { "forwarded": format!("127.0.0.1:{port}") },
             "token": token,
             "pid": 1,
@@ -770,16 +840,20 @@ fn mcp_reaches_an_android_app_through_its_forwarded_port() {
     )
     .unwrap();
 
-    let protocol = PROTOCOL_VERSION.to_string();
     let app = std::thread::spawn(move || {
         let (stream, _) = forwarded.accept().unwrap();
         let mut writer = stream.try_clone().unwrap();
         let mut lines = BufReader::new(stream).lines();
         let hello = lines.next().unwrap().unwrap();
         assert!(hello.contains(&token), "the hello carries the token");
-        writeln!(writer, r#"{{"hello":{{"protocol":"{protocol}"}}}}"#).unwrap();
-        let request: serde_json::Value =
-            serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        let hello = json!({ "hello": {
+            "protocol": PROTOCOL_VERSION,
+            "capabilities": {
+                "paths": [], "pointers": [], "captures": [], "methods": ["window.list"],
+            },
+        } });
+        writeln!(writer, "{hello}").unwrap();
+        let request: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
         assert_eq!(request["method"], "window.list");
         writeln!(
             writer,
@@ -789,29 +863,10 @@ fn mcp_reaches_an_android_app_through_its_forwarded_port() {
         .unwrap();
     });
 
-    let mut mcp = flui()
-        .current_dir(tmp.path())
-        .env_remove("FLUI_AGENT_ENDPOINT")
-        .env_remove("FLUI_AGENT_TOKEN")
-        .arg("mcp")
-        .arg("--session")
-        .arg(&session)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = mcp.stdin.take().unwrap();
-    writeln!(
-        stdin,
-        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"flui_windows"}}}}"#
-    )
-    .unwrap();
-    drop(stdin);
-    let output = mcp.wait_with_output().unwrap();
+    let session = session.to_str().expect("UTF-8");
+    let mut mcp = Mcp::start(tmp.path(), None, &["--session", session]);
+    let windows = mcp.call("window_list", json!({}));
+    assert_eq!(windows, Ok(json!({ "windows": ["w1"] })));
+    mcp.finish();
     app.join().expect("the app answered");
-    let reply: serde_json::Value =
-        serde_json::from_slice(output.stdout.split(|b| *b == b'\n').next().unwrap()).unwrap();
-    assert_eq!(reply["result"]["isError"], false, "{reply}");
-    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("w1"), "{text}");
 }
