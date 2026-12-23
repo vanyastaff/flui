@@ -5,11 +5,11 @@ use smallvec::SmallVec;
 use crate::{
     device::{RenderTarget, domain::PreparedCost, encoder::FrameEncoder},
     error::{Error, Result},
-    filters::blur::blur_ends_reduced,
     graph::{PassTarget, frame::pass_target_sizes},
     record::{
         backdrop_plan::{Draw, Geometry, Plan},
-        command_ir::{BackdropOp, ImageFilterPass},
+        blur_plan::{MAX_PASSES, Texels},
+        command_ir::BackdropOp,
     },
     replay::{GpuReplay, ReplayContext, filter_chain as chain},
     resources::GpuResources,
@@ -47,6 +47,7 @@ impl GpuReplay {
         target: RenderTarget<'_>,
     ) -> Result<()> {
         let backing = backdrop_backing(target, ctx.surface_format);
+        let max_extent = ctx.device.limits().max_texture_dimension_2d;
         let geometry = match Geometry::plan(
             op,
             self.attachment_origin,
@@ -55,7 +56,7 @@ impl GpuReplay {
                 .as_ref()
                 .ok()
                 .map(|texture| (texture.width(), texture.height())),
-            ctx.device.limits().max_texture_dimension_2d,
+            max_extent,
         )? {
             Plan::Skip => return Ok(()),
             Plan::Unbacked => return backing.map(|_| ()),
@@ -83,7 +84,7 @@ impl GpuReplay {
         let Some(draw) = geometry.draw else {
             return Ok(());
         };
-        Self::admit_backdrop(op, &draw, ctx.resources)?;
+        Self::admit_backdrop(op, &draw, max_extent, ctx.resources)?;
         ctx.pipelines.ensure_filters(ctx.device);
 
         let pad = draw
@@ -140,10 +141,10 @@ impl GpuReplay {
         }
         let mut current = source;
         let mut next = 0;
+        let mut held = Texels::of(draw.copy);
         for (pass, step) in op.chain.iter().zip(&draw.steps) {
-            let count =
-                pass_target_sizes(pass, step.input.dim, step.output.dim, step.terminal).len();
-            let targets: SmallVec<[PassTarget; 10]> = {
+            let count = pass_target_sizes(pass, step, max_extent).len();
+            let targets: SmallVec<[PassTarget; MAX_PASSES]> = {
                 let frame_graph = ctx.replay_resources.frame_graph();
                 frame_graph.backdrop_effect(steps)[next..next + count]
                     .iter()
@@ -151,58 +152,34 @@ impl GpuReplay {
                     .collect()
             };
             next += count;
-            if !chain::apply(
-                chain::Step {
-                    pass,
+            let Some(written) = chain::apply(
+                chain::Pass {
+                    filter: pass,
+                    step: *step,
                     source: &current.view,
-                    support: step.support,
                     content_bounds: draw.output,
-                    input: step.input,
-                    output: step.output,
                     targets: &targets,
-                    terminal: step.terminal,
                 },
                 chain::Gpu {
                     ctx: ctx.reborrow(),
                     viewport_bind_group: &self.viewport_bind_group,
                 },
-            ) {
+            ) else {
                 return Ok(());
-            }
+            };
+            held = written;
             if let Some(last) = targets.into_iter().last() {
                 current = last;
             }
         }
-        let frame = draw.last_frame();
-        let foreground_sampling = match (op.chain.last(), draw.steps.last()) {
-            (
-                Some(ImageFilterPass::Blur {
-                    sigma_x,
-                    sigma_y,
-                    tile_mode,
-                }),
-                Some(step),
-            ) if blur_ends_reduced(
-                *sigma_x,
-                *sigma_y,
-                *tile_mode,
-                step.input.dim,
-                step.terminal,
-            ) =>
-            {
-                wgpu::FilterMode::Linear
-            }
-            _ => wgpu::FilterMode::Nearest,
+        // A blur that ends the chain leaves its last doubling to this read.
+        let foreground_sampling = if held.is_reduced() {
+            wgpu::FilterMode::Linear
+        } else {
+            wgpu::FilterMode::Nearest
         };
         let output = draw.output;
-        let (origin_x, origin_y) = (frame.origin.x as f64, frame.origin.y as f64);
-        let size = (f64::from(frame.dim.0), f64::from(frame.dim.1));
-        let uv = [
-            ((output.left() - origin_x) / size.0) as f32,
-            ((output.top() - origin_y) / size.1) as f32,
-            ((output.right() - origin_x) / size.0) as f32,
-            ((output.bottom() - origin_y) / size.1) as f32,
-        ];
+        let uv = held.uv(output);
         self.composite_group_texture(
             &current.view,
             crate::replay::GroupCompositeSpec {
@@ -222,14 +199,14 @@ impl GpuReplay {
         )
     }
 
-    fn admit_backdrop(op: &BackdropOp, draw: &Draw, resources: &mut GpuResources) -> Result<()> {
+    fn admit_backdrop(
+        op: &BackdropOp,
+        draw: &Draw,
+        max_extent: u32,
+        resources: &mut GpuResources,
+    ) -> Result<()> {
         const COPY_OBJECTS: usize = 4;
-        let cost = crate::graph::frame::chain_cost(
-            op.chain
-                .iter()
-                .zip(&draw.steps)
-                .map(|(pass, step)| (pass, step.input, step.output, step.terminal)),
-        )?;
+        let cost = crate::graph::frame::chain_cost(op.chain.iter().zip(&draw.steps), max_extent)?;
         resources.admit_filter_chain(cost.work, cost.subpasses, COPY_OBJECTS)
     }
 }

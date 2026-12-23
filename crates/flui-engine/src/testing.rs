@@ -67,13 +67,13 @@ pub fn measure_warm_render_graph<R>(
 ) -> R {
     use crate::graph::FrameGraph;
     use crate::pixel_space::AttachmentOrigin;
-    use crate::record::command_ir::{ImageFilterPass, MorphOp};
+    use crate::record::command_ir::{ChainStep, ImageFilterPass, MorphOp};
     use crate::replay::path_shadow::ShadowTile;
-    use crate::resources::texture_pool::TexturePool;
+    use crate::resources::texture_pool::{MAX_IDLE, TexturePool};
     use flui_foundation::geometry::Rect;
 
     let mut frame = FrameGraph::default();
-    let mut pool = TexturePool::with_capacity(Arc::clone(device), 8);
+    let mut pool = TexturePool::with_capacity(Arc::clone(device), MAX_IDLE);
     let passes = [
         ImageFilterPass::Blur {
             sigma_x: 4.0,
@@ -86,6 +86,7 @@ pub fn measure_warm_render_graph<R>(
         },
         ImageFilterPass::ColorMatrix([0.0; 20]),
     ];
+    let steps = [ChainStep::in_place((128, 128)); 3];
     let layer_filters: crate::record::command_ir::LayerFilterChain = smallvec::smallvec![
         crate::record::command_ir::LayerFilter::ColorMatrix([0.0; 20]),
         crate::record::command_ir::LayerFilter::Gamma(
@@ -106,7 +107,7 @@ pub fn measure_warm_render_graph<R>(
         let target = builder.import_attachment("target");
         let input = builder.filter_input((128, 128));
         let _ = builder.shadow_tile(tile, attachment, input.texture());
-        let _ = builder.filter_chain(input, &passes, &[], (128, 128), target);
+        let _ = builder.filter_chain(input, &passes, &steps, target);
         let content = builder.filter_input((96, 96));
         let _ = builder.layer_chain(content, &layer_filters, (96, 96), target);
         frame.finish(&mut pool).expect("valid frame graph");
@@ -143,17 +144,19 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         FrameGraph, PassKind, RenderGraph, TextureHandle, TransientBindings, TransientTextureDesc,
     };
     use crate::pixel_space::AttachmentOrigin;
-    use crate::record::command_ir::{GammaDirection, ImageFilterPass, LayerFilter, MorphOp};
+    use crate::record::command_ir::{
+        ChainStep, GammaDirection, ImageFilterPass, LayerFilter, MorphOp,
+    };
     use crate::replay::path_shadow::ShadowTile;
-    use crate::resources::texture_pool::TexturePool;
+    use crate::resources::texture_pool::{MAX_IDLE, TexturePool};
     use flui_foundation::geometry::Rect;
 
     let mut frame = FrameGraph::default();
-    let mut frame_pool = TexturePool::with_capacity(Arc::clone(device), 16);
+    let mut frame_pool = TexturePool::with_capacity(Arc::clone(device), MAX_IDLE);
     let passes = [
         ImageFilterPass::Blur {
-            sigma_x: 4.0,
-            sigma_y: 4.0,
+            sigma_x: 2.0,
+            sigma_y: 2.0,
             tile_mode: flui_painting::paint::TileMode::Decal,
         },
         ImageFilterPass::Morph {
@@ -162,6 +165,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         },
         ImageFilterPass::ColorMatrix([0.0; 20]),
     ];
+    let steps = [ChainStep::in_place((128, 128)); 3];
     let layer_filters: crate::record::command_ir::LayerFilterChain = smallvec::smallvec![
         LayerFilter::ColorMatrix([0.0; 20]),
         LayerFilter::Gamma(GammaDirection::SrgbToLinear),
@@ -200,7 +204,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
             if idx < 6 {
                 let _ = builder.shadow_tile(tile, attachment, input.texture());
             }
-            let _ = builder.filter_chain(input, &passes, &[], (128, 128), target);
+            let _ = builder.filter_chain(input, &passes, &steps, target);
         }
         let content = builder.filter_input((96, 96));
         let _ = builder.layer_chain(content, &layer_filters, (96, 96), target);

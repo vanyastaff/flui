@@ -4,6 +4,7 @@
 
 pub(crate) mod backdrop_plan;
 pub(crate) mod batches;
+pub(crate) mod blur_plan;
 pub(crate) mod budget;
 pub(crate) mod cache;
 pub(crate) mod clip_chain;

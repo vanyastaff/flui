@@ -1236,7 +1236,7 @@ and a glyph run is a primitive family of the segment.
   cumulative effect sampling per frame against 10⁹ taps (`GpuResources::admit_effect_work`).
 - **Clip offscreens and nested filters keep order.** `Clip::AntiAliasWithSaveLayer` opens an
   offscreen bounded by its own scissor, and coverage applies once to the finished group. A filter
-  keeps every ordered item; each blur axis reads `ImageFilter::blur_renderer_reach` of support
+  keeps every ordered item; each blur axis reads `BlurAxis::reach` pixels of support
   and morphology `ceil(radius)` up to `MAX_MORPHOLOGY_RADIUS` (512), the one limit
   `apply_morphology`, `support_radius` and the damage closure read, and the input domain is the
   desired output plus the accumulated support of enclosing filters, so distant geometry cannot
@@ -1256,21 +1256,15 @@ and a glyph run is a primitive family of the segment.
   `foreground_filter_invalid_parameters_refuse_and_recover`,
   `foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable`,
   `a_morphology_of_radius_600_draws_what_the_plan_says`.
-- **A blur pass has a bounded kernel.** A Gaussian pass weights its taps by
-  `ImageFilter::blur_kernel_sigma`, truncates at three of that sigma and reads at most
-  `MAX_BLUR_RADIUS` (36) texels each side of a pixel (`record::effects::kernel_radius`). A sigma
-  past 12 on both axes with Decal or Clamp and a ratio of at most 1.5 takes the Dual Kawase
-  pyramid of the shallowest depth from 3 to 5 whose tap offset draws it
-  (`ImageFilter::desired_kawase_levels`), up to about 66.4, which depth 5 draws at its largest
-  offset. Any other sigma whose kernel passes the bound halves its input per axis
-  (`ImageFilter::blur_downsample_levels`, at most 7 halvings), blurs the reduced texels by the
-  sigma left after the halvings' own variance (`ImageFilter::blur_reduced_sigma`) and samples
-  back up (`filters/blur.rs`), so every tile mode and anisotropy costs at most
-  `4 * MAX_BLUR_RADIUS + 5` taps a pixel (`a_blur_of_sigma_100_on_10_fits_the_sample_bound`,
-  `a_blur_of_sigma_100_on_10_draws_both_sigmas`, `a_halved_blur_tiles_at_its_content`). Every
-  route draws the sigma it is given, so an animated sigma crosses each change of route without a
-  jump (`an_animated_sigma_draws_one_width_across_each_route_change`,
-  `a_near_isotropic_sigma_past_12_takes_the_shallowest_pyramid_that_draws_it`).
+- **One route draws every blur** (ADR-0506). `flui_painting::paint::BlurAxis` halves an axis while
+  that leaves a sigma of 1.5 texels or more, so the Gaussian between the halvings and the
+  doublings reads at most `BlurAxis::MAX_RADIUS` (10) texels each side of a pixel, for every tile
+  mode and ratio of the axes. `filters::blur::Kernel` weighs it on the CPU to the variance the
+  levels leave. `record::blur_plan::BlurPlan` plans the passes from the last to the first, each
+  writing the texels the next one reads, counted from the root's origin: a blur costs what it
+  shows, and a texel covers the same pixels in every frame. The first pass alone addresses the
+  tile mode. `filters::blur::apply_blur` draws the plan, and the frame graph sizes its targets and
+  weighs its fetches by the same one (`graph::frame::{pass_target_sizes, chain_cost}`).
 - **A backdrop filter reads before its children.** Desired output, required input and write clip
   are distinct: a blur reads its kernel halo from the containing target, outside the attachment
   the source is transparent, and the output is written under the inherited clip. Inside a layer
@@ -1301,7 +1295,7 @@ and a glyph run is a primitive family of the segment.
   lowering and at replay (`backdrop_resize_attachment_coordinates`,
   `moving_steps_draw_on_the_backdrop_as_on_the_layer`); a step that colours transparency draws
   even where no step before it reads the attachment
-  (`a_flooding_step_after_an_empty_transform_still_draws`), and reads that leave the frame range
+  (`a_flooding_step_draws_all_that_is_asked_of_it`), and reads that leave the frame range
   are a typed refusal
   (`a_backdrop_chain_whose_reads_sum_past_the_frame_range_is_refused`). Only the last step's
   blur ends at reduced resolution (`a_backdrop_chain_reduces_only_its_last_blur`). A layer

@@ -73,7 +73,7 @@ pub(crate) fn lower<A: smallvec::Array<Item = ImageFilterPass>>(
 - **A stated length.** Every leaf's sigma or radius is held to `filter_chain::stated_length`,
   the rule a lone layer filter is held to: finite, not negative, and an `f32` that keeps a
   nonzero value nonzero. No upper bound is refused: the device pass caps what it draws (a
-  morphology at its largest radius, a blur through its reduced route). A device length the
+  morphology at its largest radius, a blur at its largest sigma). A device length the
   lengths map takes past an `f32` or rounds to zero is `GeometryError::Unrepresentable`.
 - **A kernel the device axes hold.** A blur draws with the device sigmas of its covariance
   `L · diag(σx², σy²) · Lᵀ` where its off-diagonal term is zero within roundoff: a map that
@@ -160,7 +160,7 @@ same composition gives it.
   `a_composed_length_is_held_to_the_lone_filters_rule` and
   `a_device_length_packing_loses_is_refused` its limits.
 - `a_backdrop_chain_whose_reads_sum_past_the_frame_range_is_refused`,
-  `a_flooding_step_after_an_empty_transform_still_draws`,
+  `a_flooding_step_draws_all_that_is_asked_of_it`,
   `only_the_last_step_of_a_chain_ends_reduced` and
   `a_backdrop_chain_reduces_only_its_last_blur` hold §2's plan.
 - `competing_effect_errors_and_limits_recover` refuses a backdrop through a non-finite sigma,

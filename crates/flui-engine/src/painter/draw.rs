@@ -870,21 +870,20 @@ impl super::FramePainter {
 /// The largest device-pixel sigma a text shadow's blur is drawn with
 /// (ADR-0309 §3).
 ///
-/// The blur reads at most `2·MAX_BLUR_RADIUS + 1` texels per pixel and pass,
-/// halving its input where the kernel needs more, over the text's box grown
-/// by its reach, against the frame's effect budget. A logical sigma of 32 is
-/// exact at a device pixel ratio of 2.
+/// The blur halves its input until a bounded kernel draws the sigma, over the
+/// text's box grown by its reach, against the frame's effect budget. A
+/// logical sigma of 32 is exact at a device pixel ratio of 2.
 const MAX_TEXT_SHADOW_DEVICE_SIGMA: f32 = 64.0;
 
 /// The layer filter that blurs a text shadow of `sigma` logical pixels under
 /// a transform whose largest scale is `scale`, or `None` when the shadow is
-/// drawn sharp: a zero sigma, or one the filter cannot weigh after scaling.
+/// drawn sharp: a zero sigma, or one a scale of zero leaves nothing of.
 fn text_shadow_blur(
     sigma: flui_painting::BlurSigma,
     scale: f32,
 ) -> Option<crate::record::command_ir::ImageFilterSpec> {
     let device = (sigma.get() * scale).min(MAX_TEXT_SHADOW_DEVICE_SIGMA);
-    if !(device > 0.0 && (device * device).is_normal()) {
+    if device <= 0.0 {
         return None;
     }
     let spec = crate::record::command_ir::ImageFilterSpec::Blur {

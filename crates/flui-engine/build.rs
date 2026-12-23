@@ -12,7 +12,7 @@
 //! | Shader              | OUT_DIR file                  | Uniform size | Imports        |
 //! |---------------------|-------------------------------|--------------|----------------|
 //! | gamma.wgsl          | gamma_generated.rs            | 16 bytes     | color_filter   |
-//! | blur.wgsl           | blur_generated.rs             | 48 bytes     | none           |
+//! | blur.wgsl           | blur_generated.rs             | 160 bytes    | none           |
 //! | morphology.wgsl     | morphology_generated.rs       | 48 bytes     | none           |
 //! | resample.wgsl       | resample_generated.rs         | 80 bytes     | cubic          |
 //! | color_matrix.wgsl   | color_matrix_generated.rs     | 80 bytes     | color_filter   |

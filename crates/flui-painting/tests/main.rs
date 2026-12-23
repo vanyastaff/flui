@@ -1258,35 +1258,27 @@ fn recording_contract() {
     );
 }
 
-/// A blur draws the sigma it is given on each route the renderer takes.
+/// A blur draws the sigma it is given, whatever it is halved.
 #[test]
 fn blur_kernel_contract() {
     run_cases(
         "blur_kernel",
         &[
             (
-                "a_gaussian_pass_draws_the_sigma_it_is_given",
-                blur_kernel::a_gaussian_pass_draws_the_sigma_it_is_given,
+                "the_levels_and_the_gaussian_draw_the_sigma_asked_for",
+                blur_kernel::the_levels_and_the_gaussian_draw_the_sigma_asked_for,
             ),
             (
-                "a_sigma_that_is_not_positive_has_no_kernel",
-                blur_kernel::a_sigma_that_is_not_positive_has_no_kernel,
+                "a_blur_is_halved_while_a_texel_and_a_half_of_sigma_is_left",
+                blur_kernel::a_blur_is_halved_while_a_texel_and_a_half_of_sigma_is_left,
             ),
             (
-                "a_near_isotropic_sigma_past_12_takes_the_shallowest_pyramid_that_draws_it",
-                blur_kernel::a_near_isotropic_sigma_past_12_takes_the_shallowest_pyramid_that_draws_it,
+                "a_sigma_outside_the_drawn_range_is_none_or_the_largest",
+                blur_kernel::a_sigma_outside_the_drawn_range_is_none_or_the_largest,
             ),
             (
-                "a_kawase_tap_offset_solves_the_pyramid_variance_within_its_bounds",
-                blur_kernel::a_kawase_tap_offset_solves_the_pyramid_variance_within_its_bounds,
-            ),
-            (
-                "a_halved_input_takes_the_variance_its_resampling_adds",
-                blur_kernel::a_halved_input_takes_the_variance_its_resampling_adds,
-            ),
-            (
-                "a_blur_halves_its_input_the_fewest_times_its_kernel_needs",
-                blur_kernel::a_blur_halves_its_input_the_fewest_times_its_kernel_needs,
+                "a_reach_grows_with_sigma_within_five_of_it",
+                blur_kernel::a_reach_grows_with_sigma_within_five_of_it,
             ),
         ],
     );

@@ -131,7 +131,7 @@ from is culled, and replay captures it only when `FrameGraph::is_scheduled` says
 
 `GpuReplay::replay_filter`, `render_path_shadow`, `flush_opacity_layer`, `flush_advanced_shape`
 and `replay_backdrop` read their plan by `StageId` and encode each pass into
-`FrameGraph::target`, whose `ops` come from the compiler. The encoders (`apply_blur_with_terminal`,
+`FrameGraph::target`, whose `ops` come from the compiler. The encoders (`apply_blur`,
 `apply_morphology`, `apply_color_matrix`, `apply_lut`, `apply_resample`, `apply_mode`,
 `apply_gamma`) take a source view and `PassTarget`s and acquire nothing. A path shadow whose
 replayed frame differs from the lowered one is a `BUG:` assertion. `ReplayResources` returns the
@@ -140,18 +140,18 @@ returns, on every exit.
 
 ### Consequences
 
-- Good, because a chain of input, Gaussian blur, dilation and colour matrix declares six textures
-  of one size and binds two (17 672 of 53 016 bytes at 47 by 47 texels), against three live on the
-  pool path; a second such chain in the frame binds nothing more.
+- Good, because a chain of input, Gaussian blur, dilation and colour matrix declares five textures
+  of one size and one of the rows the blur's second pass reads (ADR-0506 §3), and binds two and
+  that one (26 928 of 58 140 bytes at 51 by 51 texels); a second such chain in the frame binds
+  nothing more.
 - Good, because a layer's content and filter chain ping-pong in two slots however long the chain
   (`a_layer_filter_chain_binds_two_textures_of_its_size`), and a layer over a backdrop blur and an
-  image filter binds 55 688 of 101 848 declared bytes, where the pool path held 66 504 at its peak
-  (the filter's slots, the layer's content, the backdrop's copy and its blur targets).
+  image filter binds 54 400 of 96 016 declared bytes, where the pool path held 64 804 at its peak.
 - Good, because no offscreen stage chooses a load or a store: every transient's first write clears
   and a write nothing reads later is discarded.
 - Neutral, because `PassKind::Copy` is back on the graph for a backdrop's snapshot and copy.
 - Bad, because packing matches exact descriptors: chains of different sizes in one frame share no
-  slot (a frame of two chains and a filtered path shadow binds 214 234 of 376 578 bytes).
+  slot (a frame of two chains and a filtered path shadow binds 123 474 of 238 422 bytes).
 - Bad, because clip masks, SSAA tiles, the backdrop copy of an advanced blend and the 3D scenes
   still take pool textures or graphs of their own ([gaps](../gaps.md)).
 
@@ -168,7 +168,7 @@ returns, on every exit.
 - `painter::tests::frame_graph::backdrop_reads_lower_onto_one_aliased_graph`: a group's first read
   captures one snapshot by a copy of the attachment, both reads copy from it and bind the same
   slots, and a read inside a layer captures the layer's content.
-- `painter::tests::frame_graph::whole_frame_aliasing_binds_a_third_of_a_chains_declared_bytes`,
+- `painter::tests::frame_graph::whole_frame_aliasing_binds_under_half_of_a_chains_declared_bytes`,
   `a_layer_filter_chain_binds_two_textures_of_its_size` and
   `a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path`: the numbers above.
 - `painter::tests::frame_graph::an_intermediate_is_stored_only_for_a_later_reader`, and the same

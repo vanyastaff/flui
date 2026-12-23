@@ -466,7 +466,7 @@ stated about a point of the box stays about that point wherever the box is paint
 reaches `paint_effects`.
 
 A sigma and a radius are lengths in the node's own space, as its clip is. One function maps
-them to the device, in `flui-painting`, beside `blur_renderer_reach`, which the engine and the
+them to the device, in `flui-painting`, beside `BlurAxis::reach`, which the engine and the
 scene already share:
 
 ```rust
@@ -546,7 +546,7 @@ impl ImageFilter {
 - **Three callers, no other formula.** The engine's `push_image_filter` and the backdrop's
   `filter_chain::lower` take their device kernel from it, with the map the painter holds. The scene's
   `device_reach`, `backdrop_reach` and `footprint` (`closure.rs`) take the reach of a filter
-  under a chain as `blur_renderer_reach` of it. The candidates `transform_renderer_growth` tries
+  under a chain as `BlurAxis::reach` of it. The candidates `transform_renderer_growth` tries
   today, which cover both readings of a sigma, reduce to this one.
 - **Nothing stores a device length.** The engine reads the live map on each frame, and the
   scene reads the chain it is mapping through. §6 says what a stored bound holds instead.
@@ -572,7 +572,7 @@ A filter effect adds no bounds rule of its own. Three readers ask how far an eff
 at three precisions, and each is answered from the layer.
 
 **How far a filter reaches, in its own space.** One function of `flui-painting` states the
-bound the walk and the scene grow by, beside `blur_renderer_reach`:
+bound the walk and the scene grow by, beside `BlurAxis::reach`:
 
 ```rust
 // crates/flui-painting/src/paint/effects.rs
@@ -591,7 +591,7 @@ impl LocalReach {
 }
 
 impl ImageFilter {
-    pub const BLUR_REACH_PER_SIGMA: f64 = 10.0;
+    pub const BLUR_REACH_PER_SIGMA: f64 = 5.0;
     /// `None` for a filter no length bounds: one with a transform stage, or with a blur whose
     /// tile mode is not `Decal`.
     pub fn local_reach(&self) -> Option<LocalReach>;
@@ -600,19 +600,17 @@ impl ImageFilter {
 
 | Stage | Lengths | Kernel stages |
 |---|---|---|
-| `Blur` with `TileMode::Decal` | `(10·σx, 10·σy)` | 1 |
+| `Blur` with `TileMode::Decal` | `(5·σx, 5·σy)` | 1 |
 | `Dilate`, `Erode` | `(r, r)` | 1 |
 | `Matrix`, `ColorAdjust`, `ColorLut`, the debug-only `OverflowIndicator` | zero | 0 |
 | `Compose` | the sum of its stages' | the sum |
 | `Transform`, and `Blur` with `Clamp`, `Repeat` or `Mirror` | none | |
 
-The renderer's reach is not linear in the sigma: it is `ceil(3·ImageFilter::blur_kernel_sigma(σ))` for
-the separable blur, grows by the halvings past `MAX_BLUR_RADIUS` and steps up where the Dual
-Kawase pyramid takes over. For a `Decal` blur it is at most
-`BLUR_REACH_PER_SIGMA · σ + 1` device pixels on each axis: the largest ratio over the sigmas
-the renderer takes is 9.8, for the smaller sigma of a pair whose larger one has just entered
-the deepest pyramid. A morphology reaches its radius, rounded up, at most
-`MAX_MORPHOLOGY_RADIUS`.
+The renderer's reach is not linear in the sigma: it is `2^h · r + 3 · (2^h - 1)` device pixels for
+the `h` halvings and the `r` texels of kernel `BlurAxis` gives it (ADR-0506 §4). For a `Decal`
+blur it is at most `BLUR_REACH_PER_SIGMA · σ + 1` device pixels on each axis, the pixel for a sigma under
+one, whose kernel is rounded up to whole pixels. A morphology reaches its radius, rounded up,
+at most `MAX_MORPHOLOGY_RADIUS`.
 
 **The tile mode decides whether a length bounds a blur.** For a blur of any other tile mode
 the engine takes the whole region asked of the filter as its output (`queue_image_filter`,
@@ -747,7 +745,7 @@ since its halo may reach in. Where the edge has no measure the reach is `Unbound
   black, as on `main`, or it holds a blur whose tile mode is not `Decal`, which `main` leaves
   to an infinite kernel. A tiled blur's footprint is what its clips allow.
 - **A filter under a chain that ends on the surface** grows what it takes by
-  `blur_renderer_reach` of §5's device kernel under the map at that link, on each axis
+  `BlurAxis::reach` of §5's device kernel under the map at that link, on each axis
   (`map_out_spread`, and the chain above a node). The footprint never covers less than the
   renderer draws.
 - **A stored bound holds the filter's reach in the filter's own space.** A node does not know
@@ -781,9 +779,8 @@ since its halo may reach in. Where the edge has no measure the reach is `Unbound
   (`crates/flui-engine/src/pixel_space.rs`) admit nothing else, and only
   `RootRect::in_attachment` converts between them. A group's texels are the surface's pixels.
   Content inside a group lands on the device pixels it would land on without the group, and a
-  group is never resampled. A blur's target is aligned so that its downsample texel centres
-  survive a move by whole pixels (`blur_grid_alignment`,
-  `crates/flui-engine/src/filters/blur.rs`).
+  group is never resampled. The texels a blur halves to are counted from the root's origin, so
+  they survive a move by whole pixels (ADR-0506 §3).
 - **Motion.** A filtered subtree under a moving translation is carried in whole device pixels
   (ADR-0425 §3), and a viewport lays out at a whole device pixel of its scroll offset
   (ADR-0425 §6), so a blur over scrolled content reads the same texels on every frame of the
@@ -811,9 +808,9 @@ where a pixel of the output reads the input at another pixel:
   footprint of its content under the filter, read and written whole
   (`filter_closure`). A stage of it that colours transparent pixels adds nothing: outside that
   footprint its input is transparent and its output is one colour, which the damage alone
-  redraws. Whether such a closure can shrink to the damage grown by the kernel's reach
-  depends on the pyramid's grid being the same in a partial frame and a full one, which this
-  record does not claim.
+  redraws. A blur's texels are the same in a partial frame and a full one (ADR-0506 §3), which is
+  what shrinking such a closure to the damage grown by the kernel's reach needs; this record does
+  not claim it.
 - **A filter that holds a tiled blur has the closure of its clips.** Its output at a pixel
   reads its input anywhere, so damage that meets it takes all it writes. `direct_closures`
   gives it `Bounded { reads, writes }` of its scope's reach on the surface, which the chain's
@@ -1433,7 +1430,7 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   and one. In `flui-objects`' harness:
   `a_filter_about_the_box_centre_follows_the_size_and_not_the_offset`.
 - **§6**, in `flui-painting`: `the_linear_bound_covers_the_renderer_reach_at_every_sigma` (a
-  `Decal` blur's `local_reach` against `blur_renderer_reach` over the sigmas the renderer
+  `Decal` blur's `local_reach` against `BlurAxis::reach` over the sigmas the renderer
   takes, and `None` for `Clamp`, `Repeat` and `Mirror`, so a tiled blur given a length fails
   it), `a_composition_sums_the_reach_of_its_stages`, and
   `the_margin_covers_the_drawn_kernel_under_any_turn` (over random turns, even scales and
@@ -1461,7 +1458,7 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   `damage_that_meets_a_tiled_blur_takes_its_clips`, and `patch_damage_covers_diff_damage`
   over random scenes that now hold a `DstIn` group, a tint that colours transparent pixels
   and a tiled blur, each under a clip. In `flui-engine`:
-  `the_renderer_kernel_stays_inside_read_closure` over maps that scale,
+  `a_blurs_reach_stays_inside_its_read_closure` over maps that scale,
   `a_partial_frame_beside_a_tint_matches_a_full_frame` (damage inside and beside a clipped
   tint that colours transparent pixels, the pair option 16 rests on),
   `a_moved_icon_under_a_clamp_blur_leaves_no_smear` (a partial frame against a full one),
