@@ -655,7 +655,7 @@ pub struct Request<P> { /* … */ pub epoch: Option<Epoch> }
 impl<P> Request<P> {
     /// Whether run `run` may answer the request: `stale` for one that names another run. The
     /// one form of the check, for the app's service and `flui run`'s endpoint alike.
-    pub fn check_run(&self, run: Epoch) -> Result<(), ErrorObject>;
+    pub fn check_run(&self, run: Epoch) -> Result<(), Box<ErrorObject>>;
 }
 
 // flui_protocol::launch

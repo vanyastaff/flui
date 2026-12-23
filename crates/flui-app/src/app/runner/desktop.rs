@@ -826,11 +826,11 @@ impl DesktopFrameDriver {
         let presented = presented.expect("BUG: the frame ran when no panic resumed");
 
         // Frame-pacing fallback (ADR-0353). A frame that reached `present()`
-        // needs no bound: the present blocked at vsync or the compositor is
-        // pacing the redraws. A frame that did not present got neither, so
-        // with a ticker still asking for frames nothing would pace the loop;
-        // the deferral bounds it to one pipeline pass per display period, as
-        // a wake deadline rather than a sleep.
+        // needs no bound: the next one waits for the swap chain's room, held
+        // back by the host or in its acquire. A frame that did not present
+        // leaves that room as it was, so with a ticker still asking for frames
+        // nothing would pace the loop; the deferral bounds it to one pipeline
+        // pass per display period, as a wake deadline rather than a sleep.
         let keeps_gate_open = keeps_frame_gate_open(
             ui_runtime.needs_redraw(),
             ui_runtime.scheduler().is_frame_scheduled(),

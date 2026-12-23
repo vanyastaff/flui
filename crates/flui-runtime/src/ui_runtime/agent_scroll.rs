@@ -29,7 +29,6 @@ use flui_protocol::{
     snapshot::Snapshot, tree::ElementId, tree::ElementRef, tree::Node, tree::ReadQuery, tree::Rect,
 };
 use flui_semantics::TreeSnapshot;
-use flui_view::dev_agent::AgentAnswer;
 use rustc_hash::FxHashSet;
 
 use super::agent::{
@@ -39,8 +38,9 @@ use super::agent_gesture::{
     Aimed, Checks, Forms, Readiness, answer, deadline_of, readiness, takes_semantic_path,
 };
 use super::agent_held::{Attempt, AttemptContext, HeldAct, Holding};
-use super::agent_input::{self, Injecting, InjectionId, widen};
+use super::agent_input::{self, widen};
 use super::agent_serve::{Answer, Serve, ServeContext};
+use super::agent_step::{Step, Stepped};
 
 /// The most of a scrollable's descendants one step reads, to find the element under it and to
 /// tell whether its content moved.
@@ -97,13 +97,6 @@ pub(super) struct ScrollSearch {
     observed: Option<JournalSpan>,
 }
 
-/// One step of a search: the injection that turns the wheel, and its answer.
-struct Step {
-    /// `None` when the window's queue refused it, which its answer says.
-    injection: Option<InjectionId>,
-    answer: AgentAnswer<ActOutcome>,
-}
-
 impl ScrollSearch {
     /// One attempt: answer once the element shows under the scrollable or the content stops
     /// moving, and scroll a step otherwise.
@@ -113,28 +106,19 @@ impl ScrollSearch {
         reply: &ReplySender<ActOutcome>,
     ) -> Attempt {
         if let Some(step) = &mut self.stepping {
-            let injection = step.injection;
-            match step.answer.try_take() {
+            match step.poll(ctx) {
                 // The step under way finishes before the next one is sent.
-                None if !ctx.last => return Attempt::Hold,
-                // The deadline passed first. A step not played yet is withdrawn; one under way
-                // has sent its one wheel input at the boundary it started at. Nothing of it goes
-                // out after this, and the window is looked at once more below.
-                None => {
-                    if let Some(injection) = injection {
-                        agent_input::withdraw(ctx.state, injection);
-                    }
-                    self.stepping = None;
+                Stepped::Waiting => return Attempt::Hold,
+                Stepped::Failed(failed) => {
+                    return answer(reply, Err(AgentError::InputFailed(failed)));
                 }
-                Some(Err(failed)) => {
-                    self.stepping = None;
-                    return answer(reply, Err(AgentError::InputFailed(Box::new(failed))));
-                }
-                Some(Ok(stepped)) => {
-                    self.stepping = None;
+                // The deadline passed first: the window is looked at once more below.
+                Stepped::Stopped { .. } => {}
+                Stepped::Played(stepped) => {
                     self.observed = widen(self.observed, stepped.observed);
                 }
             }
+            self.stepping = None;
         }
         let (scrollable, aim) = match readiness(ctx, &self.scrollable, Checks::Attached) {
             Readiness::Ready(Some(scrollable), aim) => (scrollable, aim),
@@ -183,32 +167,7 @@ impl ScrollSearch {
             Ok(script) => script,
             Err(error) => return answer(reply, Err(error)),
         };
-        let lease = ctx.lease;
-        let (step_reply, stepping) = flui_view::__runtime::reply_pair::<ActOutcome>();
-        // A step's answer reports no element handle: the search's own answer does.
-        let step_reply = ReplySender::new(
-            step_reply,
-            ctx.window,
-            agent::issued_of(ctx.state),
-            |_, _| {},
-        );
-        let injecting = Injecting {
-            lease,
-            script,
-            element: Some(scrollable),
-            snapshot: Snapshot::None,
-            before: None,
-            deadline: Some(ctx.deadline),
-        };
-        // Past here only the platform's wake runs, before anything is queued.
-        ctx.if_panics.set(AgentError::Panicked);
-        let injection = ctx
-            .runtime
-            .queue_injection(ctx.state, injecting, step_reply);
-        self.stepping = Some(Step {
-            injection,
-            answer: stepping,
-        });
+        self.stepping = Some(Step::queue(ctx, script, Some(scrollable)));
         self.sent_over = Some(content);
         Attempt::Hold
     }

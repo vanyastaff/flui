@@ -69,6 +69,9 @@ pub use find::Find;
 pub use flui_platform::testing::MemoryStorage;
 /// The connection a scenario for every target is written over (`fn name<C: Connection>`).
 pub use flui_protocol::client::Connection;
+/// What a verb of [`Tester`] takes beside an element: where a swipe goes, and what typing does with
+/// the text a field holds.
+pub use flui_protocol::input::{Direction, TypeMode};
 pub use gesture::Gesture;
 pub use headless::{FRAME, Headless, Observed, Unobserved};
 pub use held_pointer::HeldPointer;

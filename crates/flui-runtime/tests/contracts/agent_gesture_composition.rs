@@ -38,7 +38,7 @@ impl DevAgentHook for Windows {
 }
 
 /// `view` shown in `window`, its agent window and a lease on its input, after its first frames.
-fn shown(
+pub(crate) fn shown(
     window: HeadlessWindow,
     view: &(impl View + Clone + 'static),
 ) -> (HeadlessHost, HeadlessDevAgent, AgentWindow, WindowLease) {
@@ -59,7 +59,7 @@ fn shown(
 }
 
 /// Pumps 16 ms frames until `answer` is answered, at most `frames` of them; the frames it took.
-fn answered<T>(
+pub(crate) fn answered<T>(
     host: &mut HeadlessHost,
     answer: &mut AgentAnswer<T>,
     frames: u32,
@@ -77,7 +77,7 @@ fn named(name: &str) -> Target {
     Target::Locator(Locator::named(name))
 }
 
-fn ask<M: Method<Output = ActOutcome> + WindowMethod>(
+pub(crate) fn ask<M: Method<Output = ActOutcome> + WindowMethod>(
     lease: &WindowLease,
     params: M::Params,
 ) -> AgentAnswer<ActOutcome> {

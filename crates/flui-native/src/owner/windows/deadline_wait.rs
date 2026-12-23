@@ -1,4 +1,5 @@
-//! What the owner's loop waits in: its wake event, a message or its next
+//! What the owner's loop waits in: its wake event, a message, room in the swap
+//! chain of a window whose paint it holds back ([`super::room`]) or its next
 //! deadline, whichever comes first.
 //!
 //! The timeout of `MsgWaitForMultipleObjectsEx` is counted in ticks of the
@@ -15,17 +16,20 @@
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::time::Duration;
 
+use smallvec::SmallVec;
 use windows::Win32::{
     Foundation::{HANDLE, WAIT_EVENT, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    System::SystemServices::MAXIMUM_WAIT_OBJECTS,
     System::Threading::{
         CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CREATE_WAITABLE_TIMER_MANUAL_RESET,
         CreateWaitableTimerExW, INFINITE, SYNCHRONIZATION_SYNCHRONIZE, SetWaitableTimer,
         TIMER_MODIFY_STATE,
     },
     UI::WindowsAndMessaging::{
-        DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_QS_PAINT,
-        PM_QS_POSTMESSAGE, PM_QS_SENDMESSAGE, PM_REMOVE, PeekMessageW, PostQuitMessage,
-        QS_ALLINPUT, QS_INPUT, QUEUE_STATUS_FLAGS, TranslateMessage, WM_QUIT,
+        DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_NOREMOVE,
+        PM_QS_PAINT, PM_QS_POSTMESSAGE, PM_QS_SENDMESSAGE, PM_REMOVE, PeekMessageW,
+        PostQuitMessage, QS_ALLINPUT, QS_INPUT, QS_SENDMESSAGE, QUEUE_STATUS_FLAGS,
+        TranslateMessage, WM_QUIT,
     },
 };
 use windows::core::PCWSTR;
@@ -35,6 +39,9 @@ use windows::core::PCWSTR;
 pub(crate) enum Woken {
     /// The owner's wake event was set.
     Owner,
+    /// The signal of this place among the ones waited on came, and the wait
+    /// took what it gave.
+    Signal(usize),
     /// The thread's queue holds a message.
     Message,
     /// The deadline came.
@@ -72,27 +79,39 @@ impl DeadlineWait {
         Self { timer }
     }
 
-    /// Wait until `wake` is set, a message waits in the thread's queue or
-    /// `deadline` comes; without a deadline, only for the first two. It never
-    /// returns [`Woken::Deadline`] before the timer's due time, but the due
-    /// time is counted on another clock than `Instant`, so the caller asks
-    /// again whether the deadline came.
+    /// Wait until `wake` is set, one of `signals` comes, a message waits in the
+    /// thread's queue or `deadline` comes; without a deadline, only for the
+    /// others. Only the first [`MAX_SIGNALS`] are waited on. It never returns
+    /// [`Woken::Deadline`] before the timer's due time, but the due time is
+    /// counted on another clock than `Instant`, so the caller asks again whether
+    /// the deadline came.
     pub(crate) fn wait(
         &self,
         wake: HANDLE,
+        signals: &[HANDLE],
         deadline: Option<web_time::Instant>,
     ) -> windows::core::Result<Woken> {
         let remaining = deadline
             .map(|deadline| deadline.saturating_duration_since(web_time::Instant::now()))
             // Past already: what waits is looked at without a timer.
             .map(|remaining| (remaining, self.arm(remaining)));
-        match remaining {
-            None => wait_for(&[wake], INFINITE, QS_ALLINPUT),
-            Some((_, Some(timer))) => wait_for(&[wake, timer], INFINITE, QS_ALLINPUT),
-            Some((remaining, None)) => {
-                wait_for(&[wake], timeout_milliseconds(remaining), QS_ALLINPUT)
+        let mut handles = SmallVec::<[HANDLE; 8]>::new();
+        handles.push(wake);
+        handles.extend(signals.iter().take(MAX_SIGNALS).copied());
+        let signals = handles.len() - 1;
+        let timeout = match remaining {
+            None => INFINITE,
+            Some((_, Some(timer))) => {
+                handles.push(timer);
+                INFINITE
             }
-        }
+            Some((remaining, None)) => timeout_milliseconds(remaining),
+        };
+        woken(
+            wait_for(&handles, timeout, QS_ALLINPUT),
+            handles.len(),
+            signals,
+        )
     }
 
     /// Set the timer to fire `remaining` from now, replacing what an earlier
@@ -122,19 +141,15 @@ impl DeadlineWait {
     }
 }
 
-/// Wait for one of `handles` (the wake, then the timer if it is waited on), a
-/// message of the kinds `input` names or the timeout.
-fn wait_for(
-    handles: &[HANDLE],
-    milliseconds: u32,
-    input: QUEUE_STATUS_FLAGS,
-) -> windows::core::Result<Woken> {
+/// The most signals one wait takes: Win32's limit, less the wake, the timer and
+/// the thread's queue.
+const MAX_SIGNALS: usize = MAXIMUM_WAIT_OBJECTS as usize - 3;
+
+/// Wait for one of `handles`, input of the kinds `input` names or the timeout.
+fn wait_for(handles: &[HANDLE], milliseconds: u32, input: QUEUE_STATUS_FLAGS) -> WAIT_EVENT {
     // SAFETY: the caller keeps every handle open for the call. The wait takes
     // no message from the queue and calls no window procedure.
-    let outcome = unsafe {
-        MsgWaitForMultipleObjectsEx(Some(handles), milliseconds, input, MWMO_INPUTAVAILABLE)
-    };
-    woken(outcome, handles.len())
+    unsafe { MsgWaitForMultipleObjectsEx(Some(handles), milliseconds, input, MWMO_INPUTAVAILABLE) }
 }
 
 /// One step of a wait for `signal` inside a call the thread cannot return from
@@ -153,13 +168,13 @@ pub(crate) fn wait_running_messages(signal: HANDLE, timeout: Duration) -> bool {
     if timeout.is_zero() {
         return false;
     }
-    let ended = wait_for(
+    let outcome = wait_for(
         &[signal],
         timeout_milliseconds(timeout),
         QUEUE_STATUS_FLAGS(QS_ALLINPUT.0 & !QS_INPUT.0),
     );
-    match ended {
-        Ok(Woken::Owner) => return true,
+    match woken(outcome, 1, 0) {
+        Ok(Woken::Owner | Woken::Signal(_)) => return true,
         Ok(Woken::Message) => {}
         Ok(Woken::Deadline) => return false,
         Err(error) => {
@@ -187,9 +202,42 @@ pub(crate) fn wait_running_messages(signal: HANDLE, timeout: Duration) -> bool {
     true
 }
 
-/// What `outcome` says of a wait on `handles` handles: the index of the one
-/// that ended it, their number for a message, or the timeout.
-fn woken(outcome: WAIT_EVENT, handles: usize) -> windows::core::Result<Woken> {
+/// Wait at most `timeout` for `signal`, or until another thread sends a message
+/// to this thread's windows, which [`serve_sent_messages`] then handles: this
+/// handles none, so the caller can keep what the wait brought first. Answers
+/// whether `signal` ended it.
+///
+/// A DXGI call on another thread can send a message to the thread its window was
+/// made on and block until it is handled, so a plain wait for what that call
+/// leads to would wait for itself (Microsoft's "DXGI: multithread
+/// considerations").
+pub(crate) fn wait_until_sent_message(signal: HANDLE, timeout: Duration) -> bool {
+    // Messages already waiting end it too, by `MWMO_INPUTAVAILABLE`.
+    wait_for(&[signal], timeout_milliseconds(timeout), QS_SENDMESSAGE) == WAIT_OBJECT_0
+}
+
+/// Handle the messages other threads sent to this thread's windows: their
+/// procedures run, with whatever handler of the application they reach, while a
+/// posted message, input or a timer stays queued for the loop.
+pub(crate) fn serve_sent_messages() {
+    let mut message = MSG::default();
+    // SAFETY: `message` is a live local. The peek calls the procedures of every
+    // sent message waiting and removes nothing else from the queue.
+    let _ = unsafe {
+        PeekMessageW(
+            &raw mut message,
+            None,
+            0,
+            0,
+            PM_NOREMOVE | PM_QS_SENDMESSAGE,
+        )
+    };
+}
+
+/// What `outcome` says of a wait on `handles` handles, of which `signals` follow
+/// the wake and any other is the timer: the index of the one that ended it,
+/// their number for a message, or the timeout.
+fn woken(outcome: WAIT_EVENT, handles: usize, signals: usize) -> windows::core::Result<Woken> {
     if outcome == WAIT_FAILED {
         return Err(windows::core::Error::from_thread());
     }
@@ -198,9 +246,10 @@ fn woken(outcome: WAIT_EVENT, handles: usize) -> windows::core::Result<Woken> {
     }
     match outcome.0.wrapping_sub(WAIT_OBJECT_0.0) as usize {
         0 => Ok(Woken::Owner),
+        index if index <= signals => Ok(Woken::Signal(index - 1)),
         index if index == handles => Ok(Woken::Message),
         index if index < handles => Ok(Woken::Deadline),
-        // An abandoned mutex, which neither handle is.
+        // An abandoned mutex, which no handle is.
         _ => Err(windows::core::Error::new(
             windows::Win32::Foundation::E_UNEXPECTED,
             format!("the message wait ended with {:#x}", outcome.0),
@@ -264,7 +313,9 @@ mod tests {
         let mut late: Vec<Duration> = (0..101)
             .map(|_| {
                 let deadline = web_time::Instant::now() + Duration::from_micros(3_200);
-                let woken = wait.wait(wake.handle(), Some(deadline)).expect("a wait");
+                let woken = wait
+                    .wait(wake.handle(), &[], Some(deadline))
+                    .expect("a wait");
                 assert_eq!(woken, Woken::Deadline);
                 web_time::Instant::now().saturating_duration_since(deadline)
             })
@@ -296,7 +347,7 @@ mod tests {
                 // SAFETY: the event is `wake`'s, live for the call.
                 unsafe { SetEvent(wake.handle()) }.expect("the event is set");
                 assert_eq!(
-                    wait.wait(wake.handle(), deadline).expect("a wait"),
+                    wait.wait(wake.handle(), &[], deadline).expect("a wait"),
                     Woken::Owner,
                     "{kind}, deadline {case}: the wake"
                 );
@@ -306,7 +357,7 @@ mod tests {
                 unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_APP, WPARAM(0), LPARAM(0)) }
                     .expect("a message is posted");
                 assert_eq!(
-                    wait.wait(wake.handle(), deadline).expect("a wait"),
+                    wait.wait(wake.handle(), &[], deadline).expect("a wait"),
                     Woken::Message,
                     "{kind}, deadline {case}: the message"
                 );
@@ -315,7 +366,7 @@ mod tests {
                 // SAFETY: `msg` is a live local the call fills.
                 let _ = unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_NOREMOVE) };
                 assert_eq!(
-                    wait.wait(wake.handle(), deadline).expect("a wait"),
+                    wait.wait(wake.handle(), &[], deadline).expect("a wait"),
                     Woken::Message,
                     "{kind}, deadline {case}: the message seen before"
                 );
@@ -335,14 +386,14 @@ mod tests {
         unsafe { SetEvent(wake.handle()) }.expect("the event is set");
         let soon = web_time::Instant::now() + Duration::from_millis(2);
         assert_eq!(
-            wait.wait(wake.handle(), Some(soon)).expect("a wait"),
+            wait.wait(wake.handle(), &[], Some(soon)).expect("a wait"),
             Woken::Owner
         );
         // The timer fires with nobody waiting on it.
         std::thread::sleep(Duration::from_millis(20));
         let later = web_time::Instant::now() + Duration::from_millis(60);
         assert_eq!(
-            wait.wait(wake.handle(), Some(later)).expect("a wait"),
+            wait.wait(wake.handle(), &[], Some(later)).expect("a wait"),
             Woken::Deadline
         );
         assert!(

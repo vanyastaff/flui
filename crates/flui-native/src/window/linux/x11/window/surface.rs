@@ -85,10 +85,9 @@ fn xcb_display(connection: &X11Connection) -> Result<DisplayHandle<'_>, HandleEr
 }
 
 impl flui_platform::SurfaceTarget for X11Surface {
-    /// X11 has no frame callback to arm: a present is paced by the swap
-    /// chain, and this returns at once. The frame is kept by the number the
-    /// driver gives its present, until the server says when it showed that
-    /// one (`PresentEvents`).
+    /// X11 has no frame callback to arm, and this returns at once. The frame is kept
+    /// by the number the driver gives its present, until the server says when it
+    /// showed that one (`PresentEvents`).
     fn pre_present_notify(
         &self,
         frame: Option<flui_foundation::FrameStamp>,
@@ -99,6 +98,14 @@ impl flui_platform::SurfaceTarget for X11Surface {
         }
         if let Some(presents) = &self.presents {
             presents.presenting(frame, statistics);
+        }
+    }
+
+    /// The window's next frame starts once the server completed enough presents
+    /// that the swap chain takes another (`PresentEvents::has_room`).
+    fn swap_chain_notify(&self, chain: Option<flui_platform::NewSwapChain>) {
+        if let Some(presents) = &self.presents {
+            presents.swap_chain(chain.map(|chain| chain.latency));
         }
     }
 

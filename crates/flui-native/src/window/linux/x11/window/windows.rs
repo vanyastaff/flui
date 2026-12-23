@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use flui_foundation::panic::FirstPanic;
@@ -29,6 +29,7 @@ use crate::host::WindowPositions;
 use crate::host_window::HostWindow;
 use crate::owner::OpenWindowError;
 use crate::owner::OpenWindows;
+use crate::owner::frame_hold::FrameHold;
 use crate::owner::linux::x11::{
     InputTarget, KeyTypist, LoopWindows, PeerHeard, PeerInterest, PeerSelect, PeerWindows,
     WindowRef, WindowScale, X11Connection, X11Loop,
@@ -520,6 +521,7 @@ impl X11Windows {
             presents,
             mapped: Cell::new(false),
             resize_sync: RefCell::default(),
+            room_wait: RefCell::default(),
             native: Cell::new(NativeWindow::Live),
         });
         owner.notices().mark_stale_on_wake(&window.cell);
@@ -833,6 +835,7 @@ impl LoopWindows for X11Windows {
         self.earliest_mode_deadline()
             .into_iter()
             .chain(self.earliest_resize_deadline())
+            .chain(self.earliest_held_frame(Instant::now()))
             .min()
     }
 
@@ -863,9 +866,14 @@ impl LoopWindows for X11Windows {
     }
 
     fn wants_frame(&self) -> bool {
+        let now = Instant::now();
         self.roster
-            .find(|window| window.redraw.load(Ordering::Acquire))
+            .find(|window| window.asked_frame(now) == Some(FrameHold::Free))
             .is_some()
+    }
+
+    fn frame_hold(&self) -> Option<FrameHold> {
+        self.first_frame_hold(Instant::now())
     }
 
     fn redraw_for_deadline(&self) {

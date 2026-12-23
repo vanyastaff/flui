@@ -692,8 +692,7 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
 - The desktop loop places its executor on its raster thread on the Wayland host, in every build
   (`desktop_placement` in `crates/flui-app/src/app/runner/raster_host.rs`), by the run the
   Confirmation records. X11 stays inline until a run on a real X server meets the budget: Xvfb
-  has no vsync, so its pacing could not be judged, and an unmapped window's `Fifo` present may
-  block (`docs/gaps.md`), which on the one raster thread would hold every window's frames.
+  has no vsync, so its pacing could not be judged.
   Windows and macOS stay inline until a run on each meets the budget; the headless host and
   every run of `flui_app::testing` stay inline. No switch chooses the placement.
 - `render_immediate` serves the hot-reload plugin's scene, lent by reference for the length of one

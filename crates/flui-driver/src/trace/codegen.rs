@@ -4,10 +4,11 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use flui_protocol::input::{InputPath, InputPolicy};
+use flui_protocol::input::{InputPath, InputPolicy, TypeMode};
 use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
 use flui_protocol::method::{self, Leaves, Method as _};
 use flui_protocol::verdict::Verdict;
+use flui_protocol::version::{PROTOCOL_VERSION, ProtocolVersion};
 use flui_protocol::wait::{Condition, Expectation, WaitEnd};
 use flui_protocol::wire::Checked;
 use serde_json::Value;
@@ -70,7 +71,8 @@ impl CodegenOptions {
 /// The test sends its input to the app itself unless a recorded command asks for the operating
 /// system's. The header says how many commands went through it in the trace without the test asking
 /// for it, how many prefer it, which go to the app itself with no lane, and how many require it, for
-/// which the test needs a lane.
+/// which the test needs a lane. It also says when the trace is of a protocol this one broke with,
+/// since a command may mean something else now.
 ///
 /// Locators are never resolved to coordinates or handles, so the test finds the elements again.
 /// Nothing a trace holds reaches the test but inside a literal or, escaped, inside a comment, so a
@@ -185,6 +187,19 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
             out,
             "//! {need_lane} of its command(s) require the operating system's input, as the \
              trace's did, so the test needs a lane: attach one with `Driver::with_lane`."
+        );
+    }
+    let recorded_at = &trace.header().protocol;
+    let same_meanings = recorded_at
+        .parse::<ProtocolVersion>()
+        .is_ok_and(|recorded_at| PROTOCOL_VERSION.serves(recorded_at));
+    if !same_meanings {
+        let _ = writeln!(
+            out,
+            "//! The trace was recorded at protocol {}, and a command can mean something else at \
+             {PROTOCOL_VERSION} (`flui_driver::protocol::version::BREAKING`): read the test before \
+             trusting it.",
+            in_comment(recorded_at)
         );
     }
     if !trace.is_complete() {
@@ -633,8 +648,17 @@ fn gesture(method: &str, params: &Value, uses: &mut Uses) -> Option<String> {
         _ if method == method::ElementScrollIntoView::NAME && only(&[]) => {
             "scroll_into_view()".to_owned()
         }
-        _ if method == method::ElementTypeText::NAME && only(&["text"]) => {
-            format!("type_text({:?})", fields.get("text")?.as_str()?)
+        _ if method == method::ElementTypeText::NAME && only(&["text", "mode"]) => {
+            let text = fields.get("text")?.as_str()?;
+            let mode = fields.get("mode").cloned().map(serde_json::from_value);
+            match mode.transpose().ok()?.unwrap_or_default() {
+                TypeMode::Replace => format!("type_text({text:?})"),
+                TypeMode::Insert => {
+                    uses.name("TypeMode");
+                    format!("type_text_with({text:?}, TypeMode::Insert)")
+                }
+                _ => return None,
+            }
         }
         _ if method == method::ElementPressKeys::NAME && only(&["keys"]) => {
             let keys: Vec<String> = fields
