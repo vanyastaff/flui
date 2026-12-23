@@ -156,6 +156,10 @@ where
         View::inspect(self.core.view(), out);
     }
 
+    fn uncompared(&self) -> Option<&'static str> {
+        View::uncompared(self.core.view())
+    }
+
     fn current_key(&self) -> Option<&dyn flui_foundation::ViewKey> {
         // Expose the underlying `&dyn ViewKey`
         // so the reconciler can do semantic `key_eq` on a hash hit and
@@ -353,11 +357,13 @@ where
                 self.behavior.on_view_updated(&self.core, &previous, owner);
             }
             ViewUpdate::Equal { previous } => {
+                owner.build_profiles.skipped(self);
                 self.behavior.on_update(&self.core, owner);
                 let previous = previous.as_deref().unwrap_or(self.core.view());
                 self.behavior.on_view_updated(&self.core, previous, owner);
             }
-            ViewUpdate::Unchanged | ViewUpdate::Mismatch => {}
+            ViewUpdate::Unchanged => owner.build_profiles.skipped(self),
+            ViewUpdate::Mismatch => {}
         }
     }
 

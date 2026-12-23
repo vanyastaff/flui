@@ -357,8 +357,8 @@ fn a_replaced_version_drops_outside_the_pipeline_borrow() {
 
 /// A patch painted and never reported applied holds the only copy of what it
 /// recorded once the annotation it read is replaced. The next paint gives it
-/// up; the annotation drops when the next patch opens, with the pipeline
-/// free.
+/// up; the annotation drops with the next patch the scene applies or releases,
+/// or when one opens, with the pipeline free.
 ///
 /// Red-check: drop the unapplied patch's records inside the paint pass (the
 /// drop finds the pipeline borrowed).

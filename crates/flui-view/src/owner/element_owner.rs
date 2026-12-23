@@ -208,6 +208,9 @@ pub struct ElementOwner<'a> {
     /// node enters and leaves its slab.
     pub(crate) element_counts: &'a super::build_owner::ElementCounts,
 
+    /// Who counts what each view builds, while somebody measures it.
+    pub(crate) build_profiles: &'a super::build_owner::BuildProfiles,
+
     /// The image the tree adopts into between reassembles, and what it did with elements found
     /// behind since (ADR-0394 §2).
     #[cfg(any(flui_dev_reload, feature = "testing"))]

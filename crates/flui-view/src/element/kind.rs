@@ -451,6 +451,14 @@ impl ElementBase for ElementKind {
         self.element().debug_kind()
     }
 
+    fn creation_site(&self) -> flui_foundation::CreationSite {
+        self.element().creation_site()
+    }
+
+    fn uncompared(&self) -> Option<&'static str> {
+        self.element().uncompared()
+    }
+
     fn inspect_view(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         self.element().inspect_view(out);
     }

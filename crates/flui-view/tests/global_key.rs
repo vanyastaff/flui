@@ -13,16 +13,19 @@
 
 use flui_view::LifecycleContext;
 // The duplicate-key fixture runs only where the debug check panics.
+use flui_foundation::{ValueKey, ViewKey};
 #[cfg(debug_assertions)]
 use flui_rendering::{PipelineCell, pipeline::PipelineOwner, protocol::BoxProtocol};
 use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::element::StatefulElement;
 use flui_view::{
-    BuildContext, GlobalKey, IntoView, KeyLookup, StatefulView, StatelessView, View, ViewExt,
-    ViewState,
+    BoxedView, BuildContext, GlobalKey, IntoView, KeyLookup, StatefulView, StatelessView, View,
+    ViewExt, ViewState,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
+
+use crate::first_build::{BuildLog, Keyed, Row, Trees};
 
 // ============================================================================
 // Test fixtures
@@ -569,4 +572,66 @@ fn a_replacement_of_another_type_under_another_parent_takes_the_key() {
         KeyLookup::Mounted(new_id),
         "the key stays with the replacement"
     );
+}
+
+/// A row with a key of its parent's.
+#[derive(Clone)]
+struct Labeled {
+    label: ValueKey<u32>,
+}
+
+impl StatelessView for Labeled {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Row::default().boxed()
+    }
+}
+
+impl View for Labeled {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateless(self)
+    }
+
+    fn key(&self) -> Option<&dyn ViewKey> {
+        Some(&self.label)
+    }
+}
+
+/// A child that another parent took earlier in the frame leaves an empty slot. The children after
+/// it are found by their keys all the same.
+#[test]
+fn the_children_beside_one_that_moved_away_keep_their_elements() {
+    let labeled = |label: u32| {
+        Labeled {
+            label: ValueKey::new(label),
+        }
+        .boxed()
+    };
+    let key = GlobalKey::new();
+    let moves = || {
+        Keyed {
+            key: key.clone(),
+            log: BuildLog::default(),
+        }
+        .boxed()
+    };
+    let row = |children: Vec<BoxedView>| Row { children }.boxed();
+    let mut trees = Trees::new();
+    // The parent that gives the child up stands one level deeper, so it is built last.
+    trees.declare(vec![
+        row(vec![]),
+        row(vec![row(vec![moves(), labeled(1), labeled(2)])]),
+    ]);
+    trees.build();
+    let giver = trees.children(trees.children(trees.root)[1])[0];
+    let before = trees.children(giver);
+
+    trees.declare(vec![
+        row(vec![moves()]),
+        row(vec![row(vec![labeled(2), labeled(1)])]),
+    ]);
+    trees.build();
+
+    assert_eq!(trees.children(trees.children(trees.root)[0]), [before[0]]);
+    assert_eq!(trees.children(giver), [before[2], before[1]]);
+    trees.assert_render_children_follow_slots(giver);
 }

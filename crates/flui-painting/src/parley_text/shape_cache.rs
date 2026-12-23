@@ -41,7 +41,7 @@ use lru::LruCache;
 use parley::Layout;
 use smallvec::SmallVec;
 
-use super::shape::{ParagraphLayout, ParagraphSpec, ShapedSpan, SpanBrush};
+use super::shape::{InkBox, ParagraphLayout, ParagraphSpec, ShapedSpan, SpanBrush};
 use crate::display_list::ShapedParagraph;
 use crate::styling::Color;
 use crate::typography::{TextAlign, TextStyle};
@@ -110,6 +110,10 @@ pub(super) struct Shaping {
     pub(super) content_widths: (f64, f64),
     /// Whether a cluster moves the pen back, once a breaking has asked.
     pub(super) steps_back: Option<bool>,
+    /// The box the kept lines' glyphs ink within, once
+    /// [`ink`](ParagraphLayout::ink) has asked; a breaking makes a new shaping of
+    /// the same glyphs, whose lines are asked again.
+    pub(super) ink: OnceLock<Option<InkBox>>,
 }
 
 /// A shaping the cache keeps, with the paragraph it was first painted as.

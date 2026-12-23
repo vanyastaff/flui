@@ -1,7 +1,7 @@
 # flui
 
 [![crates.io](https://img.shields.io/crates/v/flui-cli.svg)](https://crates.io/crates/flui-cli)
-[![CI](https://github.com/vanyastaff/flui/actions/workflows/ci.yml/badge.svg)](https://github.com/vanyastaff/flui/actions/workflows/ci.yml)
+[![CI](https://github.com/vanyastaff/flui/actions/workflows/ci.yml/badge.svg?branch=main&event=schedule)](https://github.com/vanyastaff/flui/actions/workflows/ci.yml)
 [![MSRV](https://img.shields.io/badge/MSRV-1.100-blue.svg)](https://github.com/vanyastaff/flui/blob/main/crates/flui-cli/Cargo.toml)
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](#license)
 
@@ -95,6 +95,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 | `flui record <file>` | Write the input of an app started with `flui run --agent` to a recording file until Ctrl-C; `--native <dir>` writes its backend streams too. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
+| `flui perf views` | Name the views that build while you use an app started with `flui run --agent`, how often and why. See [What rebuilds, and why](#what-rebuilds-and-why). |
 | `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `flui build android --aab` also makes the app bundle Google Play takes, `flui build windows --msix` an MSIX package, and `flui build linux` an AppImage with `--appimage` and a Flatpak bundle with `--flatpak`. |
 | `flui upload ios` | Hands an `.ipa` to App Store Connect from any host and waits for its verdict. See [Uploading to App Store Connect](#uploading-to-app-store-connect). |
 | `flui test` | `cargo test` over every target, past one that fails, with `--unit`, `--integration`, `--release`, and harness args after `--`. |
@@ -454,6 +455,36 @@ command prints a Markdown table of every record, appends it to `--summary
 cannot be written, never on a frame time:
 a shared machine's frame times move from run to run. The nightly workflow runs
 both on the acceptance application (ADR-0396 §4).
+
+## What rebuilds, and why
+
+`flui perf views` counts what each view of a running app builds, from its start
+until Enter or the end of its standard input, and prints the ones whose builds
+took the longest:
+
+```text
+View           Builds  Skips  Own ms  Why                                  Not compared  Created at
+EditableText        5      0    1.37  parent_update 4, dependency_change 1  controller    src/text_field.rs:308:28
+Notes               4      1    0.54  signal_change 4                      hand_written
+```
+
+- **Builds** and **Skips**: how often it built, and how often its parent handed
+  it an equal view, which built nothing.
+- **Own ms**: the time its builds took, without its children's. Comparing views,
+  `did_update_view` and render objects are in no view's time.
+- **Why**: what asked for the builds: its state, a signal, an inherited value, an
+  animation, or its parent.
+- **Not compared**: what keeps an unchanged view from being skipped when its
+  parent builds. A field's name says that its type has no comparison:
+  `#[derive(ViewValue)]` on the type, or `PartialEq` on the view, gives it one.
+  `hand_written` is a view with its own `impl View`, which overrides
+  `should_skip_rebuild` to be compared, `always_rebuild` one that
+  declines, `enum` an enum without `PartialEq`.
+
+It finds the session as `flui mcp` does and connects as an observer. `--top`
+names more views or fewer (20, at most 64), `--json` prints one `perf.views`
+event, and an agent reads the same from `perf_stop`. A release build of the app
+names no places and no fields.
 
 ## Building
 

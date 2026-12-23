@@ -7,7 +7,7 @@
   content edge, where to snap, the animated layer, text, what layout snaps and the inner edge of a
   border, and §5 for `snap_device_edges` only; [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
   §4 for the kernel and the stored bound under a scale below 1, and §9 for the bits of
-  `RasterKey` only; [ADR-0411](ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md) §3 for
+  `RasterKey` only; [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md) §3 for
   the edge at a content's root and its Consequences bullet on a scale below 1 only. Each clause is
   quoted under "What changes in accepted records".
 - **Related:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) (§6 decides the rounding rule,
@@ -15,7 +15,7 @@
   shape and changes the clauses "What changes in accepted records" quotes);
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) (§4's
   kernel and stored bound and §9's recording key, each changed in one clause);
-  [ADR-0411](ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md) (§3's edge at a
+  [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md) (§3's edge at a
   content's root, changed by §8);
   [ADR-0193](ADR-0193-directional-phase-names.md) (`is_animating()` is run ownership; §2 makes
   its change a notification);
@@ -788,8 +788,8 @@ Changed:
 | ADR-0304 §4 | "Its kernel is how far, in device pixels, the filters in the subtree spread past those bounds once mapped" | Also one device pixel for a content that holds a paragraph, and one for each moving translation on the chain a scope is mapped through, added where the chain is walked (§3) |
 | ADR-0304 §4 | "A stored bound takes the chain above its node at a scale of 1 or more" | A stored bound is kept for both cases, and a chain that scales below 1 reads the one that keeps such a clip whole (§8) |
 | ADR-0304 §9 | "`RasterKey` is the canonical bits (ADR-0098 §4) of the linear part of the chunk's device transform and of the fractional part of its translation; the integer part is applied at replay" | Under `Direct` the bits are the rest frame's, with the grid's variant; the carried whole pixels are applied at replay with the integer part (§3) |
-| ADR-0411 §3 | "at a content's root it is a device pixel at the pipeline's pixel ratio" and "A scale the scene applies above the content is the one case the walk cannot see" | At a content's root it is the edge of the boundary's slot, from the factors the boundaries above it keep (§8) |
-| ADR-0411, Consequences | "Bad, because a scale below 1 that the scene applies above the content […] is not known to a paint." | Removed: the paint knows it through the kept factors (§8) |
+| ADR-0490 §3 | "at a content's root it is a device pixel at the pipeline's pixel ratio" and "A scale the scene applies above the content is the one case the walk cannot see" | At a content's root it is the edge of the boundary's slot, from the factors the boundaries above it keep (§8) |
+| ADR-0490, Consequences | "Bad, because a scale below 1 that the scene applies above the content […] is not known to a paint." | Removed: the paint knows it through the kept factors (§8) |
 
 Made exact:
 
@@ -849,7 +849,7 @@ land before it; one that does never shows its "Until then".
 | **ADR-0425 §6, scroll**: §6 with the layout contexts' `device_pixel_ratio()` and its flag (§5) | It touches layout alone and the seam closes without it | At a fractional ratio a row whose device height is not whole can differ by one device pixel between two frames of a fling or an animated scroll; at a whole ratio no size changes |
 | **ADR-0425 §3, `Carried`**: `Grid::Carried` with its kernel, its key and `NotSnapped::Carried` | It needs glyph quads carried by an affine from their rest placement, and changes only the first and last frame of a scale or rotation | A moving scale or rotation is drawn unsnapped, its text through the affine placement; §7 says how far an edge and a row move at its ends |
 | **ADR-0425 §5, widths**: `StrokeWidth`, `ResolvedBorder` in painting and the first layout readers of a width | No layout reads a width today, and a width made whole in the engine alone opens a strip against an authored inset (§5) | A border's sides can differ by one device pixel at a fractional ratio: a logical pixel is one device pixel on one side and two on the opposite one at 1.5, where `main` draws 1.5 blurred on each. Every edge is sharp and meets a child inset by the authored width |
-| **ADR-0425 §8, a scale below 1**: §8; it closes `docs/gaps.md:793-800` and rewrites ADR-0304 §4 and ADR-0411 as "Changed" lists | It touches stored bounds and the paint walk only, and no pixel of the grid change depends on it | The miss `an_ancestor_scale_below_1_still_loses_the_pixel_a_content_clip_shares` pins |
+| **ADR-0425 §8, a scale below 1**: §8; it closes `docs/gaps.md:793-800` and rewrites ADR-0304 §4 and ADR-0490 as "Changed" lists | It touches stored bounds and the paint walk only, and no pixel of the grid change depends on it | The miss `an_ancestor_scale_below_1_still_loses_the_pixel_a_content_clip_shares` pins |
 | **ADR-0425, layout-driven moves**: `AnimatedPositioned`, `AnimatedAlign` and a hero's flight place their child on the device grid, as §6 does for scrolling; a `RenderFlow` delegate states the motion of a child's matrix | Each is a change of one widget | A box they move can differ by a pixel between frames at a fractional ratio |
 | **ADR-0425, followers**: a follower composed from the carried offsets of its leader's chain | The resolver works below the common ancestor and does not know the device scale above it (`follower.rs:93-178`) | Under a moving leader a follower sits within one device pixel of it and re-snaps each frame |
 | **ADR-0425, texture scopes**: a moving scope that is already a texture (a group opacity, a filter) composited at its fractional offset with linear sampling | It restores sub-pixel motion where it costs no pass; it needs the offscreen path to accept a fractional origin and a readback that tells the two apart | It moves in whole pixels like any other scope |

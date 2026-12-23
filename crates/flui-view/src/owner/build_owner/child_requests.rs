@@ -287,6 +287,7 @@ impl BuildOwner {
                 tree_observer: &mut self.tree_observer,
                 recovered_panics: &mut self.recovered_panics,
                 element_counts: &self.element_counts,
+                build_profiles: &self.build_profiles,
                 #[cfg(any(flui_dev_reload, feature = "testing"))]
                 kept_image: &mut self.kept_image,
                 build_recovered: None,
@@ -304,13 +305,11 @@ impl BuildOwner {
                     pipeline,
                 )
             });
-            match did_work {
-                Some(did_work) => any_service_did_work |= did_work,
-                None => {
-                    failed_host = manager_rc.borrow().host();
-                    break;
-                }
-            }
+            let Some(did_work) = did_work else {
+                failed_host = manager_rc.borrow().host();
+                break;
+            };
+            any_service_did_work |= did_work;
         } // `inline_owner` drops here — all `&mut` borrows released.
 
         // 5. Second build_scope: expand newly-built children's subtrees.

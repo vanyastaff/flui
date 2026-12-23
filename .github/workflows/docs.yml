@@ -2,8 +2,8 @@ name: Docs
 
 # Builds the mdBook site under `book/` and deploys it to GitHub Pages from
 # `main`. Scoped to `book/**`, `src/book.rs` and this file via `paths:`, so it
-# never runs on a PR that doesn't touch the book; `ci.yml`'s main-only
-# `doc-test` job runs the book's samples with every other doctest after any
+# never runs on a PR that doesn't touch the book; the `doc-test` job of
+# `ci.yml`'s full lane runs the book's samples with every other doctest after any
 # change to the facade they compile against.
 #
 # `mdbook test` is not used: it compiles each fence without the workspace's
@@ -73,7 +73,7 @@ jobs:
   # Every `rust` fence in the book compiles against the facade, and the ones
   # not marked `no_run` run: src/book.rs makes each chapter a doctest, and its
   # unit tests refuse an `ignore` fence and a chapter missing from the list.
-  # ci.yml's `doc-test` runs the same doctests on main, where a facade change
+  # The full lane's `doc-test` (ci.yml) runs the same doctests, where a facade change
   # can break a sample without touching the book.
   samples:
     name: samples

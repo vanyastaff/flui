@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-08-10)
 - **Date:** 2026-08-10
-- **Amended:** 2026-11-03 — the value carries a fifth effect, `COMPOSITED_LAYER_UPDATE` (bit `1 << 4`, no paint bit), applied after paint and refused when paint is requested; the application order has five steps; and the same value travels through `LocalRenderInvalidationHandle::request_update` ([ADR-0190](ADR-0190-owner-local-render-invalidation.md)). The decision is unchanged: setters return the impact and the owner applies it once.
+- **Amended:** 2026-11-03 (the value carries a fifth effect, `COMPOSITED_LAYER_UPDATE` (bit `1 << 4`, no paint bit), applied after paint and refused when paint is requested; the application order has five steps; and the same value travels through `LocalRenderInvalidationHandle::request_update` ([ADR-0190](ADR-0190-owner-local-render-invalidation.md)). The decision is unchanged: setters return the impact and the owner applies it once)
 - **Revised:** 2026-12-23 (§4: the first build creates the render object and runs no update, [ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md); an update of an element that owns none is a no-op)
 - **Issue:** [#534 — Make render-view updates return explicit invalidation impact](https://github.com/vanyastaff/flui/issues/534)
 

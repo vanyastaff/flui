@@ -192,6 +192,10 @@ impl View for LayoutBuilder {
     fn should_skip_rebuild(&self, previous: &Self) -> bool {
         Rc::ptr_eq(&self.builder, &previous.builder)
     }
+
+    fn uncompared(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// `LayoutBuilder` uses a custom behavior, so it needs its own

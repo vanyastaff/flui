@@ -271,6 +271,14 @@ fn a_failed_resident_that_panics_when_dropped_leaves_its_index_to_the_error_view
             panic!("one failed resident, one record: {records:?}");
         };
         assert_eq!(record.hook, LifecycleHook::Update);
+
+        fails.set(false);
+        list.show(&delegate());
+
+        let healed = list.residents();
+        assert_eq!(healed.len(), 3, "the error view left as the item came back");
+        assert_ne!(healed[FAILING].2, TypeId::of::<ErrorView>());
+        assert!(list.owner.take_recovered_panics().is_empty());
     }
 }
 

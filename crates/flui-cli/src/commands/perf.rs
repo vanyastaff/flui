@@ -9,9 +9,13 @@
 //! written.
 
 mod record;
+mod span;
 mod trend;
+mod views;
 
 pub(crate) use record::{RecordArgs, execute_record};
+pub(crate) use span::SpanTarget;
+pub(crate) use views::{ViewsArgs, execute_views};
 
 use std::fmt::Write as _;
 use std::fs;

@@ -2,7 +2,7 @@
 # counts, not timings.
 
 [key_in_a_short_field]
-allocated_bytes = 235224
+allocated_bytes = 235288
 allocations = 826
 builds_run = 32
 damage_full = 0
@@ -17,6 +17,7 @@ layers_reused = 0
 layout_passes = 8
 layout_roots = 8
 nodes_laid_out = 8
+nodes_measured = 0
 nodes_painted = 144
 paragraphs_shaped = 8
 reallocations = 266

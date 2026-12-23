@@ -11,7 +11,7 @@ use flui_objects::RenderSizedBox;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 
-use super::{ReconcileSource, SparseChildren, item_exists};
+use super::{FindIndexByKeyRef, ReconcileOutcome, ReconcileSource, SparseChildren, item_exists};
 use crate::view::{RenderView, View, ViewExt};
 use crate::{BoxedView, owner::BuildOwner, tree::ElementTree};
 
@@ -266,6 +266,80 @@ fn a_keyed_resident_moves_onto_the_index_of_a_carried_over_one() {
     assert_eq!(index_of(&fx, keyed), Some(1));
 }
 
+/// An item equal to the one it follows, whose update leaves its element clean.
+#[derive(Clone)]
+struct EqualBox {
+    key: ValueKey<u32>,
+}
+
+impl RenderView for EqualBox {
+    type Protocol = flui_rendering::protocol::BoxProtocol;
+    type RenderObject = RenderSizedBox;
+    fn create_render_object(&self, _ctx: &crate::RenderObjectContext<'_>) -> Self::RenderObject {
+        RenderSizedBox::new(Some(10.0), Some(10.0))
+    }
+    fn update_render_object(
+        &self,
+        _ctx: &crate::RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> flui_rendering::RenderUpdateImpact {
+        flui_rendering::RenderUpdateImpact::NONE
+    }
+}
+
+impl View for EqualBox {
+    fn create_element(self: Rc<Self>) -> crate::element::ElementKind {
+        crate::element::ElementKind::render_variable(self)
+    }
+    fn key(&self) -> Option<&dyn ViewKey> {
+        Some(&self.key)
+    }
+    fn should_skip_rebuild(&self, _previous: &Self) -> bool {
+        true
+    }
+}
+
+/// The sliver is laid out again after a reconcile that did something: one that
+/// moved or evicted a resident, and not one that found every resident in its
+/// place with an equal view.
+fn a_reconcile_reports_what_changes_the_layout() {
+    let mut fx = fixture();
+    let before = [(4, 1), (5, 2)].map(|(index, id)| {
+        let key = ValueKey::new(id);
+        let child = ensure_at(&mut fx, index, &EqualBox { key }.boxed());
+        fx.owner.build_alone(&mut fx.tree, child);
+        child
+    });
+    let mut reconciles_to = |shown: &[(usize, u32)]| {
+        let builder = |index: usize| {
+            let &(_, id) = shown.iter().find(|(at, _)| *at == index)?;
+            let key = ValueKey::new(id);
+            Some(EqualBox { key }.boxed())
+        };
+        let find = |key: &dyn ViewKey| {
+            let mut shown = shown.iter();
+            shown
+                .find(|(_, id)| key.key_eq(&ValueKey::new(*id)))
+                .map(|(index, _)| *index)
+        };
+        let did_work = reconcile_from(&mut fx, None, &builder, Some(&find)).did_work;
+        let residents: Vec<_> = (0..10)
+            .filter_map(|index| Some((index, fx.sparse.get(index)?)))
+            .collect();
+        (did_work, residents)
+    };
+
+    assert_eq!(
+        reconciles_to(&[(4, 1), (5, 2)]),
+        (false, vec![(4, before[0]), (5, before[1])])
+    );
+    assert_eq!(
+        reconciles_to(&[(5, 1), (6, 2)]),
+        (true, vec![(5, before[0]), (6, before[1])])
+    );
+    assert_eq!(reconciles_to(&[(5, 1)]), (true, vec![(5, before[0])]));
+}
+
 /// A view no element can be made from.
 #[derive(Clone)]
 struct Unmountable;
@@ -361,13 +435,13 @@ fn reconcile_from(
     fx: &mut Fixture,
     kept_index: Option<usize>,
     builder: &dyn Fn(usize) -> Option<BoxedView>,
-    find: Option<&dyn Fn(&dyn ViewKey) -> Option<usize>>,
-) {
+    find: Option<FindIndexByKeyRef<'_>>,
+) -> ReconcileOutcome {
     let mut element_owner = fx.owner.element_owner_mut();
     let kept = fx
         .sparse
         .kept_outside_band(kept_index, &fx.tree, &element_owner);
-    let _outcome = fx.sparse.reconcile(
+    fx.sparse.reconcile(
         ReconcileSource {
             builder,
             find_index_by_key: find,
@@ -379,7 +453,7 @@ fn reconcile_from(
         &mut fx.tree,
         &mut element_owner,
         &fx.pipeline,
-    );
+    )
 }
 
 /// The keyless resident at the render object's kept index is reconciled
@@ -483,6 +557,10 @@ fn sparse_reconcile_containment_matrix() {
             (
                 "a_reconcile_that_stops_has_moved_every_survivor",
                 a_reconcile_that_stops_has_moved_every_survivor as fn(),
+            ),
+            (
+                "a_reconcile_reports_what_changes_the_layout",
+                a_reconcile_reports_what_changes_the_layout as fn(),
             ),
             (
                 "a_panicking_builder_counts_as_present_for_that_index_only",

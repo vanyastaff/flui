@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [replace_one_of_3000_equal_rows]
-allocated_bytes = 1444213
-allocations = 3153
+allocated_bytes = 1444285
+allocations = 3155
 builds_run = 24
 damage_full = 0
 damage_rects = 1
@@ -19,6 +19,7 @@ layers_reused = 30
 layout_passes = 1
 layout_roots = 1
 nodes_laid_out = 4
+nodes_measured = 0
 nodes_painted = 64
 paragraphs_shaped = 1
 reallocations = 20

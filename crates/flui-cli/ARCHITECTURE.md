@@ -744,10 +744,13 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   devices being known only once its rows are), then `index.json`. The part
   files are written whichever way the recording ended, so a cut-off one keeps
   its native rows as well.
-- **Perf.** `flui perf record` (`commands::perf::record`) connects as an
-  observer too, starts a `perf.start` span on the window, and asks
-  `perf.stop` once its standard input gives a line or ends; the report goes,
+- **Perf.** `flui perf record` (`commands::perf::record`) and `flui perf views`
+  (`commands::perf::views`) connect as an observer too, start a `perf.start` span on
+  the window, and ask `perf.stop` once their standard input gives a line or ends
+  (`commands::perf::span`). `record` asks for no views, and the report goes,
   unchanged, into one `FrameTimes` line appended to the records file.
+  `views` prints the views that built, one line per type and place of creation, or
+  with `--json` one `perf.views` event.
   `flui perf trend` (`commands::perf::trend`) reads such files and judges each
   record's 90th-percentile frame time against the 95th percentile of the same
   scenario's and platform's last 30 earlier runs (ADR-0396 §4). It reads no

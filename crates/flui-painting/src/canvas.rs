@@ -10,6 +10,8 @@
 //! - `clipping`  — clip_rect/clip_rrect/clip_rsuperellipse/clip_path.
 //! - `drawing`   — the `draw_*` methods, one per `DrawOp` variant.
 //! - `scoped`    — `with_*` helpers that pair a `save` with its `restore`.
+//! - `recording`: [`RecordingCanvas`], which lends a painter a canvas and keeps what it draws.
+//! - `measuring`: [`MeasuringCanvas`], which lends one and keeps only how far the drawing reaches.
 
 use std::cell::Cell;
 use std::hash::{BuildHasher, Hash, Hasher};
@@ -27,10 +29,16 @@ use crate::paint::Shader;
 
 mod clipping;
 mod drawing;
+mod measuring;
+mod recording;
 mod scoped;
 mod state;
 mod transform;
 
+use measuring::Mode;
+pub(crate) use measuring::Outline;
+pub use measuring::{Measured, MeasuringCanvas};
+pub use recording::{Recorded, RecordingCanvas};
 pub(crate) use state::CanvasState;
 
 /// Records drawing commands into a [`DisplayList`]; `flui-engine` replays
@@ -53,7 +61,7 @@ pub(crate) use state::CanvasState;
 /// let display_list = canvas.finish();
 /// assert_eq!(display_list.len(), 3);
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Canvas {
     /// Commands being recorded.
     pub(crate) display_list: DisplayList,
@@ -88,9 +96,23 @@ pub struct Canvas {
     /// recording interns more than [`PAINT_INDEX_THRESHOLD`] distinct paints.
     pub(crate) paint_index: Option<PaintIndex>,
 
-    /// Whether the recording being made set the canvas transform outright or
-    /// read where the canvas is: see [`Canvas::placement_used`].
-    pub(crate) placement_used: Cell<bool>,
+    /// Whether a draw is recorded or only measured. A [`MeasuringCanvas`] sets it as it lends
+    /// the canvas, and every start of a recording of the painter's own
+    /// ([`Canvas::take_recording`], [`Canvas::reset`]) sets it back to draw.
+    mode: Mode,
+
+    /// Whether the recording being made is a lent one ([`Canvas::lend_at`]) that a start at
+    /// another origin would have made the same, moved: its painter neither set the transform
+    /// outright nor read where the canvas is or what is on it.
+    moves_with_start: Cell<bool>,
+
+    /// Whether the recording being made is a lent one whose painter has not read back the commands
+    /// it drew.
+    drawn_blind: Cell<bool>,
+
+    /// Whether a draw of the recording may have recorded nothing, which a canvas that only
+    /// measures does not find out ([`Self::draw_or_measure_in_doubt`]).
+    count_in_doubt: bool,
 }
 
 /// Maximum distinct paint count scanned directly in `paint_pool` before
@@ -109,7 +131,7 @@ const KEPT_SAVES: usize = 32;
 
 /// SipHash-seeded bucket index into [`Canvas::paint_pool`] for paint-heavy
 /// recordings (`> PAINT_INDEX_THRESHOLD` distinct paints).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 #[expect(
     clippy::disallowed_types,
     reason = "interns Paint values an application or its content supplies, so the bucket table keeps SipHash's random seed against chosen collisions"
@@ -151,7 +173,7 @@ impl PaintIndex {
     }
 }
 /// A paint of the canvas's pool and the list's verdict on it.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct InternedPaint {
     paint: Arc<Paint>,
     verdict: PaintVerdict,
@@ -169,7 +191,10 @@ impl Canvas {
             paint_pool: SmallVec::new(),
             last_paint_index: 0,
             paint_index: None,
-            placement_used: Cell::new(false),
+            mode: Mode::Draws,
+            moves_with_start: Cell::new(false),
+            drawn_blind: Cell::new(false),
+            count_in_doubt: false,
         }
     }
 
@@ -300,9 +325,19 @@ impl Canvas {
     pub fn take_recording(&mut self) -> DisplayList {
         self.report_finished();
         let recording = std::mem::take(&mut self.display_list);
+        self.start_anew();
+        recording
+    }
+
+    /// Leaves everything but the list as a new recording starts with it. No caller's code runs:
+    /// a paint and the shader in it are the framework's own data.
+    fn start_anew(&mut self) {
         self.transform = Matrix4::identity();
         self.transform_refusal = None;
-        self.placement_used.set(false);
+        self.mode = Mode::Draws;
+        self.moves_with_start.set(false);
+        self.drawn_blind.set(false);
+        self.count_in_doubt = false;
         self.save_stack.clear();
         self.paint_pool
             .retain(|interned| interned.paint.shader.is_none());
@@ -318,16 +353,48 @@ impl Canvas {
         if self.save_stack.capacity() > KEPT_SAVES {
             self.save_stack = Vec::new();
         }
-        recording
+    }
+
+    /// Starts the recording a lender lends its painter, at `origin`.
+    fn lend_at(&mut self, origin: Offset, mode: Mode) -> &mut Self {
+        if origin != Offset::ZERO {
+            self.translate(origin.dx, origin.dy);
+        }
+        self.mode = mode;
+        self.moves_with_start.set(true);
+        self.drawn_blind.set(true);
+        self
+    }
+
+    /// The list recorded so far, for a painter to read. It lies where the canvas is, and on a
+    /// canvas that only measures it lacks the commands it left unbuilt, so what the painter makes
+    /// of it neither moves with the canvas ([`Recorded::moves_with_start`]) nor is what a measure
+    /// answers for ([`Recorded::drawn_blind`]).
+    fn read_back(&self) -> &DisplayList {
+        self.moves_with_start.set(false);
+        self.drawn_blind.set(false);
+        &self.display_list
+    }
+
+    /// Before an answer that counts what is drawn: where a draw may have recorded nothing, what
+    /// a canvas that only measures answers is not what a drawing does, so the painter is one
+    /// that read back. A canvas that draws tells of it too, or a paint would say of the painter
+    /// that a measure answers for it.
+    fn tell_of_doubt(&self) {
+        if self.count_in_doubt {
+            self.drawn_blind.set(false);
+        }
     }
 
     /// Gives the canvas `buffer`'s room for its next recording: a list a
     /// scene let go of is recorded into again instead of a new one growing
     /// from nothing. It takes the buffer only while it has recorded nothing
-    /// (no command, no refused op) and holds less room; otherwise `buffer`
-    /// drops.
+    /// (no command, no refused op, no measured extent) and holds less room;
+    /// otherwise `buffer` drops.
     pub fn record_into(&mut self, mut buffer: DisplayList) {
-        let untouched = self.display_list.is_empty() && self.display_list.refused().is_empty();
+        let untouched = self.display_list.is_empty()
+            && self.display_list.refused().is_empty()
+            && self.display_list.damage_extent().is_none();
         if untouched && self.display_list.room() < buffer.room() {
             buffer.clear();
             self.display_list = buffer;
@@ -371,8 +438,11 @@ impl Canvas {
 
     /// Returns a reference to the inner display list without consuming
     /// the canvas.
+    ///
+    /// A render object out of view may be painted only to learn how far it draws: the list
+    /// then lacks the texts it drew, though [`Self::len`] and [`Self::bounds`] count them.
     pub fn display_list(&self) -> &DisplayList {
-        &self.display_list
+        self.read_back()
     }
 
     /// Resets the canvas to its initial state, clearing all commands and
@@ -389,7 +459,10 @@ impl Canvas {
         self.last_paint_index = 0;
         self.transform = Matrix4::identity();
         self.transform_refusal = None;
-        self.placement_used.set(false);
+        self.mode = Mode::Draws;
+        self.moves_with_start.set(false);
+        self.drawn_blind.set(false);
+        self.count_in_doubt = false;
         self.save_stack.clear();
         drop(paint_index);
         drop(paints);
@@ -407,27 +480,30 @@ impl Canvas {
         (self.paint_pool.capacity(), self.save_stack.capacity())
     }
 
-    /// Returns `true` if no drawing commands have been recorded.
+    /// Whether nothing was drawn or clipped so far.
     #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.display_list.is_empty()
+        self.len() == 0
     }
 
-    /// Returns the number of recorded drawing commands.
+    /// The number of drawing commands recorded so far, the ones a canvas that only measures left
+    /// unbuilt included.
     #[inline]
     #[must_use]
     pub fn len(&self) -> usize {
-        self.display_list.len()
+        self.tell_of_doubt();
+        self.draws()
     }
 
     /// The union of every recorded command that contributes bounds, or
-    /// `None` when none has yet. They lie where the canvas is, so reading them
-    /// counts as [`Self::placement_used`].
+    /// `None` when none has yet. It lies where the canvas is, so what is drawn by it does not
+    /// move with the canvas ([`Recorded::moves_with_start`]).
     #[inline]
     #[must_use]
     pub fn bounds(&self) -> Option<Rect<f64>> {
-        self.placement_used.set(true);
+        self.moves_with_start.set(false);
+        self.tell_of_doubt();
         self.display_list.bounds()
     }
 }
@@ -444,7 +520,7 @@ impl Default for Canvas {
 /// to work with Canvas.
 impl AsRef<DisplayList> for Canvas {
     fn as_ref(&self) -> &DisplayList {
-        &self.display_list
+        self.read_back()
     }
 }
 

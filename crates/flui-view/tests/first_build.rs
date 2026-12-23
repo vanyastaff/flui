@@ -6,18 +6,20 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use flui_foundation::geometry::Offset;
 use flui_foundation::{ElementId, RebuildReasons, RenderId, ViewKey};
 use flui_objects::RenderSizedBox;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::SliverConstraints;
 use flui_rendering::delegates::{SliverGridDelegate, SliverGridLayout};
+use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
 use flui_view::element::SliverGrid;
 use flui_view::{
-    BoxedView, BuildContext, GlobalKey, IntoView, LifecycleContext, RebuildHandle, RebuildReason,
-    RenderView, StatefulView, StatelessView, View, ViewExt, ViewState,
+    BoxedView, BuildContext, GlobalKey, IntoView, LifecycleContext, ParentDataView, RebuildHandle,
+    RebuildReason, RenderView, StatefulView, StatelessView, View, ViewExt, ViewState,
 };
 
 /// The names of the views built so far, in order.
@@ -418,6 +420,49 @@ fn named(name: &'static str, log: &BuildLog, child: impl ViewExt) -> BoxedView {
     .boxed()
 }
 
+/// Places the render object below it at `x`.
+#[derive(Clone)]
+struct PlacedAt {
+    x: f64,
+    child: BoxedView,
+}
+
+impl ParentDataView for PlacedAt {
+    type ParentData = BoxParentData;
+
+    fn child(&self) -> &BoxedView {
+        &self.child
+    }
+
+    fn create_parent_data(&self) -> BoxParentData {
+        BoxParentData::new(Offset::new(self.x, 0.0))
+    }
+
+    fn apply_parent_data(&self, _parent_data: &mut BoxParentData) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+}
+
+flui_view::impl_parent_data_view!(PlacedAt);
+
+/// Of two views that place one render object the nearer one does.
+#[test]
+fn a_render_object_takes_the_parent_data_of_the_nearest_view() {
+    let placed_at = |x: f64, child: BoxedView| PlacedAt { x, child }.boxed();
+    let mut trees = Trees::new();
+    trees.declare(vec![placed_at(1.0, placed_at(2.0, Row::default().boxed()))]);
+    trees.build();
+
+    let [render_id] = trees.render_children(trees.root)[..] else {
+        panic!("one render object below the root");
+    };
+    let offset = trees.pipeline.with(|pipeline| {
+        let node = pipeline.render_tree().get(render_id)?;
+        Some(node.parent_data()?.downcast_ref::<BoxParentData>()?.offset)
+    });
+    assert_eq!(offset, Some(Offset::new(2.0, 0.0)));
+}
+
 /// A grid delegate that counts how often the render object compares it with the one it holds.
 #[derive(Debug)]
 struct CountsComparisons(Rc<Cell<u32>>);
@@ -643,11 +688,15 @@ fn an_error_view_that_fails_too_leaves_its_place_to_the_child() {
             .boxed()
         },
     ];
-    let children: [fn(Rc<Cell<bool>>) -> BoxedView; 2] = [fails_to_start, fails_to_mount];
-    for (error_view, child) in builders
+    for (error_view, as_it_mounts) in builders
         .into_iter()
-        .flat_map(|builder| children.map(|child| (builder, child)))
+        .flat_map(|builder| [(builder, false), (builder, true)])
     {
+        let child = if as_it_mounts {
+            fails_to_mount
+        } else {
+            fails_to_start
+        };
         let mut trees = Trees::new();
         trees.owner.capabilities_mut().error_view_builder = Some(error_view);
         let elements = trees.tree.len();
@@ -868,18 +917,18 @@ impl View for Switches {
     }
 }
 
-/// A component under a `GlobalKey` that shows a [`Row`], and once `grows` is
+/// A component under a `GlobalKey` that shows a [`Row`], and once `grown` is
 /// set raises the value of `channel` and shows a component over one instead.
 #[derive(Clone)]
 struct Grows {
     key: GlobalKey<Self>,
     channel: Rc<Channel>,
-    grows: Rc<Cell<bool>>,
+    grown: Rc<Cell<bool>>,
 }
 
 impl StatelessView for Grows {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        if self.grows.get() {
+        if self.grown.get() {
             self.channel.raise();
             FailsToMount {
                 fails: Rc::default(),
@@ -911,11 +960,11 @@ impl View for Grows {
 fn a_child_mounted_before_its_parent_moved_is_built_where_the_parent_went() {
     let log = BuildLog::default();
     let channel = Rc::new(Channel::default());
-    let grows = Rc::new(Cell::new(false));
+    let grown = Rc::new(Cell::new(false));
     let moves = Grows {
         key: GlobalKey::new(),
         channel: Rc::clone(&channel),
-        grows: Rc::clone(&grows),
+        grown: Rc::clone(&grown),
     }
     .boxed();
     let switches = |first: BoxedView, then: BoxedView| Switches {
@@ -933,7 +982,7 @@ fn a_child_mounted_before_its_parent_moved_is_built_where_the_parent_went() {
     trees.build();
     let moved = trees.children(trees.children(trees.root)[0])[0];
 
-    grows.set(true);
+    grown.set(true);
     trees.tree.mark_needs_build(moved);
     trees
         .owner

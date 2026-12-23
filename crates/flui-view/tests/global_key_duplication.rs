@@ -44,6 +44,8 @@ use flui_view::{
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::first_build::{Row, Trees};
+
 // ============================================================================
 // Fixtures — mirrors `global_key.rs`'s, kept local so the two files can
 // evolve independently.
@@ -483,3 +485,54 @@ pub(crate) fn two_parents_declaring_one_key_in_one_frame_are_reported() {
 // ============================================================================
 // Case 11 — the key appears twice under the SAME parent
 // ============================================================================
+
+/// A leaf of another type than [`Keyed`] that carries a key of the same kind.
+#[derive(Clone)]
+struct KeyedLeaf {
+    key: GlobalKey<KeyedState>,
+}
+
+impl StatelessView for KeyedLeaf {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Leaf.boxed()
+    }
+}
+
+impl View for KeyedLeaf {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateless(self)
+    }
+
+    fn key(&self) -> Option<&dyn ViewKey> {
+        Some(&self.key)
+    }
+}
+
+/// A parent that keeps its keyed child in place declares the key in that frame as much as a parent
+/// that mounts another child under it.
+#[test]
+fn a_key_kept_in_place_and_mounted_elsewhere_is_reported() {
+    let key = GlobalKey::new();
+    let keyed = || {
+        Keyed {
+            key: key.clone(),
+            tag: 1,
+        }
+        .boxed()
+    };
+    let row = |children: Vec<BoxedView>| Row { children }.boxed();
+    let mut trees = Trees::new();
+    trees.declare(vec![row(vec![keyed()]), row(vec![])]);
+    trees.build();
+    trees.owner.finalize_tree(&mut trees.tree);
+    assert!(trees.owner.take_global_key_diagnostics().is_empty());
+
+    let other = KeyedLeaf { key: key.clone() }.boxed();
+    trees.declare(vec![row(vec![keyed()]), row(vec![other])]);
+    trees.build();
+    trees.owner.finalize_tree(&mut trees.tree);
+
+    let reports = trees.owner.take_global_key_diagnostics();
+    assert_eq!(reports.len(), 1, "one key, two parents: {reports:?}");
+    assert_ne!(reports[0].first_parent, reports[0].second_parent);
+}
