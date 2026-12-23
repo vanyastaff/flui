@@ -113,18 +113,13 @@ pub fn give_keyboard(live: &LiveDesktop, driver: &mut Driver, identifier: &str) 
     let window = unsafe {
         let window = FindWindowW(None, windows::core::w!("flui-driver scenario"))
             .expect("the scenario app's window");
-        if std::env::var_os("FLUI_DIAG_NO_ASK").is_none() {
-            say("asks for the front");
-            let _ = SetForegroundWindow(window);
-        }
+        let _ = SetForegroundWindow(window);
         window
     };
     if comes_to_the_front(window, Duration::from_millis(500)).is_ok() {
         return;
     }
-    say("presses");
     press_title(live, window);
-    say("pressed");
     if let Err(front) = comes_to_the_front(window, Duration::from_secs(5)) {
         panic!("Windows leaves another window in front: {front:?}");
     }
@@ -707,16 +702,4 @@ fn foreign_mouse_move(_live: &LiveDesktop) {
     // SAFETY: one fully initialized INPUT and its size.
     let sent = unsafe { SendInput(&[input], i32::try_from(size_of::<INPUT>()).expect("small")) };
     assert_eq!(sent, 1, "the foreign move went out");
-}
-
-fn say(what: &str) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() % 3_600_000);
-    eprintln!(
-        "[diag {:02}:{:02}.{:03}] test {what}",
-        now / 60_000,
-        now / 1000 % 60,
-        now % 1000
-    );
 }

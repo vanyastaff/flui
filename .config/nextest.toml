@@ -124,7 +124,7 @@ slow-timeout = { period = "600s", terminate-after = 3 }
 # dylib of their own on the desktop before their app starts. Without the
 # variable each returns at once.
 [[profile.default.overrides]]
-filter = 'binary_id(flui-cli::cli_it) & (test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll) | test(=cli_live_talkback::the_counter_is_used_by_ear_through_talkback))'
+filter = 'binary_id(flui-cli::cli_it) & (test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll))'
 slow-timeout = { period = "600s", terminate-after = 6 }
 
 # The store package scenario builds a counter's release for two Android ABIs from

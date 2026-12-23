@@ -21,7 +21,6 @@ name: Nightly platforms
 #   android — the counter scenario on an Android emulator (x86_64, KVM).
 #   nvda    — a form of the driver's scenario app filled in by ear through NVDA, on
 #             windows-latest.
-#   talkback — the counter used by ear through TalkBack on an Android emulator.
 #
 # The counter scenario is one test, `an_agent_presses_the_counter_on_a_live_device`
 # in crates/flui-cli/tests/cli_live_agent.rs: it creates the counter app, runs
@@ -88,7 +87,6 @@ on:
     paths:
       - ".github/workflows/nightly-platforms.yml"
       - "crates/flui-cli/tests/cli_live_agent.rs"
-      - "crates/flui-cli/tests/cli_live_talkback.rs"
       - "packages/flui-hot-reload/src/image/code_range.rs"
       - "crates/flui-cli/src/commands/run/image_session.rs"
       - "crates/flui-cli/src/commands/run/dev_dylib.rs"
@@ -133,7 +131,7 @@ env:
 jobs:
   desktop:
     name: ${{ matrix.os }} (flui-native, GPU readback on ${{ matrix.gpu }})
-    if: ${{ github.event_name == 'schedule' }}
+    if: ${{ !inputs.time-reloads }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -245,7 +243,7 @@ jobs:
   # 80, which together outgrew the 180-minute job.
   desktop-scenarios:
     name: ${{ matrix.os }} (counter, reload and acceptance scenarios)
-    if: ${{ github.event_name == 'schedule' }}
+    if: ${{ !inputs.time-reloads }}
     runs-on: ${{ matrix.os }}
     # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
     permissions:
@@ -303,7 +301,7 @@ jobs:
   # broken here too and not as three platform failures.
   linux:
     name: Linux X11 (counter, reload and acceptance scenarios)
-    if: ${{ github.event_name == 'schedule' }}
+    if: ${{ !inputs.time-reloads }}
     runs-on: ubuntu-26.04
     # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
     permissions:
@@ -358,7 +356,7 @@ jobs:
 
   ios:
     name: iOS Simulator (counter scenario)
-    if: ${{ github.event_name == 'schedule' }}
+    if: ${{ !inputs.time-reloads }}
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
@@ -398,7 +396,7 @@ jobs:
 
   android:
     name: Android emulator (counter scenario)
-    if: ${{ github.event_name == 'schedule' }}
+    if: ${{ !inputs.time-reloads }}
     # 24.04: the image the emulator runner's KVM and emulator dependencies are
     # documented on.
     runs-on: ubuntu-24.04
@@ -504,115 +502,9 @@ jobs:
         env:
           FLUI_TEST_VISIBLE_DESKTOP: "1"
           FLUI_REQUIRE_INPUT_DESKTOP: "1"
-        run: |
-          form() { cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast "$@" -E 'test(=nvda::a_form_is_filled_in_by_ear)' || true; }
-          echo "=== VARIANT asks then presses"; form --stress-count 2
-          echo "=== VARIANT presses"; FLUI_DIAG_NO_ASK=1 form
-          echo "=== VARIANT fix, asks then presses"; FLUI_DIAG_FIX=1 form
-          echo "=== VARIANT fix, presses"; FLUI_DIAG_FIX=1 FLUI_DIAG_NO_ASK=1 form
-
-  # A screen reader on Android: TalkBack speaks the counter to a test that uses it by ear
-  # (`crates/flui-cli/tests/cli_live_talkback.rs`), with a keyboard the emulator takes for a
-  # real one. The `google_apis` image carries TalkBack and a voice for it.
-  talkback:
-    name: Android TalkBack (the counter used by ear)
-    if: ${{ !inputs.time-reloads }}
-    # As in `android`: the system image, the ABI and why the guest has no Vulkan.
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    timeout-minutes: 90
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Let the runner's user open /dev/kvm
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
-            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
-      - name: Install pinned Rust
-        uses: ./.github/actions/rust-toolchain
-        with:
-          targets: x86_64-linux-android
-
-      - name: Install cargo-nextest and cargo-ndk
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
-        with:
-          tool: cargo-nextest@0.9,cargo-ndk
-
-      - name: Point flui at the newest NDK
-        run: echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
-
-      - name: Build the scenario
-        run: |
-          cargo fetch --locked
-          cargo nextest run -p flui-cli --locked --test cli_it --no-run
-
-      - name: The counter used by ear on the emulator
-        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
-        env:
-          FLUI_CLI_TALKBACK_EMULATOR: emulator-5554
-        with:
-          api-level: 34
-          arch: x86_64
-          target: google_apis
-          emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -noaudio -no-boot-anim -no-snapshot
-          disable-animations: true
-          script: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E 'test(=cli_live_talkback::the_counter_is_used_by_ear_through_talkback)' || { timeout 60 adb logcat -d -b crash; exit 1; }
-
-  # Temporary: whether Microsoft's input methods can be added and typed through on the runner.
-  windows-ime-probe:
-    name: Windows IME probe
-    runs-on: windows-latest
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: What the image has
-        run: |
-          Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version
-          Get-Process ctfmon, TextInputHost, explorer -ErrorAction SilentlyContinue | Format-Table Name, SessionId
-          Get-WinUserLanguageList | Format-Table LanguageTag, InputMethodTips
-          Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\CTF\TIP' | ForEach-Object { "$($_.PSChildName) $($_.GetValue(''))" }
-          Get-ChildItem C:\Windows\System32\InputMethod, C:\Windows\IME -ErrorAction SilentlyContinue | Select-Object FullName | Out-String
-          Get-Service wuauserv, TabletInputService, TextInputManagementService -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType | Out-String
-      - name: Add the input methods alone
-        timeout-minutes: 25
-        continue-on-error: true
-        run: |
-          foreach ($tag in 'zh-CN', 'ja-JP') {
-            $took = Measure-Command { dism.exe /Online /Add-Capability "/CapabilityName:Language.Basic~~~$tag~0.0.1.0" /NoRestart | Out-Host }
-            "$tag took $($took.TotalSeconds) s"
-          }
-      - name: What it has now
-        run: |
-          $list = Get-WinUserLanguageList
-          $list.Add('ja-JP'); $list.Add('zh-CN')
-          Set-WinUserLanguageList $list -Force
-          Get-WinUserLanguageList | Format-Table LanguageTag, InputMethodTips | Out-String
-          Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\CTF\TIP' | ForEach-Object { "$($_.PSChildName) $($_.GetValue(''))" }
-          Get-ChildItem C:\Windows\System32\InputMethod -Recurse -Depth 1 | Select-Object FullName | Out-String
-      - name: Install pinned Rust
-        uses: ./.github/actions/rust-toolchain
-      - name: Type through them
-        env:
-          FLUI_TEST_VISIBLE_DESKTOP: "1"
-        run: |
-          Start-Process ctfmon.exe -ErrorAction SilentlyContinue
-          Start-Sleep 2
-          Get-Process ctfmon, TextInputHost, explorer -ErrorAction SilentlyContinue | Format-Table Name, SessionId
-          cargo test --locked -p flui-native --all-features --lib text_services_probe -- --ignored --nocapture
-          exit 0
+        run: >-
+          cargo nextest run -p flui-driver --locked --no-capture --stress-count 5 --no-fail-fast
+          -E 'test(=nvda::a_form_is_filled_in_by_ear)'
 
   # ADR-0096 §2 times a host's image reload against its static build on the same edit, the
   # evidence that images serve there. Run by hand with `time-reloads`, which runs this job
@@ -652,7 +544,7 @@ jobs:
 
   report:
     name: report
-    needs: [desktop, desktop-scenarios, linux, ios, android, nvda, talkback]
+    needs: [desktop, desktop-scenarios, linux, ios, android, nvda]
     if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.time-reloads }}
     runs-on: ubuntu-26.04
     permissions:

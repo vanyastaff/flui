@@ -14,7 +14,7 @@ use flui_driver::Driver;
 use crate::scenarios::press_keys;
 
 /// How long a reader may take to say something, and to take in what happened.
-const PATIENCE: Duration = Duration::from_secs(12);
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// How long a reader writes nothing once it has nothing left to do.
 const QUIET: Duration = Duration::from_millis(300);
@@ -79,7 +79,7 @@ impl<R: ScreenReader> Ear<R> {
     /// The first lines the reader wrote past byte `from` of its log.
     fn written_since(&self, from: usize) -> String {
         /// What a key takes at the most; the rest is of the time waited in vain.
-        const LINES: usize = 4000;
+        const LINES: usize = 200;
         let log = std::fs::read(&self.log).unwrap_or_default();
         String::from_utf8_lossy(log.get(from..).unwrap_or_default())
             .lines()

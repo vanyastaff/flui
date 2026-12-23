@@ -141,13 +141,6 @@ impl WindowMessages for UiaWindows {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<LRESULT> {
-        diag::message(hwnd, msg, wparam, lparam);
-        if diag::fix()
-            && matches!(msg, 0x0006 | 0x001C | 0x0086 | 0x0021)
-            && let Some(bridge) = self.bridge_by_handle(hwnd)
-        {
-            bridge.publish_focus();
-        }
         match msg {
             WM_GETOBJECT => return self.bridge_by_handle(hwnd)?.answer(wparam, lparam),
             WM_SETFOCUS | WM_EXITMENULOOP | WM_EXITSIZEMOVE => {
@@ -250,8 +243,6 @@ impl WindowsAccessibility {
     /// first tree, [`Self::ask`] tells it afterwards.
     fn publish_focus(&self) {
         let focused = self.focused.get();
-        let focused = focused && (!diag::fix() || diag::in_front(self.hwnd));
-        diag::say(format_args!("publish focus {focused}"));
         self.with_adapter(|adapter| adapter.update_window_focus_state(focused));
     }
 
@@ -568,58 +559,5 @@ mod tests {
             !asks_for_the_tree(&bridge),
             "the window let go of the bridge"
         );
-    }
-}
-
-#[expect(unsafe_code, reason = "temporary")]
-mod diag {
-    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-
-    pub(super) fn fix() -> bool {
-        std::env::var_os("FLUI_DIAG_FIX").is_some()
-    }
-
-    pub(super) fn in_front(hwnd: HWND) -> bool {
-        // SAFETY: no arguments.
-        unsafe { GetForegroundWindow() == hwnd }
-    }
-
-    pub(super) fn say(what: std::fmt::Arguments<'_>) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis() % 3_600_000);
-        eprintln!(
-            "[diag {:02}:{:02}.{:03}] {what}",
-            now / 60_000,
-            now / 1000 % 60,
-            now % 1000
-        );
-    }
-
-    pub(super) fn message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
-        let name = match msg {
-            0x0006 => "ACTIVATE",
-            0x0007 => "SETFOCUS",
-            0x0008 => "KILLFOCUS",
-            0x0018 => "SHOWWINDOW",
-            0x001C => "ACTIVATEAPP",
-            0x0021 => "MOUSEACTIVATE",
-            0x003D => "GETOBJECT",
-            0x0086 => "NCACTIVATE",
-            0x00A1 => "NCLBUTTONDOWN",
-            0x00A2 => "NCLBUTTONUP",
-            0x0112 => "SYSCOMMAND",
-            0x0215 => "CAPTURECHANGED",
-            0x0231 => "ENTERSIZEMOVE",
-            0x0232 => "EXITSIZEMOVE",
-            _ => return,
-        };
-        // SAFETY: no arguments.
-        let front = unsafe { GetForegroundWindow() };
-        say(format_args!(
-            "{name} w={:x} l={:x} window={hwnd:?} front={front:?}",
-            wparam.0, lparam.0
-        ));
     }
 }
