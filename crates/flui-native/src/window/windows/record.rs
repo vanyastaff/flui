@@ -25,8 +25,8 @@ use std::rc::Weak;
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio};
 
-/// What the window procedure last recorded of a window: its bounds, scale,
-/// visibility and focus.
+/// What the window procedure last recorded of a window: its bounds, scale and
+/// visibility.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct WindowRecord {
     /// The client area's bounds, in logical pixels.
@@ -35,8 +35,6 @@ pub(crate) struct WindowRecord {
     pub(crate) scale_factor: DevicePixelRatio,
     /// Whether the window is shown.
     pub(crate) visible: bool,
-    /// Whether the window has the keyboard focus.
-    pub(crate) focused: bool,
 }
 
 /// Record what the window procedure learned of a window, while any wrapper of
@@ -70,7 +68,6 @@ mod tests {
             },
             scale_factor: DevicePixelRatio::try_new(1.5).expect("a screen's ratio"),
             visible: true,
-            focused: false,
         }
     }
 

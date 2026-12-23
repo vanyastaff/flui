@@ -11,9 +11,10 @@ use smallvec::SmallVec;
 use crate::{error::SemanticsError, storage::RenderTree};
 
 use super::super::paint_poison::PaintPoison;
+use super::BuiltSemanticsNode;
 use super::kept::{KeptSubtrees, SubtreeRecord};
 use super::marks::{MarkedPaths, Standing};
-use super::{BuiltSemanticsNode, SemanticsChild};
+use super::text_runs::TextRunIdentities;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum RegionPlacement {
@@ -34,15 +35,6 @@ pub(super) enum SemanticsSource {
     Region(RegionSource),
 }
 
-/// A text run's full identity (ADR-0204): an edit that changes any part gives
-/// the run a new identity, so an old position never lands on other text.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct TextRunKey {
-    field: SemanticsSource,
-    ordinal: usize,
-    start: usize,
-    text: Box<str>,
-}
 /// The pipeline keeps the authority across accessibility disable/enable and
 /// owner replacement. Only a successfully assembled scope retires missing keys.
 #[derive(Debug, Default)]
@@ -54,14 +46,7 @@ pub(in crate::pipeline::owner) struct RegionIdentities {
     announcements: Option<flui_semantics::Announcements>,
     /// The identity space ran out before the announcer nodes were minted.
     announcements_exhausted: bool,
-    /// Each field's text runs and their identities, kept while the run is
-    /// the same: the same node, place, start and text.
-    text_runs: FxHashMap<TextRunKey, flui_semantics::SemanticsRegionId>,
-    /// The identity space ran out before a field's runs were given theirs.
-    text_runs_exhausted: bool,
-    /// The fields a pass rebuilt while runs were kept, empty between passes
-    /// and kept for the same reason as the lists below.
-    rebuilt_fields: FxHashSet<SemanticsSource>,
+    text_runs: TextRunIdentities,
     /// The render nodes the last assembly walk visited, kept between passes
     /// so a pass reuses the table instead of growing a new one.
     pub(super) visited: SlotSet<RenderId>,
@@ -247,93 +232,23 @@ impl RegionIdentities {
         self.announcements.clone()
     }
 
-    /// Gives the text runs of every field `roots` build their identities:
-    /// a run seen before keeps its own, a new one takes one from the source.
-    /// When the source is exhausted the field keeps its runs without
-    /// identities, so the owner publishes it without them and reports it.
-    /// A field built again forgets the runs it no longer has; one in a kept
-    /// subtree keeps them all.
-    ///
-    /// The walk's stack lives in `scratch`. Which fields were rebuilt matters
-    /// only to runs kept from earlier passes, so with none kept the pass
-    /// records nothing.
+    /// Gives the text runs of every field `roots` build their identities
+    /// ([`TextRunIdentities`]). The walk's stack lives in `scratch`.
     pub(super) fn assign_text_runs<'a, 'f: 'a>(
         &mut self,
         roots: impl IntoIterator<Item = &'a mut BuiltSemanticsNode<'f>>,
         tree: &RenderTree,
         scratch: &FrameArena,
     ) {
-        let mut stack: Vec<&mut BuiltSemanticsNode<'f>, &FrameArena> = Vec::new_in(scratch);
-        stack.extend(roots);
-        let kept_runs = !self.text_runs.is_empty();
-        let mut rebuilt = std::mem::take(&mut self.rebuilt_fields);
-        debug_assert!(rebuilt.is_empty(), "BUG: a pass left its rebuilt fields");
-        let mut live = FxHashSet::default();
-        while let Some(node) = stack.pop() {
-            if kept_runs {
-                rebuilt.insert(node.source);
-            }
-            if let Some(content) = node.config.text_content() {
-                let keys: Vec<TextRunKey> = content
-                    .runs()
-                    .iter()
-                    .enumerate()
-                    .map(|(ordinal, run)| TextRunKey {
-                        field: node.source,
-                        ordinal,
-                        start: run.byte_range().start,
-                        text: run.text().into(),
-                    })
-                    .collect();
-                let missing: Vec<&TextRunKey> = keys
-                    .iter()
-                    .filter(|key| !self.text_runs.contains_key(*key))
-                    .collect();
-                match self.source.allocate(missing.len()) {
-                    Ok(ids) => {
-                        for (key, id) in missing.into_iter().zip(ids) {
-                            self.text_runs.insert(key.clone(), id);
-                        }
-                        let ids = keys.iter().map(|key| self.text_runs[key]).collect();
-                        let content = content
-                            .clone()
-                            .with_run_identities(ids)
-                            .expect("BUG: one identity is assigned per run");
-                        node.config.set_text_content(content);
-                    }
-                    Err(_) if !self.text_runs_exhausted => {
-                        self.text_runs_exhausted = true;
-                        tracing::error!(
-                            "semantics identity space exhausted: text fields publish without runs"
-                        );
-                    }
-                    Err(_) => {}
-                }
-                live.extend(keys);
-            }
-            stack.extend(node.children.iter_mut().filter_map(|child| match child {
-                SemanticsChild::Built(built) => Some(&mut **built),
-                SemanticsChild::Kept(_) => None,
-            }));
-        }
         let retained = &self.retained;
-        let identities = &mut self.source;
-        self.text_runs.retain(|key, id| {
-            let keep = live.contains(key)
-                || (!rebuilt.contains(&key.field)
-                    && match key.field {
-                        SemanticsSource::Render(id) => tree.contains(id),
-                        SemanticsSource::Region(source) => retained.contains_key(&source),
-                    });
-            if !keep {
-                let released = identities.release(*id);
-                debug_assert!(released, "BUG: a kept text run holds its identity");
-            }
-            keep
-        });
-        rebuilt.clear();
-        self.rebuilt_fields = rebuilt;
+        let stands = |field| match field {
+            SemanticsSource::Render(id) => tree.contains(id),
+            SemanticsSource::Region(source) => retained.contains_key(&source),
+        };
+        self.text_runs
+            .assign(roots, &mut self.source, stands, scratch);
     }
+
     /// Spends the identity source.
     #[cfg(any(test, feature = "testing"))]
     pub(in crate::pipeline::owner) fn exhaust(&mut self) {

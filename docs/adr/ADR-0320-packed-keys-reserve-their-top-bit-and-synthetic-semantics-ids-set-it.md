@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-10)
 - **Date:** 2026-11-10
+- **Revised:** 2026-12-22 (which run is the same run is ADR-0487's to say)
 - **Supersedes:** [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md) §1 only (a
   generation's range, `u32` up to `u32::MAX`, and "minted only by the ledger": a generation is
   31 bits and a raw value enters through one checked conversion);
@@ -110,7 +111,8 @@ impl SemanticsIdentitySource {
   `LAST` closes.
 - The pipeline releases a region's or a text run's identity when its key leaves the retained map.
   Mounted identities survive owner replacement and accessibility disable/enable; the announcers'
-  live as long as the presentation. A text run keeps the identity keyed by its text (ADR-0204 §1).
+  live as long as the presentation. A text run keeps its identity through an edit
+  ([ADR-0487](ADR-0487-a-text-run-keeps-its-identity-through-an-edit.md)).
 
 ### Consequences
 

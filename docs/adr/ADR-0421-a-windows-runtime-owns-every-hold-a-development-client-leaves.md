@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
+- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's)
 - **Supersedes:** the sections §12 names, each for the clause it quotes there:
   [ADR-0238](ADR-0238-flui-driver-protocol.md) §5 and §9;
   [ADR-0239](ADR-0239-every-debug-app-hosts-the-driver-agent.md) §5's first sentence;
@@ -598,7 +599,10 @@ preferred path, `synthetic` by default on every target. Each result names the pa
 its `effect`, and `require` refuses a fallback. OS input is opt-in and never takes a
 developer's desktop unasked: it is announced before the first event (devices and estimated
 duration); any input the lane did not inject aborts the run, releases everything and ends it
-`cannot_verify` (`interrupted_by_user`); a lane that cannot tell the user's input from its own
+`cannot_verify` (`interrupted_by_user`), and while a screen reader says that it runs, an injected
+key counts as the lane's when the lane has sent that same key, which NVDA takes and sends on as its
+own, or is the one NVDA presses to keep a lone modifier from acting; a lane that cannot tell the
+user's input from its own
 refuses OS input on a shared desktop; the session and report name an isolation mode (Windows
 Sandbox or a second session, Xvfb or a separate seat, an emulator, the Simulator, headless
 Chrome) or `shared`. For `os` input, `ran` means the app's input journal observed the event;
