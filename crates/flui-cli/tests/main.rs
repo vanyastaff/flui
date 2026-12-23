@@ -56,6 +56,8 @@ mod cli_run;
 mod cli_skills;
 #[path = "cli_test.rs"]
 mod cli_test;
+#[path = "cli_test_processes.rs"]
+mod cli_test_processes;
 mod platform_floor;
 
 #[path = "../src/test_cases.rs"]

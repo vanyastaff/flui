@@ -176,6 +176,15 @@ pub(crate) enum CliError {
     #[error("tests failed")]
     TestsFailed,
 
+    /// The filter of a test run leaves every test out.
+    #[error("no test matches `{selection}`; the project has {tests}")]
+    NoTestMatches {
+        /// The filter and the harness's arguments.
+        selection: String,
+        /// How many tests were left out.
+        tests: u64,
+    },
+
     // ========================================================================
     // Update/Upgrade Errors
     // ========================================================================
@@ -344,6 +353,7 @@ impl CliError {
             | Self::RunFailed { .. }
             | Self::AnalysisFailed
             | Self::TestsFailed
+            | Self::NoTestMatches { .. }
             | Self::FormattingCheckFailed
             | Self::FormattingFailed => exit_code::BUILD,
             Self::DeviceNotFound { .. } => exit_code::DEVICE,

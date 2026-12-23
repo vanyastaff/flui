@@ -713,6 +713,20 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - **No hover without `uinput`.** The pen goes only through the lane's `uinput` device; a device whose shell may not open `uinput` refuses the pen (`uinput_device`), and the touch screen and the mouse send no hover through `input`.
 - Each closes with a row of `android_lane` or `android_tree` holding it: an activation, and a read with a service on, through an instrumentation the lane installs, TalkBack's gestures, a read of the tree that holds still over a dump, a key held through a `uinput` keyboard, a touchpad gesture through the probed `uinput` touchpad and an `OsEvent` every other lane refuses before any event.
 
+### `flui test` writes no JUnit report, measures no coverage and watches no files
+
+> **Environments:** all · **Who it hurts:** Teams whose CI service reads JUnit's XML, and authors who run the tests after each edit · **Parity:** none (a tool)
+
+- `flui test` tells a run as text or as `--json` events. `cargo nextest` writes JUnit's XML and `flutter test --coverage` measures coverage; a FLUI project takes `cargo-nextest` or `cargo-llvm-cov` for them, and its tests are run again by hand after an edit.
+- The check is a run whose JUnit file a CI service shows.
+
+### A test `flui test` runs outlives a `flui` that is killed
+
+> **Environments:** Linux, macOS, the BSDs · **Who it hurts:** Authors who close the terminal on a running test, and scripts that end `flui` with `SIGKILL` · **Parity:** none (a tool)
+
+- Each test runs in a process group of its own, which `flui` ends. Killed itself, `flui` ends none, and the limit of the test goes with it. On macOS and the BSDs a closed terminal kills it so: `flui` cannot tell there whether `nohup` started it, and does not listen for the closed terminal (`crates/flui-cli/src/interrupt.rs`). A cargo that builds is stopped by `SIGTERM` alone, and the compilers it started end by themselves.
+- The check is a terminal closed on macOS that leaves no test process.
+
 ### The CLI speaks to the driver agent through a client of its own
 
 > **Environments:** all · **Who it hurts:** Contributors, who keep two clients of one conversation in step · **Parity:** none (a tool's internals)
