@@ -75,10 +75,14 @@ fn make(call: Call, session: Option<&Path>) -> CliResult<()> {
         mut params,
         output,
     } = call;
-    let live = drive_session::find(session)
-        .map_err(|error| refused(row, &error, error.message.clone()))?
-        // One over the app of an earlier run is that run's: only `session.close` is for it.
-        .filter(|live| live.drives_the_app() || row.name == SessionClose::NAME);
+    let live = if goes_through_a_session(row) {
+        drive_session::find(session)
+            .map_err(|error| refused(row, &error, error.message.clone()))?
+            // One over the app of an earlier run is that run's: only `session.close` is for it.
+            .filter(|live| live.drives_the_app() || row.name == SessionClose::NAME)
+    } else {
+        None
+    };
     admit(row, &params, live.is_some())?;
     let answer = if row.method().served_by == ServedBy::Supervisor {
         ask_the_run(session, row, params)?
@@ -109,6 +113,14 @@ fn make(call: Call, session: Option<&Path>) -> CliResult<()> {
         Some(why) => Err(CliError::Refused(why)),
         None => Ok(()),
     }
+}
+
+/// Whether a drive session makes calls of `row`: not of one the run serves, which answers while the
+/// app restarts and after it went, nor of one no command makes.
+fn goes_through_a_session(row: &Row) -> bool {
+    row.method().served_by != ServedBy::Supervisor
+        && row.name != AppLaunch::NAME
+        && row.name != SessionAttach::NAME
 }
 
 /// Runs a drive session until it is closed or interrupted, or its app goes.

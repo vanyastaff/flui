@@ -101,7 +101,7 @@ impl From<Endpoint> for flui_driver::Endpoint {
 /// How long a command waits for the app to accept it: it may still be building.
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
 
-/// How long a command that drives asks again for a seat that is taken. An app hears that a driver
+/// How long a command that drives asks again for a seat it was refused. An app hears that a driver
 /// left at a later turn of that connection, so the command before this one may still hold it.
 const SEAT_WAIT: Duration = Duration::from_millis(500);
 
@@ -196,10 +196,12 @@ impl Credentials {
         if role == ClientRole::Observer {
             return Driver::observe(&endpoint, &self.token, wait);
         }
-        let asked = Instant::now();
+        let mut refused = None;
         loop {
             match Driver::attach(&endpoint, &self.token, wait) {
-                Err(flui_driver::Error::NotDriver { .. }) if asked.elapsed() < SEAT_WAIT => {
+                Err(flui_driver::Error::NotDriver { .. })
+                    if refused.get_or_insert_with(Instant::now).elapsed() < SEAT_WAIT =>
+                {
                     std::thread::sleep(SEAT_WAIT / 10);
                 }
                 attached => return attached,

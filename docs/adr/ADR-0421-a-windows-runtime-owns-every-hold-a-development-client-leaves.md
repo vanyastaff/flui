@@ -892,10 +892,12 @@ driver otherwise, calls once and exits; a driver refused `not_driver` exits 1 wi
   `soon`, exit 1. A session over the app the session file names is called through however long it is
   busy: the command waits for its turn, under the lease set the session holds. A session over another
   app is one an earlier `flui run` in the project left behind: `session.close` ends it, and every
-  other command goes to the app itself. Every row goes through a session but
-  those whose hold is `recording` or `subscription`: their events come to the session's connection,
-  where nobody reads them, so the command refuses them in a session as outside one, naming what
-  does the work instead, and the session refuses them of any other client.
+  other command goes to the app itself. A row the run serves (`app.reload`, `app.process`) goes to
+  the run without a look for a session, since it is what tells why a starting session's app does not
+  come. Every other row goes through a session but those whose hold is `recording` or
+  `subscription`: their events come to the session's connection, where nobody reads them, so the
+  command refuses them in a session as outside one, naming what does the work instead, and the
+  session refuses them of any other client.
 - A command that drives, and a session as it starts, asks again for half a second for a seat that is
   `not_driver`: the app frees the last command's a moment after that command ended.
 - A sequence that leaves a contact down outside a session is refused before it is sent, so no

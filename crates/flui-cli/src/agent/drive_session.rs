@@ -30,15 +30,16 @@ use flui_protocol::session::{ClientRole, Closed, Epoch, HelloReply};
 use serde_json::Value;
 
 use super::serving::{
-    Answer, Answering, Answers, Awaited, Call, GREETING_WAIT, Served, Taken, busy, handed_on,
-    refused,
+    Answer, Answering, Answers, Awaited, Call, FLUSH_WAIT, GREETING_WAIT, Served, Taken, busy,
+    handed_on, refused,
 };
 use super::{Credentials, Endpoint, launch_token, write_private};
 use crate::error::{CliError, CliResult, ResultExt as _};
 
-/// How long a session waits for the lock: one that is ending holds it for a moment, and so does a
-/// command that looks whether a session lives.
-const LOCK_WAIT: Duration = Duration::from_secs(1);
+/// How long a session waits for the lock: one that is ending holds it while it answers its clients,
+/// and so, for a moment, does a command that looks whether a session lives.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+const _: () = assert!(LOCK_WAIT.as_millis() > FLUSH_WAIT.as_millis());
 
 /// How long a command waits for a session that starts to name itself, or for one that ends to be
 /// gone.
@@ -68,9 +69,22 @@ impl Place {
     /// `None` when no file names the app: the environment does, or nothing.
     fn of(session: Option<&Path>) -> Option<Self> {
         let beside = Credentials::file(session)?;
+        let name = if beside
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
+            beside.file_stem()
+        } else {
+            beside.file_name()
+        }?;
+        let named = |extension: &str| {
+            let mut name = name.to_owned();
+            name.push(extension);
+            beside.with_file_name(name)
+        };
         Some(Self {
-            file: beside.with_extension("drive.json"),
-            lock: beside.with_extension("drive.lock"),
+            file: named(".drive.json"),
+            lock: named(".drive.lock"),
         })
     }
 
@@ -344,9 +358,6 @@ impl Session {
             ..
         } = self;
         let ended = loop {
-            if stop.load(Ordering::SeqCst) {
-                break Ended::Interrupted;
-            }
             match ends.recv_timeout(LOOK) {
                 Ok(End::AppWent(why)) => break Ended::AppWent(why),
                 Ok(End::Closed { asked, closed }) => {
@@ -357,6 +368,9 @@ impl Session {
                     break Ended::Closed;
                 }
                 Err(RecvTimeoutError::Timeout) if served.has_failed() => break Ended::Failed,
+                Err(RecvTimeoutError::Timeout) if stop.load(Ordering::SeqCst) => {
+                    break Ended::Interrupted;
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => match calls.join() {
                     // It makes calls for as long as the endpoint is there to ask for them.
@@ -366,6 +380,9 @@ impl Session {
             }
         };
         claim.remove_file();
+        // Before the endpoint: a `session.close` that comes to its turn only now is let go, not left
+        // for its client to wait on.
+        drop(ends);
         drop(served);
         ended
     }
@@ -568,5 +585,78 @@ mod tests {
         let last = ask();
         assert_eq!(queue.asked.lock().len(), 2);
         drop((stays, last));
+    }
+
+    /// Answers no hello.
+    struct Panics;
+
+    impl Answers for Panics {
+        const MOST_UNWRITTEN: usize = 1 << 20;
+
+        fn epoch(&self) -> Epoch {
+            unreachable!("no request comes")
+        }
+
+        fn hello(&self, _role: ClientRole) -> HelloReply {
+            panic!("the endpoint fails")
+        }
+
+        fn take(&mut self, _call: Call, _role: ClientRole, _is_waiting: bool) -> Taken {
+            unreachable!("no request comes")
+        }
+    }
+
+    /// A session whose endpoint failed reaches nobody any more: it ends, and says that, rather than
+    /// holding the app for commands that cannot come.
+    #[test]
+    fn a_session_whose_endpoint_failed_ends_as_failed() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let place = Place::of(Some(&dir.path().join("app.json"))).expect("a place");
+        let served = Served::start("failing", "token".into(), GREETING_WAIT, Panics)
+            .expect("the endpoint is served");
+        let credentials = Credentials {
+            endpoint: Endpoint::Local(served.address().to_owned()),
+            token: "token".into(),
+            pid: 1,
+            run: None,
+        };
+        let (ended, ends) = mpsc::channel();
+        let (_idle, waits) = mpsc::channel::<()>();
+        let session = Session {
+            app: None,
+            ends,
+            calls: thread::spawn(move || {
+                let _ = waits.recv();
+                drop(ended);
+            }),
+            served,
+            claim: Claim {
+                _lock: locked(&place).expect("the lock"),
+                place,
+            },
+        };
+        let client = credentials.connect(ClientRole::Observer, Duration::ZERO);
+        assert!(client.is_err(), "nobody greets it");
+        let ended = session.run(&AtomicBool::new(false));
+        assert!(matches!(ended, Ended::Failed), "{ended:?}");
+    }
+
+    /// Each session file has a drive session of its own, whatever `--session` is given.
+    #[test]
+    fn session_files_beside_one_another_have_a_session_each() {
+        let named = |file: &str| {
+            let place = Place::of(Some(&Path::new("dir").join(file))).expect("a place");
+            (place.file, place.lock)
+        };
+        let beside = |file: &str| Path::new("dir").join(file);
+        assert_eq!(
+            named("flui-agent.json"),
+            (
+                beside("flui-agent.drive.json"),
+                beside("flui-agent.drive.lock")
+            )
+        );
+        assert_eq!(named("app.1").0, beside("app.1.drive.json"));
+        assert_eq!(named("app.2").0, beside("app.2.drive.json"));
     }
 }

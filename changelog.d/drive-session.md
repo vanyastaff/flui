@@ -11,3 +11,8 @@
   that asked, and no command stays to read them.
 - **`flui-driver`**: a `Driver` asks the other end for every method its hello lists, those a driver
   composes included: `session.close` over a connection to a drive session ends that session.
+- **`flui-driver`**: `Driver::set_reply_budget` sets how long an answer may take past what its call
+  holds, for another end that makes its calls one at a time.
+- **`flui-cli`**: an `app.reload` that the run took and could not finish is still answered
+  `shutting_down`, now with the effect `may_have_run`, which a `Driver` reads as `Error::PartlySent`.
+  A reload the run never took has no effect.

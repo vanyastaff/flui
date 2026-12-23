@@ -493,6 +493,36 @@ fn a_command_waits_for_the_session_that_is_starting() {
     succeeded(stopped);
 }
 
+/// What the run serves is asked of the run, not of a session: it says why an app that a session
+/// waits for does not come.
+#[test]
+fn a_call_the_run_serves_does_not_wait_for_a_session_that_is_starting() {
+    let project = Project::new();
+    let starting = File::create(project.lock()).expect("the lock");
+    starting.lock().expect("locked");
+    let asked = project.ended(&["--json", "app", "process"]);
+    let said = String::from_utf8_lossy(&asked.stdout);
+    assert!(!said.contains(r#""code":"busy""#), "{said}");
+    let listed = project.ended(&["--json", "window", "list"]);
+    let said = String::from_utf8_lossy(&listed.stdout);
+    assert!(said.contains(r#""code":"busy""#), "{said}");
+}
+
+/// Commands that look for a session at once do not take one another for it: a file that a killed
+/// session left is read by none of them.
+#[test]
+fn a_command_that_looks_for_a_session_is_not_taken_for_one() {
+    let project = Project::new();
+    let looking = File::create(project.lock()).expect("the lock");
+    looking.lock_shared().expect("locked as a command does");
+    std::fs::write(project.file(), "a killed session's").expect("the file");
+    let listed = project.drive(&["window", "list"]);
+    let mut peer = Peer::serving(&project.app, METHODS);
+    let windows = json!({ "windows": ["w1"] });
+    answer(&mut peer, "window.list", &json!({}), &windows);
+    succeeded(listed);
+}
+
 /// An app hears that a driver left a moment after it did, and refuses the next one until then.
 #[test]
 fn a_session_asks_again_for_a_seat_the_last_driver_is_leaving() {

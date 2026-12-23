@@ -52,7 +52,7 @@ const MAX_ACCEPTS_PER_TURN: usize = MAX_CLIENTS * 2;
 pub(super) const GREETING_WAIT: Duration = Duration::from_secs(10);
 
 /// How long an endpoint, once dropped, keeps writing the answers it owes.
-const FLUSH_WAIT: Duration = Duration::from_secs(1);
+pub(super) const FLUSH_WAIT: Duration = Duration::from_secs(1);
 
 /// What an endpoint answers its clients with, on the endpoint's thread.
 pub(super) trait Answers: Send + 'static {
