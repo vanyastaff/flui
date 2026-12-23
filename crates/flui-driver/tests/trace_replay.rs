@@ -1,11 +1,15 @@
 //! What a replay compares, and what it says of a trace it cannot compare whole.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use flui_driver::pixels::CaptureSource;
 use flui_driver::protocol::input::InputPath;
 use flui_driver::protocol::input_recording::REDACTED;
-use flui_driver::testing::ScriptedLane;
+use flui_driver::testing::{Reply, ScriptedAgent, ScriptedLane};
 use flui_driver::trace::{self, Trace, TraceOptions};
 use flui_driver::{Driver, InputPolicy, Isolation, Launch, Locator};
+use flui_foundation::sync::CrossThreadMutex;
 use flui_widgets::{Column, RawButton, Text};
 use serde_json::json;
 
@@ -286,36 +290,52 @@ fn a_replay_stops_nothing_the_trace_did_not_start() {
 #[test]
 fn a_replay_sees_a_hold_the_app_did_not_let_go() {
     let root = tempfile::tempdir().expect("a temporary directory");
-    let dir = trace_dir(&root, "held");
-    record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
-        let window = driver.main_window()?.id();
-        let subscribed = driver.call_value(
-            "events.subscribe",
-            json!({ "events": [{ "event": "window.frame", "window": window }] }),
-        )?;
-        driver.call_value("events.unsubscribe", subscribed)?;
-        driver.call_value("session.holds", json!({})).map(drop)
-    });
-    // The replay does not send the stop, as an app that lost it would act.
-    let path = dir.join("trace.jsonl");
-    let text = std::fs::read_to_string(&path).expect("the rows");
-    let stop = text
-        .lines()
-        .position(|line| line.contains("events.unsubscribe"))
-        .expect("the stop");
-    let kept: Vec<&str> = text
-        .lines()
-        .enumerate()
-        .filter(|(index, _)| *index != stop && *index != stop + 1)
-        .map(|(_, line)| line)
-        .collect();
-    std::fs::write(&path, kept.join("\n") + "\n").expect("the rows");
-    let trace = Trace::open(&dir).expect("it reads");
-    let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
-    let divergence = report.divergence.expect("the subscription is still held");
+    let kept = |name: &str, start: &str, stop: &str| {
+        let dir = trace_dir(&root, name);
+        record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
+            let window = driver.main_window()?.id();
+            let started = if start == "perf.start" {
+                driver.call_value(start, json!({ "window": window }))?;
+                json!({ "window": window })
+            } else {
+                driver.call_value(
+                    start,
+                    json!({ "events": [{ "event": "window.frame", "window": window }] }),
+                )?
+            };
+            driver.call_value(stop, started)?;
+            driver.call_value("session.holds", json!({})).map(drop)
+        });
+        // The replay does not send the stop, as an app that lost it would act.
+        let path = dir.join("trace.jsonl");
+        let text = std::fs::read_to_string(&path).expect("the rows");
+        let row = text
+            .lines()
+            .position(|line| line.contains(stop))
+            .expect("the stop");
+        let rows: Vec<&str> = text
+            .lines()
+            .enumerate()
+            .filter(|(index, _)| *index != row && *index != row + 1)
+            .map(|(_, line)| line)
+            .collect();
+        std::fs::write(&path, rows.join("\n") + "\n").expect("the rows");
+        let trace = Trace::open(&dir).expect("it reads");
+        let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+        report
+            .divergence
+            .unwrap_or_else(|| panic!("{start} is still held"))
+    };
+    let divergence = kept("subscription", "events.subscribe", "events.unsubscribe");
     assert_eq!(divergence.at, "/windows/0/subscriptions");
     assert_eq!(divergence.expected, json!([]));
     assert_eq!(divergence.actual.as_array().map(Vec::len), Some(1));
+    let divergence = kept("span", "perf.start", "perf.stop");
+    assert_eq!(divergence.at, "/windows/0/span");
+    assert_eq!(
+        (divergence.expected, divergence.actual),
+        (json!(false), json!(true))
+    );
 }
 
 /// What a recording starts from is the host's, as `session.capabilities` is: another host has
@@ -404,4 +424,202 @@ fn a_replay_sends_the_captures_of_a_redacted_trace() {
     });
     let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
     assert!(report.matched(), "{report:?}");
+}
+
+/// Turns the time and frame of every answer into another run's.
+fn another_runs_clock(value: &mut serde_json::Value, shift: u64, changed: &mut u32) {
+    match value {
+        serde_json::Value::Object(fields) => {
+            for (name, value) in fields {
+                if ["time_us", "time_ms", "frame"].contains(&name.as_str()) && value.is_number() {
+                    *value = shift.into();
+                    *changed += 1;
+                } else {
+                    another_runs_clock(value, shift, changed);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                another_runs_clock(item, shift, changed);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// When the app took an input and where its animation clock stood are the run's, under whatever
+/// name the wire gives them.
+#[test]
+fn a_replay_compares_no_time_of_the_run() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "times");
+    record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
+        tap_once(driver)?;
+        let window = driver.main_window()?.id();
+        driver.call_value("input.journal", json!({ "window": window }))?;
+        driver
+            .call_value("clock.set", json!({ "window": window }))
+            .map(drop)
+    });
+    let mut changed = 0;
+    rewrite(&dir, |row| {
+        if let Some(answer) = row.pointer_mut("/result/ok") {
+            another_runs_clock(answer, 987_654, &mut changed);
+        }
+    });
+    assert!(changed >= 2, "the journal and the clock name their times");
+    let trace = Trace::open(&dir).expect("it reads");
+    let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+    assert!(report.matched(), "{report:?}");
+}
+
+/// A perf span measures the run, so its report is never compared; that it stopped is.
+#[test]
+fn a_replay_compares_no_measure_of_a_perf_span() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "span");
+    record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
+        let window = driver.main_window()?.id();
+        driver.call_value("perf.start", json!({ "window": window }))?;
+        tap_once(driver)?;
+        driver
+            .call_value("perf.stop", json!({ "window": window }))
+            .map(drop)
+    });
+    let mut reports = 0;
+    rewrite(&dir, |row| {
+        if let Some(answer) = row.pointer_mut("/result/ok")
+            && answer.get("frame_time").is_some()
+        {
+            *answer = json!({
+                "frames": 90,
+                "frame_time": { "count": 90, "p50": 1.0, "p90": 2.0, "p95": 3.0, "p99": 4.0, "max": 5.0 },
+                "refresh_period_ms": 8.3,
+                "dropped": 7,
+                "janky": 3,
+                "worst": [{ "frame": 4, "ms": 5.0 }],
+            });
+            reports += 1;
+        }
+    });
+    assert_eq!(reports, 1, "the span's stop reports it");
+    let trace = Trace::open(&dir).expect("it reads");
+    let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+    assert!(report.matched(), "{report:?}");
+}
+
+/// A span the trace did not start is no span of the replay's: its stop is not sent, and one the
+/// app refused in the trace, having none, is.
+#[test]
+fn a_replay_stops_no_perf_span_the_trace_did_not_start() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let replayed = |name: &str, running: bool| {
+        let dir = trace_dir(&root, name);
+        let mut driver = stepper(1);
+        let window = driver.main_window().expect("a window").id();
+        if running {
+            driver
+                .call_value("perf.start", json!({ "window": window }))
+                .expect("a span before the trace");
+        }
+        let trace = record(&mut driver, &dir, TraceOptions::new(&dir), |driver| {
+            driver.main_window()?;
+            let _ = driver.call_value("perf.stop", json!({ "window": window }));
+            Ok(())
+        });
+        trace::replay(&trace, &mut stepper(1)).expect("the replay runs")
+    };
+    let report = replayed("running", true);
+    let refused = report.refused.as_ref();
+    let refused = refused.unwrap_or_else(|| panic!("the stop is refused: {report:?}"));
+    assert_eq!(refused.method, "perf.stop");
+    assert!(report.divergence.is_none(), "{report:?}");
+    let report = replayed("none", false);
+    assert!(report.matched(), "{report:?}");
+}
+
+/// A recording, a subscription or a perf span from before the trace changes nothing in the app, so
+/// a replay without it matches; a clock another rate runs at changes what the app does, and is a
+/// divergence.
+#[test]
+fn a_replay_compares_a_hold_from_before_the_trace_only_when_it_changes_the_app() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    // Each call made before the trace, whose parameters name the window of its own app.
+    let replayed = |name: &str, before: &[(&str, serde_json::Value)]| {
+        let dir = trace_dir(&root, name);
+        let mut driver = stepper(1);
+        let window = driver.main_window().expect("a window").id();
+        for (method, params) in before {
+            let mut params = params.clone();
+            match *method {
+                "events.subscribe" => params["events"][0]["window"] = json!(window),
+                _ => params["window"] = json!(window),
+            }
+            driver
+                .call_value(method, params)
+                .unwrap_or_else(|error| panic!("{method} before the trace: {error}"));
+        }
+        let trace = record(&mut driver, &dir, TraceOptions::new(&dir), |driver| {
+            driver.main_window()?;
+            driver.call_value("session.holds", json!({})).map(drop)
+        });
+        trace::replay(&trace, &mut stepper(1)).expect("the replay runs")
+    };
+    let measures = [
+        ("perf.start", json!({})),
+        ("recording.start", json!({ "layers": ["input"] })),
+        (
+            "events.subscribe",
+            json!({ "events": [{ "event": "window.frame" }] }),
+        ),
+    ];
+    let report = replayed("measures", &measures);
+    assert!(report.matched(), "{report:?}");
+    let paused = [("clock.set", json!({ "request": { "rate": 0.0 } }))];
+    let report = replayed("paused", &paused);
+    let divergence = report.divergence.expect("the paused clock");
+    assert_eq!(divergence.method, "session.holds");
+    assert_eq!(divergence.at, "/windows/0/clock_rate");
+    assert_eq!(divergence.expected, json!(0.0));
+}
+
+/// The app serves the capture, and its pixels are what this driver cannot read: the trace and its
+/// replay are refused alike, and neither asks the app.
+#[test]
+fn a_replay_of_a_capture_whose_pixels_the_driver_cannot_read_matches() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "payload");
+    let asked = Arc::new(CrossThreadMutex::new(0));
+    let app = || {
+        let count = Arc::clone(&asked);
+        let agent = ScriptedAgent::start(
+            &["window.list", "window.screenshot"],
+            Box::new(move |name, _| match name {
+                "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
+                _ => {
+                    *count.lock() += 1;
+                    Reply::Result(json!({
+                        "source": "presented", "width": 2, "height": 2, "scale": 1.0,
+                        "blob": { "id": 1, "len": 16, "media": "application/octet-stream" },
+                    }))
+                }
+            }),
+        )
+        .expect("the stand-in binds its endpoint");
+        let driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
+            .expect("the driver attaches");
+        (agent, driver)
+    };
+    let (_recorded, mut driver) = app();
+    let trace = record(&mut driver, &dir, TraceOptions::new(&dir), |driver| {
+        let refused = driver.main_window()?.capture(CaptureSource::Presented);
+        let missing = refused.err().and_then(|error| error.missing_capability());
+        assert_eq!(missing.as_deref(), Some("capture_payload"));
+        Ok(())
+    });
+    let (_replayed, mut driver) = app();
+    let report = trace::replay(&trace, &mut driver).expect("the replay runs");
+    assert!(report.matched(), "{report:?}");
+    assert_eq!(*asked.lock(), 0, "no pixels were asked for");
 }

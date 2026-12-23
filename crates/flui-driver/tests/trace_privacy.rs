@@ -1,13 +1,15 @@
 //! What a redacted trace holds of a person's text: nothing, wherever a call or an answer carries
 //! it.
 
+use std::time::Duration;
+
 use flui_driver::pixels::CaptureSource;
 use flui_driver::protocol::input::{ActionSequence, ImeAction, InputSource, KeyAction};
 use flui_driver::protocol::input_recording::REDACTED;
 use flui_driver::protocol::report::Report;
-use flui_driver::testing::ScriptedLane;
+use flui_driver::testing::{Reply, ScriptedAgent, ScriptedLane};
 use flui_driver::trace::{self, Trace, TraceOptions};
-use flui_driver::{Isolation, Locator};
+use flui_driver::{Driver, Isolation, Locator};
 use serde_json::json;
 
 use crate::trace::{counter, flat_screen, record, trace_dir};
@@ -194,6 +196,11 @@ fn text_put_where_the_protocol_has_none_is_redacted() {
         // A text match spread over the call, which the app reads by its `text` alone.
         json!({ "target": target, "match": "exact", "text": "hunter2" }),
         json!({ "target": target, "text": "x", "pin": 4711 }),
+        // The name of a field can be the text as well as what it holds.
+        json!({ "target": target, "text": { "hunter2": true } }),
+        json!({ "target": target, "text": ["hunter2", 4711, true] }),
+        json!({ "target": { "hunter2": true }, "text": "x" }),
+        json!({ "target": target, "text": "x", "hunter2": true }),
     ];
     let trace = record(&mut counter(), &dir, TraceOptions::new(&dir), |driver| {
         for call in calls.clone() {
@@ -217,6 +224,69 @@ fn text_put_where_the_protocol_has_none_is_redacted() {
         typed[3]["target"], target,
         "a call the app reads keeps the caller's locator"
     );
+}
+
+/// The caret of a password field says how long the password is, and a view's number is what the app
+/// shows, so an inspected node's numbers go with its text; where and how large it is stays.
+#[test]
+fn a_number_an_inspected_node_reports_is_redacted() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "inspected");
+    let agent = ScriptedAgent::start(
+        &["window.list", "inspect.render_tree"],
+        Box::new(|name, _| match name {
+            "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
+            _ => Reply::Result(json!({
+                "roots": [{
+                    "id": "r7",
+                    "kind": "RenderEditable",
+                    "fields": [
+                        { "name": "caret_byte_offset",
+                          "value": { "type": "uint", "value": 4711 },
+                          "default": { "type": "int", "value": 4711 } },
+                        { "name": "lines",
+                          "value": { "type": "seq", "value": [{ "type": "float", "value": 4711.5 }] } },
+                        { "name": "size",
+                          "value": { "type": "size", "value": { "width": 120.0, "height": 16.0 } } },
+                        { "name": "obscured", "value": { "type": "bool", "value": true } },
+                    ],
+                }],
+                "count": 1,
+            })),
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
+        .expect("the driver attaches");
+    let trace = record(&mut driver, &dir, TraceOptions::new(&dir), |driver| {
+        let window = driver.main_window()?.id();
+        driver
+            .call_value("inspect.render_tree", json!({ "window": window }))
+            .map(drop)
+    });
+    let steps = trace.steps();
+    let read = steps
+        .last()
+        .and_then(|step| step.result)
+        .expect("an answer");
+    let node = &read.ok.as_ref().expect("the tree")["roots"][0];
+    let values: Vec<&serde_json::Value> = node["fields"]
+        .as_array()
+        .expect("the fields")
+        .iter()
+        .map(|field| &field["value"])
+        .collect();
+    assert_eq!(
+        values,
+        [
+            &json!({ "type": "uint", "value": REDACTED }),
+            &json!({ "type": "seq", "value": [{ "type": "float", "value": REDACTED }] }),
+            &json!({ "type": "size", "value": { "width": 120.0, "height": 16.0 } }),
+            &json!({ "type": "bool", "value": true }),
+        ]
+    );
+    let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
+    assert!(!rows.contains("4711"), "{rows}");
 }
 
 /// A composition's caret counts the characters before it, and an input method's text is redacted.

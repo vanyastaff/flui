@@ -312,13 +312,7 @@ pub(crate) fn capture(driver: &mut Driver, id: WindowId, source: CaptureSource) 
                     format!("the app's agent does not serve `{name}`"),
                 ));
             }
-            Err(Error::not_supported(
-                "capture_payload",
-                format!(
-                    "the app serves `{name}`, whose pixels follow its answer as a binary frame, \
-                     and this driver's connections read no binary frame yet"
-                ),
-            ))
+            Err(crate::driver::payload_not_read(name))
         }
         _ => {
             let placement = driver.window(id).placement()?;

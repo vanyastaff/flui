@@ -69,7 +69,8 @@ impl CodegenOptions {
 ///
 /// The test sends its input to the app itself unless a recorded command asks for the operating
 /// system's. The header says how many commands went through it in the trace without the test asking
-/// for it, and how many require it, for which the test needs a lane.
+/// for it, how many prefer it, which go to the app itself with no lane, and how many require it, for
+/// which the test needs a lane.
 ///
 /// Locators are never resolved to coordinates or handles, so the test finds the elements again.
 /// Nothing a trace holds reaches the test but inside a literal or, escaped, inside a comment, so a
@@ -103,7 +104,8 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
     if options.launch.contains("Launch::") {
         uses.name("Launch");
     }
-    let (mut statements, mut not_generated, mut through_os, mut need_lane) = (0, 0, 0, 0);
+    let (mut statements, mut not_generated) = (0, 0);
+    let (mut through_os, mut need_lane, mut prefer_os) = (0, 0, 0);
     for step in &steps {
         if let Some(main) = listed_main_window(step) {
             run.main = Some(main);
@@ -112,10 +114,11 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
             Statement::LeftOut => {}
             Statement::Code(code) => {
                 statements += 1;
-                if requires_os(&step.command.params) {
-                    need_lane += 1;
-                } else if went_through_os(step) {
-                    through_os += 1;
+                match asked_for_os(&step.command.params) {
+                    Some(true) => need_lane += 1,
+                    Some(false) => prefer_os += 1,
+                    None if went_through_os(step) => through_os += 1,
+                    None => {}
                 }
                 body.extend(code.lines);
                 uses.join(code.uses);
@@ -167,6 +170,14 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
             out,
             "//! {through_os} of its command(s) went through the operating system's input in the \
              trace, which the test does not ask for: with no lane it sends them to the app itself."
+        );
+    }
+    if prefer_os > 0 {
+        let _ = writeln!(
+            out,
+            "//! {prefer_os} of its command(s) prefer the operating system's input, as the trace's did: \
+             with no lane they go to the app itself, so attach one with `Driver::with_lane` to send \
+             them there."
         );
     }
     if need_lane > 0 {
@@ -482,11 +493,10 @@ fn went_through_os(step: &Step<'_>) -> bool {
     answer.and_then(|ok| ok.get("via")).and_then(Value::as_str) == Some(InputPath::Os.name())
 }
 
-/// Whether `params` say to send the input through the operating system or not at all.
-fn requires_os(params: &Value) -> bool {
-    let policy = params.get("via");
-    let policy = policy.and_then(|via| serde_json::from_value::<InputPolicy>(via.clone()).ok());
-    policy == Some(InputPolicy::require(InputPath::Os))
+/// Whether `params` ask for the operating system's input, and if so, whether they take no other.
+fn asked_for_os(params: &Value) -> Option<bool> {
+    let policy = serde_json::from_value::<InputPolicy>(params.get("via")?.clone()).ok()?;
+    (policy.prefer == InputPath::Os).then_some(policy.require)
 }
 
 /// What `step`, a call to `method`, left held.

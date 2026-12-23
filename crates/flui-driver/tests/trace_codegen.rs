@@ -573,6 +573,18 @@ fn a_generated_test_says_when_input_goes_through_the_system() {
         "it is sent as recorded: {test}"
     );
 
+    // One that prefers the system's input goes to the app itself with no lane, whichever way the
+    // trace's went.
+    let preferred = json!({ "target": target, "via": { "prefer": "os" } });
+    for via in ["os", "synthetic"] {
+        let test = tapped(via, preferred.clone());
+        assert!(
+            test.contains("//! 1 of its command(s) prefer the operating system's input"),
+            "{test}"
+        );
+        assert!(!test.contains(went) && !test.contains(needs), "{test}");
+    }
+
     // A command the test does not send says nothing of its input.
     let test = tapped("os", json!({ "target": { "element": "w5/e4" } }));
     assert_eq!(code(&test), LAUNCH_ALONE, "{test}");

@@ -56,7 +56,11 @@ versioned header (ADR-0215 §3).
      protocol itself writes, field by field; free text of the app or the person, and all the schema
      does not describe, numbers included, become the redaction mark. A text match is the caller's
      only where the schema has one. A command whose parameters its method does not read is refused
-     by the app, so nothing says what they hold: every string and number in it is replaced.
+     by the app, so nothing says what they hold: every value in it is replaced, and the name of a
+     field the method does not have, which can be the text itself.
+   - A number an inspected node reports (`inspect.render_tree`, `inspect.widget_tree`) is
+     replaced: the offset of a password field's caret says how long the password is, and a
+     view's number is what the app shows. Where and how large a node is stays.
    - A key is named by the character it types, so a key or a chord that may have typed one is
      replaced; a key that types nothing (`Enter`) and a shortcut (`Control+a`) are kept. The caret
      of a composition counts its characters, so it goes with the text.
@@ -66,11 +70,14 @@ versioned header (ADR-0215 §3).
    - Captures cover the target's windows only.
 5. The format version is `flui_trace`. A change that is not additive bumps it and names its ADR. A
    reader refuses a newer major version with the version it found.
-6. A replay re-issues commands and compares results modulo volatile fields (times, frame ids).
+6. A replay re-issues commands and compares results modulo frame ids and times, which are the
+   fields the wire ends with a unit of time (ADR-0403 §4).
    - The names a run mints are paired by first appearance: handles, and the numbers of recordings
      and subscriptions, in the stop that names one and in what `session.holds` lists. A stop of a
      hold no command of the trace started ends the replay, refused at that row: its number may be
-     another hold's in the replay.
+     another hold's in the replay. A recording, a subscription or a perf span from before the
+     trace changes nothing in the app and is not compared; a key, a button or a clock's rate held
+     since then does, and shows as a divergence.
    - It compares input positions only when the header's `fidelity.positions` is `exact`, and
      otherwise only order and kinds. A failure is compared by its code or its name, never by its
      message. Events, captures, the environment a recording starts in, and what a recording or a
@@ -94,7 +101,8 @@ versioned header (ADR-0215 §3).
      window named by a handle of the recorded run, the stop of what the test does not start,
      parameters too deep for `serde_json::json!`.
    - The header also says how many commands went through the operating system's input in the trace
-     without the test asking for it, and how many require it, for which the test needs a lane.
+     without the test asking for it, how many prefer it, which go to the app itself with no lane,
+     and how many require it, for which the test needs a lane.
    - What a trace holds reaches the test only inside a literal or, escaped, inside a comment: a
      trace may come from elsewhere, and none of its text becomes code.
    - Neither codegen nor a replay reads raw coordinates when a locator is present.
@@ -130,7 +138,8 @@ hold keys and captures
 (`a_key_that_types_a_character_is_redacted_and_a_named_key_is_kept`,
 `a_redacted_trace_keeps_no_capture_unless_asked`), what an audit quotes
 (`what_an_audit_says_of_a_text_is_redacted_with_it`), a call the app does not read
-(`text_put_where_the_protocol_has_none_is_redacted`) and a composition's caret
+(`text_put_where_the_protocol_has_none_is_redacted`), an inspected node's numbers
+(`a_number_an_inspected_node_reports_is_redacted`) and a composition's caret
 (`a_compositions_caret_goes_with_its_text`).
 
 Its `trace` and `trace_replay` tests: a replay of a recorded headless session reporting no
@@ -140,7 +149,11 @@ redacted row; a trace cut short, unanswered or empty never matching
 `a_replay_stops_at_a_command_that_was_never_answered`); the run's own numbers
 (`a_replay_sends_its_own_number_of_a_recording_and_a_subscription`,
 `a_replay_stops_nothing_the_trace_did_not_start`,
-`a_replay_sees_a_hold_the_app_did_not_let_go`) and failures
+`a_replay_stops_no_perf_span_the_trace_did_not_start`,
+`a_replay_sees_a_hold_the_app_did_not_let_go`,
+`a_replay_compares_a_hold_from_before_the_trace_only_when_it_changes_the_app`), its times and
+measures (`a_replay_compares_no_time_of_the_run`,
+`a_replay_compares_no_measure_of_a_perf_span`) and failures
 (`a_replay_tells_the_drivers_own_failures_apart`); a report without the app's text
 (`a_replay_of_a_redacted_trace_reports_no_text`).
 

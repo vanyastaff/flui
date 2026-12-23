@@ -6,8 +6,10 @@
 //! protocol closes (a word of a vocabulary, a handle) is kept. One it leaves open is replaced under
 //! [`TEXT_FIELDS`], however deep, and under [`KEY_FIELDS`] when the key may have typed a character;
 //! the protocol's schema test holds every open field to one side, so a new one that carries text
-//! fails it until it joins a list. What the protocol does not describe (a field another version's app
-//! sent, a caller's mistake) is replaced, since nothing says what it is. A command's [`TextMatch`]
+//! fails it until it joins a list. A number an inspected node reports is replaced too: a caret's
+//! offset says how long the text beside it is, and a view's number is what the app shows. What the
+//! protocol does not describe (a field another version's app sent, a caller's mistake) is replaced
+//! with the name it stood under, since nothing says what it is. A command's [`TextMatch`]
 //! (where the schema has one) is the caller's own selector or expectation, as written in the
 //! test, and is kept, so a replay re-resolves it.
 //!
@@ -15,7 +17,7 @@
 
 use flui_protocol::input::gestures::chord_keys;
 use flui_protocol::input_recording::REDACTED;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::handles::{Place, WireSchema, WireString};
 
@@ -136,12 +138,13 @@ pub(crate) fn event(schema: &WireSchema, value: &mut Value) {
 
 /// Redact the parameters of a call to `method`, keeping its text matches: see the
 /// [module docs](self). Parameters the method does not read are refused before anything of them
-/// means anything, so what each of their strings and numbers is is not known, and all are
-/// redacted.
+/// means anything, so what each of their values is is not known, and all are redacted.
 pub(crate) fn params(schema: &WireSchema, method: &str, value: &mut Value) {
     let place = schema.method(method, false);
-    if place.is_some() && crate::connection::parsed_call_repeats(method, value).is_none() {
-        every_leaf(value);
+    if let Some(place) = &place
+        && crate::connection::parsed_call_repeats(method, value).is_none()
+    {
+        all_but_field_names(value, place);
         return;
     }
     let walk = Walk { selectors: true };
@@ -158,14 +161,61 @@ pub(crate) fn holds_redaction(value: &Value) -> bool {
     }
 }
 
-/// Replace every string and number of `value`.
-fn every_leaf(value: &mut Value) {
+/// The mark in the place of a value.
+fn mark() -> Value {
+    Value::String(REDACTED.to_owned())
+}
+
+/// Replace all of `value` but the names of the fields the protocol has at `place`.
+fn all_but_field_names(value: &mut Value, place: &Place<'_>) {
     match value {
-        Value::Object(fields) => fields.values_mut().for_each(every_leaf),
-        Value::Array(items) => items.iter_mut().for_each(every_leaf),
-        Value::String(_) | Value::Number(_) => *value = Value::String(REDACTED.to_owned()),
-        Value::Null | Value::Bool(_) => {}
+        Value::Object(fields) => {
+            each_known_field(fields, Some(place), |_, child, place| {
+                if let Some(place) = place {
+                    all_but_field_names(child, place);
+                }
+            });
+        }
+        Value::Array(items) => {
+            let place = place.item();
+            for item in items {
+                all_but_field_names(item, &place);
+            }
+        }
+        Value::Null => {}
+        Value::Bool(_) | Value::Number(_) | Value::String(_) => *value = mark(),
     }
+}
+
+/// Run `redact` over each of `fields` with its place, and put one field named and valued by the
+/// mark in the place of those the protocol does not have at `place`: nothing says what one is, and
+/// its name can be the text itself.
+fn each_known_field(
+    fields: &mut Map<String, Value>,
+    place: Option<&Place<'_>>,
+    mut redact: impl FnMut(&str, &mut Value, Option<&Place<'_>>),
+) {
+    let before = fields.len();
+    fields.retain(|name, child| {
+        let place = place.map(|place| place.field(name));
+        let known = place.as_ref().is_none_or(Place::is_known);
+        if known {
+            redact(name, child, place.as_ref());
+        }
+        known
+    });
+    if fields.len() < before {
+        fields.insert(REDACTED.to_owned(), mark());
+    }
+}
+
+/// Whether `value` is a number an inspected node reports: `{"type": "uint", "value": 8}`.
+fn is_inspected_number(value: &Map<String, Value>) -> bool {
+    value
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| ["int", "uint", "float"].contains(&kind))
+        && value.get("value").is_some_and(Value::is_number)
 }
 
 /// What the field a value stands under says of its strings.
@@ -192,9 +242,11 @@ impl Walk {
     /// Redact `value`, which stands at `place` of the wire under `field`; at no place when it is
     /// not of a row (a pixel command, whose fields are the driver's own and hold no text).
     fn over(self, value: &mut Value, place: Option<&Place<'_>>, field: Field) {
-        if place.is_some_and(|place| !place.is_known()) {
+        if let Some(place) = place
+            && !place.is_known()
+        {
             // Nothing says what the protocol does not describe, a number in it included.
-            every_leaf(value);
+            all_but_field_names(value, place);
             return;
         }
         match value {
@@ -203,19 +255,24 @@ impl Walk {
                     // A composition's caret counts the characters of the text it stands in.
                     fields.remove("cursor");
                 }
+                if is_inspected_number(fields) {
+                    // A caret's offset or a length says how long the text beside it is, and a
+                    // view's number is what the app shows.
+                    fields.insert("value".to_owned(), mark());
+                }
                 let selector = self.selectors && place.is_some_and(Place::is_text_match);
-                for (name, child) in fields.iter_mut() {
+                each_known_field(fields, place, |name, child, place| {
                     let field = if selector || field == Field::Selector {
                         Field::Selector
-                    } else if field == Field::Text || TEXT_FIELDS.contains(&name.as_str()) {
+                    } else if field == Field::Text || TEXT_FIELDS.contains(&name) {
                         Field::Text
-                    } else if KEY_FIELDS.contains(&name.as_str()) {
+                    } else if KEY_FIELDS.contains(&name) {
                         Field::Keys
                     } else {
                         Field::Plain
                     };
-                    self.over(child, place.map(|place| place.field(name)).as_ref(), field);
-                }
+                    self.over(child, place, field);
+                });
             }
             Value::Array(items) => {
                 let place = place.map(Place::item);

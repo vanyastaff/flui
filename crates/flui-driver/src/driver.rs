@@ -444,8 +444,9 @@ impl Driver {
     ///
     /// # Errors
     ///
-    /// As [`Self::call`]; [`Error::InvalidArgument`] for a name the table does not have, or
-    /// parameters that do not read as the method's.
+    /// As [`Self::call`]; [`Error::NotSupported`] naming `capture_payload` for a capture the app
+    /// serves, whose pixels this driver does not read yet; [`Error::InvalidArgument`] for a name the
+    /// table does not have, or parameters that do not read as the method's.
     pub fn call_value(&mut self, method: &str, params: Value) -> Result<Value> {
         let row = method::find(method)
             .ok_or_else(|| Error::invalid_argument(format!("no method is named `{method}`")))?;
@@ -468,6 +469,14 @@ impl Driver {
                         row.name,
                         format!("the app's agent does not serve `{}`", row.name),
                     ));
+                }
+                if [
+                    method::WindowScreenshot::NAME,
+                    method::WindowRenderedScreenshot::NAME,
+                ]
+                .contains(&row.name)
+                {
+                    return Err(payload_not_read(row.name));
                 }
                 let holds = holds_for(row.name, &params);
                 let repeats = crate::connection::call_repeats(row.name, &params);
@@ -1000,6 +1009,18 @@ pub(crate) fn decode<T: DeserializeOwned>(method: &str, output: Value) -> Result
     serde_json::from_value(output).map_err(|error| Error::Protocol {
         message: format!("the answer to `{method}` does not read as its output: {error}"),
     })
+}
+
+/// The refusal of `method`, whose pixels follow its answer as a payload: the answer alone names
+/// pixels the caller would never get.
+pub(crate) fn payload_not_read(method: &'static str) -> Error {
+    Error::not_supported(
+        "capture_payload",
+        format!(
+            "the app serves `{method}`, whose pixels follow its answer as a binary frame, and this \
+             driver's connections read no binary frame yet"
+        ),
+    )
 }
 
 /// How long the app may hold a request for `method` with `params` past serving it: a wait's
