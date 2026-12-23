@@ -13,12 +13,15 @@ use std::time::Duration;
 
 use clap::builder::{PossibleValuesParser, TypedValueParser as _};
 use flui_driver::mcp::{App, Grant, Host, IDLE_TIMEOUT, groups, serve};
+use flui_driver::trace::{TraceOptions, TraceSummary};
 use flui_protocol::error::ErrorObject;
 use flui_protocol::method::Tier;
 use serde_json::Value;
 
 use crate::agent::{Credentials, run};
+use crate::commands::drive::trace::{say_kept, say_text_is_left_out};
 use crate::error::{CliError, CliResult, ResultExt};
+use crate::ui;
 
 /// The arguments of `flui mcp`.
 #[derive(clap::Args, Debug)]
@@ -51,6 +54,21 @@ pub(crate) struct McpArgs {
     /// `never`
     #[arg(long, value_name = "TIME", default_value_t = IdleTimeout(Some(IDLE_TIMEOUT)))]
     idle_timeout: IdleTimeout,
+
+    /// Keep a trace of what the model does, for each connection to the app a directory
+    /// `mcp-<n>.flui-trace` of its own in this one: `flui drive trace codegen` writes a test from
+    /// it. The driver's seat is taken by the first call and kept, unless `--read-only`
+    #[arg(long, value_name = "DIR", conflicts_with = "idle_timeout")]
+    traces: Option<PathBuf>,
+
+    /// Keep the app's text and what is typed in the traces. Without it a trace holds of them only
+    /// what the calls name themselves
+    #[arg(long, requires = "traces")]
+    keep_text: bool,
+
+    /// Keep the screenshots the calls take in the traces, its text still left out
+    #[arg(long, requires = "traces")]
+    keep_captures: bool,
 
     /// Session file written by `flui run --agent` (default: the nearest
     /// `target/flui-agent.json`, or FLUI_AGENT_ENDPOINT and FLUI_AGENT_TOKEN)
@@ -120,8 +138,17 @@ pub(crate) fn execute(args: McpArgs) -> CliResult<()> {
         except: args.exclude_tools,
         read_only: args.read_only,
         idle_timeout: args.idle_timeout.0,
+        traces: args.traces.map(|dir| {
+            TraceOptions::new(dir)
+                .keep_text(args.keep_text)
+                .keep_captures(args.keep_captures)
+        }),
     };
     grant.check().map_err(CliError::Usage)?;
+    if grant.traces.is_some() && !args.keep_text {
+        // Nobody may read stderr.
+        let _ = say_text_is_left_out();
+    }
     let project = Project {
         session: args.session,
     };
@@ -151,6 +178,14 @@ impl Host for Project {
 
     fn run(&mut self, method: &str, params: Value) -> Result<Value, Box<ErrorObject>> {
         run::call(self.session.as_deref(), method, params)
+    }
+
+    fn kept(&mut self, trace: flui_driver::Result<TraceSummary>) {
+        // Nobody may read stderr, and a client that closed it is still served.
+        let _ = match trace {
+            Ok(trace) => say_kept(&trace),
+            Err(error) => ui::warning(format!("a trace ends before the calls did: {error}")),
+        };
     }
 }
 

@@ -52,7 +52,8 @@ impl CodegenOptions {
 ///   recorded, and the test asserts that they held.
 /// - Any other command that does not repeat (ADR-0421 §4: an act, the start or the stop of a
 ///   recording, a span or a subscription) is sent as recorded, through `Driver::call_value`, its
-///   strings as Rust literals; the file's header then says it needs `serde_json`. A stop names the
+///   strings as Rust literals and without the reading of the tree it was asked for with (`snapshot`);
+///   the file's header then says it needs `serde_json`. A stop names the
 ///   recording or the subscription the test's own start answered.
 /// - Any other command that repeats (it changes nothing in the app and passes or sets its hold,
 ///   as a read and a build status do) is left out: the test reads what it asserts.
@@ -350,7 +351,13 @@ impl Run {
         };
         // A handle is the run's: the element is named by the locator the trace holds for it, in the
         // window of its handle, which has to be the main one (`written`).
-        let params = command.with_locators(|_, _| true);
+        let mut params = command.with_locators(|_, _| true);
+        // A reading of the tree after an act is the caller's: the act is the same without it.
+        if params.get("snapshot").is_some()
+            && let Some(fields) = params.to_mut().as_object_mut()
+        {
+            fields.remove("snapshot");
+        }
         let repeats = crate::connection::parsed_call_repeats(row.name, &params);
         // A check repeats, and it is what the test asserts.
         let check = Check::of(row.name);

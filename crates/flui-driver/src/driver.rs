@@ -57,6 +57,9 @@ pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often an app that shows no window yet is asked again for its first.
 const WINDOW_RETRY: Duration = Duration::from_millis(50);
 
+/// The most windows a trace takes for the app's first as it starts, each closed before it was recorded.
+const FIRST_WINDOWS: u32 = 4;
+
 /// One target driven through one connection: the app's methods go to its agent as they are, the
 /// driver's are composed from them, and a lane's need one attached.
 ///
@@ -356,6 +359,11 @@ impl Driver {
         self
     }
 
+    /// Has the next look for the app's window hold out for it at most `wait`.
+    pub(crate) const fn hold_out_for_a_window(&mut self, wait: Duration) {
+        self.window_wait = wait;
+    }
+
     /// The session's input policy: synthetic unless asked otherwise (ADR-0238 §5).
     #[must_use]
     pub fn input_policy(&self) -> InputPolicy {
@@ -585,6 +593,9 @@ impl Driver {
         let mut payload = None;
         let output = self.command(row.name, params, |driver, params| {
             let reply = driver.dispatch_value(row, params)?;
+            if let Some(pixels) = &reply.payload {
+                driver.trace_payload(&reply.result, pixels);
+            }
             payload = reply.payload;
             Ok(reply.result)
         })?;
@@ -799,6 +810,18 @@ impl Driver {
         }
     }
 
+    /// Keep the `pixels` that followed the answer `shot` to a call by its method's name as evidence of the
+    /// command being traced, as [`Window::capture`] keeps its own.
+    fn trace_payload(&mut self, shot: &Value, pixels: &[u8]) {
+        if let Some(trace) = self.trace.as_mut() {
+            let shot = received::<method::WindowScreenshot>(shot.clone(), Some(pixels.to_vec()));
+            match shot.and_then(crate::pixels::Image::of_screenshot) {
+                Ok(image) => trace.evidence_png(&image),
+                Err(_) => trace.lose_evidence(),
+            }
+        }
+    }
+
     /// Keep `image` as evidence of the command being traced.
     pub(crate) fn trace_evidence(&mut self, image: &crate::pixels::Image) {
         if self.command_depth > 0
@@ -809,17 +832,16 @@ impl Driver {
     }
 
     /// Begin recording a trace as `options` describe (ADR-0241): every command from here on is
-    /// written with its result, and the app's input and native recordings beside them where it
-    /// serves them.
+    /// written with its result, and beside them the input and native recordings of the UI runtime that
+    /// hosts the app's first window, where it has one and serves them.
     ///
     /// # Errors
     ///
     /// [`Error::InvalidArgument`] when a trace is being recorded already, a sink takes the session's
     /// events ([`Self::observe_events`]), or the directory holds
-    /// one; [`Error::Io`] when it cannot be written; the app's refusal of its recording.
+    /// one; [`Error::Io`] when it cannot be written; when the app cannot say which windows it has; its
+    /// refusal of its recording.
     pub fn start_trace(&mut self, options: TraceOptions) -> Result<()> {
-        use flui_protocol::record::{RecordLayer, RecordParams};
-
         if self.trace.is_some() {
             return Err(Error::invalid_argument(
                 "a trace is being recorded already: finish it first",
@@ -831,18 +853,39 @@ impl Driver {
                  events: record it on a session of its own",
             ));
         }
-        let placement = self
-            .main_window()
-            .and_then(|mut window| window.placement())
-            .ok();
-        let record =
-            (options.record_layers && self.serves(method::RecordingStart::NAME)).then(|| {
+        for _ in 1..FIRST_WINDOWS {
+            match self.start_trace_beside_a_window(&options) {
+                // It closed before its recording started: another is the app's first now, or none.
+                Err(Error::Gone {
+                    kind: Some(HandleKind::Window),
+                    ..
+                }) => {}
+                started => return started,
+            }
+        }
+        self.start_trace_beside_a_window(&options)
+    }
+
+    fn start_trace_beside_a_window(&mut self, options: &TraceOptions) -> Result<()> {
+        use flui_protocol::record::{RecordLayer, RecordParams};
+
+        let main = match self.main_window() {
+            Ok(mut window) => Some((window.id(), window.placement().ok())),
+            // Nothing to record: no window, or an app that lists none.
+            Err(Error::NotFound { .. } | Error::NotSupported { .. }) => None,
+            Err(error) => return Err(error),
+        };
+        let (window, placement) = main.unzip();
+        let placement = placement.flatten();
+        let record = window
+            .filter(|_| options.record_layers && self.serves(method::RecordingStart::NAME))
+            .map(|window| {
                 let native = self
                     .hello()
                     .capabilities
                     .as_ref()
                     .is_some_and(|capabilities| capabilities.record.contains(&RecordLayer::Native));
-                let mut params = RecordParams::input(None).keep_text(options.keep_text);
+                let mut params = RecordParams::input(Some(window)).keep_text(options.keep_text);
                 if native {
                     params.layers.push(RecordLayer::Native);
                 }
@@ -851,9 +894,9 @@ impl Driver {
         let layers = record
             .as_ref()
             .map_or_default(|(params, _)| params.layers.clone());
-        let header = self.trace_header(&options, placement, layers);
+        let header = self.trace_header(options, placement, layers);
         // The trace's files come first: once the app records, every way out of here stops it.
-        let mut writer = TraceWriter::create(&options, &header, self.clock())?;
+        let mut writer = TraceWriter::create(options, &header, self.clock())?;
         let Some((params, native)) = record else {
             self.trace = Some(writer);
             return Ok(());
@@ -894,6 +937,27 @@ impl Driver {
                 }
             }
         }
+    }
+
+    /// Whether a trace is being recorded.
+    pub(crate) const fn is_tracing(&self) -> bool {
+        self.trace.is_some()
+    }
+
+    /// Whether the trace being recorded stopped at a write that failed, which
+    /// [`Self::finish_trace`] answers with.
+    pub(crate) fn has_lost_its_trace(&self) -> bool {
+        self.trace.as_ref().is_some_and(TraceWriter::has_failed)
+    }
+
+    /// The app's recording the trace under way holds: its window and its number there.
+    pub(crate) fn traced_recording(
+        &self,
+    ) -> Option<(
+        flui_protocol::tree::WindowId,
+        flui_protocol::record::RecordingNumber,
+    )> {
+        self.trace.as_ref()?.recording()
     }
 
     /// Stop the app's recording `number` of `window`; called with no trace held, so it is no row

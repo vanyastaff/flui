@@ -733,7 +733,8 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   into the `Grant` of what a model may call and is the server's `Host`: it reads the
   session file at every connection, because the app moves when `flui run` restarts it, and
   asks the run for `app.reload` and `app.process` (`agent::run`, which `flui drive`
-  shares).
+  shares). With `--traces` it says on stderr where the trace of a closed connection is, which
+  `flui drive trace` reads as it does a drive session's.
 - **Drive.** `flui drive <group> <member>` (`commands::drive`) makes one call and exits.
   Its commands are `flui_protocol::for_each_method!`'s rows (`drive::row`) and
   its flags the properties of each row's parameter schema, walked by

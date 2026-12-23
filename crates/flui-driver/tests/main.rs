@@ -45,6 +45,8 @@ mod macos_desktop;
 mod macos_lane;
 #[cfg(any(unix, windows))]
 mod mcp;
+#[cfg(any(unix, windows))]
+mod mcp_traces;
 #[cfg(windows)]
 mod microsoft_ime;
 #[cfg(windows)]

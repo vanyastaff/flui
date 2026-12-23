@@ -396,7 +396,7 @@ impl TraceWriter {
             self.gaps = self.gaps.saturating_add(rows);
             self.write_row(&Row::Gap(GapRow {
                 rows,
-                reason: GapReason::EvidenceBudget,
+                reason: GapReason::EvidenceLost,
             }));
         }
         let withheld = std::mem::take(&mut self.pending_withheld);
@@ -549,6 +549,11 @@ impl TraceWriter {
         self.keep_failure(written);
     }
 
+    /// Counts a capture of the command being run that could not be read in its `gap`.
+    pub(crate) fn lose_evidence(&mut self) {
+        self.pending_gap = self.pending_gap.saturating_add(1);
+    }
+
     /// Write `bytes` at `name` under the trace's directory. A file that is there already is left
     /// as it is: the one its name says when it holds `bytes`, and another's, refused, when not.
     fn write_evidence(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
@@ -661,6 +666,11 @@ impl TraceWriter {
             .map_err(io::Error::other)
             .and_then(|bytes| self.rows.write_all(&bytes));
         self.keep_failure(written);
+    }
+
+    /// Whether a write failed: no row after it is written.
+    pub(crate) const fn has_failed(&self) -> bool {
+        self.failure.is_some()
     }
 
     fn keep_failure(&mut self, written: io::Result<()>) {

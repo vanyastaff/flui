@@ -683,11 +683,12 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** all · **Who it hurts:** Agents and people who record what they did to make a test of it · **Parity:** none (a development tool)
 
-- `flui drive session start --trace` keeps the calls `flui drive` made (ADR-0497). What a person does in the window meanwhile is in the trace's input recording and not among its commands, so the generated test has none of it. The same recording and `element.locator` can name what a click landed on; nothing reads the two together.
-- `flui drive app reload` is answered by the run and not by the session, so a trace does not say that the application was rebuilt under it.
-- `flui mcp` keeps no trace of what a model does through it.
+- `flui drive session start --trace` keeps the calls `flui drive` made (ADR-0497), and `flui mcp --traces` those of a model. What a person does in the window meanwhile is in the trace's input recording and not among its commands, so the generated test has none of it. The same recording and `element.locator` can name what a click landed on; nothing reads the two together.
+- `flui drive app reload`, and `app_reload` of `flui mcp`, is answered by the run and not by the session, so a trace does not say that the application was rebuilt under it.
+- The input recording is of the UI runtime that hosts the first window the app has as the trace starts, and ends when that window closes. An app with no window then is traced without one.
+- A client that leaves `flui mcp` during a call that goes on for five seconds more leaves its trace without its end: nothing withdraws the call (ADR-0421 §4).
 - `flui_driver::trace::codegen` writes against `flui-driver`, which starts the application as a process or headless. It writes no `flui_testing` `Tester`, the form a widget's own test has.
-- The entry closes when a click made by hand is a statement of the generated test, and `flui mcp` takes `--trace`.
+- The entry closes when a click made by hand is a statement of the generated test, and a call under way is withdrawn as the client leaves.
 
 ### The driver agent cannot reach a page in Safari
 

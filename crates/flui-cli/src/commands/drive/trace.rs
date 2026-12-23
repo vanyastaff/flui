@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use flui_driver::trace::{self, CodegenOptions, ReplayReport, Trace, TraceOptions};
+use flui_driver::trace::{self, CodegenOptions, ReplayReport, Trace, TraceOptions, TraceSummary};
 use serde_json::json;
 
 use crate::agent::drive_session;
@@ -48,6 +48,47 @@ impl Kept {
     }
 }
 
+/// Says of a trace that starts without `--keep-text` what a test written from it will lack.
+pub(in crate::commands) fn say_text_is_left_out() -> io::Result<()> {
+    ui::info(
+        "The trace leaves out what the app shows and what is typed, but keeps the names the \
+         commands give. A test written from it finds an element named by its handle by its \
+         identifier or its role alone; `--keep-text` keeps the rest",
+    )
+}
+
+/// Says where a trace that ended is, unless it was removed, and what it lacks: gaps of its own rows and
+/// captures, and what the app's recording lost before it came.
+pub(in crate::commands) fn say_kept(trace: &TraceSummary) -> io::Result<()> {
+    let Some(dir) = &trace.dir else {
+        return Ok(());
+    };
+    ui::success(format!(
+        "Kept {} commands in {}, which `flui drive trace codegen` writes as a test",
+        trace.commands,
+        dir.display()
+    ))?;
+    if trace.gaps > 0 {
+        ui::warning(format!(
+            "{} events and captures are missing from it, marked where each was: sent faster than they \
+             were taken, or captures it could not hold",
+            trace.gaps
+        ))?;
+    }
+    let lost = trace.recording.as_ref().map_or(0, |recording| {
+        recording
+            .lost_rows
+            .saturating_add(recording.native_lost_rows)
+    });
+    if lost > 0 {
+        ui::warning(format!(
+            "The recording of its input lost {lost} rows, so the recording cannot be replayed; the \
+             commands can"
+        ))?;
+    }
+    Ok(())
+}
+
 /// What is done with a trace.
 #[derive(Debug, clap::Subcommand)]
 pub(super) enum TraceTask {
@@ -61,7 +102,7 @@ pub(super) enum TraceTask {
     /// Exits 1 at the first answer that is not the trace's. Start the app again first: a replay
     /// begins where the trace did.
     Replay {
-        /// The trace, a directory `flui drive session start --trace` wrote
+        /// The trace, a directory `flui drive session start --trace` or `flui mcp --traces` wrote
         #[arg(value_name = "DIR")]
         trace: PathBuf,
     },
@@ -69,7 +110,7 @@ pub(super) enum TraceTask {
 
 #[derive(Debug, clap::Args)]
 pub(super) struct Codegen {
-    /// The trace, a directory `flui drive session start --trace` wrote
+    /// The trace, a directory `flui drive session start --trace` or `flui mcp --traces` wrote
     #[arg(value_name = "DIR")]
     trace: PathBuf,
     /// The test's name (default: the directory's)

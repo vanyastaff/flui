@@ -478,7 +478,7 @@ fn evidence_is_kept_once_and_past_the_budget_becomes_a_gap() {
             _ => None,
         })
         .expect("a gap row");
-    assert_eq!((gap.rows, gap.reason), (1, GapReason::EvidenceBudget));
+    assert_eq!((gap.rows, gap.reason), (1, GapReason::EvidenceLost));
     let capture = trace
         .steps()
         .into_iter()

@@ -11,7 +11,7 @@
   [ADR-0238](ADR-0238-flui-driver-protocol.md),
   [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md) (§11: the recording a
   trace holds, its input layer and its native streams)
-- **Revised:** 2026-12-23 (§2: the header names the main window, and a command's row holds the locators of what it is aimed at by handle)
+- **Revised:** 2026-12-23 (§2: the header names the main window, and a command's row holds the locators of what it is aimed at by handle; §1: the recordings are of the UI runtime that hosts that window, and there are none where the app has no window; §7: the reading of the tree an act was asked for with is no part of the test)
 - **Spec:** [flui-driver](../plans/specs/flui-driver/design.md), "Trace"
 
 ## Context
@@ -27,7 +27,8 @@ versioned header (ADR-0215 §3).
 
 1. A trace is a directory `<name>.flui-trace/` with:
    - `trace.jsonl`;
-   - `input.jsonl`, an ADR-0215 recording verbatim, when recorded;
+   - `input.jsonl`, an ADR-0215 recording verbatim of the UI runtime that hosts the window the header
+     names, when recorded;
    - `native/<n>.jsonl`, one native recording per stream the backend journals (ADR-0288 §11),
      in the native recording codec, with `native/index.json` naming each file's backend and
      stream, when captured;
@@ -50,7 +51,8 @@ versioned header (ADR-0215 §3).
    Unknown fields are ignored and an unknown row tag is an error, as in ADR-0215.
 3. A trace is complete only when it ends with `end`. A writer that fails mid-run leaves an
    incomplete trace that readers report as incomplete. A full disk fails the write and never
-   rewrites earlier rows. Evidence over the trace's budget (default 256 MiB) becomes a `gap` row,
+   rewrites earlier rows. Evidence over the trace's budget (default 256 MiB), or that could not be read or
+   written, becomes a `gap` row,
    and events lost before the trace took them become a `gap` row and a `gap` in each recording
    file they may have touched.
 4. Privacy follows ADR-0215 §5: unless the session sets `keep_text`, recorded in the header, a
@@ -103,7 +105,8 @@ versioned header (ADR-0215 §3).
    - A command that succeeded and a check that held become statements. A check is asserted: a wait
      by the `expect` that sends it or by its recorded condition and its end, a wait for the app to
      settle or for frames by its end, an accessibility audit by its verdict. Any other call that
-     repeats (ADR-0421 §4) is left out, since the test reads what it asserts.
+     repeats (ADR-0421 §4) is left out, since the test reads what it asserts, and so is the reading of
+     the tree an act was asked for with (`snapshot`).
    - Anything else is a `// not generated:` comment with its reason, counted in the file's header:
      a command that failed or was not answered and a check that did not hold (each quoting the
      statement it would be when that is one line), text the trace redacted, an element or a second

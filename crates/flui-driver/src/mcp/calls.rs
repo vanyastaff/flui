@@ -4,14 +4,14 @@
 use std::io;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::Value;
 
 use super::budget::Budget;
 use super::process::{Handles, Read};
-use super::session::{Called, Lost, Session};
-use super::{Event, Host, result};
+use super::session::{Called, News, Session};
+use super::{Event, Grant, Host, result};
 use crate::rows::Row;
 
 /// A tool's call, checked.
@@ -31,8 +31,8 @@ pub(super) struct Made {
     pub(super) result: Value,
     /// The handles in it.
     pub(super) read: Read,
-    /// What went with a connection since the last call.
-    pub(super) lost: Option<Lost>,
+    /// What happened to the connections since the last call.
+    pub(super) news: News,
 }
 
 /// The thread, and the way to it.
@@ -43,19 +43,22 @@ pub(super) struct Calls {
 }
 
 impl Calls {
-    /// Starts the thread, which tells `events` what each call came to and closes a connection
-    /// after `idle_timeout` with none.
+    /// Starts the thread, which tells `events` what each call came to and tends the connections
+    /// between them.
     pub(super) fn start(
         host: impl Host + Send + 'static,
-        idle_timeout: Option<Duration>,
+        grant: &Grant,
         events: SyncSender<Event>,
     ) -> io::Result<Self> {
         let (calls, asked) = mpsc::sync_channel(1);
+        let grant = grant.clone();
         let thread = thread::Builder::new()
             .name("flui-mcp-calls".to_owned())
             .spawn(move || {
                 let events = Ending(events);
-                make(&asked, &events, Session::new(host), idle_timeout);
+                let mut session = Session::new(host, &grant);
+                make(&asked, &events, &mut session);
+                session.end();
             })?;
         let calls = Some(calls);
         Ok(Self { calls, thread })
@@ -97,37 +100,27 @@ impl Drop for Ending {
     }
 }
 
-fn make<H: Host>(
-    asked: &Receiver<Call>,
-    events: &Ending,
-    mut session: Session<H>,
-    idle_timeout: Option<Duration>,
-) {
+fn make<H: Host>(asked: &Receiver<Call>, events: &Ending, session: &mut Session<H>) {
     loop {
-        let idle_at = idle_timeout.and_then(|timeout| session.idle_at(timeout));
-        match receive(asked, idle_at) {
+        match receive(asked, session.to_be_tended_at()) {
             Ok(call) => {
                 let Called {
                     answer,
                     mut read,
-                    lost,
+                    news,
                 } = session.call(call.row, call.arguments, &call.handles);
                 let result = result::of(call.row, answer, call.budget);
                 read.keep_shown(result::text_of(&result));
                 if events
                     .0
-                    .send(Event::Made(Made { result, read, lost }))
+                    .send(Event::Made(Made { result, read, news }))
                     .is_err()
                 {
                     return;
                 }
             }
             Err(RecvTimeoutError::Disconnected) => return,
-            Err(RecvTimeoutError::Timeout) => {
-                if let Some(timeout) = idle_timeout {
-                    session.close_idle(timeout);
-                }
-            }
+            Err(RecvTimeoutError::Timeout) => session.tend(),
         }
     }
 }

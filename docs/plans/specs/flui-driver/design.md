@@ -696,7 +696,7 @@ A trace is a directory `<name>.flui-trace/`:
 {"command":{"seq":1,"t_ms":0,"method":"element.tap","params":{"target":{"locator":{…}},"via":"os"}}}
 {"result":{"seq":1,"t_ms":41,"ok":{"via":"os","effect":"ran","observed":{…}},"evidence":["evidence/9f…json"]}}
 {"event":{"t_ms":42,"name":"window.frame","params":{"frame":118}}}
-{"gap":{"rows":3,"reason":"evidence_budget"}}
+{"gap":{"rows":3,"reason":"evidence_lost"}}
 {"end":{}}
 ```
 

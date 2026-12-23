@@ -256,8 +256,10 @@ pub struct GapRow {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum GapReason {
-    /// Evidence past the trace's budget: the files a result would have named.
-    EvidenceBudget,
+    /// Captures a result would have named: past the trace's budget, or ones that could not be read or
+    /// written.
+    #[serde(alias = "evidence_budget")]
+    EvidenceLost,
     /// Events the connection dropped before the trace took them.
     EventsDropped,
 }

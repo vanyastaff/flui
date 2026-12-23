@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::budget::Budget;
 use super::image;
-use super::session::{Answer, Lost};
+use super::session::{Answer, Lost, News, Traced};
 use crate::rows::Row;
 
 /// The key a result says in that its connection replaced one that broke.
@@ -63,13 +63,29 @@ pub(super) fn text_of(result: &Value) -> &str {
         .expect("BUG: a result opens with a text")
 }
 
-/// Opens `result` with what was `lost` before it; `lists_holds` when the server lists
+/// Opens `result` with the `news` of the connections; `lists_holds` when the server lists
 /// `session_holds`.
-pub(super) fn say_lost(result: &mut Value, lost: Lost, lists_holds: bool) {
+pub(super) fn say(result: &mut Value, news: News, lists_holds: bool) {
+    let News { lost, trace } = news;
     let content = result["content"].as_array_mut();
     let content = content.expect("BUG: a result has content");
-    content.insert(0, text(said_of(lost, lists_holds)));
-    result["_meta"] = json!({ CONNECTION: "replaced" });
+    let said = match trace {
+        Some(Traced::In(dir)) => {
+            let dir = dir.display();
+            Some(format!(
+                "The calls over this connection are kept as a trace in {dir}"
+            ))
+        }
+        Some(Traced::Ended(why)) => Some(format!("What you do is no longer kept: {why}")),
+        None => None,
+    };
+    if let Some(said) = said {
+        content.insert(0, text(said));
+    }
+    if let Some(lost) = lost {
+        content.insert(0, text(said_of(lost, lists_holds)));
+        result["_meta"] = json!({ CONNECTION: "replaced" });
+    }
 }
 
 /// `answer` with its image, if it has one, as the model reads it.
