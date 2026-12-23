@@ -1,11 +1,11 @@
 //! What the build owner gives back when the system asks for memory
 //! (ADR-0237 decision 9).
 //!
-//! The dirty queue and its reasons keep the room their largest frame grew:
-//! a mount schedules every element it builds, so they stay that wide for the
-//! owner's life, about 400 bytes an order row on the dashboard. Under memory
-//! pressure that room is the easy memory, and the next burst of marks grows
-//! it back.
+//! The dirty queue and its reasons keep the room their largest burst of marks
+//! grew: a provider with thousands of dependents, or a reconcile that mounts
+//! as many children. A subtree built for the first time adds nothing to them.
+//! Under memory pressure that room is the easy memory, and the next burst
+//! grows it back.
 
 use flui_foundation::memory::MemoryPressureLevel;
 use flui_foundation::{ElementId, RebuildReasons};

@@ -835,14 +835,8 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
         self.sparse_children.get(logical_index) == Some(child)
     }
 
-    fn replace_resident(
-        &mut self,
-        logical_index: usize,
-        failed: ElementId,
-        replacement: ElementId,
-    ) {
-        self.sparse_children
-            .replace_resident(logical_index, failed, replacement);
+    fn seat_resident(&mut self, logical_index: usize, child: ElementId) {
+        self.sparse_children.seat(logical_index, child);
     }
 
     fn extend_children(&self, out: &mut Vec<ElementId>) {
