@@ -1,4 +1,4 @@
-//! What the trail and its log say of the code that runs in a window (ADR-0495), and what of the
+//! What the trail and its log say of the code that runs in a window (ADR-0496), and what of the
 //! application runs whatever the log's subscriber does.
 
 use std::cell::Cell;

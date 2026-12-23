@@ -81,7 +81,7 @@
 //! | `flui.input` | recognizer spans and the gesture observer |
 //! | `flui.animation` | animation tick, sampling and listener spans, and `flui.animation.diagnostics` |
 //! | `flui.signals`, `flui.a11y`, `flui.pace`, `flui.gpu` | reactive reads and writes, accessibility fallbacks, frame pacing, the renderer |
-//! | `flui.trail` | the code of the application that ran, a line for each handler, key, signal write and view built again, in a build that keeps creation sites (DEBUG, the framework's own at TRACE; ADR-0495) |
+//! | `flui.trail` | the code of the application that ran, a line for each handler, key, signal write and view built again, in a build that keeps creation sites (DEBUG, the framework's own at TRACE; ADR-0496) |
 //! | `flui.mark` | what a `mark!` says, in a build with debug assertions (INFO); [`marks`] keeps it for a development agent |
 //!
 //! Frame-path fields are primitives: ids are `u64` and kinds are `&'static str`.

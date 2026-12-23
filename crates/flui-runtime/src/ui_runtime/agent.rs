@@ -1292,7 +1292,7 @@ impl UiRuntime {
     /// `busy`.
     ///
     /// What runs for the window is added to `trail`, the application's, from its first vending on
-    /// (ADR-0495 §1).
+    /// (ADR-0496 §1).
     #[must_use]
     pub fn dev_agent_window(
         &self,

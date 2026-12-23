@@ -230,7 +230,7 @@ pub mod read_scope;
 // The lock for state two threads share (ADR-0323 §5).
 pub mod sync;
 
-// The code of an application that ran, in order, for the development agent (ADR-0495).
+// The code of an application that ran, in order, for the development agent (ADR-0496).
 pub mod trail;
 
 // Typed self-description of the trees (ADR-0242); replaces `debug`'s string properties.

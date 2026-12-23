@@ -1,4 +1,4 @@
-//! An act answers with the application's code that ran for it (ADR-0495): the handlers, the keys
+//! An act answers with the application's code that ran for it (ADR-0496): the handlers, the keys
 //! taken, the signals written and the views built again, each with its place in this file, or
 //! that nobody of the application took it.
 

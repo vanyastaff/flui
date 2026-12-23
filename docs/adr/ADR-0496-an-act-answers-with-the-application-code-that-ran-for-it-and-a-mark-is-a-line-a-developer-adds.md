@@ -1,4 +1,4 @@
-# ADR-0495: An act answers with the application code that ran for it, and a mark is a line a developer adds
+# ADR-0496: An act answers with the application code that ran for it, and a mark is a line a developer adds
 
 - **Status:** Accepted (2026-12-23)
 - **Date:** 2026-12-23
@@ -64,7 +64,7 @@ serves. An entry says what ran, where in the source, and in which window where o
 | `handler` | a callback given to a widget, or a closure the application opens a write with (`WriterSource::write`), is about to run | the line that gave it: the caller of `on_pressed`, or of `write` |
 | `key` | a key other than a modifier went down and was offered to the focused widgets | none; it says whether one took it, and never which key |
 | `write` | a signal took a value | the line that wrote, and how many elements read the signal |
-| `build` | a view was built again for a cause of its own, not because its parent was | the line that made the view |
+| `build` | a view was built again for a cause of its own, not because its parent was | the line that made the view, where its type keeps one (`#[view(site)]`); its name always |
 | `mark` | `mark!` ran (§3) | its line |
 
 A handler is written before it runs, so one that panics or never returns is in the trail. The type in
@@ -117,7 +117,7 @@ ran, up to entry 47, 6 of the framework's own left out:
 - handler notes::Home::build at src/lib.rs:46:26
 - write at src/lib.rs:47:19, 1 reader
 - mark count = 4 at src/lib.rs:48:9
-- build notes::Home at src/lib.rs:30:5
+- build notes::Home
 ```
 
 A trace of a run (ADR-0241) keeps an act's answer without its `trail`: the lines are one build's, which a

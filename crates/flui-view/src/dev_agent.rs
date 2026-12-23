@@ -281,7 +281,7 @@ impl AgentWindow {
         self.id
     }
 
-    /// The application's trail (ADR-0495): what ran for this window and for every other one the
+    /// The application's trail (ADR-0496): what ran for this window and for every other one the
     /// same host serves. Read on any thread, without the window's owner.
     #[must_use]
     pub const fn trail(&self) -> &Trail {

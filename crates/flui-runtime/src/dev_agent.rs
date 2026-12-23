@@ -78,7 +78,7 @@ pub struct DevAgentHost {
     hooks: Vec<Box<dyn DevAgentHook>>,
     /// Where the hooks get their windows.
     windows: AgentWindowSource,
-    /// What ran for the application, in every window vended here (ADR-0495).
+    /// What ran for the application, in every window vended here (ADR-0496).
     trail: Trail,
     /// `*const ()` is neither `Send` nor `Sync`.
     _owner_affine: PhantomData<*const ()>,

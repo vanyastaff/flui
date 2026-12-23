@@ -33,7 +33,7 @@ pub(crate) struct BuildDrainResult {
 }
 
 /// Whether an element due for `reasons` builds for something that happened to it, which the trail
-/// says (ADR-0495 §1): not for its first build, nor because its parent or the whole tree did.
+/// says (ADR-0496 §1): not for its first build, nor because its parent or the whole tree did.
 fn has_a_cause_of_its_own(reasons: RebuildReasons) -> bool {
     reasons.iter().any(|reason| {
         !matches!(

@@ -220,7 +220,7 @@ struct Inner {
     previous_reads: Vec<u32>,
     scheduler: Option<ExternalBuildScheduler>,
     /// Where what runs for this graph's window is journaled, while a development agent is
-    /// attached (ADR-0495).
+    /// attached (ADR-0496).
     trail: Option<WindowTrail>,
     /// Elements whose `release_element` is running: they admit no new owned
     /// slot.

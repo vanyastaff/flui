@@ -54,7 +54,7 @@ use super::registry::{Lookup, Registry};
 use super::service::Shared;
 
 /// The methods the conversation answers itself, not through one window's lease: the code of the
-/// app that ran, which needs no turn of the windows' owner (ADR-0495), the app's
+/// app that ran, which needs no turn of the windows' owner (ADR-0496), the app's
 /// windows, and what its leases hold, which it asks of each.
 const APPS_OWN: &[&str] = &[AppTrail::NAME, SessionHolds::NAME, WindowList::NAME];
 

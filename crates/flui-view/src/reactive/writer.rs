@@ -78,7 +78,7 @@ impl Writer {
 /// Who opened an [`EventContext`] and to run what: a closure of the application's own is a handler
 /// the trail names before it runs. One of the framework's mostly calls the application's, which
 /// [`Handler`](crate::handler::Handler) names; it is told itself only where none was entered, so that
-/// a widget that keeps a callback without one shows as the framework's code (ADR-0495 §1).
+/// a widget that keeps a callback without one shows as the framework's code (ADR-0496 §1).
 pub(super) struct Opening {
     site: CreationSite,
     function: &'static str,

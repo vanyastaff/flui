@@ -1,4 +1,4 @@
-//! The layer that adds `mark!` lines to the trail a development agent reads (ADR-0495 §3).
+//! The layer that adds `mark!` lines to the trail a development agent reads (ADR-0496 §3).
 //!
 //! [`setup`](crate::setup) installs it beside the platform's sink in a build with debug assertions.
 //! An application that installs a subscriber of its own adds [`layer`] to it, or an agent is told

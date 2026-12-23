@@ -2,7 +2,7 @@
 //!
 //! A widget that takes an `on_*` callback keeps it in a [`Handler`], which remembers the line that
 //! gave it, and calls it through [`Handler::enter`], which says in the development agent's trail
-//! that it runs (ADR-0495 §1). [`event_callback`], [`value_callback`] and [`ref_callback`] do both
+//! that it runs (ADR-0496 §1). [`event_callback`], [`value_callback`] and [`ref_callback`] do both
 //! for the three common shapes and report the outcome (ADR-0086).
 //!
 //! The builder method that takes the callback is `#[track_caller]`: without it the line kept is the

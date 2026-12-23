@@ -1,4 +1,4 @@
-//! The code of an application that ran, in the order it ran (ADR-0495).
+//! The code of an application that ran, in the order it ran (ADR-0496).
 //!
 //! A [`Trail`] is a bounded journal the development agent reads: the handlers the framework
 //! called, whether a key was taken, the signals written, the views built again for a cause of
@@ -459,7 +459,7 @@ impl WindowTrail {
 }
 
 /// Says that the code reached this line, and what the values here are: a line a developer or an
-/// agent adds, and takes out again (ADR-0495 §3).
+/// agent adds, and takes out again (ADR-0496 §3).
 ///
 /// ```
 /// # let (count, name, rows) = (4, "Ann", [1, 2]);

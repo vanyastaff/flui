@@ -199,7 +199,7 @@ impl BuildOwner {
     }
 
     /// Journal what runs in this owner's window in `trail` from now on: the handlers
-    /// its widgets call, the signals written and the views built again (ADR-0495 §1).
+    /// its widgets call, the signals written and the views built again (ADR-0496 §1).
     pub fn set_trail(&self, trail: flui_foundation::trail::WindowTrail) {
         self.reactive.set_trail(trail);
     }

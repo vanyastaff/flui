@@ -1,4 +1,4 @@
-//! The application's code that ran (`app.trail`, and the `trail` of an act's answer; ADR-0495).
+//! The application's code that ran (`app.trail`, and the `trail` of an act's answer; ADR-0496).
 //!
 //! An act's `effect` says how much of its input reached the window, and nothing of what the
 //! application did with it: a tap on a label nobody handles `ran` as well as one on a button. The

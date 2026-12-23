@@ -1,4 +1,4 @@
-//! The trail of the application's code (`app.trail`, `ActOutcome::trail`; ADR-0495): its lines on
+//! The trail of the application's code (`app.trail`, `ActOutcome::trail`; ADR-0496): its lines on
 //! the wire, and when it says that nobody took an input.
 
 #![cfg(feature = "serde")]

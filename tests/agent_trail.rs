@@ -1,4 +1,4 @@
-//! What an agent is told of the application's own code by the answer of an act (ADR-0495), for an
+//! What an agent is told of the application's own code by the answer of an act (ADR-0496), for an
 //! application written against the facade: `flui::mark!`, a Material button, and the log's layer
 //! that keeps marks.
 

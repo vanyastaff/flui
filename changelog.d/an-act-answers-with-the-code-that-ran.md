@@ -4,7 +4,7 @@
   with debug assertions the line is in the terminal of `flui run` and in the answer of the act that
   reached it; in any other build it is no code. An application that installs a `tracing` subscriber of
   its own adds `flui_log::marks::layer()` to it
-  ([ADR-0495](/docs/adr/ADR-0495-an-act-answers-with-the-application-code-that-ran-for-it-and-a-mark-is-a-line-a-developer-adds.md)).
+  ([ADR-0496](/docs/adr/ADR-0496-an-act-answers-with-the-application-code-that-ran-for-it-and-a-mark-is-a-line-a-developer-adds.md)).
 - **`flui-cli`**: an act of `flui drive` and `flui mcp` answers with the application's code that ran for
   it: the handler with its file and line, the signals it wrote, whether a key was taken, the views
   built again, or that no handler was seen to run. `flui drive app trail` reads the same journal from

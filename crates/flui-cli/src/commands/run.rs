@@ -188,7 +188,7 @@ pub(crate) struct AppAsks {
     /// registers its URL schemes and file types with Windows as a release
     /// build does.
     pub(crate) register_associations: bool,
-    /// `--trail`: the application prints which of its code runs (ADR-0495).
+    /// `--trail`: the application prints which of its code runs (ADR-0496).
     pub(crate) trail: bool,
 }
 

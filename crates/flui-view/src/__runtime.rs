@@ -416,7 +416,7 @@ pub fn agent_window(
 }
 
 /// Says in the trail of `source`'s window that a key other than a modifier went down, and whether
-/// anyone took it (ADR-0495 §1). Which key is not said.
+/// anyone took it (ADR-0496 §1). Which key is not said.
 pub fn trail_key(source: &WriterSource, taken: bool) {
     source.enter_key(taken);
 }

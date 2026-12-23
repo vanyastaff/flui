@@ -1,5 +1,5 @@
 //! The application's code that ran, as an agent reads it (`app.trail`, and the `trail` of an
-//! act's answer; ADR-0495).
+//! act's answer; ADR-0496).
 //!
 //! The [`Trail`] is the host's, one for all its windows ([`DevAgentHost`](crate::dev_agent)): a
 //! window's graph adds the handlers called, the signals written and the views built, the window's
