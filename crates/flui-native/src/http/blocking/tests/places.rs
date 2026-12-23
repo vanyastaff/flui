@@ -268,8 +268,9 @@ fn a_panicking_waker_costs_neither_a_thread_nor_a_place() {
         eventually("the thread woke the caller", || {
             panics.load(AtomicOrdering::SeqCst) == woken
         });
+        // Until then the next request would start a second thread.
+        eventually("the thread is free again", || client.workers.idle() == 1);
     }
-    eventually("the thread is free again", || client.workers.idle() == 1);
     assert_eq!(client.workers.threads(), 1);
     assert!(block_on(http.send(get("https://example.test/a"))).is_ok());
 }
