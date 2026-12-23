@@ -37,9 +37,10 @@ use serde::Serialize;
 /// How often a recording looks at whether it was asked to stop.
 const POLL: Duration = Duration::from_millis(100);
 
-/// How many events wait for the header to be written. The app sends none before it has answered the
-/// start, so only those wait that come while the answer is on its way to the command.
-const EARLY_ROOM: usize = 4_096;
+/// How many bytes of rows and native lines wait for the header to be written, as the wire spells
+/// them. The app sends none before it has answered the start, so only those wait that come while
+/// the answer is on its way to the command.
+const EARLY_BYTES: usize = 16 << 20;
 
 /// Why a recording ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,7 +63,7 @@ pub(crate) struct Recorded {
 /// Why a recording did not end with its `end` row.
 #[derive(Debug)]
 pub(crate) enum RecordFailure {
-    /// `recording.start` failed; nothing was written.
+    /// `recording.start` failed, or its header never came; nothing was written.
     Start(Error),
     /// The conversation broke after the header was written: what is written holds `rows`
     /// rows and no `end` row, or misses some.
@@ -98,12 +99,11 @@ impl<W: Write + Send + 'static> Recording<W> {
         let written = Arc::new(CrossThreadMutex::new(Written {
             out,
             native,
-            of: None,
-            early: Vec::new(),
             rows: 0,
-            lost_rows: 0,
-            ended: false,
-            failed: None,
+            stage: Stage::Unstarted {
+                early: Vec::new(),
+                bytes: 0,
+            },
         }));
         let (going_on, over) = mpsc::channel();
         let sink = {
@@ -157,37 +157,56 @@ struct Written<W: Send> {
     out: W,
     /// Where the native streams go, when the recording holds them.
     native: Option<NativeFiles>,
-    /// The window the recording was started on and its number, which counts in that window alone;
-    /// `None` until the app has answered with them.
-    of: Option<(WindowId, RecordingNumber)>,
-    /// What came before that answer reached the command.
-    early: Vec<Event>,
     /// The rows written, as [`RecordSummary::rows`] counts them: the header, the `gap` rows
     /// and the `end` row aside.
     rows: u64,
-    /// The rows the tap lost, as the `end` row counts them.
-    lost_rows: u64,
-    /// Whether the `end` row was written.
-    ended: bool,
-    /// Why nothing more is written, once a line could not be.
-    failed: Option<RecordFailure>,
+    stage: Stage,
 }
 
+/// How far a recording is.
+enum Stage {
+    /// The app has not answered the start, or its answer has not reached the command.
+    Unstarted {
+        /// What came before that answer.
+        early: Vec<Event>,
+        /// How long they are, as the wire spells them.
+        bytes: usize,
+    },
+    /// The header is written, and the rows follow it.
+    Going(Of),
+    /// The `end` row is written.
+    Ended {
+        of: Of,
+        /// The rows the tap lost, as the `end` row counts them.
+        lost_rows: u64,
+    },
+    /// Nothing more is written; the failure until it is told ([`Written::outcome`]).
+    Failed(Option<RecordFailure>),
+}
+
+/// The window a recording was started on and its number, which counts in that window alone.
+type Of = (WindowId, RecordingNumber);
+
 impl<W: Write + Send> Written<W> {
-    /// Whether the recording needs no more events.
+    /// Whether the recording needs no more rows.
     fn is_over(&self) -> bool {
-        self.ended || self.failed.is_some()
+        matches!(self.stage, Stage::Ended { .. } | Stage::Failed(_))
     }
 
     /// Writes the header `started` answered with, then what came before it; whether the
     /// recording is over already.
     fn start(&mut self, started: &Started) -> bool {
-        self.of = Some((started.window, started.recording));
-        if let Err(error) = line(&mut self.out, &started.header) {
-            self.failed.get_or_insert(RecordFailure::Create(error));
-        }
-        for event in std::mem::take(&mut self.early) {
-            self.event(event);
+        let going = Stage::Going((started.window, started.recording));
+        match std::mem::replace(&mut self.stage, going) {
+            Stage::Unstarted { early, .. } => {
+                if let Err(error) = line(&mut self.out, &started.header) {
+                    self.stage = Stage::Failed(Some(RecordFailure::Create(error)));
+                }
+                for event in early {
+                    self.event(event);
+                }
+            }
+            over => self.stage = over,
         }
         self.is_over()
     }
@@ -195,37 +214,28 @@ impl<W: Write + Send> Written<W> {
     /// Writes `event` when it is one of this recording's rows or native lines; whether the
     /// recording is over.
     fn event(&mut self, event: Event) -> bool {
-        if self.failed.is_some() {
-            return true;
-        }
-        if self.of.is_none() {
-            if self.early.len() < EARLY_ROOM {
-                self.early.push(event);
-            } else {
-                let why = format!("{EARLY_ROOM} events came before the recording's header");
-                self.failed = Some(self.broken(why));
-            }
-            return self.is_over();
-        }
         let written = match event {
-            Event::RecordingRow(event) => self.row(&event).map_err(RecordFailure::Write),
-            Event::RecordingNativeLine(event) => {
-                self.native_line(&event).map_err(RecordFailure::Native)
-            }
+            Event::RecordingRow(event) => self.row(event),
+            Event::RecordingNativeLine(event) => self.native_line(event),
             _ => Ok(()),
         };
         if let Err(failure) = written {
-            self.failed = Some(failure);
+            self.stage = Stage::Failed(Some(failure));
         }
         self.is_over()
     }
 
     /// Writes `event`'s line to its stream when it is one of this recording's. A stream's
     /// lines that come after the input's `end` row still are: they were admitted before it.
-    fn native_line(&mut self, event: &RecordNativeEvent) -> io::Result<()> {
-        match &mut self.native {
-            Some(native) if self.of == Some((event.window, event.recording)) => {
-                native.take(event.stream, &event.line)
+    fn native_line(&mut self, event: Box<RecordNativeEvent>) -> Result<(), RecordFailure> {
+        match (&self.stage, &mut self.native) {
+            (Stage::Unstarted { .. }, _) => self.keep(Event::RecordingNativeLine(event)),
+            (Stage::Going(of) | Stage::Ended { of, .. }, Some(native))
+                if *of == (event.window, event.recording) =>
+            {
+                native
+                    .take(event.stream, &event.line)
+                    .map_err(RecordFailure::Native)
             }
             _ => Ok(()),
         }
@@ -233,51 +243,77 @@ impl<W: Write + Send> Written<W> {
 
     /// Writes `event`'s row when it is one of this recording's and its `end` row is not
     /// written yet.
-    fn row(&mut self, event: &RecordEvent) -> io::Result<()> {
-        if self.of != Some((event.window, event.recording)) || self.ended {
-            return Ok(());
-        }
-        line(&mut self.out, &event.row)?;
+    fn row(&mut self, event: Box<RecordEvent>) -> Result<(), RecordFailure> {
+        let of = match self.stage {
+            Stage::Unstarted { .. } => return self.keep(Event::RecordingRow(event)),
+            Stage::Going(of) if of == (event.window, event.recording) => of,
+            _ => return Ok(()),
+        };
+        line(&mut self.out, &event.row).map_err(RecordFailure::Write)?;
         match event.row {
-            Row::End { lost_rows } => {
-                self.lost_rows = lost_rows;
-                self.ended = true;
-            }
+            Row::End { lost_rows } => self.stage = Stage::Ended { of, lost_rows },
             Row::Gap { .. } => {}
             _ => self.rows += 1,
         }
         Ok(())
     }
 
+    /// Keeps `event` until the header is written. More than there is room for is no answer to a start:
+    /// the recording fails as one that did not, with nothing written.
+    fn keep(&mut self, event: Event) -> Result<(), RecordFailure> {
+        let Stage::Unstarted { early, bytes } = &mut self.stage else {
+            return Ok(());
+        };
+        let long = serde_json::to_vec(&event).map_or(EARLY_BYTES, |line| line.len());
+        if long > EARLY_BYTES - *bytes {
+            return Err(RecordFailure::Start(Error::Protocol {
+                message: format!("{EARLY_BYTES} bytes of rows came before the recording's header"),
+            }));
+        }
+        *bytes += long;
+        early.push(event);
+        Ok(())
+    }
+
     /// What the recording came to: `stopped` is the app's answer to the stop, when it was asked,
-    /// and `lost` how many events never got here.
+    /// and `lost` how many events never got here. Nothing is written after one that failed, so
+    /// the files hold what the failure says they do.
     fn outcome(
         &mut self,
         stopped: Option<Result<RecordSummary, Error>>,
         lost: u64,
     ) -> Result<Recorded, RecordFailure> {
-        if let Some(failure) = self.failed.take() {
-            return Err(failure);
-        }
-        if lost > 0 {
-            return Err(self.broken(format!("{lost} events were lost before they were written")));
-        }
-        match stopped {
-            Some(Ok(summary)) if self.ended => Ok(Recorded {
-                summary,
-                ending: Ending::Stopped,
-            }),
-            Some(Ok(_)) => {
-                Err(self.broken("the app answered the stop before the recording's end".into()))
+        let failure = match (&mut self.stage, stopped) {
+            (Stage::Failed(failure), _) => {
+                failure.take().unwrap_or_else(|| RecordFailure::Broken {
+                    rows: self.rows,
+                    why: "it had failed already".to_owned(),
+                })
             }
-            Some(Err(error)) if !self.ended => Err(self.broken(error.to_string())),
+            _ if lost > 0 => {
+                self.broken(format!("{lost} events were lost before they were written"))
+            }
+            (Stage::Ended { .. }, Some(Ok(summary))) => {
+                return Ok(Recorded {
+                    summary,
+                    ending: Ending::Stopped,
+                });
+            }
             // It ended before it was asked to, or while it was: the `end` row carries what the
             // summary would.
-            None | Some(Err(_)) => Ok(Recorded {
-                summary: RecordSummary::new(self.rows, self.lost_rows, true),
-                ending: Ending::ByApp,
-            }),
-        }
+            (Stage::Ended { lost_rows, .. }, None | Some(Err(_))) => {
+                return Ok(Recorded {
+                    summary: RecordSummary::new(self.rows, *lost_rows, true),
+                    ending: Ending::ByApp,
+                });
+            }
+            (_, Some(Err(error))) => self.broken(error.to_string()),
+            (_, None | Some(Ok(_))) => {
+                self.broken("the app answered the stop before the recording's end".to_owned())
+            }
+        };
+        self.stage = Stage::Failed(None);
+        Err(failure)
     }
 
     /// The recording broke off, for `why`.
@@ -299,6 +335,8 @@ fn line(out: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use serde_json::json;
 
     use super::*;
@@ -307,15 +345,20 @@ mod tests {
     #[derive(Clone)]
     struct Disk {
         written: Arc<CrossThreadMutex<Vec<u8>>>,
-        room: usize,
+        room: Arc<AtomicUsize>,
     }
 
     impl Disk {
         fn with_room(room: usize) -> Self {
             Self {
                 written: Arc::new(CrossThreadMutex::new(Vec::new())),
-                room,
+                room: Arc::new(AtomicUsize::new(room)),
             }
+        }
+
+        /// Makes room for whatever is written next.
+        fn free(&self) {
+            self.room.store(usize::MAX, Ordering::SeqCst);
         }
 
         fn lines(&self) -> Vec<serde_json::Value> {
@@ -330,7 +373,7 @@ mod tests {
     impl Write for Disk {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             let mut written = self.written.lock();
-            if written.split(|byte| *byte == b'\n').count() > self.room {
+            if written.split(|byte| *byte == b'\n').count() > self.room.load(Ordering::SeqCst) {
                 return Err(io::ErrorKind::StorageFull.into());
             }
             written.extend_from_slice(bytes);
@@ -392,19 +435,33 @@ mod tests {
     /// breaks the recording, not the command's memory.
     #[test]
     fn rows_that_wait_for_a_header_are_bounded() {
-        let (recording, mut sink) = Recording::new(Disk::with_room(usize::MAX), None);
-        for t in 0..EARLY_ROOM as u64 {
-            sink(event(&deadline(t)));
+        use flui_protocol::native_recording::{Ime, ImeEvent, Row};
+
+        let disk = Disk::with_room(usize::MAX);
+        let (recording, mut sink) = Recording::new(disk.clone(), None);
+        let long: Event = serde_json::from_value(json!({
+            "event": "recording.native_line",
+            "params": {
+                "recording": 7, "window": "w1", "stream": 1,
+                "line": { "row": Row::Ime { ime: Ime::Event(ImeEvent::Commit("x".repeat(EARLY_BYTES / 4))), redacted: false } },
+            },
+        }))
+        .expect("a native line's event");
+        for _ in 0..3 {
+            sink(long.clone());
         }
         assert!(is_going_on(&recording));
-        sink(event(&deadline(0)));
+        sink(long);
         assert!(!is_going_on(&recording));
-        let mut written = recording.written.lock();
-        assert_eq!(written.early.len(), EARLY_ROOM);
+        assert!(recording.written.lock().start(&started()));
         assert!(matches!(
-            written.outcome(None, 0),
-            Err(RecordFailure::Broken { rows: 0, .. })
+            recording.written.lock().outcome(None, 0),
+            Err(RecordFailure::Start(Error::Protocol { .. }))
         ));
+        assert!(
+            disk.lines().is_empty(),
+            "no header over rows that are missing"
+        );
     }
 
     /// The first line that cannot be written ends the recording and is the failure told; nothing
@@ -412,7 +469,7 @@ mod tests {
     #[test]
     fn a_line_that_cannot_be_written_ends_the_recording() {
         let disk = Disk::with_room(2);
-        let (recording, mut sink) = Recording::new(disk, None);
+        let (recording, mut sink) = Recording::new(disk.clone(), None);
         assert!(!recording.written.lock().start(&started()));
         sink(event(&deadline(1)));
         assert!(is_going_on(&recording));
@@ -423,6 +480,13 @@ mod tests {
             recording.written.lock().outcome(None, 0),
             Err(RecordFailure::Write(error)) if error.kind() == io::ErrorKind::StorageFull
         ));
+        disk.free();
+        sink(event(&deadline(3)));
+        assert_eq!(
+            disk.lines().len(),
+            2,
+            "no row after the hole, once there is room again"
+        );
 
         let (recording, _sink) = Recording::new(Disk::with_room(0), None);
         assert!(recording.written.lock().start(&started()));

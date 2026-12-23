@@ -54,10 +54,20 @@ app's trees, frames and input, and this crate composes that with what only the O
   answer that reaches the caller finds every event sent before it with the sink, however many
   there were, and nothing is kept for a caller that does not ask. A sink that blocks stops the
   reading, so what the app may leave unread bounds it; a sink that panics loses the event it held,
-  which `Driver::take_events` counts; and the sink is dropped after the last event of the
-  conversation, which tells who waits on it that no more come (ADR-0421 §8). Without a sink the
-  connection keeps the newest `EVENT_ROOM` events for `take_events`. A trace is made of its
+  which `Driver::take_events` counts; a line that cannot be read may have been an event, so it ends
+  the conversation there and no event reaches the sink past a hole; and the sink is dropped after the
+  last event of the conversation, which tells who waits on it that no more come (ADR-0421 §8). Without
+  a sink the connection keeps the newest `EVENT_ROOM` events for `take_events`. A trace is made of its
   recording's events, so a session with a sink records none.
+- **An endpoint nobody greets at is met again.** A session is connected once the hello is answered.
+  Until its wait is over (or the launched process is gone) `SocketConnection::connect` opens and
+  greets again after a refused connection, one closed at the hello and one left silent for
+  `HELLO_TIMEOUT`: a forwarded port accepts before the app has bound its socket, an app being replaced
+  takes a connection it will not read, and an endpoint with no room closes one. A wrong token reads
+  the same, so it is told once the wait is over. An answer that refuses the client is final. The last
+  hello has what is left of the wait and at least `HELLO_LEAST`.
+- **What was not sent is not reported as sent.** The thread closes its channel of requests before
+  it tells anybody of the end, so a call made after that fails without `may_have_run`.
 - **A timed-out call is resent only when it repeats.** A call with no answer in its budget is
   `timeout`, with `may_have_run` and retry `never` for a call that does not repeat
   (`Method::repeats`, ADR-0421 §4: an act, a start, a stop), and retry `soon` for one that does

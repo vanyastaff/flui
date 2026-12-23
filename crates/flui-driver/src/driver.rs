@@ -107,7 +107,7 @@ impl Driver {
     /// # Errors
     ///
     /// [`Error::NotSupported`] naming the lane an artifact needs; the app's failure to start or to
-    /// bind its endpoint in time, with its exit code when it exited first ([`Error::Gone`]); the
+    /// answer at its endpoint in time, with its exit code when it exited first ([`Error::Gone`]); the
     /// agent refusing the hello.
     pub fn launch(launch: Launch) -> Result<Self> {
         match launch.target {
@@ -193,7 +193,6 @@ impl Driver {
             ClientRole::Driver,
             launch.connect_timeout(),
             &mut || process.is_running(),
-            None,
         );
         match connected {
             Ok((connection, hello)) => Ok(Self::new(
@@ -230,8 +229,11 @@ impl Driver {
     ///
     /// # Errors
     ///
-    /// When the endpoint cannot be reached within `wait`, or the agent refuses the hello:
-    /// [`Error::NotDriver`] while another client drives the app.
+    /// When nobody answers the hello at `endpoint` within `wait`, or the agent refuses it:
+    /// [`Error::NotDriver`] while another client drives the app. An endpoint that closes the
+    /// connection at the hello is greeted again until then, since a port `adb` forwards does so
+    /// until the app has bound its socket; a wrong token reads the same, so it is told once `wait`
+    /// is over. The last try may take up to two seconds more.
     #[cfg(any(unix, windows))]
     pub fn attach(
         endpoint: &crate::connection::socket::Endpoint,
@@ -247,7 +249,7 @@ impl Driver {
     ///
     /// # Errors
     ///
-    /// When the endpoint cannot be reached within `wait`, or the agent refuses the hello.
+    /// As [`Self::attach`], but for the driver's seat, which an observer leaves free.
     #[cfg(any(unix, windows))]
     pub fn observe(
         endpoint: &crate::connection::socket::Endpoint,
@@ -261,10 +263,11 @@ impl Driver {
     /// connection's own thread: none waits for the caller, so none is dropped for want of room, and
     /// an answer that reaches the caller finds every event the app sent before it with `sink`.
     ///
-    /// A sink that blocks stops the reading, and the app then holds what it may leave unread. It
-    /// must not wait for a call of this session. One that panics loses the event it held, which
-    /// [`Self::take_events`] counts, and is handed the next. It is dropped once the conversation
-    /// ended, after the last event.
+    /// A sink that blocks stops the reading, and the app then holds what it may leave unread. A call
+    /// of this session, and the end of the session, wait for the event the sink holds: it must wait
+    /// for neither. One that panics loses the event it held, which [`Self::take_events`] counts, and
+    /// is handed the next. A line it cannot read ends the conversation, since it may have been an
+    /// event. The sink is dropped once the conversation ended, after the last event.
     ///
     /// # Errors
     ///
@@ -295,14 +298,16 @@ impl Driver {
         wait: Duration,
         sink: Option<crate::connection::EventSink>,
     ) -> Result<Self> {
-        let (connection, hello) = crate::connection::socket::SocketConnection::connect(
+        let (mut connection, hello) = crate::connection::socket::SocketConnection::connect(
             endpoint,
             token,
             role,
             wait,
             &mut || true,
-            sink,
         )?;
+        if let Some(sink) = sink {
+            connection.hand_events_to(sink);
+        }
         Ok(Self::new(
             Box::new(connection),
             hello,
@@ -588,8 +593,9 @@ impl Driver {
                 self.agent_reply(row.name, repeats, params, holds)
             }
             ServedBy::Driver => crate::compose::call(self, row.name, params).map(Reply::from),
-            // The run that started the app speaks the same conversation at an endpoint of its own.
-            ServedBy::Supervisor if self.serves(row.name) => {
+            // The run that started the app speaks the same conversation at an endpoint of its own, and
+            // introduces no app there. What it does not serve it refuses itself, with the reason.
+            ServedBy::Supervisor if self.serves(row.name) || self.hello.app.is_none() => {
                 let repeats = crate::connection::call_repeats(row.name, &params);
                 self.agent_reply(row.name, repeats, params, RUN_HOLDS)
             }

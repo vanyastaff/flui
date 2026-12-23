@@ -309,7 +309,35 @@ fn a_recording_cut_off_keeps_its_rows_and_fails() {
     let (_, written) = read(&tmp.path().join("out.jsonl"));
     assert_eq!(written, rows(&[deadline(1)]));
     let said = stderr(&output);
-    assert!(said.contains("broke off after 1 rows"), "{said}");
+    assert!(
+        said.contains("broke off after 1 rows (gone: the app closed the connection);"),
+        "nothing was asked of an app that went: {said}"
+    );
+}
+
+/// A row the command cannot read ends the recording there and then: it is not learned at the stop,
+/// after everything recorded meanwhile.
+#[test]
+fn a_row_that_cannot_be_read_ends_the_recording() {
+    let tmp = TempDir::new().unwrap();
+    let listener = UnixListener::bind(tmp.path().join("agent.sock")).unwrap();
+    let child = flui_record(tmp.path(), &["out.jsonl"]);
+
+    let mut peer = Peer::serving(&listener, SERVED);
+    started(&mut peer);
+    peer.send(&row(7, &deadline(1)));
+    peer.send(&row(7, &json!({ "of_a_newer_app": {} })));
+    peer.send(&row(7, &deadline(2)));
+
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    let (_, written) = read(&tmp.path().join("out.jsonl"));
+    assert_eq!(written, rows(&[deadline(1)]), "no row after the hole");
+    let said = stderr(&output);
+    assert!(
+        said.contains("broke off after 1 rows") && said.contains("not one of the protocol's"),
+        "{said}"
+    );
 }
 
 #[test]

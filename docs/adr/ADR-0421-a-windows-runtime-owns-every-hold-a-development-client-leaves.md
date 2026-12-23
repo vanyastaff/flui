@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
-- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §8, the connection's sink: it takes an event, and one it loses is counted with the events dropped)
+- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation)
 - **Supersedes:** the sections §12 names, each for the clause it quotes there:
   [ADR-0238](ADR-0238-flui-driver-protocol.md) §5 and §9;
   [ADR-0239](ADR-0239-every-debug-app-hosts-the-driver-agent.md) §5's first sentence;
@@ -925,9 +925,10 @@ driver otherwise, calls once and exits; a driver refused `not_driver` exits 1 wi
   row), before it reads the next line: a sink that blocks stops the reading, and the app closes
   the conversation at its bound (§4). An answer goes to its request's slot, so a caller waiting
   for a stop is answered however many rows arrive before it. A sink that panics loses the event
-  it held, counted with the events dropped (`Driver::take_events`), and the next reaches it. The
+  it held, counted with the events dropped (`Driver::take_events`), and the next reaches it. A line
+  the connection cannot read may have been an event, so it ends a conversation with a sink. The
   adapter's sink is the file append above; `flui record`'s writes the row to its output, holding
-  a bounded number that come before the command has read the header; a `Device` built with none
+  at most 16 MiB of those that come before the command has read the header; a `Device` built with none
   keeps `Events`, the ring of 1024 that drops the oldest and counts it.
 - **A filter is refused when it can select nothing.** `events.subscribe` with a filter for an
   event sent unasked (`events.gap`, `recording.row`, `recording.native_line`) is
