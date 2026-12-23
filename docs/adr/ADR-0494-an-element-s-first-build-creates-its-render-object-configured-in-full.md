@@ -90,8 +90,8 @@ between two render elements, and a parent is built before its child, so the answ
 A panic of `create_render_object`, of the object's `attach`, or of the wake of the host its insertion
 sends, is staged like a panic of `update_render_object`: `build_scope` replaces the element with the
 error view and records one `RecoveredPanic` with `LifecycleHook::Mount`. The record is made once the
-error view stands in the place, before the host is woken for it, so a wake that panics as well hides
-no failure. A `GlobalKey` the element had taken from a live element of another type goes back to it,
+error view stands in the place and the host has been woken for it. A panic of that wake is held until
+then and goes on afterwards, so it hides no failure. A `GlobalKey` the element had taken from a live element of another type goes back to it,
 as the registration of the key remembers the holders it displaced.
 
 None of the three leaves an object in the render tree, so `did_unmount_render_object` does not run, and

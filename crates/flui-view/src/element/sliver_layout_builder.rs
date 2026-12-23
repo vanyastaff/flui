@@ -188,8 +188,8 @@ impl RenderView for SliverLayoutBuilder {
     type Protocol = SliverProtocol;
     type RenderObject = RenderSliverLayoutBuilder;
 
-    /// Mints the render object and the cell it publishes into, once per element;
-    /// the first build reads the cell back out of the render object, so a view
+    /// Mints the render object and the cell it publishes into. The build that
+    /// creates it reads the cell back out of the render object, so a view
     /// rebuilt by its parent never orphans the cell the registry holds.
     fn create_render_object(&self, _ctx: &crate::RenderObjectContext<'_>) -> Self::RenderObject {
         RenderSliverLayoutBuilder::new(Rc::new(SliverConstraintsCell::new(self.builder.input())))

@@ -1494,8 +1494,8 @@ where
 
 /// Whether a render element's build half runs, traced. It names no view type,
 /// so the optimizer may keep one copy of it (ADR-0405 §2).
-fn should_build_render(core: &CoreState, render_id: Option<RenderId>) -> bool {
-    if core.dirty.get() && core.lifecycle.can_build() {
+pub(super) fn should_build_render(core: &CoreState, render_id: Option<RenderId>) -> bool {
+    if core.is_dirty() && core.lifecycle.can_build() {
         tracing::trace!(
             "RenderBehavior::build_into_views START render_id={:?}",
             render_id
@@ -1511,8 +1511,8 @@ fn should_build_render(core: &CoreState, render_id: Option<RenderId>) -> bool {
 }
 
 /// Clears a render element's dirty flag once its build half is complete.
-fn finish_render_build(core: &CoreState, render_id: Option<RenderId>, children: usize) {
-    core.dirty.set(false);
+pub(super) fn finish_render_build(core: &CoreState, render_id: Option<RenderId>, children: usize) {
+    core.clear_dirty();
     tracing::debug!(
         "RenderBehavior::build_into_views completed render_id={:?} children={}",
         render_id,

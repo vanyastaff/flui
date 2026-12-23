@@ -13,7 +13,7 @@
 
 use flui_view::LifecycleContext;
 // The duplicate-key fixture runs only where the debug check panics.
-use flui_foundation::{ValueKey, ViewKey};
+use flui_foundation::{ElementId, ValueKey, ViewKey};
 #[cfg(debug_assertions)]
 use flui_rendering::{PipelineCell, pipeline::PipelineOwner, protocol::BoxProtocol};
 use flui_view::__runtime::{BuildOwner, ElementTree};
@@ -520,6 +520,41 @@ fn two_live_holders_of_different_types_are_reported_at_the_frame_boundary() {
     let reports = owner.borrow_mut().take_global_key_diagnostics();
     assert_eq!(reports.len(), 1, "one key, two live holders: {reports:?}");
     assert_eq!(reports[0].key_hash, key.id());
+}
+
+/// A key belongs to the last element that claimed it. As claimants leave, it goes back to the
+/// latest of the others, never to one that has left, and to nobody after the last of them.
+#[test]
+fn a_key_goes_back_to_a_claimant_that_has_not_left() {
+    /// An element that leaves, and who holds the key after it.
+    type Leaves = (usize, Option<usize>);
+    // The elements in the order they claim the key, and in the order they leave.
+    let cases: [(&[usize], &[Leaves]); 5] = [
+        (&[1, 2, 3], &[(3, Some(2)), (2, Some(1)), (1, None)]),
+        (&[1, 2, 3], &[(2, Some(3)), (3, Some(1)), (1, None)]),
+        (&[1, 2], &[(1, Some(2)), (2, None)]),
+        (&[1, 1], &[(1, None)]),
+        (&[1, 2, 1], &[(1, Some(2)), (2, None)]),
+    ];
+    for (claimants, leaving) in cases {
+        let mut owner = BuildOwner::new();
+        let key = GlobalKey::<KeyedCounterState>::new();
+        for &element in claimants {
+            owner
+                .element_owner_mut()
+                .register_global_key(&key, ElementId::new(element));
+        }
+        for &(element, holder) in leaving {
+            owner
+                .element_owner_mut()
+                .unregister_global_key(&key, ElementId::new(element));
+            assert_eq!(
+                owner.element_for_global_key(&key),
+                holder.map(ElementId::new),
+                "{claimants:?}, after {element} left"
+            );
+        }
+    }
 }
 
 /// The replacement of another view type mounts under another parent before

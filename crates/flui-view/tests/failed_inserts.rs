@@ -4,6 +4,8 @@
 use std::any::Any;
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_foundation::panic::payload_text;
 use flui_foundation::{Listenable, ViewKey};
@@ -15,11 +17,14 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::LifecycleHook;
 use flui_view::{
     AnimatedView, BoxedView, BuildContext, ErrorViewBuilder, FrameworkError, GlobalKey, IntoView,
-    LifecycleContext, ParentDataView, RenderView, StatefulView, StatelessView, View, ViewExt,
-    ViewState,
+    LifecycleContext, ParentDataView, RenderView, RenderViewState, StatefulRenderView,
+    StatefulView, StatelessView, View, ViewExt, ViewState,
 };
 
 use crate::first_build::{BuildLog, FailsToMount, FailsToStart, PanicsWhenDropped, Row, Trees};
+use crate::interrupted_lazy_service::viewport;
+use crate::lazy_update_containment::LazyList;
+use crate::panicking_subscriber::with_a_subscriber_that_fails_at;
 
 /// Which copies of a [`FailsToCopy`] cannot be made.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -271,6 +276,59 @@ impl View for Holds {
     }
 }
 
+/// A [`Holds`] with a state beside its render object.
+#[derive(Clone)]
+struct HoldsWithState {
+    held: Rc<Cell<usize>>,
+}
+
+/// The state of a [`HoldsWithState`], which outlives the render objects it configures.
+struct Holding;
+
+impl StatefulRenderView for HoldsWithState {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+    type State = Holding;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Holding {
+        Holding
+    }
+
+    fn create_render_object(
+        &self,
+        _state: &Holding,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> RenderSizedBox {
+        self.held.set(self.held.get() + 1);
+        RenderSizedBox::shrink()
+    }
+
+    fn did_unmount_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        _render_object: &mut RenderSizedBox,
+    ) {
+        self.held.set(self.held.get() - 1);
+    }
+}
+
+impl RenderViewState<HoldsWithState> for Holding {
+    fn update_render_object(
+        &self,
+        _view: &HoldsWithState,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        _render_object: &mut RenderSizedBox,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+
+    fn child(&self, _view: &HoldsWithState, _ctx: &dyn BuildContext) -> impl IntoView {
+        Row::default()
+    }
+}
+
+flui_view::impl_stateful_render_view!(HoldsWithState);
+
 /// A render element under a key whose render object cannot be created while
 /// `fails` is set.
 #[derive(Clone)]
@@ -327,6 +385,42 @@ fn failure(trees: &mut Trees) -> String {
 /// An error view factory that makes none, so nothing stands in for a child that fails.
 pub(crate) fn no_error_view(_: &FrameworkError) -> BoxedView {
     panic!("the error view cannot be made")
+}
+
+/// A render element whose render object cannot be created while `fails` is set,
+/// which tells so in `failed`.
+#[derive(Clone)]
+struct FailsAndTells {
+    fails: Rc<Cell<bool>>,
+    failed: Arc<AtomicBool>,
+}
+
+impl RenderView for FailsAndTells {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> Self::RenderObject {
+        self.failed.store(self.fails.get(), Ordering::Relaxed);
+        assert!(!self.fails.get(), "the render object cannot be created");
+        RenderSizedBox::shrink()
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+}
+
+impl View for FailsAndTells {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::render_variable(self)
+    }
 }
 
 /// An error view no element can be made from.
@@ -405,7 +499,8 @@ impl View for NothingToListenToError {
 /// A child that fails while it is built, whose error view cannot be mounted
 /// either, leaves its place empty and its parent waiting: the next build mounts
 /// the child, whether a first build or the queue built it. The siblings after it
-/// stand meanwhile.
+/// stand meanwhile. What stands for the child is taken out again: the error view
+/// is mounted in the first build of the element that holds it.
 #[test]
 fn an_error_view_that_cannot_be_mounted_leaves_the_parent_queued() {
     // One fails before it has an element, the other once its element stands in the tree.
@@ -471,6 +566,61 @@ fn an_error_view_that_cannot_be_mounted_leaves_the_parent_queued() {
         trees.assert_render_children_follow_slots(trees.root);
         assert_eq!(trees.owner.dirty_count(), 0);
     }
+}
+
+/// What takes the place of a failed child cannot be mounted itself, for a
+/// subscriber that panics as its element enters the tree. The place is empty
+/// and waits for the child, under a render parent and in a lazy list.
+#[test]
+fn a_replacement_that_cannot_be_mounted_leaves_the_place_to_the_child() {
+    let fails = Rc::new(Cell::new(true));
+    let failed = Arc::new(AtomicBool::new(false));
+    let child = FailsAndTells {
+        fails: Rc::clone(&fails),
+        failed: Arc::clone(&failed),
+    }
+    .boxed();
+    let interrupted = |frame: &mut dyn FnMut()| {
+        failed.store(false, Ordering::Relaxed);
+        let failed = Arc::clone(&failed);
+        // The element after the one that failed is the replacement.
+        let is_the_replacement = move |message: &str| {
+            message.starts_with("ElementCore::mount") && failed.load(Ordering::Relaxed)
+        };
+        with_a_subscriber_that_fails_at(is_the_replacement, || {
+            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(frame))
+                .expect_err("the panic of the subscriber goes on");
+            assert_eq!(payload_text(payload.as_ref()), Some("the subscriber fails"));
+        });
+    };
+
+    let mut trees = Trees::new();
+    trees.declare(vec![Row::default().boxed(), child.clone()]);
+    interrupted(&mut || trees.build());
+    assert_eq!(trees.children(trees.root).len(), 1, "the place is empty");
+    assert_eq!(trees.tree.len(), 2, "neither view left an element");
+    assert_eq!(trees.owner.dirty_count(), 1, "the root waits");
+
+    fails.set(false);
+    trees.build();
+    assert_eq!(trees.children(trees.root).len(), 2);
+    trees.assert_render_children_follow_slots(trees.root);
+    assert_eq!(trees.owner.dirty_count(), 0);
+
+    fails.set(true);
+    let show = |count: usize| {
+        let child = child.clone();
+        viewport(count, move |_| child.clone())
+    };
+    let mut list = LazyList::over(&show(0));
+    let elements = list.tree.len();
+    interrupted(&mut || list.show(&show(1)));
+    assert_eq!(list.residents(), [], "the index is vacant");
+    assert_eq!(list.tree.len(), elements, "neither view left an element");
+
+    fails.set(false);
+    list.run_frame();
+    assert_eq!(list.residents().len(), 1);
 }
 
 /// A child that fails after it was mounted, as its key is copied for the tree,
@@ -637,20 +787,34 @@ fn a_key_two_elements_claimed_belongs_to_the_one_that_stays() {
 /// A render object whose place cannot give it its parent data is released and
 /// taken out of the render tree again. The panic is the ancestor's, so no error
 /// view stands in for the child: its element waits, and its next build creates
-/// the render object with the parent data, in its place among its siblings.
+/// the render object with the parent data, in its place among its siblings. A
+/// child with a state beside the render object does the same.
 #[test]
 fn a_render_object_without_its_parent_data_is_created_again() {
-    let fails = Rc::new(Cell::new(true));
     let held = Rc::new(Cell::new(0));
+    let without_a_state = Holds {
+        held: Rc::clone(&held),
+    };
+    let with_a_state = HoldsWithState {
+        held: Rc::clone(&held),
+    };
+    for child in [without_a_state.boxed(), with_a_state.boxed()] {
+        held.set(0);
+        is_created_again(child, &held);
+    }
+}
+
+/// Fails to give `child` its parent data twice, and gives it the third time. `held` is how many
+/// render objects of the child stand.
+#[track_caller]
+fn is_created_again(child: BoxedView, held: &Cell<usize>) {
+    let fails = Rc::new(Cell::new(true));
     let mut trees = Trees::new();
     trees.declare(vec![row(vec![
         Row::default().boxed(),
         Placed {
             fails: Rc::clone(&fails),
-            child: Holds {
-                held: Rc::clone(&held),
-            }
-            .boxed(),
+            child,
         }
         .boxed(),
         Row::default().boxed(),

@@ -67,7 +67,7 @@ use flui_semantics::SetSize;
 use super::sparse_children::{ReconcileSource, build_item_or_report};
 use super::{
     Variable,
-    behavior::{ElementBehavior, RenderBehavior},
+    behavior::{ElementBehavior, RenderBehavior, finish_render_build, should_build_render},
     child_manager::ChildManager,
     generic::ElementCore,
     sparse_children::SparseChildren,
@@ -1072,22 +1072,29 @@ where
         R::KIND
     }
 
-    /// Returns empty: the dense reconciler must not touch lazy children.
+    /// Creates or configures the render object, as `RenderBehavior` does, and
+    /// returns no child: the dense reconciler must not touch lazy children.
     ///
-    /// The inner `RenderBehavior::build_into_views` also returns
-    /// `ChildViews::none()` because `SliverMultiBoxAdaptor::has_children() = false`; we forward
-    /// for the `should_build` guard and `clear_dirty` side effect.
+    /// The manager is registered as soon as the render object stands, before
+    /// anything else that can panic: a list that has the one without the other
+    /// would lay out and never be served.
     fn build_into_views(
         &mut self,
         core: &mut ElementCore<SliverMultiBoxAdaptor<R>, Variable>,
         owner: &mut ElementOwner<'_>,
     ) -> crate::view::ChildViews {
-        let is_first = self.inner.render_id.is_none();
-        let views = self.inner.build_into_views(core, owner);
-        if is_first {
-            self.register_manager(core, owner);
+        let children = crate::view::ChildViews::none();
+        if !should_build_render(core.state(), self.inner.render_id) {
+            return children;
         }
-        views
+        if self.inner.render_id.is_none() {
+            self.inner.create(core, owner);
+            self.register_manager(core, owner);
+        } else {
+            self.inner.push_config(core, owner);
+        }
+        finish_render_build(core.state(), self.inner.render_id, children.len());
+        children
     }
 
     /// Unregisters the manager and removes the render object after the owned

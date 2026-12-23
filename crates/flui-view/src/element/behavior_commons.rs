@@ -65,7 +65,7 @@ where
 }
 
 fn should_build_traced(state: &CoreState, behavior_name: &'static str) -> bool {
-    if state.dirty.get() && state.lifecycle.can_build() {
+    if state.is_dirty() && state.lifecycle.can_build() {
         tracing::debug!("{}::perform_build starting", behavior_name);
         true
     } else {
@@ -344,7 +344,7 @@ where
 
 /// Clears the dirty flag once a build half is complete, and traces it.
 fn finish_child_views(state: &CoreState, behavior_name: &'static str) {
-    state.dirty.set(false);
+    state.clear_dirty();
     tracing::debug!("{}::build_into_views completed", behavior_name);
 }
 

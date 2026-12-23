@@ -195,6 +195,10 @@ where
         self.core.is_dirty()
     }
 
+    fn awaits_first_build(&self) -> bool {
+        self.core.awaits_first_build()
+    }
+
     fn set_pipeline_owner(&mut self, owner: flui_rendering::pipeline::PipelineCell) {
         self.core.set_pipeline_owner(owner);
     }

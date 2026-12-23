@@ -36,3 +36,6 @@
   nor leaves a child under a `GlobalKey` in the tree with no parent as the child leaves its place.
 - **`flui-view`**: a child that was mounted and not yet built when an ancestor under a `GlobalKey` left
   the tree is built when the ancestor comes back.
+- **`flui-view`**: a child whose render object the place gives no parent data stays in the tree with
+  its key and its state, owns no render object, and creates another in its next build. It stayed
+  outside every child list, and the next build of its parent panicked on a duplicate key.

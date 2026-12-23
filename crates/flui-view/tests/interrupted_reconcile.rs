@@ -257,8 +257,8 @@ fn a_wake_that_panics_does_not_hide_what_stopped_the_reconcile() {
 /// A render element whose render object cannot be created, and that makes the wakes of the host
 /// panic from then on.
 #[derive(Clone)]
-struct FailsToBuildAndArmsTheWake {
-    wake_panics: Arc<AtomicBool>,
+pub(crate) struct FailsToBuildAndArmsTheWake {
+    pub(crate) wake_panics: Arc<AtomicBool>,
 }
 
 impl RenderView for FailsToBuildAndArmsTheWake {
@@ -345,6 +345,40 @@ fn a_wake_that_panics_does_not_hide_what_the_error_view_stands_for() {
     };
     assert_eq!(view, TypeId::of::<ErrorView>());
     assert!(list.owner.take_recovered_panics().is_empty());
+}
+
+/// The framework's own error view gets no other one either when it fails, as it does where the
+/// host cannot wake for its render object: it leaves the place, and the panic goes on.
+#[test]
+fn an_error_view_of_the_framework_that_fails_gets_no_other() {
+    let wake_panics = Arc::new(AtomicBool::new(false));
+    let fails = Rc::new(Cell::new(true));
+    let mut trees = Trees::new();
+    trees.lay_out_for_a_host_that_fails(&wake_panics);
+    trees.declare(vec![
+        FailsAndArmsTheWake {
+            fails: Rc::clone(&fails),
+            wake_panics: Arc::clone(&wake_panics),
+        }
+        .boxed(),
+    ]);
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
+        .expect_err("the panic of the wake goes on");
+    assert_eq!(payload_text(payload.as_ref()), Some("the host cannot wake"));
+    assert_eq!(trees.children(trees.root), [], "no error view stands");
+    assert_eq!(trees.tree.len(), 1);
+    assert_eq!(trees.owner.dirty_count(), 1, "the root waits");
+    let records = trees.owner.take_recovered_panics();
+    let [record] = &records[..] else {
+        panic!("the child alone was given an error view: {records:?}");
+    };
+    assert_eq!(record.error.message, "the element cannot be made");
+
+    wake_panics.store(false, Ordering::Relaxed);
+    fails.set(false);
+    trees.build();
+    assert_eq!(trees.children(trees.root).len(), 1);
+    trees.assert_render_children_follow_slots(trees.root);
 }
 
 /// A key whose hash cannot be taken once `left` of them were, counted over every copy.

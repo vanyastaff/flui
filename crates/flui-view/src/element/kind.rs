@@ -520,6 +520,10 @@ impl ElementBase for ElementKind {
         self.element().is_dirty()
     }
 
+    fn awaits_first_build(&self) -> bool {
+        self.element().awaits_first_build()
+    }
+
     fn build_into_views(&mut self, owner: &mut crate::ElementOwner<'_>) -> crate::view::ChildViews {
         self.element_mut().build_into_views(owner)
     }

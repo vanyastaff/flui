@@ -771,10 +771,13 @@ pub trait RenderView: Clone + 'static + Sized {
 
     /// Create the render object, configured in full.
     ///
-    /// The first build of the element calls it, once, and calls no
+    /// The first build of the element calls it, and calls no
     /// [`update_render_object`](Self::update_render_object) after it: what
     /// that hook would set, inherited values read through `ctx` included, is
-    /// set here too, or the first frame shows an object that lacks it.
+    /// set here too, or the first frame shows an object that lacks it. An
+    /// object the `ParentDataView` above could not place is released
+    /// ([`did_unmount_render_object`](Self::did_unmount_render_object)), and
+    /// the next build creates another.
     fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject;
 
     /// Update the render object to this view's configuration, and return the

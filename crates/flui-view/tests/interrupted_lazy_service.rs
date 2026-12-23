@@ -20,9 +20,10 @@ use flui_view::element::SliverList;
 use flui_view::{BoxedView, ErrorView, FrameworkError, RenderView, View, ViewExt};
 
 use crate::failed_inserts::{FailsToPush, Guarded, no_error_view};
-use crate::first_build::{FailsToMount, PanicsWhenDropped, Row};
-use crate::interrupted_reconcile::FailsAndArmsTheWake;
+use crate::first_build::{Channel, FailsToMount, PanicsWhenDropped, Row, Switches};
+use crate::interrupted_reconcile::{FailsAndArmsTheWake, FailsToBuildAndArmsTheWake};
 use crate::lazy_update_containment::{ITEM_EXTENT, LazyList, LazyViewport};
+use crate::panicking_subscriber::with_a_subscriber_that_fails_at;
 
 /// An item over `child` that logs its index each time it takes a new view.
 #[derive(Clone)]
@@ -426,4 +427,165 @@ fn a_list_inside_an_error_view_that_fails_takes_the_error_view_out() {
     list.run_frame();
 
     assert_eq!(list.residents().len(), 1, "the child stands in its place");
+}
+
+/// An error view that stood in a lazy list and fails later, in a build that serves no list, leaves
+/// its index to the item: the next frame asks the list for it, though nothing else changed.
+#[test]
+fn an_error_view_that_fails_after_the_service_leaves_its_index_to_the_item() {
+    thread_local! {
+        /// What the error view shows, since the builder of one captures nothing.
+        static SHOWN: Rc<Channel> = Rc::default();
+    }
+    fn fails_while(fails: &Rc<Cell<bool>>) -> BoxedView {
+        FailsToMount {
+            fails: Rc::clone(fails),
+            _guard: Rc::new(PanicsWhenDropped {
+                armed: Rc::default(),
+            }),
+        }
+        .boxed()
+    }
+    let fails = Rc::new(Cell::new(true));
+    let show = |count: usize| {
+        let fails = Rc::clone(&fails);
+        viewport(count, move |_| fails_while(&fails))
+    };
+    let mut list = LazyList::over(&show(0));
+    list.owner.capabilities_mut().error_view_builder = Some(|_| {
+        Switches {
+            channel: SHOWN.with(Rc::clone),
+            first: Row::default().boxed(),
+            then: fails_while(&Rc::new(Cell::new(true))),
+        }
+        .boxed()
+    });
+    let elements = list.tree.len();
+    list.show(&show(1));
+    assert_eq!(list.residents().len(), 1, "the error view stands");
+
+    SHOWN.with(|shown| shown.raise());
+    assert_eq!(
+        failure(|| {
+            list.owner.build_scope(&mut list.tree);
+        }),
+        "the element cannot be made"
+    );
+    assert_eq!(list.residents(), []);
+    assert_eq!(list.tree.len(), elements, "nothing of the error view stays");
+
+    fails.set(false);
+    list.run_frame();
+    assert_eq!(list.residents().len(), 1, "the item stands in its place");
+}
+
+/// A list whose first build is stopped once its render object stands, by a subscriber that panics,
+/// gets its items in the frames after it.
+#[test]
+fn a_list_whose_first_build_stopped_is_served() {
+    let rows = || list_of(2, |_| Row::default().boxed());
+    let mut list = LazyList::over(&LazyViewport {
+        slivers: vec![rows()],
+    });
+    // The build of a list ends without a child.
+    let ends_the_list =
+        |message: &str| message.contains("build_into_views completed") && message.ends_with("=0");
+    with_a_subscriber_that_fails_at(ends_the_list, || {
+        let both = LazyViewport {
+            slivers: vec![list_of(0, |_| Row::default().boxed()), rows()],
+        };
+        assert_eq!(failure(|| list.show(&both)), "the subscriber fails");
+    });
+
+    for count in [2, 3] {
+        let added = LazyViewport {
+            slivers: vec![rows(), list_of(count, |_| Row::default().boxed())],
+        };
+        list.show(&added);
+        assert_eq!(list.residents_of(1).len(), count);
+    }
+}
+
+/// A service that did its work marks its lists for another layout. The wake of the host that comes
+/// with the mark may panic, and that panic goes on, as nothing failed before it.
+#[test]
+fn a_wake_that_panics_after_a_service_goes_on() {
+    let wake_panics = Arc::new(AtomicBool::new(false));
+    let refresh = |arms: bool| {
+        let wake_panics = Arc::clone(&wake_panics);
+        viewport(2, move |_| {
+            wake_panics.store(arms, Ordering::Relaxed);
+            Row::default().boxed()
+        })
+    };
+    let mut list = LazyList::over(&refresh(false));
+    let asked = Arc::clone(&wake_panics);
+    list.pipeline.with_mut(|pipeline| {
+        pipeline.set_on_need_visual_update(move || {
+            assert!(!asked.load(Ordering::Relaxed), "the host cannot wake");
+        });
+    });
+
+    assert_eq!(
+        failure(|| list.show(&refresh(true))),
+        "the host cannot wake"
+    );
+
+    list.show(&refresh(false));
+    assert_eq!(list.residents().len(), 2);
+}
+
+/// An error view that fails in a lazy list leaves whole, though the wake of the host that asks for
+/// the item again panics as well. The failure of the error view is the one that goes on.
+#[test]
+fn a_wake_that_panics_keeps_no_failed_error_view_in_the_list() {
+    thread_local! {
+        /// What a wake of the host asks, since the builder of an error view captures nothing.
+        static WAKE_PANICS: Arc<AtomicBool> = Arc::default();
+    }
+    let wake_panics = WAKE_PANICS.with(Arc::clone);
+    let fails = Rc::new(Cell::new(true));
+    let show = |count: usize| {
+        let fails = Rc::clone(&fails);
+        viewport(count, move |_| {
+            FailsToMount {
+                fails: Rc::clone(&fails),
+                _guard: Rc::new(PanicsWhenDropped {
+                    armed: Rc::default(),
+                }),
+            }
+            .boxed()
+        })
+    };
+    let mut list = LazyList::over(&show(0));
+    list.owner.capabilities_mut().error_view_builder = Some(|_| {
+        FailsToBuildAndArmsTheWake {
+            wake_panics: WAKE_PANICS.with(Arc::clone),
+        }
+        .boxed()
+    });
+    let refused = Arc::new(AtomicBool::new(false));
+    let (asked, refuses) = (Arc::clone(&wake_panics), Arc::clone(&refused));
+    list.pipeline.with_mut(|pipeline| {
+        pipeline.set_on_need_visual_update(move || {
+            if asked.load(Ordering::Relaxed) {
+                refuses.store(true, Ordering::Relaxed);
+                panic!("the host cannot wake");
+            }
+        });
+    });
+    let elements = list.tree.len();
+
+    assert_eq!(
+        failure(|| list.show(&show(1))),
+        "the render object cannot be created"
+    );
+    assert!(refused.load(Ordering::Relaxed), "the host was to wake");
+    assert_eq!(list.residents(), []);
+    assert_eq!(list.tree.len(), elements, "nothing of the error view stays");
+
+    wake_panics.store(false, Ordering::Relaxed);
+    fails.set(false);
+    list.run_frame();
+    assert_eq!(list.residents().len(), 1, "the item stands in its place");
 }

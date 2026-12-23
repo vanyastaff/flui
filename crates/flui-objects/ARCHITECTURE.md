@@ -368,9 +368,9 @@ wider than the bar may be, and takes a row when the children and their spacing f
 width, else a column as wide as that maximum. Flutter 3.50.1 keeps its counterpart private;
 FLUI exports it because `flui-widgets` cannot reach a private type of another crate. Its
 children carry `BoxParentData`, so a flex child under it meets the parent-data diagnostic of
-`flui-view` at mount. Like Flutter's, it does not clip: a column taller than a bounded height
-paints below the bar, and hit testing stops at the bar's own size. Where it differs from
-Flutter's `_RenderOverflowBar`, on purpose:
+`flui-view` in its first build. Like Flutter's, it does not clip: a column taller than a
+bounded height paints below the bar, and hit testing stops at the bar's own size. Where it
+differs from Flutter's `_RenderOverflowBar`, on purpose:
 
 - **The fit has a tolerance.** A row fits when it is no wider than the maximum width within
   `PRECISION_ERROR_TOLERANCE`, so a sum of widths that rounds a hair over the width it was
@@ -1066,8 +1066,8 @@ How much one layout asks depends on what the count is:
 | Endless (`usize::MAX`) | the same | estimated |
 
 The render object holds a count, never an unknown one: the lazy element probes an
-`ItemCount::Unknown` builder to a finite count at mount, which the first two rows
-take, and only a builder the probe finds endless hands over `usize::MAX`.
+`ItemCount::Unknown` builder to a finite count in its first build, which the first
+two rows take, and only a builder the probe finds endless hands over `usize::MAX`.
 
 `EAGER_EXTENT_LIMIT` is a budget of delegate calls in one layout, held by the
 `flui-widgets` perf scenario `varied_extent_list_eager_layout`; it is not

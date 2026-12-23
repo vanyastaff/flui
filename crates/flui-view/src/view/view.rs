@@ -565,6 +565,15 @@ pub trait ElementBase: Any + 'static {
         false
     }
 
+    /// Returns `true` while this element is mounted and has not been built
+    /// once: it owns no render object and no child yet.
+    ///
+    /// The default implementation returns `false`, as
+    /// [`is_dirty`](Self::is_dirty)'s does.
+    fn awaits_first_build(&self) -> bool {
+        false
+    }
+
     /// Run this element's build half and return its OWNED child view(s).
     ///
     /// The build seam is cut so that

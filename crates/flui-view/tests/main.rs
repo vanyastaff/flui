@@ -76,6 +76,7 @@ mod lifecycle_recovery;
 mod lifecycle_tests;
 #[path = "notifications.rs"]
 mod notifications;
+mod panicking_subscriber;
 #[path = "presentation_capabilities.rs"]
 mod presentation_capabilities;
 #[path = "provided_values.rs"]

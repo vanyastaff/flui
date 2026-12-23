@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use flui_foundation::geometry::{Offset, Size};
+use flui_foundation::observe::{ElementRebuilt, TreeObserver};
 use flui_foundation::{ElementId, RebuildReasons, RenderId, ViewKey};
 use flui_objects::RenderSizedBox;
 use flui_rendering::RenderUpdateImpact;
@@ -19,7 +20,8 @@ use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
 use flui_view::element::SliverGrid;
 use flui_view::{
     BoxedView, BuildContext, GlobalKey, IntoView, LifecycleContext, ParentDataView, RebuildHandle,
-    RebuildReason, RenderView, StatefulView, StatelessView, View, ViewExt, ViewState,
+    RebuildReason, RenderView, SignalWriteExt, StatefulView, StatelessView, View, ViewExt,
+    ViewState,
 };
 
 /// The names of the views built so far, in order.
@@ -165,13 +167,13 @@ impl View for Keyed {
 
 /// A value and the elements that show it.
 #[derive(Default)]
-struct Channel {
+pub(crate) struct Channel {
     value: Cell<u32>,
     listeners: RefCell<Vec<RebuildHandle>>,
 }
 
 impl Channel {
-    fn raise(&self) {
+    pub(crate) fn raise(&self) {
         self.value.set(self.value.get() + 1);
         for listener in &*self.listeners.borrow() {
             listener.schedule(RebuildReason::StateChange);
@@ -189,7 +191,7 @@ struct Listens {
 }
 
 /// The state of a [`Listens`].
-struct Listening;
+pub(crate) struct Listening;
 
 impl StatefulView for Listens {
     type State = Listening;
@@ -741,13 +743,54 @@ fn an_error_view_that_fails_too_leaves_its_place_to_the_child() {
     }
 }
 
+/// A component that cannot take a view with another value.
+#[derive(Clone)]
+struct KeepsValue(u32);
+
+/// The state of a [`KeepsValue`].
+struct Keeping;
+
+impl StatefulView for KeepsValue {
+    type State = Keeping;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Keeping {
+        Keeping
+    }
+}
+
+impl ViewState<KeepsValue> for Keeping {
+    fn did_update_view(&mut self, old: &KeepsValue, new: &KeepsValue) {
+        assert_eq!(old.0, new.0, "the state cannot take the view");
+    }
+
+    fn build(&self, _view: &KeepsValue, _ctx: &dyn BuildContext) -> impl IntoView {
+        Row::default()
+    }
+}
+
+impl View for KeepsValue {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateful(self)
+    }
+}
+
 /// An error view that stood and fails later, when what it shows changes, leaves its place to the
-/// child in the same way.
+/// child in the same way: it cannot be built, a child of it refuses its new view, or the child it
+/// shows instead cannot be made. The build it stopped in is over, so an event writes a signal.
 #[test]
 fn an_error_view_that_fails_in_a_later_drain_leaves_its_place_to_the_child() {
     thread_local! {
         /// What the error view shows, since the builder of one captures nothing.
         static SHOWN: Rc<Channel> = Rc::default();
+    }
+
+    fn switches(first: impl ViewExt, then: impl ViewExt) -> BoxedView {
+        Switches {
+            channel: SHOWN.with(Rc::clone),
+            first: first.boxed(),
+            then: then.boxed(),
+        }
+        .boxed()
     }
 
     /// Shows the first value of [`SHOWN`] and cannot show another.
@@ -781,37 +824,61 @@ fn an_error_view_that_fails_in_a_later_drain_leaves_its_place_to_the_child() {
         }
     }
 
-    let child_fails = Rc::new(Cell::new(true));
-    let log = BuildLog::default();
-    let mut trees = Trees::new();
-    trees.owner.capabilities_mut().error_view_builder = Some(|_| ShowsOneValue.boxed());
-    let elements = trees.tree.len();
-    trees.declare(vec![
-        FailsToStart {
-            fails: Rc::clone(&child_fails),
-            log: Rc::clone(&log),
-        }
-        .boxed(),
-    ]);
-    trees.build();
-    assert_eq!(trees.children(trees.root).len(), 1, "the error view stands");
-    assert_eq!(trees.owner.take_recovered_panics().len(), 1);
+    let error_views: [flui_view::ErrorViewBuilder; 3] = [
+        |_| ShowsOneValue.boxed(),
+        |_| switches(KeepsValue(0), KeepsValue(1)),
+        |_| {
+            let fails = FailsToMount {
+                fails: Rc::new(Cell::new(true)),
+                _guard: Rc::new(PanicsWhenDropped {
+                    armed: Rc::default(),
+                }),
+            };
+            switches(Row::default(), fails)
+        },
+    ];
+    for error_view in error_views {
+        SHOWN.with(|shown| {
+            shown.value.set(0);
+            shown.listeners.borrow_mut().clear();
+        });
+        let child_fails = Rc::new(Cell::new(true));
+        let log = BuildLog::default();
+        let mut trees = Trees::new();
+        let signal = trees.owner.signal_graph().signal(0u32);
+        trees.owner.capabilities_mut().error_view_builder = Some(error_view);
+        let elements = trees.tree.len();
+        trees.declare(vec![
+            FailsToStart {
+                fails: Rc::clone(&child_fails),
+                log: Rc::clone(&log),
+            }
+            .boxed(),
+        ]);
+        trees.build();
+        assert_eq!(trees.children(trees.root).len(), 1, "the error view stands");
+        assert_eq!(trees.owner.take_recovered_panics().len(), 1);
 
-    SHOWN.with(|shown| shown.raise());
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
-        .expect_err("the panic of the error view goes on");
+        SHOWN.with(|shown| shown.raise());
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
+            .expect_err("the panic of the error view goes on");
 
-    assert_eq!(trees.children(trees.root), []);
-    assert_eq!(trees.tree.len(), elements, "the error view left no element");
-    assert_eq!(trees.owner.dirty_count(), 1, "the root waits");
-    assert!(trees.owner.take_recovered_panics().is_empty());
+        assert_eq!(trees.children(trees.root), []);
+        assert_eq!(trees.tree.len(), elements, "the error view left no element");
+        assert_eq!(trees.owner.dirty_count(), 1, "the root waits");
+        assert!(trees.owner.take_recovered_panics().is_empty());
+        let events = trees.owner.writer_source();
+        events
+            .write(|ctx| signal.set(ctx, 1))
+            .expect("no build goes on");
 
-    child_fails.set(false);
-    trees.build();
+        child_fails.set(false);
+        trees.build();
 
-    assert_eq!(*log.borrow(), ["started"]);
-    trees.assert_render_children_follow_slots(trees.root);
-    assert_eq!(trees.owner.dirty_count(), 0);
+        assert_eq!(*log.borrow(), ["started"]);
+        trees.assert_render_children_follow_slots(trees.root);
+        assert_eq!(trees.owner.dirty_count(), 0);
+    }
 }
 
 /// A `GlobalKey` two parents declare in one first build stands under the later
@@ -904,10 +971,10 @@ fn a_dirty_element_moved_into_a_first_build_is_built_in_that_pass() {
 
 /// Shows `first` until the value of `channel` changes, and `then` after it.
 #[derive(Clone)]
-struct Switches {
-    channel: Rc<Channel>,
-    first: BoxedView,
-    then: BoxedView,
+pub(crate) struct Switches {
+    pub(crate) channel: Rc<Channel>,
+    pub(crate) first: BoxedView,
+    pub(crate) then: BoxedView,
 }
 
 impl StatefulView for Switches {
@@ -1016,6 +1083,94 @@ fn a_child_mounted_before_its_parent_moved_is_built_where_the_parent_went() {
     assert!(!element.is_dirty());
     trees.assert_render_children_follow_slots(trees.root);
     assert_eq!(trees.owner.dirty_count(), 0);
+}
+
+/// A component under a key, over `child`.
+#[derive(Clone)]
+struct Moves {
+    key: GlobalKey<Self>,
+    child: BoxedView,
+}
+
+impl StatelessView for Moves {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.child.clone()
+    }
+}
+
+impl View for Moves {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateless(self)
+    }
+
+    fn key(&self) -> Option<&dyn ViewKey> {
+        Some(&self.key)
+    }
+}
+
+/// Why each element was built, in order.
+#[derive(Default)]
+struct BuildCauses(RefCell<Vec<(ElementId, RebuildReasons)>>);
+
+impl TreeObserver for BuildCauses {
+    fn element_rebuilt(&self, event: &ElementRebuilt) {
+        self.0.borrow_mut().push((event.element, event.reasons));
+    }
+}
+
+/// An element that was built before and waits for another build as a `GlobalKey` moves what is
+/// above it is built once, and not as one that was just mounted: with the cause it waits for while
+/// the queue holds it, and as part of what moved once the queue came to it out of the tree.
+#[test]
+fn an_element_that_waited_as_its_parent_moved_is_not_built_as_a_new_one() {
+    for (levels_above_taker, cause) in [
+        (0, RebuildReason::StateChange),
+        (4, RebuildReason::ParentUpdate),
+    ] {
+        let log = BuildLog::default();
+        let channel = Rc::new(Channel::default());
+        let shown = Rc::new(RefCell::new(Vec::new()));
+        let moves = Moves {
+            key: GlobalKey::new(),
+            child: Listens {
+                channel: Rc::clone(&channel),
+                shown: Rc::clone(&shown),
+                child: Row::default().boxed(),
+            }
+            .boxed(),
+        }
+        .boxed();
+        let switches = |first: BoxedView, then: BoxedView| Switches {
+            channel: Rc::clone(&channel),
+            first,
+            then,
+        };
+        let mut trees = Trees::new();
+        let mut taker = switches(Row::default().boxed(), moves.clone()).boxed();
+        for _ in 0..levels_above_taker {
+            taker = named("around", &log, taker);
+        }
+        trees.declare(vec![switches(moves, Row::default().boxed()).boxed(), taker]);
+        trees.build();
+        let moved = trees.children(trees.children(trees.root)[0])[0];
+        let listens = trees.children(moved)[0];
+        shown.borrow_mut().clear();
+
+        let causes = Rc::new(BuildCauses::default());
+        trees
+            .owner
+            .set_tree_observer(Rc::clone(&causes) as Rc<dyn TreeObserver>);
+        channel.raise();
+        trees.build();
+        trees.owner.finalize_tree(&mut trees.tree);
+
+        assert_eq!(trees.children(moved), [listens], "it moved along");
+        assert_eq!(*shown.borrow(), [1]);
+        let causes = causes.0.borrow();
+        let built: Vec<_> = causes.iter().filter(|(id, _)| *id == listens).collect();
+        assert_eq!(built, [&(listens, RebuildReasons::from_reason(cause))]);
+        assert_eq!(trees.owner.dirty_count(), 0);
+    }
 }
 
 /// A child that fails beside one a `GlobalKey` took away is still found by its

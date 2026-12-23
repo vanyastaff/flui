@@ -73,14 +73,14 @@ pub(crate) struct CoreState {
     /// [`ElementTree`](crate::tree::ElementTree) through
     /// [`ElementBase::set_depth`](crate::view::ElementBase::set_depth)
     /// whenever the node's depth is set, before `mount` and on every move.
-    /// Held in 32 bits, which share a word with the lifecycle and the dirty
-    /// flag: a tree four billion elements deep does not fit in memory.
+    /// Held in 32 bits, which share a word with the lifecycle and the owed
+    /// build: a tree four billion elements deep does not fit in memory.
     pub(super) depth: u32,
 
-    /// Whether this element needs to rebuild.
+    /// The build this element is owed.
     /// A listener between frames does not touch it: its rebuild handle queues
     /// the element on the external build inbox, and the drain marks it dirty.
-    pub(super) dirty: Cell<bool>,
+    owed: Cell<OwedBuild>,
 
     /// Owner-local handle to the render tree's `PipelineOwner`, propagated
     /// from parent elements. Typed directly -- no `Arc<dyn Any>` erasure --
@@ -99,12 +99,45 @@ pub(crate) struct CoreState {
     pub(super) site: flui_foundation::CreationSite,
 }
 
+/// The build an element is owed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OwedBuild {
+    /// None: it shows what it was last built from.
+    Nothing,
+    /// Its first one, before which it owns no render object and no child.
+    First,
+    /// Another one, for whatever marked it.
+    Another,
+}
+
 impl CoreState {
+    /// Whether the element is owed a build.
+    pub(super) fn is_dirty(&self) -> bool {
+        self.owed.get() != OwedBuild::Nothing
+    }
+
+    /// Whether the build the element is owed is its first one.
+    fn awaits_first_build(&self) -> bool {
+        self.owed.get() == OwedBuild::First
+    }
+
+    /// Owes the element a build. One that waits for its first still does.
+    pub(super) fn mark_dirty(&self) {
+        if !self.awaits_first_build() {
+            self.owed.set(OwedBuild::Another);
+        }
+    }
+
+    /// Notes that a build ran to its end.
+    pub(super) fn clear_dirty(&self) {
+        self.owed.set(OwedBuild::Nothing);
+    }
+
     fn new() -> Self {
         Self {
             lifecycle: Lifecycle::Initial,
             depth: 0,
-            dirty: Cell::new(true),
+            owed: Cell::new(OwedBuild::First),
             pipeline_owner: None,
             self_id: None,
             external_scheduler: None,
@@ -125,7 +158,7 @@ impl CoreState {
             self.lifecycle
         );
         self.lifecycle = Lifecycle::Active;
-        self.dirty.set(true);
+        self.mark_dirty();
 
         // Capture the handle that lets an out-of-frame listener tick schedule
         // THIS element's rebuild (see `create_mark_dirty_callback`). Stamped
@@ -455,7 +488,7 @@ where
     /// [`crate::element::dispatch::dispatch_view_update`] after the
     /// view is replaced.
     pub(crate) fn mark_dirty_for_dispatch(&self) {
-        self.state.dirty.set(true);
+        self.state.mark_dirty();
     }
 
     // Child management lives outside the element. It only PRODUCES its
@@ -524,24 +557,29 @@ where
     ///
     /// Returns `true` if dirty and lifecycle allows building.
     pub fn should_build(&self) -> bool {
-        self.state.dirty.get() && self.state.lifecycle.can_build()
+        self.state.is_dirty() && self.state.lifecycle.can_build()
     }
 
     /// Check if this element is dirty (needs rebuild).
     pub fn is_dirty(&self) -> bool {
-        self.state.dirty.get()
+        self.state.is_dirty()
+    }
+
+    /// Whether the build this element is owed is its first one.
+    pub(crate) fn awaits_first_build(&self) -> bool {
+        self.state.awaits_first_build()
     }
 
     /// Mark this element as needing a rebuild.
     pub fn mark_dirty(&mut self) {
-        self.state.dirty.set(true);
+        self.state.mark_dirty();
     }
 
     /// Clear the dirty flag.
     ///
     /// Should be called after perform_build completes.
     pub fn clear_dirty(&mut self) {
-        self.state.dirty.set(false);
+        self.state.clear_dirty();
     }
 
     /// Create a callback that schedules this element's rebuild.
@@ -607,7 +645,7 @@ where
             .field("view_type", &TypeId::of::<V>())
             .field("lifecycle", &self.state.lifecycle)
             .field("depth", &self.state.depth)
-            .field("dirty", &self.state.dirty.get())
+            .field("owed", &self.state.owed.get())
             .field("has_pipeline_owner", &self.state.pipeline_owner.is_some())
             .finish_non_exhaustive()
     }

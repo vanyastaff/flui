@@ -47,11 +47,12 @@ pub trait StatefulRenderView: Clone + 'static + Sized {
     /// signals; the next build creates it again.
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State;
 
-    /// Creates the render object, once, in the element's first build and
-    /// after `init_state`, with everything the view and `state` configure:
-    /// the state's
+    /// Creates the render object in the element's first build, after
+    /// `init_state`, with everything the view and `state` configure: the
+    /// state's
     /// [`update_render_object`](RenderViewState::update_render_object) runs
-    /// from the second build on.
+    /// from the second build on. An object the `ParentDataView` above could
+    /// not place is released, and the next build creates another.
     fn create_render_object(
         &self,
         state: &Self::State,
@@ -60,7 +61,10 @@ pub trait StatefulRenderView: Clone + 'static + Sized {
 
     /// Releases what the render object holds in the owner's runtime, such as
     /// the targets registered for it, before it is removed from the render
-    /// tree. It runs once, after the state's `dispose`.
+    /// tree. It runs once for each render object that stood in the tree: after
+    /// the state's `dispose` as the element leaves, and without it where the
+    /// `ParentDataView` above could not place a created object. That element
+    /// keeps its state, and its next build creates another object.
     fn did_unmount_render_object(
         &self,
         _ctx: &RenderObjectContext<'_>,
@@ -75,13 +79,14 @@ pub trait StatefulRenderView: Clone + 'static + Sized {
 ///
 /// 1. `create_state` and `init_state`, once, at the first build, from the
 ///    view the element holds then.
-/// 2. At every build: the view's `create_render_object` in the first one and
-///    `update_render_object` in the others, then `provide` and `child`.
+/// 2. At every build: the view's `create_render_object` while the element owns
+///    no render object, which is its first build, and `update_render_object`
+///    in the others, then `provide` and `child`.
 /// 3. `did_update_view` when the parent gives a new view, and
 ///    `did_change_dependencies` when an inherited value read in a lifecycle
 ///    hook changed; each is followed by a build.
 /// 4. `deactivate` and `activate` around a move by `GlobalKey`.
-/// 5. `dispose`, once, before the render object is released and removed, and only if
+/// 5. `dispose`, once, before the last render object is released and removed, and only if
 ///    `init_state` ran.
 ///
 /// A change of the state that the render object must see schedules the

@@ -151,9 +151,9 @@ impl RenderView for LayoutBuilder {
     /// The cell is created here, not on the view, because a view is rebuilt
     /// (and so reconstructed) on every parent rebuild — a cell owned by the
     /// view would be a fresh `Rc` each time, silently orphaning the one the
-    /// render object and the registry hold. `create_render_object` runs exactly
-    /// once per element; `LayoutBuilderBehavior::create` reads the cell back out
-    /// of the render object, which is therefore the single source of truth.
+    /// render object and the registry hold. `create_render_object` runs once for
+    /// each render object; `LayoutBuilderBehavior::create` reads the cell back
+    /// out of it, which makes the render object the single source of truth.
     fn create_render_object(&self, _ctx: &crate::RenderObjectContext<'_>) -> Self::RenderObject {
         RenderLayoutBuilder::new(Rc::new(LayoutConstraintsCell::new()))
     }
