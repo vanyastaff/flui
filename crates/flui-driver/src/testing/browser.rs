@@ -18,7 +18,7 @@ use flui_protocol::session::Capabilities;
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
-use super::{Reply, Script, scripted_hello};
+use super::{Reply, Script, announced, scripted_hello};
 use crate::error::Result;
 use crate::lane::chrome::bidi::MAX_MESSAGE;
 
@@ -129,6 +129,7 @@ impl ScriptedBrowser {
             agent,
             browser,
             greeted: false,
+            payloads: 0,
             channel: None,
             log: log.clone(),
         };
@@ -220,6 +221,8 @@ struct Page {
     agent: Script,
     browser: BrowserScript,
     greeted: bool,
+    /// The captures sent on the page's connection.
+    payloads: u64,
     /// The channel the driver connected with.
     channel: Option<String>,
     log: BrowserLog,
@@ -356,6 +359,15 @@ impl Page {
             }
             Reply::ResultThenBytes { result, .. } => {
                 vec![text(&ServerLine::answer(request.id, Ok(result)))]
+            }
+            Reply::Screenshot(shot) => {
+                let Ok((result, payload)) = announced(shot, &mut self.payloads) else {
+                    return vec![None];
+                };
+                vec![
+                    text(&ServerLine::answer(request.id, Ok(result))),
+                    Some(payload.into_page_message()),
+                ]
             }
             Reply::LinesThenResult { lines, result } => lines
                 .iter()

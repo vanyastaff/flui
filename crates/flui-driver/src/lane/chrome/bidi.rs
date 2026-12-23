@@ -28,6 +28,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use flui_foundation::panic::{FirstPanic, discard_payload};
+use flui_protocol::framing::MAX_PAYLOAD;
 use serde_json::{Map, Value, json};
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
@@ -37,8 +38,10 @@ use crate::error::{Error, Result};
 /// How long a command may wait for its answer unless its caller names another bound.
 pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The longest message read from the browser: a screenshot's base64 and its envelope.
-pub const MAX_MESSAGE: usize = 64 << 20;
+/// The longest message read from the browser: the base64 of a screenshot, or of a payload of the
+/// protocol's longest, and its envelope.
+pub const MAX_MESSAGE: usize = 96 << 20;
+const _: () = assert!(MAX_MESSAGE as u64 > MAX_PAYLOAD / 3 * 4 + (1 << 20));
 
 /// How many commands may wait for their answers at once.
 pub const MAX_PENDING: usize = 64;
@@ -47,7 +50,7 @@ pub const MAX_PENDING: usize = 64;
 pub const PAGE_ROOM: usize = 1024;
 
 /// How many bytes of the page's lines wait for its connection before the connection is broken.
-pub const PAGE_BYTES: usize = 64 << 20;
+pub const PAGE_BYTES: usize = MAX_MESSAGE;
 
 /// How long the thread waits for a command while the browser sends nothing.
 const IDLE: Duration = Duration::from_millis(2);

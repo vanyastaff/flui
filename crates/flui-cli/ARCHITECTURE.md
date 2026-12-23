@@ -721,7 +721,9 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   make or release a hold is refused before it is sent, since the hold ends with
   the connection (ADR-0421 §7). `drive::answer` reads each answer as its method's
   output type and says whether the check it answers passed; one it cannot read
-  passes nothing.
+  passes nothing. A row whose output is a `Screenshot` takes `-o`, the file its pixels
+  go to as a PNG, and no other row does; `agent::client`, which asks for no image, passes
+  over payloads, and the browser relay writes the page's base64 as the frame it spells.
 - **Record.** `flui record` (`agent::record`) connects in the `observer` role
   (ADR-0288 §8), so it records beside the driver `flui mcp` is, and asks
   `recording.start` for the input layer (§11). The answer's header and every row

@@ -7,10 +7,12 @@ use std::time::Duration;
 use flui_driver::pixels::{CaptureSource, Image};
 use flui_driver::protocol::input::{ActionSequence, InputSource};
 use flui_driver::protocol::input_recording::REDACTED;
+use flui_driver::protocol::method::{self, Method as _};
 use flui_driver::protocol::report::Report;
 use flui_driver::protocol::verdict::Verdict;
 use flui_driver::protocol::version::ProtocolVersion;
-use flui_driver::testing::ScriptedLane;
+use flui_driver::protocol::window::{Pixels, Screenshot, ScreenshotParams};
+use flui_driver::testing::{Reply, ScriptedAgent, ScriptedLane};
 use flui_driver::trace::{
     self, CodegenOptions, GapReason, Positions, Privacy, Row, Trace, TraceMode, TraceOptions,
 };
@@ -1503,5 +1505,67 @@ fn an_app_launch_row_is_skipped_by_a_replay_and_written_as_no_call_by_codegen() 
     assert!(
         generated.contains("app.launch (seq 1): it begins or ends a session"),
         "{generated}"
+    );
+}
+
+/// A trace that holds captures by the app replays against the app unchanged: the driver's own are
+/// skipped, being no one answer of the app's, and a call of the method itself compares by what it
+/// says of the picture and not by which payload of its connection it was. Fails if a capture is
+/// recorded under the method's name, or a payload's number is compared.
+#[test]
+fn a_trace_of_the_apps_own_captures_replays() {
+    let attach = |scale: f64| {
+        let agent = ScriptedAgent::start(
+            &[method::WindowList::NAME, method::WindowScreenshot::NAME],
+            Box::new(move |name, _| match name {
+                "window.list" => Reply::Result(serde_json::json!({ "windows": ["w1"] })),
+                _ => Reply::Screenshot(Screenshot::new(
+                    CaptureSource::Presented,
+                    1,
+                    1,
+                    scale,
+                    Pixels::rgba8(vec![40, 80, 120, 255]),
+                )),
+            }),
+        )
+        .expect("the stand-in binds its endpoint");
+        let driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
+            .expect("the driver attaches");
+        (agent, driver)
+    };
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "own-captures");
+    let (_agent, mut driver) = attach(1.0);
+    let trace = record(&mut driver, &dir, TraceOptions::new(&dir), |driver| {
+        let mut window = driver.main_window()?;
+        window.capture(CaptureSource::Presented)?;
+        window.capture_stable(CaptureSource::Presented, Duration::from_secs(1))?;
+        let window = window.id();
+        driver
+            .call::<method::WindowScreenshot>(ScreenshotParams::new(window))
+            .map(drop)
+    });
+    let count = |method: &str| {
+        let steps = trace.steps();
+        steps
+            .iter()
+            .filter(|step| step.command.method == method)
+            .count()
+    };
+    assert_eq!(
+        (count("pixels.capture"), count("window.screenshot")),
+        (2, 1)
+    );
+
+    let (_agent, mut same) = attach(1.0);
+    let replayed = trace::replay(&trace, &mut same).expect("the replay runs");
+    assert_eq!(replayed.divergence, None, "{replayed:?}");
+    assert_eq!(replayed.skipped.len(), 2, "{replayed:?}");
+    let (_agent, mut rescaled) = attach(2.0);
+    let replayed = trace::replay(&trace, &mut rescaled).expect("the replay runs");
+    assert_eq!(
+        replayed.divergence.map(|found| found.at).as_deref(),
+        Some("/scale"),
+        "what the answer says of the picture is compared"
     );
 }

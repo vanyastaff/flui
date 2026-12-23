@@ -350,6 +350,7 @@ flui drive element locate --role button                     # w1/e5 button "Incr
 flui drive element tap --name Increment                     # by name, role, identifier or value
 flui drive element type-text --identifier email --text a@b.c
 flui drive wait until --appears "role=label,name^=Saved"    # exits 1 when it never does
+flui drive window screenshot -o shot.png                    # what the window presents, as a PNG
 flui drive clock set --step-ms 16
 flui drive app reload
 flui drive call wait.until --params @wait.json              # any method, its parameters as JSON
@@ -821,7 +822,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `test.start`, `test.case {target, executable?, name, outcome, reason?}` (a test that ended: `"passed"`, `"failed"` or `"ignored"`, with the reason its attribute gives), `test.failure {target, executable?, name, output, truncated}` (what a failed test printed, its first 64 KiB), `test.done {ok, exit_code?, targets, passed, failed, ignored, filtered_out}` (`targets` is 0 when the tests did not build) | `test` |
 | `analyze.skill`, `analyze.skill_not_copied`, `analyze.done`, `format.done` | `analyze`, `format` |
 | `skills.copied`, `skills.removed`, `skills.refused`, `skills.done` | `skills sync` |
-| `drive.answer {method, result}`, `drive.error {method, error}` (the protocol's error object: `code`, `message`, `retry`, …) | `drive` |
+| `drive.answer {method, result, file?}` (`file`: where a screenshot went), `drive.error {method, error}` (the protocol's error object: `code`, `message`, `retry`, …) | `drive` |
 | `clean.removed`, `clean.done` | `clean` |
 | `upgrade.check`, `upgrade.check_dependencies` | `upgrade --check` (crates.io) / `--check --dependencies` (`cargo update --dry-run`) |
 | `platform.added`, `platform.removed`, `platform.list` | `platform` |

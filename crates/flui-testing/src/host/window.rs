@@ -65,6 +65,8 @@ pub struct HeadlessWindow {
     /// What the simulated window system does with the window's last frame
     /// while it is off the screen ([`HeadlessWindow::with_occlusion_reports`]).
     pub(super) occluded_surface: flui_platform::OccludedSurface,
+    /// The picture the window system holds of the window ([`HeadlessWindow::with_snapshot`]).
+    pub(super) snapshot: Option<flui_runtime::snapshot::WindowSnapshotPixels>,
     /// What covers the window, as the test last reported it.
     pub(super) insets: Cell<flui_platform::WindowInsets>,
     /// The revision of the state [`PlatformWindow::state`] reports: advanced by
@@ -322,6 +324,7 @@ impl HeadlessWindow {
             execution: Cell::new(flui_platform::WindowExecutionState::Running),
             occluded: Cell::new(false),
             occluded_surface: flui_platform::OccludedSurface::Discarded,
+            snapshot: None,
             insets: Cell::new(flui_platform::WindowInsets::ZERO),
             revision: Cell::new(flui_platform::WindowRevision::ZERO),
             input_regions: RefCell::default(),
@@ -407,6 +410,15 @@ impl HeadlessWindow {
     #[must_use]
     pub fn with_platform(mut self, platform: flui_platform::TargetPlatform) -> Self {
         self.platform = platform;
+        self
+    }
+
+    /// Answer each capture of the primary window (the agent's `window.screenshot`) with `pixels`,
+    /// whatever region is asked for. Without them a capture is refused: a headless window is
+    /// drawn nowhere.
+    #[must_use]
+    pub fn with_snapshot(mut self, pixels: flui_runtime::snapshot::WindowSnapshotPixels) -> Self {
+        self.snapshot = Some(pixels);
         self
     }
 

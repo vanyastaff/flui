@@ -37,10 +37,12 @@ pub(crate) struct DriveArgs {
 pub(crate) struct Call {
     pub(super) row: &'static Row,
     pub(super) params: Value,
+    /// Where the PNG goes, for a method that answers with an image and no other.
+    pub(super) output: Option<PathBuf>,
 }
 
 impl Call {
-    fn new(row: &'static Row, params: Value) -> Result<Self, clap::Error> {
+    fn new(row: &'static Row, params: Value, output: Option<PathBuf>) -> Result<Self, clap::Error> {
         let schema = (row.schema)();
         if let Some(key) = Shape::root(&schema).unknown_key(&params) {
             let known: Vec<String> = Shape::root(&schema)
@@ -57,14 +59,55 @@ impl Call {
                 format!("`{}` takes no `{key}`: {takes}\n", row.name),
             ));
         }
-        Ok(Self { row, params })
+        if (row.image)() != output.is_some() {
+            return Err(if output.is_none() {
+                clap::Error::raw(
+                    ErrorKind::MissingRequiredArgument,
+                    format!(
+                        "`{}` answers with an image: name the PNG it goes to with `-o`\n",
+                        row.name
+                    ),
+                )
+            } else {
+                clap::Error::raw(
+                    ErrorKind::ArgumentConflict,
+                    format!("`{}` answers with no image to write with `-o`\n", row.name),
+                )
+            });
+        }
+        Ok(Self {
+            row,
+            params,
+            output,
+        })
     }
+}
+
+/// The argument that names the file an image goes to.
+const OUTPUT: &str = "output";
+
+fn output() -> Arg {
+    Arg::new(OUTPUT)
+        .short('o')
+        .long(OUTPUT)
+        .value_name("FILE")
+        .help("The PNG file the image goes to")
+        .value_parser(clap::value_parser!(PathBuf))
+}
+
+fn written_to(matches: &ArgMatches) -> Option<PathBuf> {
+    matches.get_one::<PathBuf>(OUTPUT).cloned()
 }
 
 /// `command`, the method `name`'s, with its flags.
 pub(super) fn with_flags(command: Command, name: &str) -> Command {
     let row = Row::find(name).expect("BUG: a method's command is made from its row");
     // Beside the options every command has, under a heading of their own.
+    let command = if (row.image)() {
+        command.arg(output())
+    } else {
+        command
+    };
     Flags::of(&(row.schema)()).args(command.next_help_heading("Parameters"))
 }
 
@@ -110,7 +153,8 @@ impl Subcommand for Call {
                             .value_name("JSON")
                             .help("The parameters; `@FILE` reads a file, `@-` standard input")
                             .value_parser(notation::json_text),
-                    ),
+                    )
+                    .arg(output()),
             )
     }
 
@@ -133,13 +177,22 @@ impl FromArgMatches for Call {
                 .expect("BUG: clap requires the method");
             let row = Row::find(method).expect("BUG: clap admits the table's names alone");
             let params = matches.get_one::<Value>("params").cloned();
-            return Self::new(row, params.unwrap_or_else(|| json!({})));
+            return Self::new(
+                row,
+                params.unwrap_or_else(|| json!({})),
+                written_to(matches),
+            );
         }
         let (member, matches) = matches.subcommand().ok_or_else(missing)?;
         let row = members(group)
             .find(|row| row.command_name() == member)
             .expect("BUG: clap admits the group's commands alone");
-        Self::new(row, Flags::of(&(row.schema)()).params(matches))
+        let output = if (row.image)() {
+            written_to(matches)
+        } else {
+            None
+        };
+        Self::new(row, Flags::of(&(row.schema)()).params(matches), output)
     }
 
     fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
@@ -367,7 +420,14 @@ mod tests {
                 json!({ "rules": ["unnamed", "target_size"] }),
             ),
             (
-                &["window", "screenshot", "--region", "0,0,40,20"],
+                &[
+                    "window",
+                    "screenshot",
+                    "-o",
+                    "shot.png",
+                    "--region",
+                    "0,0,40,20",
+                ],
                 "window.screenshot",
                 json!({ "region": { "x": 0.0, "y": 0.0, "width": 40.0, "height": 20.0 } }),
             ),

@@ -508,9 +508,9 @@ impl Client {
         self.unwritten.extend_from_slice(&bytes);
     }
 
-    /// Writes what it can; `true` once all of it is written.
+    /// Writes what the client takes in its turn; `true` once all of it is written.
     fn write(&mut self) -> io::Result<bool> {
-        self.unwritten.write_to(&self.stream)
+        self.unwritten.write_for(&self.stream, TICK)
     }
 }
 

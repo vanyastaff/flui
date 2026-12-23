@@ -13,6 +13,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use flui_protocol::framing::Frame;
 use flui_protocol::input_recording::{Header, Row};
 use flui_protocol::version::PROTOCOL_VERSION;
 use serde_json::{Value, json};
@@ -67,6 +68,13 @@ impl Peer {
 
     fn send(&mut self, line: &str) {
         writeln!(self.out, "{line}").expect("send");
+    }
+
+    /// Writes `frame` as the agent does: behind an answer that announced it, a payload.
+    pub(crate) fn send_frame(&mut self, frame: Frame) {
+        self.out
+            .write_all(&frame.into_runs().concat())
+            .expect("send");
     }
 
     /// The next request: its id and method.

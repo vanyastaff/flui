@@ -15,7 +15,8 @@ use crate::driver::Driver;
 use crate::error::{Error, Result};
 use crate::scenario::WindowSpec;
 
-/// Fields a replay never compares: the times and frame counts of a run.
+/// Fields a replay never compares: the times and frame counts of a run. Nor does it compare a
+/// payload's number (`blob.id`), which counts what one connection sent.
 const VOLATILE: &[&str] = &["t_ms", "frame", "frames"];
 
 /// Fields a replay compares only at exact fidelity: where things were.
@@ -85,7 +86,8 @@ pub struct Divergence {
 /// - **Redacted text** is never sent: a command of a redacted trace whose parameters hold the
 ///   redaction mark ends the replay there, refused (ADR-0215 §5, ADR-0241 §4); the trace does not
 ///   hold what was typed. A trace recorded with `keep_text` replays it.
-/// - **Times and frames** (`t_ms`, `frame`, `frames`) are left out of the comparison.
+/// - **Times, frames and payloads' numbers** (`t_ms`, `frame`, `frames`, `blob.id`) are left out of the
+///   comparison.
 /// - **Positions** (`rect`, `surface_rect`, `point`, `at`, `x`, `y`) are compared only when the
 ///   header's fidelity is exact.
 /// - **Text** in a redacted trace is compared redacted: the replay's result is redacted the same
@@ -346,6 +348,7 @@ impl Compare<'_> {
                     left.keys().chain(right.keys()).collect();
                 for key in keys {
                     if VOLATILE.contains(&key.as_str())
+                        || (key == "id" && at.ends_with("/blob"))
                         || (!self.positions && POSITIONS.contains(&key.as_str()))
                     {
                         continue;

@@ -27,12 +27,15 @@ pub(crate) use command::DriveArgs;
 use std::path::Path;
 use std::time::Duration;
 
+use flui_driver::pixels::{Image, encode_png};
 use flui_driver::{Driver, Endpoint, Error};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::method::{
     AppLaunch, Change, Method as _, ServedBy, SessionAttach, SessionClose, WindowList,
 };
 use flui_protocol::session::{ClientRole, Empty};
+use flui_protocol::window::{Pixels, Screenshot};
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 use crate::agent::client::Failure;
@@ -57,7 +60,11 @@ const ANY_WINDOW: &str = "w1";
 /// app answers; [`CliError::Refused`] when the app refuses the call, or answers a check that
 /// does not hold.
 pub(crate) fn execute(args: DriveArgs) -> CliResult<()> {
-    let Call { row, mut params } = args.call;
+    let Call {
+        row,
+        mut params,
+        output,
+    } = args.call;
     admit(row, &params)?;
     let session = args.session.as_deref();
     let answer = if row.method().served_by == ServedBy::Supervisor {
@@ -68,15 +75,35 @@ pub(crate) fn execute(args: DriveArgs) -> CliResult<()> {
             let window = only_window(&mut driver)?;
             name_window(row, &mut params, Some(&window));
         }
-        driver
-            .call_value(row.name, params)
-            .map_err(|error| refused(row, &error.to_wire(), error.to_string()))?
+        let (answer, image) = driver
+            .call_with_payload(row.name, params)
+            .map_err(|error| refused(row, &error.to_wire(), error.to_string()))?;
+        if let Some(file) = &output {
+            write_image(file, &answer, image).map_err(|why| {
+                let error = ErrorObject::new(ErrorCode::Platform, why.clone());
+                refused(row, &error, why)
+            })?;
+        }
+        answer
     };
-    answer::print(row.name, &answer)?;
+    answer::print(row.name, &answer, output.as_deref())?;
     match answer::unmet(row.name, &answer) {
         Some(why) => Err(CliError::Refused(why)),
         None => Ok(()),
     }
+}
+
+/// Writes the pixels that followed `answer` to `file`, as a PNG.
+fn write_image(file: &Path, answer: &Value, rows: Option<Vec<u8>>) -> Result<(), String> {
+    let rows = rows.ok_or("the app answered with no image")?;
+    let mut shot = Screenshot::deserialize(answer)
+        .map_err(|error| format!("the app's answer is no screenshot: {error}"))?;
+    shot.pixels = Pixels::rgba8(rows);
+    let png = Image::of_screenshot(shot)
+        .and_then(|image| encode_png(&image))
+        .map_err(|error| error.to_string())?;
+    std::fs::write(file, png)
+        .map_err(|error| format!("could not write {}: {error}", file.display()))
 }
 
 /// Refuses a call before anything is connected: one that begins or ends a session, one whose

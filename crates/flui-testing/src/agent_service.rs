@@ -14,6 +14,7 @@ use std::fmt;
 use std::task::Waker;
 use std::time::Duration;
 
+use flui_protocol::framing::Frame;
 use flui_protocol::session::AppDescription;
 use flui_runtime::agent::{Limits, Service, ServiceConfig, Session, Status};
 use flui_view::dev_agent::{AgentWindow, DevAgentHook};
@@ -107,9 +108,9 @@ impl DevAgentHook for ServiceHook {
     }
 }
 
-/// One conversation of a [`HeadlessAgentService`]: lines in, lines out. The contract is the
+/// One conversation of a [`HeadlessAgentService`]: lines in, frames out. The contract is the
 /// agent session's: hand over what the driver wrote, [`poll`](Self::poll) after it and after each
-/// frame, write every line [`transmit`](Self::transmit) gives, and drop the conversation once it
+/// frame, write every frame [`transmit`](Self::transmit) gives, and drop the conversation once it
 /// [is closed](Self::is_closed). Dropping it is the driver leaving: the requests it holds are let
 /// go and the input it injected is released.
 pub struct HeadlessConversation {
@@ -134,8 +135,8 @@ impl HeadlessConversation {
         self.session.poll(now, Waker::noop());
     }
 
-    /// The next line to write, its newline included.
-    pub fn transmit(&mut self) -> Option<Vec<u8>> {
+    /// The next frame to write: a line, or the payload the line before it announced.
+    pub fn transmit(&mut self) -> Option<Frame> {
         self.session.transmit()
     }
 
