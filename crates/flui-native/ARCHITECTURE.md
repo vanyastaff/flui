@@ -718,7 +718,8 @@ trait depends on `flui-platform` instead.
   key-value observing and read again on the owner lane. When neither runs,
   the bridge replaces its adapter the same way, the old one dropped first,
   since a view takes one subclassing adapter at a time, and not while the
-  adapter's activation runs on the thread, when AppKit is inside it
+  adapter is in use on the thread, by its activation or a call through the
+  bridge, when it answers `TreeEnd::Busy` and reads again after `BUSY_RETRY`
   (`accessibility::apple::listening`). A tree an AX client of another kind
   started lasts until one of the two next stops
   ([gaps](../../docs/gaps.md#a-macos-window-keeps-the-tree-a-client-other-than-voiceover-or-switch-control-started)).

@@ -37,13 +37,17 @@
 //! and dispatch mechanics independently. The rules of a tree's end run on
 //! every host in `listening`'s tests
 //! (`the_tree_ends_when_no_named_technology_runs_and_starts_again`,
-//! `a_tree_is_not_ended_inside_a_call_on_its_adapter` and the rest). What only
-//! a live AppKit bridge reaches, the key-value observation, the read of
-//! `NSWorkspace` on the owner lane and the adapter an end makes over the
-//! view with the focus last told, is held by a run on a Mac (the parity row
-//! "The tree ends when no assistive technology listens"). These checks do not
-//! certify a VoiceOver client session, tree announcements, or action delivery
-//! end to end.
+//! `a_tree_is_not_ended_inside_a_call_on_its_adapter` and the rest), and so
+//! do the decisions the owner-lane turns act on (`TreeEnd::asks_again`,
+//! `again_after_a_panic`, `drop_unless_inside`). A run on a Mac (the parity
+//! row "The tree ends when no assistive technology listens") held the
+//! key-value observation, the read of `NSWorkspace` on the owner lane and the
+//! adapter an end makes, by a tree that ended and started again. No test or
+//! run reaches the rest of what only a live AppKit bridge does: the focus a
+//! new adapter is made with, the turns that read again or drop an adapter a
+//! window let go of inside its activation, and the drop that lapses when the
+//! loop stops first. These checks do not certify a VoiceOver client session,
+//! tree announcements, or action delivery end to end.
 
 #![expect(
     unsafe_code,
@@ -67,11 +71,15 @@ use objc2_foundation::{
     NSString, ns_string,
 };
 
-use super::listening::{AdapterSlot, BUSY_RETRY, NamedListeners, TreeEnd};
+use super::listening::{
+    AdapterSlot, BUSY_RETRY, NamedListeners, PANIC_RETRIES, TreeEnd, again_after_a_panic,
+    drop_unless_inside,
+};
 use crate::accessibility::bridge::{Action, Activation, BridgeShared};
 use crate::owner::apple::NativeOwner;
 use crate::owner::apple::macos::{exec_after_on_owner, exec_async_on_owner, owner_queue};
 use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
+use flui_foundation::panic::catch;
 use flui_semantics::{
     platform::AccessibilityActionListener, platform::AccessibilityActivationListener,
     platform::PlatformAccessibility,
@@ -151,18 +159,19 @@ impl MacosAccessibility {
 }
 
 /// Drop `adapter`, which AppKit's activation is inside, once that call
-/// returned: on a later turn of the owner lane, put off by [`BUSY_RETRY`]
-/// again while an activation still runs there, a nested run loop's included.
+/// returned: offered on a later turn of the owner lane, and again after
+/// [`BUSY_RETRY`] while an activation still runs there, a nested run loop's
+/// included (`listening::drop_unless_inside`). A loop that stops first, as
+/// the last window's close stops it, lets the offer lapse: the adapter and
+/// the view it retains are then released with the process.
 fn drop_after_activation(adapter: SubclassingAdapter, shared: Arc<BridgeShared>) {
-    /// Drop `adapter` unless an activation runs on this turn's thread.
-    fn drop_unless_inside(adapter: NativeOwner<SubclassingAdapter>, shared: Arc<BridgeShared>) {
-        if shared.activating_here() {
-            exec_after_on_owner(owner_queue(), BUSY_RETRY, move || {
-                drop_unless_inside(adapter, shared);
-            });
-        } else {
-            drop(adapter);
-        }
+    /// Offer `adapter` to be dropped after [`BUSY_RETRY`].
+    fn offer(adapter: NativeOwner<SubclassingAdapter>, shared: Arc<BridgeShared>) {
+        exec_after_on_owner(owner_queue(), BUSY_RETRY, move || {
+            if let Some(adapter) = drop_unless_inside(adapter, &shared) {
+                offer(adapter, shared);
+            }
+        });
     }
 
     // AppKit's activation runs on the main thread, so off it no call is
@@ -171,10 +180,7 @@ fn drop_after_activation(adapter: SubclassingAdapter, shared: Arc<BridgeShared>)
         drop(adapter);
         return;
     };
-    let adapter = NativeOwner::new(adapter, main);
-    exec_after_on_owner(owner_queue(), BUSY_RETRY, move || {
-        drop_unless_inside(adapter, shared);
-    });
+    offer(NativeOwner::new(adapter, main), shared);
 }
 
 /// An adapter over `view` that no client asked yet, for a view whose focus
@@ -213,7 +219,8 @@ impl crate::host::WindowAccessibility for MacosAccessibility {
     /// the window and with it the content view the subclass dereferences on
     /// unhook. A window closed from inside the adapter's activation (the
     /// root's listener) leaves the adapter to [`drop_after_activation`]:
-    /// AppKit is inside it, and it keeps the view retained until it drops.
+    /// AppKit is inside it, and it keeps the view retained until it drops, or
+    /// until the process ends if the loop stops first.
     /// Every later call through a still-live capability `Rc` is a no-op.
     /// Idempotent.
     fn detach(&self) {
@@ -378,8 +385,14 @@ impl Drop for ListenersObservation {
     }
 }
 
-/// Read who listens on the owner lane, where `bridge` lives, after `delay`.
-fn ask_on_owner(bridge: BridgeOnMain, delay: Option<Duration>) {
+/// Read who listens on the owner lane, where `bridge` lives, after `delay`,
+/// with `panics_left` reads to spare after an end that panicked.
+///
+/// A busy bridge reads again ([`TreeEnd::asks_again`]). An end that panicked
+/// is contained here and read again, a bounded number of times
+/// (`listening::again_after_a_panic`): what it left, a bridge that reads
+/// active again or a slot with no adapter, the next read sets right.
+fn ask_on_owner(bridge: BridgeOnMain, delay: Option<Duration>, panics_left: u32) {
     let turn = move || {
         let Some(main) = MainThreadMarker::new() else {
             return;
@@ -387,8 +400,19 @@ fn ask_on_owner(bridge: BridgeOnMain, delay: Option<Duration>) {
         let Some(live) = bridge.get(main).upgrade() else {
             return;
         };
-        if let Some(delay) = live.listeners_changed().asks_again() {
-            ask_on_owner(bridge, Some(delay));
+        let again = match catch(|| live.listeners_changed()) {
+            Ok(end) => end.asks_again().map(|delay| (delay, panics_left)),
+            Err(panic) => {
+                tracing::warn!(
+                    panics_left,
+                    "the end of the window's accessibility tree panicked; who listens is read again"
+                );
+                drop(panic);
+                again_after_a_panic(panics_left)
+            }
+        };
+        if let Some((delay, left)) = again {
+            ask_on_owner(bridge, Some(delay), left);
         }
     };
     match delay {
@@ -429,7 +453,7 @@ define_class!(
                 AfterPanic::Answer(|()| ()),
                 || {
                     let bridge: &BridgeOnMain = self.ivars();
-                    ask_on_owner(Arc::clone(bridge), None);
+                    ask_on_owner(Arc::clone(bridge), None, PANIC_RETRIES);
                 },
             );
         }

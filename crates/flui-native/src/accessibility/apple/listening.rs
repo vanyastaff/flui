@@ -20,10 +20,35 @@ use flui_foundation::panic::FirstPanic;
 
 use crate::accessibility::bridge::BridgeShared;
 
-/// How long a bridge whose adapter was in use waits before it reads who
-/// listens again, and a detached adapter AppKit was inside waits before it
-/// is dropped.
+/// How long a bridge whose adapter was in use, or whose end panicked, waits
+/// before it reads who listens again, and a detached adapter AppKit was
+/// inside waits before it is dropped.
 pub(crate) const BUSY_RETRY: Duration = Duration::from_millis(250);
+
+/// How many times a bridge whose end panicked reads who listens again before
+/// it waits for the next change.
+pub(crate) const PANIC_RETRIES: u32 = 3;
+
+/// After an end that panicked, with `left` reads to spare: read again after
+/// [`BUSY_RETRY`] with one fewer to spare, or, with none left, wait for the
+/// next change. What the panic left (a bridge that reads active again, or a
+/// slot with no adapter) a later end or refill sets right.
+pub(crate) fn again_after_a_panic(left: u32) -> Option<(Duration, u32)> {
+    left.checked_sub(1).map(|left| (BUSY_RETRY, left))
+}
+
+/// Drop `adapter`, which a window let go of while the adapter's activation
+/// ran, unless that activation still runs on this thread: then it is handed
+/// back, to be offered again after [`BUSY_RETRY`]. A nested run loop inside
+/// the activation runs later turns while AppKit is still inside the adapter.
+pub(crate) fn drop_unless_inside<A>(adapter: A, shared: &BridgeShared) -> Option<A> {
+    if shared.activating_here() {
+        Some(adapter)
+    } else {
+        drop(adapter);
+        None
+    }
+}
 
 /// The assistive technologies macOS says run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -143,8 +168,10 @@ impl<A> AdapterSlot<A> {
     ///
     /// The asked adapter drops before the next one is made, since a view
     /// takes one subclassing adapter at a time. Nothing is replaced while the
-    /// adapter's activation runs on this thread: AppKit is inside the adapter
-    /// then, and dropping it would free state the call still uses.
+    /// adapter is in use on this thread, by its activation or a call through
+    /// the bridge: AppKit or the bridge is inside the adapter then, and
+    /// dropping it would free state the call still uses. The answer is then
+    /// [`TreeEnd::Busy`].
     ///
     /// With nothing to end, a slot an earlier end left empty (its adapter
     /// could not be made) takes one now, so the next client's question finds
@@ -225,7 +252,11 @@ mod tests {
     use accesskit::ActivationHandler as _;
     use flui_foundation::sync::CrossThreadMutex;
 
-    use super::{AdapterSlot, BUSY_RETRY, NamedListeners, TreeEnd};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::{
+        AdapterSlot, BUSY_RETRY, NamedListeners, PANIC_RETRIES, TreeEnd, again_after_a_panic,
+    };
     use crate::accessibility::bridge::{Activation, BridgeShared};
 
     /// What the adapters of one bridge did, in order.
@@ -334,6 +365,21 @@ mod tests {
             ["make 1", "drop 1", "make 2", "drop 2", "make 3"],
             "each asked adapter goes before the next is made"
         );
+    }
+
+    /// A slot no focus was told for makes its next adapter unfocused, as a
+    /// window opens before it becomes key. Red-check: start the slot
+    /// focused.
+    #[test]
+    fn a_slot_told_no_focus_makes_an_unfocused_adapter() {
+        let adapters = Adapters::new();
+        let (shared, slot, _) = bridge(&adapters);
+        ask(&shared);
+        let end = slot.listeners_changed(&shared, NamedListeners::NONE, |focused| {
+            Adapters::make_focused(&adapters, focused)
+        });
+        assert_eq!(end, TreeEnd::Ended);
+        assert_eq!(slot.with(|adapter| adapter.focused), Some(false));
     }
 
     /// A new adapter starts from the focus last told, at an end and at a
@@ -756,10 +802,14 @@ mod tests {
             let shared = Arc::new(BridgeShared::new());
             let heard = Heard::default();
             let log = Arc::clone(&heard);
-            let listener_panics = case.listener_panics;
+            // The root fails to stop once, as a wake that panicked would.
+            let fails_once = Arc::new(AtomicBool::new(case.listener_panics));
             shared.set_activation_listener(Arc::new(move |active| {
                 log.lock().push(active);
-                assert!(active || !listener_panics, "the root failed to stop");
+                assert!(
+                    active || !fails_once.swap(false, Ordering::SeqCst),
+                    "the root failed to stop"
+                );
             }));
             ask(&shared);
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -776,7 +826,78 @@ mod tests {
                 "{name}: the root heard the end"
             );
             assert_eq!(slot.with(|_| ()).is_some(), case.adapter_in_slot, "{name}");
+
+            // The read the panic asks for (`again_after_a_panic`) sets right
+            // what it left: a bridge restored to active, or an empty slot.
+            let again = slot
+                .listeners_changed(&shared, NamedListeners::NONE, |_| Adapters::make(&adapters));
+            assert_ne!(again, TreeEnd::Busy, "{name}");
+            assert!(
+                !shared.is_active(),
+                "{name}: the tree ended at the next read"
+            );
+            assert!(
+                slot.with(|_| ()).is_some(),
+                "{name}: an adapter waits for the next client"
+            );
         }
+    }
+
+    /// A panicked end reads who listens again `PANIC_RETRIES` times, each
+    /// after `BUSY_RETRY`, then waits for the next change. Red-check: never
+    /// read again (what the panic left stays until VoiceOver or Switch
+    /// Control toggles), or read again without end (a listener that always
+    /// panics keeps the lane busy).
+    #[test]
+    fn a_panicked_end_reads_again_a_bounded_number_of_times() {
+        let mut reads = 0;
+        let mut left = PANIC_RETRIES;
+        while let Some((delay, next)) = again_after_a_panic(left) {
+            assert_eq!(delay, BUSY_RETRY);
+            assert!(next < left, "each read spends one");
+            reads += 1;
+            left = next;
+        }
+        assert_eq!(reads, PANIC_RETRIES);
+        assert_eq!(again_after_a_panic(0), None);
+    }
+
+    /// An adapter a window let go of inside its activation is handed back
+    /// while the activation runs, and dropped once it returned. Red-check:
+    /// drop it whatever runs (the adapter's state is freed under AppKit's
+    /// call), or never (it is kept for good).
+    #[test]
+    fn a_let_go_adapter_drops_only_outside_its_activation() {
+        thread_local! {
+            static INSIDE: RefCell<Option<bool>> = const { RefCell::new(None) };
+        }
+        let adapters = Adapters::new();
+        let shared = Arc::new(BridgeShared::new());
+        let slot = Rc::new(AdapterSlot::new(Adapters::make(&adapters)));
+        UnderTest::set(&slot, &adapters);
+        let weak_shared = Arc::downgrade(&shared);
+        shared.set_activation_listener(Arc::new(move |active| {
+            let Some(shared) = weak_shared.upgrade().filter(|_| active) else {
+                return;
+            };
+            let kept = UnderTest::with(|_, adapters| {
+                super::drop_unless_inside(Adapters::make(adapters), &shared).is_some()
+            });
+            INSIDE.set(kept);
+        }));
+        ask(&shared);
+        assert_eq!(
+            INSIDE.take(),
+            Some(true),
+            "handed back inside the activation"
+        );
+
+        let outside = super::drop_unless_inside(Adapters::make(&adapters), &shared);
+        assert!(outside.is_none(), "dropped outside it");
+        assert_eq!(
+            Adapters::log(&adapters),
+            ["make 1", "make 2", "drop 2", "make 3", "drop 3"]
+        );
     }
 
     /// An end whose adapter could not be made leaves the slot empty, and the
