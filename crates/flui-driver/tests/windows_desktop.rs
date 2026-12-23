@@ -33,6 +33,10 @@ use flui_driver::protocol::verdict::Verdict;
 use flui_driver::protocol::wire::Role;
 use flui_driver::steps::OsEvent;
 use flui_driver::{Driver, Error, InputPath, InputPolicy, Launch, Locator, expect};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, GetForegroundWindow, SetForegroundWindow,
+};
 
 use crate::private_desktop::{self, LiveDesktop};
 use crate::scenarios::{self, certify};
@@ -93,69 +97,101 @@ fn shown(driver: &mut Driver) {
         .expect("the gallery shows its like button");
 }
 
-/// Gives the app's window the keyboard once it shows the control `identifier`, as a press on it
-/// does; a window a test's app opens may stay behind the one in front.
+/// Gives the app's window the keyboard once it shows the control `identifier`, as a person does
+/// who finds another window in front: with a press on its title.
+///
+/// Windows lets a program take the front for itself only until something is typed, and then for
+/// minutes to none but the one that had the input. A run that types leaves the next one so.
 pub fn give_keyboard(live: &LiveDesktop, driver: &mut Driver, identifier: &str) {
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetForegroundWindow};
-    /// A window comes to the front through its own thread's messages.
-    const WITHIN: Duration = Duration::from_secs(5);
     let mut window = driver.main_window().expect("the app shows a window");
     expect(window.locate(Locator::identifier(identifier)))
         .timeout(Duration::from_secs(30))
         .to_have_count(1)
         .expect("the app shows its controls");
-    #[expect(unsafe_code, reason = "finds the app's window by its title")]
-    // SAFETY: a title that names a literal.
-    let window = unsafe { FindWindowW(None, windows::core::w!("flui-driver scenario")) }
-        .expect("the scenario app's window");
-    let deadline = Instant::now() + WITHIN;
+    #[expect(unsafe_code, reason = "finds the app's window and asks for its turn")]
+    // SAFETY: a title that names a literal, and then the handle found.
+    let window = unsafe {
+        let window = FindWindowW(None, windows::core::w!("flui-driver scenario"))
+            .expect("the scenario app's window");
+        let _ = SetForegroundWindow(window);
+        window
+    };
+    if comes_to_the_front(window, Duration::from_millis(500)).is_ok() {
+        return;
+    }
+    press_title(live, window);
+    if let Err(front) = comes_to_the_front(window, Duration::from_secs(5)) {
+        panic!("Windows leaves another window in front: {front:?}");
+    }
+}
+
+/// Waits for `window` to be in front, or gives the title of the one that is once `within` passed.
+fn comes_to_the_front(window: HWND, within: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + within;
     loop {
         #[expect(unsafe_code, reason = "reads which window is in front")]
         // SAFETY: no arguments.
         let front = unsafe { GetForegroundWindow() };
         if front == window {
-            return;
+            return Ok(());
         }
-        assert!(
-            Instant::now() < deadline,
-            "Windows leaves another window in front: {:?}",
-            title(front)
-        );
-        ask_for_the_front(live, window, front);
+        if Instant::now() >= deadline {
+            return Err(title(front));
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
 
-/// Asks Windows to put `window` before `front`. It refuses a process that neither is in front nor
-/// had the last input, for minutes after any input, that of the test before included; joined to
-/// the input of the thread in front for the one call, this process has the right.
-fn ask_for_the_front(
-    _live: &LiveDesktop,
-    window: windows::Win32::Foundation::HWND,
-    front: windows::Win32::Foundation::HWND,
-) {
-    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, SetForegroundWindow};
-    #[expect(unsafe_code, reason = "asks for the window's turn")]
-    // SAFETY: plain calls on window handles and thread ids, which may be stale; the input joined
-    // is let go before the block ends.
+/// One press on the title of `window`, raised above the others for it. A second one close behind
+/// would be a double press, which fills the screen with the window.
+fn press_title(_live: &LiveDesktop, window: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+        MOUSEINPUT, SendInput,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GA_ROOT, GetAncestor, GetSystemMetrics, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST,
+        SM_CXPADDEDBORDER, SM_CYCAPTION, SM_CYSIZEFRAME, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SetCursorPos, SetWindowPos, WindowFromPoint,
+    };
+    let button = |flags: MOUSE_EVENT_FLAGS| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let press = [button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)];
+    let in_place = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    #[expect(unsafe_code, reason = "raises the app's window and presses its title")]
+    // SAFETY: the app's window, which lives while its driver does, a rect that outlives the call
+    // that fills it, and fully initialized inputs with the size of one.
     unsafe {
-        if SetForegroundWindow(window).as_bool() {
-            return;
-        }
-        let ours = GetCurrentThreadId();
-        let theirs = GetWindowThreadProcessId(front, None);
-        let joined =
-            theirs != 0 && theirs != ours && AttachThreadInput(ours, theirs, true).as_bool();
-        let _ = SetForegroundWindow(window);
-        if joined {
-            let _ = AttachThreadInput(ours, theirs, false);
-        }
+        let mut rect = RECT::default();
+        GetWindowRect(window, &raw mut rect).expect("the window's rect");
+        let border = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+        let point = POINT {
+            x: rect.left + (rect.right - rect.left) / 2,
+            y: rect.top + border + GetSystemMetrics(SM_CYCAPTION) / 2,
+        };
+        SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, in_place).expect("it is raised");
+        assert_eq!(
+            GetAncestor(WindowFromPoint(point), GA_ROOT),
+            window,
+            "the press would land in another window"
+        );
+        SetCursorPos(point.x, point.y).expect("the pointer moves to the title");
+        let sent = SendInput(&press, i32::try_from(size_of::<INPUT>()).expect("small"));
+        assert_eq!(sent, 2, "the press went out");
+        SetWindowPos(window, Some(HWND_NOTOPMOST), 0, 0, 0, 0, in_place)
+            .expect("it is a window among others again");
     }
 }
 
 /// The title of `window`, for a person to know it by.
-fn title(window: windows::Win32::Foundation::HWND) -> String {
+fn title(window: HWND) -> String {
     let mut text = [0_u16; 256];
     #[expect(unsafe_code, reason = "reads a window's title")]
     // SAFETY: a window handle, which may be stale, and a buffer that outlives the call.

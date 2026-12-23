@@ -497,13 +497,13 @@ jobs:
           echo "FLUI_NVDA=$(cygpath --windows "$PWD/nvda/nvda.exe")" >> "$GITHUB_ENV"
 
       # Five times over: a reader asks about the text while the app still answers a key, and what it
-      # hears of an edit it met halfway depends on the moment.
+      # hears of an edit it met halfway depends on the moment. All five run, for how often is a clue.
       - name: A form filled in by ear through NVDA
         env:
           FLUI_TEST_VISIBLE_DESKTOP: "1"
           FLUI_REQUIRE_INPUT_DESKTOP: "1"
         run: >-
-          cargo nextest run -p flui-driver --locked --no-capture --stress-count 5
+          cargo nextest run -p flui-driver --locked --no-capture --stress-count 5 --no-fail-fast
           -E 'test(=nvda::a_form_is_filled_in_by_ear)'
 
   # ADR-0096 §2 times a host's image reload against its static build on the same edit, the
