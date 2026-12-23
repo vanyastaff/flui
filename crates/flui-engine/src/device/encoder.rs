@@ -146,7 +146,11 @@ impl FrameEncoder {
     }
 
     /// Every debug group push and pop encoded so far, in order.
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(all(
+        test,
+        feature = "testing",
+        any(debug_assertions, feature = "debug-groups")
+    ))]
     pub(crate) fn debug_group_trace(&self) -> &[super::debug_group::GroupEvent] {
         self.groups.trace()
     }

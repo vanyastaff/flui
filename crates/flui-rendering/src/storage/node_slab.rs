@@ -51,14 +51,11 @@ use flui_foundation::generation::GenSlots;
 
 use super::node::RenderNode;
 
-/// What a slot holds. On a 32-bit target the node is under clippy's 200-byte variant gap, so
-/// the lint fires only where pointers are 64 bits.
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::large_enum_variant,
-        reason = "a vacant slot is the rare, short-lived state; boxing the node would put an allocation on every insert"
-    )
+/// What a slot holds. The node passes clippy's 200-byte variant gap only on some targets and
+/// profiles: it is smaller where pointers are 32 bits, and in a Windows release build.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a vacant slot is the rare, short-lived state; boxing the node would put an allocation on every insert"
 )]
 enum SlotState {
     /// No node. `next_free` is the next vacant slot in the free list.

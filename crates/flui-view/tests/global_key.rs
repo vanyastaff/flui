@@ -18,8 +18,8 @@ use flui_rendering::{PipelineCell, pipeline::PipelineOwner, protocol::BoxProtoco
 use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::element::StatefulElement;
 use flui_view::{
-    BoxedView, BuildContext, GlobalKey, IntoView, KeyLookup, StatefulView, StatelessView, View,
-    ViewExt, ViewState,
+    BuildContext, GlobalKey, IntoView, KeyLookup, StatefulView, StatelessView, View, ViewExt,
+    ViewState,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -122,7 +122,7 @@ impl flui_view::RenderView for DuplicateHost {
         true
     }
 
-    fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
+    fn visit_child_views(&self, visitor: &mut dyn FnMut(&flui_view::BoxedView)) {
         for child in &self.children {
             visitor(child);
         }

@@ -126,7 +126,11 @@ impl DebugGroups {
     }
 
     /// Every push and pop encoded so far, in order.
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(all(
+        test,
+        feature = "testing",
+        any(debug_assertions, feature = "debug-groups")
+    ))]
     pub(crate) fn trace(&self) -> &[GroupEvent] {
         &self.trace
     }
@@ -135,7 +139,11 @@ impl DebugGroups {
 /// The groups `trace` opened, each as the path of names from the outermost
 /// group to it, in the order they opened; `None` when the trace pops a group
 /// it never pushed or leaves one open.
-#[cfg(all(test, feature = "testing"))]
+#[cfg(all(
+    test,
+    feature = "testing",
+    any(debug_assertions, feature = "debug-groups")
+))]
 pub(crate) fn group_paths(trace: &[GroupEvent]) -> Option<Vec<String>> {
     let mut open: Vec<&str> = Vec::new();
     let mut paths = Vec::new();
