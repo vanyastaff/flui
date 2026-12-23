@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flui_protocol::error::Retry;
+use flui_protocol::input_recording::REDACTED;
 use flui_protocol::method::{self, Method as _};
 use flui_protocol::version::ProtocolVersion;
 use serde_json::Value;
@@ -10,7 +11,7 @@ use serde_json::Value;
 use super::format::{Positions, Privacy, TraceError};
 use super::handles::WireSchema;
 use super::reader::Trace;
-use super::redact;
+use super::redact::{self, holds_redaction};
 use crate::driver::Driver;
 use crate::error::{Error, Result};
 use crate::scenario::WindowSpec;
@@ -34,13 +35,29 @@ pub struct ReplayReport {
     pub refused: Option<Skipped>,
     /// The first result that differed; none when every compared result matched.
     pub divergence: Option<Divergence>,
+    /// The command the trace ends before the answer of: it was sent, which may bring back what
+    /// cut the trace short, with nothing to compare its answer with.
+    pub unanswered: Option<u64>,
+    /// Whether the trace ends with its `end` row: one that does not was cut short, and what the
+    /// app did after its last row was never replayed.
+    pub complete: bool,
+    /// The texts compared only as redacted: the trace does not hold them, so a text that changed
+    /// is not seen as a divergence. None in a trace that keeps text.
+    pub redacted_texts: u64,
 }
 
 impl ReplayReport {
-    /// Whether every command was sent and matched.
+    /// Whether the target did what the whole trace holds: it is complete and holds a command, and
+    /// each command was sent, answered and matched. Texts the trace redacted are not compared
+    /// ([`Self::redacted_texts`]).
     #[must_use]
     pub fn matched(&self) -> bool {
-        self.divergence.is_none() && self.skipped.is_empty() && self.refused.is_none()
+        self.complete
+            && self.replayed > 0
+            && self.unanswered.is_none()
+            && self.divergence.is_none()
+            && self.skipped.is_empty()
+            && self.refused.is_none()
     }
 }
 
@@ -89,12 +106,13 @@ pub struct Divergence {
 /// - **Positions** (`rect`, `surface_rect`, `point`, `at`, `x`, `y`) are compared only when the
 ///   header's fidelity is exact.
 /// - **Text** in a redacted trace is compared redacted: the replay's result is redacted the same
-///   way first.
+///   way first, and the report counts the texts it could not compare.
 /// - A failure compares by its wire code.
 ///
-/// The first result that differs ends the replay with a [`Divergence`]. A command whose method is
-/// not in the protocol's table (a pixel check, whose row joins the table with the front ends) is
-/// listed as skipped, never compared.
+/// The first result that differs ends the replay with a [`Divergence`]; a command the trace holds no
+/// answer to is sent and ends it too. A command whose method is not in the protocol's table (a
+/// pixel check, whose row joins the table with the front ends) is listed as skipped, never
+/// compared. A trace cut short replays as far as it goes and never [matches](ReplayReport::matched).
 ///
 /// # Errors
 ///
@@ -124,7 +142,10 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
     }
     let schema = WireSchema::of_the_protocol();
     let mut handles = Handles::default();
-    let mut report = ReplayReport::default();
+    let mut report = ReplayReport {
+        complete: trace.is_complete(),
+        ..ReplayReport::default()
+    };
     let positions = header.fidelity.positions == Positions::Exact;
     let redacted = header.privacy == Privacy::Redact;
     for step in trace.steps() {
@@ -175,16 +196,17 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
         let answered = driver.call_value(row.name, params);
         report.replayed += 1;
         let Some(recorded) = step.result else {
-            // The trace ends before this command answered: there is nothing to compare with.
+            report.unanswered = Some(command.seq);
             break;
         };
-        let compare = Compare {
+        let mut compare = Compare {
             positions,
             handles: &mut handles,
             handle_positions: recorded
                 .ok
                 .as_ref()
                 .map_or_default(|ok| schema.handles(row.name, true, ok)),
+            redacted_texts: 0,
         };
         let divergence = match (&recorded.ok, &recorded.error, answered) {
             (Some(expected), _, Ok(mut actual)) => {
@@ -212,6 +234,10 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             }),
             (None, None, _) => None,
         };
+        // A trace that keeps text holds the mark only where the app itself showed it.
+        if redacted {
+            report.redacted_texts = report.redacted_texts.saturating_add(compare.redacted_texts);
+        }
         if let Some(mismatch) = divergence {
             report.divergence = Some(Divergence {
                 seq: command.seq,
@@ -231,7 +257,7 @@ fn error_value(error: &Error, redacted: bool) -> Value {
     let kept = TraceError {
         code: error.code(),
         message: if redacted {
-            flui_protocol::input_recording::REDACTED.to_owned()
+            REDACTED.to_owned()
         } else {
             error.to_string()
         },
@@ -289,16 +315,6 @@ impl Handles {
     }
 }
 
-/// Whether `params` holds the redaction mark anywhere: text the trace replaced.
-fn holds_redaction(params: &Value) -> bool {
-    match params {
-        Value::String(text) => text == flui_protocol::input_recording::REDACTED,
-        Value::Array(items) => items.iter().any(holds_redaction),
-        Value::Object(fields) => fields.values().any(holds_redaction),
-        _ => false,
-    }
-}
-
 /// Whether `text` is a handle the app minted: `w3`, `e12` or `w3/e12`.
 fn is_handle(text: &str) -> bool {
     let numbered = |part: &str, prefix: char| {
@@ -325,10 +341,12 @@ struct Compare<'a> {
     handles: &'a mut Handles,
     /// Where the recorded result holds handles, as JSON pointers.
     handle_positions: BTreeSet<String>,
+    /// The strings that are the redaction mark on both sides.
+    redacted_texts: u64,
 }
 
 impl Compare<'_> {
-    fn values(mut self, expected: &Value, actual: &Value) -> Option<Mismatch> {
+    fn values(&mut self, expected: &Value, actual: &Value) -> Option<Mismatch> {
         self.walk(String::new(), expected, actual)
     }
 
@@ -385,6 +403,12 @@ impl Compare<'_> {
                 let same_kind = left.contains('/') == right.contains('/')
                     && left.chars().next() == right.chars().next();
                 (!same_kind || !self.handles.pair(left, right)).then(|| differ(at))
+            }
+            (Value::String(left), Value::String(right))
+                if left == REDACTED && right == REDACTED =>
+            {
+                self.redacted_texts = self.redacted_texts.saturating_add(1);
+                None
             }
             (left, right) => (left != right).then(|| differ(at)),
         }

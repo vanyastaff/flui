@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flui_driver::pixels::{CaptureSource, Image};
-use flui_driver::protocol::input::{ActionSequence, InputSource};
+use flui_driver::protocol::input::{ActionSequence, InputSource, KeyAction};
 use flui_driver::protocol::input_recording::REDACTED;
 use flui_driver::protocol::report::Report;
 use flui_driver::protocol::verdict::Verdict;
@@ -59,7 +59,7 @@ fn stepper(step: u32) -> Driver {
         .expect("the headless app starts")
 }
 
-fn counter() -> Driver {
+pub(crate) fn counter() -> Driver {
     Driver::launch(
         Launch::headless(|| Counter {
             probe: Probe::default(),
@@ -69,12 +69,12 @@ fn counter() -> Driver {
     .expect("the headless app starts")
 }
 
-fn count() -> Locator {
+pub(crate) fn count() -> Locator {
     Locator::default().name_matching(TextMatch::prefix("Count:"))
 }
 
 /// Tap the increment button once and expect the count to read 1.
-fn tap_once(driver: &mut Driver) -> flui_driver::Result<()> {
+pub(crate) fn tap_once(driver: &mut Driver) -> flui_driver::Result<()> {
     driver
         .main_window()?
         .locate(Locator::named("Increment"))
@@ -83,7 +83,7 @@ fn tap_once(driver: &mut Driver) -> flui_driver::Result<()> {
 }
 
 /// Record `run` against `driver` into `dir`, finished with a passing report; the trace.
-fn record(
+pub(crate) fn record(
     driver: &mut Driver,
     dir: &Path,
     options: TraceOptions,
@@ -101,7 +101,7 @@ fn record(
     Trace::open(dir).expect("the trace reads back")
 }
 
-fn trace_dir(root: &tempfile::TempDir, name: &str) -> PathBuf {
+pub(crate) fn trace_dir(root: &tempfile::TempDir, name: &str) -> PathBuf {
     root.path().join(format!("{name}.flui-trace"))
 }
 
@@ -333,7 +333,7 @@ fn a_reader_refuses_a_newer_format_an_unknown_row_and_a_row_after_the_end() {
 }
 
 /// A screen of one colour, the window's size.
-fn flat_screen(
+pub(crate) fn flat_screen(
     placement: &flui_driver::protocol::session::Placement,
 ) -> flui_driver::Result<Image> {
     let side =
@@ -353,7 +353,8 @@ fn evidence_is_kept_once_and_past_the_budget_becomes_a_gap() {
     let mut driver = counter()
         .with_lane(lane.screen(flat_screen))
         .expect("the lane");
-    let trace = record(&mut driver, &dir, TraceOptions::new(&dir), |driver| {
+    let options = TraceOptions::new(&dir).keep_captures(true);
+    let trace = record(&mut driver, &dir, options, |driver| {
         let mut window = driver.main_window()?;
         window.capture(CaptureSource::Os)?;
         window.capture(CaptureSource::Os)?;
@@ -394,7 +395,9 @@ fn evidence_is_kept_once_and_past_the_budget_becomes_a_gap() {
     let trace = record(
         &mut driver,
         &dir,
-        TraceOptions::new(&dir).evidence_budget(16),
+        TraceOptions::new(&dir)
+            .keep_captures(true)
+            .evidence_budget(16),
         |driver| driver.main_window()?.capture(CaptureSource::Os).map(drop),
     );
     let gap = trace
@@ -416,6 +419,60 @@ fn evidence_is_kept_once_and_past_the_budget_becomes_a_gap() {
         Vec::<String>::new()
     );
     assert!(!dir.join("evidence").exists());
+}
+
+/// A capture shows the text a trace redacts, so a trace that keeps neither text nor captures
+/// holds none, and the result of the command that took one says how many it left out.
+#[test]
+fn a_redacted_trace_keeps_no_capture_unless_asked() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let traced = |name: &str, options: fn(TraceOptions) -> TraceOptions| {
+        let dir = trace_dir(&root, name);
+        let (lane, _) = ScriptedLane::new(Isolation::InProcess);
+        let mut driver = counter()
+            .with_lane(lane.screen(flat_screen))
+            .expect("the lane");
+        driver
+            .start_trace(options(TraceOptions::new(&dir)))
+            .expect("the trace starts");
+        let mut window = driver.main_window().expect("a window");
+        window.capture(CaptureSource::Os).expect("a capture");
+        window.read().expect("a read, which takes no capture");
+        let summary = driver
+            .finish_trace(&mut Report::new())
+            .expect("the trace finishes");
+        let trace = Trace::open(&dir).expect("it reads");
+        let results: Vec<(usize, u64)> = trace
+            .steps()
+            .into_iter()
+            .map(|step| step.result.expect("an answer"))
+            .map(|result| (result.evidence.len(), result.withheld))
+            .collect();
+        let read = std::fs::read_to_string(dir.join("trace.jsonl"))
+            .expect("the rows")
+            .contains("Count: ");
+        (
+            results,
+            summary.withheld,
+            dir.join("evidence").exists(),
+            read,
+        )
+    };
+    assert_eq!(
+        traced("redacted", |options| options),
+        (vec![(0, 0), (0, 1), (0, 0)], 1, false, false),
+        "the capture is counted where it was taken and written nowhere"
+    );
+    assert_eq!(
+        traced("captures", |options| options.keep_captures(true)),
+        (vec![(0, 0), (1, 0), (0, 0)], 0, true, false),
+        "the captures are kept and the rows' text is not"
+    );
+    assert_eq!(
+        traced("text", |options| options.keep_text(true)),
+        (vec![(0, 0), (1, 0), (0, 0)], 0, true, true),
+        "a trace that keeps text keeps the captures that show it"
+    );
 }
 
 #[test]
@@ -466,6 +523,89 @@ fn text_is_redacted_unless_the_session_keeps_it() {
     let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
     assert!(rows.contains(secret), "typed text is kept: {rows}");
     assert!(rows.contains("Count: "), "the app's text is kept: {rows}");
+}
+
+/// A key that types a character is named by it, so a password pressed key by key is redacted as
+/// one typed whole is; a key that types nothing and a shortcut are kept.
+#[test]
+fn a_key_that_types_a_character_is_redacted_and_a_named_key_is_kept() {
+    // Each chord, and whether a trace keeps it.
+    const CHORDS: [(&str, bool); 16] = [
+        ("h", false),
+        ("é", false),
+        (" ", false),
+        ("Shift+u", false),
+        ("Alt+l", false),
+        ("Control+Alt+e", false),
+        ("AltGraph+Control+q", false),
+        // A name the app refuses, and what does not read as a chord: text put where a key goes.
+        ("Hunter2", false),
+        ("Control+Hunter2", false),
+        ("hunter2", false),
+        ("", false),
+        ("Enter", true),
+        ("Shift+Tab", true),
+        ("Control+a", true),
+        ("Meta+Shift+z", true),
+        ("Control++", true),
+    ];
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "keys");
+    let trace = record(&mut counter(), &dir, TraceOptions::new(&dir), |driver| {
+        for (chord, _) in CHORDS {
+            // A chord the app refuses is a command of the trace all the same.
+            let _ = driver
+                .main_window()?
+                .locate(Locator::identifier("increment"))
+                .press_keys(&[chord, "Escape"]);
+        }
+        let down = |key: &str| KeyAction::Down { key: key.into() };
+        driver
+            .main_window()?
+            .perform(ActionSequence::new(vec![InputSource::Keys {
+                id: "keys".into(),
+                actions: vec![down("Shift"), down("p")],
+            }]))?;
+        driver.call_value("session.holds", serde_json::json!({}))?;
+        driver.main_window()?.release_input().map(drop)
+    });
+    let steps = trace.steps();
+    let pressed: Vec<&serde_json::Value> = steps
+        .iter()
+        .filter(|step| step.command.method == "element.press_keys")
+        .map(|step| &step.command.params["keys"])
+        .collect();
+    let expected: Vec<serde_json::Value> = CHORDS
+        .iter()
+        .map(|&(chord, kept)| serde_json::json!([if kept { chord } else { REDACTED }, "Escape"]))
+        .collect();
+    assert_eq!(pressed, expected.iter().collect::<Vec<_>>());
+
+    let sent = |method: &str| {
+        let step = steps.iter().find(|step| step.command.method == method);
+        *step.unwrap_or_else(|| panic!("`{method}` was sent"))
+    };
+    assert_eq!(
+        sent("input.perform_actions").command.params["actions"]["sources"][0]["actions"],
+        serde_json::json!([
+            { "type": "down", "key": "Shift" },
+            { "type": "down", "key": REDACTED },
+        ])
+    );
+    let held = sent("session.holds").result.expect("an answer");
+    let held = held.ok.as_ref().expect("it succeeded").to_string();
+    assert!(
+        held.contains(&format!("[\"Shift\",\"{REDACTED}\"]"))
+            || held.contains(&format!("[\"{REDACTED}\",\"Shift\"]")),
+        "the app says which keys are held, by the same names: {held}"
+    );
+
+    for name in trace::NAMED_KEYS {
+        assert!(
+            *name == "Dead" || flui_platform::input::keyboard::NamedKey::from_w3c(name).is_some(),
+            "`{name}` is a key the app knows"
+        );
+    }
 }
 
 #[test]
@@ -536,6 +676,125 @@ fn a_trace_kept_on_failure_goes_with_a_passing_run_and_stays_with_a_failing_one(
         .expect_err("a trace never writes over another");
 }
 
+/// A passing run removes the trace it wrote and nothing else: what was in the directory before it,
+/// and what came to it during the run, is another's.
+#[test]
+fn a_passing_run_removes_only_what_its_trace_made() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let passing = |dir: &Path, during: &dyn Fn()| {
+        let (lane, _) = ScriptedLane::new(Isolation::InProcess);
+        let mut driver = counter()
+            .with_lane(lane.screen(flat_screen))
+            .expect("the lane");
+        driver
+            .start_trace(
+                TraceOptions::new(dir)
+                    .mode(TraceMode::RetainOnFailure)
+                    .keep_captures(true),
+            )
+            .expect("the trace starts");
+        driver
+            .main_window()
+            .expect("a window")
+            .capture(CaptureSource::Os)
+            .expect("a capture");
+        assert!(dir.join("trace.jsonl").exists() && dir.join("input.jsonl").exists());
+        during();
+        let mut report = Report::new();
+        report
+            .check("the run", || -> flui_driver::Result<()> { Ok(()) })
+            .expect("it passes");
+        let summary = driver
+            .finish_trace(&mut report)
+            .expect("the trace finishes");
+        assert_eq!(summary.dir, None);
+    };
+    let files = |dir: &Path| {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("the directory")
+            .map(|entry| {
+                let name = entry.expect("an entry").file_name();
+                name.to_string_lossy().into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    };
+
+    let dir = trace_dir(&root, "shared");
+    std::fs::create_dir_all(dir.join("evidence")).expect("the directory");
+    std::fs::write(dir.join("evidence/earlier.png"), b"theirs").expect("a file");
+    std::fs::write(dir.join("notes.txt"), b"theirs").expect("a file");
+    passing(&dir, &|| {
+        assert_eq!(files(&dir.join("evidence")).len(), 2, "the capture is kept");
+    });
+    assert_eq!(files(&dir), ["evidence", "notes.txt"]);
+    assert_eq!(files(&dir.join("evidence")), ["earlier.png"]);
+
+    let dir = trace_dir(&root, "made");
+    passing(&dir, &|| {
+        std::fs::write(dir.join("log.txt"), b"theirs").expect("a file");
+    });
+    assert_eq!(files(&dir), ["log.txt"]);
+
+    let dir = trace_dir(&root, "alone");
+    passing(&dir, &|| {});
+    assert!(!dir.exists(), "a directory it made goes with it");
+}
+
+/// A capture's file that is there already stands when it holds the capture, and is another's,
+/// never written over, when it does not: the trace then says what it could not write.
+#[test]
+fn evidence_is_never_written_over_a_file_of_its_name() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let capture = |dir: &Path| {
+        let (lane, _) = ScriptedLane::new(Isolation::InProcess);
+        let mut driver = counter()
+            .with_lane(lane.screen(flat_screen))
+            .expect("the lane");
+        driver
+            .start_trace(TraceOptions::new(dir).keep_captures(true))
+            .expect("the trace starts");
+        driver
+            .main_window()
+            .expect("a window")
+            .capture(CaptureSource::Os)
+            .expect("a capture");
+        driver.finish_trace(&mut Report::new())
+    };
+    let first = trace_dir(&root, "first");
+    capture(&first).expect("the trace finishes");
+    let evidence = std::fs::read_dir(first.join("evidence"))
+        .expect("the evidence")
+        .next()
+        .expect("one capture")
+        .expect("an entry");
+    let there = |name: &str, bytes: &[u8]| {
+        let dir = trace_dir(&root, name);
+        std::fs::create_dir_all(dir.join("evidence")).expect("the directory");
+        let file = dir.join("evidence").join(evidence.file_name());
+        std::fs::write(&file, bytes).expect("a file");
+        (dir, file)
+    };
+
+    let same = std::fs::read(evidence.path()).expect("the capture");
+    let (dir, _) = there("same", &same);
+    capture(&dir).expect("the capture is there already");
+    let trace = Trace::open(&dir).expect("it reads");
+    assert!(
+        trace
+            .steps()
+            .iter()
+            .any(|step| step.result.is_some_and(|result| result.evidence.len() == 1)),
+        "the result names it"
+    );
+
+    let (dir, file) = there("other", b"theirs");
+    let refused = capture(&dir).expect_err("the capture could not be written");
+    assert!(matches!(refused, Error::Io(_)), "{refused:?}");
+    assert_eq!(std::fs::read(file).expect("the file"), b"theirs");
+}
+
 #[test]
 fn a_headless_replay_has_no_divergence_and_a_changed_app_diverges_at_its_wait() {
     let root = tempfile::tempdir().expect("a temporary directory");
@@ -560,6 +819,92 @@ fn a_headless_replay_has_no_divergence_and_a_changed_app_diverges_at_its_wait() 
         (divergence.expected, divergence.actual),
         (serde_json::json!("satisfied"), serde_json::json!("idle"))
     );
+}
+
+/// A replay matches a whole trace only: one cut short, one with a command it holds no answer to
+/// and one that holds no command show nothing of what the app did.
+#[test]
+fn a_trace_cut_short_unanswered_or_empty_never_matches_its_replay() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "whole");
+    record(&mut stepper(1), &dir, TraceOptions::new(&dir), tap_once);
+    let text = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
+    let lines: Vec<&str> = text.lines().collect();
+    let replayed = |lines: &[&str]| {
+        std::fs::write(dir.join("trace.jsonl"), lines.join("\n") + "\n").expect("the rows");
+        let trace = Trace::open(&dir).expect("it reads");
+        let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+        assert_eq!(report.divergence, None, "{report:?}");
+        (
+            report.matched(),
+            report.complete,
+            report.unanswered,
+            report.replayed,
+        )
+    };
+    let [.., answer, end] = lines[..] else {
+        panic!("a trace ends with an answer and its end: {text}");
+    };
+    assert!(answer.contains("\"result\"") && end.contains("\"end\""));
+    let whole = lines.len();
+    assert_eq!(replayed(&lines), (true, true, None, 4));
+    assert_eq!(
+        replayed(&lines[..whole - 1]),
+        (false, false, None, 4),
+        "every answer matched, and the trace has no end"
+    );
+    assert_eq!(
+        replayed(&lines[..whole - 2]),
+        (false, false, Some(4), 4),
+        "the last command is sent, its answer compared with nothing"
+    );
+    assert_eq!(
+        replayed(&[&lines[..whole - 2], &[end]].concat()),
+        (false, true, Some(4), 4),
+        "an end does not make up for an answer"
+    );
+    assert_eq!(
+        replayed(&[lines[0], end]),
+        (false, true, None, 0),
+        "nothing was replayed"
+    );
+}
+
+/// A redacted trace does not hold the app's text, so a replay cannot see it change; it says how
+/// many texts it passed over, and a trace that keeps text passes over none.
+#[test]
+fn a_replay_counts_the_texts_it_cannot_compare() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let reads = |driver: &mut Driver| driver.main_window()?.read().map(drop);
+    let dir = trace_dir(&root, "redacted");
+    let redacted = record(&mut stepper(1), &dir, TraceOptions::new(&dir), reads);
+    // The same layout with other texts of the same size: a redacted trace holds neither.
+    let mut renamed = Driver::launch(Launch::headless(|| {
+        Column::new((
+            Text::new("Count: 7"),
+            RawButton::new(Text::new("Incremetn"))
+                .identifier("increment")
+                .on_pressed(|_| {}),
+        ))
+    }))
+    .expect("the headless app starts");
+    let report = trace::replay(&redacted, &mut renamed).expect("the replay runs");
+    assert!(report.matched(), "{report:?}");
+    let names = std::fs::read_to_string(dir.join("trace.jsonl"))
+        .expect("the rows")
+        .matches(REDACTED)
+        .count();
+    assert_eq!(report.redacted_texts, names as u64, "{report:?}");
+    assert!(names >= 2, "the count and the button's name");
+
+    let dir = trace_dir(&root, "kept");
+    let options = TraceOptions::new(&dir).keep_text(true);
+    let kept = record(&mut stepper(1), &dir, options, reads);
+    let same = trace::replay(&kept, &mut stepper(1)).expect("the replay runs");
+    assert!(same.matched(), "{same:?}");
+    assert_eq!(same.redacted_texts, 0);
+    let report = trace::replay(&kept, &mut renamed).expect("the replay runs");
+    assert!(report.divergence.is_some(), "{report:?}");
 }
 
 /// The trace in `dir` with `edit` applied to each line's JSON.
@@ -648,144 +993,6 @@ fn a_trace_of_another_protocol_is_refused_before_any_command() {
 }
 
 #[test]
-fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_own() {
-    let root = tempfile::tempdir().expect("a temporary directory");
-    let write = |name: &str, rows: &[serde_json::Value]| {
-        let dir = trace_dir(&root, name);
-        std::fs::create_dir_all(&dir).expect("the directory");
-        let header = r#"{"flui_trace":1,"protocol":"0.28","target":{"kind":"headless","os":"any","app":"counter"},"isolation":"in_process","fidelity":{"positions":"exact"},"started_unix_ms":0,"privacy":"keep_text"}"#;
-        let mut text = format!("{header}\n");
-        for row in rows {
-            text.push_str(&row.to_string());
-            text.push('\n');
-        }
-        std::fs::write(dir.join("trace.jsonl"), text).expect("the rows");
-        let trace = Trace::open(&dir).expect("it reads");
-        trace::codegen(
-            &trace,
-            &CodegenOptions::new("generated", "Launch::headless(app)"),
-        )
-        .expect("a test")
-    };
-    let command = |seq: u64, method: &str, params: serde_json::Value| serde_json::json!({ "command": { "seq": seq, "t_ms": 0, "method": method, "params": params } });
-    let ok = |seq: u64, value: serde_json::Value| serde_json::json!({ "result": { "seq": seq, "t_ms": 0, "ok": value } });
-
-    let plain = write(
-        "plain",
-        &[
-            command(1, "window.list", serde_json::json!({})),
-            ok(1, serde_json::json!({ "windows": ["w5"] })),
-            command(
-                2,
-                "element.tap",
-                serde_json::json!({ "target": { "locator": { "identifier": "increment", "window": "w5" } } }),
-            ),
-            ok(
-                2,
-                serde_json::json!({ "via": "synthetic", "effect": { "kind": "ran" } }),
-            ),
-            command(
-                3,
-                "overlay.show_build_status",
-                serde_json::json!({ "window": "w5", "state": "building" }),
-            ),
-            ok(3, serde_json::json!({})),
-        ],
-    );
-    assert!(
-        plain.contains("driver.main_window()?.locate(Locator::identifier(\"increment\")).tap()?;"),
-        "{plain}"
-    );
-    assert!(
-        !plain.contains("window.list"),
-        "a read is left out: {plain}"
-    );
-    assert!(
-        !plain.contains("overlay.show_build_status"),
-        "a build status, which repeats, is left out: {plain}"
-    );
-    assert!(
-        !plain.contains("serde_json"),
-        "nothing sent as recorded: {plain}"
-    );
-    assert!(
-        !plain.contains("Not generated"),
-        "nothing left out: {plain}"
-    );
-    assert!(!plain.contains("let window"), "no window to name: {plain}");
-    assert!(
-        plain.contains("use flui_driver::{Driver, Launch, Locator};\n"),
-        "only what the test uses is imported: {plain}"
-    );
-
-    let marked = write(
-        "marked",
-        &[
-            command(1, "window.list", serde_json::json!({})),
-            ok(1, serde_json::json!({ "windows": ["w5"] })),
-            command(
-                2,
-                "element.perform_action",
-                serde_json::json!({
-                    "target": { "element": "w5/e3" }, "action": "focus", "window": "w5",
-                    "notes": ["w5"], "other": "w5", "nothing": null,
-                }),
-            ),
-            ok(2, serde_json::json!({})),
-            command(3, "session.close", serde_json::json!({})),
-            ok(3, serde_json::json!({})),
-            command(
-                4,
-                "pixels.check",
-                serde_json::json!({ "window": "w5", "source": "os" }),
-            ),
-            command(
-                5,
-                "element.perform_action",
-                serde_json::json!({ "target": { "element": "w5/e4" }, "action": "focus" }),
-            ),
-            ok(5, serde_json::json!({})),
-        ],
-    );
-    assert!(
-        marked.contains(
-            "    driver.call_value(\"element.perform_action\", serde_json::json!({\"action\": \"focus\", \"target\": {\"element\": \"w5/e4\"}}))?;"
-        ) && !marked.contains(
-            "id();\n    driver.call_value(\"element.perform_action\", serde_json::json!({\"action\": \"focus\", \"target\"",
-        ),
-        "a command that names no window does not read one: {marked}"
-    );
-    assert!(
-        marked.contains("session.close (seq 3): it begins or ends a session"),
-        "{marked}"
-    );
-    assert!(
-        marked.contains("let window = driver.main_window()?.id();"),
-        "{marked}"
-    );
-    assert!(marked.contains("\"window\": window"), "{marked}");
-    assert!(
-        marked.contains("\"notes\": [\"w5\"]"),
-        "a list is not the window field: {marked}"
-    );
-    assert!(marked.contains("\"other\": \"w5\""), "{marked}");
-    assert!(marked.contains("\"nothing\": null"), "{marked}");
-    assert!(
-        marked.contains("// not generated: session.close (seq 3)"),
-        "{marked}"
-    );
-    assert!(
-        marked.contains("// not generated: pixels.check (seq 4)"),
-        "{marked}"
-    );
-    assert!(
-        marked.contains("//! Not generated: 2 command(s)"),
-        "{marked}"
-    );
-    assert!(marked.contains("needs `serde_json`"), "{marked}");
-}
-
-#[test]
 fn a_trace_records_the_apps_layers_only_when_asked() {
     let root = tempfile::tempdir().expect("a temporary directory");
     let dir = trace_dir(&root, "no_layers");
@@ -804,130 +1011,6 @@ fn a_trace_records_the_apps_layers_only_when_asked() {
     assert_eq!(
         trace.header().layers,
         [flui_driver::protocol::record::RecordLayer::Input]
-    );
-}
-
-/// Codegen writes a call that does not repeat and leaves out one that does (ADR-0421 §4): a
-/// `recording.start`, which makes a recording a later stop names, is sent as recorded, and the
-/// read before it is left out.
-#[test]
-fn codegen_writes_a_call_that_does_not_repeat() {
-    let root = tempfile::tempdir().expect("a temporary directory");
-    let dir = trace_dir(&root, "starts");
-    std::fs::create_dir_all(&dir).expect("the directory");
-    let header = r#"{"flui_trace":1,"protocol":"0.28","target":{"kind":"headless","os":"any","app":"counter"},"isolation":"in_process","fidelity":{"positions":"exact"},"started_unix_ms":0,"privacy":"keep_text"}"#;
-    let rows = [
-        serde_json::json!({ "command": { "seq": 1, "t_ms": 0, "method": "window.list", "params": {} } }),
-        serde_json::json!({ "result": { "seq": 1, "t_ms": 0, "ok": { "windows": ["w5"] } } }),
-        serde_json::json!({ "command": { "seq": 2, "t_ms": 0, "method": "recording.start", "params": { "window": "w5", "layers": ["input"] } } }),
-        serde_json::json!({ "result": { "seq": 2, "t_ms": 0, "ok": {} } }),
-    ];
-    let mut text = format!("{header}\n");
-    for row in &rows {
-        text.push_str(&row.to_string());
-        text.push('\n');
-    }
-    std::fs::write(dir.join("trace.jsonl"), text).expect("the rows");
-    let test = trace::codegen(
-        &Trace::open(&dir).expect("it reads"),
-        &CodegenOptions::new("generated", "Launch::headless(app)"),
-    )
-    .expect("a test");
-    assert!(
-        test.contains("driver.call_value(\"recording.start\""),
-        "a start, which does not repeat, is written: {test}"
-    );
-    assert!(
-        !test.contains("window.list"),
-        "a read, which repeats, is left out: {test}"
-    );
-}
-
-/// Codegen reads a row's parameters before it writes the call (ADR-0421 §4): a recorded read whose
-/// parameters this protocol no longer reads is left out, as any read is, and a recorded start
-/// whose parameters it does not read is marked, never sent as recorded to fail on them.
-#[test]
-fn codegen_does_not_send_a_call_whose_recorded_parameters_are_not_this_protocols() {
-    let root = tempfile::tempdir().expect("a temporary directory");
-    let dir = trace_dir(&root, "older");
-    std::fs::create_dir_all(&dir).expect("the directory");
-    let header = r#"{"flui_trace":1,"protocol":"0.28","target":{"kind":"headless","os":"any","app":"counter"},"isolation":"in_process","fidelity":{"positions":"exact"},"started_unix_ms":0,"privacy":"keep_text"}"#;
-    let rows = [
-        serde_json::json!({ "command": { "seq": 1, "t_ms": 0, "method": "inspect.layer_tree", "params": { "window": 7 } } }),
-        serde_json::json!({ "result": { "seq": 1, "t_ms": 0, "ok": {} } }),
-        serde_json::json!({ "command": { "seq": 2, "t_ms": 0, "method": "recording.start", "params": { "window": "w5", "layers": "input" } } }),
-        serde_json::json!({ "result": { "seq": 2, "t_ms": 0, "ok": {} } }),
-    ];
-    let mut text = format!("{header}\n");
-    for row in &rows {
-        text.push_str(&row.to_string());
-        text.push('\n');
-    }
-    std::fs::write(dir.join("trace.jsonl"), text).expect("the rows");
-    let test = trace::codegen(
-        &Trace::open(&dir).expect("it reads"),
-        &CodegenOptions::new("generated", "Launch::headless(app)"),
-    )
-    .expect("a test");
-    assert!(
-        !test.contains("inspect.layer_tree"),
-        "a read is left out whatever its parameters: {test}"
-    );
-    assert!(
-        !test.contains("driver.call_value(\"recording.start\""),
-        "a start whose parameters this protocol does not read is not sent: {test}"
-    );
-    assert!(
-        test.contains("// not generated: recording.start (seq 2)"),
-        "it is marked where it was sent: {test}"
-    );
-    assert!(test.contains("//! Not generated: 1 command(s)"), "{test}");
-}
-
-#[test]
-fn codegen_writes_the_checked_in_test_from_a_trace() {
-    let root = tempfile::tempdir().expect("a temporary directory");
-    let dir = trace_dir(&root, "generated");
-    let (lane, _) = ScriptedLane::new(Isolation::InProcess);
-    let mut driver = counter()
-        .with_lane(lane.screen(flat_screen))
-        .expect("the lane");
-    let trace = record(
-        &mut driver,
-        &dir,
-        TraceOptions::new(&dir).keep_text(true),
-        |driver| {
-            tap_once(driver)?;
-            // A pixel command, which codegen marks rather than drops.
-            driver.main_window()?.capture(CaptureSource::Os)?;
-            // Text with a control character, sent as recorded: the generated literal compiles.
-            driver
-                .main_window()?
-                .perform(ActionSequence::new(vec![InputSource::Text {
-                    text: "\u{1}".into(),
-                }]))
-                .map(drop)
-        },
-    );
-    let options = CodegenOptions::new(
-        "a_generated_test_taps_the_counter",
-        "Launch::headless(|| crate::fixtures::Counter { probe: crate::fixtures::Probe::default() })",
-    );
-    let written = trace::codegen(&trace, &options).expect("a test");
-    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/trace_generated.rs");
-    if std::env::var_os("FLUI_OVERWRITE").is_some() {
-        std::fs::write(&golden, &written).expect("the generated test");
-    }
-    let expected = std::fs::read_to_string(&golden).expect("the generated test");
-    assert_eq!(
-        written, expected,
-        "tests/trace_generated.rs is this trace's codegen, compiled and run as a test of this \
-         suite; FLUI_OVERWRITE=1 rewrites it"
-    );
-    let refused = trace::codegen(&trace, &CodegenOptions::new("not a name", "x"));
-    assert!(
-        matches!(refused, Err(Error::InvalidArgument { .. })),
-        "{refused:?}"
     );
 }
 
@@ -972,12 +1055,11 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "tags",
         "target",
         "ty",
-        // Key identities, which ADR-0215 §5 keeps: a key's name, code, modifiers and dead key;
-        // the character a key types is redacted.
+        // Key identities, which ADR-0215 §5 keeps: a recorded key's name, code, modifiers and dead
+        // key; the character it types is redacted, and its code with it by the recording. A
+        // sequence's keys and a chord's are `KEY_FIELDS`.
         "code",
         "dead",
-        "key",
-        "keys",
         "modifiers",
         "named",
         // A launch's arguments, as the caller wrote them.
@@ -1002,12 +1084,14 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
     let unclassified: Vec<&String> = free
         .iter()
         .filter(|name| {
-            !trace::TEXT_FIELDS.contains(&name.as_str()) && !KEPT.contains(&name.as_str())
+            !trace::TEXT_FIELDS.contains(&name.as_str())
+                && !trace::KEY_FIELDS.contains(&name.as_str())
+                && !KEPT.contains(&name.as_str())
         })
         .collect();
     assert!(
         unclassified.is_empty(),
-        "string fields neither redacted (trace::TEXT_FIELDS) nor kept: {unclassified:?}"
+        "string fields neither redacted (trace::TEXT_FIELDS, trace::KEY_FIELDS) nor kept: {unclassified:?}"
     );
 }
 

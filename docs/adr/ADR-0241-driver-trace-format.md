@@ -46,16 +46,36 @@ versioned header (ADR-0215 §3).
    rewrites earlier rows. Evidence over the trace's budget (default 256 MiB) becomes a `gap` row,
    and events lost before the trace took them become a `gap` row and a `gap` in each recording
    file they may have touched.
-4. Privacy follows ADR-0215 §5: typed text and text-bearing tree fields are redacted unless the
-   session sets `keep_text`, recorded in the header. Captures cover the target's windows only.
+4. Privacy follows ADR-0215 §5: unless the session sets `keep_text`, recorded in the header, a
+   trace holds no text the app showed or was given, the text matches the caller wrote aside, which
+   a replay resolves again.
+   - Typed text and the text-bearing fields of commands, results and events are replaced by the
+     redaction mark. A key is named by the character it types, so a key or a chord that may have
+     typed one is replaced too; a key that types nothing (`Enter`) and a shortcut (`Control+a`)
+     are kept.
+   - A capture shows the app's text, so it is taken, compared and not kept: the command's result
+     carries `withheld`, how many it left out. `keep_captures` keeps the captures alone, for an
+     app whose screen shows nothing to withhold while what is typed into it is.
+   - Captures cover the target's windows only.
 5. The format version is `flui_trace`. A change that is not additive bumps it and names its ADR. A
    reader refuses a newer major version with the version it found.
-6. Replay re-issues commands and compares results modulo volatile fields (handles renumbered by
+6. A replay re-issues commands and compares results modulo volatile fields (handles renumbered by
    first appearance, times, frame ids). It compares input positions only when the header's
    `fidelity.positions` is `exact`, and otherwise only order and kinds. It refuses a target whose
    window size differs from the header's, and it never sends redacted text: a redacted row ends
-   the replay, refused at that row. An exploration trace carries its `seed`. Codegen emits a Rust
-   test from commands and results. Neither reads raw coordinates when a locator is present.
+   the replay, refused at that row. It matches only a complete trace that holds a command, each
+   sent, answered and equal, and it counts the redacted texts it could not compare. An
+   exploration trace carries its `seed`.
+7. Codegen emits a Rust test that claims what the trace shows and nothing more.
+   - A command that succeeded and a wait that was met become statements, and every wait asserts:
+     the `expect` that sends it, or the recorded condition with its end checked.
+   - Anything else is a `// not generated:` comment with its reason, counted in the file's header:
+     a command that failed or was not answered and a wait that was not met (each quoting the
+     statement it would be), text the trace redacted, an element or a second window named by a
+     handle of the recorded run.
+   - What a trace holds reaches the test only inside a literal or, escaped, inside a comment: a
+     trace may come from elsewhere, and none of its text becomes code.
+   - Neither codegen nor a replay reads raw coordinates when a locator is present.
 
 ## Consequences
 
@@ -77,7 +97,17 @@ The driver crate's `trace` and `trace_bounds` tests:
 - the header and row golden;
 - an incomplete trace detected;
 - the budget producing a `gap`, and lost events a `gap` in every recording file;
-- redaction by default, and a replay refusing a redacted row;
-- replay of a recorded headless session reporting no divergence, and a deliberately changed app
-  diverging at the expected `seq`;
-- codegen output compiling and passing.
+- redaction by default, of keys and captures too
+  (`a_key_that_types_a_character_is_redacted_and_a_named_key_is_kept`,
+  `a_redacted_trace_keeps_no_capture_unless_asked`), and a replay refusing a redacted row;
+- a passing run that keeps no trace removing only what the trace made
+  (`a_passing_run_removes_only_what_its_trace_made`);
+- replay of a recorded headless session reporting no divergence, a deliberately changed app
+  diverging at the expected `seq`, and a trace cut short, unanswered or empty never matching
+  (`a_trace_cut_short_unanswered_or_empty_never_matches_its_replay`).
+
+Its `trace_codegen` tests: codegen output compiling and passing
+(`codegen_writes_the_checked_in_test_from_a_trace`), and each rule of item 7
+(`codegen_writes_no_statement_the_trace_does_not_bear_out`, `codegen_asserts_every_wait_it_writes`,
+`codegen_does_not_type_what_a_trace_redacted`, `codegen_sends_no_handle_of_the_recorded_run`,
+`a_traces_text_never_becomes_code_of_the_test`).

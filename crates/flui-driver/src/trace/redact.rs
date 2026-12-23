@@ -3,13 +3,15 @@
 //! [`REDACTED`].
 //!
 //! The rule is by field name, over the JSON a row carries: every string under one of
-//! [`TEXT_FIELDS`], however deep, is replaced. A command's [`TextMatch`] (an object with a
-//! `match` field) is the caller's own selector or expectation, as written in the test, and is
-//! kept, so a replay re-resolves it. The protocol's schema test holds every string field of the
-//! wire to one side: a new one that carries text fails it until it joins the list.
+//! [`TEXT_FIELDS`], however deep, is replaced, and so is a key under one of [`KEY_FIELDS`] that
+//! may have typed a character. A command's [`TextMatch`] (an object with a `match` field) is the
+//! caller's own selector or expectation, as written in the test, and is kept, so a replay
+//! re-resolves it. The protocol's schema test holds every string field of the wire to one side: a
+//! new one that carries text fails it until it joins a list.
 //!
 //! [`TextMatch`]: flui_protocol::locator::TextMatch
 
+use flui_protocol::input::gestures::chord_keys;
 use flui_protocol::input_recording::REDACTED;
 use serde_json::Value;
 
@@ -42,36 +44,149 @@ pub const TEXT_FIELDS: &[&str] = &[
     "value",
 ];
 
+/// The fields whose strings name keys, alone (a key action's `key`) or in a list (the chords
+/// `element.press_keys` presses, the keys a window holds or let go). A key that types a character
+/// is named by that character, so a password typed key by key is spelled out in them: a string is
+/// kept only when every key it names is one of [`NAMED_KEYS`], or when it is a shortcut, a chord
+/// held with Control or Meta and with no key that turns it back into a character (Alt, which
+/// Windows and macOS type with, or AltGr). A single key held by an earlier action is not known to
+/// be part of a shortcut, and is redacted.
+pub const KEY_FIELDS: &[&str] = &["key", "keys"];
+
+/// The keys a trace names whatever it redacts: those that type no text, by their W3C names. A name
+/// that is not here (one the app would refuse, `Hunter2`) may be text put where a key goes.
+pub const NAMED_KEYS: &[&str] = &[
+    "Alt",
+    "AltGraph",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "ArrowUp",
+    "Backspace",
+    "CapsLock",
+    "ContextMenu",
+    "Control",
+    "Copy",
+    "Cut",
+    "Dead",
+    "Delete",
+    "End",
+    "Enter",
+    "Escape",
+    "F1",
+    "F10",
+    "F11",
+    "F12",
+    "F13",
+    "F14",
+    "F15",
+    "F16",
+    "F17",
+    "F18",
+    "F19",
+    "F2",
+    "F20",
+    "F21",
+    "F22",
+    "F23",
+    "F24",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F7",
+    "F8",
+    "F9",
+    "Fn",
+    "Help",
+    "Home",
+    "Insert",
+    "Meta",
+    "NumLock",
+    "PageDown",
+    "PageUp",
+    "Paste",
+    "Pause",
+    "PrintScreen",
+    "Redo",
+    "ScrollLock",
+    "Shift",
+    "Tab",
+    "Undo",
+];
+
 /// Redact what an app answered or sent: see the [module docs](self).
 pub(crate) fn output(value: &mut Value) {
-    walk(value, false, false);
+    walk(value, Field::Plain, false);
 }
 
 /// Redact a command's parameters, keeping its text matches: see the [module docs](self).
 pub(crate) fn params(value: &mut Value) {
-    walk(value, false, true);
+    walk(value, Field::Plain, true);
 }
 
-fn walk(value: &mut Value, in_text: bool, keep_matches: bool) {
+/// Whether `value` holds the redaction mark anywhere: text a trace replaced.
+pub(crate) fn holds_redaction(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text == REDACTED,
+        Value::Array(items) => items.iter().any(holds_redaction),
+        Value::Object(fields) => fields.values().any(holds_redaction),
+        _ => false,
+    }
+}
+
+/// What the field a value stands under says of its strings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Field {
+    /// Nothing: they are kept.
+    Plain,
+    /// They name keys.
+    Keys,
+    /// They are text, however deep.
+    Text,
+}
+
+fn walk(value: &mut Value, field: Field, keep_matches: bool) {
     match value {
         Value::Object(fields) => {
             if keep_matches && fields.contains_key("match") {
                 return;
             }
-            for (key, child) in fields.iter_mut() {
-                walk(
-                    child,
-                    in_text || TEXT_FIELDS.contains(&key.as_str()),
-                    keep_matches,
-                );
+            for (name, child) in fields.iter_mut() {
+                let field = if field == Field::Text || TEXT_FIELDS.contains(&name.as_str()) {
+                    Field::Text
+                } else if KEY_FIELDS.contains(&name.as_str()) {
+                    Field::Keys
+                } else {
+                    Field::Plain
+                };
+                walk(child, field, keep_matches);
             }
         }
         Value::Array(items) => {
             for item in items {
-                walk(item, in_text, keep_matches);
+                walk(item, field, keep_matches);
             }
         }
-        Value::String(text) if in_text => REDACTED.clone_into(text),
+        Value::String(text) if field == Field::Text || (field == Field::Keys && may_type(text)) => {
+            REDACTED.clone_into(text);
+        }
         _ => {}
     }
+}
+
+/// Whether `chord`, one key or several joined by `+`, may have typed a character: see
+/// [`KEY_FIELDS`].
+fn may_type(chord: &str) -> bool {
+    // What does not read as a chord is text put where one goes.
+    let Ok(keys) = chord_keys(chord) else {
+        return true;
+    };
+    let held = |name: &str| keys.contains(&name);
+    let shortcut = (held("Control") || held("Meta")) && !held("Alt") && !held("AltGraph");
+    keys.iter().any(|key| {
+        // A key of a shortcut is one character; a longer name that is no key is text.
+        let character = shortcut && key.chars().count() == 1;
+        !character && !NAMED_KEYS.contains(key)
+    })
 }

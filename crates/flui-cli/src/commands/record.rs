@@ -67,13 +67,15 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
         })?;
 
     let to_stdout = args.output == Path::new("-");
+    // Nothing is written until the app has started the recording: one it refuses leaves an
+    // earlier recording of the name as it was.
     let mut out: Box<dyn Write> = if to_stdout {
         Box::new(io::stdout().lock())
     } else {
-        let file = File::create(&args.output).map_err(|e| {
-            CliError::context(e, format!("could not create {}", args.output.display()))
-        })?;
-        Box::new(BufWriter::new(file))
+        Box::new(OnFirstWrite {
+            path: args.output.clone(),
+            file: None,
+        })
     };
     let shown = if to_stdout {
         "stdout".to_owned()
@@ -95,8 +97,11 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
         interrupted.load(Ordering::SeqCst)
     });
     drop(out);
-    // What arrived of the native streams is written whichever way the recording ended.
-    if let Some(native) = native {
+    // What arrived of the native streams is written whichever way the recording ended, once it
+    // started.
+    if let Some(native) = native
+        && !matches!(outcome, Err(RecordFailure::Start(_)))
+    {
         let dir = native.dir().display().to_string();
         let streams = native
             .finish()
@@ -142,6 +147,26 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
         Err(RecordFailure::Native(error)) => {
             Err(CliError::context(error, "could not write a native stream"))
         }
+    }
+}
+
+/// The file at `path`, made or emptied at the first write.
+struct OnFirstWrite {
+    path: PathBuf,
+    file: Option<BufWriter<File>>,
+}
+
+impl Write for OnFirstWrite {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let file = match &mut self.file {
+            Some(file) => file,
+            None => self.file.insert(BufWriter::new(File::create(&self.path)?)),
+        };
+        file.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.as_mut().map_or(Ok(()), BufWriter::flush)
     }
 }
 

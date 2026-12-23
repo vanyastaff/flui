@@ -259,29 +259,39 @@ fn a_recording_cut_off_keeps_its_rows_and_fails() {
 }
 
 #[test]
-fn a_recording_the_app_refuses_says_why_and_writes_nothing() {
+fn a_recording_the_app_refuses_says_why_and_leaves_an_earlier_one_as_it_was() {
     let tmp = TempDir::new().unwrap();
+    let kept = ["out.jsonl", "native/0.jsonl", "native/index.json"];
+    std::fs::create_dir(tmp.path().join("native")).unwrap();
+    for name in kept {
+        std::fs::write(tmp.path().join(name), "an earlier recording").unwrap();
+    }
     let listener = UnixListener::bind(tmp.path().join("agent.sock")).unwrap();
-    let child = flui_record(tmp.path(), &["out.jsonl"]);
+    for args in [
+        &["out.jsonl", "--native", "native"][..],
+        // Nothing is there yet, and nothing is made.
+        &["new.jsonl"],
+    ] {
+        let child = flui_record(tmp.path(), args);
+        let mut peer = Peer::accept(&listener);
+        let (id, method, _) = peer.request();
+        assert_eq!(method, "recording.start");
+        peer.refuse(&id, "this runtime holds 8 recordings");
 
-    let mut peer = Peer::accept(&listener);
-    let (id, method, _) = peer.request();
-    assert_eq!(method, "recording.start");
-    peer.send(
-        &json!({ "id": id, "error": {
-            "code": "busy",
-            "message": "this runtime holds 8 recordings",
-            "retry": "soon",
-        } })
-        .to_string(),
-    );
-
-    let output = child.wait_with_output().unwrap();
-    assert!(!output.status.success());
-    let said = stderr(&output);
-    assert!(said.contains("this runtime holds 8 recordings"), "{said}");
-    let written = std::fs::read_to_string(tmp.path().join("out.jsonl")).unwrap_or_default();
-    assert!(written.is_empty(), "{written}");
+        let output = child.wait_with_output().unwrap();
+        assert!(!output.status.success());
+        let said = stderr(&output);
+        assert!(said.contains("this runtime holds 8 recordings"), "{said}");
+        assert!(!said.contains("Wrote"), "{said}");
+    }
+    for name in kept {
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join(name)).unwrap(),
+            "an earlier recording",
+            "{name}"
+        );
+    }
+    assert!(!tmp.path().join("new.jsonl").exists());
 }
 
 /// The `recording.native_line` event carrying `line` of native `stream` of recording `recording`.

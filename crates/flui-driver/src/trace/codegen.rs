@@ -1,14 +1,19 @@
 //! Codegen: the Rust test a trace replays as, written by [`codegen()`].
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use flui_protocol::locator::{Locator, TextMatch};
+use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
 use flui_protocol::method::{self, Leaves, Method as _};
-use flui_protocol::wait::{Condition, Expectation};
+use flui_protocol::wait::{Condition, Expectation, WaitEnd};
+use flui_protocol::wire::Checked;
 use serde_json::Value;
 
-use super::format::CommandRow;
-use super::reader::Trace;
+use super::format::Privacy;
+use super::handles::WireSchema;
+use super::reader::{Step, Trace};
+use super::redact::holds_redaction;
 use crate::error::{Error, Result};
 
 /// What a generated test is called and how it starts its app.
@@ -30,13 +35,13 @@ impl CodegenOptions {
     }
 }
 
-/// The Rust test `trace` replays as (ADR-0241 §6): the commands that act, written against the
-/// driver's API, and the waits that assert, written as expectations.
+/// The Rust test `trace` replays as (ADR-0241 §7): the commands that acted, written against the
+/// driver's API, and the waits that were met, written as assertions.
 ///
-/// - A gesture on a locator in the main window becomes `driver.main_window()?.locate(…).tap()?`,
-///   its locator a builder when it names only an identifier and text matches, and the gesture's
-///   own arguments (text, keys) as written.
-/// - A wait for a locator's name or value, its count or its absence becomes an `expect`.
+/// - A gesture on a locator becomes `driver.main_window()?.locate(…).tap()?`, its locator a
+///   builder unless it requires states, and the gesture's own arguments (text, keys) as written.
+/// - A wait becomes the [`expect`](crate::expect) assertion that sends it; one no assertion
+///   sends is sent as recorded, and the test asserts that it was met.
 /// - Any other command that does not repeat (ADR-0421 §4: an act, the start or the stop of a
 ///   recording, a span or a subscription) is sent as recorded, through `Driver::call_value`, its
 ///   strings as Rust literals; the file's header then says it needs `serde_json`.
@@ -44,74 +49,81 @@ impl CodegenOptions {
 ///   hold, as a read and a build status do) is left out: the test reads what it asserts.
 /// - A command whose recorded parameters its row no longer reads (a trace of an older protocol)
 ///   is left out when its row leaves nothing and does not change the app; any other is written
-///   as a gesture when it is one, and is a `// not generated:` line when it is not.
-/// - A command codegen cannot write (one not in the protocol's method table yet, a pixel check
-///   among them; a session's start or end) is a `// not generated:` line where it was sent, and
-///   the header counts them, so the reader sees what the test leaves out. A replay skips the same
-///   commands and lists them.
+///   as a gesture when it is one.
+///
+/// A command that cannot be written, or that did not do in the trace what the test would claim,
+/// is a `// not generated:` line where it was sent, with why, and the file's header counts them:
+///
+/// - one that failed, that the trace ends before the answer of, or a wait that was not met; the
+///   line quotes the statement it would be;
+/// - one whose text the trace redacted, since the trace does not hold what was typed;
+/// - one that names an element by its handle or acts in a window other than the main one: handles
+///   are the run's, and the test's run mints its own;
+/// - one not in the protocol's method table yet (a pixel check), and a session's start or end. A
+///   replay skips the same two and lists them.
 ///
 /// Locators are never resolved to coordinates or handles, so the test finds the elements again.
-/// A redacted trace writes its redacted text as recorded; a trace recorded with `keep_text`
-/// types what was typed.
+/// Nothing a trace holds reaches the test but inside a literal or, escaped, inside a comment, so a
+/// trace from elsewhere writes no code of its own.
 ///
 /// # Errors
 ///
 /// [`Error::InvalidArgument`] for a test name that is not a Rust identifier.
 pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
     let name = &options.test_name;
-    let identifier = name
-        .chars()
-        .next()
-        .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
-        && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric());
-    if !identifier {
+    if !is_identifier(name) {
         return Err(Error::invalid_argument(format!(
             "a test's name is a Rust identifier, not `{name}`"
         )));
     }
-    let app = trace.header().target.app.as_deref().unwrap_or("the app");
+    let steps = trace.steps();
+    let mut run = Run {
+        schema: WireSchema::of_the_protocol(),
+        redacted: trace.header().privacy == Privacy::Redact,
+        main: steps.iter().find_map(listed_main_window),
+    };
     let mut body = String::new();
-    let mut uses_expect = false;
-    let mut not_generated = 0_u64;
-    let main = main_window(trace);
-    for step in trace.steps() {
-        let line = match statement(step.command, main.as_deref()) {
-            Statement::LeftOut => continue,
-            Statement::Code { line, expects } => {
-                uses_expect |= expects;
-                line
-            }
-            Statement::NotGenerated(reason) => {
-                not_generated += 1;
-                format!(
-                    "// not generated: {} (seq {}): {reason}",
-                    step.command.method, step.command.seq
-                )
-            }
-        };
-        body.push_str("    ");
-        body.push_str(&line);
-        body.push('\n');
-    }
-    let mut names = vec!["Driver"];
+    let mut uses = Uses::default();
+    uses.name("Driver");
     if options.launch.contains("Launch::") {
-        names.push("Launch");
+        uses.name("Launch");
     }
-    if body.contains("Locator::") {
-        names.push("Locator");
+    let mut not_generated = 0_u64;
+    for step in &steps {
+        if let Some(main) = listed_main_window(step) {
+            run.main = Some(main);
+        }
+        match run.statement(step) {
+            Statement::LeftOut => {}
+            Statement::Code(code) => {
+                for line in &code.lines {
+                    let _ = writeln!(body, "    {line}");
+                }
+                uses.join(code.uses);
+            }
+            Statement::NotGenerated { reason, would_be } => {
+                not_generated += 1;
+                let _ = write!(
+                    body,
+                    "    // not generated: {} (seq {}): {reason}",
+                    in_comment(&step.command.method),
+                    step.command.seq
+                );
+                if let Some(code) = would_be {
+                    let _ = write!(body, "; it would be `{}`", code.lines.join(" "));
+                }
+                body.push('\n');
+            }
+        }
     }
-    if body.contains("TextMatch::") {
-        names.push("TextMatch");
-    }
-    if uses_expect {
-        names.push("expect");
-    }
+
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "//! Generated by `flui_driver::trace::codegen` from a trace of {app}: edit freely."
+        "//! Generated by `flui_driver::trace::codegen` from a trace of {}: edit freely.",
+        in_comment(trace.header().target.app.as_deref().unwrap_or("the app"))
     );
-    if body.contains("serde_json::") {
+    if uses.serde_json {
         out.push_str(
             "//! It sends some commands as recorded, so it needs `serde_json` as a \
              dev-dependency.\n",
@@ -124,7 +136,14 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
              was sent; the test does not do what they did."
         );
     }
+    if !trace.is_complete() {
+        out.push_str(
+            "//! The trace was cut short before its end, so the test holds only what came \
+             before.\n",
+        );
+    }
     out.push('\n');
+    let names: Vec<&str> = uses.names.into_iter().collect();
     if let [only] = names.as_slice() {
         let _ = writeln!(out, "use flui_driver::{only};");
     } else {
@@ -142,119 +161,284 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
     Ok(out)
 }
 
+/// The words of Rust's grammar that no function is named: its keywords in edition 2024, strict and
+/// reserved.
+const KEYWORDS: &[&str] = &[
+    "Self", "abstract", "as", "async", "await", "become", "box", "break", "const", "continue",
+    "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if",
+    "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub",
+    "ref", "return", "self", "static", "struct", "super", "trait", "true", "try", "type", "typeof",
+    "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
+];
+
+/// Whether a function can be named `name`, written in ASCII.
+fn is_identifier(name: &str) -> bool {
+    name.chars()
+        .next()
+        .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+        && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+        && name != "_"
+        && !KEYWORDS.contains(&name)
+}
+
+/// `text` of the trace as part of a one-line comment: what would end the line, or show a reader
+/// another order than the compiler reads (a control character, a bidirectional mark), escaped.
+fn in_comment(text: &str) -> String {
+    text.chars().fold(String::new(), |mut line, c| {
+        if matches!(c, '"' | '\'' | '\\') {
+            line.push(c);
+        } else {
+            line.extend(c.escape_debug());
+        }
+        line
+    })
+}
+
 /// What a command becomes in the test.
 enum Statement {
     /// Nothing: a call that repeats (ADR-0421 §4) changes nothing in the app and passes or sets
     /// its hold, and the test reads what it asserts; so is a recorded read whose parameters this
     /// protocol no longer reads.
     LeftOut,
-    /// A statement, and whether it uses `expect`.
-    Code { line: String, expects: bool },
-    /// A marked line, and why it is not code.
-    NotGenerated(&'static str),
+    /// A statement.
+    Code(Code),
+    /// A marked line: why it is not code, and the statement it would be, when there is one the
+    /// trace says did not do what it would claim.
+    NotGenerated {
+        reason: Cow<'static, str>,
+        would_be: Option<Code>,
+    },
 }
 
-/// The statement `command` becomes.
-fn statement(command: &CommandRow, main: Option<&str>) -> Statement {
-    let Some(row) = method::find(&command.method) else {
-        // The pixel commands until their rows join the method table with the front ends: a
-        // replay lists them as skipped for the same reason, and the test says where they were.
-        return Statement::NotGenerated(
-            "not a method of the protocol's table yet, which a replay skips too",
-        );
-    };
-    // Whether `call_value` may send the recorded parameters: a row that no longer reads them
-    // would refuse them at that line instead of doing what the trace did.
-    let mut sendable = true;
-    if command.method == method::WaitUntil::NAME {
-        if let Some(line) = expectation(&command.params) {
-            return Statement::Code {
-                line,
-                expects: true,
-            };
-        }
-    } else {
+/// Lines of the test and what they use.
+#[derive(Default)]
+struct Code {
+    lines: Vec<String>,
+    uses: Uses,
+}
+
+/// What the test imports.
+#[derive(Default)]
+struct Uses {
+    /// The items of `flui_driver`.
+    names: BTreeSet<&'static str>,
+    /// `serde_json`, by its path.
+    serde_json: bool,
+}
+
+impl Uses {
+    fn name(&mut self, name: &'static str) {
+        self.names.insert(name);
+    }
+
+    fn join(&mut self, other: Self) {
+        self.names.extend(other.names);
+        self.serde_json |= other.serde_json;
+    }
+}
+
+/// The recorded run, as far as its commands are written from it.
+struct Run {
+    schema: WireSchema,
+    /// Its text is redacted.
+    redacted: bool,
+    /// The main window's handle: the first of the last list of windows the app answered, or of
+    /// the first one to come.
+    main: Option<String>,
+}
+
+impl Run {
+    /// The statement `step` becomes.
+    fn statement(&self, step: &Step<'_>) -> Statement {
+        let command = step.command;
+        let marked = |reason: &'static str| Statement::NotGenerated {
+            reason: reason.into(),
+            would_be: None,
+        };
+        let Some(row) = method::find(&command.method) else {
+            // The pixel commands until their rows join the method table with the front ends: a
+            // replay lists them as skipped for the same reason, and the test says where they were.
+            return marked("not a method of the protocol's table yet, which a replay skips too");
+        };
         let repeats = crate::connection::parsed_call_repeats(row.name, &command.params);
-        if repeats == Some(true) {
+        // A wait repeats, and it is what the test asserts.
+        let waits = row.name == method::WaitUntil::NAME;
+        if repeats == Some(true) && !waits {
             return Statement::LeftOut;
         }
         if crate::compose::begins_or_ends_session(row.name) {
-            return Statement::NotGenerated("it begins or ends a session, which the test holds");
+            return marked("it begins or ends a session, which the test holds");
         }
-        if repeats.is_none() {
-            // A row that leaves nothing and does not change the app is a read, whatever the
-            // parameters were.
-            if row.leaves == Leaves::Nothing && !row.effect.changes_app() {
-                return Statement::LeftOut;
-            }
-            sendable = false;
+        // A row that leaves nothing and does not change the app is a read, whatever the
+        // parameters were.
+        if repeats.is_none() && !waits && row.leaves == Leaves::Nothing && !row.effect.changes_app()
+        {
+            return Statement::LeftOut;
+        }
+        // Whether `call_value` may send the recorded parameters: a row that no longer reads them
+        // would refuse them at that line instead of doing what the trace did.
+        let written = self.written(row.name, &command.params, repeats.is_some());
+        match (shortfall(step, waits), written) {
+            (None, Ok(code)) => Statement::Code(code),
+            (None, Err(reason)) => marked(reason),
+            (Some(reason), written) => Statement::NotGenerated {
+                reason,
+                // One line, or the comment does not hold it.
+                would_be: written.ok().filter(|code| code.lines.len() == 1),
+            },
         }
     }
-    if let Some(line) = gesture(&command.method, &command.params) {
-        return Statement::Code {
-            line,
-            expects: false,
+
+    /// The statement that sends `method` with `params`, as recorded only when `sendable`; or why
+    /// there is none.
+    fn written(
+        &self,
+        method: &str,
+        params: &Value,
+        sendable: bool,
+    ) -> std::result::Result<Code, &'static str> {
+        if self.redacted && holds_redaction(params) {
+            return Err(
+                "its text was redacted, so the trace does not hold what was typed; record with \
+                 `keep_text` to generate it",
+            );
+        }
+        let handles = self.schema.handles(method, false, params);
+        let foreign = |position: &String| {
+            params
+                .pointer(position)
+                .is_some_and(|handle| handle.as_str() != self.main.as_deref())
         };
+        if handles.iter().any(foreign) {
+            return Err(
+                "it names an element or a window by the recorded run's handle, which another run \
+                 mints anew",
+            );
+        }
+        let mut code = Code::default();
+        if let Some(line) = gesture(method, params, &mut code.uses) {
+            code.lines.push(line);
+            return Ok(code);
+        }
+        let waits = method == method::WaitUntil::NAME;
+        code = Code::default();
+        if waits && let Some(line) = expectation(params, &mut code.uses) {
+            code.lines.push(line);
+            return Ok(code);
+        }
+        if !sendable {
+            return Err(
+                "its recorded parameters are not this protocol's, so it cannot be sent as recorded",
+            );
+        }
+        code = Code::default();
+        code.uses.serde_json = true;
+        if !handles.is_empty() {
+            code.lines
+                .push("let window = driver.main_window()?.id();".to_owned());
+        }
+        let params = json_code(params, String::new(), &handles);
+        let call = format!("driver.call_value({method:?}, serde_json::json!({params}))?;");
+        if waits {
+            code.lines.push(format!("let waited = {call}"));
+            code.lines.push(format!(
+                "assert_eq!(waited[\"end\"], {:?}, \"{{waited}}\");",
+                WaitEnd::Satisfied.name()
+            ));
+        } else {
+            code.lines.push(call);
+        }
+        Ok(code)
     }
-    if !sendable {
-        return Statement::NotGenerated(
-            "its recorded parameters are not this protocol's, so it cannot be sent as recorded",
-        );
-    }
-    let mut uses_window = false;
-    let params = json_code(&command.params, main, false, &mut uses_window);
-    let call = format!(
-        "driver.call_value({:?}, serde_json::json!({params}))?;",
-        command.method
-    );
-    let line = if uses_window {
-        format!("let window = driver.main_window()?.id();\n    {call}")
-    } else {
-        call
+}
+
+/// Why `step` did not do in the trace what its statement would claim, if it did not: it was not
+/// answered, it failed, or it is a wait (`waits`) that was not met.
+fn shortfall(step: &Step<'_>, waits: bool) -> Option<Cow<'static, str>> {
+    let Some(result) = step.result else {
+        return Some("the trace ends before its answer".into());
     };
-    Statement::Code {
-        line,
-        expects: false,
+    if let Some(error) = &result.error {
+        return Some(match error.code {
+            Some(code) => format!("it failed in the trace with `{code}`").into(),
+            None => "it failed in the trace".into(),
+        });
+    }
+    if !waits {
+        return None;
+    }
+    let end = result.ok.as_ref().and_then(|ok| ok.get("end"));
+    let end: Option<WaitEnd> = end.and_then(|end| serde_json::from_value(end.clone()).ok());
+    match end {
+        Some(WaitEnd::Satisfied) => None,
+        Some(end) => Some(
+            format!(
+                "it ended `{}` in the trace, so what it waited for never showed",
+                end.name()
+            )
+            .into(),
+        ),
+        None => Some("its answer does not say that it was met".into()),
     }
 }
 
-/// The main window's handle in the trace: the first one `window.list` answered.
-fn main_window(trace: &Trace) -> Option<String> {
-    trace.steps().into_iter().find_map(|step| {
-        (step.command.method == method::WindowList::NAME)
-            .then(|| step.result?.ok.as_ref()?.get("windows")?.get(0)?.as_str())
-            .flatten()
-            .map(str::to_owned)
-    })
+/// The main window's handle, when `step` is a list of the windows the app answered.
+fn listed_main_window(step: &Step<'_>) -> Option<String> {
+    if step.command.method != method::WindowList::NAME {
+        return None;
+    }
+    let windows = step.result?.ok.as_ref()?.get("windows")?;
+    windows.get(0)?.as_str().map(str::to_owned)
 }
 
-/// `value` in `serde_json::json!`'s syntax, each string a Rust literal (control characters
-/// escaped as Rust spells them, which JSON's `\u0001` is not). The recorded main window's handle
-/// (`main`), where a `window` field holds it, is the test's own main window instead, a variable
-/// `window` that `uses_window` says the statement needs: handles are the run's, not the trace's.
-fn json_code(value: &Value, main: Option<&str>, in_window: bool, uses_window: &mut bool) -> String {
+/// The longest list written inside a `serde_json::json!`: the macro takes a list one item a step,
+/// and rustc stops it at 128 steps, which a recorded drag is longer than.
+const JSON_LIST: usize = 16;
+
+/// `value`, at the JSON pointer `at` of a command's parameters, in `serde_json::json!`'s syntax:
+/// each string a Rust literal (control characters escaped as Rust spells them, which JSON's
+/// `\u0001` is not), each number of a type that holds it, a list past [`JSON_LIST`] a `vec!`, and
+/// each handle at one of `handles`, the recorded main window's, the test's own main window
+/// instead, a variable `window`.
+fn json_code(value: &Value, at: String, handles: &BTreeSet<String>) -> String {
     match value {
         Value::Null => "null".to_owned(),
         Value::Bool(flag) => flag.to_string(),
-        Value::Number(number) => number.to_string(),
-        Value::String(text) if in_window && main == Some(text.as_str()) => {
-            *uses_window = true;
-            "window".to_owned()
+        Value::Number(number) => {
+            // An integer with no suffix is an `i32`, and one past it does not compile.
+            let fits = |n: i64| i32::try_from(n).is_ok();
+            match (number.as_i64(), number.as_u64()) {
+                (Some(signed), _) if fits(signed) => signed.to_string(),
+                (Some(signed), _) => format!("{signed}_i64"),
+                (None, Some(unsigned)) => format!("{unsigned}_u64"),
+                (None, None) => number.to_string(),
+            }
         }
+        Value::String(_) if handles.contains(&at) => "window".to_owned(),
         Value::String(text) => format!("{text:?}"),
         Value::Array(items) => {
+            let long = items.len() > JSON_LIST;
             let items: Vec<String> = items
                 .iter()
-                .map(|item| json_code(item, main, false, uses_window))
+                .enumerate()
+                .map(|(index, item)| {
+                    let item = json_code(item, format!("{at}/{index}"), handles);
+                    if long {
+                        format!("serde_json::json!({item})")
+                    } else {
+                        item
+                    }
+                })
                 .collect();
-            format!("[{}]", items.join(", "))
+            let list = if long { "vec!" } else { "" };
+            format!("{list}[{}]", items.join(", "))
         }
         Value::Object(fields) => {
             let fields: Vec<String> = fields
                 .iter()
                 .map(|(key, value)| {
-                    let code = json_code(value, main, key == "window", uses_window);
-                    format!("{key:?}: {code}")
+                    let at = format!("{at}/{}", key.replace('~', "~0").replace('/', "~1"));
+                    format!("{key:?}: {}", json_code(value, at, handles))
                 })
                 .collect();
             format!("{{{}}}", fields.join(", "))
@@ -263,10 +447,10 @@ fn json_code(value: &Value, main: Option<&str>, in_window: bool, uses_window: &m
 }
 
 /// A gesture on a locator, as the API writes it.
-fn gesture(method: &str, params: &Value) -> Option<String> {
+fn gesture(method: &str, params: &Value, uses: &mut Uses) -> Option<String> {
     let fields = params.as_object()?;
     let locator = fields.get("target")?.get("locator")?;
-    let locator = locator_code(locator)?;
+    let locator = locator_code(locator, uses)?;
     let only = |allowed: &[&str]| {
         fields
             .keys()
@@ -295,21 +479,21 @@ fn gesture(method: &str, params: &Value) -> Option<String> {
     Some(format!("driver.main_window()?.locate({locator}).{call}?;"))
 }
 
-/// A wait that asserts, as an `expect`.
-fn expectation(params: &Value) -> Option<String> {
+/// A wait as the `expect` assertion that sends it; none when no assertion does.
+fn expectation(params: &Value, uses: &mut Uses) -> Option<String> {
     let fields = params.as_object()?;
     let allowed = ["window", "condition", "timeout_ms"];
     if !fields.keys().all(|key| allowed.contains(&key.as_str())) {
         return None;
     }
-    let condition: Condition = serde_json::from_value(fields.get("condition")?.clone()).ok()?;
+    let condition = fields.get("condition")?;
     let timeout = fields
         .get("timeout_ms")
         .and_then(Value::as_u64)
         .map_or_default(|ms| format!(".timeout(std::time::Duration::from_millis({ms}))"));
-    let (locator, assertion) = match condition {
-        Condition::Gone(locator) => (locator, "to_be_gone()".to_owned()),
-        Condition::Matches { locator, expect } => {
+    let (locator, assertion) = match serde_json::from_value(condition.clone()).ok()? {
+        Condition::Gone(_) => (condition.get("gone")?, "to_be_gone()".to_owned()),
+        Condition::Matches { expect, .. } => {
             let assertion = match expect {
                 Expectation::Name(TextMatch::Exact {
                     text,
@@ -320,65 +504,122 @@ fn expectation(params: &Value) -> Option<String> {
                     ignore_case: false,
                 }) => format!("to_have_value({text:?})"),
                 Expectation::Count(count) => format!("to_have_count({count})"),
+                Expectation::Focused => "to_be_focused()".to_owned(),
+                Expectation::State(state) => state_assertion(&state)?.to_owned(),
                 _ => return None,
             };
-            (locator, assertion)
+            (condition.get("matches")?.get("locator")?, assertion)
         }
         _ => return None,
     };
-    let locator = locator_code(&serde_json::to_value(locator).ok()?)?;
+    let locator = locator_code(locator, uses)?;
+    uses.name("expect");
     Some(format!(
         "expect(driver.main_window()?.locate({locator})){timeout}.{assertion}?;"
     ))
 }
 
-/// A locator as builder calls, when it names only an identifier and text matches; the window
-/// it was resolved in is left to `main_window`.
-fn locator_code(value: &Value) -> Option<String> {
-    let mut value = value.clone();
-    if let Some(fields) = value.as_object_mut() {
-        fields.remove("window");
+/// The assertion that requires exactly `state`.
+fn state_assertion(state: &StateFilter) -> Option<&'static str> {
+    let only = |set: fn(&mut StateFilter)| {
+        let mut required = StateFilter::default();
+        set(&mut required);
+        *state == required
+    };
+    if only(|state| state.checked = Some(Checked::True)) {
+        Some("to_be_checked()")
+    } else if only(|state| state.disabled = Some(false)) {
+        Some("to_be_enabled()")
+    } else {
+        None
     }
-    let locator: Locator = serde_json::from_value(value.clone()).ok()?;
+}
+
+/// A locator as builder calls; none for one the builder does not write in an expression (required
+/// states, two of the criteria it starts from) and for one that names nothing. The window it was
+/// resolved in is left to `main_window`.
+fn locator_code(value: &Value, uses: &mut Uses) -> Option<String> {
+    let written = [
+        "window",
+        "root",
+        "role",
+        "name",
+        "value",
+        "description",
+        "identifier",
+        "within",
+        "has",
+        "pick",
+    ];
     let fields = value.as_object()?;
-    let allowed = ["identifier", "name", "value", "description"];
-    if fields.is_empty() || !fields.keys().all(|key| allowed.contains(&key.as_str())) {
+    if !fields.keys().all(|key| written.contains(&key.as_str())) {
         return None;
     }
-    let mut code = match (&locator.identifier, &locator.name) {
-        (Some(identifier), _) => format!("Locator::identifier({identifier:?})"),
-        (
-            None,
+    let mut locator: Locator = serde_json::from_value(value.clone()).ok()?;
+    locator.window = None;
+    if locator == Locator::default() {
+        return None;
+    }
+    let mut name = locator.name.as_ref();
+    let mut code = match (locator.root, &locator.identifier, locator.role) {
+        (true, None, None) => "Locator::root()".to_owned(),
+        (false, Some(identifier), None) => format!("Locator::identifier({identifier:?})"),
+        (false, None, Some(role)) => {
+            uses.name("Role");
+            format!("Locator::role(Role::{role:?})")
+        }
+        (false, None, None) => match name {
             Some(TextMatch::Exact {
                 text,
                 ignore_case: false,
-            }),
-        ) => format!("Locator::named({text:?})"),
-        (None, Some(name)) => format!("Locator::default().name_matching({})", text_match(name)?),
-        (None, None) => "Locator::default()".to_owned(),
+            }) => {
+                name = None;
+                format!("Locator::named({text:?})")
+            }
+            _ => "Locator::default()".to_owned(),
+        },
+        _ => return None,
     };
-    if locator.identifier.is_some()
-        && let Some(name) = &locator.name
-    {
-        let _ = write!(code, ".name_matching({})", text_match(name)?);
+    uses.name("Locator");
+    match name {
+        Some(TextMatch::Exact {
+            text,
+            ignore_case: false,
+        }) => {
+            let _ = write!(code, ".name({text:?})");
+        }
+        Some(name) => {
+            let _ = write!(code, ".name_matching({})", text_match(name, uses)?);
+        }
+        None => {}
     }
     if let Some(value) = &locator.value {
-        let _ = write!(code, ".value({})", text_match(value)?);
+        let _ = write!(code, ".value({})", text_match(value, uses)?);
     }
     if let Some(description) = &locator.description {
-        let _ = write!(code, ".description({})", text_match(description)?);
+        let _ = write!(code, ".description({})", text_match(description, uses)?);
+    }
+    for relation in ["within", "has"] {
+        if let Some(other) = fields.get(relation) {
+            let _ = write!(code, ".{relation}({})", locator_code(other, uses)?);
+        }
+    }
+    if locator.pick != Pick::Strict {
+        uses.name("Pick");
+        let _ = write!(code, ".pick(Pick::{:?})", locator.pick);
     }
     Some(code)
 }
 
 /// A text match as its constructor.
-fn text_match(text: &TextMatch) -> Option<String> {
+fn text_match(text: &TextMatch, uses: &mut Uses) -> Option<String> {
     let (constructor, needle, ignore_case) = match text {
         TextMatch::Exact { text, ignore_case } => ("exact", text, *ignore_case),
         TextMatch::Contains { text, ignore_case } => ("contains", text, *ignore_case),
         TextMatch::Prefix { text, ignore_case } => ("prefix", text, *ignore_case),
         _ => return None,
     };
+    uses.name("TextMatch");
     let case = if ignore_case { ".ignoring_case()" } else { "" };
     Some(format!("TextMatch::{constructor}({needle:?}){case}"))
 }

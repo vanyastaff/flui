@@ -473,15 +473,29 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **The app records only while a trace holds its recording.** `start_trace` makes the trace's
   files before it sends `recording.start`, and every way out after it (a recording file that cannot
   be made, a panic) sends `recording.stop` and removes what it made, never what was there: each
-  file is made new (`create_new`), and the directory goes only if the trace made it.
+  file is made new (`create_new`), and the directory goes only if the trace made it and nothing
+  else is in it. A passing run that keeps no trace removes the same files by the same rule
+  (`TraceWriter::remove`).
   `finish_trace` takes the trace out of the session before its own stop, so the stop is no row.
 - **One writer of native recordings.** `trace::native::NativeFiles` writes a recording's native
   layer for a trace and for `flui record --native` alike, and `trace::native::read` reads one
   back through `flui-protocol`'s schema, without the core.
 - **Redaction is by field over the JSON a row carries** (`trace::TEXT_FIELDS`), a command's
   `TextMatch` kept as the caller's own; `trace::every_text_field_of_the_wire_is_redacted_or_named_as_kept`
-  holds every free string field of the protocol's schema to one side of the list. A replay never
-  sends redacted text: a redacted row ends it, refused there.
+  holds every free string field of the protocol's schema to one side of the list. A string that
+  names keys (`trace::KEY_FIELDS`) is kept only when none of them may have typed a character: the
+  names kept are listed (`trace::NAMED_KEYS`), since a word put where a key goes has the shape of
+  a name. A capture is text too, kept only with `keep_text` or `keep_captures` and else counted in
+  its result's `withheld`. A replay never sends redacted text: a redacted row ends it, refused
+  there.
+- **A replay that matched replayed the whole trace.** `ReplayReport::matched` needs the trace's
+  `end`, a command, an answer to each and no difference; what a redacted trace could not compare is
+  counted (`redacted_texts`).
+- **A generated test claims what the trace shows** (`trace::codegen`): a statement is written for a
+  command that succeeded and a wait that was met, each wait asserted, and every other command is a
+  comment with its reason. A trace can come from elsewhere, so its text reaches the test only
+  through `{:?}`, as a literal, or through `in_comment`; a handle of the recorded run other than
+  the main window's is never sent.
 - **A trace replays against the protocol it was recorded at.** A replay compares each result
   field by field, so `trace::replay` refuses a trace whose header names another protocol than the
   app speaks (`Error::Version`), before any command.

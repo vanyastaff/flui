@@ -147,6 +147,10 @@ pub struct ResultRow {
     /// The evidence files it left, relative to the trace's directory.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<String>,
+    /// The captures it took that the trace does not hold, since they show the app's text and the
+    /// session kept neither text nor captures.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub withheld: u64,
 }
 
 /// A command's failure as a trace keeps it.
@@ -198,3 +202,12 @@ pub enum GapReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct EndRow {}
+
+/// Whether a count is left out of its row.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde hands `skip_serializing_if` a reference"
+)]
+fn is_zero(count: &u64) -> bool {
+    *count == 0
+}
