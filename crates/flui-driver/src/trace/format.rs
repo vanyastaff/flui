@@ -245,11 +245,8 @@ pub enum GapReason {
 #[non_exhaustive]
 pub struct EndRow {}
 
-/// Whether a count is left out of its row.
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde hands `skip_serializing_if` a reference"
-)]
-fn is_zero(count: &u64) -> bool {
-    *count == 0
+/// Whether a count is left out of its row. It takes what serde hands `skip_serializing_if`, a
+/// reference.
+fn is_zero<T: Default + PartialEq>(count: &T) -> bool {
+    *count == T::default()
 }
