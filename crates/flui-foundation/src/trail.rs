@@ -471,7 +471,7 @@ impl WindowTrail {
 /// It takes any [`Debug`] value, by reference, and works wherever code runs: a plain function,
 /// another thread. It is an `INFO` event of `tracing` on the target `flui.mark`, so it is in the
 /// terminal and the platform's log, and the answer an agent gets to the act that reached it has it
-/// too. Its text is cut at [`MARK_TEXT_BYTES`](crate::trail::MARK_TEXT_BYTES).
+/// too. Its text is cut at [`MARK_TEXT_BYTES`].
 ///
 /// In a build without debug assertions nothing runs, and the values are not evaluated.
 #[macro_export]

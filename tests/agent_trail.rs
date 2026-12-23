@@ -67,7 +67,7 @@ fn tapped() -> Trail {
 /// between the handler and the write; what the button did for itself is counted, not listed.
 #[test]
 fn a_tap_on_a_material_button_names_the_applications_lines() {
-    flui::testing::log_capture::disarm_interest_cache();
+    flui_testing::log_capture::disarm_interest_cache();
     let subscriber = tracing_subscriber::registry().with(flui_log::marks::layer());
     let trail = tracing::subscriber::with_default(subscriber, tapped);
 
@@ -75,9 +75,12 @@ fn a_tap_on_a_material_button_names_the_applications_lines() {
         .entries
         .iter()
         .map(|entry| {
-            let at = entry.at.as_ref().expect("a place");
-            assert!(at.file.ends_with("tests/agent_trail.rs"), "{at:?}");
-            (entry.kind, at.line)
+            // A view made by a struct literal keeps no line of its own.
+            let line = entry.at.as_ref().map_or(0, |at| {
+                assert!(at.file.ends_with("tests/agent_trail.rs"), "{at:?}");
+                at.line
+            });
+            (entry.kind, line)
         })
         .collect();
     assert_eq!(
