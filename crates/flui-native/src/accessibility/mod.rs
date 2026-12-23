@@ -2,7 +2,7 @@
 //! AccessKit adapter of its operating system (ADR-0151 §10).
 //!
 //! The model is `bridge`, the state an adapter shares with the handlers its
-//! platform library calls: activation, the retained tree and the listeners.
+//! platform library calls: activation, what the adapter holds and the listeners.
 //! Beside it, one file per platform holds the adapter a window hands out,
 //! the type the accessibility position of its table names:
 //!
@@ -27,14 +27,7 @@
 pub(crate) mod android;
 #[cfg(any(target_os = "macos", target_os = "ios", test))]
 pub(crate) mod apple;
-#[cfg(any(
-    target_os = "windows",
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    linux_host
-))]
+#[cfg(native_loop)]
 mod bridge;
 pub(crate) mod headless;
 #[cfg(linux_host)]
@@ -104,7 +97,7 @@ mod tests {
 
     /// The tree ends when the last assistive technology leaves, on every host
     /// whose platform says so: an activated bridge whose platform entry for
-    /// that runs drops its retained tree and tells the composition root. A
+    /// that runs keeps no tree and tells the composition root. A
     /// host whose platform does not tell FLUI has no entry, and its column of
     /// the parity row says ❌. Red-check: leave the Android stop out of the
     /// TalkBack row's entry (the bridge stays active).
@@ -190,7 +183,7 @@ mod tests {
             let heard = Arc::new(CrossThreadMutex::new(Vec::new()));
             let log = Arc::clone(&heard);
             shared.set_activation_listener(Arc::new(move |active| log.lock().push(active)));
-            let _ = shared.publish(TreeUpdate {
+            let whole = TreeUpdate {
                 nodes: vec![(
                     accesskit::NodeId(1),
                     accesskit::Node::new(accesskit::Role::Window),
@@ -198,13 +191,15 @@ mod tests {
                 tree: Some(accesskit::TreeInfo::new(accesskit::NodeId(1))),
                 tree_id: accesskit::TreeId::ROOT,
                 focus: accesskit::NodeId(1),
-            });
+            };
+            let _ = shared.publish(&whole);
             let _ = Activation(Arc::clone(&shared)).request_initial_tree();
             stop(&shared);
             assert!(!shared.is_active(), "{adapter}: the bridge stays active");
+            let _ = shared.publish(&whole);
             assert!(
-                shared.retained().is_none(),
-                "{adapter}: the retained tree outlives the last listener"
+                !shared.keeps_an_answer(),
+                "{adapter}: a tree outlives the last listener"
             );
             assert_eq!(
                 *heard.lock(),

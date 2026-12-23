@@ -39,17 +39,7 @@ pub(crate) mod apple;
 #[doc(hidden)]
 pub mod conformance;
 pub(crate) mod headless;
-#[cfg(any(
-    target_os = "android",
-    target_os = "ios",
-    target_os = "macos",
-    wayland_host,
-    x11_host,
-    target_arch = "wasm32",
-    windows,
-    test,
-    feature = "testing"
-))]
+#[cfg(any(native_loop, test, feature = "testing"))]
 pub(crate) mod host_queue;
 #[cfg(any(
     target_os = "android",
@@ -69,17 +59,7 @@ pub(crate) mod ime;
 pub(crate) mod linux;
 // Every host that commits a composition in place: TSF, the web and Android
 // mirrors, AppKit and UIKit, the Wayland text input.
-#[cfg(any(
-    windows,
-    target_arch = "wasm32",
-    target_os = "android",
-    target_os = "macos",
-    target_os = "ios",
-    wayland_host,
-    x11_host,
-    test,
-    feature = "testing"
-))]
+#[cfg(any(native_loop, test, feature = "testing"))]
 pub(crate) mod refusal;
 pub(crate) mod sizing;
 pub(crate) mod web;

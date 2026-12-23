@@ -10,7 +10,8 @@
 //! line; the width, the alignment and the line limit are therefore part of the
 //! key, and a paragraph laid out at another width is not found here: the
 //! painter that laid it out breaks its own shaping into lines again instead
-//! (`TextContext::relayout_measured`), as Skia does. The entry
+//! (`TextContext::relayout_measured`), as Skia does, or keeps its lines where
+//! the width moves none (`stable_widths`). The entry
 //! also keeps the paragraph its first painter built for the display list, which
 //! the later painters share.
 //!

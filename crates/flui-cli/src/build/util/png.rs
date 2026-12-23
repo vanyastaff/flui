@@ -1,0 +1,182 @@
+//! A PNG file the project gives a package: read with a bound and checked to
+//! be one, and what its header states.
+
+use std::io::Read as _;
+use std::path::Path;
+
+/// The eight bytes every PNG file starts with.
+pub(crate) const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+/// The bytes of a PNG's first chunk, `IHDR`: its length (13), its type, its
+/// 13 bytes of data and its CRC.
+const IHDR_CHUNK_BYTES: usize = 4 + 4 + 13 + 4;
+
+/// The checked bytes of the PNG file at `path`; `None` when there is none.
+///
+/// # Errors
+///
+/// Why the file is refused: it is not a file, is a symbolic link to nothing,
+/// is larger than `limit` bytes, cannot be read, or does not start with a
+/// PNG's signature and its `IHDR` chunk.
+pub(crate) fn read(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        // A symbolic link to nothing names a file the project meant to have,
+        // so it is refused rather than read as none.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return match std::fs::symlink_metadata(path) {
+                Ok(_) => Err(format!(
+                    "it is a symbolic link to {}, which does not exist",
+                    std::fs::read_link(path).map_or_else(
+                        |_| "a path".to_owned(),
+                        |target| target.display().to_string()
+                    )
+                )),
+                Err(_) => Ok(None),
+            };
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    if !metadata.is_file() {
+        return Err("it is not a file".to_owned());
+    }
+    if metadata.len() > limit {
+        return Err(format!(
+            "it is {} bytes, above the {limit} it may take",
+            metadata.len()
+        ));
+    }
+    // The file may grow between the two reads: at most one byte past the
+    // limit is read, which the check below refuses.
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(limit.saturating_add(1)).read_to_end(&mut bytes))
+        .map_err(|error| error.to_string())?;
+    if u64::try_from(bytes.len()).map_or(true, |len| len > limit) {
+        return Err(format!("it is above the {limit} bytes it may take"));
+    }
+    if Header::of(&bytes).is_none() {
+        return Err("it is not a PNG file: no PNG signature followed by an IHDR chunk".to_owned());
+    }
+    Ok(Some(bytes))
+}
+
+/// What the `IHDR` chunk of a PNG states of its picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Header {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    /// Whether every pixel carries an alpha sample. A palette or a grey or
+    /// colour key (`tRNS`) is not seen here ([`has_transparency`]).
+    alpha_samples: bool,
+}
+
+impl Header {
+    /// The header of the PNG `bytes` start with; `None` when they do not
+    /// start with a PNG's signature and its 13-byte `IHDR` chunk whole.
+    pub(crate) fn of(bytes: &[u8]) -> Option<Self> {
+        let chunk = bytes.strip_prefix(&SIGNATURE)?.get(..IHDR_CHUNK_BYTES)?;
+        let data = chunk
+            .strip_prefix(&13_u32.to_be_bytes())?
+            .strip_prefix(b"IHDR")?;
+        let (width, data) = data.split_first_chunk::<4>()?;
+        let (height, data) = data.split_first_chunk::<4>()?;
+        /// The bit of the colour type that says a pixel has an alpha sample.
+        const ALPHA: u8 = 4;
+        Some(Self {
+            width: u32::from_be_bytes(*width),
+            height: u32::from_be_bytes(*height),
+            alpha_samples: data.get(1)? & ALPHA != 0,
+        })
+    }
+}
+
+/// Whether the PNG `bytes` may hold a pixel that is not opaque: its pixels
+/// carry an alpha sample, or a `tRNS` chunk stands before the first `IDAT`,
+/// the one place the format gives it.
+pub(crate) fn has_transparency(bytes: &[u8]) -> bool {
+    let Some(header) = Header::of(bytes) else {
+        return false;
+    };
+    if header.alpha_samples {
+        return true;
+    }
+    let mut rest = &bytes[SIGNATURE.len()..];
+    while let Some((length, after)) = rest.split_first_chunk::<4>()
+        && let Some((kind, after)) = after.split_first_chunk::<4>()
+    {
+        match kind {
+            b"tRNS" => return true,
+            b"IDAT" => return false,
+            _ => {}
+        }
+        /// The bytes of the CRC after a chunk's data.
+        const CRC: usize = 4;
+        let Some(next) = usize::try_from(u32::from_be_bytes(*length))
+            .ok()
+            .and_then(|length| length.checked_add(CRC))
+            .and_then(|skipped| after.get(skipped..))
+        else {
+            return false;
+        };
+        rest = next;
+    }
+    false
+}
+
+/// A PNG of `width` by `height` pixels of `color` type, its chunks after
+/// `IHDR` named by `chunks`, each empty: enough for a reader of headers, not
+/// a picture a decoder takes.
+#[cfg(test)]
+pub(crate) fn header_only(width: u32, height: u32, color: u8, chunks: &[&[u8; 4]]) -> Vec<u8> {
+    let mut png = SIGNATURE.to_vec();
+    png.extend_from_slice(&13_u32.to_be_bytes());
+    png.extend_from_slice(b"IHDR");
+    png.extend_from_slice(&width.to_be_bytes());
+    png.extend_from_slice(&height.to_be_bytes());
+    png.extend_from_slice(&[8, color, 0, 0, 0]);
+    png.extend_from_slice(&[0; 4]);
+    for chunk in chunks {
+        png.extend_from_slice(&3_u32.to_be_bytes());
+        png.extend_from_slice(*chunk);
+        png.extend_from_slice(&[0; 3 + 4]);
+    }
+    png
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Header, has_transparency, header_only};
+
+    /// The colour types and the `tRNS` chunk are the format's two ways to a
+    /// pixel that is not opaque
+    /// (<https://www.w3.org/TR/png-3/#11Transparency>).
+    #[test]
+    fn a_picture_that_may_be_transparent_is_found_by_its_type_or_its_chunk() {
+        for (color, chunks, transparent) in [
+            (0, &[b"IDAT"][..], false),
+            (2, &[b"pHYs", b"IDAT"], false),
+            (3, &[b"PLTE", b"IDAT"], false),
+            (3, &[b"PLTE", b"tRNS", b"IDAT"], true),
+            (2, &[b"tRNS", b"IDAT"], true),
+            (2, &[b"IDAT", b"tRNS"], false),
+            (4, &[b"IDAT"], true),
+            (6, &[b"IDAT"], true),
+            (2, &[], false),
+        ] {
+            let png = header_only(1024, 512, color, chunks);
+            assert_eq!(has_transparency(&png), transparent, "{color} {chunks:?}");
+            let header = Header::of(&png).expect("a header");
+            assert_eq!((header.width, header.height), (1024, 512));
+        }
+    }
+
+    /// A chunk whose length runs past the file ends the walk.
+    #[test]
+    fn a_chunk_longer_than_the_file_ends_the_walk() {
+        let mut png = header_only(8, 8, 2, &[]);
+        png.extend_from_slice(&u32::MAX.to_be_bytes());
+        png.extend_from_slice(b"pHYs");
+        png.extend_from_slice(b"\0\0\0\0tRNS");
+        assert!(!has_transparency(&png));
+    }
+}

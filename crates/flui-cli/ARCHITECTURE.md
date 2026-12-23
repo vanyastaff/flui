@@ -546,9 +546,12 @@ explicit local path is predictable for developers and agents.
 
 The tradeoff is deliberate: moving the generated application is supported,
 while moving the source checkout requires updating the dependency paths.
-Without `--local` the dependency is the git tag of the CLI's own release, until
-the framework is on crates.io and the registry version replaces it
-(`FRAMEWORK_ON_CRATES_IO` in `templates/source.rs`).
+Without `--local` the dependency is the repository at the git tag of the CLI's own
+release, or at `main` for a CLI built between releases, whose tag does not exist
+(`git_reference` in `templates/source.rs`,
+`a_project_without_a_local_checkout_depends_on_the_repository_at_the_clis_version`),
+until the framework is on crates.io and the registry version replaces it
+(`FRAMEWORK_ON_CRATES_IO`).
 CLI integration tests cover external destinations and compile all three template
 shapes; source-validation failures must leave no partially created application.
 
@@ -781,6 +784,24 @@ Config SemVer maps to numeric Apple keys while the full value remains in FLUIVer
 The unavailable-device integration test guards against accidental host execution;
 SDK-required build-pipeline tests (`src/build/tests/`) verify actual application bundle delivery.
 
+### What App Store Connect reads is written without an Xcode project
+
+`xcodebuild archive` and `-exportArchive` would write the archive, the icon and the SDK keys, and
+need a project FLUI does not have; a generated one is a second statement of everything `flui.toml`
+says. The bundle asks the tools under them instead. `actool` compiles the one PNG of `[app] icon`
+into `Assets.car` and states the `Info.plist` keys that name it (`build/apple_icon.rs`); a catalog it
+only warns about compiles to nothing, so the build is refused unless both the catalog and the keys
+are there (`a_catalog_that_compiled_no_icon_is_refused`). `xcrun`, `xcodebuild` and `sw_vers` name
+the SDK, the Xcode and the Mac, written under the keys Xcode uses, into a device bundle alone
+(`build/ios_sdk.rs`). The `.ipa` is the published bundle in a ZIP, its permissions and links kept,
+moved over an earlier one only when whole (`build/ipa.rs`,
+`the_archive_holds_the_bundle_as_it_was_signed`). `store-packages.yml` builds one on a Mac and reads
+it back with Apple's own tools (`an_ios_release_is_archived_with_what_app_store_connect_reads`).
+
+The icon is one file for the application, not one per platform: it is checked once
+(`build/app_icon.rs`) for the strictest reader, the App Store, which wants 1024 pixels and no alpha
+channel, and every smaller size scales down from it.
+
 ### One output policy, two audiences
 
 Every command narrates through `src/ui.rs`, never by printing directly.
@@ -794,6 +815,12 @@ Every listing and the dev loop emit JSON, not only a daemon, and JSON mode
 never mixes human text into stdout.
 The alternative — a `Context` parameter threaded through every helper — was
 rejected as pure noise for commands that are free functions.
+
+`flui test --json` reads its events out of libtest's own text (`commands/test/harness_report.rs`):
+libtest's JSON output is unstable, and cargo names a test target only in its text. The child's
+standard output and error share one pipe (`CommandRunner::run_lines`), so a target's heading, which
+cargo prints to standard error, comes before the cases it heads. A line the report does not
+recognise goes to standard error as it came.
 
 ### Interactivity is decided once, up front
 
@@ -837,7 +864,8 @@ terminal), and in `--json` mode its stdout and stderr are piped and forwarded as
 pipes its stderr in human mode too, writing it on to the terminal and keeping the tail
 `app.process` reads (`agent::app_process`). The child is
 stopped on every exit path, including errors, so a failed `flui run` never
-leaves an orphaned app; a real SIGINT with nobody at the keyboard exits 130.
+leaves an orphaned app; a real SIGINT with nobody at the keyboard exits 130, and so does a
+`SIGTERM`, which reaches the CLI alone (`a_terminated_run_stops_its_app`).
 
 ## The build pipeline is a module, not a crate
 

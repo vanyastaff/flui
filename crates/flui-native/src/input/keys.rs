@@ -41,26 +41,9 @@
 use flui_platform::input::keyboard::{Code, Key, Location, NamedKey};
 use flui_platform::input::pointer::PointerButton;
 
-#[cfg(any(
-    wayland_host,
-    x11_host,
-    target_os = "windows",
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(native_loop, test))]
 mod pressed_as;
-#[cfg(any(
-    wayland_host,
-    x11_host,
-    target_os = "windows",
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32"
-))]
+#[cfg(native_loop)]
 pub(crate) use pressed_as::PressedAs;
 
 // Virtual-key codes, from `winuser.h`. Raw `u16` rather than the `windows`

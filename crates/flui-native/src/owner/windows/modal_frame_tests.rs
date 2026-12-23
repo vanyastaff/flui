@@ -46,11 +46,11 @@ fn a_due_deadline_gets_one_modal_frame_per_generation() {
     let app = AppLog::new();
     app.answer_deadline(Some(web_time::Instant::now()));
     let run = bound(app);
-    let frames = Rc::new(FrameCount::default());
+    let frames = FrameCount::default();
     let modal = ModalFrames::new(
         Rc::clone(&run.delivery),
         Rc::downgrade(&windows) as std::rc::Weak<dyn ClassWindows>,
-        Rc::clone(&frames),
+        frames.clone(),
         std::sync::Weak::new(),
     );
 
@@ -65,7 +65,7 @@ fn a_due_deadline_gets_one_modal_frame_per_generation() {
         "a delivered instant no frame serviced is not waited for"
     );
     assert_eq!(frames_asked(), 1, "the same answer, with no frame since");
-    frames.counter().fetch_add(1, Ordering::Relaxed);
+    frames.raise();
     let _ = modal.deliver();
     assert_eq!(frames_asked(), 2, "the same answer after a frame");
     modal.start();
@@ -95,7 +95,7 @@ fn a_due_turn_deadline_wakes_the_owner_from_a_modal_loop() {
     let modal = ModalFrames::new(
         Rc::clone(&run.delivery),
         Rc::downgrade(&windows) as std::rc::Weak<dyn ClassWindows>,
-        Rc::new(FrameCount::default()),
+        FrameCount::default(),
         Arc::downgrade(&signal),
     );
     signal.start().expect("the owner starts");
@@ -155,7 +155,7 @@ fn a_delivery_that_panics_leaves_the_pacing_asking_again() {
         ModalFrames::new(
             Rc::clone(&run.delivery),
             Rc::downgrade(&windows) as std::rc::Weak<dyn ClassWindows>,
-            Rc::new(FrameCount::default()),
+            FrameCount::default(),
             std::sync::Weak::new(),
         ),
         Rc::new(ModalLoops::default()),

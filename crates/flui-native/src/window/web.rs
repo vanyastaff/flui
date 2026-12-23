@@ -1418,7 +1418,7 @@ impl host::Window<WebLoop> for WebWindow {
         // Refused for what a command is refused for; a canvas takes no limits.
         let content = options.geometry()?.content;
 
-        let id = owner.window_ids.borrow_mut().next()?;
+        let id = owner.window_ids.next()?;
         let window = Self::try_new(
             id,
             &options.title,

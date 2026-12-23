@@ -205,6 +205,8 @@ flui-platform = { path = "../flui-platform" }
 insta = { workspace = true }
 # `testing::ScriptedPipe` for the tests of what the served endpoints write.
 flui-protocol = { workspace = true, features = ["serde", "testing"] }
+# The application icon of the live packaging scenario (`tests/cli_live_package.rs`).
+image = { workspace = true }
 # Writes a Mach-O image on any host, for the test of how its exports are named.
 object = { version = "0.41", default-features = false, features = ["read", "std", "write"] }
 

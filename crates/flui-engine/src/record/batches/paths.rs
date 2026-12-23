@@ -1119,7 +1119,11 @@ impl DrawBatcher {
             }
         } else if let Some(hit) = self.path_cache.get_for_solid(&key) {
             match hit {
-                crate::record::path_cache::SolidPathHit::Resident { slot, generation } => {
+                crate::record::path_cache::SolidPathHit::Resident {
+                    slot,
+                    generation,
+                    bounds: mesh_bounds,
+                } => {
                     let transform = state.current_transform();
                     let affine = [
                         transform.x_axis.x,
@@ -1144,6 +1148,7 @@ impl DrawBatcher {
                             crate::record::command_ir::ResidentMeshBatch {
                                 slot,
                                 generation,
+                                mesh_bounds,
                                 pipeline_key,
                                 scissor: state.current_scissor(),
                                 clip: state.active_clip(),
@@ -1191,7 +1196,7 @@ impl DrawBatcher {
         self.scratch_positions
             .extend(vertices.iter().map(|v| v.position));
         self.path_cache
-            .insert_slices(&key, &self.scratch_positions, indices);
+            .insert(&key, &self.scratch_positions, indices);
 
         Self::submit_transformed_geometry(
             target,
@@ -1236,7 +1241,7 @@ impl DrawBatcher {
             .extend(vertices.iter().map(|v| v.position));
         Self::draw_shaded_mesh(target, state, &self.scratch_positions, indices, paint);
         self.path_cache
-            .insert_slices(&key, &self.scratch_positions, indices);
+            .insert(&key, &self.scratch_positions, indices);
     }
 
     /// Record a closed-form shape's tessellated fallback in local space through

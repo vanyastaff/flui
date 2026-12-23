@@ -3,10 +3,20 @@
 //! `OleTransfer` is the platform's one `DragTransport`. Every window
 //! registers a `WindowDropTarget` with
 //! `RegisterDragDrop`; a drag over it, from this process or another, mints an
-//! offer in the transfer's table, keeps the drag's `IDataObject` for lazy
+//! offer in the transfer's table, keeps the drag's data object for lazy
 //! fetches, and answers the OS's synchronous hover queries from the feedback
 //! the target last cached. The data object is released when the target
 //! concludes the drop or the drag leaves.
+//!
+//! What a drag offers is read on the owner thread as it enters, while its
+//! source waits in `DoDragDrop` for the answer. What it carries is not: a
+//! fetch takes as long as the source likes, so one from an object another
+//! thread or process serves runs on a thread of its own (`foreign`) under
+//! the places and deadlines of `drag::reads`, and only an object this thread
+//! serves itself is fetched as it is asked for. A source may withdraw its
+//! data once `Drop` returns, so `Drop` waits for the fetches asked for inside
+//! its event, pumping messages, unless the source said that it serves longer
+//! (`IDataObjectAsyncCapability`).
 //!
 //! A window's `Win32DragSource` starts an OS session from the runtime's
 //! request. The host calls it at its own outermost quiescent point, which is
@@ -47,6 +57,8 @@
 
 #[cfg(windows)]
 mod com;
+#[cfg(windows)]
+mod foreign;
 #[cfg(all(windows, test))]
 mod tests;
 
@@ -546,8 +558,11 @@ mod crossing {
         ];
         for (native, format) in formats {
             match decode(&native, &format, bytes) {
-                Ok(TransferPayload::Text(text) | TransferPayload::Html(text)) => {
+                Ok(TransferPayload::Text(text)) => {
                     assert!(text.len() <= bytes.len() / 2 * 3, "{native:?} {bytes:?}");
+                }
+                Ok(TransferPayload::Html(markup)) => {
+                    assert!(markup.len() <= bytes.len(), "{native:?} {bytes:?}");
                 }
                 Ok(TransferPayload::Custom { bytes: made, .. }) => {
                     let grown = if native == NativeFormat::FileDrop {
@@ -592,7 +607,7 @@ use flui_platform::{
     input::pointer::PointerKind,
     transfer::data::{
         DataTransferOffer, DragTransport, DropFeedback, RepresentationDescriptor,
-        RepresentationIndex, TransferError, TransferLimits, TransferRequest,
+        RepresentationIndex, TransferError, TransferLimits, TransferPayload, TransferRequest,
     },
     transfer::drag::{
         DragError, OsDragEnd, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
@@ -600,7 +615,9 @@ use flui_platform::{
 };
 #[cfg(windows)]
 use windows::Win32::{
-    Foundation::{DRAGDROP_S_DROP, GlobalFree, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{
+        DRAGDROP_S_DROP, DV_E_FORMATETC, GlobalFree, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM,
+    },
     System::{
         Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED_HGLOBAL},
         DataExchange::{GetClipboardFormatNameW, RegisterClipboardFormatW},
@@ -630,6 +647,8 @@ use crossing::{
 
 #[cfg(windows)]
 use com::WindowDropTarget;
+#[cfg(windows)]
+use foreign::{ForeignObject, ForeignReads, ObjectRead};
 
 /// The registered name of the `text/html` clipboard format (CF_HTML).
 #[cfg(windows)]
@@ -638,6 +657,11 @@ const HTML_FORMAT_NAME: &str = "HTML Format";
 /// Posted to the owner window: run the session [`OleTransfer::start`] recorded.
 #[cfg(windows)]
 const START_DRAG: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 21;
+
+/// Sent to the owner window: wait for the reads of the drop
+/// [`OleTransfer::settle_drop`] recorded.
+#[cfg(windows)]
+const AWAIT_DROP: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 24;
 
 /// The offers minted for drags over this platform's windows.
 #[derive(Default)]
@@ -652,9 +676,37 @@ struct Offers {
 /// behind each representation.
 #[cfg(windows)]
 struct OpenOffer {
-    object: IDataObject,
+    object: OfferObject,
     formats: Vec<NativeFormat>,
     representations: Arc<[RepresentationDescriptor]>,
+}
+
+/// The data object of a drag, by who serves it.
+#[cfg(windows)]
+#[derive(Clone)]
+enum OfferObject {
+    /// This thread, which answers a fetch as it asks: FLUI's own drag, or an
+    /// object that serves any thread.
+    Here(IDataObject),
+    /// Another thread, of another application as a rule, which answers when it
+    /// likes: read on threads of their own.
+    Elsewhere(Arc<ForeignObject>),
+}
+
+#[cfg(windows)]
+impl OfferObject {
+    fn of(object: IDataObject) -> Self {
+        if !foreign::is_foreign(&object) {
+            return Self::Here(object);
+        }
+        match ForeignObject::try_new(&object) {
+            Ok(foreign) => Self::Elsewhere(Arc::new(foreign)),
+            Err(error) => {
+                tracing::warn!(%error, "a drag's data is read on the owner thread: its object cannot be shared");
+                Self::Here(object)
+            }
+        }
+    }
 }
 
 /// Keeps the drag's source window marked as mid-drag until the session ends or
@@ -698,6 +750,8 @@ struct OwnerDrag {
     open: RefCell<FxHashMap<DataTransferId, OpenOffer>>,
     /// A session [`OleTransfer::start`] accepted whose `DoDragDrop` has not run.
     pending: RefCell<Option<PendingStart>>,
+    /// The drop whose reads the owner window is to wait for.
+    dropping: Cell<Option<DataTransferId>>,
     /// Whether `DoDragDrop` is running.
     running: Cell<bool>,
 }
@@ -741,6 +795,8 @@ fn cancel_unstarted(request: OsDragRequest) {
 pub struct OleTransfer {
     offers: RefCell<Offers>,
     owner: OwnerDrag,
+    /// The reads of the offers another thread serves.
+    foreign: ForeignReads,
     /// Where a session's start is posted: the owner window, once it exists.
     owner_window: OnceCell<OwnerPost>,
 }
@@ -759,6 +815,7 @@ impl OleTransfer {
         Rc::new(Self {
             offers: RefCell::new(Offers::default()),
             owner: OwnerDrag::default(),
+            foreign: ForeignReads::new(),
             owner_window: OnceCell::new(),
         })
     }
@@ -793,7 +850,7 @@ impl OleTransfer {
         let replaced = self.owner.open.borrow_mut().insert(
             id,
             OpenOffer {
-                object,
+                object: OfferObject::of(object),
                 formats,
                 representations: Arc::clone(&representations),
             },
@@ -820,9 +877,50 @@ impl OleTransfer {
             offers.feedback.remove(&id);
         }
         let released = self.owner.open.borrow_mut().remove(&id);
-        // Releasing the last reference to a data object of this process runs
-        // its provider's destructor: no borrow is held here.
+        // Answering its requests runs their wakers, and releasing the last
+        // reference to a data object of this process its provider's
+        // destructor: no borrow is held here.
+        self.foreign.retire(id);
         drop(released);
+    }
+
+    /// The target was told that `id` dropped with `effect`, and its source
+    /// takes the data back once this drop returns: ask it to keep serving
+    /// until the target is done, or, where it does not, wait for the reads
+    /// asked for already. Nothing to do for an object this thread serves or a
+    /// drop concluded as it was told of. The wait runs the thread's messages,
+    /// so the caller holds no borrow.
+    fn settle_drop(&self, id: DataTransferId, effect: DROPEFFECT) {
+        let object = self
+            .owner
+            .open
+            .borrow()
+            .get(&id)
+            .map(|offer| offer.object.clone());
+        let Some(OfferObject::Elsewhere(object)) = object else {
+            return;
+        };
+        if object.start_operation(effect) || !self.foreign.owes(id) {
+            return;
+        }
+        // From the owner window, whose pacing keeps the application's frames
+        // and deadlines running meanwhile; with it gone the platform is
+        // closing and nobody reads the drop.
+        self.owner.dropping.set(Some(id));
+        if let Some(owner) = self.owner_window.get() {
+            owner.send(AWAIT_DROP);
+        }
+        self.owner.dropping.set(None);
+    }
+
+    /// Wait for the reads of the drop [`Self::settle_drop`] recorded, from the
+    /// owner window's [`AWAIT_DROP`].
+    fn await_drop(&self, owner_window: &OwnerWindow) {
+        let Some(id) = self.owner.dropping.take() else {
+            return;
+        };
+        let _paced = PacedSession::enter(owner_window.modal_pacing(), owner_window.hwnd());
+        self.foreign.wait(id);
     }
 
     /// Accept a session of a `kind` contact and post its start to the owner
@@ -1002,10 +1100,12 @@ impl OwnerMessages for OleTransfer {
     }
 
     fn message(&self, owner: &OwnerWindow, message: u32) -> Option<LRESULT> {
-        (message == START_DRAG).then(|| {
-            self.run_pending(owner);
-            LRESULT(0)
-        })
+        match message {
+            START_DRAG => self.run_pending(owner),
+            AWAIT_DROP => self.await_drop(owner),
+            _ => return None,
+        }
+        Some(LRESULT(0))
     }
 
     fn destroyed(&self) {
@@ -1111,13 +1211,23 @@ impl DragTransport for OleTransfer {
         {
             return TransferRequest::ready(Err(error));
         }
-        // No borrow is held: a data object of this process serves the fetch
-        // from its provider, which is user code.
-        let result = fetch(&object, &native, limits)
-            .and_then(|bytes| decode(&native, &descriptor.format, &bytes))
-            .and_then(|payload| limits.enforce(payload.byte_len()).map(|()| payload));
-        drop(object);
-        TransferRequest::ready(result)
+        match object {
+            // No borrow is held: a data object of this process serves the
+            // fetch from its provider, which is user code.
+            OfferObject::Here(object) => TransferRequest::ready(
+                fetch(&object, &native, limits)
+                    .and_then(|bytes| decoded(&native, &descriptor, limits, &bytes)),
+            ),
+            OfferObject::Elsewhere(object) => self.foreign.request(
+                id,
+                ObjectRead {
+                    object,
+                    native,
+                    descriptor,
+                    limits,
+                },
+            ),
+        }
     }
 
     fn update_drop_feedback(&self, id: DataTransferId, feedback: DropFeedback) {
@@ -1418,21 +1528,60 @@ fn fetch(
     native: &NativeFormat,
     limits: TransferLimits,
 ) -> Result<Vec<u8>, TransferError> {
-    let format = clipboard_format(native).ok_or(TransferError::SourceGone)?;
-    let request = global_format(format);
-    // SAFETY: `request` is a live, fully initialized `FORMATETC`; the medium
-    // returned is released exactly once below, after its memory is copied.
-    let mut medium: STGMEDIUM =
-        unsafe { object.GetData(&raw const request) }.map_err(|_| TransferError::SourceGone)?;
-    let bytes = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
+    Medium::of(object, native)
+        .map_err(|_| TransferError::SourceGone)?
+        .bytes(limits)
+}
+
+/// The payload `bytes`, fetched as `native`, hold of the representation
+/// `descriptor` announces, held to `limits` as decoded too.
+#[cfg(windows)]
+fn decoded(
+    native: &NativeFormat,
+    descriptor: &RepresentationDescriptor,
+    limits: TransferLimits,
+    bytes: &[u8],
+) -> Result<TransferPayload, TransferError> {
+    let payload = decode(native, &descriptor.format, bytes)?;
+    limits.enforce(payload.byte_len())?;
+    Ok(payload)
+}
+
+/// What a data object answered a fetch with, released as it is dropped.
+#[cfg(windows)]
+struct Medium(STGMEDIUM);
+
+#[cfg(windows)]
+impl Medium {
+    /// Fetch `native` from `object`, on the thread that serves it.
+    ///
+    /// # Errors
+    ///
+    /// The object's refusal, or COM's when its thread cannot be called.
+    fn of(object: &IDataObject, native: &NativeFormat) -> windows_core::Result<Self> {
+        let format = clipboard_format(native).ok_or(DV_E_FORMATETC)?;
+        let request = global_format(format);
+        // SAFETY: `request` is a live, fully initialized `FORMATETC`; the
+        // medium returned is the caller's, which `Drop` releases once.
+        unsafe { object.GetData(&raw const request) }.map(Self)
+    }
+
+    /// A copy of the bytes it holds in global memory, refused past `limits`.
+    fn bytes(&self, limits: TransferLimits) -> Result<Vec<u8>, TransferError> {
+        if self.0.tymed != TYMED_HGLOBAL.0 as u32 {
+            return Err(TransferError::SourceGone);
+        }
         // SAFETY: a `TYMED_HGLOBAL` medium's union holds its global handle.
-        read_global(unsafe { medium.u.hGlobal }, limits)
-    } else {
-        Err(TransferError::SourceGone)
-    };
-    // SAFETY: `medium` is the one `GetData` filled; released once.
-    unsafe { ReleaseStgMedium(&raw mut medium) };
-    bytes
+        read_global(unsafe { self.0.u.hGlobal }, limits)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Medium {
+    fn drop(&mut self) {
+        // SAFETY: the medium is the one `GetData` filled; released once.
+        unsafe { ReleaseStgMedium(&raw mut self.0) };
+    }
 }
 
 /// Copy a global allocation's bytes, refusing one past `limits`.

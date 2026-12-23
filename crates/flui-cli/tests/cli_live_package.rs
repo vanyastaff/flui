@@ -37,6 +37,22 @@ fn stdout_of(command: &mut Command) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+/// The artifact of `kind` that `build`, a `flui --json build`, reports.
+fn built(build: &mut Command, kind: &str) -> Value {
+    let said = stdout_of(build.env("CARGO_NET_OFFLINE", "true"));
+    said.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| event["event"] == "build.done")
+        .and_then(|event| {
+            let artifacts = event["artifacts"].as_array()?;
+            artifacts
+                .iter()
+                .find(|artifact| artifact["kind"] == kind)
+                .cloned()
+        })
+        .unwrap_or_else(|| panic!("the build reported no {kind}:\n{said}"))
+}
+
 /// An Android device and the tools that reach it.
 struct Device {
     serial: String,
@@ -199,26 +215,14 @@ fn a_release_bundle_runs_on_a_device_with_16_kb_pages() {
     let workdir = TempDir::new().expect("scaffold workdir");
     let project = counter_project(workdir.path(), PROJECT);
     let password = sign_with_an_upload_key(&project);
-    let built = stdout_of(
+    let bundle = built(
         flui()
             .current_dir(&project)
-            .env("CARGO_NET_OFFLINE", "true")
             .env("FLUI_ANDROID_KEYSTORE_PASSWORD", password)
             .args(["--json", "build", "android", "--release", "--aab"])
             .args(["--abi", "arm64-v8a", "--abi", "x86_64"]),
+        "aab",
     );
-    let bundle = built
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|event| event["event"] == "build.done")
-        .and_then(|event| {
-            let artifacts = event["artifacts"].as_array()?;
-            artifacts
-                .iter()
-                .find(|artifact| artifact["kind"] == "aab")
-                .cloned()
-        })
-        .unwrap_or_else(|| panic!("the build reported no app bundle:\n{built}"));
     assert_eq!(bundle["signing"], "application-key", "{bundle}");
     eprintln!("app bundle: {bundle}");
     let bundle = bundle["path"].as_str().expect("a path");
@@ -273,4 +277,93 @@ fn a_release_bundle_runs_on_a_device_with_16_kb_pages() {
     let (x, y) = increment.center;
     device.adb(&["shell", "input", "tap", &x.to_string(), &y.to_string()]);
     device.wait_for("count of 1", shows("1"));
+}
+
+/// What App Store Connect reads of an iOS release before anyone installs it:
+/// the archive holds the application under `Payload/`, built for a device,
+/// its icon in an asset catalog `Info.plist` names, and the SDK that made it.
+/// The archive is unsigned, since no runner holds a distribution certificate,
+/// so no device takes it and none is asked to.
+#[test]
+fn an_ios_release_is_archived_with_what_app_store_connect_reads() {
+    if std::env::var_os("FLUI_CLI_LIVE_IPA").is_none() {
+        eprintln!(
+            "skipping an_ios_release_is_archived_with_what_app_store_connect_reads: set \
+             FLUI_CLI_LIVE_IPA=1 on a Mac with Xcode and the aarch64-apple-ios target"
+        );
+        return;
+    }
+    let workdir = TempDir::new().expect("scaffold workdir");
+    let project = counter_project(workdir.path(), PROJECT);
+    image::RgbImage::from_pixel(1024, 1024, image::Rgb([0x12, 0x5b, 0xd6]))
+        .save(project.join("icon.png"))
+        .expect("an icon");
+    let manifest = std::fs::read_to_string(project.join("flui.toml")).expect("flui.toml");
+    std::fs::write(
+        project.join("flui.toml"),
+        manifest.replacen("[app]\n", "[app]\nicon = \"icon.png\"\n", 1),
+    )
+    .expect("name the icon");
+
+    let archive = built(
+        flui()
+            .current_dir(&project)
+            .args(["--json", "build", "ios", "--release", "--ipa"]),
+        "ipa",
+    );
+    assert_eq!(archive["signing"], "unsigned", "{archive}");
+    eprintln!("archive: {archive}");
+    let unpacked = workdir.path().join("unpacked");
+    stdout_of(
+        Command::new("ditto")
+            .args(["-x", "-k", archive["path"].as_str().expect("a path")])
+            .arg(&unpacked),
+    );
+    let app = unpacked.join("Payload").join(format!("{PROJECT}.app"));
+
+    let info = |key: &str| {
+        stdout_of(
+            Command::new("plutil")
+                .args(["-extract", key, "raw", "-o", "-"])
+                .arg(app.join("Info.plist")),
+        )
+        .trim()
+        .to_owned()
+    };
+    let sdk = stdout_of(Command::new("xcrun").args(["--sdk", "iphoneos", "--show-sdk-version"]));
+    assert_eq!(info("DTSDKName"), format!("iphoneos{}", sdk.trim()));
+    assert_eq!(info("DTPlatformName"), "iphoneos");
+    assert!(
+        info("DTXcode")
+            .parse::<u32>()
+            .is_ok_and(|xcode| xcode >= 2600)
+    );
+    assert_eq!(
+        info("CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName"),
+        "AppIcon"
+    );
+    let catalog = stdout_of(
+        Command::new("xcrun")
+            .args(["assetutil", "--info"])
+            .arg(app.join("Assets.car")),
+    );
+    assert!(catalog.contains("\"Name\" : \"AppIcon\""), "{catalog}");
+    let executable = app.join(info("CFBundleExecutable"));
+    let architectures = stdout_of(
+        Command::new("xcrun")
+            .args(["lipo", "-archs"])
+            .arg(&executable),
+    );
+    assert_eq!(architectures.trim(), "arm64");
+    // The archive keeps the permissions: an application whose executable
+    // cannot be executed installs and never starts.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&executable)
+            .expect("the executable")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0o111, "{mode:o}");
+    }
 }

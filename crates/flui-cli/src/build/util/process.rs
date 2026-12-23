@@ -211,6 +211,31 @@ mod tests {
         assert!(!stderr.contains("hunter2"), "{stderr}");
     }
 
+    /// A tool that fails is told with what it printed on either stream, the
+    /// secret cut from it, and with its exit code.
+    #[test]
+    fn a_tool_that_fails_is_told_with_all_it_printed() {
+        let refused = run_captured(
+            Path::new("/bin/sh"),
+            &[
+                "-c".into(),
+                "echo reading hunter2; echo refused >&2; exit 3".into(),
+            ],
+            "signer <password>",
+            Some(OsStr::new("hunter2")),
+            Duration::from_secs(5),
+        );
+        let Err(BuildError::CommandFailed {
+            exit_code: 3,
+            stderr,
+            ..
+        }) = refused
+        else {
+            panic!("the tool failed: {refused:?}");
+        };
+        assert_eq!(stderr, "reading <password>\nrefused");
+    }
+
     #[tokio::test]
     async fn dropping_the_run_future_kills_the_child() {
         let temp_dir = tempfile::tempdir().expect("temporary directory");

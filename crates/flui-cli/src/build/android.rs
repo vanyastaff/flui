@@ -589,30 +589,15 @@ impl AndroidBuilder {
                 assets_dir: (!assets.is_empty()).then_some(gradle_assets.as_path()),
             },
         )?;
-        let (assemble, make_bundle) = match ctx.profile {
-            Profile::Debug => ("assembleDebug", "bundleDebug"),
-            Profile::Release => ("assembleRelease", "bundleRelease"),
-        };
-        process::run(
-            Command::new(&gradle_wrapper_path)
-                .args(&command_properties)
-                .arg(assemble)
-                .args(outputs.bundle.is_some().then_some(make_bundle))
-                .env("JAVA_HOME", java_home)
-                .current_dir(&android_dir),
+        package_with_gradle(
+            &gradle_wrapper_path,
+            &android_dir,
+            java_home,
+            &command_properties,
+            ctx.profile,
+            &outputs,
         )
         .await?;
-
-        let built = android_dir.join("app").join("build").join("outputs");
-        let built_apk = gradle_apk(&built.join("apk").join(ctx.profile.as_str()), ctx.profile)?;
-        std::fs::copy(&built_apk, &outputs.apk)?;
-        if let Some(bundle) = &outputs.bundle {
-            let built_bundle = gradle_bundle(
-                &built.join("bundle").join(ctx.profile.as_str()),
-                ctx.profile,
-            )?;
-            std::fs::copy(&built_bundle, bundle)?;
-        }
         outputs.delivered(&facts.signing)
     }
 }
@@ -665,6 +650,45 @@ impl PackagePaths {
             signing: signing.package_signing(),
         })
     }
+}
+
+/// Have the project's own Gradle, `wrapper` in `android_dir`, build the
+/// packages `outputs` names, with `properties` on its command line, and copy
+/// each to its path there.
+///
+/// # Errors
+///
+/// Gradle fails, or it leaves no signed package of `profile`.
+async fn package_with_gradle(
+    wrapper: &Path,
+    android_dir: &Path,
+    java_home: &Path,
+    properties: &[OsString],
+    profile: Profile,
+    outputs: &PackagePaths,
+) -> BuildResult<()> {
+    let (assemble, make_bundle) = match profile {
+        Profile::Debug => ("assembleDebug", "bundleDebug"),
+        Profile::Release => ("assembleRelease", "bundleRelease"),
+    };
+    process::run(
+        Command::new(wrapper)
+            .args(properties)
+            .arg(assemble)
+            .args(outputs.bundle.is_some().then_some(make_bundle))
+            .env("JAVA_HOME", java_home)
+            .current_dir(android_dir),
+    )
+    .await?;
+
+    let built = android_dir.join("app").join("build").join("outputs");
+    let built_apk = gradle_apk(&built.join("apk").join(profile.as_str()), profile)?;
+    std::fs::copy(&built_apk, &outputs.apk)?;
+    if let Some(bundle) = &outputs.bundle {
+        let built_bundle = gradle_bundle(&built.join("bundle").join(profile.as_str()), profile)?;
+        std::fs::copy(&built_bundle, bundle)?;
+    }
+    Ok(())
 }
 
 /// The app bundle the Gradle build of `profile` wrote in `bundle_dir`.
@@ -858,7 +882,10 @@ mod tests {
     use std::ffi::OsString;
     use std::path::Path;
 
-    use super::{app_build_args, gradle_apk, gradle_bundle, scene_build_args, scene_push_commands};
+    use super::{
+        PackagePaths, app_build_args, gradle_apk, gradle_bundle, package_with_gradle,
+        scene_build_args, scene_push_commands,
+    };
     use crate::app_id::AppId;
     use crate::build::error::BuildError;
     use crate::build::platform::Profile;
@@ -1049,7 +1076,11 @@ mod tests {
             gradle_bundle(dir.path(), Profile::Release),
             Err(BuildError::PathNotFound { .. })
         ));
-        write(&["BundleConfig.pb", "META-INF/MANIFEST.MF"]);
+        write(&[
+            "BundleConfig.pb",
+            "META-INF/MANIFEST.MF",
+            "base/assets/flui_assets/UPLOAD.SF",
+        ]);
         assert!(matches!(
             gradle_bundle(dir.path(), Profile::Release),
             Err(BuildError::UnsignedPackage { package }) if package == bundle
@@ -1065,5 +1096,73 @@ mod tests {
         );
         std::fs::write(&bundle, "no archive").expect("a file cut short");
         assert!(gradle_bundle(dir.path(), Profile::Release).is_err());
+    }
+
+    /// A project's own Gradle is asked for the packages of the profile by
+    /// their tasks, and each is delivered from where the Android Gradle plugin
+    /// writes it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_projects_own_gradle_makes_the_packages_asked_for() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for (profile, bundled, ran) in [
+            (Profile::Debug, false, "-Pabi=arm64 assembleDebug"),
+            (
+                Profile::Release,
+                true,
+                "-Pabi=arm64 assembleRelease bundleRelease",
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("a project");
+            let name = profile.as_str();
+            let outputs = dir.path().join("app/build/outputs");
+            let written = |path: String| {
+                let path = outputs.join(path);
+                std::fs::create_dir_all(path.parent().expect("a parent")).expect("directory");
+                path
+            };
+            std::fs::write(written(format!("apk/{name}/app-{name}.apk")), "an APK").expect("APK");
+            let bundle = written(format!("bundle/{name}/app-{name}.aab"));
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&bundle).expect("bundle"));
+            zip.start_file(
+                "META-INF/UPLOAD.SF",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .expect("a signature");
+            zip.finish().expect("finished");
+            let wrapper = dir.path().join("gradlew");
+            std::fs::write(&wrapper, "#!/bin/sh\necho \"$JAVA_HOME $*\" > ran\n").expect("gradlew");
+            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))
+                .expect("executable");
+
+            let delivered = PackagePaths {
+                apk: dir.path().join("notes.apk"),
+                bundle: bundled.then(|| dir.path().join("notes.aab")),
+            };
+            package_with_gradle(
+                &wrapper,
+                dir.path(),
+                Path::new("/jdk"),
+                &["-Pabi=arm64".into()],
+                profile,
+                &delivered,
+            )
+            .await
+            .expect("packaged");
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("ran")).expect("Gradle ran"),
+                format!("/jdk {ran}\n")
+            );
+            assert_eq!(
+                std::fs::read_to_string(&delivered.apk).expect("the APK"),
+                "an APK"
+            );
+            if let Some(delivered) = &delivered.bundle {
+                assert_eq!(
+                    std::fs::read(delivered).expect("the bundle"),
+                    std::fs::read(&bundle).expect("Gradle's bundle")
+                );
+            }
+        }
     }
 }

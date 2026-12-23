@@ -1,17 +1,16 @@
 //! The windows a loop holds, by identity, and what the loop asks of each.
 
 use std::cell::{Cell, RefCell};
-use std::collections::hash_map::Entry;
 use std::rc::Rc;
 
-use flui_platform::WindowId;
-use rustc_hash::FxHashMap;
+use flui_platform::{WindowId, WindowIdMint};
 use web_time::Instant;
 
 use crate::owner::OpenWindowError;
 use crate::owner::linux::wayland::activation::ActivationToken;
 use crate::owner::linux::wayland::wait::FrameHold;
 use crate::owner::panic_boundary::contain_owner_callback;
+use crate::owner::window_roster::{Walk, WindowRoster};
 
 /// What the loop asks of a window it holds: the window feature's
 /// (`window::linux::wayland`), which implements it.
@@ -54,7 +53,7 @@ pub(crate) trait LoopWindow {
 /// The windows a loop holds, by identity, on the owner thread, which
 /// alone holds the table (ADR-0327 §5).
 pub(crate) struct WindowTable {
-    pub(super) windows: RefCell<FxHashMap<WindowId, Rc<dyn LoopWindow>>>,
+    pub(super) windows: WindowRoster<dyn LoopWindow>,
     /// The window the compositor activated last, whether or not it still
     /// is: the one a forwarded launch brings forward.
     last_active: Cell<Option<WindowId>>,
@@ -62,7 +61,7 @@ pub(crate) struct WindowTable {
     /// application's exit policy.
     emptied: Cell<bool>,
     /// Issues the id of every window, never one twice.
-    ids: RefCell<flui_platform::WindowIdMint>,
+    ids: WindowIdMint,
     /// The activation token the process was launched with, until the
     /// first window is held.
     launch_token: RefCell<Option<ActivationToken>>,
@@ -72,10 +71,10 @@ impl WindowTable {
     /// A table whose first window takes `launch_token`.
     pub(super) fn new(launch_token: Option<ActivationToken>) -> Self {
         Self {
-            windows: RefCell::default(),
+            windows: WindowRoster::default(),
             last_active: Cell::new(None),
             emptied: Cell::new(false),
-            ids: RefCell::default(),
+            ids: WindowIdMint::new(),
             launch_token: RefCell::new(launch_token),
         }
     }
@@ -87,7 +86,7 @@ impl WindowTable {
     /// [`OpenWindowError::IdsExhausted`] once the space is used up, never
     /// wrapped onto a window something still names.
     pub(super) fn issue(&self) -> Result<WindowId, OpenWindowError> {
-        Ok(self.ids.borrow_mut().next()?)
+        Ok(self.ids.next()?)
     }
 
     /// Hold `window` as `id`. The first window held is given the
@@ -98,18 +97,10 @@ impl WindowTable {
         id: WindowId,
         window: Rc<dyn LoopWindow>,
     ) -> Result<Option<ActivationToken>, OpenWindowError> {
-        let refused = match self.windows.borrow_mut().entry(id) {
-            Entry::Vacant(vacant) => {
-                vacant.insert(window);
-                None
-            }
-            Entry::Occupied(_) => Some(window),
-        };
-        match refused {
-            None => Ok(self.launch_token.borrow_mut().take()),
-            Some(refused) => {
-                // Dropped with the table's borrow released: its drop may
-                // release what its handler held.
+        match self.windows.add(id, window) {
+            Ok(()) => Ok(self.launch_token.borrow_mut().take()),
+            Err(refused) => {
+                // Its drop may release what its handler held.
                 contain_owner_callback(|| drop(refused));
                 Err(OpenWindowError::Backend {
                     message: format!("the Wayland loop already held a window as {id:?}"),
@@ -121,12 +112,8 @@ impl WindowTable {
     /// Let go of the window `id`, which closed. When it was the last, the
     /// loop asks the application's exit policy on its next turn.
     pub(crate) fn forget(&self, id: WindowId) {
-        let (window, empty) = {
-            let mut windows = self.windows.borrow_mut();
-            let window = windows.remove(&id);
-            (window, windows.is_empty())
-        };
-        if window.is_some() && empty {
+        let window = self.windows.remove(id);
+        if window.is_some() && self.windows.is_empty() {
             self.emptied.set(true);
         }
         // The window's own drop may release what its handler held.
@@ -145,17 +132,14 @@ impl WindowTable {
     /// Before the first window is held, `token` waits for it in place of
     /// the launch's own, which the compositor may since have expired.
     pub(crate) fn activate_forwarded(&self, token: Option<ActivationToken>) {
-        let window = {
-            let windows = self.windows.borrow();
-            self.last_active
-                .get()
-                .and_then(|id| windows.get(&id))
-                .or_else(|| windows.values().next())
-                .cloned()
-        };
+        let window = self
+            .last_active
+            .get()
+            .and_then(|id| self.windows.get(id))
+            .or_else(|| self.windows.find(|_| true));
         match window {
-            // Called with the table's borrow released: a window may close
-            // or open another while it comes forward.
+            // Called with the table free: a window may close or open
+            // another while it comes forward.
             Some(window) => contain_owner_callback(|| window.activate_forwarded(token)),
             None => {
                 if let Some(token) = token {
@@ -165,18 +149,14 @@ impl WindowTable {
         }
     }
 
-    /// The windows held now, as a snapshot a window's settle may change
-    /// the table under.
-    pub(super) fn values(&self) -> Vec<Rc<dyn LoopWindow>> {
-        self.windows
-            .borrow()
-            .values()
-            .cloned()
-            .collect::<Vec<Rc<dyn LoopWindow>>>()
+    /// The windows held now, each reached with the table free: settling one
+    /// may open or close others.
+    pub(super) fn walk(&self) -> Walk<'_, dyn LoopWindow> {
+        self.windows.walk()
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.windows.borrow().is_empty()
+        self.windows.is_empty()
     }
 
     pub(super) fn take_emptied(&self) -> bool {

@@ -674,7 +674,8 @@ desktop = ["wayland", "x11"]
 # Linux display server protocols. `wayland` is the native Wayland host and `x11`
 # the native X11 host (`hosts::linux`), and both read the outputs and their
 # refresh rates from the server for the display source (`display::linux`). On
-# other targets the features exist and add nothing.
+# other targets the features exist and add nothing but `serde`, which every
+# application already builds for `flui-protocol`.
 wayland = [
     "dep:wayland-client",
     "dep:wayland-protocols",
@@ -684,6 +685,7 @@ wayland = [
     "dep:wayland-cursor",
     "dep:accesskit_unix",
     "dep:zbus",
+    "dep:serde",
     "dep:futures-util",
 ]
 
@@ -694,6 +696,7 @@ x11 = [
     "dep:xim-ctext",
     "dep:accesskit_unix",
     "dep:zbus",
+    "dep:serde",
     "dep:futures-util",
 ]
 

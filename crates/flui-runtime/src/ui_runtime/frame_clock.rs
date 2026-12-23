@@ -538,10 +538,9 @@ impl UiRuntime {
         }
     }
 
-    /// Records a compositor/platform-delivered frame-request signal — a
-    /// native `RedrawRequested` the platform actually paces (Wayland's
+    /// Records a frame request the platform itself paces (Wayland's
     /// per-surface frame callbacks; see `docs/adr/ADR-0044-driver-loop-hybrid.md`'s
-    /// per-platform table for which backends genuinely deliver one) —
+    /// per-platform table for which backends genuinely deliver one)
     /// against the primary presentation's
     /// [`FrameClock`](flui_scheduler::FrameClock). See
     /// [`FrameClock::record_compositor_tick`](flui_scheduler::FrameClock::record_compositor_tick)

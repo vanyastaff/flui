@@ -30,7 +30,10 @@ use crate::{
             CircleInstance, GlyphInstance, GlyphPageKind, RectInstance, pack_texel_scissor,
         },
     },
-    resources::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
+    resources::{
+        memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
+        uniform_pool::RingBlock,
+    },
 };
 
 /// The most translucent runs one pass reorders. Each run is tested against
@@ -766,7 +769,8 @@ impl super::GpuReplay {
             (None, 0)
         };
         let clip_table_binding = clipped_segment.then(|| {
-            resources.uniform_pool_mut().alloc_clip_table(
+            resources.uniform_pool_mut().alloc_block(
+                RingBlock::ClipTable,
                 segment.clip_table.as_bytes(),
                 &pipelines.clip_table_bind_group_layout,
             )
@@ -931,7 +935,7 @@ impl super::GpuReplay {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_viewport(0.0, 0.0, vp_w as f32, vp_h as f32, 0.0, 1.0);
+        pass.set_viewport((vp_w, vp_h));
         pass.set_scissor(pass_texels);
         pass.set_bind_group(0, &self.viewport_bind_group, &[]);
         pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));

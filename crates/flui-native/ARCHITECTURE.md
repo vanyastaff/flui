@@ -672,7 +672,7 @@ trait depends on `flui-platform` instead.
   says the last one left (AT-SPI's screen-reader state, UIKit's
   assistive-technology status, Android's `AccessibilityManager.isEnabled()`
   turning false), `BridgeShared::deactivate` marks the bridge ended, drops
-  the retained tree under the same lock (a whole tree published after the
+  the tree kept for an activation under the same lock (a whole tree published after the
   end is not kept) and tells the composition root, whatever the bridge's
   state: a root whose listener panicked part way through an activation
   holds what it committed, and only a `false` takes it back. The root drops
@@ -717,18 +717,30 @@ trait depends on `flui-platform` instead.
   `a_deactivation_reaches_a_root_that_half_took_the_activation`,
   `semantics_stop_with_the_last_listener_and_restart_whole` (flui-runtime).
 
-  Every adapter publishes through `BridgeShared::publish`, which retains a
-  whole tree for a late activation and decides what the adapter is handed.
+  Every adapter publishes through `BridgeShared::publish`, which decides what
+  the adapter is handed. The composition root lends each update, and the
+  adapter copies it inside its own factory (`Handed::take`), which AccessKit
+  runs only while an assistive technology is attached. `Holding`, one record
+  under one lock, says what the adapter holds: a fragment is handed on only to
+  an adapter that holds the tree it changes, since AccessKit panics on one that
+  reaches a placeholder. The tree is kept, with the changes published after it,
+  until the adapter asks for one (`Answer`), so a reader that asks once hears the
+  application as it is, also where the platform announces the reader before its
+  first question, as Android does. An adapter that asked holds the tree itself.
+
   AccessKit calls the activation handler while it holds its own state (the
   view's `RefCell` under NSAccessibility, the adapter mutex under AT-SPI) or
   while the bridge has the adapter out for the call (UIA), and the handler
   tells the composition root there; a
   publish the listener makes on that thread, from inside the activation, is
-  therefore retained and not handed on, and the activation answers it. A
+  therefore not handed on, and the activation answers it. A
   publish another thread makes meanwhile reaches the adapter, which
   serializes it. The bridge keeps each activating thread's own depth, so
   activations of one bridge on two threads, ending in either order, never
-  clear or leave each other's marks. Tests: `a_tree_published_from_inside_the_activation_is_its_answer`,
+  clear or leave each other's marks. Tests: `a_fragment_follows_the_tree_it_changes_to_the_adapter`,
+  `a_fragment_offered_to_an_adapter_that_started_over_changes_nothing`,
+  `an_adapter_whose_activation_panicked_still_takes_the_tree`,
+  `a_tree_published_from_inside_the_activation_is_its_answer`,
   `a_publish_on_another_thread_during_the_activation_reaches_the_adapter`,
   `overlapping_activations_on_two_threads_keep_each_others_marks`,
   `a_tree_published_inside_the_activation_answers_it` (UIA on a real window).
@@ -840,14 +852,14 @@ trait depends on `flui-platform` instead.
   (`version::gate::apple::AppleVersion::read`).
 - **The preferences and the lifecycle are feature directories,
   `preferences/` and `lifecycle/` (ADR-0151 §10).**
-  - `preferences`: the model is `read` (the bounded read admission the Android
-    and AppKit sources take) and `locales` (preferred languages from the forms
+  - `preferences`: the model is `read` (the source the Android, AppKit and Web
+    hosts are) and `locales` (preferred languages from the forms
     the systems spell them in); the platform files are `windows` (WinRT and
     Win32, told of changes by the broadcast receiver), `apple::{macos, ios}`,
     `android` (`configuration`, and the rules `contrast` and `text_weight`),
-    `web` (`browser`, and the rule `media`), `linux` (the Settings portal,
-    whose watch names no host type, so the Wayland and X11 hosts both start it) and
-    `headless`.
+    `web` (`browser`, the rule `media`, and `text_scale`), `linux` (the Settings
+    portal and the rule `settings`; its watch names no host type, so the Wayland
+    and X11 hosts both start it) and `headless`.
   - `lifecycle`: the notice channel (`notice`) and the one position of the
     loops that hear the lifecycle themselves; the platform files are `windows`
     (`host_events`, and the rules `messages` and `memory_watch`),
@@ -986,6 +998,14 @@ trait depends on `flui-platform` instead.
     `owner::linux::wayland::LoopWindow` and `owner::linux::x11::LoopWindows`
     (what the Wayland and X11 loops ask of the windows they hold); and
     `owner::headless::TrackedWindows`.
+  - **The windows a desktop loop holds** are an
+    `owner::window_roster::WindowRoster`, by id, on X11, Wayland, Win32 and
+    AppKit alike. A loop asks its windows something on every turn, and what a
+    window does with it may open or close any of them, so a walk borrows the
+    roster only to take its next step: it copies no list, passes over a window
+    that closed meanwhile and leaves one that opened to the next walk
+    (`a_walk_meets_the_windows_open_when_it_began_and_still_open`), and a
+    window drops with the roster free (`a_window_drops_with_the_roster_free`).
   - The Win32 window-thread affinity rules (`owner::hwnd_affinity`) are
     owner machinery: the owner control and the loop apply them as the
     window does; they sit beside the Win32 loop, under `cfg(any(windows,
@@ -1810,9 +1830,10 @@ trait depends on `flui-platform` instead.
     committed (`a_command_acts_on_the_window_as_it_is_now`,
     `a_window_minimized_as_it_hears_its_show_stays_minimized`);
   - the X11 motions of one pointer over one window with nothing between them
-    are one `PointerRun` (`owner::linux::x11`, whose `continued_by` alone
-    says which motions belong together): the drag, the windows' chrome and
-    the text input hear its last, and the input delivers it as one move
+    are heard as one (`owner::linux::x11::Heard`, a slice of the turn's
+    events; `one_pointers_motions` alone says which belong together): the
+    drag, the windows' chrome and the text input hear its last, and the
+    input delivers it as one move
     through the earlier positions, of which a move keeps the latest
     `PointerMove::COALESCED_HISTORY_LIMIT`
     (`a_pointers_motions_fold_into_the_last`,
@@ -2525,7 +2546,7 @@ and writes only what changed between two specs.
   screen reader runs. Until one does, the page holds a 1×1, clipped
   `flui-a11y-placeholder` button labelled "Enable accessibility". Its `click`, or
   Enter or Space on it, puts the host in its place and tells the activation
-  listener, after mirroring the tree retained from before. Nothing
+  listener, after mirroring the tree published before it. Nothing
   deactivates it.
 - **The host is `position: fixed` over the canvas, with `opacity: 0` and `pointer-events:
   none`.** The canvas alone paints, the pointer keeps reaching it and FLUI keeps hit-testing it.
@@ -2837,17 +2858,35 @@ not an actual OS preference change or a rendered native application's update.
 
 ### Native gesture sampling follows public API refresh limits
 
-Browser motion observation and owner delivery follow ADR-0196. One host-owned
-media query invalidates the existing signal; its callback runs on a later
-microtask and remains independent of canvas creation. The public WASM case
-`browser_motion_observations_wake_replace_and_retire_their_owner` covers the
-adapter's initial observation, delivery, replacement and retirement through a
-controlled JS boundary. It is not an actual OS-setting change test.
+The browser is read by the model the AppKit and Android sources are
+(`NoticedPreferences`, below): each media query's `change`, the window's
+`languagechange` and the size of the text-scale probe tell the source, wake the
+owner on a later microtask, and the owner's turn reads everything once. A turn
+with nothing said asks the browser nothing
+(`a_turn_asks_the_browser_only_after_an_event`). The regional formats have no
+event of their own; a reader changes them outside the page, so its return
+(`focus`, `visibilitychange`) is a notice too. No observation depends on a
+canvas.
 
-The same host observation set also reads motion. AppKit samples
-`NSWorkspace::accessibilityDisplayShouldReduceMotion` on its existing owner-lane
-timer. Shutdown and unwinding fence the
-signal before retiring that source. Initial native observations,
+The reader's text scale is no script value either. `preferences::web::text_scale`
+keeps one hidden element beside the page's body, as wide as `font-size: medium`
+and as high as `env(preferred-text-scale)`, and a `ResizeObserver` on it: the
+first is the font size chosen in the browser, the second the system's text scale
+on a phone, and on a page that opted in with
+`<meta name="text-scale" content="scale">` the two together. The page's own font
+sizes move neither, and an element a script removed is put back at the next read
+(`a_pages_own_font_size_is_not_the_readers_text_scale`,
+`a_changed_text_scale_wakes_the_owner`,
+`the_measured_element_survives_the_page_and_leaves_with_the_loop`, in a real
+browser).
+
+The WASM case `browser_motion_observations_wake_replace_and_retire_their_owner`
+covers the source's initial observation, delivery, replacement and retirement
+through a controlled JS boundary. It is not an actual OS-setting change test.
+
+The same host observation set also reads motion. AppKit reads
+`NSWorkspace::accessibilityDisplayShouldReduceMotion`. Shutdown and unwinding
+fence the signal before retiring that source. Initial native observations,
 foreign-thread refusal and reentrant retirement without a user window need a
 macOS main-thread process; local cross-compilation does not establish them.
 
@@ -2871,28 +2910,39 @@ at the cost of that one extra thread. A `zbus` service handler runs on that
 thread too, outside any Tokio runtime. Setting and service-owner subscriptions precede the initial read;
 the accepted snapshot is committed before waking the owner. Initial bootstrap
 waits at most 500ms before the bootstrap (`AppHandler::ready`); unavailable or stalled observations stay
-unknown and can recover later. No D-Bus call runs in the frame path. Successful
-unsigned `org.freedesktop.appearance/reduced-motion` values map 1 to Reduce and
-other values to NoPreference. A missing key permits the GNOME
-`org.gnome.desktop.interface/enable-animations` fallback, and with neither key
-motion is unobserved, as every other key without a value is; failed reads
-preserve the last accepted snapshot. The appearance `accent-color` is an sRGB
-`(ddd)`; a component outside `0..=1` is the portal specification's "unset", which
-clears an accepted accent rather than failing the read. GNOME's
-`overlay-scrolling` gives the scroll-bar visibility (ADR-0359). A key the portal
-answers it lacks keeps what it gave while the same portal answers, and withdraws
-it after `NameOwnerChanged` or on a new connection (`MissingKey`). Settings v1 uses
-its double-variant `Read` reply. The watch never polls. A refresh is retried on
-`READ_RETRIES`' doubling schedule (`flui_platform::Backoff`, counted so it
-runs out), which unrelated notifications cannot postpone,
-after a read that fails in a way that passes by itself (the call timed out, no
-reply, the portal's `Failed`), and after a refresh in which the portal answered
-no setting at all: `xdg-desktop-portal` folds a backend that has not started
-or has gone into `NotFound` for every key, and the backend's return changes no
-owner on the bus and sends no signal. A key missing beside others that answer,
-a portal without the Settings interface and a portal not on the bus
-(`ServiceUnknown`) wait for the next `SettingChanged` or `NameOwnerChanged`,
-each of which refreshes the same observation set and starts the schedule over.
+unknown and can recover later. No D-Bus call runs in the frame path.
+
+One `ReadAll` call reads every observed setting, and its answer is accepted as
+one snapshot, so no turn of the owner sees half a theme change. A
+`SettingChanged` signal is only a reason to read: `xdg-desktop-portal` passes on
+the signals of every backend, and the one that sent it need not be the one whose
+value the portal answers. A read answers every signal queued before it, so a
+change that signals ten settings costs one read as it starts and one as it ends
+(the `theme` case). Where two backends have a namespace the portal lists it
+twice, the preferred backend's first; the first value of a setting wins, as in
+the portal's own `ReadOne` (`second-backend`).
+
+`preferences::linux::settings` says what the values mean. Unsigned
+`org.freedesktop.appearance/reduced-motion` maps 1 to Reduce and other values to
+NoPreference; without it GNOME's `org.gnome.desktop.interface/enable-animations`
+answers, and with neither motion is unobserved, as every setting without a value
+is. The appearance `accent-color` is an sRGB `(ddd)`; a component outside `0..=1`
+is the portal specification's "unset", which clears an accepted accent. GNOME's
+`overlay-scrolling` gives the scroll-bar visibility (ADR-0359). A value of the
+wrong type or outside what a snapshot admits is refused and logged, and the
+setting keeps what it had. A setting the answer lacks keeps its value while the
+same portal answers, and loses it with the first answer after `NameOwnerChanged`
+or on a new connection (`Missing`).
+
+The watch never polls. A read is retried on `READ_RETRIES`' doubling schedule,
+which runs out, after one that fails in a way that passes by itself (the call
+timed out, no reply, the portal's `Failed`), and after an answer with no observed
+setting at all: the portal folds a backend that has not started or has gone into
+no settings, and the backend's return changes no owner on the bus and sends no
+signal. A setting missing beside others that answer, a portal without the
+Settings interface and a portal not on the bus (`ServiceUnknown`) wait for the
+next `SettingChanged` or `NameOwnerChanged`, each of which starts the schedule
+over.
 A session bus that does not answer, or a connection that ends before the portal
 answered on it, is tried again on `CONNECT_RETRIES`' schedule, which only a
 connection the portal answered on starts over, and once it runs out the watch
@@ -2900,14 +2950,13 @@ ends with the observation it has.
 Shutdown fences owner admission before cancelling the task, whose state holds
 no strong owner/source cycle.
 
-The same connection reads `org.freedesktop.appearance/color-scheme`: 1 is dark,
+The same read gives `org.freedesktop.appearance/color-scheme`: 1 is dark,
 everything else (no preference, prefers light, a missing key) light. It is kept
 beside the snapshot, not in it, because brightness is presentation-specific
 (ADR-0172): the owner's wake hands the accepted value to each window, and a
 window with no theme of its own (X11 always, Wayland without an app
 override) publishes it in its window state, a new revision only when it
-changed. One read failing neither discards nor delays the other's accepted
-value.
+changed. The two are accepted together, from one answer of the portal.
 
 The snapshot's `brightness` is the user's theme on every backend, never a
 value the backend chose for its own chrome, and the handler's `state_changed` announces
@@ -2928,7 +2977,7 @@ configuration's night mode on `ConfigChanged`, and the Web listens for
 The process-isolated `linux_preferences` table runs through public
 `X11Platform` owner capabilities with a private session bus. It checks initial
 sampling without a window, live changes, unknown values, unsupported observations,
-GNOME and legacy portal reads, service replacement, failed-read recovery without
+GNOME's keys, two backends, a whole theme change, service replacement, failed-read recovery without
 another notification, foreign-thread refusal and reentrant capture retirement.
 `libtest-mimic` keeps execution on the main thread and supplies the
 Cargo/nextest protocol. These tests execute Linux D-Bus and the X11 host, but do not change a desktop's
@@ -2977,17 +3026,19 @@ installation that fails or stops short reaches the owner once as
 long-press timeout is read from its secure setting, since `ViewConfiguration`'s
 copy can still be old when the observer fires.
 
-The Android and AppKit sources are one model, `preferences::read::NoticedPreferences`
+The Android, AppKit and Web sources are one model, `preferences::read::NoticedPreferences`
 (ADR-0378), over what each system supplies (`SystemReads`: the read, the clock,
 and `Retrying`, a timer while the application is active on AppKit, the loop's
-deadline on Android). The application's turn reads the source on every wake; the
+deadline on Android, the next notice in the browser, whose read has no way to
+fail). The application's turn reads the source on every wake; the
 source asks the system only when a notice came since its latest answer or a
 retry is due, and otherwise returns that answer. The Android loop decides which
 notices read in `poll::LoopReads::hear` (`ConfigChanged` and a view report read
 at once, `Start` at the next turn; `ConfigChanged` and `Start` tell the source
 first, and `JavaView::settings_changed` tells it as the view reports, before the
-owner wakes); each AppKit observer runs `notice_handler`, which notices and
-wakes the owner. A value counts as accepted only when the application confirms
+owner wakes); each AppKit observer runs `notice_handler` and each browser event
+`notice_and_wake`, which notice and wake the owner. A value counts as accepted
+only when the application confirms
 its delivery (`Platform::preferences_delivered`, which `refresh_preferences_with`
 calls after `update_preferences` succeeds; required on every host position and
 source, an explicit no-op where nothing waits), and only for the latest read's
@@ -3291,7 +3342,7 @@ the expiring step of `wayland_clipboard`'s `the_selection_crosses_between_client
 registration, command and teardown they take runs on the thread that created
 them, and none of them carries a thread check or a cross-thread fallback of its
 own. What crosses a thread crosses by its type: the owner signal's wake and
-`OwnerPost` (posting back from a transfer worker to the owner-local `OleTransfer`), the frame and delivery
+`OwnerPost` (a message to the owner window while it exists), the frame and delivery
 posts a window makes to itself, the surface target, the pacer of a modal loop.
 
 - **Storage.** A window's handler lives in its `WindowDelivery`, an
@@ -4611,11 +4662,12 @@ callback or native call. Initial dimensions are the native client dimensions,
 and setters do not overwrite a synchronous native observation with their
 requested outer dimensions. Minimization keeps the last non-minimized size.
 
-`WM_DESTROY` clears userdata and retires its context ledger before removing the
-matching window identity from tracking. The removed owning Arc is dropped outside
-the registry mutex. Consequently its destructor cannot recursively destroy the
-in-flight native window, and an old wrapper cannot remove a reused HWND's newer
-registry entry. Weak context references do not alter the wrapper's final-state
+`WM_DESTROY` clears userdata and retires its context ledger before the window
+leaves the set by its id (`window::windows::set::WindowSet::remove`). The removed
+owning `Rc` is dropped with nothing borrowed.
+Consequently its destructor cannot recursively destroy the
+in-flight native window, and an old wrapper cannot remove the window a reused
+HWND names now. Weak context references do not alter the wrapper's final-state
 owner count or introduce another cycle. WNDPROC callback failures retain the
 existing fail-stop policy; this does not claim recoverable native unwinding.
 
@@ -5793,9 +5845,25 @@ the order (`the_first_event_after_open_reaches_the_handler`,
 `capability_change_is_ordered_with_input`,
 `input_raised_from_input_is_delivered_after_it`) and the panic
 (`a_panic_on_the_snapshot_is_resumed`); `window_handler_obligation_table`
-pins each method's obligation on the delivery itself. Presence changes reach a window from the headless device handle and the
-Wayland seats' registry; the native Win32, AppKit, UIKit, Android and web
-backends report their initial table without presence changes yet.
+pins each method's obligation on the delivery itself.
+
+Which devices are present is read, never sent: a host gives its `WindowDelivery`
+a reader over its `DeviceRegistry` (`WindowDelivery::read_devices_through`), and
+the delivery compares what it reads with what the handler was last told after
+each pointer event but a cancel, so a change is told right behind the event that
+brought it. A device that came or went while a reading was decoded is an event
+of every window that shares the registry (`input::assembly::is_device_change`):
+X11 and Wayland have one registry for a connection, Android one for the
+activity, headless one for the platform and Win32 one for each window. A device counts as
+every kind it was read as, so an Android tablet's one digitizer is touch and
+pen. X11 and Wayland list their devices at open, Win32 its digitizers and
+touchpads (`GetPointerDevices`), and Android learns of a device from its first
+event; AppKit, UIKit and DOM readings name no device, so nothing is present
+there ([gaps](../../docs/gaps.md#pointer-and-keyboard-gaps)). The rows
+`the_devices_present_follow_the_events_of_their_registry` and
+`the_last_capabilities_heard_are_the_current_ones` of
+`window_handler_obligation_table` pin the order, and
+`a_device_a_gesture_brings_is_every_windows` the windows.
 
 ### Every backend's haptics table is a pure function
 
@@ -6004,7 +6072,7 @@ registers an `IDropTarget` with `RegisterDragDrop` as it is created (after its
 text services, so OLE needs the apartment `OleInitialize` entered, not a bare
 `CoInitializeEx`) and revokes it in `WM_DESTROY`, leaving a drag still over it
 first. A drag entering a window mints an offer in the transfer's table, keeps
-the drag's `IDataObject` in a `RefCell` on the owner thread for lazy fetches until the target
+the drag's data object for lazy fetches until the target
 concludes the drop or the drag leaves, and answers `DragEnter`/`DragOver` from
 the feedback the window cached, narrowed to one permitted action. The drop's
 action is that cached answer; a refused drop leaves instead. Formats map one to
@@ -6015,6 +6083,35 @@ a format per session. The mapping, the byte layouts, the effect mapping and the
 drop source's decision are the platform file's pure module,
 `drag::windows::crossing`, checked on every host; the COM side is the rest of
 `drag::windows`, its COM objects in `drag::windows::com`.
+
+The data object of a drag from another application is a proxy whose calls that
+application's thread answers when it likes, so the owner thread fetches nothing
+through one (`drag::windows::foreign`). The offer keeps the object by its entry
+in the process's global interface table, a number any thread turns into a proxy
+of its own; an agile reference (`RoGetAgileReference`) would do as well and
+needs a COM pointer shared between threads. Each fetch runs on a thread of the
+multithreaded apartment under the places and deadlines of `drag::reads`
+([below](#another-applications-content-is-read-off-the-owner-thread-its-size-first)),
+decodes there, asks again a source that refuses the call as busy, and is
+cancelled with `CoCancelCall` once nobody waits for it. What the drag offers is
+still read on the owner thread as it enters: the source is inside its
+`DoDragDrop` then, whose loop answers. An object the owner thread serves itself
+(FLUI's own drag: no proxy, `foreign::is_foreign`) is fetched as it is asked
+for, since a fetch from another thread would come back to it.
+
+A source may take its data back once `DoDragDrop` returns, which is when the
+target's `Drop` does. A source that serves longer says so
+(`IDataObjectAsyncCapability`, `GetAsyncMode`): `Drop` starts an operation and
+returns, and the operation ends, with the drop's effect, on a thread of its own
+once the target concluded the drop and the last read let go of the object. For
+any other source `Drop` waits for the requests made from inside its event, at
+most `reads::READ_TIMEOUT`, in `CoWaitForMultipleHandles` with the thread's
+messages dispatched and under the owner window's modal pacing (next), so windows
+keep drawing; a request made later is served as long as the source still
+answers. `drag::windows::foreign::tests` run both kinds of source from a thread
+of their own, and `a_drop_waits_for_the_data_another_thread_serves` the drop on
+a real window; a source in another process is owed
+([gaps](../../docs/gaps.md#no-native-drag-and-drop)).
 
 A window's drag source starts the session the runtime asks for, but not inside
 the call. The host calls it once its outermost runtime callback ends, which is
@@ -6271,18 +6368,11 @@ platform's one `DragTransport`: drags over the view mint offers from their
 feedback. `FluiView` holds a taken drop's `ClipData` and URI permissions under the offer's key
 (`drag::android::drops::java_key`) until the target concludes it, and a request reads one
 representation from it under its limits (`clip::delivered`): text, HTML and the URI list on the
-requesting thread, a URI's bytes on a thread of their own, at most `drops::MAX_READS` at once,
-answered `SourceGone` when the offer retires first and `TimedOut` `drops::READ_TIMEOUT` after it
-was asked for, its wait for a place included (a waiting request times out where it waits), when
-the view cancels the open and closes the stream (`cancelDropRead`, on a cancel worker of the
-transport's, so neither the owner thread nor the watch waits on it) and the read keeps its place
-until its thread ends; at most `drops::MAX_WAITING` wait, and past them a request is `Busy`. A
-thread that cannot start answers what it was for (`drops::settle`): without the watch the waiting
-requests and running reads answer `SourceGone` and none starts with no deadline, a read with no
-thread answers `SourceGone`, and a cancel worker that cannot start is tried again by the watch every
-`drops::CANCEL_RETRY`. The view lets go of a refused drop at once,
-and of every held one when it leaves the window. Requests are completed, and reading threads
-started, with the drops unlocked (`drops::After`).
+requesting thread, a URI's bytes on a thread of their own under the places and deadlines of
+`drag::reads` ([below](#another-applications-content-is-read-off-the-owner-thread-its-size-first)).
+A read nobody waits for is stopped by cancelling the open and closing the stream
+(`cancelDropRead`). The view lets go of a refused drop at once,
+and of every held one when it leaves the window.
 `drag::android::AndroidDragSource` serves the whole clip at the start (`clip_parts`) and maps
 `ACTION_DRAG_ENDED` to `OsDragEnd` (`source_end`). Without the view, or below API 24, the
 window reports no drag source and `outgoing_drag()` `Unavailable`.
@@ -6418,6 +6508,20 @@ reads such content:
   same value, and a test holds them equal). A read then copies the text three times, each within
   the limit and at most two at once: the UTF-8 array Java encodes (`FluiView.utf8`), the bytes JNI
   copies out of it, and the shared text the answer holds.
+- **A drop's reads have places and deadlines.** On Android and Windows each read of a drop another
+  application serves runs on a thread of its own, at most `reads::MAX_READS` at once
+  (`host::MAX_PROVIDER_READS`) and `reads::MAX_WAITING` waiting, past which a request is `Busy`
+  (`drag::reads`, with no OS call, so every host checks it; the host names what a read calls and how
+  one is stopped, `ReadSource`). A request is answered `SourceGone` when its offer retires first and
+  `TimedOut` `reads::READ_TIMEOUT` after it was asked for, its wait for a place included (a waiting
+  request times out where it waits). Its read is then stopped by a cancel worker, so neither the
+  owner thread nor the watch over the deadlines waits on the source, and keeps its place until its
+  thread is out of the source: a source that never answers holds four threads. A thread that cannot
+  start answers what it was for (`reads::settle`): without the watch the waiting requests and running
+  reads answer `SourceGone` and none starts with no deadline, a read with no thread answers
+  `SourceGone`, and a cancel worker that cannot start is tried again by the watch every
+  `reads::CANCEL_RETRY`. Requests are completed, and threads started, with the reads unlocked
+  (`reads::After`).
 - **Size first, then a read that stops.** A dropped URI's bytes are read on a thread of their own
   (above); the size the provider states (`AssetFileDescriptor.getLength`, the file's size when it
   states none) is asked before anything is read and one past the request's limit is refused, and

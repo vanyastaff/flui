@@ -968,7 +968,7 @@ impl X11Pointers {
     }
 
     /// What `motions`, one pointer's run over the window `surface`
-    /// (the loop's `PointerRun`: one device and source, nothing between
+    /// (the loop's `Heard`: one device and source, nothing between
     /// them, oldest first), deliver there: one move at the last position,
     /// which carries the earlier ones as the positions it passed through,
     /// so a burst costs its window one move. A motion that carries

@@ -2682,9 +2682,9 @@ impl GestureArena {
     }
 
     /// The earliest event time any live member's armed deadline will fire
-    /// at, if any (ADR-0207 §2) — the wake counterpart of
+    /// at, if any (ADR-0207 §2): the wake counterpart of
     /// [`has_pending_deadlines`](Self::has_pending_deadlines). A caller
-    /// computing a `ControlFlow::WaitUntil` target reads this instead of the
+    /// answering when its loop wakes next reads this instead of the
     /// boolean so a fully idle-but-armed presentation (nothing dirty, no
     /// running animation) still wakes at the right instant to resolve the
     /// deadline, rather than only lazily on the next unrelated event. Same

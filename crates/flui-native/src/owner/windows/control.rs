@@ -53,8 +53,8 @@ use windows::{
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClassNameW,
             GetWindowLongPtrW, GetWindowThreadProcessId, HWND_MESSAGE, PostMessageW,
-            PostQuitMessage, RegisterClassW, SetWindowLongPtrW, WINDOW_EX_STYLE, WINDOW_STYLE,
-            WM_APP, WM_NCDESTROY, WNDCLASSW,
+            PostQuitMessage, RegisterClassW, SendMessageW, SetWindowLongPtrW, WINDOW_EX_STYLE,
+            WINDOW_STYLE, WM_APP, WM_NCDESTROY, WNDCLASSW,
         },
     },
     core::{PCWSTR, w},
@@ -80,7 +80,7 @@ pub(crate) struct OwnerControlContext {
     signal: Arc<OwnerSignal>,
     app_hooks: Rc<RefCell<super::AppHooks>>,
     turn: Rc<OwnerTurnSlot>,
-    frames: Rc<FrameCount>,
+    frames: FrameCount,
     preferences: Rc<dyn OwnerPreferences>,
     /// The hidden top-level window that hears the system's broadcasts and
     /// tells the host's subscribers. Declared after the preference source,
@@ -169,6 +169,20 @@ impl OwnerPost {
         unsafe { PostMessageW(Some(HWND(raw as *mut _)), message, WPARAM(0), LPARAM(0)) }.is_ok()
     }
 
+    /// Send `message`, with no parameters, to the owner window from its own
+    /// thread, and return once the window has answered it; nothing once the
+    /// window is closed.
+    pub(crate) fn send(&self, message: u32) {
+        // The lock is not held over the window's procedure, which may close
+        // the window; only this thread does, so it is live until then.
+        let Some(raw) = *self.address.lock() else {
+            return;
+        };
+        // SAFETY: the address names the live owner window of this thread; the
+        // message carries no pointer.
+        unsafe { SendMessageW(HWND(raw as *mut _), message, None, None) };
+    }
+
     /// The owner window, while it is open.
     #[cfg(test)]
     pub(crate) fn hwnd(&self) -> Option<HWND> {
@@ -229,7 +243,7 @@ pub(crate) struct OwnerShares {
     /// Where the owner-turn callback waits between turns.
     pub(crate) turn: Rc<OwnerTurnSlot>,
     /// Frame callbacks dispatched by every window this platform opens.
-    pub(crate) frames: Rc<FrameCount>,
+    pub(crate) frames: FrameCount,
     /// The system preference source the host's table built.
     pub(crate) preferences: Rc<dyn OwnerPreferences>,
     /// The lifecycle the host's table built: the system events the receiver
@@ -499,13 +513,13 @@ impl OwnerControl {
         })?;
         let owner_hooks: Rc<[Rc<dyn OwnerMessages>]> = owner_hooks.into();
         let queue_knock = modal_loops.wake().clone();
-        let frames = Rc::new(FrameCount::default());
+        let frames = FrameCount::default();
         let context = Box::new(OwnerControlContext {
             identity,
             signal: Arc::clone(&signal),
             app_hooks: Rc::clone(&app_hooks),
             turn: Rc::new(OwnerTurnSlot::default()),
-            frames: Rc::clone(&frames),
+            frames: frames.clone(),
             preferences,
             broadcasts,
             lifecycle,
@@ -675,7 +689,7 @@ impl OwnerGate {
                 Ok(OwnerShares {
                     app_hooks: Rc::clone(&context.app_hooks),
                     turn: Rc::clone(&context.turn),
-                    frames: Rc::clone(&context.frames),
+                    frames: context.frames.clone(),
                     preferences: Rc::clone(&context.preferences),
                     lifecycle: Rc::clone(&context.lifecycle),
                     window_hooks: Rc::clone(&context.window_hooks),

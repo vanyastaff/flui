@@ -551,9 +551,8 @@ impl DrawOp {
                     })
                     .reduce(|acc, r| acc.union(&r))
             }
-            // The laid-out box the recorder measured, not the ink extent of
-            // the glyphs — the `Offset.zero & size` box a paragraph render
-            // object reports. A text op that contributed nothing here would
+            // The box of the lines the recorder laid out, not the ink extent
+            // of the glyphs. A text op that contributed nothing here would
             // silently drop visible text from every bounds computation built
             // on this.
             // A shadow's box is the paragraph's at the shadow's offset.

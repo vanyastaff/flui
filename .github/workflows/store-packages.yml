@@ -13,10 +13,14 @@ name: Store packages
 #               installs them; the scenario presses Increment and reads the
 #               new count. From 2027-02-01 Google Play refuses an update that
 #               does not support such a device.
+#   ios-archive: `flui build ios --release --ipa` of the same counter with an
+#               icon. The archive holds what App Store Connect reads before
+#               anything else: a device build, its icon in an asset catalog,
+#               the SDK that made it. It is unsigned, so nothing installs it.
 #
-# The scenario is `a_release_bundle_runs_on_a_device_with_16_kb_pages` in
-# crates/flui-cli/tests/cli_live_package.rs. What needs a store account (an
-# upload, a review) is not here: no runner holds one.
+# The scenarios are crates/flui-cli/tests/cli_live_package.rs. What needs a
+# store account (a distribution certificate, an upload, a review) is not here:
+# no runner holds one.
 #
 # No build cache, for the reason nightly-platforms.yml gives. A red run on main
 # keeps the "Store packages are red on main" issue open, and a green one closes it.
@@ -31,6 +35,10 @@ on:
       - "crates/flui-cli/tests/cli_live_package.rs"
       - "crates/flui-cli/src/build/android.rs"
       - "crates/flui-cli/src/build/android_*.rs"
+      - "crates/flui-cli/src/build/app_icon.rs"
+      - "crates/flui-cli/src/build/apple_icon.rs"
+      - "crates/flui-cli/src/build/ios_*.rs"
+      - "crates/flui-cli/src/build/ipa.rs"
 
 permissions:
   contents: read
@@ -116,9 +124,37 @@ jobs:
           disable-animations: true
           script: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=cli_live_package::a_release_bundle_runs_on_a_device_with_16_kb_pages)" || { timeout 60 adb logcat -d -b crash; exit 1; }
 
+  ios-archive:
+    name: iOS archive
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9
+
+      - name: cargo fetch (the scenario's app builds offline)
+        run: cargo fetch --locked
+
+      - name: The archive of a release
+        env:
+          FLUI_CLI_LIVE_IPA: "1"
+        run: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=cli_live_package::an_ios_release_is_archived_with_what_app_store_connect_reads)"
+
   report:
     name: report
-    needs: [app-bundle]
+    needs: [app-bundle, ios-archive]
     if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-26.04
     permissions:

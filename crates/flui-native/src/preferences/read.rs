@@ -1,12 +1,13 @@
-//! How the AppKit and Android preference sources read the system and wake
-//! their owner: told, never polled (ADR-0378).
+//! How the AppKit, Android and Web preference sources read the system and
+//! wake their owner: told, never polled (ADR-0378).
 //!
-//! [`NoticedPreferences`] is the one model both sources are. What differs per
-//! system sits behind [`SystemReads`]: the read itself, the clock, and how a
-//! failed read is retried ([`Retrying`]). A change reaches the source as a
+//! [`NoticedPreferences`] is the one model the three sources are. What differs
+//! per system sits behind [`SystemReads`]: the read itself, the clock, and how
+//! a failed read is retried ([`Retrying`]). A change reaches the source as a
 //! notice (an AppKit notification through
-//! [`NoticedPreferences::notice_handler`]; `FluiView`'s report, a configuration
-//! change or `Start` through the Android loop, which calls
+//! [`NoticedPreferences::notice_handler`]; a browser event through
+//! [`NoticedPreferences::notice_and_wake`]; `FluiView`'s report, a
+//! configuration change or `Start` through the Android loop, which calls
 //! [`NoticedPreferences::notice`] and reads), and the owner's application turn
 //! reads it and delivers it.
 //!
@@ -82,6 +83,13 @@ pub(crate) enum Retrying<'a> {
         expect(dead_code, reason = "only AppKit retries on a timer")
     )]
     OnTimer(&'a dyn RetryTimer),
+    /// Nothing retries: the next notice lets a read run. For a system whose
+    /// read has no way to fail (the browser).
+    #[cfg_attr(
+        not(any(target_arch = "wasm32", test)),
+        expect(dead_code, reason = "only the browser's read cannot fail")
+    )]
+    AtNextNotice,
 }
 
 /// The timer a [`Retrying::OnTimer`] system retries on.
@@ -155,25 +163,34 @@ impl<S: SystemReads> NoticedPreferences<S> {
                 let delay = deadline.saturating_duration_since(self.system.now());
                 timer.arm(delay, self.signal.clone());
             }
-            Retrying::OnTimer(_) => self.admission.await_notice(),
+            Retrying::OnTimer(_) | Retrying::AtNextNotice => self.admission.await_notice(),
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_arch = "wasm32", test))]
+impl<S: SystemReads> NoticedPreferences<S> {
+    /// [`notice`](Self::notice), then wake the owner, whose turn reads: what a
+    /// change event runs on a host whose loop is told nothing else of it.
+    pub(crate) fn notice_and_wake(&self) {
+        self.notice();
+        if let Some(signal) = self.signal.upgrade() {
+            // A failed post leaves the wake owed in the signal.
+            let _ = signal.wake();
         }
     }
 }
 
 #[cfg(any(target_os = "macos", test))]
 impl<S: SystemReads + Send + Sync + 'static> NoticedPreferences<S> {
-    /// What a change notification runs, on any thread: [`notice`](Self::notice),
-    /// then wake the owner, whose turn reads. It holds the source weakly, so
-    /// a notification that outlives the source does nothing.
+    /// What a change notification runs, on any thread:
+    /// [`notice_and_wake`](Self::notice_and_wake). It holds the source weakly,
+    /// so a notification that outlives the source does nothing.
     pub(crate) fn notice_handler(self: &Arc<Self>) -> impl Fn() + Send + Sync + 'static {
         let source = Arc::downgrade(self);
         move || {
             if let Some(source) = source.upgrade() {
-                source.notice();
-                if let Some(signal) = source.signal.upgrade() {
-                    // A failed post leaves the wake owed in the signal.
-                    let _ = signal.wake();
-                }
+                source.notice_and_wake();
             }
         }
     }

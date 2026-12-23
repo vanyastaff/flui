@@ -63,7 +63,7 @@ impl PresentationState {
             owner.set_semantics_update_callback(Rc::new(
                 move |update: &flui_semantics::TreeUpdate| {
                     if let Some(bridge) = publish_bridge.upgrade() {
-                        bridge.publish(update.clone());
+                        bridge.publish(update);
                     }
                 },
             ));

@@ -95,6 +95,14 @@ pub fn text_context_shapings(text: &TextContext) -> u64 {
     text.shaped
 }
 
+/// How many times `text` has broken text it had shaped into lines again: for a
+/// width outside the ones found to leave the lines as they are, and once more
+/// for each box its alignment places the lines by.
+#[must_use]
+pub fn text_context_rebreaks(text: &TextContext) -> u64 {
+    text.rebroken
+}
+
 /// Whether `fonts` was fed from a host scan: built by
 /// [`FontCollection::with_host_fonts`], or a [`HostFontFeed`] on it has
 /// finished. A composition root's tests use it to show the collection its

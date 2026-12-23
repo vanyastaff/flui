@@ -6,6 +6,8 @@ pub(crate) mod cargo_config;
 pub(crate) mod cargo_messages;
 /// Environment variable resolution and validation
 pub(crate) mod environment;
+/// A PNG file the project gives a package, and what its header states
+pub(crate) mod png;
 /// Process execution utilities
 pub(crate) mod process;
 /// Escaping values interpolated into XML files

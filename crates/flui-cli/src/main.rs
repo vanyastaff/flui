@@ -57,6 +57,7 @@ mod config;
 mod declarations;
 mod dependency_skills;
 mod error;
+mod output_lines;
 mod proc;
 mod runner;
 mod serve;
@@ -334,6 +335,10 @@ enum Commands {
         /// Windows: package the application as MSIX, its identity from flui.toml
         #[arg(long)]
         msix: bool,
+
+        /// iOS: also make the archive (.ipa) App Store Connect and TestFlight take
+        #[arg(long)]
+        ipa: bool,
 
         /// Android: also make an app bundle (.aab), the form Google Play takes,
         /// signed with the APK's key
@@ -968,6 +973,7 @@ fn main() {
             simulator,
             dry_run,
             msix,
+            ipa,
             aab,
             abis,
         } => commands::build::execute(
@@ -980,6 +986,7 @@ fn main() {
                 unit,
                 dry_run,
                 msix,
+                ipa,
                 aab,
                 abis,
             },

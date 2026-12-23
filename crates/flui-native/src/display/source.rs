@@ -138,36 +138,13 @@ pub(crate) struct DisplaySource {
     /// Set from any thread when the displays may differ from `last`; cleared
     /// before a sample reads the OS, so an invalidation that lands during the
     /// read survives it.
-    #[cfg(any(
-        windows,
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android",
-        target_arch = "wasm32",
-        test
-    ))]
+    #[cfg(any(native_loop, test))]
     stale: std::sync::atomic::AtomicBool,
-    #[cfg(any(
-        windows,
-        wayland_host,
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android",
-        test
-    ))]
+    #[cfg(any(misses_displays, test))]
     misses: CrossThreadMutex<MissLedger>,
 }
 
-#[cfg(any(
-    windows,
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(native_loop, test))]
 impl crate::owner::notices::StaleOnWake for DisplaySource {
     fn mark_stale(&self) {
         self.invalidate();
@@ -185,24 +162,9 @@ impl DisplaySource {
         Self {
             registry: DisplayRegistry::new(),
             last: CrossThreadMutex::new(DisplaySnapshot::empty()),
-            #[cfg(any(
-                windows,
-                target_os = "linux",
-                target_os = "macos",
-                target_os = "ios",
-                target_os = "android",
-                target_arch = "wasm32",
-                test
-            ))]
+            #[cfg(any(native_loop, test))]
             stale: std::sync::atomic::AtomicBool::new(true),
-            #[cfg(any(
-                windows,
-                wayland_host,
-                target_os = "macos",
-                target_os = "ios",
-                target_os = "android",
-                test
-            ))]
+            #[cfg(any(misses_displays, test))]
             misses: CrossThreadMutex::new(MissLedger::default()),
         }
     }
@@ -243,29 +205,13 @@ impl DisplaySource {
     /// window procedure, a notification block or a foreign thread may call it
     /// at any point; the next `snapshot_with` samples
     /// again.
-    #[cfg(any(
-        windows,
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android",
-        target_arch = "wasm32",
-        test
-    ))]
+    #[cfg(any(native_loop, test))]
     pub(crate) fn invalidate(&self) {
         self.stale.store(true, std::sync::atomic::Ordering::Release);
     }
 
     /// The last published snapshot, without reading the OS.
-    #[cfg(any(
-        windows,
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android",
-        target_arch = "wasm32",
-        test
-    ))]
+    #[cfg(any(native_loop, test))]
     pub(crate) fn published(&self) -> DisplaySnapshot {
         self.last.lock().clone()
     }
@@ -303,15 +249,7 @@ impl DisplaySource {
     ///
     /// # Errors
     /// As `snapshot_with`.
-    #[cfg(any(
-        windows,
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android",
-        target_arch = "wasm32",
-        test
-    ))]
+    #[cfg(any(native_loop, test))]
     pub(crate) fn snapshot_with_aux<T>(
         &self,
         sample: impl FnOnce() -> Result<(Vec<DisplayDescription>, T), PlatformError>,
@@ -321,7 +259,9 @@ impl DisplaySource {
         if !self.stale.load(Ordering::Acquire) {
             return Ok(self.published());
         }
-        self.stale.store(false, Ordering::Release);
+        // Not a plain store: one could reach the other threads after the
+        // sample was read, and undo an invalidation that came between.
+        self.stale.swap(false, Ordering::AcqRel);
         let published = sample().and_then(|(displays, aux)| {
             let snapshot = self.publish(displays)?;
             commit(aux);
@@ -349,14 +289,7 @@ impl DisplaySource {
     /// it passes the call that asks for an owner turn, so the sample the miss
     /// owes is not left waiting; a backend with OS change notifications that
     /// already wake the owner uses `note_miss`.
-    #[cfg(any(
-        windows,
-        wayland_host,
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android",
-        test
-    ))]
+    #[cfg(any(misses_displays, test))]
     pub(crate) fn note_miss_with(&self, handle: u64, wake: impl FnOnce()) {
         let revision = self.last.lock().revision().get();
         let first = self.misses.lock().first_miss(handle, revision);
@@ -371,28 +304,14 @@ impl DisplaySource {
 /// windows on displays the snapshot omits ask for one fresh sample per handle
 /// and revision rather than one per owner wake, however many such displays
 /// there are.
-#[cfg(any(
-    windows,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    test
-))]
+#[cfg(any(misses_displays, test))]
 #[derive(Debug, Default)]
 struct MissLedger {
     revision: u64,
     missed: Vec<u64>,
 }
 
-#[cfg(any(
-    windows,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    test
-))]
+#[cfg(any(misses_displays, test))]
 impl MissLedger {
     /// Whether this miss is the first of `handle` in snapshot `revision`.
     fn first_miss(&mut self, handle: u64, revision: u64) -> bool {

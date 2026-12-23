@@ -471,7 +471,7 @@ impl LoopControl {
             return;
         }
         let owner = self.owner(main);
-        if !owner.windows.borrow().is_empty() {
+        if !owner.windows.is_empty() {
             return;
         }
         // The handler may open a window, request another turn, or quit: it is
@@ -485,7 +485,7 @@ impl LoopControl {
                 "the application's exit policy",
             )
             .ends_loop(true);
-        if allowed && owner.requests.get().running() && owner.windows.borrow().is_empty() {
+        if allowed && owner.requests.get().running() && owner.windows.is_empty() {
             self.quit(main);
         }
     }
@@ -511,13 +511,13 @@ impl LoopControl {
         self.close_signal(main);
         let owner = self.owner(main);
         // No queued cleanup: these resources must be released while main is alive.
-        let windows: Vec<Rc<dyn crate::HostWindow>> =
-            owner.windows.borrow().values().cloned().collect();
-        for window in &windows {
-            cleanup_step(|| crate::host_window::delivery_of(window.as_ref()).clear());
+        // Each handle goes inside its step: it may be the last one of a
+        // window its handler closed.
+        for window in owner.windows.walk() {
+            cleanup_step(move || crate::host_window::delivery_of(window.as_ref()).clear());
         }
-        for window in &windows {
-            cleanup_step(|| {
+        for window in owner.windows.walk() {
+            cleanup_step(move || {
                 // An AppKit window always takes a close; the one failure left
                 // is a window already closed, which is what quitting wants.
                 if let Err(refusal) =
@@ -527,14 +527,7 @@ impl LoopControl {
                 }
             });
         }
-        let remaining: Vec<Rc<dyn crate::HostWindow>> = owner
-            .windows
-            .borrow_mut()
-            .drain()
-            .map(|(_, window)| window)
-            .collect();
-        cleanup_step(|| drop(remaining));
-        cleanup_step(|| drop(windows));
+        cleanup_step(|| drop(owner.windows.take_all()));
         owner
             .app
             .quit_requested()

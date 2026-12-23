@@ -1,13 +1,17 @@
 //! The web host's system preferences: what the browser's media queries,
-//! `navigator.languages` and `Intl` report, owned by the host rather than its
-//! canvas.
+//! `navigator.languages`, `Intl` and the page's own text scale report, owned
+//! by the host rather than its canvas.
 //!
-//! - `browser`: the queries and listeners, and the source the loop keeps
-//!   (`WebPreferences`);
+//! - `browser`: the reads and the events that say something changed, and the
+//!   source the loop keeps (`WebPreferences`);
 //! - [`media`]: which media features the host observes, and what their
-//!   matches mean.
+//!   matches mean;
+//! - `text_scale`: where a page finds the reader's text scale.
 //!
-//! The rule module reads no browser object, so every host checks it.
+//! The rules in the last two read no browser object, so every host checks
+//! them.
+
+mod text_scale;
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) use browser::WebPreferences;
@@ -18,10 +22,16 @@ mod browser {
     //! than its canvas.
     //!
     //! Media queries report motion and contrast, `navigator.languages` the
-    //! preferred locales, and `Intl` the hour cycle and first weekday the
-    //! browser formats with. Each query's `change` and the window's
-    //! `languagechange` only wake the owner, which then samples every
-    //! observation again.
+    //! preferred locales, `Intl` the hour cycle and first weekday the browser
+    //! formats with, and the text-scale probe the reader's text scale.
+    //!
+    //! The source is the one the AppKit and Android hosts are
+    //! ([`NoticedPreferences`]): each query's `change`, the window's
+    //! `languagechange` and the probe's size say that something changed, and
+    //! the owner's next turn reads everything once. A turn with nothing said
+    //! asks the browser nothing. The regional formats have no event of their
+    //! own; a reader changes them outside the page, so they are read again as
+    //! the reader comes back to it (`focus`, `visibilitychange`).
     //!
     //! The CSS system colour `AccentColor` is not read as the accent: a
     //! browser that resists fingerprinting resolves it to a fixed colour,
@@ -29,41 +39,38 @@ mod browser {
     //! accent until a run in each browser shows which resolve it truthfully
     //! (ADR-0359 §3).
 
-    use std::sync::{
-        Arc, Weak,
-        atomic::{AtomicBool, Ordering},
-    };
+    use std::rc::{Rc, Weak};
+    use std::sync::Arc;
 
     use flui_platform::{HourCycle, RegionalFormats, SystemPreferences, Weekday};
     use js_sys::{Array, Intl, Object, Reflect};
-    use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-    use web_sys::{Event, EventTarget, MediaQueryList, Window};
+    use wasm_bindgen::{JsCast, JsValue};
+    use web_sys::{EventTarget, MediaQueryList, Window};
 
     use super::media::{MediaFeature, MediaMatches};
+    use super::text_scale;
     use crate::{
-        PlatformError, owner::signal::OwnerSignal, owner::sources::SystemPreferenceSource,
-        preferences::locales as preferred_locales, preferences::regional,
+        PlatformError,
+        owner::signal::OwnerSignal,
+        owner::sources::SystemPreferenceSource,
+        owner::web::listener::Listener,
+        preferences::locales as preferred_locales,
+        preferences::read::{NoticedPreferences, Retrying, SystemReads},
+        preferences::regional,
     };
 
-    const LANGUAGE_CHANGE: &str = "languagechange";
-    const CHANGE: &str = "change";
-
-    /// What a sample reads, cloned out of the host so no borrow of it is held
-    /// while the browser answers.
-    #[derive(Clone)]
-    pub(super) struct Sampler {
+    /// The browser's side of the source.
+    struct BrowserReads {
         window: Window,
         queries: Vec<(MediaFeature, MediaQueryList)>,
-        active: Arc<AtomicBool>,
+        /// `None` in a window without a document.
+        text_scale: Option<text_scale::Probe>,
     }
 
-    impl Sampler {
-        /// Every observation the browser reports now.
-        ///
-        /// # Errors
-        /// Refuses once the source has closed, including during the sample.
-        pub(super) fn sample(&self) -> Result<SystemPreferences, PlatformError> {
-            self.ensure_active("browser preference source is closed")?;
+    impl SystemReads for BrowserReads {
+        /// Every observation the browser reports now. It has an answer to each
+        /// question asked here, so the read does not fail.
+        fn read(&self) -> Result<SystemPreferences, PlatformError> {
             let matches = MediaMatches::from_fn(|feature| {
                 self.queries
                     .iter()
@@ -79,7 +86,6 @@ mod browser {
             if tags.is_empty() {
                 tags.extend(navigator.language());
             }
-            self.ensure_active("browser preference source closed during sampling")?;
             let mut preferences = SystemPreferences::default();
             if let Some(motion) = matches.motion() {
                 preferences = preferences.with_motion(motion);
@@ -90,33 +96,22 @@ mod browser {
             if let Some(locales) = preferred_locales::from_language_tags(tags) {
                 preferences = preferences.with_locales(locales);
             }
-            if let Some(scale) = root_text_scale(&self.window) {
-                preferences = preferences
-                    .clone()
-                    .with_text_scale(scale)
-                    .unwrap_or(preferences);
+            // One outside what a snapshot admits is no observation.
+            if let Some(scale) = self.text_scale.as_ref().and_then(text_scale::Probe::scale)
+                && let Ok(scaled) = preferences.clone().with_text_scale(scale)
+            {
+                preferences = scaled;
             }
             Ok(preferences.with_regional(regional_formats()))
         }
 
-        fn ensure_active(&self, message: &'static str) -> Result<(), PlatformError> {
-            if self.active.load(Ordering::Acquire) {
-                Ok(())
-            } else {
-                Err(PlatformError::Preferences {
-                    message: message.into(),
-                })
-            }
+        fn now(&self) -> web_time::Instant {
+            web_time::Instant::now()
         }
-    }
 
-    /// Read the browser's root `font-size` (`<html>`) divided by the 16 px CSS
-    /// default so user font-size preferences reach `SystemPreferences::text_scale`.
-    fn root_text_scale(window: &Window) -> Option<f64> {
-        let root = window.document()?.document_element()?;
-        let style = window.get_computed_style(&root).ok()??;
-        let font_size = style.get_property_value("font-size").ok()?;
-        super::media::parse_root_font_size_scale(&font_size)
+        fn retrying(&self) -> Retrying<'_> {
+            Retrying::AtNextNotice
+        }
     }
 
     /// The hour cycle of the browser's default time format and its default
@@ -161,14 +156,20 @@ mod browser {
         regional::iso_weekday(info.first_day())
     }
 
+    /// The browser's source, and what it listens to while it lives.
     pub(crate) struct WebPreferences {
-        sampler: Sampler,
-        callback: Option<Closure<dyn FnMut(Event)>>,
-        /// Each target and event the callback is registered for, in order.
-        registered: Vec<(EventTarget, &'static str)>,
+        source: Rc<NoticedPreferences<BrowserReads>>,
+        _listeners: Vec<Listener>,
     }
 
     impl WebPreferences {
+        /// Observe the page's window, waking the owner behind `signal` when
+        /// the browser says that something changed.
+        ///
+        /// # Errors
+        /// [`PlatformError::Preferences`] where there is no window, or the
+        /// browser refuses a query or a listener: a source that could not
+        /// hear of a change is none.
         pub(crate) fn try_new(signal: &Arc<OwnerSignal>) -> Result<Self, PlatformError> {
             let window = web_sys::window().ok_or_else(|| PlatformError::Preferences {
                 message: "browser preference observation requires a Window".into(),
@@ -185,91 +186,71 @@ mod browser {
                     queries.push((feature, query));
                 }
             }
-            let active = Arc::new(AtomicBool::new(true));
-            let callback_active = Arc::clone(&active);
-            let signal: Weak<OwnerSignal> = Arc::downgrade(signal);
-            let callback = Closure::new(move |_: Event| {
-                if callback_active.load(Ordering::Acquire)
-                    && let Some(signal) = signal.upgrade()
-                {
-                    let _ = signal.wake();
-                }
-            });
-            // Own every registration as soon as it succeeds: if a later one fails,
-            // Drop closes admission and removes the earlier ones.
-            let mut preferences = Self {
-                sampler: Sampler {
-                    window,
-                    queries,
-                    active,
-                },
-                callback: Some(callback),
-                registered: Vec::with_capacity(MediaFeature::ALL.len() + 1),
-            };
-            let targets: Vec<(EventTarget, &'static str)> = preferences
-                .sampler
-                .queries
-                .iter()
-                .map(|(_, query)| (EventTarget::from(query.clone()), CHANGE))
-                .chain([(
-                    EventTarget::from(preferences.sampler.window.clone()),
-                    LANGUAGE_CHANGE,
-                )])
-                .collect();
-            for (target, event) in targets {
-                let callback = preferences
-                    .callback
-                    .as_ref()
-                    .expect("BUG: the callback lives until Drop");
-                target
-                    .add_event_listener_with_callback(event, callback.as_ref().unchecked_ref())
-                    .map_err(|error| PlatformError::Preferences {
-                        message: format!("{event} observer registration failed: {error:?}"),
-                    })?;
-                preferences.registered.push((target, event));
+            let mut targets: Vec<(EventTarget, &'static str)> = vec![
+                (window.clone().into(), "languagechange"),
+                (window.clone().into(), "focus"),
+            ];
+            if let Some(document) = window.document() {
+                targets.push((document.into(), "visibilitychange"));
             }
-            Ok(preferences)
+            targets.extend(
+                queries
+                    .iter()
+                    .map(|(_, query)| (EventTarget::from(query.clone()), "change")),
+            );
+            let source = Rc::new_cyclic(|source| {
+                let text_scale = text_scale::Probe::attach(&window, notice(source));
+                NoticedPreferences::new(
+                    BrowserReads {
+                        window,
+                        queries,
+                        text_scale,
+                    },
+                    signal,
+                )
+            });
+            let listeners = targets
+                .into_iter()
+                .map(|(target, event)| {
+                    let notice = notice(&Rc::downgrade(&source));
+                    Listener::add(&target, event, move |_| notice()).map_err(|error| {
+                        PlatformError::Preferences {
+                            message: format!("{event} observer registration failed: {error:?}"),
+                        }
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Self {
+                source,
+                _listeners: listeners,
+            })
+        }
+    }
+
+    /// What an event says to `source`: something changed. An event that
+    /// outlives the source, its listener's removal refused, says it to nobody.
+    fn notice(source: &Weak<NoticedPreferences<BrowserReads>>) -> impl Fn() + 'static {
+        let source = Weak::clone(source);
+        move || {
+            if let Some(source) = source.upgrade() {
+                source.notice_and_wake();
+            }
         }
     }
 
     impl SystemPreferenceSource for WebPreferences {
         fn sample(&self) -> Result<SystemPreferences, PlatformError> {
-            self.sampler.sample()
+            self.source.sample()
         }
 
-        /// The browser's queries answer every read; nothing waits for a
-        /// delivery.
-        fn delivered(&self, _: &SystemPreferences) {}
+        fn delivered(&self, values: &SystemPreferences) {
+            self.source.delivered(values);
+        }
     }
 
     impl std::fmt::Debug for WebPreferences {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.debug_struct("WebPreferences").finish_non_exhaustive()
-        }
-    }
-
-    impl Drop for WebPreferences {
-        fn drop(&mut self) {
-            self.sampler.active.store(false, Ordering::Release);
-            let Some(callback) = self.callback.take() else {
-                return;
-            };
-            let mut failed = false;
-            for (target, event) in self.registered.drain(..) {
-                if let Err(error) = target
-                    .remove_event_listener_with_callback(event, callback.as_ref().unchecked_ref())
-                {
-                    failed = true;
-                    crate::owner::panic_boundary::contain_owner_callback(|| {
-                        tracing::warn!(?error, event, "browser preference observer removal failed");
-                    });
-                }
-            }
-            if failed {
-                // Keep the JS trampoline valid for a registration that survived.
-                // Its capture is inert and cannot deliver to a replacement host.
-                callback.forget();
-            }
         }
     }
 }
@@ -361,19 +342,6 @@ pub(crate) mod media {
         }
     }
 
-    /// Parse a computed CSS `font-size` pixel string (e.g. `"20px"`) into a
-    /// text scale factor relative to the 16 px browser default.
-    pub(super) fn parse_root_font_size_scale(css_value: &str) -> Option<f64> {
-        const DEFAULT_ROOT_PX: f64 = 16.0;
-        let px_str = css_value.trim().strip_suffix("px")?.trim();
-        let px: f64 = px_str.parse().ok()?;
-        if !px.is_finite() || px <= 0.0 {
-            return None;
-        }
-        let scale = px / DEFAULT_ROOT_PX;
-        (1.0 / 64.0..=64.0).contains(&scale).then_some(scale)
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -426,17 +394,6 @@ pub(crate) mod media {
             }
         }
 
-        fn root_font_size_parses_to_text_scale() {
-            assert_eq!(parse_root_font_size_scale("16px"), Some(1.0));
-            assert_eq!(parse_root_font_size_scale("20px"), Some(1.25));
-            assert_eq!(parse_root_font_size_scale(" 24px "), Some(1.5));
-            assert_eq!(parse_root_font_size_scale("12px"), Some(0.75));
-            assert_eq!(parse_root_font_size_scale("0px"), None);
-            assert_eq!(parse_root_font_size_scale("-16px"), None);
-            assert_eq!(parse_root_font_size_scale("1rem"), None);
-            assert_eq!(parse_root_font_size_scale("NaNpx"), None);
-        }
-
         #[test]
         fn browser_media_contract() {
             crate::table_test::run_table(
@@ -451,10 +408,6 @@ pub(crate) mod media {
                         unsupported_features_are_unobserved,
                     ),
                     ("each_known_value_maps_once", each_known_value_maps_once),
-                    (
-                        "root_font_size_parses_to_text_scale",
-                        root_font_size_parses_to_text_scale,
-                    ),
                 ],
             );
         }

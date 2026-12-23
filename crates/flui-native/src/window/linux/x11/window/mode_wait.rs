@@ -46,7 +46,7 @@ impl X11Windows {
     /// Each window whose wait for a mode change ended by `now` reads itself
     /// again at the turn's read, though no event marked it.
     pub(super) fn mark_waits_over(&self, now: Instant) {
-        for window in self.table.borrow().windows.values() {
+        for window in self.roster.walk() {
             if window
                 .cell
                 .mode_deadline()
@@ -59,11 +59,9 @@ impl X11Windows {
 
     /// The earliest instant a window stops waiting for a mode change.
     pub(super) fn earliest_mode_deadline(&self) -> Option<Instant> {
-        let table = self.table.borrow();
-        let waits = table
-            .windows
-            .values()
-            .filter_map(|window| window.cell.mode_deadline());
-        waits.min()
+        self.roster
+            .walk()
+            .filter_map(|window| window.cell.mode_deadline())
+            .min()
     }
 }

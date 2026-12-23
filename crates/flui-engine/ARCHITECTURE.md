@@ -475,6 +475,12 @@ of the ledger with a target:
   textures the oldest draws used first; a texture the current draw used is never dropped, an
   atlas entry gives its slot back to its page, and a page goes with its last entry.
 
+- **One recency list.** The path cache, the glyph atlas's pages, the recording cache and its
+  candidates each order their entries in a `resources::recency::RecencyList`: a use, an eviction
+  and a removal by place are O(1). A free buffer of the buffer pool needs no list: a bucket's
+  buffers are taken from the front, so the last free one is the least recently used
+  (`eviction_takes_the_least_recently_used_free_buffer_first`).
+
 ## Recording and replay
 
 ### The record/replay boundary
@@ -932,6 +938,13 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   iterator for the normal and advanced routes
   (`warm_path_recording_has_no_per_draw_vertex_allocation`,
   `cached_paths_reconstruct_colour_and_transform`).
+- **A full path cache keeps a scene larger than itself.** An insert at the entry count takes the
+  least recently used entry's place only when neither this draw nor the one before it used that
+  entry. Otherwise every entry is in use: the path draws from its own tessellation and is not kept,
+  so a scene of more paths than the cache holds hits on all it holds instead of on none
+  (`a_scene_larger_than_the_cache_keeps_hitting_on_what_it_holds`,
+  `a_new_scene_takes_the_entries_the_old_one_left`). Draws of several windows each advance the
+  tick, so windows that overflow the cache only together still evict each other's paths.
 - **Dashes follow contours.** `DashCut::cut` splits curves at the dash's ends so lyon strokes the
   curve itself at the stroke's tolerance in one call: a closed contour includes its closing edge,
   each contour restarts the pattern at `phase`, a zero-length dash draws a dot under a round or

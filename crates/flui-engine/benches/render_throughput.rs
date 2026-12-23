@@ -291,7 +291,7 @@ fn alloc_micro(c: &mut Criterion) {
         let paint = Paint::default();
         let key = cache.key(&path, &paint, 1.0);
         let indices: Vec<u32> = (1_u32..127).flat_map(|i| [0, i, i + 1]).collect();
-        cache.insert(&key, points, indices);
+        cache.insert(&key, &points, &indices);
 
         group.bench_function("path_cache_warm_hit", |b| {
             b.iter(|| {

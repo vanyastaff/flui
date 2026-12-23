@@ -108,7 +108,7 @@ built from all of it, a preference of its own; until one exists, `accent_color` 
 
 ### §5 Delivery
 
-Each source follows ADR-0172's rules. Every value of a snapshot is read alone: a getter that
+Each source follows ADR-0172's rules. Every value of a snapshot stands alone: a getter that
 fails keeps the value accepted before it and owes a retry, and the others stand. A read that
 fails or leaves a value unread is retried on a bounded schedule of `flui_platform::Backoff`
 pauses (`Retries`: Windows 0.1 to 3.2 s, six retries; the Linux watch 1 to 16 s, five), then not
@@ -121,7 +121,7 @@ animation events, and its broadcast receiver hears `WM_DWMCOLORIZATIONCOLORCHANG
 distributed `AppleInterfaceThemeChangedNotification` (a switch between light and dark), beside
 the accessibility display options it already observes; the paging default posts nothing and is
 read again when the application is active again, as the double-click interval is. The Linux
-watch reads the two keys with the others. A key the portal answers it does not have keeps its
+watch reads the two settings with the others, all in one call. A setting the answer lacks keeps its
 value while the same portal answers, and withdraws it once the portal changed hands or the watch
 connected anew: the backend answering now is the one to believe (for GNOME's `clock-format`, the
 environment's hour cycle stands again).
@@ -166,10 +166,9 @@ runtime) and `scroll_bars: ScrollBarPreferences`, with the field-scoped readers
   `failed_reads_retry_on_a_doubling_schedule_and_stop`,
   `an_unreadable_value_keeps_the_others_and_owes_a_retry` and `every_settings_event_is_observed`
   in `native_preference_read_recovery`.
-- Linux: `the_portal_accent_is_a_colour_in_range_and_unset_outside_it`,
-  `overlay_scrolling_is_scroll_bars_that_show_while_scrolling`,
-  `a_missing_key_withdraws_its_field_only_after_the_portal_changed_hands`, and the stand-in portal
-  cases `accent-color`, `overlay-scrolling` and `accent-withdrawn` of `linux_preferences`.
+- Linux: `the_portals_settings` (an accent in range, "unset" outside it, scroll bars that show while
+  scrolling, a setting the answer lacks before and after the portal changed hands), and the stand-in
+  portal cases `accent-color`, `overlay-scrolling` and `accent-withdrawn` of `linux_preferences`.
 - The schedule: `a_retry_schedule_doubles_and_runs_out`, `the_watchs_retries_are_bounded`.
 - Recordings: `preference_rows_keep_their_json_spelling`,
   `every_vocabulary_variant_round_trips_through_the_recording_dto`,

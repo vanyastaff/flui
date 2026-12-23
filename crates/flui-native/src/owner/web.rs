@@ -575,7 +575,7 @@ pub struct WebLoop {
     running: Rc<Cell<bool>>,
     /// Issues the id of every window the page opens, never one twice: a
     /// window opened after the first retired is another window.
-    pub(crate) window_ids: RefCell<WindowIdMint>,
+    pub(crate) window_ids: WindowIdMint,
     /// The page's open window: the callbacks the RAF loop dispatches frames
     /// to. Set when `open_window` creates the single browser window, taken
     /// when it retires.
@@ -754,7 +754,7 @@ impl WebLoop {
         Ok(Self {
             key,
             running: Rc::default(),
-            window_ids: RefCell::new(WindowIdMint::new()),
+            window_ids: WindowIdMint::new(),
             window: Rc::default(),
             clipboard: H::clipboard(),
             app: Rc::new(AppDelivery::new()),
@@ -892,7 +892,7 @@ impl WebLoop {
         WindowDelivery::counting_frames(
             handler,
             self.input.availability(),
-            self.frame_count.counter(),
+            self.frame_count.clone(),
         )
         .after_each_run(move || {
             if let Some(owner) = PageLoop::of(&state) {

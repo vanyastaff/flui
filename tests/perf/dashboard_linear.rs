@@ -54,12 +54,12 @@ const MATCHES_NO_ORDER: &str = "q";
 /// Elements a sort of the table builds again, the same at every size: the
 /// table, its header and its card, the row that leaves the mouse and the one
 /// that comes under it, and no other row. One more row built adds 28.
-const SORT_REBUILDS: u64 = 111;
+const SORT_REBUILDS: u64 = 95;
 
 /// Elements a resize builds again, the same at every size: the scaffold and
 /// what reads the window's size, and no row or card. One row built adds 28,
 /// one card 12.
-const RESIZE_REBUILDS: u64 = 628;
+const RESIZE_REBUILDS: u64 = 625;
 const MESSAGES_RESIZE_REBUILDS: u64 = 600;
 
 /// The settled dashboard over `rows` orders in its 1280×800 window, the mouse

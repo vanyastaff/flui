@@ -7,9 +7,13 @@ use std::sync::Arc;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Offset;
 use flui_painting::styling::Color;
-use flui_painting::testing::text_context_shapings;
+use flui_painting::testing::{text_context_rebreaks, text_context_shapings};
 use flui_painting::typography::{InlineSpan, TextAlign, TextSpan, TextStyle};
 use flui_painting::{Canvas, DrawOp, FontCollection, ShapedParagraph, TextContext, TextPainter};
+use proptest::collection::vec;
+use proptest::prelude::{ProptestConfig, any, prop_assert_eq};
+use proptest::sample::select;
+use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
 
 const WIDE: f64 = 320.0;
 const NARROW: f64 = 96.0;
@@ -198,6 +202,388 @@ pub(crate) fn a_layout_broken_again_lays_out_what_a_fresh_one_does() {
             );
         }
     }
+}
+
+/// A letter set back over the two before it, so the text comes back to where its
+/// first line could end already: two places to end a line at one advance, with a
+/// wider one between them.
+fn set_back() -> TextSpan {
+    let sized = TextStyle::new().with_font_size(128.0);
+    let mut letter = painter(TextSpan::new("n").with_style(sized.clone()));
+    letter
+        .layout(&mut TextContext::new(&fonts()), 0.0, WIDE)
+        .expect("lays out");
+    let back = -2.0 * letter.line_metrics()[0].width;
+    TextSpan::new("n\u{200b}n")
+        .with_style(sized.clone())
+        .with_child(TextSpan::new("n").with_style(sized.with_letter_spacing(back)))
+        .with_child(TextSpan::new("\u{200b}nnnn"))
+}
+
+/// Text whose line edges change when a line ends there: kerned capitals,
+/// ligatures, words wider than the line, letters set closer together and closer
+/// than they are wide, a hanging run of spaces, and lines that end at hard breaks.
+fn edge_cases() -> Vec<(&'static str, TextSpan)> {
+    let sized = |size| TextStyle::new().with_font_size(size);
+    vec![
+        ("prose", TextSpan::new(PROSE)),
+        (
+            "kerned",
+            TextSpan::new("AVATAR WAVE To Ty. VAVAVAVA Te, LT AVOW Yo. Wa").with_style(sized(24.0)),
+        ),
+        (
+            "ligatures",
+            TextSpan::new("office affine fluffy waffle efficient shuffling")
+                .with_style(sized(20.0)),
+        ),
+        (
+            "a word wider than the line",
+            TextSpan::new("on Donaudampfschifffahrtsgesellschaftskapitänsmütze off"),
+        ),
+        (
+            "close letters",
+            TextSpan::new(PROSE).with_style(TextStyle::new().with_letter_spacing(-0.5)),
+        ),
+        ("a letter set back", set_back()),
+        (
+            "a letter wider than the line",
+            TextSpan::new("m\u{ad}-m").with_style(sized(160.0)),
+        ),
+        (
+            "tight letters",
+            TextSpan::new("little letters will still fill a line. ".repeat(6))
+                .with_style(TextStyle::new().with_letter_spacing(-4.0)),
+        ),
+        (
+            "spaces and hard breaks",
+            TextSpan::new("two  spaces   three    then\n\na short line\r\nand a long one again "),
+        ),
+        ("rich", rich()),
+    ]
+}
+
+/// The widths a drag from `NARROW` to `WIDE` and back lays a painter out at,
+/// `step` apart.
+fn dragged(step: f64) -> impl Iterator<Item = f64> {
+    let steps = ((WIDE - NARROW) / step) as u32;
+    let out = (0..=steps).map(move |at| NARROW + f64::from(at) * step);
+    out.clone()
+        .chain(out.rev().map(move |width| width - step / 2.0))
+}
+
+/// Dragged a pixel at a time, a paragraph is broken again at most twice for
+/// each time a line ends elsewhere or measures another width, and not once per
+/// width. Text with a letter set back by more than its width, or wider than the
+/// line, may be broken at every width, since the width of its line does not tell
+/// where the line ends. Centred text is broken once more at every width, to be
+/// placed in its box.
+pub(crate) fn a_dragged_paragraph_is_broken_about_when_its_lines_move() {
+    let aligned = |align| edge_cases().into_iter().map(move |case| (align, case));
+    for (align, (name, text)) in aligned(TextAlign::Start).chain(aligned(TextAlign::Center)) {
+        let mut ctx = TextContext::new(&fonts());
+        let mut painter = painter(text).with_text_align(align);
+        painter.layout(&mut ctx, 0.0, NARROW).expect("lays out");
+        let ends = |painter: &TextPainter| {
+            painter
+                .line_metrics()
+                .iter()
+                .map(|line| (line.start_index, line.end_index, line.width.to_bits()))
+                .collect::<Vec<_>>()
+        };
+        let (mut widths, mut moves, mut before) = (0, 0, ends(&painter));
+        let start = text_context_rebreaks(&ctx);
+        for width in dragged(1.0) {
+            painter.layout(&mut ctx, width, width).expect("lays out");
+            widths += 1;
+            let now = ends(&painter);
+            moves += u64::from(now != before);
+            before = now;
+        }
+        let rebreaks = text_context_rebreaks(&ctx) - start;
+        assert!(moves > 1, "{name}: the drag moves its lines");
+        let most = match name {
+            "tight letters" | "a letter set back" | "a letter wider than the line" => widths,
+            _ => 2 * moves + 4,
+        };
+        let placed = if align == TextAlign::Center {
+            widths
+        } else {
+            0
+        };
+        assert!(
+            (placed + moves..=placed + most).contains(&rebreaks),
+            "{name}, {align:?}: {rebreaks} breakings for {moves} moves over {widths} widths"
+        );
+    }
+}
+
+/// A paragraph dragged through many widths lays out at each what a painter
+/// laid out at that width alone does, wherever the lines were broken last.
+pub(crate) fn a_dragged_layout_lays_out_what_a_fresh_one_does() {
+    let aligned = [
+        (TextAlign::Start, TextDirection::Ltr),
+        (TextAlign::Center, TextDirection::Ltr),
+        (TextAlign::Justify, TextDirection::Ltr),
+        (TextAlign::Start, TextDirection::Rtl),
+    ];
+    for (name, text) in edge_cases() {
+        for (align, direction) in aligned {
+            let set = || {
+                painter(text.clone())
+                    .with_text_align(align)
+                    .with_text_direction(direction)
+            };
+            let text_len = text.to_plain_text().len();
+            let fonts = fonts();
+            let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
+            let mut moved = set();
+            for (at, width) in dragged(5.5).enumerate() {
+                // A box as wide as the line, then one that shrinks to it.
+                let min_width = if at % 3 == 0 { 0.0 } else { width };
+                moved.layout(&mut ctx, min_width, width).expect("lays out");
+                let mut fresh = set();
+                fresh
+                    .layout(&mut fresh_ctx, min_width, width)
+                    .expect("lays out");
+                assert_eq!(
+                    everything(&moved, &mut ctx, text_len),
+                    everything(&fresh, &mut fresh_ctx, text_len),
+                    "{name}, {align:?} {direction:?}, at {width}"
+                );
+            }
+        }
+    }
+}
+
+/// Text whose lines all fit wraps, or is cut, where a fresh layout's does as its
+/// box narrows, and is whole again where a fresh one is as it widens. The width of a line does not tell where: letters set closer
+/// than they are wide reach past the end of the line they add up to, and an
+/// ellipsis widens the line it ends.
+pub(crate) fn a_text_that_fits_moves_where_a_fresh_one_does() {
+    let spaced = |text: &str, letters, words| {
+        let style = TextStyle::new()
+            .with_letter_spacing(letters)
+            .with_word_spacing(words);
+        painter(TextSpan::new(text).with_style(style))
+    };
+    let cases: [(&str, &dyn Fn() -> TextPainter); 4] = [
+        ("a label", &|| spaced("We will", 0.0, 0.0)),
+        ("tight letters", &|| spaced("We will", -4.0, 0.0)),
+        ("tight words", &|| spaced("Hello i", 0.0, -20.0)),
+        ("a cut line", &|| {
+            painter(TextSpan::new("a long first line\nb"))
+                .with_max_lines(Some(1))
+                .with_ellipsis(Some("…".to_owned()))
+        }),
+    ];
+    for (name, set) in cases {
+        for align in [TextAlign::Start, TextAlign::Center] {
+            let set = || set().with_text_align(align);
+            let text_len = set().text().expect("a text").to_plain_text().len();
+            let fonts = fonts();
+            let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
+            let mut dragged = set();
+            dragged.layout(&mut ctx, 0.0, WIDE).expect("lays out");
+            let mut lines = Vec::new();
+            let narrower = (0..300).map(|at| 160.0 - f64::from(at) * 0.5);
+            for width in narrower.clone().chain(narrower.rev()) {
+                let mut jumped = set();
+                jumped.layout(&mut ctx, 0.0, WIDE).expect("lays out");
+                let mut fresh = set();
+                fresh.layout(&mut fresh_ctx, 0.0, width).expect("lays out");
+                let fresh = everything(&fresh, &mut fresh_ctx, text_len);
+                for moved in [&mut dragged, &mut jumped] {
+                    moved.layout(&mut ctx, 0.0, width).expect("lays out");
+                    assert_eq!(
+                        everything(moved, &mut ctx, text_len),
+                        fresh,
+                        "{name}, {align:?}, at {width}"
+                    );
+                }
+                lines.push((dragged.line_metrics().len(), dragged.size().width.to_bits()));
+            }
+            lines.dedup();
+            assert!(lines.len() > 1, "{name}: a narrower width moves its lines");
+        }
+    }
+}
+
+/// Any text dragged through any widths lays out at each what a painter laid out
+/// at that width alone does: words, zero-width and hanging spaces, hard breaks,
+/// combining marks and right-to-left letters, in spans spaced apart, close and
+/// back over each other.
+pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
+    let piece = select(vec![
+        "n",
+        "ill",
+        "AV",
+        "To.",
+        "waffle",
+        "a long word",
+        " ",
+        "  ",
+        "\u{200b}",
+        "\u{ad}",
+        "\n",
+        "-",
+        "e\u{301}",
+        " \u{301}",
+        "\u{5e9}\u{5dc}",
+    ]);
+    let span = (
+        vec(piece, 1..9),
+        select(vec![10.0, 16.0, 32.0]),
+        select(vec![0.0, -0.5, -3.0, -8.0, 2.0]),
+        select(vec![0.0, 0.0, -10.0]),
+    );
+    let setting = (
+        select(vec![TextAlign::Start, TextAlign::Center]),
+        select(vec![TextDirection::Ltr, TextDirection::Rtl]),
+        select(vec![None, Some(2)]),
+    );
+    let drag = (
+        select(vec![1.0, -1.0, 0.25, -0.25, 7.0, -7.0, 60.0, -60.0]),
+        1..12_u32,
+        any::<bool>(),
+    );
+    let case = (vec(span, 1..4), setting, 0.0..200.0_f64, vec(drag, 1..6));
+    let config = ProptestConfig {
+        cases: 100,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    };
+    // The same cases in every run: a rare one is not another change's failure.
+    let mut runner =
+        TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+    let fonts = fonts();
+    let run = runner.run(
+        &case,
+        |(spans, (align, direction, max_lines), start, drags)| {
+            let text = spans.into_iter().fold(
+                TextSpan::new(""),
+                |text, (pieces, size, letters, words)| {
+                    let style = TextStyle::new()
+                        .with_font_size(size)
+                        .with_letter_spacing(letters)
+                        .with_word_spacing(words);
+                    text.with_child(TextSpan::new(pieces.concat()).with_style(style))
+                },
+            );
+            let set = || {
+                painter(text.clone())
+                    .with_text_align(align)
+                    .with_text_direction(direction)
+                    .with_max_lines(max_lines)
+            };
+            let text_len = text.to_plain_text().len();
+            let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
+            let (mut moved, mut width) = (set(), start);
+            for (step, times, tight) in drags {
+                for _ in 0..times {
+                    width = f64::max(width + step, 0.0);
+                    let min_width = if tight { width } else { 0.0 };
+                    moved.layout(&mut ctx, min_width, width).expect("lays out");
+                    let mut fresh = set();
+                    fresh
+                        .layout(&mut fresh_ctx, min_width, width)
+                        .expect("lays out");
+                    prop_assert_eq!(
+                        everything(&moved, &mut ctx, text_len),
+                        everything(&fresh, &mut fresh_ctx, text_len),
+                        "at {}",
+                        width
+                    );
+                }
+            }
+            Ok(())
+        },
+    );
+    run.unwrap_or_else(|failure| panic!("{failure}"));
+}
+
+/// A space that ends the text hangs past the width by as much of it as does
+/// not fit, so the paragraph grows with the width while its line ends in one
+/// place.
+pub(crate) fn a_space_at_the_end_is_measured_at_every_width() {
+    let set = || painter(TextSpan::new("a label that ends in a space "));
+    let fonts = fonts();
+    let mut ctx = TextContext::new(&fonts);
+    let mut fresh_ctx = TextContext::new(&fonts);
+    let mut moved = set();
+    let mut sizes = Vec::new();
+    for width in dragged(1.0) {
+        moved.layout(&mut ctx, 0.0, width).expect("lays out");
+        let mut fresh = set();
+        fresh.layout(&mut fresh_ctx, 0.0, width).expect("lays out");
+        assert_eq!(moved.size(), fresh.size(), "at {width}");
+        let one_line = moved.line_metrics().len() == 1;
+        sizes.extend(one_line.then(|| moved.width()));
+    }
+    sizes.dedup();
+    assert!(
+        sizes.len() > 3,
+        "the space hangs by several widths: {sizes:?}"
+    );
+}
+
+/// A width that moves no line of left-aligned text keeps what it was painted
+/// as, the painter's own or one it shares with the rows of the same text: a
+/// wider one always, a narrower one once a breaking found how far it can go.
+/// Centred text is painted again in its new place.
+pub(crate) fn a_width_that_moves_no_line_keeps_the_painting() {
+    let mut ctx = TextContext::new(&fonts());
+    let mut rows: Vec<TextPainter> = (0..4).map(|_| painter(TextSpan::new("A label"))).collect();
+    let mut lay_out = |row: &mut TextPainter, width: f64| {
+        row.layout(&mut ctx, width, width).expect("lays out");
+        painted(row)
+    };
+    let first: Vec<_> = rows.iter_mut().map(|row| lay_out(row, WIDE)).collect();
+    assert!(!Arc::ptr_eq(&first[0], &first[3]), "the first is its own");
+    assert!(
+        Arc::ptr_eq(&first[2], &first[3]),
+        "the later ones share one"
+    );
+    let mut kept_at = |widths: &[f64], painted: &[Arc<ShapedParagraph>]| {
+        for &width in widths {
+            for (row, painted) in rows.iter_mut().zip(painted) {
+                assert!(Arc::ptr_eq(&lay_out(row, width), painted), "at {width}");
+                assert_eq!(row.width(), width);
+            }
+        }
+        rows.iter_mut()
+            .map(|row| lay_out(row, WIDE - 1.0))
+            .collect::<Vec<_>>()
+    };
+    let barely = first[0].size().width + 1.0;
+    let narrower = kept_at(&[WIDE + 10.0, WIDE], &first);
+    kept_at(&[NARROW, barely, WIDE + 10.0], &narrower);
+
+    let mut centred = painter(TextSpan::new("A label")).with_text_align(TextAlign::Center);
+    let first = lay_out(&mut centred, WIDE);
+    let moved = lay_out(&mut centred, WIDE + 10.0);
+    assert_eq!(
+        moved.size().width,
+        WIDE + 10.0,
+        "centred text fills its box"
+    );
+    let x = |paragraph: &ShapedParagraph| {
+        let run = paragraph.runs().next().expect("a run");
+        run.glyphs()[0].x
+    };
+    assert!((x(&moved) - x(&first) - 5.0).abs() < 0.01, "half of 10 px");
+}
+
+/// A line past the limit is not painted, so it widens neither the paragraph
+/// nor what it is painted as.
+pub(crate) fn a_line_past_the_limit_widens_nothing() {
+    let mut ctx = TextContext::new(&fonts());
+    let mut short = painter(TextSpan::new("short"));
+    let mut cut = painter(TextSpan::new("short\na line that is longer")).with_max_lines(Some(1));
+    for painter in [&mut short, &mut cut] {
+        painter.layout(&mut ctx, 0.0, WIDE).expect("lays out");
+    }
+    assert_eq!(cut.size(), short.size());
+    assert_eq!(painted(&cut).size(), painted(&short).size());
 }
 
 /// A recolour kept on the layout is kept when the layout is broken again:

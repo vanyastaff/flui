@@ -189,7 +189,7 @@ impl WindowContext {
                 let removed = self
                     .windows
                     .upgrade()
-                    .and_then(|windows| windows.remove(hwnd, self.identity));
+                    .and_then(|windows| windows.remove(self.window_id));
                 removed.as_ref().is_some_and(|(_, empty)| *empty)
             })
             .unwrap_or(false);

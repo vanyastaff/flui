@@ -46,8 +46,8 @@ impl SingleCoverage {
     /// `Depth16Unorm` (`1..=65_535`, ADR-0481 §2).
     pub(crate) const MAX_STEPS_PER_PASS: usize = u16::MAX as usize;
 
-    /// Depth value for a 1-based monotonic `step` (`1..=65_535`) passed to
-    /// `RenderPass::set_viewport(..., z, z)` (ADR-0481 §2).
+    /// Depth value for a 1-based monotonic `step` (`1..=65_535`), both ends of
+    /// the viewport's depth range (ADR-0481 §2).
     #[inline]
     pub(crate) fn depth_for_step(step: u16) -> f32 {
         debug_assert!(step >= 1, "single-coverage depth steps are 1-based");
