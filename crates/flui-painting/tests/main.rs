@@ -353,6 +353,8 @@ mod image_placement;
 mod image_profile;
 #[path = "ktx2_decode.rs"]
 mod ktx2_decode;
+#[path = "long_text.rs"]
+mod long_text;
 #[path = "support/painting_warnings.rs"]
 mod painting_warnings;
 #[path = "parley_metrics_oracle.rs"]
@@ -1894,6 +1896,97 @@ fn hue_lerp_takes_the_shorter_arc() {
             (
                 "overshoot_holds_a_borrowed_hue_and_clamps_every_channel",
                 hue_lerp::overshoot_holds_a_borrowed_hue_and_clamps_every_channel,
+            ),
+        ],
+    );
+}
+
+/// A text laid out in blocks answers what it answers as one paragraph (ADR-0492).
+#[test]
+fn long_text_contract() {
+    use long_text as lt;
+    run_cases(
+        "long_text",
+        &[
+            (
+                "a_long_text_answers_as_one_paragraph_does",
+                lt::a_long_text_answers_as_one_paragraph_does,
+            ),
+            (
+                "an_edited_text_is_the_text_laid_out_afresh",
+                lt::an_edited_text_is_the_text_laid_out_afresh,
+            ),
+            (
+                "an_edit_shapes_only_the_blocks_it_touches",
+                lt::an_edit_shapes_only_the_blocks_it_touches,
+            ),
+            (
+                "typing_on_and_on_stays_in_a_block_or_two",
+                lt::typing_on_and_on_stays_in_a_block_or_two,
+            ),
+            (
+                "an_edit_at_an_end_or_a_cut_is_laid_out_afresh",
+                lt::an_edit_at_an_end_or_a_cut_is_laid_out_afresh,
+            ),
+            (
+                "blocks_that_fit_in_one_become_one",
+                lt::blocks_that_fit_in_one_become_one,
+            ),
+            (
+                "a_block_is_laid_out_into_the_buffers_of_one_that_went",
+                lt::a_block_is_laid_out_into_the_buffers_of_one_that_went,
+            ),
+            (
+                "a_new_widest_line_places_every_block_once",
+                lt::a_new_widest_line_places_every_block_once,
+            ),
+            (
+                "a_setting_that_shapes_lays_every_block_out",
+                lt::a_setting_that_shapes_lays_every_block_out,
+            ),
+            (
+                "a_refused_layout_leaves_none_to_read",
+                lt::a_refused_layout_leaves_none_to_read,
+            ),
+            (
+                "an_edge_belongs_to_the_line_below_it",
+                lt::an_edge_belongs_to_the_line_below_it,
+            ),
+            (
+                "a_dry_measurement_is_what_a_layout_gives",
+                lt::a_dry_measurement_is_what_a_layout_gives,
+            ),
+            (
+                "a_dry_measurement_shapes_what_no_layout_holds",
+                lt::a_dry_measurement_shapes_what_no_layout_holds,
+            ),
+            (
+                "a_layout_that_is_kept_hands_its_sizes_to_the_attempt",
+                lt::a_layout_that_is_kept_hands_its_sizes_to_the_attempt,
+            ),
+            (
+                "a_colour_set_after_a_layout_is_the_one_painted",
+                lt::a_colour_set_after_a_layout_is_the_one_painted,
+            ),
+            (
+                "blocks_are_painted_as_one_paragraph",
+                lt::blocks_are_painted_as_one_paragraph,
+            ),
+            (
+                "a_viewport_paints_the_blocks_it_shows",
+                lt::a_viewport_paints_the_blocks_it_shows,
+            ),
+            (
+                "lines_far_down_keep_their_distances_at_any_scale",
+                lt::lines_far_down_keep_their_distances_at_any_scale,
+            ),
+            (
+                "a_line_is_painted_where_it_lies_however_far_down",
+                lt::a_line_is_painted_where_it_lies_however_far_down,
+            ),
+            (
+                "ink_that_reaches_into_view_is_painted",
+                lt::ink_that_reaches_into_view_is_painted,
             ),
         ],
     );

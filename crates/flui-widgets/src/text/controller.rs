@@ -15,7 +15,9 @@ use flui_painting::text_boundaries::{
 use flui_painting::typography::{TextAffinity, TextPosition};
 
 use flui_foundation::{ChangeNotifier, Listenable};
-use flui_interaction::text_input::{EditGeneration, committed_text};
+use flui_interaction::text_input::EditGeneration;
+
+use super::shared_text::SharedText;
 
 // ============================================================================
 // ControllerInner
@@ -63,7 +65,7 @@ impl ControllerInner {
         if range.is_empty() {
             return self.selection.caret;
         }
-        self.text.drain(range.clone());
+        self.text.replace(range.clone(), "");
         range.start
     }
 
@@ -126,7 +128,7 @@ impl Selection {
 /// [`TextEditingController::write_session`]: a platform session applies
 /// its edits in one write and notifies once.
 pub(super) struct ControllerInner {
-    pub(super) text: String,
+    pub(super) text: SharedText,
     /// The selection, of which the caret is the collapsed case — see
     /// [`Selection`].
     pub(super) selection: Selection,
@@ -149,7 +151,7 @@ pub(super) struct ControllerInner {
 /// A platform session's result, which
 /// [`TextEditingController::write_session`] stores in one write.
 pub(super) struct SessionWrite {
-    pub(super) text: String,
+    pub(super) text: SharedText,
     pub(super) selection: Selection,
     pub(super) composing: Option<ComposingState>,
 }
@@ -371,7 +373,7 @@ impl TextEditingController {
     pub fn new() -> Self {
         Self {
             inner: Rc::new(RefCell::new(ControllerInner {
-                text: String::new(),
+                text: SharedText::default(),
                 selection: Selection::collapsed(0),
                 composing: None,
                 generation: EditGeneration::FIRST,
@@ -388,7 +390,7 @@ impl TextEditingController {
         let selection = Selection::collapsed(text.len());
         Self {
             inner: Rc::new(RefCell::new(ControllerInner {
-                text,
+                text: text.into(),
                 selection,
                 composing: None,
                 generation: EditGeneration::FIRST,
@@ -416,6 +418,11 @@ impl TextEditingController {
 
     /// A snapshot of the current text buffer.
     pub fn text(&self) -> String {
+        self.inner.borrow().text.to_string()
+    }
+
+    /// [`Self::text`], shared rather than copied.
+    pub(super) fn shared_text(&self) -> SharedText {
         self.inner.borrow().text.clone()
     }
 
@@ -431,9 +438,14 @@ impl TextEditingController {
     /// [`Self::is_composing`] is `false`.
     #[must_use]
     pub fn committed_text(&self) -> String {
+        self.committed().to_string()
+    }
+
+    /// [`Self::committed_text`], shared with the controller where nothing is being
+    /// composed.
+    pub(super) fn committed(&self) -> SharedText {
         let guard = self.inner.borrow();
-        committed_text(
-            &guard.text,
+        guard.text.committed(
             guard
                 .composing
                 .as_ref()
@@ -578,7 +590,7 @@ impl TextEditingController {
             // editor does. Deleting first and inserting at the
             // range's start keeps this one notification, not two.
             let at = guard.delete_selected_range();
-            guard.text.insert_str(at, text);
+            guard.text.replace(at..at, text);
             let caret = clamp_to_grapheme_boundary(&guard.text, at + text.len());
             guard.selection = Selection::collapsed(caret);
             guard.composing = None;
@@ -597,7 +609,7 @@ impl TextEditingController {
         self.app_edit(|guard| {
             let at = clamp_to_grapheme_boundary(&guard.text, offset);
             clear_caret_hidden(guard);
-            guard.text.insert_str(at, text);
+            guard.text.replace(at..at, text);
             let caret = clamp_to_grapheme_boundary(&guard.text, at + text.len());
             guard.selection = Selection::collapsed(caret);
             guard.composing = None;
@@ -623,11 +635,11 @@ impl TextEditingController {
     pub fn set_text(&self, text: impl Into<String>) {
         let text = text.into();
         self.app_edit(|guard| {
-            if guard.text == text {
+            if *guard.text == *text {
                 false
             } else {
                 guard.selection = Selection::collapsed(text.len());
-                guard.text = text;
+                guard.text = text.into();
                 guard.composing = None;
                 true
             }
@@ -673,7 +685,7 @@ impl TextEditingController {
                 } else {
                     // Walk back to the previous grapheme boundary.
                     let prev_boundary = previous_grapheme_boundary(&guard.text, caret);
-                    guard.text.drain(prev_boundary..caret);
+                    guard.text.replace(prev_boundary..caret, "");
                     guard.selection = Selection::collapsed(prev_boundary);
                     guard.composing = None;
                     true
@@ -704,7 +716,7 @@ impl TextEditingController {
                 } else {
                     // Width of the grapheme starting at `caret`.
                     let next_boundary = next_grapheme_boundary(&guard.text, caret);
-                    guard.text.drain(caret..next_boundary);
+                    guard.text.replace(caret..next_boundary, "");
                     guard.selection = Selection::collapsed(caret);
                     guard.composing = None;
                     true
@@ -972,7 +984,7 @@ impl TextEditingController {
                     false
                 } else {
                     let prev = previous_word_start(&guard.text, caret);
-                    guard.text.drain(prev..caret);
+                    guard.text.replace(prev..caret, "");
                     guard.selection = Selection::collapsed(prev);
                     guard.composing = None;
                     true
@@ -997,7 +1009,7 @@ impl TextEditingController {
                     false
                 } else {
                     let next = next_word_start(&guard.text, caret);
-                    guard.text.drain(caret..next);
+                    guard.text.replace(caret..next, "");
                     guard.selection = Selection::collapsed(caret);
                     guard.composing = None;
                     true

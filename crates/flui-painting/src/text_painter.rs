@@ -22,11 +22,13 @@ use crate::parley_text::ParagraphLayout;
 
 mod decor;
 mod decoration;
+mod long_text;
 mod measure;
 mod measurement;
 mod paint;
 mod sizing;
 
+pub use long_text::{LineLayouts, LongTextPainter};
 pub use measurement::TextMeasurement;
 pub use sizing::{
     RetiredTextSizingCohort, TextMeasurementError, TextPreparationPendingError, TextResolvedSize,

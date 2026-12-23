@@ -205,9 +205,12 @@ impl ParagraphLayout {
             }
         }
         match (before, after) {
-            (Some((line, cluster)), after) if cluster.hard_break => after.map_or_else(
+            (Some((_, cluster)), after) if cluster.hard_break => after.map_or_else(
                 || {
-                    let next = (line + 1).min(lines.len().saturating_sub(1));
+                    // Nothing follows the break: the caret is on the last line, or
+                    // past it on the one left out of the paragraph.
+                    let whole = self.kept() == self.shaping.layout.len();
+                    let next = lines.len() - usize::from(whole);
                     (lines.get(next).map_or(0.0, |line| line.start), next)
                 },
                 |(line, cluster)| (cluster.leading(), line),

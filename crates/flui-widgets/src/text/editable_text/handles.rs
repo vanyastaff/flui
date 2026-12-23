@@ -912,7 +912,7 @@ impl FieldHandles {
         let parts = self.parts.borrow();
         let parts = parts.as_ref()?;
         let obscuring = parts.obscure.get().then(|| parts.obscuring_character.get());
-        let source = obscuring.map(|_| parts.controller.borrow().text());
+        let source = obscuring.map(|_| parts.controller.borrow().shared_text());
         let word = source_word_range_at_global(
             parts.pipeline.as_ref()?,
             &parts.inner_anchor,
@@ -1050,7 +1050,7 @@ impl FieldHandles {
         let parts = self.parts.borrow();
         let parts = parts.as_ref()?;
         let obscuring = parts.obscure.get().then(|| parts.obscuring_character.get());
-        let source = obscuring.map(|_| parts.controller.borrow().text());
+        let source = obscuring.map(|_| parts.controller.borrow().shared_text());
         source_position_at_global(
             parts.pipeline.as_ref()?,
             &parts.inner_anchor,
@@ -1075,12 +1075,16 @@ impl FieldHandles {
             parts.pipeline.as_ref()?,
             &parts.inner_anchor,
             |editable, _to_root| {
-                let painter = editable.painter();
-                if !painter.has_layout() {
+                if !editable.has_layout() {
                     return None;
                 }
                 let position = shown_end(editable, side);
-                run_direction_at(painter, editable.plain_text(), position)
+                run_direction_at(
+                    editable.plain_text(),
+                    position,
+                    |range| editable.boxes_for_range(range),
+                    Some(editable.text_direction()),
+                )
             },
         )
     }

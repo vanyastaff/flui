@@ -76,6 +76,9 @@ use flui_widgets::{
     Text, Texture, Viewport,
 };
 
+#[path = "perf/long_field.rs"]
+mod long_field;
+
 #[path = "perf/baseline.rs"]
 mod baseline;
 

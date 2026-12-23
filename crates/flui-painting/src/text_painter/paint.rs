@@ -212,7 +212,8 @@ impl TextPainter {
         let color = root.unwrap_or(crate::styling::Color::BLACK);
         let mut stretches = std::borrow::Cow::Borrowed(&[][..]);
         if let Some(decor) = &cache.decor {
-            decor.paint_backgrounds_and_shadows(canvas, &cache.layout, offset);
+            decor.paint_backgrounds(canvas, &cache.layout, offset);
+            decor.paint_shadows(canvas, &cache.layout, offset);
             stretches = decor.decorated(&cache.layout, color);
         }
         for (range, decoration) in ranges {

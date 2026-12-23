@@ -202,8 +202,8 @@ contained.
 behind the same trait. The controller's `Arc<Mutex<…>>` survives behind the trait for now: the
 store reads a snapshot of it when a lock opens and writes a read-write session back once,
 checking the controller's generation in the same critical section (ADR-0142 item 3); its
-listeners and `on_changed` run in `settle` (ADR-0142 item 2). There is no undo stack. Converting
-offsets walks the text (O(n)); a very long field needs a cached index. A push event queued behind a
+listeners and `on_changed` run in `settle` (ADR-0142 item 2). There is no undo stack. Converting an
+offset counts the text from its start, some 10 µs over 160 kB. A push event queued behind a
 frame lands before a later key press (the key handler runs queued grants first), but a programmatic
 `set_text` made while a grant is queued goes ahead of it. App edits reach the observer at the next
 frame, key press or lock request, since controller listeners are `Send + Sync` and the store is

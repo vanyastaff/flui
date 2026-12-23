@@ -40,7 +40,9 @@ which part of the framework owns its scroll?
 ## Decision
 
 Chosen option: 1. It is the only one that adds no second field and leaves no contradictory setting,
-and option 4 can replace the layout under it without a change to what an application writes.
+and the layout under it can change without a change to what an application writes, as
+[ADR-0492](ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)
+changed it.
 
 ### §1. The lines are one value
 
@@ -113,12 +115,13 @@ stays on the line it was pressed in.
   lines are those of a field of one line, and the store conformance kit runs over both.
 - Good, because no host changed: each already read `single_line` and delivered Return as Enter.
 - Good, because a scroll builds and lays out nothing.
-- Bad, because an edit lays the whole text out again. A frame with one keystroke takes 0.45 ms over
-  100 lines (0.8 kB), 3.4 ms over 1 000 (8.9 kB) and 36 ms over 10 000 (99 kB); a caret move takes
-  0.07 ms, 0.33 ms and 2.5 ms (headless, no semantics, optimized, Xeon at 2.3 GHz, means of ten). A
-  log or a source file needs option 4.
-- Bad, because a screen reader costs more: with semantics on, a caret move over 1 000 lines takes
-  8 ms, since the field publishes a run for every line each time.
+- Good, because without assistive technology a key press costs what the field shows, whatever the length
+  of its text: the field lays out and paints the blocks of lines a key touches
+  ([ADR-0492](ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)).
+  What still reads the whole text runs over its bytes (§6 there), and the Android and Web hosts take it
+  whole ([gaps](../gaps.md#a-field-of-many-lines-describes-its-whole-text-on-every-edit)).
+- Bad, because a screen reader costs more: with semantics on, the field publishes a run for every line at
+  each key and caret move ([gaps](../gaps.md#a-field-of-many-lines-describes-its-whole-text-on-every-edit)).
 - Neutral, because a touch focuses the field as it goes down, as in a field of one line, so a finger
   that scrolls the page from a field focuses it.
 
@@ -183,4 +186,5 @@ paragraphs and shapes them until the view is full
 - Bad, because Parley 0.14 has no such layout: its own `PlainEditor` lays the buffer out whole on
   each edit (`src/editing/editor.rs`, `replace_selection`). FLUI would own it, below `TextPainter`.
 
-It is the next step for long texts, and `docs/gaps.md` keeps it with the numbers above.
+[ADR-0492](ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)
+takes the good half, the cost of an edit, and leaves the estimates.
