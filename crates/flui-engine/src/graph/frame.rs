@@ -27,6 +27,8 @@
 
 use std::ops::Range;
 
+use smallvec::{SmallVec, smallvec};
+
 use super::{
     PassId, PassKind, RenderGraph, TextureHandle, TransientBindings, TransientTextureDesc,
     compile::CompileError,
@@ -35,15 +37,13 @@ use crate::{
     pixel_space::AttachmentOrigin,
     record::{
         backdrop_plan as backdrop,
+        blur_plan::BlurPlan,
         command_ir::{
-            AdvancedShapeOp, BackdropOp, DrawItem, FilterFrame, FilterOp, ImageFilterPass,
+            AdvancedShapeOp, BackdropOp, ChainStep, DrawItem, FilterOp, ImageFilterPass,
             LayerFilter, LayerFilterChain, PathShadowOp, PendingOpacityLayer,
         },
         spatial::IsolatedSurface,
-        stage_geometry::{
-            BlurTerminal, ShadowTile, blur_sampling_work_with_terminal,
-            blur_target_sizes_with_terminal, fused_pass_count, tight_attachment_bounds,
-        },
+        stage_geometry::{ShadowTile, fused_pass_count, tight_attachment_bounds},
     },
     resources::texture_pool::TexturePool,
 };
@@ -519,9 +519,13 @@ impl FrameGraphBuilder<'_> {
                 });
             let first = self.frame.steps.len() as u32;
             let mut current = texture;
-            for size in op.chain.iter().zip(&draw.steps).flat_map(|(pass, step)| {
-                pass_target_sizes(pass, step.input.dim, step.output.dim, step.terminal)
-            }) {
+            let max_extent = self.frame.max_extent;
+            for size in op
+                .chain
+                .iter()
+                .zip(&draw.steps)
+                .flat_map(|(pass, step)| pass_target_sizes(pass, step, max_extent))
+            {
                 current = self.filter_step("Backdrop Effect", current, size).texture;
             }
             self.frame
@@ -659,6 +663,10 @@ impl FrameGraphBuilder<'_> {
         if !fits(op.fb_dim) || !op.pass_frames.iter().all(|frame| fits(frame.dim)) {
             return;
         }
+        // One whose support leaves the finite range is refused there too.
+        let Ok(steps) = op.steps() else {
+            return;
+        };
         let input = self.filter_input(op.fb_dim);
         self.items(
             &mut op.items,
@@ -669,13 +677,7 @@ impl FrameGraphBuilder<'_> {
                 backing: Some(op.fb_dim),
             },
         );
-        op.stage = Some(self.filter_chain(
-            input,
-            &op.passes,
-            &op.pass_frames,
-            op.fb_dim,
-            context.attachment,
-        ));
+        op.stage = Some(self.filter_chain(input, &op.passes, &steps, context.attachment));
     }
 
     /// Declares a filter's input transient and the pass its content draws in.
@@ -683,22 +685,19 @@ impl FrameGraphBuilder<'_> {
         self.content_step("Filter Input", fb_dim)
     }
 
-    /// Declares the steps of `passes` over `input` and the composite of the
-    /// last into `attachment`.
+    /// Declares the passes of a chain over `input`, each with what it reads
+    /// and writes, and the composite of the last into `attachment`.
     pub(crate) fn filter_chain(
         &mut self,
         input: Step,
         passes: &[ImageFilterPass],
-        pass_frames: &[crate::record::command_ir::FilterFrame],
-        fb_dim: (u32, u32),
+        steps: &[ChainStep],
         attachment: TextureHandle,
     ) -> StageId {
         let chain_start = self.frame.chain.len() as u32;
         let mut current = input.texture;
-        let mut dim = fb_dim;
-        for (index, pass) in passes.iter().enumerate() {
+        for (pass, step) in passes.iter().zip(steps) {
             let first = self.frame.steps.len() as u32;
-            let next_dim = pass_frames.get(index).map_or(dim, |frame| frame.dim);
             let label = match pass {
                 ImageFilterPass::Identity => "Identity",
                 ImageFilterPass::Blur { .. } => "Blur",
@@ -708,11 +707,10 @@ impl FrameGraphBuilder<'_> {
                 ImageFilterPass::Resample { .. } | ImageFilterPass::Projective(_) => "Resample",
                 ImageFilterPass::Program(_) => "Fragment Program",
             };
-            for size in pass_target_sizes(pass, dim, next_dim, BlurTerminal::FullRes) {
+            for size in pass_target_sizes(pass, step, self.frame.max_extent) {
                 current = self.filter_step(label, current, size).texture;
             }
             self.frame.chain.push(first..self.frame.steps.len() as u32);
-            dim = next_dim;
         }
         self.frame
             .graph
@@ -805,31 +803,33 @@ impl FrameGraphBuilder<'_> {
     }
 }
 
-/// The size of each texture `pass` writes, in order, reading a frame of
-/// `dim` and writing one of `next_dim` when it moves its content: the passes
-/// a blur takes over `dim` and its `terminal`, a morphology's two, a colour
-/// step's one, a resample's one over `next_dim`, none for an identity. The
-/// lowering declares these and replay binds them in the same order; the
-/// match has no `_` arm, so a new pass kind declares its targets here.
+/// The size of each texture `pass` writes over `step`, in order: a blur's
+/// passes, a morphology's two, a colour step's one, a resample's one over
+/// the frame it writes, none for an identity. The lowering declares these
+/// and replay binds them in the same order; the match has no `_` arm, so a
+/// new pass kind declares its targets here.
 pub(crate) fn pass_target_sizes(
     pass: &ImageFilterPass,
-    dim: (u32, u32),
-    next_dim: (u32, u32),
-    terminal: BlurTerminal,
-) -> smallvec::SmallVec<[(u32, u32); 10]> {
+    step: &ChainStep,
+    max_extent: u32,
+) -> SmallVec<[(u32, u32); 10]> {
     match pass {
-        ImageFilterPass::Identity => smallvec::SmallVec::new(),
+        ImageFilterPass::Identity => SmallVec::new(),
         ImageFilterPass::Blur {
             sigma_x,
             sigma_y,
             tile_mode,
-        } => blur_target_sizes_with_terminal(*sigma_x, *sigma_y, *tile_mode, dim, terminal),
-        ImageFilterPass::Morph { .. } => smallvec::smallvec![dim, dim],
+        } => BlurPlan::new([*sigma_x, *sigma_y], *tile_mode, step, max_extent)
+            .passes()
+            .iter()
+            .map(|pass| pass.target.size())
+            .collect(),
+        ImageFilterPass::Morph { .. } => smallvec![step.input.dim, step.input.dim],
         ImageFilterPass::Lut(_) | ImageFilterPass::ColorMatrix(_) | ImageFilterPass::Program(_) => {
-            smallvec::smallvec![dim]
+            smallvec![step.input.dim]
         }
         ImageFilterPass::Resample { .. } | ImageFilterPass::Projective(_) => {
-            smallvec::smallvec![next_dim]
+            smallvec![step.output.dim]
         }
     }
 }
@@ -845,11 +845,12 @@ pub(crate) struct ChainCost {
     pub(crate) subpasses: usize,
 }
 
-/// The cost of `steps`, each a pass with the frame it reads, the frame it
-/// writes and the resolution a blur's last pass writes. The match has no `_`
-/// arm: a new pass kind fails to compile until it has a cost.
+/// The cost of `steps`, each a pass with what it reads and writes, on a
+/// device whose textures are at most `max_extent` texels a side. The match
+/// has no `_` arm: a new pass kind fails to compile until it has a cost.
 pub(crate) fn chain_cost<'a>(
-    steps: impl IntoIterator<Item = (&'a ImageFilterPass, FilterFrame, FilterFrame, BlurTerminal)>,
+    steps: impl IntoIterator<Item = (&'a ImageFilterPass, &'a ChainStep)>,
+    max_extent: u32,
 ) -> crate::error::Result<ChainCost> {
     let overflow = || crate::error::Error::PreparedResourceOverflow;
     let area = |(width, height): (u32, u32)| {
@@ -858,19 +859,19 @@ pub(crate) fn chain_cost<'a>(
             .ok_or_else(overflow)
     };
     let mut total = ChainCost::default();
-    for (pass, input, output, terminal) in steps {
-        let read = area(input.dim)?;
-        let written = area(output.dim)?;
+    for (pass, step) in steps {
+        let read = area(step.input.dim)?;
+        let written = area(step.output.dim)?;
         let (rx, ry) = pass.support_radius()?;
         let (work, subpasses) = match pass {
             ImageFilterPass::Blur {
                 sigma_x,
                 sigma_y,
                 tile_mode,
-            } => blur_sampling_work_with_terminal(
-                *sigma_x, *sigma_y, *tile_mode, input.dim, terminal,
-            )
-            .ok_or_else(overflow)?,
+            } => {
+                let plan = BlurPlan::new([*sigma_x, *sigma_y], *tile_mode, step, max_extent);
+                (plan.fetches().ok_or_else(overflow)?, plan.passes().len())
+            }
             ImageFilterPass::Morph { .. } => {
                 let taps = (rx as usize)
                     .checked_add(ry as usize)
@@ -917,7 +918,7 @@ pub(crate) fn transient_bytes(graph: &RenderGraph) -> (u64, u64) {
         u64::from(desc.width) * u64::from(desc.height) * texel * u64::from(desc.sample_count)
     };
     let mut declared = 0;
-    let mut slots: smallvec::SmallVec<[(usize, u64); 16]> = smallvec::SmallVec::new();
+    let mut slots: SmallVec<[(usize, u64); 16]> = SmallVec::new();
     for interval in &schedule.transients {
         let TextureBacking::Transient(desc) = textures[interval.texture.0 as usize].kind else {
             continue;
@@ -953,7 +954,7 @@ mod tests {
             let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192, &mut pool);
             let target = builder.import_attachment("target");
             let input = builder.filter_input((64, 64));
-            let _ = builder.filter_chain(input, &[], &[], (64, 64), target);
+            let _ = builder.filter_chain(input, &[], &[], target);
             input
         };
         frame.finish(&mut pool).expect("frame 1 compiles");

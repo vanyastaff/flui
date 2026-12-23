@@ -73,7 +73,7 @@ pub(crate) fn lower<A: smallvec::Array<Item = ImageFilterPass>>(
 - **A stated length.** Every leaf's sigma or radius is held to `filter_chain::stated_length`,
   the rule a lone layer filter is held to: finite, not negative, and an `f32` that keeps a
   nonzero value nonzero. No upper bound is refused: the device pass caps what it draws (a
-  morphology at its largest radius, a blur through its reduced route). A device length the
+  morphology at its largest radius, a blur at its largest sigma). A device length the
   lengths map takes past an `f32` or rounds to zero is `GeometryError::Unrepresentable`.
 - **A kernel the device axes hold.** A blur draws with the device sigmas of its covariance
   `L · diag(σx², σy²) · Lᵀ` where its off-diagonal term is zero within roundoff: a map that

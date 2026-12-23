@@ -1,6 +1,7 @@
 //! Unit and GPU readback test suites for `flui-engine`.
 
 pub(crate) mod blend_oracle;
+pub(crate) mod gaussian;
 #[cfg(feature = "testing")]
 pub(crate) mod readback_dump;
 pub(crate) mod superellipse;

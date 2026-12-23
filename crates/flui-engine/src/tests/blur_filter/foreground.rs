@@ -934,18 +934,10 @@ fn foreground_filter_invalid_parameters_refuse_and_recover() {
             "negative infinite sigma",
             Filter::Blur(f32::NEG_INFINITY, 0.0),
         ),
-        (
-            "underflowing squared sigma",
-            Filter::Blur(f32::MIN_POSITIVE, 0.0),
-        ),
         ("negative morph radius", Filter::MorphRadius(-1.0)),
         ("nan morph radius", Filter::MorphRadius(f32::NAN)),
         ("infinite morph radius", Filter::MorphRadius(f32::INFINITY)),
         ("invalid chain pass", Filter::ChainSigma(f32::NAN)),
-        (
-            "unrepresentable filter footprint",
-            Filter::Blur(f32::MAX, 0.0),
-        ),
         (
             "public sigma narrowing underflow",
             Filter::PublicSigma(1e-100),
@@ -1017,6 +1009,52 @@ fn foreground_filter_invalid_parameters_refuse_and_recover() {
     assert!(
         failures.is_empty(),
         "filter admission rows failed: {failures:?}"
+    );
+}
+
+/// A sigma too small to show leaves its content as it is, one whose square
+/// underflows an `f32` included, and one past the largest the blur draws is
+/// drawn as that one. An animation that starts at nothing keeps its subtree
+/// on screen.
+#[test]
+fn a_blur_too_small_to_show_leaves_its_content_as_it_is() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let case = |filter| Case {
+        name: "extreme sigma",
+        rect: Rect::from_xywh(8.0, 8.0, 8.0, 8.0),
+        filter,
+        scale: (1.0, 1.0),
+        scope: Scope::Plain,
+        primitive: Primitive::Rect,
+        visible: true,
+    };
+    let draw = |filter, filtered| {
+        renderer
+            .render_scene(&scene(case(filter), 0.0, filtered), (32, 32))
+            .expect("the frame presents")
+    };
+    let unfiltered = draw(Filter::Blur(0.0, 0.0), false);
+    for (name, filter) in [
+        ("1e-30", Filter::PublicSigma(1e-30)),
+        ("1e-3", Filter::PublicSigma(1e-3)),
+        ("the least f32", Filter::Blur(f32::MIN_POSITIVE, 0.0)),
+    ] {
+        let drawn = draw(filter, true);
+        let changed = drawn.iter().zip(&unfiltered).position(|(a, b)| a != b);
+        assert_eq!(
+            changed, None,
+            "a sigma of {name} changed the content at this byte"
+        );
+    }
+    // Spread over more than a thousand pixels, an eight-pixel square leaves
+    // no trace on the white ground.
+    assert!(
+        draw(Filter::Blur(f32::MAX, 0.0), true)
+            .iter()
+            .all(|&channel| channel >= 253),
+        "the largest sigma spreads its content"
     );
 }
 

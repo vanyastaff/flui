@@ -13,9 +13,8 @@ use crate::{
     error::{Error, GeometryError, Result},
     pixel_space::AttachmentOrigin,
     record::{
-        command_ir::{BackdropOp, FilterFrame, ImageFilterPass},
+        command_ir::{BackdropOp, BlurTerminal, ChainStep, FilterFrame, ImageFilterPass},
         resample::mapped_bounds,
-        stage_geometry::BlurTerminal,
     },
 };
 
@@ -53,22 +52,7 @@ pub(crate) struct Draw {
     /// transparent texels a resample reads past the attachment.
     pub(crate) copy: FilterFrame,
     /// One plan per step of the chain, in order.
-    pub(crate) steps: SmallVec<[Step; 1]>,
-}
-
-/// What one step of a backdrop's chain reads and writes, in root pixels.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Step {
-    /// Where the step's input holds content: a kernel's tile mode addresses
-    /// its edge, and a resample reads transparency past it.
-    pub(crate) support: Rect<f64>,
-    /// The frame the step reads.
-    pub(crate) input: FilterFrame,
-    /// The frame the step writes: `input` unless it moves its content.
-    pub(crate) output: FilterFrame,
-    /// The resolution a blur's last pass writes: reduced only for the last
-    /// step, whose texture the composite samples bilinearly.
-    pub(crate) terminal: BlurTerminal,
+    pub(crate) steps: SmallVec<[ChainStep; 1]>,
 }
 
 /// The attachment texels a backdrop's copy reads.
@@ -95,14 +79,6 @@ impl CopyRead {
             copy_bottom - (read_top + i64::from(self.dimensions.1)),
         ]
         .map(|texels| u32::try_from(texels).expect("BUG: a backdrop's copy frame holds its read"))
-    }
-}
-
-impl Draw {
-    /// The frame the composite reads: the last step's, or the copy's for an
-    /// empty chain.
-    pub(crate) fn last_frame(&self) -> FilterFrame {
-        self.steps.last().map_or(self.copy, |step| step.output)
     }
 }
 
@@ -275,15 +251,15 @@ impl Geometry {
         for (index, step) in chain.iter().enumerate() {
             let demand = demands[index + 1];
             let reached = carried(step, support, demand)?;
-            let output_frame = if moved_reach(step).is_some() {
-                let Some(rect) = moved_frame(chain, index, reached, demand, output)? else {
-                    return Ok(None);
-                };
+            let writes_its_own_frame =
+                moved_reach(step).is_some() || matches!(step, ImageFilterPass::Blur { .. });
+            let output_frame = if writes_its_own_frame {
+                let rect = shown_frame(chain, index, reached, demand, output)?;
                 frame_of(rect, max_extent, "backdrop filter dimension")?
             } else {
                 frame
             };
-            steps.push(Step {
+            steps.push(ChainStep {
                 support,
                 input: frame,
                 output: output_frame,
@@ -293,7 +269,7 @@ impl Geometry {
                     BlurTerminal::FullRes
                 },
             });
-            let bounds = frame_rect(output_frame);
+            let bounds = output_frame.bounds();
             support = if fills_its_demand(step) {
                 bounds
             } else {
@@ -369,24 +345,25 @@ fn carried(step: &ImageFilterPass, support: Rect<f64>, demand: Rect<f64>) -> Res
         .unwrap_or(Rect::ZERO))
 }
 
-/// The rect the step at `index`, which moves its content, writes: the whole
-/// pixels the composite reads when no step follows, else what the steps
-/// after it read of what it carries, with their reach and the pad of the
-/// next resample, and the output's whole pixels when the composite reads the
-/// frame after them.
-fn moved_frame(
+/// The rect the step at `index`, a blur or one that moves its content,
+/// writes: the whole pixels the composite reads when no step follows, else
+/// what the steps after it read of what it carries, with their reach and the
+/// pad of the next resample, and the output's whole pixels when the composite
+/// reads a frame no later resample moves. Where it carries nothing to a later
+/// resample, a texel of transparency for a later step to fill.
+fn shown_frame(
     chain: &[ImageFilterPass],
     index: usize,
     reached: Rect<f64>,
     demand: Rect<f64>,
     output: Rect<f64>,
-) -> Result<Option<Rect<f64>>> {
+) -> Result<Rect<f64>> {
     let shown = whole_pixels(output);
     let later = &chain[index + 1..];
     let next_move = later.iter().position(|step| moved_reach(step).is_some());
     let stationary = &later[..next_move.unwrap_or(later.len())];
     if stationary.is_empty() && next_move.is_none() {
-        return Ok(Some(shown));
+        return Ok(shown);
     }
     let (mut margin_x, mut margin_y) = (0.0, 0.0);
     for step in stationary {
@@ -409,9 +386,10 @@ fn moved_frame(
             .map(whole_pixels)
     };
     Ok(match (held, next_move) {
-        (held, Some(_)) => held,
-        (Some(held), None) => Some(held.union(&shown)),
-        (None, None) => Some(shown),
+        (Some(held), Some(_)) => held,
+        (Some(held), None) => held.union(&shown),
+        (None, Some(_)) => Rect::from_xywh(demand.left(), demand.top(), 1.0, 1.0),
+        (None, None) => shown,
     })
 }
 
@@ -500,16 +478,6 @@ fn frame_of(rect: Rect<f64>, max_extent: u32, resource: &'static str) -> Result<
     )]
     let origin = AttachmentOrigin::new(rect.left() as i64, rect.top() as i64);
     Ok(FilterFrame { origin, dim })
-}
-
-/// The root-pixel rect `frame` covers.
-fn frame_rect(frame: FilterFrame) -> Rect<f64> {
-    Rect::from_xywh(
-        frame.origin.x as f64,
-        frame.origin.y as f64,
-        f64::from(frame.dim.0),
-        f64::from(frame.dim.1),
-    )
 }
 
 #[cfg(test)]

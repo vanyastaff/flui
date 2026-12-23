@@ -2,6 +2,7 @@
 //! and samples (`Paint`, `Shader`, `BlendMode`, `Path`, `Image`, filters).
 
 mod blend_mode;
+mod blur;
 mod canvas;
 mod clipping;
 mod effects;
@@ -30,6 +31,7 @@ mod shapes;
 mod style;
 
 pub use blend_mode::{BlendMode, CoverageClass};
+pub use blur::BlurAxis;
 pub use canvas::{
     FilterQuality, PathFillType, PointMode, StrokeCap, StrokeJoin, TextureId, TileMode,
     VertexBlendMode, VertexMode,
@@ -38,7 +40,7 @@ pub use clipping::{Clip, ClipOp};
 pub use effects::{
     ColorAdjustment, ColorLut, ColorLutKind, ColorMatrix, CubicResampler, ImageFilter,
     ImageSampling, ImageTransform, InvalidColorLut, InvalidCubicResampler, InvalidImageTransform,
-    MAX_BLUR_RADIUS, MAX_MORPHOLOGY_RADIUS, MAX_PROGRAM_FILTER_REACH, Reach,
+    MAX_MORPHOLOGY_RADIUS, MAX_PROGRAM_FILTER_REACH, Reach,
 };
 pub use image::{
     ColorFilter, Image, ImageContent, ImageDataError, ImagePixels, ImageRepeat,

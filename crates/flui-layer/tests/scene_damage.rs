@@ -997,12 +997,12 @@ pub(crate) fn sibling_followers_pair_in_one_pass_over_their_links() {
 /// ends of it.
 pub(crate) fn nested_filter_kernels_add_along_the_chain() {
     let dilate = || ImageFilter::Dilate { radius: 20.0 };
-    let blur = || ImageFilter::blur(10.0);
+    let blur = || ImageFilter::blur(5.0);
     let magnify = || {
         ImageFilter::try_magnify(Point::new(10_050.0, 10_050.0), 2.0).expect("a finite magnifier")
     };
     // Outermost first; the renderer's span: a dilate grows 20 px, a blur of
-    // sigma 10 grows ceil(3 * blur_kernel_sigma(10)) = 31 px, a 2x magnifier about the
+    // sigma 5 grows its reach of 2 x 8 + 3 = 19 px, a 2x magnifier about the
     // centre doubles what it takes, half a source pixel of read and one of
     // rounding included. Three deep, so that the outermost filter's own
     // closure, which sees its input's kernel, does not stand in for the sum.
@@ -1015,9 +1015,9 @@ pub(crate) fn nested_filter_kernels_add_along_the_chain() {
         (
             "dilate over two blurs",
             vec![dilate(), blur(), blur()],
-            (18.0, 183.0),
+            (42.0, 159.0),
         ),
-        ("three blurs", vec![blur(), blur(), blur()], (7.0, 194.0)),
+        ("three blurs", vec![blur(), blur(), blur()], (43.0, 158.0)),
         (
             "two dilates over a magnifier over a dilate",
             vec![dilate(), dilate(), magnify(), dilate()],

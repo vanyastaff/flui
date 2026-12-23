@@ -464,7 +464,7 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     /// A path shadow's silhouette mask, separable Gaussian and tinted tile
     /// (`replay::path_shadow`).
     PATH_SHADOW = wgsl_source!("effects/path_shadow.wgsl");
-    /// Separable Gaussian and Dual Kawase blur (`filters::blur`).
+    /// The halvings, the Gaussian and the doublings of a blur (`filters::blur`).
     BLUR = wgsl_source!("effects/blur.wgsl");
     /// 1D per-channel RGBA8 lookup table filter (`filters::lut`).
     LUT_1D = wgsl_source!("effects/lut_1d.wgsl");

@@ -7,17 +7,14 @@
 //! replay, so a filter acquires nothing and returns nothing to the pool: its
 //! textures alias with every other offscreen stage of the frame.
 
-use flui_foundation::geometry::Rect;
-
 use super::{GpuReplay, ReplayContext, composite::GroupCompositeSpec, filter_chain as chain};
 use crate::{
     device::RenderTarget,
     error::Result,
-    filters::blur::BlurTerminal,
     graph::PassTarget,
     record::batches::SegmentPool,
     record::command_ir::PendingOpacityLayer,
-    record::command_ir::{FilterFrame, FilterOp, ImageFilterPass, LayerFilterChain},
+    record::command_ir::{ChainStep, FilterOp, ImageFilterPass, LayerFilterChain},
     resources::GpuResources,
 };
 
@@ -34,18 +31,13 @@ impl GpuReplay {
         // Admission refuses a frame past the device's texture limit before
         // the frame graph's textures are read; the lowering declares no stage
         // for such a filter.
-        admit_foreground_filter(
-            ctx.device,
-            ctx.resources,
-            op.fb_dim,
-            &op.passes,
-            &op.pass_frames,
-        )?;
+        let steps = op.steps().map_err(crate::error::Error::from)?;
+        admit_foreground_filter(ctx.device, ctx.resources, op.fb_dim, &op.passes, &steps)?;
         let frame_graph = ctx.replay_resources.frame_graph();
         let input = frame_graph.target(frame_graph.filter(op.stage).0);
         self.render_filter_input(op, &input, ctx, segment_pool)?;
         ctx.pipelines.ensure_filters(ctx.device);
-        let Some(output) = self.apply_image_filter_passes(op, input, ctx)? else {
+        let Some(output) = self.apply_image_filter_passes(op, &steps, input, ctx) else {
             // A program filter pass failed closed (missing slot image or
             // pipeline failure): draw nothing for the content it covers
             // (ADR-0467 §3).
@@ -152,35 +144,21 @@ impl GpuReplay {
         result
     }
 
-    /// Applies `op`'s passes to `input` left to right, each into the targets
-    /// the frame graph bound to its steps, and returns the last target.
-    ///
-    /// - `op.input_support`: AABB of the content in physical pixels; the
-    ///   morphology and blur passes decal samples outside it to the neutral
-    ///   element rather than the clamped edge texel.
-    /// - `op.fb_origin` and `op.fb_dim`: the integer-aligned frame of the
-    ///   input; a stationary pass's targets share it, and a `Resample` or
-    ///   `Projective` pass moves to the frame `op.pass_frames` gives it. The
-    ///   `texture_size` uniform of blur and morphology is the integer frame
-    ///   size.
+    /// Applies `op`'s passes to `input` left to right, each over the frames
+    /// `steps` gives it and into the targets the frame graph bound to it, and
+    /// returns the last target; `None` when a program pass failed closed.
     ///
     /// Each pass is encoded by `replay::filter_chain::apply`, which a backdrop's
     /// chain shares.
     fn apply_image_filter_passes(
         &self,
         op: &FilterOp,
+        steps: &[ChainStep],
         input: PassTarget,
         ctx: &mut ReplayContext<'_>,
-    ) -> Result<Option<PassTarget>> {
-        let mut cur_origin = op.fb_origin;
-        let mut cur_dim = op.fb_dim;
-        let mut support = op.input_support;
+    ) -> Option<PassTarget> {
         let mut acc = input;
-        for (idx, pass) in op.passes.iter().enumerate() {
-            let next_fb = op.pass_frames.get(idx).copied().unwrap_or(FilterFrame {
-                origin: cur_origin,
-                dim: cur_dim,
-            });
+        for (idx, (pass, step)) in op.passes.iter().zip(steps).enumerate() {
             let targets: smallvec::SmallVec<[PassTarget; 10]> = {
                 let (_, steps) = ctx.replay_resources.frame_graph().filter(op.stage);
                 steps
@@ -189,56 +167,24 @@ impl GpuReplay {
                     .map(|&step| ctx.replay_resources.frame_graph().target(step))
                     .collect()
             };
-            if !chain::apply(
-                chain::Step {
-                    pass,
+            chain::apply(
+                chain::Pass {
+                    filter: pass,
+                    step: *step,
                     source: &acc.view,
-                    support,
                     content_bounds: op.content_bounds,
-                    input: FilterFrame {
-                        origin: cur_origin,
-                        dim: cur_dim,
-                    },
-                    output: next_fb,
                     targets: &targets,
-                    terminal: BlurTerminal::FullRes,
                 },
                 chain::Gpu {
                     ctx: ctx.reborrow(),
                     viewport_bind_group: &self.viewport_bind_group,
                 },
-            ) {
-                return Ok(None);
-            }
+            )?;
             if let Some(last) = targets.into_iter().last() {
                 acc = last;
             }
-            cur_origin = next_fb.origin;
-            cur_dim = next_fb.dim;
-            let frame = Rect::from_xywh(
-                cur_origin.x as f64,
-                cur_origin.y as f64,
-                f64::from(cur_dim.0),
-                f64::from(cur_dim.1),
-            );
-            support = if support.is_empty() {
-                Rect::ZERO
-            } else {
-                pass.output_support(support)?
-                    .intersect(&frame)
-                    .unwrap_or_default()
-            };
-            if pass.modifies_transparent_black()
-                || matches!(
-                    pass,
-                    ImageFilterPass::Blur { tile_mode, .. }
-                        if *tile_mode != flui_painting::paint::TileMode::Decal
-                )
-            {
-                support = frame;
-            }
         }
-        Ok(Some(acc))
+        Some(acc)
     }
 }
 
@@ -248,32 +194,20 @@ fn admit_foreground_filter(
     device: &wgpu::Device,
     resources: &mut GpuResources,
     input_dim: (u32, u32),
-    passes: &[crate::record::command_ir::ImageFilterPass],
-    pass_frames: &[FilterFrame],
+    passes: &[ImageFilterPass],
+    steps: &[ChainStep],
 ) -> Result<()> {
     let limit = device.limits().max_texture_dimension_2d;
-    let check_dim = |dim: (u32, u32)| -> Result<()> {
-        if dim.0 == 0 || dim.1 == 0 || dim.0.max(dim.1) > limit {
+    let written = steps.iter().map(|step| step.output.dim);
+    for (width, height) in std::iter::once(input_dim).chain(written) {
+        if width == 0 || height == 0 || width.max(height) > limit {
             return Err(crate::error::Error::PreparedResourceLimit {
                 resource: "foreground filter dimension",
-                requested: dim.0.max(dim.1) as usize,
+                requested: width.max(height) as usize,
                 limit: limit as usize,
             });
         }
-        Ok(())
-    };
-    check_dim(input_dim)?;
-    let mut input = FilterFrame {
-        origin: crate::pixel_space::AttachmentOrigin::new(0, 0),
-        dim: input_dim,
-    };
-    let mut steps = smallvec::SmallVec::<[_; 4]>::with_capacity(passes.len());
-    for (idx, pass) in passes.iter().enumerate() {
-        let output = pass_frames.get(idx).copied().unwrap_or(input);
-        check_dim(output.dim)?;
-        steps.push((pass, input, output, BlurTerminal::FullRes));
-        input = output;
     }
-    let cost = crate::graph::frame::chain_cost(steps)?;
+    let cost = crate::graph::frame::chain_cost(passes.iter().zip(steps), limit)?;
     resources.admit_filter_chain(cost.work, cost.subpasses, 0)
 }

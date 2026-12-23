@@ -1,0 +1,742 @@
+//! What each pass of a blur reads and writes (ADR-0503 §3).
+//!
+//! A blur halves its input, blurs it along each axis and doubles the result
+//! back. The passes are planned from the last to the first, each writing the
+//! texels the one after it reads, so a blur that shows in a small rect costs
+//! that rect and the reach around it whatever the size of its input.
+//!
+//! Every level's texels are counted from the root's origin. A texel covers
+//! the same device pixels in every frame, so a panel that moves over still
+//! content, or a cut that moves with a viewport, draws the same pixels.
+
+use flui_foundation::geometry::Rect;
+use flui_painting::paint::{BlurAxis, TileMode};
+use smallvec::SmallVec;
+
+use crate::record::command_ir::{BlurTerminal, ChainStep, FilterFrame};
+
+/// The levels of an axis: the device's pixels and one a halving.
+const LEVELS: usize = BlurAxis::MAX_HALVINGS as usize + 1;
+
+/// The bilinear fetches a halving makes.
+const HALVE_FETCHES: usize = 4;
+
+/// The taps a Gaussian pass makes on each side of its centre, each over two
+/// texels, for a kernel of up to twice as many texels.
+pub(crate) const NEAR_TAPS: u32 = 3;
+
+/// The taps on each side for a kernel past [`NEAR_TAPS`].
+pub(crate) const ALL_TAPS: u32 = BlurAxis::MAX_RADIUS.div_ceil(2);
+
+/// The texels `start..end` along one axis of a level, whose texels each
+/// cover `2^level` device pixels, counted from the root's origin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Span {
+    level: u32,
+    start: i64,
+    end: i64,
+}
+
+impl Span {
+    fn pixels(start: i64, length: u32) -> Self {
+        Self {
+            level: 0,
+            start,
+            end: start + i64::from(length),
+        }
+    }
+
+    fn length(self) -> u32 {
+        u32::try_from(self.end - self.start)
+            .expect("BUG: a pass's span is cut to the device's texture limit")
+    }
+
+    /// The texels of the level below that halving onto these reads: a texel
+    /// weighs the two it covers and one on each side.
+    fn halved_from(self) -> Self {
+        Self {
+            level: self.level - 1,
+            start: 2 * self.start - 1,
+            end: 2 * self.end + 1,
+        }
+    }
+
+    /// The texels of the level above that a bilinear read at the centre of
+    /// each of these weighs.
+    fn doubled_from(self) -> Self {
+        Self {
+            level: self.level + 1,
+            start: (self.start - 1).div_euclid(2),
+            end: self.end.div_euclid(2) + 1,
+        }
+    }
+
+    /// These texels and `texels` more on each side.
+    fn around(self, texels: u32) -> Self {
+        Self {
+            start: self.start - i64::from(texels),
+            end: self.end + i64::from(texels),
+            ..self
+        }
+    }
+
+    /// The part of these texels in `held`, or the texel of `held` nearest to
+    /// them where they share none.
+    fn cut_to(self, held: Self) -> Self {
+        let start = self.start.clamp(held.start, held.end - 1);
+        Self {
+            level: self.level,
+            start,
+            end: self.end.clamp(start + 1, held.end),
+        }
+    }
+
+    /// At most `limit` of these texels, the middle ones.
+    fn at_most(self, limit: u32) -> Self {
+        let over = (self.end - self.start - i64::from(limit)).max(0);
+        let start = self.start + over / 2;
+        Self {
+            start,
+            end: self.end - (over - over / 2),
+            ..self
+        }
+    }
+
+    /// The map `scale * at + origin` from a position on a target of these
+    /// texels to the position on a source of `source` over the same place.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "both spans lie around one blur, so what is left of their starts is a few \
+                  thousand texels, exact in f32 with its half"
+    )]
+    fn onto(self, source: Self) -> (f32, f32) {
+        let scale = 2.0_f64.powi(self.level as i32 - source.level as i32);
+        let origin = self.start as f64 * scale - source.start as f64;
+        (scale as f32, origin as f32)
+    }
+}
+
+/// The texels a pass writes: across, then down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Texels([Span; 2]);
+
+impl Texels {
+    /// The device pixels of `frame`.
+    pub(crate) fn of(frame: FilterFrame) -> Self {
+        Self([
+            Span::pixels(frame.origin.x, frame.dim.0),
+            Span::pixels(frame.origin.y, frame.dim.1),
+        ])
+    }
+
+    /// The size of the texture that holds them.
+    pub(crate) fn size(self) -> (u32, u32) {
+        (self.0[0].length(), self.0[1].length())
+    }
+
+    /// Whether a texel covers more than one device pixel along an axis.
+    pub(crate) fn is_reduced(self) -> bool {
+        self.0.iter().any(|span| span.level > 0)
+    }
+
+    /// Where `rect`, in root pixels, lies on the texture that holds these
+    /// texels: `[u0, v0, u1, v1]`.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "a coordinate on the texture"
+    )]
+    pub(crate) fn uv(self, rect: Rect<f64>) -> [f32; 4] {
+        let along = |span: Span, edge: f64| {
+            let texel = f64::from(1_u32 << span.level);
+            ((edge / texel - span.start as f64) / f64::from(span.length())) as f32
+        };
+        let [across, down] = self.0;
+        [
+            along(across, rect.left()),
+            along(down, rect.top()),
+            along(across, rect.right()),
+            along(down, rect.bottom()),
+        ]
+    }
+
+    /// The map `scale * at + origin` from a position on these texels'
+    /// texture to the position over the same place on `source`'s.
+    pub(crate) fn onto(self, source: Self) -> ([f32; 2], [f32; 2]) {
+        let [across, down] = [0, 1].map(|axis: usize| self.0[axis].onto(source.0[axis]));
+        ([across.0, down.0], [across.1, down.1])
+    }
+}
+
+/// What a pass of a blur does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BlurStep {
+    /// Weighs four texels by `[1 3 3 1] / 8` into each along every axis whose
+    /// source is a level finer.
+    Halve,
+    /// The Gaussian across the rows.
+    Across,
+    /// The Gaussian down the columns.
+    Down,
+    /// Reads bilinearly at each texel's centre.
+    Double,
+}
+
+/// One pass of a blur.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BlurPass {
+    pub(crate) step: BlurStep,
+    /// What the pass reads: the blur's input, or what the pass before wrote.
+    pub(crate) source: Texels,
+    /// What the pass writes.
+    pub(crate) target: Texels,
+}
+
+/// The passes of one blur, in order.
+///
+/// The first addresses the tile mode over the content and writes what it
+/// extends to, so every later one reads its source as it is: past an edge it
+/// reads the edge texel, which stands for all beyond it.
+#[derive(Clone, Debug)]
+pub(crate) struct BlurPlan {
+    axes: [BlurAxis; 2],
+    tile_mode: TileMode,
+    content: [f32; 4],
+    passes: SmallVec<[BlurPass; 10]>,
+}
+
+/// What the passes of a blur write along one axis, by level.
+struct AxisSpans {
+    axis: BlurAxis,
+    /// What the pass after reads of each level on the way down, the last
+    /// level's by the Gaussian.
+    down: [Span; LEVELS],
+    /// What the pass after reads of each level on the way up, from the
+    /// Gaussian's to the output's.
+    up: [Span; LEVELS],
+}
+
+impl AxisSpans {
+    /// The spans of a blur by `axis` that shows in `output`, over an input
+    /// whose content is `content` and nothing or one value past it (`None`
+    /// where the tile mode repeats it), in textures of at most `limit`
+    /// texels.
+    fn plan(axis: BlurAxis, content: Option<Span>, output: Span, limit: u32) -> Self {
+        let last = axis.halvings() as usize;
+        let mut up = [output; LEVELS];
+        for level in 1..=last {
+            up[level] = up[level - 1].doubled_from();
+        }
+        // The first texel on each side of the content past which all are
+        // alike. A level's texel is one of them once the four it weighs are.
+        let mut held = [output; LEVELS];
+        if let Some(content) = content {
+            held[0] = content.around(1);
+            for level in 1..=last {
+                let below = held[level - 1];
+                held[level] = Span {
+                    level: below.level + 1,
+                    start: (below.start - 2).div_euclid(2),
+                    end: (below.end + 1).div_euclid(2) + 1,
+                };
+            }
+        }
+        let shown = |span: Span, level: usize| {
+            match content {
+                Some(_) => span.cut_to(held[level]),
+                None => span,
+            }
+            .at_most(limit)
+        };
+        let mut down = up;
+        down[last] = shown(up[last].around(axis.radius()), last);
+        for level in (1..last).rev() {
+            down[level] = shown(down[level + 1].halved_from(), level);
+        }
+        Self { axis, down, up }
+    }
+
+    /// The level the axis has after `step` halvings of the blur.
+    fn level(&self, step: u32) -> usize {
+        step.min(self.axis.halvings()) as usize
+    }
+}
+
+impl BlurPlan {
+    /// Plans a blur of `sigma` device pixels across and down over `step`, in
+    /// textures of at most `limit` texels a side.
+    pub(crate) fn new(sigma: [f32; 2], tile_mode: TileMode, step: &ChainStep, limit: u32) -> Self {
+        let source = Texels::of(step.input);
+        let output = Texels::of(step.output);
+        // What a tiled input holds of its period is what the planner's frame
+        // holds of it, and one that holds none tiles its frame.
+        let frame = step.input.bounds();
+        let content = step
+            .support
+            .intersect(&frame)
+            .filter(|content| !content.is_empty())
+            .unwrap_or_else(|| {
+                if tile_mode == TileMode::Decal {
+                    Rect::from_xywh(frame.left(), frame.top(), 0.0, 0.0)
+                } else {
+                    frame
+                }
+            });
+        let periodic = matches!(tile_mode, TileMode::Repeat | TileMode::Mirror);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the edges of content cut to a frame the planner bounds"
+        )]
+        let whole = |start: f64, end: f64| Span {
+            level: 0,
+            start: start.floor() as i64,
+            end: end.ceil() as i64,
+        };
+        let contents = [
+            whole(content.left(), content.right()),
+            whole(content.top(), content.bottom()),
+        ];
+        let [across, down] = [0, 1].map(|axis: usize| {
+            AxisSpans::plan(
+                BlurAxis::of(f64::from(sigma[axis])),
+                (!periodic).then_some(contents[axis]),
+                output.0[axis],
+                limit,
+            )
+        });
+
+        let mut passes: SmallVec<[BlurPass; 10]> = SmallVec::new();
+        let mut read = source;
+        let mut push = |step, across, down| {
+            let target = Texels([across, down]);
+            passes.push(BlurPass {
+                step,
+                source: read,
+                target,
+            });
+            read = target;
+        };
+        let halvings = across.axis.halvings().max(down.axis.halvings());
+        for step in 1..=halvings {
+            push(
+                BlurStep::Halve,
+                across.down[across.level(step)],
+                down.down[down.level(step)],
+            );
+        }
+        let (level_x, level_y) = (across.level(halvings), down.level(halvings));
+        // An axis that is not blurred takes no Gaussian pass, but a blur of
+        // neither still draws its input as the tile mode extends it.
+        let blurs_down = down.axis.radius() > 0;
+        if across.axis.radius() > 0 || !blurs_down {
+            let rows = if blurs_down { &down.down } else { &down.up };
+            push(BlurStep::Across, across.up[level_x], rows[level_y]);
+        }
+        if blurs_down {
+            push(BlurStep::Down, across.up[level_x], down.up[level_y]);
+        }
+        let shown = match step.terminal {
+            BlurTerminal::FullRes => 0,
+            BlurTerminal::Reduced => 1,
+        };
+        for step in (shown..halvings).rev() {
+            push(
+                BlurStep::Double,
+                across.up[across.level(step)],
+                down.up[down.level(step)],
+            );
+        }
+
+        let place = |edge: f64, start: f64| {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "a coordinate on the input's texture"
+            )]
+            let texel = (edge - start) as f32;
+            texel
+        };
+        Self {
+            axes: [across.axis, down.axis],
+            tile_mode,
+            content: [
+                place(content.left(), frame.left()),
+                place(content.top(), frame.top()),
+                place(content.right(), frame.left()),
+                place(content.bottom(), frame.top()),
+            ],
+            passes,
+        }
+    }
+
+    /// How each axis is drawn: across, then down.
+    pub(crate) fn axes(&self) -> [BlurAxis; 2] {
+        self.axes
+    }
+
+    /// How the first pass addresses its input past its content.
+    pub(crate) fn tile_mode(&self) -> TileMode {
+        self.tile_mode
+    }
+
+    /// Where the input holds content, in its texels: left, top, right and
+    /// bottom.
+    pub(crate) fn content(&self) -> [f32; 4] {
+        self.content
+    }
+
+    /// The passes, in order; at least one.
+    pub(crate) fn passes(&self) -> &[BlurPass] {
+        &self.passes
+    }
+
+    /// What the last pass writes: the output's pixels, or the texels the
+    /// composite doubles onto them.
+    pub(crate) fn result(&self) -> Texels {
+        self.passes
+            .last()
+            .expect("BUG: a blur has at least one pass")
+            .target
+    }
+
+    /// The texture fetches the passes make, or `None` where the count
+    /// overflows.
+    pub(crate) fn fetches(&self) -> Option<usize> {
+        self.passes.iter().try_fold(0_usize, |total, pass| {
+            let (width, height) = pass.target.size();
+            let taps = match pass.step {
+                BlurStep::Halve => HALVE_FETCHES,
+                BlurStep::Across => gaussian_fetches(self.axes[0]),
+                BlurStep::Down => gaussian_fetches(self.axes[1]),
+                BlurStep::Double => 1,
+            };
+            (width as usize)
+                .checked_mul(height as usize)?
+                .checked_mul(taps)?
+                .checked_add(total)
+        })
+    }
+}
+
+fn gaussian_fetches(axis: BlurAxis) -> usize {
+    let taps = if axis.radius() > 2 * NEAR_TAPS {
+        ALL_TAPS
+    } else {
+        NEAR_TAPS
+    };
+    1 + 2 * taps as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::geometry::{Matrix4, Rect};
+    use flui_layer::{BackdropFilterLayer, Closure, ImageFilterLayer, Layer, read_closure};
+    use flui_painting::paint::{BlendMode, BlurAxis, ImageFilter, TileMode};
+
+    use super::{BlurPlan, BlurStep, Span, Texels};
+    use crate::{
+        pixel_space::AttachmentOrigin,
+        record::command_ir::{BlurTerminal, ChainStep, FilterFrame},
+    };
+
+    const LIMIT: u32 = 8192;
+    const TILE_MODES: [TileMode; 4] = [
+        TileMode::Decal,
+        TileMode::Clamp,
+        TileMode::Repeat,
+        TileMode::Mirror,
+    ];
+
+    fn frame(x: i64, y: i64, dim: (u32, u32)) -> FilterFrame {
+        FilterFrame {
+            origin: AttachmentOrigin::new(x, y),
+            dim,
+        }
+    }
+
+    /// A blur over an input its content fills.
+    fn step(input: FilterFrame, output: FilterFrame, terminal: BlurTerminal) -> ChainStep {
+        ChainStep {
+            support: input.bounds(),
+            input,
+            output,
+            terminal,
+        }
+    }
+
+    /// The sizes and steps of a blur's passes, and what they read of an input
+    /// tiled without end.
+    fn sizes(plan: &BlurPlan) -> Vec<(BlurStep, (u32, u32))> {
+        plan.passes()
+            .iter()
+            .map(|pass| (pass.step, pass.target.size()))
+            .collect()
+    }
+
+    /// A blur of sigma 100 across and 10 down halves five times across and
+    /// twice down, the two axes together while both are halved, and takes one
+    /// Gaussian pass an axis. Along an axis that is not blurred it runs no
+    /// Gaussian, and a blur of neither axis still draws its input once, as
+    /// the tile mode extends it.
+    #[test]
+    fn each_axis_is_halved_and_blurred_by_its_own_sigma() {
+        use BlurStep::{Across, Double, Down, Halve};
+
+        let whole = frame(0, 0, (1280, 720));
+        let steps = |sigma, terminal| -> Vec<BlurStep> {
+            BlurPlan::new(sigma, TileMode::Clamp, &step(whole, whole, terminal), LIMIT)
+                .passes()
+                .iter()
+                .map(|pass| pass.step)
+                .collect()
+        };
+        let mut wide = vec![Halve; 5];
+        wide.extend([Across, Down]);
+        wide.extend([Double; 5]);
+        assert_eq!(steps([100.0, 10.0], BlurTerminal::FullRes), wide);
+        wide.pop();
+        assert_eq!(steps([100.0, 10.0], BlurTerminal::Reduced), wide);
+        assert_eq!(steps([2.0, 2.0], BlurTerminal::Reduced), [Across, Down]);
+        assert_eq!(steps([2.0, 0.0], BlurTerminal::FullRes), [Across]);
+        assert_eq!(steps([0.0, 2.0], BlurTerminal::FullRes), [Down]);
+        assert_eq!(steps([0.0, 0.0], BlurTerminal::FullRes), [Across]);
+        assert_eq!(
+            steps([0.0, 5.0], BlurTerminal::FullRes),
+            [Halve, Down, Double]
+        );
+
+        let plan = BlurPlan::new(
+            [100.0, 10.0],
+            TileMode::Clamp,
+            &step(whole, whole, BlurTerminal::Reduced),
+            LIMIT,
+        );
+        let levels: Vec<[u32; 2]> = plan
+            .passes()
+            .iter()
+            .map(|pass| pass.target.0.map(|span| span.level))
+            .collect();
+        assert_eq!(
+            levels,
+            [
+                [1, 1],
+                [2, 2],
+                [3, 2],
+                [4, 2],
+                [5, 2],
+                [5, 2],
+                [5, 2],
+                [4, 2],
+                [3, 2],
+                [2, 2],
+                [1, 1]
+            ]
+        );
+        assert!(plan.result().is_reduced());
+    }
+
+    /// What a blur reads of an input tiled without end lies within its
+    /// sigma's reach of what it writes, for every place of the output on the
+    /// levels' texels, and for some place it needs all of that reach: the
+    /// planners, the paint walk and the damage take the reach for it.
+    #[test]
+    fn a_blur_reads_its_reach_and_no_more() {
+        for sigma in [0.5_f32, 2.0, 3.3, 5.0, 8.0, 13.0, 25.0, 60.0, 100.0] {
+            let reach = BlurAxis::of(f64::from(sigma)).reach() as i64;
+            let mut least = i64::MAX;
+            for place in 0..64_i64 {
+                for length in [1, 7, 64] {
+                    let output = frame(place, 0, (length, 16));
+                    let plan = BlurPlan::new(
+                        [sigma, 0.0],
+                        TileMode::Repeat,
+                        &step(frame(0, 0, (512, 16)), output, BlurTerminal::FullRes),
+                        LIMIT,
+                    );
+                    let first = plan.passes()[0];
+                    let read = match first.step {
+                        BlurStep::Halve => first.target.0[0].halved_from(),
+                        _ => first.target.0[0].around(plan.axes()[0].radius()),
+                    };
+                    let (before, after) =
+                        (place - read.start, read.end - place - i64::from(length));
+                    assert!(
+                        before <= reach && after <= reach,
+                        "sigma {sigma}: {length} px at {place} read {before} and {after} px around, past {reach}"
+                    );
+                    least = least.min(reach - before.max(after));
+                }
+            }
+            assert_eq!(least, 0, "sigma {sigma}: no output needs the whole reach");
+        }
+    }
+
+    /// Past a `Decal` or `Clamp` content's edge every texel is alike, so a
+    /// pass stops one texel past the last that is not, and a texel's clamped
+    /// neighbour stands for the rest: a blur that shows far past its content
+    /// costs what lies around the content, not what lies around the output.
+    #[test]
+    fn a_pass_stops_at_the_first_texel_of_nothing_new() {
+        let content = Rect::from_xywh(1000.0, 1000.0, 40.0, 40.0);
+        let whole = frame(0, 0, (2048, 2048));
+        for tile_mode in [TileMode::Decal, TileMode::Clamp] {
+            let plan = BlurPlan::new(
+                [40.0, 40.0],
+                tile_mode,
+                &ChainStep {
+                    support: content,
+                    ..step(whole, whole, BlurTerminal::FullRes)
+                },
+                LIMIT,
+            );
+            // The texels that weigh a pixel of 1000..1040 and one more a side:
+            // 498..=521 of two pixels each, then 248..=261 of four, and on.
+            let halved: Vec<(u32, u32)> = sizes(&plan)
+                .into_iter()
+                .filter_map(|(step, size)| (step == BlurStep::Halve).then_some(size))
+                .collect();
+            assert_eq!(
+                halved,
+                [(24, 24), (14, 14), (9, 9), (7, 7)],
+                "{tile_mode:?}"
+            );
+        }
+        // A pass that reads nothing but the empty side keeps one texel of it.
+        let span = |start, end| Span {
+            level: 0,
+            start,
+            end,
+        };
+        assert_eq!(span(50, 60).cut_to(span(0, 10)), span(9, 10));
+        assert_eq!(span(-9, -5).cut_to(span(0, 10)), span(0, 1));
+        assert_eq!(span(-9, 5).cut_to(span(0, 10)), span(0, 5));
+        // A span past the device's limit keeps its middle.
+        assert_eq!(span(-3, 12).at_most(10), span(-1, 9));
+        assert_eq!(span(-3, 12).at_most(15), span(-3, 12));
+    }
+
+    /// A backdrop that shows in a small rect of a large input costs that
+    /// rect and its reach, and past the first halving every blur stays under
+    /// eight fetches a pixel of a full-size frame, in at most two passes a
+    /// halving and two more.
+    #[test]
+    fn a_blur_costs_what_it_shows() {
+        let whole = frame(0, 0, (1920, 1080));
+        for tile_mode in TILE_MODES {
+            let mut sigma = 3.25_f32;
+            while sigma < 200.0 {
+                let plan = BlurPlan::new(
+                    [sigma, sigma],
+                    tile_mode,
+                    &step(whole, whole, BlurTerminal::FullRes),
+                    LIMIT,
+                );
+                let fetches = plan.fetches().expect("the count fits") as f64 / (1920.0 * 1080.0);
+                let halvings = BlurAxis::of(f64::from(sigma)).halvings() as usize;
+                assert_eq!(plan.passes().len(), 2 * halvings + 2);
+                // A periodic input extends past the frame by the reach.
+                let extended = (1920.0 + 10.0 * f64::from(sigma))
+                    * (1080.0 + 10.0 * f64::from(sigma))
+                    / (1920.0 * 1080.0);
+                assert!(
+                    fetches < 8.0 * extended,
+                    "{tile_mode:?} sigma {sigma}: {fetches} fetches a pixel"
+                );
+                sigma *= 1.07;
+            }
+        }
+        let bar = step(whole, frame(0, 0, (1920, 56)), BlurTerminal::Reduced);
+        let plan = BlurPlan::new([20.0; 2], TileMode::Clamp, &bar, LIMIT);
+        let whole = BlurPlan::new(
+            [20.0; 2],
+            TileMode::Clamp,
+            &step(whole, whole, BlurTerminal::Reduced),
+            LIMIT,
+        );
+        assert!(
+            plan.fetches().expect("fits") * 6 < whole.fetches().expect("fits"),
+            "a bar of 56 of 1080 rows costs {:?} of {:?}",
+            plan.fetches(),
+            whole.fetches()
+        );
+    }
+
+    /// A composite reads a result that ends reduced where a doubling would:
+    /// the map of its texture coordinates is the one from the output's pixels
+    /// to the result's texels.
+    #[test]
+    fn a_reduced_result_is_read_where_a_doubling_would_read_it() {
+        let input = frame(-7, 3, (301, 200));
+        let output = frame(5, 9, (120, 33));
+        let ends = |terminal| {
+            BlurPlan::new(
+                [9.0, 9.0],
+                TileMode::Decal,
+                &step(input, output, terminal),
+                LIMIT,
+            )
+            .result()
+        };
+        let reduced = ends(BlurTerminal::Reduced);
+        assert_eq!(ends(BlurTerminal::FullRes), Texels::of(output));
+        let (scale, origin) = Texels::of(output).onto(reduced);
+        let [left, top, right, bottom] = reduced.uv(output.bounds());
+        let (width, height) = reduced.size();
+        let at = |uv: f32, size: u32| uv * size as f32;
+        assert!((at(left, width) - origin[0]).abs() < 1e-3);
+        assert!((at(top, height) - origin[1]).abs() < 1e-3);
+        assert!((at(right, width) - (120.0 * scale[0] + origin[0])).abs() < 1e-3);
+        assert!((at(bottom, height) - (33.0 * scale[1] + origin[1])).abs() < 1e-3);
+    }
+
+    /// A backdrop's closure holds the reach of the device sigma the engine
+    /// blurs by, in every tile mode and under every scale, sigmas on the
+    /// threshold of a halving included, which the closure and the lowering
+    /// map by different arithmetic. A layer's blur that tiles fills its whole
+    /// demand and has no bound.
+    #[test]
+    fn a_blurs_reach_stays_inside_its_read_closure() {
+        let bounds = Rect::from_xywh(100.0, 100.0, 50.0, 50.0);
+        // The device sigmas at which an axis is halved once more.
+        let thresholds: Vec<f64> =
+            std::iter::successors(Some(10.5_f64), |variance| Some(4.0 * variance + 1.5))
+                .take(6)
+                .map(f64::sqrt)
+                .collect();
+        for tile_mode in TILE_MODES {
+            for scale in [0.25, 0.7, 1.0, 1.1, 1.25, 1.5, 2.0, 2.625, 3.0] {
+                let plain = [0.5, 1.0, 2.0, 3.3, 8.0, 13.0, 25.0, 100.0];
+                for sigma in thresholds.iter().map(|sigma| sigma / scale).chain(plain) {
+                    let layer = Layer::from(BackdropFilterLayer::new(
+                        ImageFilter::blur_with_tile_mode(sigma, sigma, tile_mode),
+                        BlendMode::SrcOver,
+                        bounds,
+                    ));
+                    let ctm = Matrix4::scaling(scale, scale, 1.0);
+                    let Closure::Bounded { reads, writes } = read_closure(&layer, &ctm, Rect::ZERO)
+                    else {
+                        panic!("a {tile_mode:?} backdrop blur under a scale has a bounded closure");
+                    };
+                    // As `record::filter_chain` maps a sigma to the device.
+                    let device = (scale * scale * sigma * sigma).sqrt();
+                    let reach = BlurAxis::of(device).reach();
+                    assert!(
+                        reads.contains_rect(&writes.expand(reach)),
+                        "{tile_mode:?} sigma {sigma}, scale {scale}: reads {reads:?} miss {reach} around {writes:?}"
+                    );
+                }
+            }
+        }
+
+        for tile_mode in [TileMode::Clamp, TileMode::Repeat, TileMode::Mirror] {
+            let layer = Layer::from(ImageFilterLayer::new(ImageFilter::blur_with_tile_mode(
+                6.0, 6.0, tile_mode,
+            )));
+            assert_eq!(
+                read_closure(&layer, &Matrix4::IDENTITY, bounds),
+                Closure::Unbounded,
+                "a layer's {tile_mode:?} blur fills outside its content and is Unbounded"
+            );
+        }
+    }
+}

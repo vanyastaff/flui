@@ -2388,8 +2388,8 @@ fn an_effect_layer_composites_its_whole_region_with_its_mode() {
 /// A change in the halo of a foreground blur under a shrinking transform
 /// presents the same pixels as a full frame. The renderer blurs with the
 /// filter's sigma in physical pixels whatever the transform, so its halo
-/// reaches three of `ImageFilter::blur_kernel_sigma(sigma)` pixels even where the transform shrinks
-/// the content to a quarter, and damage there must take in the blur.
+/// reaches as far where the transform shrinks the content to a quarter, and
+/// damage there must take in the blur.
 #[test]
 fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
     use flui_layer::ImageFilterLayer;
@@ -2413,10 +2413,10 @@ fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
                 .with_boundary(id(4), blurred.clone()),
             );
             let filter = tree.push_child(boundary, Layer::from(ImageFilterLayer::blur(8.0)));
-            // Device rect (40, 40)-(70, 70).
+            // Device rect (54, 48)-(70, 64).
             tree.push_child(
                 filter,
-                rect_picture(Rect::from_xywh(160.0, 160.0, 120.0, 120.0), Color::RED),
+                rect_picture(Rect::from_xywh(216.0, 192.0, 64.0, 64.0), Color::RED),
             );
             let mover = tree.push_child(
                 root_id,
@@ -2429,8 +2429,8 @@ fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
             );
         })
     };
-    // Beside the blur, 8 to 12 px past its edge: inside the 25 px the
-    // renderer's kernel reaches, past the 7 px of a kernel scaled to a quarter.
+    // Beside the blur, 8 to 12 px past its edge: inside the 33 px the
+    // renderer's kernel reaches, past the 9 px of a sigma scaled to a quarter.
     let (before, after) = (
         build(Offset::new(78.0, 50.0)),
         build(Offset::new(78.0, 56.0)),

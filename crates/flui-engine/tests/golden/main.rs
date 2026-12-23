@@ -208,9 +208,9 @@ fn backdrop_blur_scene() -> Scene {
     builder.build()
 }
 
-/// A frosted panel: a backdrop filter whose blur is wide enough for the
-/// Dual Kawase pyramid (sigma 13, three levels), clipped to a rounded rect,
-/// over diagonal bars, with a translucent white fill drawn over the blur.
+/// A frosted panel: a backdrop blur that halves its input twice (sigma 13),
+/// clipped to a rounded rect, over diagonal bars, with a translucent white
+/// fill drawn over the blur.
 #[test]
 fn backdrop_blur() {
     let Some(renderer) = renderer_or_skip() else {

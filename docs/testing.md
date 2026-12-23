@@ -1680,7 +1680,7 @@ element actions and send real input, on any application.
 (`Canvas`, `SceneBuilder`, `HeadlessRenderer`) and holds it exactly against its reference in
 `crates/flui-engine/tests/goldens/` (ADR-0400 §6): SDF cards with four independent elliptical
 corners and a rotated card under non-uniform scale (`sdf_cards`), every blend mode in one grid
-(`blend_modes`), a Dual Kawase backdrop blur under a rounded clip (`backdrop_blur`),
+(`blend_modes`), a backdrop blur under a rounded clip (`backdrop_blur`),
 distance-field text under a rotation beside atlas text (`text_msdf`), a `COLRv1` gradient glyph
 from `flui_painting::testing::colrv1_gradient_font` (`text_colrv1`), and a lit PBR scene with
 shadows and a translucent cube composited by weighted blended order-independent transparency
