@@ -496,7 +496,7 @@ impl WindowContext {
     pub(crate) fn tracking(&self, hwnd: HWND) -> OwnerTracking {
         let (display, desktop) = window_display(&*self.displays, hwnd);
         OwnerTracking {
-            mode: self.mode.get(),
+            mode: self.first_show.get().reported(self.mode.get()),
             restore_style: self.restore_style.get(),
             constraints: self.constraints.get(),
             display,
@@ -1782,9 +1782,8 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
         kept_below,
     } = tracking;
     // SAFETY: a plain style query; a stale handle reads as no style.
-    let topmost = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 }
-        & windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST.0
-        != 0;
+    let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 };
+    let topmost = ex_style & windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST.0 != 0;
     let level = if topmost {
         flui_platform::WindowLevel::AlwaysOnTop
     } else if kept_below {
@@ -1837,6 +1836,16 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
         },
         display,
         &desktop,
+        |scale| {
+            super::set::outer_size(
+                style,
+                ex_style,
+                super::set::dpi_at(scale),
+                (0, 0),
+                matches!(frame, flui_platform::WindowFrame::AppTitleBar(_)),
+            )
+            .unwrap_or((0, 0))
+        },
     );
     Sample::read(geometry, |state| {
         let state = state
@@ -2648,14 +2657,34 @@ pub(crate) enum FirstShow {
     /// it this mode. Until then it is hidden for the system and visible for
     /// the runtime, whose frames must run to earn the reveal.
     AfterFirstFrame(WindowMode),
+    /// The show is under way in this mode, and the messages it sends come
+    /// before the one that says the mode.
+    Showing(WindowMode),
 }
 
 impl FirstShow {
-    /// The mode the first show gives the window; `None` once it has happened.
+    /// The mode the first show gives the window; `None` once it has happened
+    /// or is under way.
     pub(crate) fn mode(self) -> Option<WindowMode> {
         match self {
-            Self::Done => None,
+            Self::Done | Self::Showing(_) => None,
             Self::OnShow(mode) | Self::AfterFirstFrame(mode) => Some(mode),
+        }
+    }
+
+    /// The mode the window is reported in while Win32 has it in `native`. A
+    /// window to be shown maximized is a hidden normal one until its show: a
+    /// reader of its state is told the mode it opens in, never that it is out
+    /// of it.
+    pub(crate) fn reported(self, native: NativeMode) -> NativeMode {
+        match (self, native) {
+            (
+                Self::OnShow(WindowMode::Maximized)
+                | Self::AfterFirstFrame(WindowMode::Maximized)
+                | Self::Showing(WindowMode::Maximized),
+                NativeMode::Normal,
+            ) => NativeMode::Maximized,
+            (_, native) => native,
         }
     }
 
@@ -2667,7 +2696,7 @@ impl FirstShow {
     /// The same wait with another mode; nothing to change once shown.
     pub(crate) fn staged(self, mode: WindowMode) -> Self {
         match self {
-            Self::Done => Self::Done,
+            Self::Done | Self::Showing(_) => self,
             Self::OnShow(_) => Self::OnShow(mode),
             Self::AfterFirstFrame(_) => Self::AfterFirstFrame(mode),
         }
@@ -2744,15 +2773,20 @@ pub(crate) fn to_screen(rect: RECT, origin: (i32, i32)) -> RECT {
 }
 
 impl WindowContext {
-    /// Before a window is first shown in `mode`: a window shown minimized is
-    /// already minimized when the system announces the show, so the show does
-    /// not read as the window appearing.
-    pub(crate) fn begin_first_show(&self, mode: WindowMode) {
+    /// Take the first show, which the caller carries out in the mode returned
+    /// and ends with [`settle_shown`](Self::settle_shown); `None` once it has
+    /// happened or is under way. A window shown minimized is already
+    /// minimized when the system announces the show, so the show does not
+    /// read as the window appearing.
+    pub(crate) fn take_first_show(&self) -> Option<WindowMode> {
+        let mode = self.first_show.get().mode()?;
+        self.first_show.set(FirstShow::Showing(mode));
         if mode == WindowMode::Minimized {
             self.mode.set(NativeMode::Minimized {
                 from_fullscreen: None,
             });
         }
+        Some(mode)
     }
 
     /// After a window was first shown, or restored and hidden again: publish
@@ -2760,6 +2794,9 @@ impl WindowContext {
     /// minimized mode in its snapshot, whatever the first show asked for (a
     /// launcher can choose the first show state).
     pub(crate) fn settle_shown(&self) {
+        if matches!(self.first_show.get(), FirstShow::Showing(_)) {
+            self.first_show.set(FirstShow::Done);
+        }
         self.delivery.publish_state();
     }
 
@@ -2887,7 +2924,10 @@ mod frame_tests {
         },
     };
 
-    use super::{WindowMode, first_show_command, frame_style, restyled, to_screen, to_workspace};
+    use super::{
+        FirstShow, NativeMode, WindowMode, first_show_command, frame_style, restyled, to_screen,
+        to_workspace,
+    };
 
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         RECT {
@@ -2939,6 +2979,27 @@ mod frame_tests {
         // Fullscreen is entered while hidden and shown like a normal window.
         assert_eq!(first_show_command(WindowMode::Normal), SW_SHOW);
         assert_eq!(first_show_command(WindowMode::Fullscreen), SW_SHOW);
+    }
+
+    fn a_window_yet_to_be_shown_maximized_reads_as_maximized() {
+        let maximized = WindowMode::Maximized;
+        for waiting in [
+            FirstShow::OnShow(maximized),
+            FirstShow::AfterFirstFrame(maximized),
+            FirstShow::Showing(maximized),
+        ] {
+            assert!(waiting.reported(NativeMode::Normal).is_maximized());
+            // A launcher's first show state stands over the application's.
+            let minimized = NativeMode::Minimized {
+                from_fullscreen: None,
+            };
+            assert!(waiting.reported(minimized).is_minimized());
+        }
+        for settled in [FirstShow::Done, FirstShow::OnShow(WindowMode::Normal)] {
+            assert!(settled.reported(NativeMode::Normal).is_normal());
+        }
+        // The show under way is nobody else's to carry out.
+        assert_eq!(FirstShow::Showing(maximized).mode(), None);
     }
 
     fn a_frame_has_a_caption_and_sizing_only_as_asked() {
@@ -2997,6 +3058,10 @@ mod frame_tests {
                 (
                     "the_first_show_gives_the_opening_mode",
                     the_first_show_gives_the_opening_mode as fn(),
+                ),
+                (
+                    "a_window_yet_to_be_shown_maximized_reads_as_maximized",
+                    a_window_yet_to_be_shown_maximized_reads_as_maximized,
                 ),
                 (
                     "a_frame_has_a_caption_and_sizing_only_as_asked",

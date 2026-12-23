@@ -68,6 +68,8 @@ given schedule:4:X:full schedule:3:X:full
 expect "two of them" "u4" passed
 given schedule:5:X:none workflow_dispatch:4:X:full:failure schedule:3:X:full
 expect "one that failed after a pass" "" passed
+given schedule:5:X:none schedule:4:X:none:failure schedule:3:X:full
+expect "one that failed before the jobs only it has, after a pass" "" passed
 given schedule:4:X:full schedule:3:X:full:failure
 expect "a pass after one that failed" "u4" passed
 given workflow_dispatch:4:X:full:running schedule:3:X:full
@@ -99,7 +101,8 @@ verdict "a merge run again at main's head" push success 2 X "$(says "$merge" suc
 verdict "a merge run again behind it" push success 2 Y "$(says "$merge" stale)"
 verdict "a red one run again behind it" schedule failure 2 Y "$(says "$full" stale)"
 
-given schedule:60:Z:full push:55:Y:wide pull_request:49:F:wide push:48:X:wide push:47:W:wide \
+given schedule:60:Z:full push:55:Y:wide pull_request:49:F:wide push:49:T:wide:failure \
+  schedule:49:S:full:failure workflow_dispatch:49:R:full:success:topic push:48:X:wide push:47:W:wide \
   schedule:46:V:full workflow_dispatch:45:U:full
 verdict "the merges since a green merge" push failure 1 X "$(says "$merge" failure "$(since W)")"
 verdict "the merges since a green full lane" schedule failure 1 X "$(says "$full" failure "$(since V)")"

@@ -100,6 +100,7 @@
 mod compositing;
 mod manager_hints;
 mod mode_wait;
+mod normal_place;
 mod platform_window;
 mod present_events;
 mod resize;
@@ -116,14 +117,14 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size, WindowMetrics};
 use flui_foundation::panic::FirstPanic;
 use flui_platform::input::regions::ResizeEdge;
 use flui_platform::{
-    ApplyError, AspectRatio, Brightness, CloseDecision, DisplaySnapshot, PlatformWindow,
-    SizeConstraints, WindowCommand, WindowExtent, WindowFrame, WindowGeometry, WindowId,
+    ApplyError, AspectRatio, Brightness, CloseDecision, DisplaySnapshot, NormalGeometry,
+    PlatformWindow, SizeConstraints, WindowCommand, WindowExtent, WindowFrame, WindowId,
     WindowLevel, WindowMode, WindowPosition, WindowState,
 };
 use x11rb::connection::Connection as _;
@@ -135,6 +136,7 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::wrapper::ConnectionExt as _;
 
+use self::normal_place::{NormalPlace, resized};
 use self::present_events::PresentEvents;
 use self::sync::SyncCounters;
 use super::mode::{
@@ -163,10 +165,6 @@ use crate::window::state::{
 
 /// `_NET_WM_STATE` and `WM_STATE` are read this far, in 4-byte units.
 const PROPERTY_READ_LENGTH: u32 = 64;
-
-/// How long a window opened at a remembered outer rectangle waits for the
-/// window manager to say what frame it will have.
-const FRAME_EXTENTS_WAIT: Duration = Duration::from_millis(50);
 
 /// `WM_STATE`'s iconic state, which `WM_CHANGE_STATE` asks a window manager
 /// for (ICCCM 4.1.4).
@@ -200,7 +198,6 @@ pub(crate) struct WindowAtoms {
     levels: LevelAtoms,
     net_active_window: xproto::Atom,
     net_frame_extents: xproto::Atom,
-    net_request_frame_extents: xproto::Atom,
     net_supported: xproto::Atom,
     net_supporting_wm_check: xproto::Atom,
     net_wm_window_type: xproto::Atom,
@@ -240,7 +237,7 @@ impl WindowAtoms {
     /// [`PlatformError::Init`](crate::PlatformError::Init) when the server
     /// does not answer.
     pub(crate) fn intern(connection: &X11Connection) -> Result<Self, crate::PlatformError> {
-        const NAMES: [&[u8]; 30] = [
+        const NAMES: [&[u8]; 29] = [
             b"WM_PROTOCOLS",
             b"WM_DELETE_WINDOW",
             b"WM_STATE",
@@ -258,7 +255,6 @@ impl WindowAtoms {
             b"_NET_WM_STATE_BELOW",
             b"_NET_ACTIVE_WINDOW",
             b"_NET_FRAME_EXTENTS",
-            b"_NET_REQUEST_FRAME_EXTENTS",
             b"_NET_SUPPORTED",
             b"_NET_SUPPORTING_WM_CHECK",
             b"_NET_WM_WINDOW_TYPE",
@@ -313,7 +309,6 @@ impl WindowAtoms {
             below,
             net_active_window,
             net_frame_extents,
-            net_request_frame_extents,
             net_supported,
             net_supporting_wm_check,
             net_wm_window_type,
@@ -346,7 +341,6 @@ impl WindowAtoms {
             levels: LevelAtoms { above, below },
             net_active_window,
             net_frame_extents,
-            net_request_frame_extents,
             net_supported,
             net_supporting_wm_check,
             net_wm_window_type,
@@ -442,18 +436,14 @@ struct Record {
     reveal_pending: bool,
     /// The window was asked to minimize while unmapped: it is, once mapped.
     minimize_on_map: bool,
-    /// The outer size a window opened at a remembered rectangle has to end up
-    /// with once its frame is known; taken when it is first mapped.
-    outer_to_fit: Option<Size<f64>>,
     /// The last visibility the server reported: fully covered.
     obscured: bool,
     /// The mode the server's properties said at the last read, which a
     /// command acts on: the snapshot keeps the mode the window left while the
     /// window manager answers a mode change in steps.
     mode: WindowMode,
-    /// The rectangle the window returns to from another mode: the outer
-    /// geometry it had the last time it was in normal mode.
-    normal_geometry: Option<WindowGeometry>,
+    /// Where the window returns to from another mode.
+    normal: NormalPlace,
     /// The content size last published, which a frame follows the change of.
     content: Option<Size<i32>>,
     /// The focus the accessibility bridge was last told of.
@@ -836,11 +826,11 @@ impl X11Window {
             let normal = match mode {
                 WindowMode::Normal => {
                     if settled {
-                        record.normal_geometry = Some(geometry);
+                        record.normal.read(NormalGeometry::new(geometry, content));
                     }
                     None
                 }
-                _ => record.normal_geometry,
+                _ => record.normal.geometry(),
             };
             Ok(SampledGeometry {
                 outer: geometry,
@@ -1266,12 +1256,10 @@ impl X11Window {
         Ok(())
     }
 
-    /// Map the window, fitted first to the rectangle it was opened at, and
-    /// minimized after when that is what it was last asked to be. Returns
-    /// whether a launch forwarded while no window was shown brought it
-    /// forward, at that launch's time.
+    /// Map the window, and minimize it after when that is what it was last asked
+    /// to be. Returns whether a launch forwarded while no window was shown
+    /// brought it forward, at that launch's time.
     fn map(&self) -> bool {
-        self.fit_to_remembered_rectangle();
         if let Err(error) = self.xcb().map_window(self.xid) {
             tracing::debug!(%error, "cannot map an X11 window");
         }
@@ -1290,83 +1278,6 @@ impl X11Window {
             .upgrade()
             .and_then(|windows| windows.forwarded_activation.take());
         forwarded.inspect(|time| self.activate_at(*time)).is_some()
-    }
-
-    /// Give a window opened at a remembered outer rectangle the content size
-    /// that makes its outer size that. The first window of a run has no frame
-    /// measured yet, so the window manager is asked for the one it will add
-    /// (`_NET_REQUEST_FRAME_EXTENTS`), waiting briefly: without it,
-    /// un-maximizing the window would leave it larger than it was saved by
-    /// the frame, and saving that again grows it every run.
-    fn fit_to_remembered_rectangle(&self) {
-        let Some(outer) = self.record.borrow_mut().outer_to_fit.take() else {
-            return;
-        };
-        let Some(windows) = self.windows.upgrade() else {
-            return;
-        };
-        if windows.frame_inset.is_known()
-            || !self.record.borrow().frame.has_system_title_bar()
-            || !self.support().extended()
-        {
-            return;
-        }
-        let Some(frame) = self.request_frame_extents() else {
-            return;
-        };
-        windows.frame_inset.record(frame.added());
-        let scale = self.scale();
-        let inset = windows.frame_inset.logical(scale);
-        let size = |outer: f64, inset: f64| device_extent((outer - inset).max(1.0), scale);
-        if let (Some(width), Some(height)) = (
-            size(outer.width, inset.width),
-            size(outer.height, inset.height),
-        ) && let Err(error) = self.xcb().configure_window(
-            self.xid,
-            &ConfigureWindowAux::new()
-                .width(u32::from(width))
-                .height(u32::from(height)),
-        ) {
-            tracing::debug!(%error, "cannot fit an X11 window to its remembered rectangle");
-        }
-    }
-
-    /// The frame the window manager will put around the unmapped window,
-    /// waiting at most [`FRAME_EXTENTS_WAIT`] for it to say.
-    fn request_frame_extents(&self) -> Option<FrameExtents> {
-        self.send_to_root(ClientMessageEvent::new(
-            32,
-            self.xid,
-            self.atoms.net_request_frame_extents,
-            [0_u32; 5],
-        ));
-        self.xcb().flush().ok()?;
-        let deadline = Instant::now() + FRAME_EXTENTS_WAIT;
-        loop {
-            let frame = self
-                .xcb()
-                .get_property(
-                    false,
-                    self.xid,
-                    self.atoms.net_frame_extents,
-                    AtomEnum::CARDINAL,
-                    0,
-                    4,
-                )
-                .ok()?
-                .reply()
-                .ok()
-                .and_then(|reply| {
-                    FrameExtents::from_property(&reply.value32()?.collect::<Vec<_>>())
-                });
-            if frame.is_some() {
-                return frame;
-            }
-            if Instant::now() >= deadline {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
     }
 
     /// Show the window: mapped, out of the minimized mode, and focused. A
@@ -1477,6 +1388,11 @@ impl X11Window {
                     .height(u32::from(height)),
             )
             .map_err(|error| ApplyError::failed(error.to_string()))?;
+        let logical = |device: u16| scale.to_logical(f64::from(device));
+        if let Ok(content) = WindowExtent::try_new(Size::new(logical(width), logical(height))) {
+            let mut record = self.record.borrow_mut();
+            record.normal.ask(|normal| resized(normal, content));
+        }
         if !self.record.borrow().resizable {
             self.write_size_hints(None);
         }
@@ -1508,6 +1424,18 @@ impl X11Window {
                 &ConfigureWindowAux::new().x(i32::from(x)).y(i32::from(y)),
             )
             .map_err(|error| ApplyError::failed(error.to_string()))?;
+        // What a window manager does with a position asked of a window it holds
+        // maximized or full screen is its own: the window may move and stay in
+        // that mode, or stay where it is.
+        let covering = |mode| matches!(mode, WindowMode::Maximized | WindowMode::Fullscreen);
+        let mode = self
+            .cell
+            .mode_in_flight(Instant::now())
+            .unwrap_or_else(|| self.mode_now());
+        if self.unmapped() || !covering(mode) {
+            let mut record = self.record.borrow_mut();
+            record.normal.ask(|normal| normal.at(Some(at)));
+        }
         Ok(())
     }
 
@@ -1687,6 +1615,7 @@ impl X11Window {
             }
             Event::ConfigureNotify(_) => {
                 self.resize_sync.borrow_mut().configured();
+                self.record.borrow_mut().normal.answered();
                 self.mark_stale();
             }
             Event::UnmapNotify(_) => {

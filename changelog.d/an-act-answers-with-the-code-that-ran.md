@@ -11,7 +11,7 @@
   any point, while a handler hangs too, and `flui run --trail` prints it as the application runs.
 - **`flui-view`**: `handler::Handler` and the `event_callback`, `value_callback` and `ref_callback`
   beside it, by which a widget of an application's own keeps a callback so that it is in the trail.
-- **`flui-protocol`**: `ActOutcome.trail` and the method `app.trail`, version 0.59.
+- **`flui-protocol`**: `ActOutcome.trail` and the method `app.trail`, version 0.60.
 - **`flui-foundation`**: `trail::Trail`, the journal.
 
 ### Changed

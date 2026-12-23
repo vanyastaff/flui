@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size};
-use flui_platform::{WindowExtent, WindowGeometry};
+use flui_platform::{NormalGeometry, WindowExtent, WindowGeometry};
 use windows::Win32::Foundation::{HWND, RECT};
 
 use crate::owner::windows::HostDisplays;
@@ -66,7 +66,8 @@ pub(super) struct DeviceRects {
 /// and scale; the outer and content extents over the window's own scale; and
 /// the rectangle it returns to on the display that holds most of it, measured
 /// and sized at that display's scale, which is the scale the window takes when
-/// it returns there.
+/// it returns there. Its content is what `frame_at`, the frame the window has in
+/// normal mode at a scale (device pixels, both sides together), leaves of it.
 ///
 /// A window on a display `desktop` lacks has no position. Every difference of
 /// two edges is taken in `f64`, where it is exact, so an inverted or
@@ -75,6 +76,7 @@ pub(super) fn sampled_geometry(
     rects: DeviceRects,
     display: Option<flui_platform::DisplayId>,
     desktop: &flui_platform::DisplaySnapshot,
+    frame_at: impl Fn(DevicePixelRatio) -> (i32, i32),
 ) -> Result<SampledGeometry, flui_platform::InvalidGeometry> {
     let scale = rects.scale;
     let extent = |left: i32, top: i32, right: i32, bottom: i32, scale: DevicePixelRatio| {
@@ -102,15 +104,21 @@ pub(super) fn sampled_geometry(
     let normal = rects
         .restore
         .map(|bounds| {
-            let frame = display_of_rect(desktop, bounds);
-            let at = frame.map_or(scale, DisplayFrame::scale);
-            WindowGeometry::try_new(
-                frame.and_then(|frame| frame.position(bounds.origin)),
-                Size::new(
-                    at.to_logical(f64::from(bounds.size.width)),
-                    at.to_logical(f64::from(bounds.size.height)),
-                ),
-            )
+            let display = display_of_rect(desktop, bounds);
+            let at = display.map_or(scale, DisplayFrame::scale);
+            let frame = frame_at(at);
+            let sides =
+                |width: f64, height: f64| Size::new(at.to_logical(width), at.to_logical(height));
+            let (width, height) = (f64::from(bounds.size.width), f64::from(bounds.size.height));
+            let outer = WindowGeometry::try_new(
+                display.and_then(|display| display.position(bounds.origin)),
+                sides(width, height),
+            )?;
+            let content = WindowExtent::try_new(sides(
+                (width - f64::from(frame.0)).max(0.0),
+                (height - f64::from(frame.1)).max(0.0),
+            ))?;
+            Ok::<_, flui_platform::InvalidGeometry>(NormalGeometry::new(outer, content))
         })
         .transpose()?;
     Ok(SampledGeometry {

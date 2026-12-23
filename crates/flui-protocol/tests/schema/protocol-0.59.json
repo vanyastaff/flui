@@ -58,16 +58,6 @@
             }
           ]
         },
-        "trail": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Trail"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "value": {
           "type": [
             "string",
@@ -5905,22 +5895,6 @@
         "target"
       ],
       "type": "object"
-    },
-    "MarksUnseen": {
-      "oneOf": [
-        {
-          "const": "compiled_out",
-          "type": "string"
-        },
-        {
-          "const": "no_layer",
-          "type": "string"
-        },
-        {
-          "const": "unknown",
-          "type": "string"
-        }
-      ]
     },
     "Match": {
       "properties": {
@@ -12240,176 +12214,6 @@
         }
       ]
     },
-    "Trail": {
-      "properties": {
-        "dropped": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "entries": {
-          "items": {
-            "$ref": "#/$defs/TrailEntry"
-          },
-          "type": "array"
-        },
-        "framework": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "input_waits": {
-          "type": "boolean"
-        },
-        "marks_unseen": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/MarksUnseen"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "omitted": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "since": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "entries"
-      ],
-      "type": "object"
-    },
-    "TrailEntry": {
-      "properties": {
-        "at": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SourceLocation"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "framework": {
-          "type": "boolean"
-        },
-        "kind": {
-          "$ref": "#/$defs/TrailKind"
-        },
-        "name": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "readers": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "seq": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "taken": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "text": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "times": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "window": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/WindowId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "seq",
-        "kind"
-      ],
-      "type": "object"
-    },
-    "TrailKind": {
-      "oneOf": [
-        {
-          "const": "handler",
-          "type": "string"
-        },
-        {
-          "const": "key",
-          "type": "string"
-        },
-        {
-          "const": "write",
-          "type": "string"
-        },
-        {
-          "const": "build",
-          "type": "string"
-        },
-        {
-          "const": "mark",
-          "type": "string"
-        },
-        {
-          "const": "unknown",
-          "type": "string"
-        }
-      ]
-    },
-    "TrailParams": {
-      "properties": {
-        "include_framework": {
-          "type": "boolean"
-        },
-        "max_entries": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "since": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
     "TransferFormat": {
       "oneOf": [
         {
@@ -13677,6 +13481,18 @@
         },
         "mode": {
           "$ref": "#/$defs/WindowMode"
+        },
+        "normal_content_size": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "normal_geometry": {
           "anyOf": [
@@ -15086,18 +14902,6 @@
         "$ref": "#/$defs/ReloadParams"
       },
       "served_by": "supervisor",
-      "tier": "control"
-    },
-    "app.trail": {
-      "effect": "read_only",
-      "leaves": "nothing",
-      "output": {
-        "$ref": "#/$defs/Trail"
-      },
-      "params": {
-        "$ref": "#/$defs/TrailParams"
-      },
-      "served_by": "agent",
       "tier": "control"
     },
     "audit.accessibility": {
