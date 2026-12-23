@@ -503,7 +503,7 @@ impl WindowContext {
         let before = self.standing.get();
         let now = before.after(told, behind);
         self.standing.set(now);
-        match now.keyboard_since(before) {
+        match now.heard(before, told) {
             Some(Keyboard::Lost) => {
                 self.release_pointer(hwnd);
                 self.step(hwnd, WindowStep::FocusLost);

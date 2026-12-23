@@ -1456,7 +1456,7 @@ trait depends on `flui-platform` instead.
   only in front, and the snapshot, a pointer grab, what is held in the window and the UI Automation tree
   all read that one standing
   (`a_window_that_opens_behind_another_has_the_keyboard_once_in_front`,
-  `a_change_of_the_keyboard_is_heard_once`). A
+  `a_change_of_the_keyboard_is_heard_whichever_message_tells`). A
   Win32 window asks for the foreground in one place (`request_foreground`),
   which Windows grants only to the process the user works with or one it handed the right
   (`AllowSetForegroundWindow`); `Activate` refused it flashes the taskbar

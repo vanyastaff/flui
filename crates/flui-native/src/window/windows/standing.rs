@@ -78,13 +78,16 @@ impl Standing {
         }
     }
 
-    /// What became of the keyboard since the window stood at `before`: the
-    /// message that tells of it is not always the one that names the focus.
+    /// What the window's hooks hear of the keyboard once `told` moved the
+    /// window from `before` to here. `WM_KILLFOCUS` is always a loss, though
+    /// the window had no keyboard: which window is in front is known only as
+    /// of the last message, and what is held in the window sees no release.
     #[must_use]
-    pub(crate) fn keyboard_since(self, before: Self) -> Option<Keyboard> {
+    pub(crate) fn heard(self, before: Self, told: Told) -> Option<Keyboard> {
         match (before.focus().is_focused(), self.focus().is_focused()) {
-            (false, true) => Some(Keyboard::Gained),
             (true, false) => Some(Keyboard::Lost),
+            _ if told == Told::Focus(false) => Some(Keyboard::Lost),
+            (false, true) => Some(Keyboard::Gained),
             _ => None,
         }
     }
@@ -160,18 +163,18 @@ mod tests {
         }
     }
 
-    /// The hooks hear of the keyboard once per change, whichever message tells
-    /// of it: a screen reader's tree, a held pointer and a held button all end
-    /// with it. Red-check: take the loss from `WM_KILLFOCUS` alone, and a
-    /// window left with its thread's focus is never heard to lose it.
+    /// The hooks hear of the keyboard from whichever message tells of it: a
+    /// screen reader's tree, a held pointer and a held button all end with it.
+    /// Red-check: take the loss from `WM_KILLFOCUS` alone, and a window left
+    /// with its thread's focus is never heard to lose it.
     #[test]
-    fn a_change_of_the_keyboard_is_heard_once() {
+    fn a_change_of_the_keyboard_is_heard_whichever_message_tells() {
         let hears = |messages: &[(Told, bool)]| -> Vec<Option<Keyboard>> {
             messages
                 .iter()
                 .scan(Standing::default(), |standing, &(told, behind)| {
                     let before = std::mem::replace(standing, standing.after(told, behind));
-                    Some(standing.keyboard_since(before))
+                    Some(standing.heard(before, told))
                 })
                 .collect()
         };
@@ -196,7 +199,7 @@ mod tests {
                     (Told::Active(false), OTHER),
                     (Focus(false), OTHER),
                 ],
-                &[None, Some(Gained), Some(Lost), None, None],
+                &[None, Some(Gained), Some(Lost), None, Some(Lost)],
             ),
             (
                 "a child window takes the focus and gives it back",
@@ -209,9 +212,9 @@ mod tests {
                 &[None, Some(Gained), Some(Lost), Some(Gained)],
             ),
             (
-                "a window closed behind another never had it",
+                "a window behind another is told that its thread's focus went",
                 &[(Focus(true), OTHER), (Focus(false), OTHER)],
-                &[None, None],
+                &[None, Some(Lost)],
             ),
         ] {
             assert_eq!(hears(messages), expected, "{what}");

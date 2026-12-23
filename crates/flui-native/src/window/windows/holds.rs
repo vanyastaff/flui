@@ -58,8 +58,8 @@ impl WindowContext {
         Ok(())
     }
 
-    /// Let go of whatever grab the window holds: the window is going, or holds
-    /// another one now.
+    /// Let go of whatever grab the window holds, for another reason than the loss of the
+    /// keyboard: it is going, takes another one or can no longer be clipped.
     pub(crate) fn let_pointer_go(&self, hwnd: HWND) {
         if self.release_pointer(hwnd) {
             self.settle_deferred_covering(hwnd);
