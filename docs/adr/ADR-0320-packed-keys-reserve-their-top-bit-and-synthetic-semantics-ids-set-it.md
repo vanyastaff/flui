@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-10)
 - **Date:** 2026-11-10
+- **Revised:** 2026-12-22 (which run is the same run is ADR-0487's to say)
 - **Supersedes:** [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md) §1 only (a
   generation's range, `u32` up to `u32::MAX`, and "minted only by the ledger": a generation is
   31 bits and a raw value enters through one checked conversion);
