@@ -1959,6 +1959,7 @@ dependencies = [
  "flui-platform",
  "flui-protocol",
  "getrandom 0.4.3",
+ "image",
  "insta",
  "interprocess",
  "notify",

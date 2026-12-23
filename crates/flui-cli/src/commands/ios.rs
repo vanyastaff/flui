@@ -1,4 +1,5 @@
 //! Native simulator selection and one-shot application launch.
+use crate::build::app_icon::AppIcon;
 use crate::build::{AppBundle, BuildUnit, BuilderContextBuilder, IosBuilder, Platform, Profile};
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::proc;
@@ -142,15 +143,18 @@ fn architecture_triple(
     }
     Ok(triple)
 }
+/// The bundle the project at `root` declares in `flui.toml`, its icon read
+/// and checked; `None` without that file.
 pub(super) fn configured_bundle(root: &Path) -> CliResult<Option<AppBundle>> {
     let path = root.join("flui.toml");
     match std::fs::symlink_metadata(&path) {
         Ok(_) => {
             let config = crate::config::FluiConfig::load_from(&path)?;
-            Ok(Some(AppBundle::of_app(
-                &config.app,
-                config.app.id.apple_bundle_id(),
-            )))
+            let mut bundle = AppBundle::of_app(&config.app, config.app.id.apple_bundle_id());
+            if let Some(icon) = &config.app.icon {
+                bundle.icon = Some(AppIcon::read(root, icon)?);
+            }
+            Ok(Some(bundle))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(CliError::context(error, "read application config")),

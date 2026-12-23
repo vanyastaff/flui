@@ -17,17 +17,13 @@ use super::{Error, Identity, Settings, Signature, TeamId};
 use crate::build::apple_opening::ApplePlatform;
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{AppBundle, BuilderContext};
-use crate::build::staging::ToolRunner;
+use crate::build::staging::{RunTool, ToolRunner};
 use crate::build::util::cargo;
 use crate::declarations::{Build, Declarations, Selection};
 
 /// The most bytes a provisioning profile file is read with. A profile is
 /// tens of kilobytes; a larger file is refused before it is decoded.
 pub(super) const MAX_PROFILE_BYTES: u64 = 1024 * 1024;
-
-/// Runs a tool with its arguments: its standard output, or the tool's own
-/// output as the error when it fails.
-type Runner<'a> = dyn FnMut(&str, &[OsString]) -> BuildResult<Vec<u8>> + 'a;
 
 /// The bundle a plan signs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,6 +414,28 @@ impl Plan {
         }
     }
 
+    /// Why App Store Connect takes no archive of the bundle this plan signs;
+    /// `None` when its profile is an App Store one, or was not decoded, as in
+    /// a dry run off macOS.
+    fn store_remark(&self) -> Option<String> {
+        const TAKES: &str = "App Store Connect takes an archive signed with a distribution certificate and an \
+             App Store profile";
+        match &self.signer {
+            Signer::Unsigned | Signer::AdHoc | Signer::Certificate { profile: None, .. } => Some(
+                format!("The bundle carries no provisioning profile: {TAKES}"),
+            ),
+            Signer::Certificate {
+                profile: Some(profile),
+                ..
+            } => (!profile.decoded.as_ref()?.profile.is_for_the_app_store()).then(|| {
+                format!(
+                    "The profile {} allows devices, not the App Store: {TAKES}",
+                    profile.source.display()
+                )
+            }),
+        }
+    }
+
     /// What the build says of the bundle `bundle_identifier` signed by this
     /// plan, when there is something to say: a bundle it does not sign with
     /// a certificate is unsigned or ad hoc, and the links of the associated
@@ -621,7 +639,7 @@ impl Plan {
         bundle_identifier: &str,
         declarations: &Declarations,
         scratch: &Path,
-        run: &mut Runner<'_>,
+        run: &mut RunTool<'_>,
     ) -> BuildResult<()> {
         if let Signer::Certificate {
             profile: Some(profile),
@@ -912,6 +930,13 @@ impl BundlePlan {
             );
         }
         description
+    }
+
+    /// Why App Store Connect takes no archive of the bundle this plan signs,
+    /// when it is known not to.
+    #[must_use]
+    pub(crate) fn store_remark(&self) -> Option<String> {
+        self.plan.store_remark()
     }
 
     /// What the build says of the bundle's signature, when there is

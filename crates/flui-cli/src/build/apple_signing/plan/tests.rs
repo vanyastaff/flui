@@ -1218,3 +1218,58 @@ fn signing_checks_the_expiry_against_the_clock_the_plan_was_resolved_with() {
         })
     );
 }
+
+/// App Store Connect takes what an App Store profile signs, which names no
+/// device; an archive signed otherwise is still made, and the build says why
+/// no store takes it. A dry run that cannot decode the profile says nothing.
+#[test]
+fn an_archive_no_store_takes_is_said_to_be_one() {
+    let device = |host: &Host, settings: &Settings, mode| {
+        host.resolve(
+            BundlePlatform::Ios,
+            settings,
+            &Declarations::default(),
+            mode,
+        )
+        .expect("a plan")
+        .store_remark()
+    };
+    let signed = settings(Some(CERTIFICATE), Some("ABCDE12345"), true, false);
+    let with = |key: &str| {
+        Host::mac(ios_profile("").replace(
+            "\t<key>TeamIdentifier</key>",
+            &format!("{key}\t<key>TeamIdentifier</key>"),
+        ))
+    };
+    let listed =
+        "\t<key>ProvisionedDevices</key>\n\t<array>\n\t\t<string>00008030</string>\n\t</array>\n";
+    for (case, host, settings, said) in [
+        ("an App Store profile", with(""), &signed, None),
+        (
+            "a listed device",
+            with(listed),
+            &signed,
+            Some("allows devices"),
+        ),
+        (
+            "every device",
+            with("\t<key>ProvisionsAllDevices</key>\n\t<true/>\n"),
+            &signed,
+            Some("allows devices"),
+        ),
+        (
+            "no signing",
+            with(""),
+            &Settings::default(),
+            Some("no provisioning profile"),
+        ),
+    ] {
+        let remark = device(&host, settings, Mode::Build);
+        match (&remark, said) {
+            (None, None) => {}
+            (Some(remark), Some(said)) if remark.contains(said) => {}
+            _ => panic!("{case}: {remark:?}"),
+        }
+    }
+    assert_eq!(device(&Host::linux(), &signed, Mode::DryRun), None);
+}
