@@ -545,11 +545,28 @@ pub(crate) fn clamp_plus_constant(format: wgpu::TextureFormat) -> [(&'static str
     [("clamp_plus", if float_target { 0.0 } else { 1.0 })]
 }
 
+/// The value of `const name: u32 = <value>u;` in `source`.
+#[cfg(test)]
+pub(crate) fn wgsl_u32_const(source: &str, name: &str) -> u32 {
+    let declaration = format!("const {name}: u32 = ");
+    source
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(declaration.as_str()))
+        .and_then(|value| {
+            value
+                .trim_end_matches(';')
+                .trim_end_matches('u')
+                .parse()
+                .ok()
+        })
+        .unwrap_or_else(|| panic!("the shader declares {name}"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use super::{COVERAGE_SHADERS, TEXTS};
+    use super::{COVERAGE_SHADERS, FRAGMENT_PROGRAM_PREFIX, FRAGMENT_PROGRAM_SUFFIX, TEXTS};
 
     /// Every text a pipeline can compile, by the name a failure reports.
     fn compiled_texts() -> Vec<(String, String)> {
@@ -566,6 +583,17 @@ mod tests {
             texts.push((format!("{name}.folded_modes"), sources.folded_modes()));
             texts.push((format!("{name}.isolation"), sources.isolation.to_owned()));
         }
+        // The host's part of an application's fragment program, around a body of its own.
+        texts.push((
+            "FRAGMENT_PROGRAM".to_owned(),
+            format!(
+                "{FRAGMENT_PROGRAM_PREFIX}\
+                 fn flui_fragment(_c: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {{\n\
+                 return textureSampleLevel(flui_slot_tex_0, flui_slot_sampler_0, uv, 0.0);\n\
+                 }}\n\
+                 {FRAGMENT_PROGRAM_SUFFIX}"
+            ),
+        ));
         texts
     }
 
@@ -612,6 +640,82 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// GLES 3.0 and WebGL2 compile what naga writes of a text as GLSL ES 3.00, which lacks some
+    /// of what WGSL has (a query of a texture's level count, for one), and WebGL2 and a GLES over
+    /// ANGLE bind only uniform blocks of whole 16-byte rows. A pipeline whose text either refuses
+    /// is not built there, and its draws leave nothing.
+    ///
+    /// The texts are the same on every target, and naga writes GLSL only in a build whose wgpu has
+    /// a GLES backend.
+    #[cfg(any(target_os = "linux", target_os = "android", feature = "gles"))]
+    #[test]
+    fn every_shader_text_is_accepted_by_gles_3_0_and_webgl2() {
+        use wgpu::naga::back::{PipelineConstants, glsl, pipeline_constants::process_overrides};
+        use wgpu::naga::proc::BoundsCheckPolicies;
+        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+        use wgpu::naga::{AddressSpace, ShaderStage};
+
+        let mut refused = Vec::new();
+        for (name, text) in compiled_texts() {
+            // Texts with a second blend source are for pipelines that only a device with
+            // `DUAL_SOURCE_BLENDING` builds.
+            if name.ends_with(".second_source") || name.ends_with(".folded_modes") {
+                continue;
+            }
+            let module = wgpu::naga::front::wgsl::parse_str(&text).expect("every text parses");
+            let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
+                .validate(&module)
+                .expect("every text validates");
+            for (_, variable) in module.global_variables.iter() {
+                if variable.space != AddressSpace::Uniform {
+                    continue;
+                }
+                let bytes = module.types[variable.ty].inner.size(module.to_ctx());
+                if !bytes.is_multiple_of(16) {
+                    refused.push(format!("{name}: {:?} is {bytes} bytes", variable.name));
+                }
+            }
+            for entry in &module.entry_points {
+                if entry.stage == ShaderStage::Compute {
+                    continue;
+                }
+                let (module, info) = process_overrides(
+                    &module,
+                    &info,
+                    Some((entry.stage, entry.name.as_str())),
+                    &PipelineConstants::default(),
+                )
+                .expect("a text's overrides have defaults");
+                let options = glsl::Options {
+                    version: glsl::Version::Embedded {
+                        version: 300,
+                        is_webgl: true,
+                    },
+                    ..Default::default()
+                };
+                let pipeline = glsl::PipelineOptions {
+                    shader_stage: entry.stage,
+                    entry_point: entry.name.clone(),
+                    multiview: None,
+                };
+                let mut output = String::new();
+                let written = glsl::Writer::new(
+                    &mut output,
+                    &module,
+                    &info,
+                    &options,
+                    &pipeline,
+                    BoundsCheckPolicies::default(),
+                )
+                .and_then(|mut writer| writer.write());
+                if let Err(error) = written {
+                    refused.push(format!("{name}.{}: {error}", entry.name));
+                }
+            }
+        }
+        assert!(refused.is_empty(), "{refused:#?}");
     }
 
     /// The glyph shaders read an MSDF slot over the distance range the atlas

@@ -51,6 +51,7 @@ fn of_the_run(method: &str) -> &'static [&'static str] {
             "janky",
             "input_to_present",
             "worst",
+            "views",
         ],
         _ => &[],
     }

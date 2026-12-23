@@ -102,6 +102,13 @@ the same row do not import each other.
 each `<filter>/generated.rs` is the `include!` shim plus `const` layout assertions that fail the
 build when the generated struct drifts from the hand-written one.
 
+One text of each shader serves every backend, so each is written for the narrowest one, GLES 3.0
+and WebGL2: no query of a texture's level count (the instance or the uniform carries it) and uniform
+blocks of whole 16-byte rows (`every_shader_text_is_accepted_by_gles_3_0_and_webgl2`). A pass over
+several targets gives them all one blend state and write mask for the same reason, which
+`PipelineDevice::create_render_pipeline` asserts in a debug build on every backend. The
+second-source texts are apart: only a device with dual-source blending builds them.
+
 ## The frame path
 
 ```text
@@ -213,12 +220,14 @@ worker records 3D scenes (ADR-0432).
 | `DeviceDomain::shader_modules` | `ShaderModules`, a `CrossThreadMutex` over the modules by source text | Shared by the warm-up worker, the painters' pipeline sets and the presentation blit, so each of the engine's shaders is compiled once a device (`PipelineDevice::shader_module`, ADR-0456 §5). The lock is held for a lookup or an insert, never while a source compiles. A frame out of memory empties it, and a rebuilt device starts with a new one; an application's program compiles outside it |
 | `RasterExecutor` shared state | a mutex per `SlotInbox`; in `SharedState` a mutex for the device record and one for the held failure, a `Doorbell` (two mutexes and a condvar), atomics, and the bounded `crossbeam_channel` lifecycle queue (`LIFECYCLE_CAPACITY`) | The mutexes are held only to swap values and nothing that can run user code runs under them; the executor only `try_recv`s the queue |
 
-- **Three production `unsafe` sites under `deny(unsafe_code)`, each with its own `expect`.**
+- **Four production `unsafe` sites under `deny(unsafe_code)`, each with its own `expect`.**
   `pipelines::store::create_cache` builds the driver's pipeline cache only from the store's
   envelope, which names the adapter's `pipeline_cache_key` and carries an `FxHasher` digest, so a
   torn or foreign value never reaches wgpu (`GpuContext::load_pipeline_cache` passes the contract
-  on as an `unsafe fn`); `surface::present::dxgi_frame_statistics` (Windows) reads DXGI
-  statistics through `Surface::as_hal` and destroys nothing; `resources::external_textures::import`
+  on as an `unsafe fn`); `surface::swap_chain::dxgi_frame_statistics` (Windows) reads DXGI
+  statistics through `Surface::as_hal`, and `surface::swap_chain::dxgi_room` duplicates the swap
+  chain's waitable object there for the host (ADR-0495); neither destroys anything;
+  `resources::external_textures::import`
   imports a producer's memory through wgpu's hal (ADR-0444). There is no manual `Send` or `Sync`
   impl. `deny`, not `forbid`, because `wgsl_bindgen`'s wrappers declare an unused
   `unsafe fn from_raw`.

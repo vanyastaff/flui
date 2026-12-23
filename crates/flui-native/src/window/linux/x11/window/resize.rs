@@ -9,6 +9,7 @@ use x11rb::connection::Connection as _;
 use x11rb::protocol::sync::{self as xsync, ConnectionExt as _};
 
 use super::{PresentEvents, X11Window, X11Windows};
+use crate::owner::frame_hold::FrameHold;
 use crate::window::linux::x11::presented::PresentCount;
 use crate::window::linux::x11::resize_sync::CounterWrites;
 
@@ -47,7 +48,8 @@ impl X11Window {
         }
     }
 
-    /// Deliver the frame the window asked for, if it did and is open. A
+    /// Deliver the frame the window asked for, if it did, is open and its swap
+    /// chain has room for it; without room the window goes on asking. A
     /// synchronised resize waiting for it is answered once the server shows
     /// it, or after it where nothing will tell that, and the extended counter
     /// a window manager that synchronises frames (`paced`) reads is odd while
@@ -55,9 +57,11 @@ impl X11Window {
     /// neither a resize waiting nor a window the compositor stops showing.
     /// The handler's panic goes on after.
     pub(super) fn deliver_frame(&self, paced: bool) {
-        if !self.take_redraw() || self.closed.get() {
+        if self.closed.get() || self.asked_frame(Instant::now()) != Some(FrameHold::Free) {
             return;
         }
+        let _asked = self.take_redraw();
+        self.room_wait.borrow_mut().starts();
         let (frame, begun) = self.resize_sync.borrow_mut().frame_begins(paced);
         self.write_counters(begun);
         let request = crate::owner::frame_timing::frame_request_now();

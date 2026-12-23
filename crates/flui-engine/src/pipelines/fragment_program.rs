@@ -41,8 +41,9 @@ const _: () = assert!(std::mem::size_of::<FragmentProgramHostUniforms>() == 4464
 /// shader declares (`image_shader_flags_are_the_shaders`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ImageShaderFlags {
-    /// The mip chain is read (`FLAG_MIP_LOD`).
-    pub(crate) mip_lod: bool,
+    /// The levels of the mip chain read, `0` or `1` for level zero alone (bits 16
+    /// to 23).
+    pub(crate) mip_levels: u32,
     /// The image has a texture of its own, not an atlas rectangle
     /// (`FLAG_STANDALONE`).
     pub(crate) standalone: bool,
@@ -57,20 +58,20 @@ pub(crate) struct ImageShaderFlags {
 }
 
 impl ImageShaderFlags {
-    const MIP_LOD: u32 = 1;
-    const STANDALONE: u32 = 2;
-    const MESH: u32 = 4;
-    const VERTEX_COLORS: u32 = 8;
-    const BICUBIC: u32 = 16;
+    const STANDALONE: u32 = 1;
+    const MESH: u32 = 2;
+    const VERTEX_COLORS: u32 = 4;
+    const BICUBIC: u32 = 8;
     const VERTEX_BLEND_SHIFT: u32 = 8;
+    const MIP_LEVELS_SHIFT: u32 = 16;
 
     /// The packed bits.
     pub(crate) fn bits(self) -> u32 {
         let flag = |set: bool, bit: u32| if set { bit } else { 0 };
-        flag(self.mip_lod, Self::MIP_LOD)
-            | flag(self.standalone, Self::STANDALONE)
+        flag(self.standalone, Self::STANDALONE)
             | flag(self.mesh, Self::MESH)
             | flag(self.bicubic, Self::BICUBIC)
+            | (self.mip_levels << Self::MIP_LEVELS_SHIFT)
             | self.vertex_blend.map_or(0, |number| {
                 Self::VERTEX_COLORS | (number << Self::VERTEX_BLEND_SHIFT)
             })
@@ -866,45 +867,33 @@ mod tests {
     use crate::device::pipeline_device::PipelineSource;
     use crate::replay::pipeline_set::PipelineSet;
 
-    /// The value of `const name: u32 = <value>u;` in `source`.
-    fn wgsl_u32_const(source: &str, name: &str) -> u32 {
-        let declaration = format!("const {name}: u32 = ");
-        source
-            .lines()
-            .find_map(|line| line.trim().strip_prefix(declaration.as_str()))
-            .and_then(|value| {
-                value
-                    .trim_end_matches(';')
-                    .trim_end_matches('u')
-                    .parse()
-                    .ok()
-            })
-            .unwrap_or_else(|| panic!("the shader declares {name}"))
-    }
-
     /// Each bit [`ImageShaderFlags::bits`] packs is the one `image_shader.wgsl`
     /// reads under its name.
     #[test]
     fn image_shader_flags_are_the_shaders() {
         let shader = crate::shaders::IMAGE_SHADER;
         for (name, value) in [
-            ("FLAG_MIP_LOD", ImageShaderFlags::MIP_LOD),
             ("FLAG_STANDALONE", ImageShaderFlags::STANDALONE),
             ("FLAG_MESH", ImageShaderFlags::MESH),
             ("FLAG_VERTEX_COLORS", ImageShaderFlags::VERTEX_COLORS),
             ("FLAG_BICUBIC", ImageShaderFlags::BICUBIC),
             ("VERTEX_BLEND_SHIFT", ImageShaderFlags::VERTEX_BLEND_SHIFT),
+            ("MIP_LEVELS_SHIFT", ImageShaderFlags::MIP_LEVELS_SHIFT),
         ] {
-            assert_eq!(wgsl_u32_const(shader, name), value, "{name}");
+            assert_eq!(
+                crate::shaders::wgsl_u32_const(shader, name),
+                value,
+                "{name}"
+            );
         }
         let every = ImageShaderFlags {
-            mip_lod: true,
+            mip_levels: 12,
             standalone: true,
             mesh: true,
             bicubic: true,
             vertex_blend: Some(13),
         };
-        assert_eq!(every.bits(), 1 | 2 | 4 | 8 | 16 | (13 << 8));
+        assert_eq!(every.bits(), 1 | 2 | 4 | 8 | (13 << 8) | (12 << 16));
         assert_eq!(ImageShaderFlags::default().bits(), 0);
         assert_eq!(
             ImageShaderFlags {
@@ -912,7 +901,7 @@ mod tests {
                 ..ImageShaderFlags::default()
             }
             .bits(),
-            8,
+            4,
             "a vertex blend numbered 0 still sets the colours bit"
         );
     }

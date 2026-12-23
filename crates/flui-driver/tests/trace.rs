@@ -20,6 +20,7 @@ use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, ViewState};
 use flui_widgets::{Column, RawButton, Text};
 
+use crate::apps::Notes;
 use crate::fixtures::{Counter, Probe};
 
 /// A counter that counts by `step`: with step 2 it is the counter changed after a trace of it.
@@ -68,6 +69,11 @@ pub(crate) fn counter() -> Driver {
         .name("counter"),
     )
     .expect("the headless app starts")
+}
+
+/// A note field, `note`, beside a label with the length of its text.
+pub(crate) fn notes() -> Driver {
+    Driver::launch(Launch::headless(|| Notes).name("notes")).expect("the headless app starts")
 }
 
 pub(crate) fn count() -> Locator {
@@ -426,22 +432,20 @@ fn evidence_is_kept_once_and_past_the_budget_becomes_a_gap() {
 fn text_is_redacted_unless_the_session_keeps_it() {
     let secret = "correct-horse-battery-staple";
     let typed = |driver: &mut Driver| {
-        // The counter has no field: the button is focused by a tap, which counts, and the text
-        // reaches nothing; the command is traced all the same.
         driver
             .main_window()?
-            .locate(Locator::named("Increment"))
+            .locate(Locator::identifier("note"))
             .type_text(secret)?;
         driver.main_window()?.read().map(drop)
     };
     let root = tempfile::tempdir().expect("a temporary directory");
     let dir = trace_dir(&root, "redacted");
-    let trace = record(&mut counter(), &dir, TraceOptions::new(&dir), typed);
+    let trace = record(&mut notes(), &dir, TraceOptions::new(&dir), typed);
     let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
     assert!(!rows.contains(secret), "typed text is redacted");
-    assert!(!rows.contains("Count: "), "the app's text is redacted");
+    assert!(!rows.contains("Length: "), "the app's text is redacted");
     assert!(
-        rows.contains("Increment"),
+        rows.contains("\"note\""),
         "the caller's locator is kept, so a replay resolves it"
     );
     let read = trace
@@ -461,7 +465,7 @@ fn text_is_redacted_unless_the_session_keeps_it() {
 
     let dir = trace_dir(&root, "kept");
     let trace = record(
-        &mut counter(),
+        &mut notes(),
         &dir,
         TraceOptions::new(&dir).keep_text(true),
         typed,
@@ -469,7 +473,7 @@ fn text_is_redacted_unless_the_session_keeps_it() {
     assert_eq!(trace.header().privacy, Privacy::KeepText);
     let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
     assert!(rows.contains(secret), "typed text is kept: {rows}");
-    assert!(rows.contains("Count: "), "the app's text is kept: {rows}");
+    assert!(rows.contains("Length: "), "the app's text is kept: {rows}");
 }
 
 #[test]
@@ -906,6 +910,12 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "tags",
         "target",
         "ty",
+        // A view of the app's code in a span's report: its type, where the code creates it, and the
+        // field that is not compared.
+        "created_at",
+        "type_name",
+        "uncompared",
+        "view",
         // Key identities, which ADR-0215 §5 keeps: a recorded key's name, code, modifiers and dead
         // key; the character it types is redacted, and its code with it by the recording. A
         // sequence's keys and a chord's are `KEY_FIELDS`.

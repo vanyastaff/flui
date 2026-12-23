@@ -57,8 +57,11 @@ mod child_geometry;
 mod child_parent_data;
 #[path = "layout_poison.rs"]
 mod layout_poison;
+mod left_out_boundaries;
+mod left_out_children;
 #[path = "mark_wakes.rs"]
 mod mark_wakes;
+mod measured_children;
 
 #[path = "render_inspect_reentry.rs"]
 mod render_inspect_reentry;

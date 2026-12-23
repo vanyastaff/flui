@@ -616,7 +616,8 @@ pub struct GestureOptions {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub via: Option<InputPolicy>,
-    /// Skip every actionability check except `attached`.
+    /// Skip every actionability check except `attached`, and for an act that types `focused` and
+    /// `editable`, without which its input would go elsewhere or be lost.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "std::ops::Not::not")
@@ -893,7 +894,32 @@ impl ScrollUntilVisibleParams {
     }
 }
 
-/// `element.type_text`: focus the target, then commit text into it.
+vocabulary! {
+    /// What `element.type_text` does with the text its field already holds.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+    #[cfg_attr(
+        feature = "serde",
+        derive(serde::Serialize, serde::Deserialize),
+        serde(rename_all = "snake_case")
+    )]
+    #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+    pub enum TypeMode {
+        /// The text takes the place of all the field holds, so the call made twice leaves the
+        /// field as the call made once does. An empty text clears the field.
+        #[default]
+        Replace => "replace",
+        /// The text goes in at the caret, over what is selected: after `element.press_keys` moved
+        /// the caret, or to type on.
+        Insert => "insert",
+    }
+}
+
+/// `element.type_text`: give the target the keyboard focus, then commit text into the field that
+/// holds it.
+///
+/// The text goes out once the focus is on the target, on an element under it or on the field the
+/// target is part of, and that field takes text; `not_actionable` names `focused` or `editable`
+/// when it never does. The answer's `value` is what the field holds then.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -903,20 +929,34 @@ pub struct TypeTextParams {
     pub target: Target,
     /// The text.
     pub text: String,
+    /// What becomes of the text the field already holds; `replace` when absent.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "crate::skip::is_default")
+    )]
+    pub mode: TypeMode,
     /// How.
     #[cfg_attr(feature = "serde", serde(flatten))]
     pub options: GestureOptions,
 }
 
 impl TypeTextParams {
-    /// Focus `target`, then commit `text` into it.
+    /// Put `text` in place of what `target` holds.
     #[must_use]
     pub fn new(target: impl Into<Target>, text: impl Into<String>) -> Self {
         Self {
             target: target.into(),
             text: text.into(),
+            mode: TypeMode::Replace,
             options: GestureOptions::default(),
         }
+    }
+
+    /// The same call with `mode`.
+    #[must_use]
+    pub fn mode(mut self, mode: TypeMode) -> Self {
+        self.mode = mode;
+        self
     }
 }
 

@@ -499,7 +499,7 @@ mod cases {
     }
 
     /// The X id behind a window's surface target, as an embedder reads it.
-    fn xid_of(window: &dyn HostWindow) -> u32 {
+    pub(crate) fn xid_of(window: &dyn HostWindow) -> u32 {
         let target = window.surface_target();
         let handle = target.window_handle().expect("an open window has a handle");
         match handle.as_raw() {
@@ -1420,6 +1420,17 @@ mod cases {
         assert!(
             unmapped.iter().all(|request| !request.content_lost),
             "nothing is lost before the window is shown: {unmapped:?}"
+        );
+        let map_state = server
+            .get_window_attributes(xid_of(window.as_ref()))
+            .expect("request")
+            .reply()
+            .expect("the window's attributes")
+            .map_state;
+        assert_eq!(
+            map_state,
+            MapState::UNMAPPED,
+            "nobody sees the window before its first frame"
         );
 
         window.reveal_after_first_frame();

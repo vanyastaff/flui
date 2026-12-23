@@ -249,7 +249,7 @@ trait depends on `flui-platform` instead.
   feature's.
 - **Each platform's loop is a module of `owner/` (ADR-0151 §10).**
   `owner::windows` is the Win32 message loop and its wake deadlines
-  (`deadline_wait`, a high-resolution timer), the
+  (`deadline_wait`, a high-resolution timer), the room in its windows' swap chains (`room`), the
   owner's message-only window (`control`), the thread's COM apartment, FLUI's
   window class with its raw window procedure, and the hidden top-level window
   that hears the system's broadcasts (`broadcast`); `owner::apple` is
@@ -1548,8 +1548,8 @@ trait depends on `flui-platform` instead.
   armed again only after a frame ran (`owner::wake_deadline::WakeDeadline`,
   the X11 and Win32 loops' rule), so a window that declines its frames, or one
   the compositor does not draw, leaves the loop idle. The loop wakes for a
-  wake deadline no sooner than a window can take a frame (`wait::FrameHold`,
-  `wait::deadline_wake`): not before a frame callback out is answered or given
+  wake deadline no sooner than a window can take a frame (`owner::frame_hold::FrameHold`,
+  `frame_hold::deadline_wake`): not before a frame callback out is answered or given
   up, and not by time while the compositor alone can release every window
   (unconfigured or suspended), so a deadline that moves on each answer polls
   no window
@@ -1558,7 +1558,7 @@ trait depends on `flui-platform` instead.
   accepts work asks for no deadline. A turn whose dispatch recorded events
   ends before it would block, so they are applied first, and a flush the socket cut short makes the
   wait watch the socket for writing (`wait::before_poll`). A frame callback a
-  skipped present never committed is given up after `frame::CALLBACK_GRACE`, so
+  skipped present never committed is given up after `frame_hold::HOLD_GRACE`, so
   a window the compositor does not draw is asked for one frame per grace and
   no turn waits on it
   (`wayland_scripted::a_window_the_compositor_never_draws_keeps_the_loop_turning`);
@@ -1621,7 +1621,7 @@ trait depends on `flui-platform` instead.
   compositor shows it again, when the frame asked for meanwhile is delivered
   (`frame::Pacing`). A window the compositor does not draw without saying so
   answers no frame callback: each callback it gives up doubles the next one's
-  grace from `CALLBACK_GRACE` to `MAX_CALLBACK_GRACE` on the one schedule
+  grace from `HOLD_GRACE` to `MAX_HOLD_GRACE` on the one schedule
   of a surface that shows nothing (`flui_platform::Backoff`, ADR-0357), a
   deadline of the loop's wait, never a poll, and the first `done` ends the
   backoff; a `done` releases the callback out only when it answers that
@@ -3448,7 +3448,7 @@ posts a window makes to itself, the surface target, the pacer of a modal loop.
   during an unwind. The owner hooks the delivery holds weakly are declared
   before the teardown guard, so they outlive it.
 
-Tests (CI only type-checks Win32, on main; the nightly `windows-latest` run executes them): the owner-affinity refusal order is pinned
+Tests (CI only type-checks Win32, in its full lane; the nightly `windows-latest` run executes them): the owner-affinity refusal order is pinned
 by `refusal_precedence_is_gone_then_foreign_thread_then_class_then_slot`
 (`owner/hwnd_affinity.rs`), and the callback panic and re-entrancy rules by
 `tests/window_callback_unwind.rs` and `tests/handler_reentry.rs`.
@@ -3831,6 +3831,41 @@ drift apart.
 - The estimator table's `measures_until_a_window_and_again_after_a_restart`.
 - The wasm32 suite's `web_frames_run_only_while_one_is_asked_for`.
 
+### A frame starts once its window's swap chain has room for it
+
+**Rule:** a desktop host whose swap chain would make a frame wait asks for no frame until the chain
+takes its present (ADR-0495), so the owner thread sleeps in its loop, where input, a wake and the
+other windows end the sleep, and a frame shows the input read right before it. The rule and its times
+are one module, `owner::frame_hold`: `RoomWait` holds a frame back and lets it go ahead after a grace,
+`CountedRoom` counts a signal that takes room as it is waited for, and `deadline_wake` keeps a wake
+deadline asleep while no window can start a frame.
+
+- **X11** counts the presents of the chain `SurfaceTarget::swap_chain_notify` named that the server has
+  not completed (`presented::PresentsInFlight::has_room`). The redraw flag stays set, and the
+  completion wakes the loop, which looks again.
+- **Win32** waits on DXGI's waitable object (`owner::windows::room::SwapChainRoom`). What the window has
+  to paint stays the system's to keep, as its invalid region, where every loop on the thread finds it.
+  The main loop hides a paint without room (`HeldPaints`) while it asks for its next message and while
+  it sleeps, the object beside its messages, and the class's procedure gives the hidden ones back as it
+  is entered, before any code of the application's. Where another loop dispatches the paint, and in a
+  step of a live resize, the window's procedure waits for room itself for a slice
+  (`WindowContext::starts_frame`), serving the messages other threads send, and leaves the paint pending
+  when it gets none.
+- A resize keeps DXGI's object and the room taken of it. `CompareObjectHandles` tells that from
+  another chain, whose count starts over. A chain set to hold fewer presents takes nothing back from the
+  object, so `CountedRoom::holds_fewer` takes it.
+- A window that shows nothing (`WindowState::is_seen`) presents nothing, so its frames wait for nothing.
+
+**Rejected:** waiting in the window's procedure always, which is the wait this removes; and leaving
+the paint invalid in the queue, since `MsgWaitForMultipleObjectsEx` then returns at once for as long
+as the chain is full.
+
+**Enforced by:**
+- `x11_presented::a_frame_starts_once_the_swap_chain_has_room_for_it` and
+  `a_moving_deadline_sleeps_while_a_frame_waits_for_its_chain`, on a real X server.
+- `window::windows::frame_tests`, real windows over a semaphore in place of the chain's object.
+- `owner::frame_hold::tests` and `owner::windows::room::tests`.
+
 ### AppKit's frame source stays the view's display pass, and its re-arm crosses one owner-lane turn
 
 **Rule:** a display-driven backend's produce signal must be able to re-arm itself
@@ -4205,12 +4240,12 @@ quit handler from it and the runner runs the teardown.
 0.6/0.3 (already there via `wgpu-hal`), while `accesskit_macos` 0.27 and
 `accesskit_ios` 0.3 still pull 0.5.2/0.2.2. The duplicate resolves when
 AccessKit's adapters move, not by anything here. A real device is not
-covered — the simulator slice is, by a manual run — and no CI job boots a
-simulator; `cross-typecheck` gained an `aarch64-apple-ios` clippy line so a
-broken iOS build is at least loud.
+covered. `cross-typecheck` lints `aarch64-apple-ios`, and the nightly run builds
+for a Simulator and boots one for the counter scenario: that run alone compiles
+the module only a Simulator has (`window/apple/ios/simulator_metal.rs`).
 
-**Replacement coverage.** A manual simulator run (a Metal device and a rendered
-frame from the app's own log, plus a screenshot) for the
+**Replacement coverage.** The counter scenario on a Simulator
+(`an_agent_presses_the_counter_on_a_live_device`) for the
 end-to-end path, and three host-run unit tests on `display.rs`'s bounds
 arithmetic. The engine-side portability fix this uncovered, the requested
 device limits lowered to the adapter's own (`negotiated_limits`) because the
@@ -4349,7 +4384,7 @@ window or UI runtime frame. It is not a generic closure executor.
 A live macOS run needs a GUI session. External counters assert owner affinity, nonrecursive delivery, shutdown capture
 release and rejected work after quit. On Windows, a turn through the real
 message loop runs on the owner and is released there. **Unasserted:** no test
-pins this. CI only type-checks Win32, on main. UIKit, Android and the web register
+pins this. CI only type-checks Win32, in its full lane. UIKit, Android and the web register
 the same way over their loop's slot; proxy window creation support is separate from wake/quit support.
 
 ### Reveal without changing window mode

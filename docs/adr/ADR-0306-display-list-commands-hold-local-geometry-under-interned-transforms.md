@@ -28,7 +28,8 @@
   `Matrix4`-to-glam edge, now crossed once per interned transform)
 - **Revised:** 2026-12-13: §1 holds a list's first command inline, as its first transform, and
   grows its buffer from there as a `Vec` would; §7 states how `clear` empties that buffer, since a
-  small vector drops its items one at a time.
+  small vector drops its items one at a time. 2026-12-23: §7 covers the payloads, whose 3D scenes
+  hold a caller's values too.
 
 ## Context and problem statement
 
@@ -271,11 +272,12 @@ commands.
 
 §7. **Clearing commits before a destructor runs.** A list's ops reach user code through their
 destructors: a paragraph's font blob holds `FontBytes = Arc<dyn AsRef<[u8]> + Send + Sync>`
-(`crates/flui-painting/src/glyphs/registry.rs:12`), and its last owner may be a recorded paragraph.
-`Canvas::reset` takes the contents out with `std::mem::take`, resets every
-field (its transform, save stack and paint pool) and drops what it took last; `DisplayList::clear`
-resets every cached field first and then takes its command buffer out with `std::mem::take`,
-empties it and puts it back, keeping its room. A small vector's `clear` drops its ops one at a time
+(`crates/flui-painting/src/glyphs/registry.rs:12`), and its last owner may be a recorded paragraph,
+one of the list or one of a list a material of its 3D scene holds, which the list keeps beside its
+commands. `Canvas::reset` takes the contents out with `std::mem::take`, resets every field (its
+transform, save stack and paint pool) and drops what it took last; `DisplayList::clear` resets every
+cached field first and then takes its commands and its payloads out with `std::mem::take`, empties
+the two and puts them back, keeping their room. A small vector's `clear` drops its ops one at a time
 and lowers its length as it goes, so a panic in place would leave the ops not yet dropped in the
 list; taken out, the list already holds a fresh empty buffer, and the ops still standing drop as
 the taken buffer unwinds, which costs the list its room only on that path. Either way a

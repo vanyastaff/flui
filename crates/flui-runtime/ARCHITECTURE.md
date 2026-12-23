@@ -1310,7 +1310,8 @@ leaves the next windows' waits answered. The stability check remembers the two e
 held act reads and room for polls beside them (`AgentStability`), forgetting the element read
 longest ago.
 
-An act's deadline is a promise: every act is answered by it, the input it queued included. The
+An act's deadline is a promise: every act is answered by it, the input it queued included (an act
+that types moves it on, once, by the time its focus takes to play and to show). The
 input an act queues (a gesture's injection, `type_text` and `press_keys`, a scroll step) carries
 the act's deadline. At the first pass at or past it (an owner turn without a frame in a window
 that draws none, after the acts whose deadline passed are attempted; a frame boundary, after its
@@ -1375,6 +1376,18 @@ counts a gesture's act timeout and the time its input plays in the reply's deadl
 (`Routed::holds_for`). Pinned by `tests/contracts/agent_gestures.rs` and
 `tests/contracts/agent_gesture_unwinding.rs`.
 
+**Acts that type.** `element.type_text`, and `element.press_keys` with a target, are held as a
+gesture is, and then until their target holds the keyboard focus (`agent_typing.rs`, ADR-0400 §2).
+The committed tree answers whether it does, and only while it shows the focus the window has:
+`FocusManager::transitions` counts the moves of the focus, and a frame that completed notes the
+count it began at (`PresentationState::focus_drawn`). A tree behind that count holds the act for the
+next frame, unless no frame is owed: a move inside a frame that the rest of it drew, or one nothing
+shows, asks for no other. One held act of a window moves the focus at a time
+(`HeldAct::moves_focus`), and the input starts in the attempt that passed the check, at a boundary
+with nothing of the window queued ahead of it. That boundary's turn is then spent
+(`UiRuntime::play_injection`), so a key pressed there is released in a later frame. Pinned by
+`tests/contracts/agent_typing.rs`.
+
 **Input journal.** Once `dev_agent_window` has made the presentation's agent slot, every input
 routed to the presentation is journaled in the slot (`agent_journal.rs`): the platform's and the
 agent's alike, the agent's marked `injected`, on the presentation the input is routed to (a key
@@ -1424,7 +1437,8 @@ A recording of the `native` layer also joins the `NativeLines` the host attached
 runtime nobody attached refuses the layer `not_supported`). The fan-out is shared with the
 journal's thread, so it is behind a mutex that is held only to queue or keep a line, never across
 a waker: the queues it filled are woken after it lets go. It keeps each stream's header and last 64 setup
-lines in both forms, so a recording that joins later begins each stream with them, after a
+lines in both forms, of the rows about one state the last of each kind (a read that failed leaves
+the last one observed), so a recording that joins later begins each stream with them, after a
 `gap` for what the bound let go, and `wants()` tells the journal which forms of an ordinary row
 the live recordings want, so a form nobody wants is not made. Native lines share the
 lease's stream but take at most 768 of its places: past that a line is counted against its
@@ -1581,6 +1595,11 @@ counts it. A frame the span took unshown waits among its last 16 such frames
 (`MAX_LATENCIES`). A frame a raster thread presented records its submit when the owner drains
 its settlement, so its showing can come first: the latency runs to the showing and its
 submit-to-showing phase is 0.
+A span also holds a `BuildProfile` of the window's build owner (`agent_perf/view_costs.rs`, ADR-0448 §4):
+`perf.stop` names the views whose own builds took the longest, 10 unless `views` asks for another
+number and 64 at most, with their causes and what keeps each from being skipped. With `views` at 0
+no build is timed. The profile keeps one entry per view type and place of creation, which the
+app's code bounds.
 `perf.start` refuses a `jank_multiplier` that is not finite and at least 1, reports at most 64 of
 the `worst` frames asked for and refuses a second start through the same lease `invalid_argument`;
 `perf.stop` through a lease with no span is `invalid_argument` and touches no other

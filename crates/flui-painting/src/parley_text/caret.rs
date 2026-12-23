@@ -81,7 +81,8 @@ impl ParagraphLayout {
     /// The kept lines with their clusters, in painted coordinates, built on
     /// the first query and kept with the layout.
     fn placed_lines(&self) -> &[PlacedLine] {
-        self.placed.get_or_init(|| self.place_lines())
+        self.placed
+            .get_or_init(|| self.place_lines().into_boxed_slice())
     }
 
     /// Places the kept lines' clusters where paint puts their glyphs.
@@ -403,7 +404,8 @@ impl ParagraphLayout {
     /// layout with no line reports one empty line box of the
     /// paragraph's line height.
     pub(crate) fn line_layouts(&self) -> &[TextLineLayout] {
-        self.line_layouts.get_or_init(|| self.lay_out_lines())
+        self.line_layouts
+            .get_or_init(|| self.lay_out_lines().into_boxed_slice())
     }
 
     fn lay_out_lines(&self) -> Vec<TextLineLayout> {

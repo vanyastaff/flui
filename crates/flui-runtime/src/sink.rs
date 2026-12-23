@@ -52,14 +52,14 @@ use flui_layer::ScenePublication;
 pub enum SubmitVerdict {
     /// The frame rendered and reached `present()`.
     Presented,
-    /// The frame rendered successfully but had nothing to present — the
-    /// backend reported no damage — so no vsync block happened and the
+    /// The frame rendered successfully but had nothing to present: the
+    /// backend reported no damage, so no present paces the next frame and the
     /// caller's no-present fallback pacing applies. The work was genuinely
     /// finished; nothing is left to retry.
     NoPresent,
     /// The frame rendered successfully and then could not be shown: the
     /// backend owed content it had nowhere to put on screen (an occluded
-    /// surface, or one its owner had released). Also no vsync block, but
+    /// surface, or one its owner had released). No present paces the next frame either, but
     /// unlike [`Self::NoPresent`] the work was CONSUMED and never reached
     /// the screen — so the caller commits nothing (its tree and input regions
     /// wait for a frame that is shown) and retries it by publishing the same

@@ -847,12 +847,12 @@ impl GpuReplay {
                     let use_nearest = img_shader.filter_quality == Some(FilterQuality::None);
                     // A `KTX2` image keeps its own levels at every quality, so the
                     // quality, not the level count, decides whether they are read.
-                    let use_mip_lod = matches!(
-                        img_shader.filter_quality,
-                        Some(FilterQuality::Medium | FilterQuality::High)
-                    ) && mip_count > 1;
+                    let mip_levels = match img_shader.filter_quality {
+                        Some(FilterQuality::Medium | FilterQuality::High) => mip_count,
+                        _ => 0,
+                    };
                     let flag_bits = crate::pipelines::fragment_program::ImageShaderFlags {
-                        mip_lod: use_mip_lod,
+                        mip_levels,
                         standalone: is_standalone,
                         mesh: is_mesh,
                         bicubic: img_shader.filter_quality == Some(FilterQuality::High),

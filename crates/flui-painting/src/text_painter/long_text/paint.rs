@@ -15,6 +15,7 @@ use crate::styling::Color;
 use crate::text_layout::SpanPaint;
 use crate::text_painter::decor::{SpanDecor, paint_shadow, shadow_reach};
 use crate::text_painter::decoration::{self, Drawn, Pass};
+use crate::text_painter::footprint::Footprint;
 use crate::typography::TextDecoration;
 
 /// How many blocks in view need no room on the heap: a screen of text shows about
@@ -52,9 +53,21 @@ struct Shown<'a> {
     decor: Option<&'a SpanDecor>,
     /// Its top-left, which its bars are drawn from.
     at: Offset<f64>,
-    glyphs: Arc<ShapedParagraph>,
+    /// How far below `place` its first line is.
+    lead: f32,
     /// Where its glyphs are drawn from, and their shadows with them.
     place: Offset<f64>,
+}
+
+impl Shown<'_> {
+    /// How far its glyphs reach from their place.
+    fn footprint(&self) -> Footprint {
+        Footprint::of(&self.laid.layout).lowered(self.lead)
+    }
+
+    fn glyphs(&self) -> Arc<ShapedParagraph> {
+        self.laid.glyphs(self.lead)
+    }
 }
 
 impl LongTextPainter {
@@ -97,7 +110,7 @@ impl LongTextPainter {
                     laid,
                     decor: laid.decor(paint),
                     at: Offset::new(offset.dx, offset.dy + block.top),
-                    glyphs: laid.glyphs(narrowed(block.top - place)),
+                    lead: narrowed(block.top - place),
                     place: Offset::new(offset.dx, offset.dy + place),
                 }
             })
@@ -109,8 +122,14 @@ impl LongTextPainter {
             }
         }
         for shadow in paint.shadows.unwrap_or_default() {
-            for shown in blocks.iter().filter(|shown| shown.glyphs.runs().len() > 0) {
-                paint_shadow(canvas, &shown.glyphs, shown.place, shadow);
+            for shown in &blocks {
+                paint_shadow(
+                    canvas,
+                    || shown.footprint(),
+                    || Some(shown.glyphs()).filter(|glyphs| glyphs.runs().len() > 0),
+                    shown.place,
+                    shadow,
+                );
             }
         }
 
@@ -143,7 +162,10 @@ impl LongTextPainter {
             decoration::draw(canvas, stretches, shown.at, Pass::UnderGlyphs);
         }
         for shown in &blocks {
-            canvas.draw_paragraph(&shown.glyphs, shown.place, color);
+            canvas.draw_or_measure(
+                || shown.footprint().glyphs_at(shown.place),
+                |canvas| canvas.draw_paragraph(&shown.glyphs(), shown.place, color),
+            );
         }
         for (stretches, shown) in decorated.iter().zip(&blocks) {
             decoration::draw(canvas, stretches, shown.at, Pass::OverGlyphs);

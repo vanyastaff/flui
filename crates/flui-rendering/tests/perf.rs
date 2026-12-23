@@ -315,7 +315,7 @@ enum Change {
 
 /// Every pipeline counter, by its baseline name, which a scenario holds as
 /// its work. `frames_produced` counts the frames that committed a layer tree.
-fn work(counters: PipelineCounters) -> [(&'static str, u64); 11] {
+fn work(counters: PipelineCounters) -> [(&'static str, u64); 12] {
     [
         ("layout_passes", counters.layout_passes),
         ("layout_roots", counters.layout_roots),
@@ -323,6 +323,7 @@ fn work(counters: PipelineCounters) -> [(&'static str, u64); 11] {
         ("nodes_laid_out", counters.nodes_laid_out),
         ("nodes_acquired", counters.nodes_acquired),
         ("nodes_painted", counters.nodes_painted),
+        ("nodes_measured", counters.nodes_measured),
         ("layers_produced", counters.layers_produced),
         ("layers_reused", counters.layers_reused),
         ("scene_ops", counters.scene_ops),

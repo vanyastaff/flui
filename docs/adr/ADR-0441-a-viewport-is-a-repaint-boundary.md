@@ -2,7 +2,7 @@
 
 - **Status:** Implemented (2026-12-12)
 - **Date:** 2026-12-12
-- **Related:** [ADR-0411](ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md) (a paint
+- **Related:** [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md) (a paint
   leaves out what a clip hides, at one lookup per hidden child),
   [ADR-0253](ADR-0253-retained-paint-captures-hold-slots-for-nested-boundaries.md) (a repaint
   boundary keeps its slot), [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
@@ -16,7 +16,7 @@
 ## Context and problem statement
 
 A repaint boundary that owes a paint walks every render object under it that is not under another
-boundary. ADR-0411 bounds what that walk costs for a child a clip hides: one lookup, and the child is
+boundary. ADR-0490 bounds what that walk costs for a child a clip hides: one lookup, and the child is
 left out. It does not bound how many such children the walk meets. `RenderViewport` and
 `RenderShrinkWrappingViewport` were not boundaries, so a scroll view's content belonged to the
 boundary above it, usually the window's root, and any change anywhere under that boundary walked
@@ -28,7 +28,7 @@ measured window of `dashboard_hover_nav_{300,3000}`), that hover cost 2 804 645 
 orders and 4 395 513 over 3 000. The difference was the paint of the table's column: one loop turn,
 one child marker and one sealed run for each of 3 000 rows, about 590 instructions per row, for a
 change that touched none of them. The work and heap counts were already equal (746 nodes painted and
-418 allocations at every size), because ADR-0411 leaves the hidden rows out of the paint; what grew
+418 allocations at every size), because ADR-0490 leaves the hidden rows out of the paint; what grew
 was the walk that meets them, which only the instruction count sees.
 
 Which render objects should hold their content apart from the boundary above them, so that a change
@@ -47,7 +47,7 @@ outside a scroll view costs nothing for what scrolls in it?
 
 1. Every viewport is a repaint boundary.
 2. Applications wrap a scroll view's content in a `RepaintBoundary` where they measure a need.
-3. A clean child's chunks are reused without a walk (ADR-0411's option 7).
+3. A clean child's chunks are reused without a walk (ADR-0490's option 6).
 4. A `RepaintBoundary` inserted by `SingleChildScrollView` and the other scroll widgets.
 
 ## Decision
@@ -57,10 +57,10 @@ application and no new rule in the paint walk.
 
 §1 `RenderViewport`, `RenderShrinkWrappingViewport` and `RenderSingleChildViewport` return
 `true` from `RenderBox::is_repaint_boundary`. Each is a constant answer, as the paint walk and the
-scheduler require (`paint_subtree_impl`'s boundary assertion, issue #995).
+scheduler require (the boundary assertion of `enter_node`, issue #995).
 
 §2 Nothing else changes in the walk. A viewport's content records into the viewport's own content
-and slot (ADR-0253); the viewport's clip opens inside that content, so ADR-0411 leaves out the
+and slot (ADR-0253); the viewport's clip opens inside that content, so ADR-0490 leaves out the
 slivers and rows the clip hides exactly as before. A repaint above the viewport places its slot and
 does not descend.
 
@@ -77,7 +77,7 @@ does not descend.
   for each.
 - Bad, because a change inside a scroll view still walks every child of the column it changes in
   (`dashboard_hover_row` over 3 000 rows): this record moves the walk's bound from the window to the
-  scroll view, and ADR-0411's option 7 or a lazy list is what bounds it within one.
+  scroll view, and ADR-0490's option 6 or a lazy list is what bounds it within one.
 - Neutral, because a viewport's own clip and the scroll offset's transform stay inside its content,
   so the boundary changes no pixel.
 
@@ -110,7 +110,7 @@ does not descend.
 
 - Good, because it would serve every clean subtree, under a clip or not, inside a boundary or above
   one.
-- Bad, because no record decides it yet (ADR-0411 names what it needs), and its cost is larger: the
+- Bad, because no record decides it yet (ADR-0490 names what it needs), and its cost is larger: the
   hidden rows stay in the content, which the composer copies into each new content, so the patch
   still grows with the page.
 - Neutral, because it does not exclude option 1, which bounds the walk before option 3 would shorten
@@ -125,5 +125,5 @@ does not descend.
 
 ## More information
 
-Revisit when ADR-0411's option 7 is decided: a clean child reused without a walk would let a
+Revisit when ADR-0490's option 6 is decided: a clean child reused without a walk would let a
 viewport that never scrolls drop its boundary without paying the walk.

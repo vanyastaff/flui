@@ -96,9 +96,12 @@ buffer alive. The recording receives clones and creates none.
 
 An instance whose material blends or whose base alpha is below one joins a translucent batch.
 After the opaque pass, a WBOIT accumulation pass draws those batches with the PBR shader's
-`fs_wboit` into `Rgba16Float` accumulation and `R8Unorm` revealage targets, testing the opaque
-depth without writing it, with the weight `CardScene3d` uses; the cards' resolve pipeline
-composites them over the resolved colour. A multisampled scene accumulates at 4x and resolves the
+`fs_wboit` into two targets, testing the opaque depth without writing it, with the weight
+`CardScene3d` uses: `Rgba16Float` holds the summed weighted colour and, in alpha, the share of
+what is behind that still shows; `R16Float` holds the summed weights. Both blend alike (colour
+adds, alpha multiplies by one minus the source's), since GLES 3.0 and WebGL2 have one blend state
+for all of a pass's targets. The cards' resolve pipeline composites them over the resolved colour.
+A multisampled scene accumulates at 4x and resolves the
 two targets; where those formats cannot multisample, a scene with translucent instances draws at
 1x. `PbrPipelineSet { cull, twosided, wboit }` replaces the blend pipelines, one for one.
 

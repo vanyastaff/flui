@@ -469,6 +469,10 @@ impl<R: PersistentHeaderRenderObject> View for PersistentHeaderView<R> {
         Rc::ptr_eq(&self.delegate, &previous.delegate)
             || !self.delegate.should_rebuild(previous.delegate.as_ref())
     }
+
+    fn uncompared(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 impl<R: PersistentHeaderRenderObject> crate::element::RenderElementBase

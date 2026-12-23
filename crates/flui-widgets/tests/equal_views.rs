@@ -178,3 +178,191 @@ fn a_skipped_row_builds_next_from_the_view_it_was_last_offered() {
     t.expect(&find::text("second"), matcher::exists());
     t.finish();
 }
+
+/// A page of `text` and one beside it, and how many elements the last frame built.
+fn text_page(text: Text) -> impl IntoView {
+    Column::new((text, Text::new("beside it")))
+}
+
+fn built(t: &mut Tester) -> usize {
+    t.frame().report().build.elements_built
+}
+
+/// A text is built again with its parent only when something it shows changed: each part of it
+/// brings the text and its paragraph, and an equal text neither.
+#[test]
+fn a_text_is_built_again_only_when_a_part_of_it_changes() {
+    use flui_foundation::TextDirection;
+    use flui_painting::typography::{TextAlign, TextSpan, TextStyle};
+
+    type Make = fn() -> Text;
+    fn plain() -> Text {
+        Text::new("a")
+    }
+    fn rich(text: &str) -> Text {
+        Text::rich(TextSpan::new(text.to_owned()).with_child(TextSpan::new("c")))
+    }
+    let cases: [(&str, Make, Make); 7] = [
+        ("string", plain, || Text::new("b")),
+        ("span tree", || rich("a"), || rich("b")),
+        ("kind of content", plain, || {
+            Text::rich(TextSpan::new("a").with_child(TextSpan::new("c")))
+        }),
+        ("style", plain, || {
+            plain().style(TextStyle::new().with_font_size(30.0))
+        }),
+        ("alignment", plain, || plain().align(TextAlign::End)),
+        ("direction", plain, || plain().direction(TextDirection::Rtl)),
+        ("line cap", plain, || plain().max_lines(1)),
+    ];
+    for (part, before, after) in cases {
+        let mut t = Tester::mount(text_page(before()));
+        t.replace_root(text_page(before()));
+        let equal = built(&mut t);
+        t.replace_root(text_page(after()));
+        assert_eq!(
+            built(&mut t),
+            equal + 2,
+            "{part}: the text and its paragraph"
+        );
+        t.replace_root(text_page(after()));
+        assert_eq!(built(&mut t), equal, "{part}: an equal text again");
+        t.finish();
+    }
+}
+
+/// A link handler is compared by instance: a text given another one takes it, so a tap reaches the
+/// handler of the last build and what that closure captured.
+#[test]
+fn a_text_given_another_link_handler_answers_a_tap_with_it() {
+    use flui_painting::typography::TextSpan;
+    use flui_testing::scenario::find;
+
+    let opened = Rc::new(Cell::new(0));
+    let link = |build: u32| {
+        let opened = Rc::clone(&opened);
+        Text::rich(TextSpan::new("terms").with_link("app://terms"))
+            .on_link(move |_ctx, _link| opened.set(build))
+    };
+    let first = link(1);
+    let mut t = Tester::mount(text_page(first.clone()));
+    t.replace_root(text_page(first));
+    let equal = built(&mut t);
+    t.replace_root(text_page(link(2)));
+    assert!(built(&mut t) > equal, "another handler is another text");
+    t.tap(&find::text("terms"));
+    assert_eq!(opened.get(), 2);
+    t.finish();
+}
+
+/// A text that gains or loses its link handler is another text: a link it shows answers a tap from
+/// then on, or no longer.
+#[test]
+fn a_text_that_gains_or_loses_its_link_handler_is_built_again() {
+    use flui_painting::typography::TextSpan;
+
+    let plain = || Text::rich(TextSpan::new("terms").with_link("app://terms"));
+    let linked = plain().on_link(|_ctx, _link| {});
+    for (before, after) in [(plain(), linked.clone()), (linked, plain())] {
+        let mut t = Tester::mount(text_page(before.clone()));
+        t.replace_root(text_page(before));
+        let equal = built(&mut t);
+        t.replace_root(text_page(after));
+        assert!(built(&mut t) > equal);
+        t.finish();
+    }
+}
+
+/// An icon and a texture are built again with their parent only when a part of them changes.
+#[test]
+fn an_icon_and_a_texture_are_built_again_only_when_a_part_of_them_changes() {
+    use flui_painting::paint::{FilterQuality, TextureId};
+    use flui_painting::styling::Color;
+    use flui_widgets::{Icon, IconData, SymbolEffect, Texture};
+
+    let page = |child: BoxedView| Column::new((child, Text::new("beside it")));
+    let sized = |texture: Texture| {
+        flui_widgets::SizedBox::new(10.0, 10.0)
+            .child(texture)
+            .into_view()
+            .boxed()
+    };
+    let icon = |code_point: u32| Icon::new(IconData::new(code_point));
+    let with_font = |font: &'static str| Icon::new(IconData::new(97).with_font_family(font));
+    let falls_back = |font: &'static str| {
+        let mut data = IconData::new(97);
+        data.font_family_fallback = [font].into();
+        Icon::new(data)
+    };
+    let boxed = |icon: Icon| icon.into_view().boxed();
+    let texture = |id: u64| Texture::new(TextureId::new(id));
+    let cases: Vec<(&str, [BoxedView; 3])> = vec![
+        ("glyph", [boxed(icon(97)), boxed(icon(97)), boxed(icon(98))]),
+        (
+            "font",
+            [
+                boxed(with_font("A")),
+                boxed(with_font("A")),
+                boxed(with_font("B")),
+            ],
+        ),
+        (
+            "fallback font",
+            [
+                boxed(falls_back("A")),
+                boxed(falls_back("A")),
+                boxed(falls_back("B")),
+            ],
+        ),
+        (
+            "size",
+            [boxed(icon(97)), boxed(icon(97)), boxed(icon(97).size(30.0))],
+        ),
+        (
+            "color",
+            [
+                boxed(icon(97)),
+                boxed(icon(97)),
+                boxed(icon(97).color(Color::RED)),
+            ],
+        ),
+        (
+            "label",
+            [
+                boxed(icon(97)),
+                boxed(icon(97)),
+                boxed(icon(97).semantic_label("a")),
+            ],
+        ),
+        (
+            "effect",
+            [1, 1, 2].map(|played| {
+                boxed(icon(97).symbol_effect(SymbolEffect::bounce().on_change(played)))
+            }),
+        ),
+        (
+            "texture",
+            [sized(texture(1)), sized(texture(1)), sized(texture(2))],
+        ),
+        (
+            "filter",
+            [
+                sized(texture(1)),
+                sized(texture(1)),
+                sized(texture(1).filter_quality(FilterQuality::High)),
+            ],
+        ),
+    ];
+    for (part, [first, equal, other]) in cases {
+        let mut t = Tester::mount(page(first));
+        t.replace_root(page(equal));
+        let kept = built(&mut t);
+        t.replace_root(page(other));
+        assert!(
+            built(&mut t) >= kept + 2,
+            "{part}: {kept} built with an equal one, then {}",
+            built(&mut t)
+        );
+        t.finish();
+    }
+}

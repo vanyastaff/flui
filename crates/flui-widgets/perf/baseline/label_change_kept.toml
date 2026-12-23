@@ -19,6 +19,7 @@ layers_reused = 0
 layout_passes = 4
 layout_roots = 4
 nodes_laid_out = 12
+nodes_measured = 0
 nodes_painted = 60
 paragraphs_shaped = 0
 reallocations = 0

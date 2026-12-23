@@ -14,8 +14,8 @@ use crate::{
 };
 
 use super::{
-    DEPTH_FORMAT, IsolatedSurface, SpatialViewport, WBOIT_ACCUM_FORMAT, WBOIT_REVEAL_FORMAT,
-    load_material_color_image,
+    DEPTH_FORMAT, IsolatedSurface, SpatialViewport, WBOIT_ACCUM_FORMAT, WBOIT_CLEAR,
+    WBOIT_WEIGHT_FORMAT, load_material_color_image,
     resources::{AttachmentKey, Scene3dResources},
     uniforms::ProjectiveCardUniforms,
 };
@@ -216,28 +216,20 @@ impl GpuReplay {
                         sample_count: 1,
                     },
                 );
-                let reveal_tex = graph.create_transient(
-                    "WBOIT Reveal R8Unorm",
+                let weight_tex = graph.create_transient(
+                    "WBOIT Weight R16Float",
                     TransientTextureDesc {
                         width: vp_w,
                         height: vp_h,
-                        format: WBOIT_REVEAL_FORMAT,
+                        format: WBOIT_WEIGHT_FORMAT,
                         sample_count: 1,
                     },
                 );
                 accum_id_opt =
                     Some(
                         graph.add_pass("CardScene3d WBOIT Accum Pass", PassKind::Render3d, |b| {
-                            b.write_color(accum_tex, Some(wgpu::Color::TRANSPARENT));
-                            b.write_color(
-                                reveal_tex,
-                                Some(wgpu::Color {
-                                    r: 1.0,
-                                    g: 1.0,
-                                    b: 1.0,
-                                    a: 1.0,
-                                }),
-                            );
+                            b.write_color(accum_tex, Some(WBOIT_CLEAR));
+                            b.write_color(weight_tex, Some(WBOIT_CLEAR));
                             b.write_depth(depth_id, None);
                         }),
                     );
@@ -246,7 +238,7 @@ impl GpuReplay {
                     PassKind::Composite,
                     |b| {
                         b.read(accum_tex);
-                        b.read(reveal_tex);
+                        b.read(weight_tex);
                         b.write_color(out_tex, None);
                     },
                 ));
@@ -297,13 +289,13 @@ impl GpuReplay {
             )
             .clone();
             let rv = Scene3dResources::ensure_attachment(
-                &mut s3d.wboit_reveal,
+                &mut s3d.wboit_weight,
                 device,
-                "FLUI WBOIT Reveal Attachment",
+                "FLUI WBOIT Weight Attachment",
                 AttachmentKey {
                     width: vp_w,
                     height: vp_h,
-                    format: WBOIT_REVEAL_FORMAT,
+                    format: WBOIT_WEIGHT_FORMAT,
                     samples: 1,
                 },
                 true,
@@ -368,11 +360,11 @@ impl GpuReplay {
                     pass.draw(0..6, 0..1);
                 }
             } else if Some(compiled_pass.id) == accum_pass_id {
-                let (ref accum_view, ref reveal_view, _) = *wboit_views
+                let (ref accum_view, ref weight_view, _) = *wboit_views
                     .as_ref()
                     .expect("BUG: WBOIT views allocated when accum pass exists");
                 let accum_decl = compiled_pass.color_attachments[0];
-                let reveal_decl = compiled_pass.color_attachments[1];
+                let weight_decl = compiled_pass.color_attachments[1];
                 let depth_decl = compiled_pass
                     .depth_attachment
                     .expect("BUG: WBOIT accum pass declares depth attachment");
@@ -390,12 +382,12 @@ impl GpuReplay {
                             },
                         }),
                         Some(wgpu::RenderPassColorAttachment {
-                            view: reveal_view,
+                            view: weight_view,
                             resolve_target: None,
                             depth_slice: None,
                             ops: wgpu::Operations {
-                                load: reveal_decl.load,
-                                store: reveal_decl.store,
+                                load: weight_decl.load,
+                                store: weight_decl.store,
                             },
                         }),
                     ],
