@@ -42,9 +42,9 @@ use std::ffi::OsString;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use flui_foundation::sync::CrossThreadMutex;
@@ -888,12 +888,16 @@ fn run_once(
     with_asset_root(&mut cmd, &root);
 
     ui::step("Building and running...")?;
-    run_to_exit(cmd, "Failed to spawn application", install_interrupt_flag())
+    run_to_exit(
+        cmd,
+        "Failed to spawn application",
+        crate::interrupt::listen(),
+    )
 }
 
 /// Start `cmd`, whose process lives as long as the app, and wait for it: `run.app.start`, its
 /// output, then `run.app.exit`, or `run.app.stop` once a raised `interrupted`
-/// ([`install_interrupt_flag`]) ended it.
+/// ([`crate::interrupt::listen`]) ended it.
 pub(super) fn run_to_exit(cmd: Command, failure: &str, interrupted: &AtomicBool) -> CliResult<()> {
     // No `app.process`: this run ends with the app, and serves no run endpoint.
     let mut child = spawn_child(cmd, failure, None)?;
@@ -1138,7 +1142,7 @@ trait ReloadStrategy {
 /// returns an error — so a failed `flui run` never leaves an orphaned app.
 /// The endpoint goes after it, answering what it still owes `shutting_down`.
 fn dev_loop(strategy: &mut dyn ReloadStrategy, endpoint: Option<RunEndpoint>) -> CliResult<()> {
-    let interrupted = install_interrupt_flag();
+    let interrupted = crate::interrupt::listen();
     let keys = KeyReader::start();
 
     ui::step("Building project...")?;
@@ -1362,61 +1366,6 @@ fn print_key_legend(strategy: &dyn ReloadStrategy) -> CliResult<()> {
         ),
     )?;
     Ok(())
-}
-
-/// The process-wide "the run was asked to stop" flag: Ctrl-C, or `SIGTERM` on Unix.
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-
-/// Ctrl-C, and on Unix the `SIGTERM` a supervisor or `kill` sends, set [`INTERRUPTED`] instead of
-/// killing the CLI outright: the app must be stopped and reported first, or a recording ended.
-/// Ctrl-C reaches the app too, in the terminal's process group; `SIGTERM` reaches the CLI alone,
-/// which would leave the app running. The listener is installed once per process; a later caller
-/// reuses it.
-pub(crate) fn install_interrupt_flag() -> &'static AtomicBool {
-    static INSTALL: Once = Once::new();
-    INSTALL.call_once(|| {
-        // A tiny current-thread runtime on its own thread hosts the async
-        // signal listener; the loop itself stays synchronous.
-        std::thread::Builder::new()
-            .name("flui-ctrl-c".into())
-            .spawn(|| {
-                // `enable_all`, not `enable_io`: on Unix the signal driver
-                // rides on the I/O driver, but on Windows `ctrl_c` uses the
-                // console handler and tokio's `signal` feature does not even
-                // expose `enable_io` there.
-                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                else {
-                    let _ = crate::ui::warning(
-                        "could not start the Ctrl-C listener; default handling applies".to_string(),
-                    );
-                    return;
-                };
-                runtime.block_on(async {
-                    #[cfg(unix)]
-                    tokio::spawn(flag_termination());
-                    while tokio::signal::ctrl_c().await.is_ok() {
-                        INTERRUPTED.store(true, Ordering::SeqCst);
-                    }
-                });
-            })
-            .ok();
-    });
-    &INTERRUPTED
-}
-
-/// Sets [`INTERRUPTED`] at each `SIGTERM`; where the CLI cannot listen for one, it keeps its default
-/// and ends the CLI.
-#[cfg(unix)]
-async fn flag_termination() {
-    use tokio::signal::unix::{SignalKind, signal};
-
-    if let Ok(mut terminated) = signal(SignalKind::terminate()) {
-        while terminated.recv().await.is_some() {
-            INTERRUPTED.store(true, Ordering::SeqCst);
-        }
-    }
 }
 
 // ============================================================================
@@ -2848,7 +2797,7 @@ pub(crate) fn execute_scene(
         .watch(&scene_src, true)
         .map_err(|e| CliError::context(e, "Failed to watch scene crate"))?;
 
-    let interrupted = install_interrupt_flag();
+    let interrupted = crate::interrupt::listen();
     loop {
         let paths = match watcher.recv_timeout(Duration::from_millis(200)) {
             Ok(paths) => paths,

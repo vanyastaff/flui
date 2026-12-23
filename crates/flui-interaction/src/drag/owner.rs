@@ -13,7 +13,7 @@ use flui_foundation::geometry::Offset;
 use flui_foundation::{DataTransferId, DragSessionId, PresentationId, UiRuntimeId};
 use flui_platform::input::pointer::{PointerSource, PressId};
 use flui_platform::transfer::data::{
-    DataTransferOffer, DragTransport, DropFeedback, Mime, RepresentationDescriptor,
+    DataTransferOffer, DragTransport, DropConclusion, DropFeedback, Mime, RepresentationDescriptor,
     RepresentationIndex, TransferActions, TransferError, TransferPayload,
 };
 use flui_platform::transfer::drag::{
@@ -28,12 +28,13 @@ use flui_platform::{
 use super::cursor::{DragCursor, drag_cursor};
 use super::item::{DragItem, SessionData};
 use super::receiver::{DragPoint, DropReceiverSlot, ResolvedReceiver, receivers_on_path};
+use super::requests::OwnerWake;
 use super::sessions::{
     DragPhase, DragSessions, Entry, Incoming, OfferState, OsStart, PendingOsDrag, SessionRef,
     Shared, Surface, WeakShared, pointer_kind,
 };
-use super::tracker::{DropTracker, Dropped, OwedWithdrawal, single_action};
-use super::view::{DragScope, DragView, InFlight, OwnerWake};
+use super::tracker::{DragRecord, DropTracker, Dropped, OwedWithdrawal, single_action};
+use super::view::{DragScope, DragView};
 use crate::close::ClosePanic;
 use crate::events::PointerKind;
 use crate::pointer::mouse_tracker::WeakMouseTracker;
@@ -52,7 +53,8 @@ pub enum DragOutcome {
         /// The action the drop resolved to.
         action: TransferActions,
     },
-    /// Nothing took the drop, or it was cancelled.
+    /// Nothing took the drop, it was cancelled, or the receiver that took it went without the data
+    /// it asked for: the source keeps what it offered.
     Cancelled,
 }
 
@@ -339,6 +341,30 @@ impl DragOwner {
         failure.finish();
     }
 
+    /// The runtime stops: every window's drags end as in
+    /// [`detach_presentation`](Self::detach_presentation), and each drop is told to its source as it
+    /// stands: failed where its target was not done by then, since nobody is left to conclude it.
+    pub fn stop(&self) {
+        let mut failure = ClosePanic::new();
+        let open: Vec<PresentationId> = {
+            let state = self.shared.borrow();
+            let open = state.presentations.iter().map(|open| open.presentation);
+            open.collect()
+        };
+        for presentation in open {
+            failure.invoke(|| self.detach_presentation(presentation));
+        }
+        let offers = std::mem::take(&mut self.shared.borrow_mut().offers);
+        for offer in offers {
+            let requests = &offer.record.requests;
+            if requests.has_dropped() {
+                let conclusion = requests.conclusion().unwrap_or(DropConclusion::Failed);
+                failure.invoke(|| self.source.conclude_drop(offer.id, conclusion));
+            }
+        }
+        failure.finish();
+    }
+
     /// The OS sessions decided on since the last call, each to enter with
     /// [`PendingOsDrag::start`]: each moves to the system phase before the
     /// host starts it, because a backend may run a modal loop inside `start`
@@ -608,7 +634,7 @@ impl DragOwner {
         let concludable = state
             .offers
             .iter()
-            .any(|offer| offer.concludable() || state.abandoned(offer));
+            .any(|offer| offer.record.requests.conclusion().is_some() || state.abandoned(offer));
         if concludable {
             return Some(EventTime::from_nanos(0));
         }
@@ -707,6 +733,20 @@ impl DragOwner {
                 }
                 failure.invoke(|| self.drop_incoming(presentation, id, action));
                 failure.finish();
+            }
+            DragDropEvent::Exited { id } => self.exit_incoming(presentation, id),
+        }
+    }
+
+    /// Take an OS drag event for `presentation` while its window takes no input, so no receiver
+    /// answers it. An enter or a move changes nothing. The OS acted on a leave and on a drop
+    /// already: a hover the window still holds leaves its receivers, and the drop, which nobody
+    /// takes, ends failed.
+    pub fn refuse(&self, presentation: PresentationId, event: &DragDropEvent) {
+        match *event {
+            DragDropEvent::Entered { .. } | DragDropEvent::Moved { .. } => {}
+            DragDropEvent::Dropped { id, .. } => {
+                self.drop_incoming(presentation, id, TransferActions::empty());
             }
             DragDropEvent::Exited { id } => self.exit_incoming(presentation, id),
         }
@@ -951,18 +991,17 @@ impl DragOwner {
             },
         };
         // A hover that left may have requests in flight still: the offer's
-        // record, and its count, outlive it.
-        let in_flight = if let Some(known) = state.offer_mut(offer.id()) {
-            Arc::clone(&known.in_flight)
+        // record outlives it.
+        let record = if let Some(known) = state.offer_mut(offer.id()) {
+            known.record.clone()
         } else {
-            let in_flight = InFlight::new(Arc::clone(&self.wake));
+            let record = DragRecord::waking(Arc::clone(&self.wake));
             state.offers.push(OfferState {
                 id: offer.id(),
-                in_flight: Arc::clone(&in_flight),
-                dropped: false,
+                record: record.clone(),
                 answering: None,
             });
-            in_flight
+            record
         };
         state.incoming.push(Incoming {
             offer,
@@ -972,8 +1011,7 @@ impl DragOwner {
             data,
             source_allowed,
             os_allowed,
-            tracker: DropTracker::new(),
-            in_flight,
+            tracker: DropTracker::new(record),
             dropped: false,
             position: None,
             pointer,
@@ -1036,31 +1074,50 @@ impl DragOwner {
         id: DataTransferId,
         action: TransferActions,
     ) {
-        let (tracker, parts) = {
+        let found = {
             let mut state = self.shared.borrow_mut();
-            let Some(incoming) = state.incoming_mut(presentation, id) else {
-                return;
-            };
-            if std::mem::replace(&mut incoming.dropped, true) {
-                return;
+            if let Some(incoming) = state.incoming_mut(presentation, id) {
+                if std::mem::replace(&mut incoming.dropped, true) {
+                    return;
+                }
+                // A dropped hover moves no more.
+                incoming.held_position = None;
+                incoming.tracker.drop_begins();
+                Some((incoming.tracker.clone(), ViewParts::of_incoming(incoming)))
+            } else {
+                None
             }
-            // A dropped hover moves no more.
-            incoming.held_position = None;
-            let found = (incoming.tracker.clone(), ViewParts::of_incoming(incoming));
-            if let Some(offer) = state.offer_mut(id) {
-                offer.dropped = true;
-            }
-            found
         };
-        // A receiver failing with the drop does not keep the OS from hearing
-        // that the target is done, and stays the failure that propagates.
+        let Some((tracker, parts)) = found else {
+            // Its hover is gone, so nobody takes the drop, and the OS still waits to hear it.
+            self.lose_drop(id);
+            return;
+        };
+        // A receiver failing with the drop does not keep the OS from hearing how it ended, and
+        // stays the failure that propagates.
         let mut failure = ClosePanic::new();
         failure.invoke(|| {
             parts.with_view(&self.source, |view| tracker.finish(view, Some(action)));
         });
-        // The OS is told once every request made from the drop has resolved.
+        // The OS is told once every request the target made from the drop has resolved.
         failure.invoke(|| self.conclude_resolved_drops());
         failure.finish();
+    }
+
+    /// Nobody takes the drop of `id`: the OS hears so.
+    fn lose_drop(&self, id: DataTransferId) {
+        let known = {
+            let mut state = self.shared.borrow_mut();
+            let offer = state.offer_mut(id);
+            offer
+                .map(|offer| offer.record.requests.drop_unmet())
+                .is_some()
+        };
+        if known {
+            self.conclude_resolved_drops();
+        } else {
+            self.source.conclude_drop(id, DropConclusion::Failed);
+        }
     }
 
     fn exit_incoming(&self, presentation: PresentationId, id: DataTransferId) {
@@ -1092,17 +1149,16 @@ impl DragOwner {
     }
 
     /// Tell the OS every dropped offer that has no request in flight that the
-    /// target is done with it. Its hovers go with it: one that did not take
-    /// the drop leaves its receivers. An offer no window hovers, never
-    /// dropped, goes once its last request resolves.
+    /// target is done with it, and whether it has what it asked for. Its hovers
+    /// go with it: one that did not take the drop leaves its receivers. An offer
+    /// no window hovers, never dropped, goes once its last request resolves.
     fn conclude_resolved_drops(&self) {
         let (done, hovers) = {
             let mut state = self.shared.borrow_mut();
-            let done: Vec<DataTransferId> = state
+            let done: Vec<(DataTransferId, DropConclusion)> = state
                 .offers
                 .iter()
-                .filter(|offer| offer.concludable())
-                .map(|offer| offer.id)
+                .filter_map(|offer| Some((offer.id, offer.record.requests.conclusion()?)))
                 .collect();
             let abandoned: Vec<DataTransferId> = state
                 .offers
@@ -1110,15 +1166,16 @@ impl DragOwner {
                 .filter(|offer| state.abandoned(offer))
                 .map(|offer| offer.id)
                 .collect();
+            let is_done = |id| done.iter().any(|(done, _)| *done == id);
             state
                 .offers
-                .retain(|offer| !done.contains(&offer.id) && !abandoned.contains(&offer.id));
+                .retain(|offer| !is_done(offer.id) && !abandoned.contains(&offer.id));
             if done.is_empty() {
                 return;
             }
             let (hovers, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.incoming)
                 .into_iter()
-                .partition(|incoming| done.contains(&incoming.offer.id()));
+                .partition(|incoming| is_done(incoming.offer.id()));
             state.incoming = kept;
             (done, hovers)
         };
@@ -1132,8 +1189,8 @@ impl DragOwner {
             }
             failure.invoke(|| drop(incoming));
         }
-        for id in done {
-            failure.invoke(|| self.source.conclude_drop(id));
+        for (id, conclusion) in done {
+            failure.invoke(|| self.source.conclude_drop(id, conclusion));
         }
         failure.finish();
     }
@@ -1153,7 +1210,6 @@ struct ViewParts {
     key: Option<DragSessionKey>,
     scope: DragScope,
     allowed: TransferActions,
-    in_flight: Option<Arc<InFlight>>,
     pointer: PointerKind,
 }
 
@@ -1165,7 +1221,6 @@ impl ViewParts {
             key: Some(state.key_of(entry.id)),
             scope: scope_over(entry, entry.over),
             allowed: entry.allowed.within_app,
-            in_flight: None,
             pointer: pointer_kind(entry.pointer),
         }
     }
@@ -1181,7 +1236,6 @@ impl ViewParts {
             key: incoming.key,
             scope: incoming.scope,
             allowed,
-            in_flight: Some(Arc::clone(&incoming.in_flight)),
             pointer: incoming.pointer,
         }
     }
@@ -1198,7 +1252,7 @@ impl ViewParts {
             scope: self.scope,
             allowed: self.allowed,
             source: self.offer.is_some().then_some(source),
-            in_flight: self.in_flight.as_ref(),
+            asker: None,
             pointer: self.pointer,
         };
         run(&view)
@@ -1271,7 +1325,7 @@ impl DragHandle {
                 cursor: cursor.clone(),
                 held: None,
                 last_position: None,
-                tracker: DropTracker::new(),
+                tracker: DropTracker::default(),
                 over: source,
                 phase: DragPhase::Armed,
                 timing,
@@ -1341,7 +1395,8 @@ impl DragHandle {
     /// drop when it accepts the held action, or is left. `presentation` is
     /// the receiver's. Returns the action the receiver took; `None` when
     /// nothing is held, the ticket names no receiver, or it declined, in
-    /// which case the transfer stays held.
+    /// which case the transfer stays held, or when it did not get the data it
+    /// asked for, which ends the transfer cancelled.
     ///
     /// Runs in the owner's lane scope, where key and action dispatch run.
     pub(super) fn paste(
@@ -1390,12 +1445,11 @@ impl DragHandle {
             .flatten();
         let finished =
             failure.invoke(|| parts.with_view(&no_source(), |view| tracker.finish(view, accepted)));
+        // A receiver that failed with the drop, or was not given the data, leaves the item where it
+        // is: the transfer ends cancelled, as a release's does, and is never pasted again.
         let outcome = match finished {
-            Some(Dropped::Delivered) => Some(DragOutcome::Dropped { action }),
             Some(Dropped::NoRecipient) => None,
-            // A receiver failed with the drop: it ends cancelled, as a release
-            // whose receivers failed does, and is never pasted again.
-            None => Some(DragOutcome::Cancelled),
+            _ => Some(drop_outcome(&tracker, action)),
         };
         if let Some(outcome) = outcome {
             failure.invoke(|| conclude(&shared, slot, id, outcome));
@@ -1408,7 +1462,10 @@ impl DragHandle {
             drop(declined);
         }
         failure.finish();
-        matches!(finished, Some(Dropped::Delivered)).then_some(action)
+        match outcome {
+            Some(DragOutcome::Dropped { action }) => Some(action),
+            Some(DragOutcome::Cancelled) | None => None,
+        }
     }
 }
 
@@ -1818,8 +1875,9 @@ fn release_session(
     time: Option<EventTime>,
 ) -> Result<Option<DragOutcome>, DragError> {
     // A receiver that panics does not keep the session from ending: the
-    // panic propagates once the source has been told, and a drop whose
-    // receivers failed ends cancelled, so a source that moves keeps its item.
+    // panic propagates once the source has been told. A drop whose receiver
+    // failed or went without the data ends cancelled, so a source that moves
+    // keeps its item.
     let mut failure = ClosePanic::new();
     let last_move_held = match failure.invoke(|| move_session(shared, slot, id, global, time)) {
         Some(Err(error)) => {
@@ -1853,18 +1911,26 @@ fn release_session(
             _ => None,
         }
     };
-    let delivered = failure.invoke(|| {
+    failure.invoke(|| {
         running
             .parts
             .with_view(&no_source(), |view| running.tracker.finish(view, accepted))
     });
-    let outcome = match (delivered, accepted) {
-        (Some(Dropped::Delivered), Some(action)) => DragOutcome::Dropped { action },
-        _ => DragOutcome::Cancelled,
-    };
+    let outcome = accepted.map_or(DragOutcome::Cancelled, |action| {
+        drop_outcome(&running.tracker, action)
+    });
     failure.invoke(|| conclude(shared, slot, id, outcome));
     failure.finish();
     Ok(Some(outcome))
+}
+
+/// What the source of a session dropped for `action` is told: a move takes its item away only where
+/// the target has it. The session's requests are answered as they are made, so nothing is awaited.
+fn drop_outcome(tracker: &DropTracker, action: TransferActions) -> DragOutcome {
+    match tracker.conclusion() {
+        Some(DropConclusion::Taken) => DragOutcome::Dropped { action },
+        Some(DropConclusion::Failed) | None => DragOutcome::Cancelled,
+    }
 }
 
 /// The window a session hovers is closing: its receivers leave now, while its

@@ -39,7 +39,7 @@ pub use interaction_lane::{
     ScrollTarget, ShaderMaskTarget, SmartZoomDispatch, SmartZoomTarget, resolve_local_payload,
     resolve_path_clip_target, resolve_shader_mask_target,
 };
-pub(crate) use interaction_lane::{PanZoomAdmissionAuthority, PanZoomRetirement};
+pub(crate) use interaction_lane::{LocalPayloadId, PanZoomAdmissionAuthority, PanZoomRetirement};
 pub use mouse_tracker::{
     CursorChange, CursorChangeCallback, MouseTracker, MouseTrackerAnnotation, PointerMotionKind,
 };

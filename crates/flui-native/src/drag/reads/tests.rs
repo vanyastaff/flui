@@ -7,7 +7,6 @@ use std::future::Future;
 use std::num::NonZeroU64;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -753,8 +752,6 @@ struct Shared {
     /// were told to come back.
     entered: CrossThreadMutex<(Vec<Job>, bool)>,
     told: CrossThreadCondvar,
-    /// How often requests may have been answered.
-    settled: AtomicU32,
 }
 
 /// A source of real reads: `"blocks"` stays in the source until it is told to
@@ -783,10 +780,6 @@ impl ReadSource for Told {
         self.0.entered.lock().1 = true;
         self.0.told.notify_all();
     }
-
-    fn settled(&self) {
-        self.0.settled.fetch_add(1, Ordering::Relaxed);
-    }
 }
 
 /// Wait until `request` is answered, as its waker would tell.
@@ -804,8 +797,7 @@ fn answered(mut request: TransferRequest) -> Result<TransferPayload, TransferErr
 /// On real threads: asking returns while the source is still inside the read,
 /// each request is answered with what its own read gave, and a read whose
 /// offer retires is told to come back, which gives its place to the next. A
-/// read that panics answers `SourceGone` and gives its place back too. A host
-/// that waits is told after each answer, when nothing is owed any more.
+/// read that panics answers `SourceGone` and gives its place back too.
 fn reads_run_on_threads_of_their_own() {
     let source = Told::default();
     let ask = |id: DataTransferId, job: Job| {
@@ -845,15 +837,9 @@ fn reads_run_on_threads_of_their_own() {
         Ok(TransferPayload::Text(text)) if text == "next"
     ));
 
-    let told = source.0.settled.load(Ordering::Relaxed);
     let panicked = ask(offer(1), "panics");
-    let asked = source.0.settled.load(Ordering::Relaxed);
-    assert!(asked > told, "asking may answer too");
     assert!(matches!(answered(panicked), Err(TransferError::SourceGone)));
     assert!(!source.held().lock().owes(offer(1)));
-    wait("the host is told of the answer", &|| {
-        source.0.settled.load(Ordering::Relaxed) > asked
-    });
     assert!(matches!(
         answered(ask(offer(1), "after")),
         Ok(TransferPayload::Text(text)) if text == "after"

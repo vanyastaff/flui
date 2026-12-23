@@ -641,8 +641,8 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
             };
             // The offer stays open until the target concludes it.
             state.over.set(None);
-            *effect = DROPEFFECT(effect_bits(action));
-            let source = state.transfer.begin_drop(id, *effect);
+            let dropped = DROPEFFECT(effect_bits(action));
+            let source = state.transfer.begin_drop(id, dropped);
             state.dispatch(
                 |position| {
                     Some(DragDropEvent::Dropped {
@@ -653,7 +653,7 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
                 },
                 Some(point),
             );
-            state.transfer.settle_drop(id, source);
+            *effect = state.transfer.settle_drop(id, source, dropped);
             Ok(())
         })
     }

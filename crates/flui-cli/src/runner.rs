@@ -30,12 +30,11 @@
 //! ```
 
 use crate::error::{CliError, CliResult, ResultExt};
-use crate::output_lines::{Lines, READ_CHUNK};
+use crate::interrupt;
+use crate::output_lines::Lines;
+use crate::process_tree::{End, follow, follow_stdout};
 use crate::ui;
-use std::io::{ErrorKind, Read};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::time::Duration;
 
 // ============================================================================
 // Output Styles
@@ -118,20 +117,6 @@ impl CommandResult {
     }
 }
 
-/// How often a run whose output is read checks whether its command ended.
-const EXIT_POLL: Duration = Duration::from_millis(50);
-
-/// How long a run whose command ended waits for more of its output, while a process the command
-/// left behind holds the pipe open.
-const OUTPUT_GRACE: Duration = Duration::from_secs(1);
-
-/// How many chunks of output wait to be read before the command waits for its reader.
-const CHUNKS_WAITING: usize = 16;
-
-/// The most output a command that ended can have left unread: the chunks waiting and the largest
-/// pipe a system gives (1 MiB, Linux's `pipe-max-size`).
-const OUTPUT_IN_FLIGHT: usize = CHUNKS_WAITING * READ_CHUNK + (1 << 20);
-
 /// Runs one external command under an [`OutputStyle`] and maps a non-zero
 /// exit to the configured [`CommandFailure`].
 #[derive(Debug)]
@@ -169,44 +154,26 @@ impl CommandRunner {
 
     /// Execute the command, handing `each` every line it and what it starts write, standard output
     /// and error merged in the order they were written. The order is what ties a line of one stream
-    /// to the line of the other before it.
-    pub(crate) fn run_lines(self, mut each: impl FnMut(&str)) -> CliResult<CommandResult> {
+    /// to the line of the other before it. The user stopping `flui` stops it with what it started.
+    /// It reads no input: it is not of the terminal's foreground.
+    pub(crate) fn run_lines(mut self, mut each: impl FnMut(&str)) -> CliResult<CommandResult> {
         ui::debug(format!("running: {:?}", self.command));
-        let context = || format!("failed to execute: {}", self.error_context);
-        let (output, input) = std::io::pipe().with_context(context)?;
-        let mut command = self.command;
-        command.stdout(input.try_clone().with_context(context)?);
-        command.stderr(input);
-        let mut child = command.spawn().with_context(context)?;
-        // The command holds the write end: the pipe ends once the child alone held it.
-        drop(command);
-
+        self.command.stdin(Stdio::null());
         let mut lines = Lines::default();
-        let chunks = read_chunks(output).with_context(context)?;
-        let mut ended = false;
-        let mut after_end = 0;
-        loop {
-            match chunks.recv_timeout(if ended { OUTPUT_GRACE } else { EXIT_POLL }) {
-                Ok(chunk) => {
-                    lines.push(&chunk, &mut each);
-                    if ended {
-                        after_end += chunk.len();
-                    }
-                }
-                Err(RecvTimeoutError::Disconnected) => break,
-                Err(RecvTimeoutError::Timeout) if ended => break,
-                Err(RecvTimeoutError::Timeout) => {}
-            }
-            // A process the command left behind holds the pipe open, and may write to it without
-            // end: the run ends without it, once what the command itself wrote is read.
-            if after_end > OUTPUT_IN_FLIGHT {
-                break;
-            }
-            ended = ended || child.try_wait().with_context(context)?.is_some();
-        }
+        let end = follow(self.command, None, |chunk| lines.push(chunk, &mut each))
+            .with_context(|| format!("failed to execute: {}", self.error_context))?;
         lines.finish(&mut each);
-        let status = child.wait().with_context(context)?;
-        judge(status, self.failure_type, &self.error_context)
+        judge_end(end, self.failure_type, &self.error_context)
+    }
+
+    /// Execute the command and hand back what it wrote to standard output; its standard error
+    /// streams through.
+    pub(crate) fn run_for_stdout(self) -> CliResult<Vec<u8>> {
+        ui::debug(format!("running: {:?}", self.command));
+        let mut written = Vec::new();
+        let end = follow_stdout(self.command, |chunk| written.extend_from_slice(chunk))
+            .with_context(|| format!("failed to execute: {}", self.error_context))?;
+        judge_end(end, self.failure_type, &self.error_context).map(|_| written)
     }
 
     /// Execute the command and handle output.
@@ -234,6 +201,18 @@ impl CommandRunner {
     }
 }
 
+/// The result of a run without a limit that came to `end`. One that ended while the user was
+/// stopping `flui` ended by that: Ctrl-C reaches it too.
+fn judge_end(end: End, failure: Option<CommandFailure>, context: &str) -> CliResult<CommandResult> {
+    match end {
+        End::Ended(status) if status.success() || !interrupt::is_set() => {
+            judge(status, failure, context)
+        }
+        End::Ended(_) | End::Interrupted => Err(CliError::Interrupted),
+        End::OverTime => unreachable!("BUG: a run without a limit is not over it"),
+    }
+}
+
 /// The result of a command that ended with `status`: a failure is `failure`, when the command names
 /// one.
 fn judge(
@@ -249,28 +228,6 @@ fn judge(
     } else {
         Err(CliError::command_failed(context, result.code()))
     }
-}
-
-/// Read `output` on a thread of its own, which ends with the pipe or once nobody takes its chunks.
-fn read_chunks(mut output: impl Read + Send + 'static) -> std::io::Result<Receiver<Vec<u8>>> {
-    let (sender, chunks) = mpsc::sync_channel(CHUNKS_WAITING);
-    std::thread::Builder::new()
-        .name("flui-command-output".to_owned())
-        .spawn(move || {
-            let mut chunk = [0_u8; READ_CHUNK];
-            loop {
-                match output.read(&mut chunk) {
-                    Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                    Ok(0) | Err(_) => break,
-                    Ok(read) => {
-                        if sender.send(chunk[..read].to_vec()).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        })?;
-    Ok(chunks)
 }
 
 // ============================================================================
@@ -394,28 +351,6 @@ impl CargoCommand {
         self.arg("--check")
     }
 
-    /// Add test filter.
-    #[must_use]
-    pub(crate) fn filter(self, filter: impl Into<String>) -> Self {
-        self.arg(filter)
-    }
-
-    /// Add --lib flag (test only library).
-    #[must_use]
-    pub(crate) fn lib_only(self) -> Self {
-        self.arg("--lib")
-    }
-
-    /// Add --tests flag (test only integration tests).
-    ///
-    /// `--test` (singular) needs a harness *name* and is a usage error
-    /// without one; `--tests` (plural) means "every integration-test
-    /// target", which is what "integration tests only" means here.
-    #[must_use]
-    pub(crate) fn integration_only(self) -> Self {
-        self.arg("--tests")
-    }
-
     /// Add --all-targets flag (lint/build every target: lib, bins, tests,
     /// examples, benches).
     #[must_use]
@@ -464,6 +399,11 @@ impl CargoCommand {
     /// ([`CommandRunner::run_lines`]).
     pub(crate) fn run_lines(self, each: impl FnMut(&str)) -> CliResult<CommandResult> {
         self.runner().run_lines(each)
+    }
+
+    /// Execute the command and hand back its standard output ([`CommandRunner::run_for_stdout`]).
+    pub(crate) fn run_for_stdout(self) -> CliResult<Vec<u8>> {
+        self.runner().run_for_stdout()
     }
 
     fn runner(self) -> CommandRunner {

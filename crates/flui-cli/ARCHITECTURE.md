@@ -905,11 +905,40 @@ never mixes human text into stdout.
 The alternative — a `Context` parameter threaded through every helper — was
 rejected as pure noise for commands that are free functions.
 
-`flui test --json` reads its events out of libtest's own text (`commands/test/harness_report.rs`):
-libtest's JSON output is unstable, and cargo names a test target only in its text. The child's
-standard output and error share one pipe (`CommandRunner::run_lines`), so a target's heading, which
-cargo prints to standard error, comes before the cases it heads. A line the report does not
-recognise goes to standard error as it came.
+### `flui test` runs each test in a process of its own
+
+A test that hangs is then stopped alone, with what it started, and one that aborts is named; in one
+process for all, both end the report. It costs nothing that can be measured: the 513 tests of
+`flui-widgets`' main program take 38.1 s in one process on four threads and 38.5 s in 513
+processes, four at once (an empty test process starts and ends in 6 ms). Workers that take a batch
+of tests each were measured too: batches of 8 take 36.9 s, of 32 take 68.5 s and of 128 take
+108.0 s, since the last batch runs on one core while the others wait.
+
+Cargo alone knows what a test program is started with: its directory, the package's `CARGO_*`
+variables, the path its dynamic libraries are found on. `commands/test/programs.rs` asks it. After
+the build a second `cargo test` finds `flui` named the runner of this machine's programs, by
+`CARGO_TARGET_<TRIPLE>_RUNNER`, which cargo reads before every file; `flui` started so writes down
+what it was started with and runs nothing. The runner the project configures is read by cargo's
+rules (`commands/test/host_runner.rs`), and each test starts through it. A program built for another
+target runs whole in that second `cargo test`, through its own runner, and its report is read as
+text.
+
+`commands/test/harness_args.rs` divides what follows `--` by who answers it: the program's list, the
+process of each test, or the run. `commands/test/run.rs` puts a run together: which tests, in what
+order, and what comes of them.
+
+`commands/test/pool.rs` starts each test through `src/process_tree.rs`: a kill-on-close job on
+Windows, a process group on Unix. The group takes the test out of the terminal's foreground, so
+Ctrl-C reaches it through `flui`, which stops what runs, says what ran and exits 130. The build
+stays in the foreground, where a credential helper may ask for a password.
+
+Libtest's own text is read (`commands/test/harness_report.rs`) where a program runs whole: the
+documentation examples, a program with `harness = false`, one of another target. Libtest's JSON
+output is unstable, and cargo names a target only in its text. The child's standard output and error
+share one pipe (`CommandRunner::run_lines`), so a target's heading, which cargo prints to standard
+error, comes before the cases it heads. A line the report does not recognise is shown under
+`--verbose`. Cargo's own end decides whether such a run failed: where the failed tests of the
+report do not account for it, the last 64 KiB of those lines are shown.
 
 ### Interactivity is decided once, up front
 

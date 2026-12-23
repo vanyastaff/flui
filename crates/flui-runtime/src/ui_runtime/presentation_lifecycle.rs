@@ -546,13 +546,17 @@ impl UiRuntime {
         );
     }
 
-    /// Begin closing every presentation: each is told it is detached and
-    /// drops its held input, and later lifecycle updates are ignored.
+    /// Begin closing every presentation: its drags end while its tree still
+    /// stands, a drop its receiver was still taking ends failed, each
+    /// presentation is told it is detached and drops its held input, and later
+    /// lifecycle updates are ignored.
     pub fn stop_presentations(&self) {
         self.stop_presentations_after_failure(FirstPanic::new());
     }
 
     pub(crate) fn stop_presentations_after_failure(&self, mut failure: FirstPanic) {
+        // A receiver that panics does not keep the runtime from stopping.
+        failure.contain(|| self.enter(|runtime| runtime.drag.stop()));
         self.host_lifecycle.set(HostLifecycle::Stopping);
         for presentation in self.presentations.iter() {
             begin_close(presentation, &mut failure);

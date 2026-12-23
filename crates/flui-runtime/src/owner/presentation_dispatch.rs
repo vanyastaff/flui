@@ -500,6 +500,10 @@ impl PresentationDispatcher {
     /// [`InputOutcome::Unhandled`], which permits the native default. Queued
     /// input suppresses it because the framework cannot answer synchronously.
     ///
+    /// An OS drag that dropped on a window or left it is taken while the
+    /// runtime is there, a closing or closed window included: nobody takes a
+    /// drop there, and the source of the drag hears so.
+    ///
     /// # Errors
     /// Refuses an expired target or host, or an active publication;
     /// [`DispatchError::InboxFull`] for an AT request the runtime's inbox

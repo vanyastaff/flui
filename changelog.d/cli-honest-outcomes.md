@@ -1,8 +1,8 @@
 ### Added
 
 - **`flui-cli`**: `flui test --json` names each test that ended with its outcome (`test.case`),
-  carries what a failed one printed (`test.failure`), and counts them in `test.done`. The rest of
-  the output, a compiler's diagnostics among it, goes to standard error.
+  carries what a failed one printed (`test.failure`), and counts them in `test.done`. A compiler's
+  diagnostics go to standard error.
 
 ### Changed
 

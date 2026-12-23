@@ -13,10 +13,11 @@
 //! when the target's `Drop` does. A source that implements
 //! `IDataObjectAsyncCapability` keeps it for longer: `Drop` starts an operation
 //! ([`ForeignReads::start_operation`]) that ends when the last read has let go
-//! of the object. A source that has not said so by the time the drop returns takes
-//! the data back ([`ForeignObject::drop_returns`]), so until it does the drop waits
-//! for the reads it owes ([`ForeignReads::wait`]), its thread running messages
-//! meanwhile.
+//! of the object, with the drop's effect only if its target had the data
+//! ([`ForeignObject::conclude`]). A source that has not said so by the time the drop
+//! returns takes the data back ([`ForeignObject::drop_returns`]), so until it does
+//! the drop waits for its target to be done ([`ForeignReads::wait`]), its thread
+//! running messages meanwhile.
 
 use std::num::NonZeroU64;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -27,7 +28,8 @@ use std::time::{Duration, Instant};
 use flui_foundation::DataTransferId;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::transfer::data::{
-    RepresentationDescriptor, TransferError, TransferLimits, TransferPayload, TransferRequest,
+    DropConclusion, RepresentationDescriptor, TransferError, TransferLimits, TransferPayload,
+    TransferRequest,
 };
 use rustc_hash::FxHashMap;
 use windows::Win32::{
@@ -130,6 +132,8 @@ pub(super) struct ForeignObject {
     /// where it takes the data back, since it said so or the drop returned before
     /// it said anything ([`Self::drop_returns`]).
     operation: OnceLock<Option<DROPEFFECT>>,
+    /// What became of the drop, once its target is done with it.
+    conclusion: OnceLock<DropConclusion>,
 }
 
 impl ForeignObject {
@@ -146,6 +150,7 @@ impl ForeignObject {
         Ok(Self {
             cookie,
             operation: OnceLock::new(),
+            conclusion: OnceLock::new(),
         })
     }
 
@@ -155,9 +160,30 @@ impl ForeignObject {
     }
 
     /// Whether the source serves the object past its drag, as it answered
-    /// [`ForeignReads::start_operation`]; `None` until that is settled.
-    pub(super) fn outlives_drag(&self) -> Option<bool> {
-        self.operation.get().map(Option::is_some)
+    /// [`ForeignReads::start_operation`]; `false` until that is settled.
+    pub(super) fn outlives_drag(&self) -> bool {
+        matches!(self.operation.get(), Some(Some(_)))
+    }
+
+    /// The target is done with the drop, which its source is told as the operation it
+    /// started ends.
+    pub(super) fn conclude(&self, conclusion: DropConclusion) {
+        let _ = self.conclusion.set(conclusion);
+    }
+
+    /// How an operation of a drop with `effect` ends: with that effect where the target
+    /// has the data, since a source told of a move deletes its own, and else aborted.
+    fn ending(&self, effect: DROPEFFECT) -> Ending {
+        match self.conclusion.get() {
+            Some(DropConclusion::Taken) => Ending {
+                result: S_OK,
+                effect,
+            },
+            Some(DropConclusion::Failed) | None => Ending {
+                result: E_ABORT,
+                effect: DROPEFFECT_NONE,
+            },
+        }
     }
 
     /// The drop returns to its source, which takes the data back now unless it has
@@ -187,9 +213,8 @@ impl ForeignObject {
         });
         let started = matches!(started, Some(Ok(true)));
         if self.operation.set(started.then_some(effect)).is_err() && started {
-            // The drop returned while the source started it. Whether the target has the
-            // data is not known here, and a source told of a move deletes its own.
-            end_operation(self.cookie, E_ABORT, DROPEFFECT_NONE, TRANSFER_TIMEOUT);
+            // The drop returned while the source started it.
+            end_operation(self.cookie, self.ending(effect), TRANSFER_TIMEOUT);
         }
     }
 }
@@ -217,10 +242,17 @@ fn unless_busy<T>(
     None
 }
 
+/// What a source is told of an operation it started.
+#[derive(Clone, Copy)]
+struct Ending {
+    result: HRESULT,
+    effect: DROPEFFECT,
+}
+
 /// Tell the source of the object entered under `cookie` that the operation it
-/// started is over, with `result` and `effect`. It is asked again while it refuses
+/// started is over, as `ending` says. It is asked again while it refuses
 /// the call for now, until `patience` is over.
-fn end_operation(cookie: u32, result: HRESULT, effect: DROPEFFECT, patience: Duration) {
+fn end_operation(cookie: u32, ending: Ending, patience: Duration) {
     let until = Instant::now() + patience;
     let mut asked = false;
     let ended = unless_busy(
@@ -229,7 +261,7 @@ fn end_operation(cookie: u32, result: HRESULT, effect: DROPEFFECT, patience: Dur
             let capability = entered(cookie)?.cast::<IDataObjectAsyncCapability>()?;
             // SAFETY: a call on a live interface of this thread's apartment; the
             // bind context is reserved.
-            unsafe { capability.EndOperation(result, None, effect.0) }
+            unsafe { capability.EndOperation(ending.result, None, ending.effect.0) }
         },
     );
     match ended {
@@ -260,9 +292,10 @@ impl Drop for ForeignObject {
     /// own: both call the source, which may no longer answer. A source that
     /// never does holds that one thread, and starts no other drag.
     fn drop(&mut self) {
+        let operation = self.operation.take().flatten();
         let mut last = LastCalls {
             cookie: self.cookie,
-            operation: self.operation.take().flatten(),
+            operation: operation.map(|effect| self.ending(effect)),
             patience: Duration::ZERO,
         };
         // A thread that cannot start drops the closure, which makes the calls here:
@@ -282,7 +315,7 @@ impl Drop for ForeignObject {
 /// The calls that let go of a [`ForeignObject`], made as it is dropped.
 struct LastCalls {
     cookie: u32,
-    operation: Option<DROPEFFECT>,
+    operation: Option<Ending>,
     /// How long a source that refuses to be told for now is asked again.
     patience: Duration,
 }
@@ -290,8 +323,8 @@ struct LastCalls {
 impl Drop for LastCalls {
     fn drop(&mut self) {
         let _apartment = Multithreaded::enter();
-        if let Some(effect) = self.operation {
-            end_operation(self.cookie, S_OK, effect, self.patience);
+        if let Some(ending) = self.operation {
+            end_operation(self.cookie, ending, self.patience);
         }
         let revoked = interface_table().and_then(|table| {
             // SAFETY: the interface is of this thread's apartment, and the
@@ -325,9 +358,9 @@ struct Shared {
     calling: CrossThreadMutex<FxHashMap<NonZeroU64, u32>>,
     /// How many threads ask a source to outlive its drag.
     asking: AtomicUsize,
-    /// Set as requests are answered and as a source answers
-    /// [`ForeignReads::start_operation`], for a drop that waits for them; made by
-    /// the first that does.
+    /// Set as a source answers [`ForeignReads::start_operation`] and as a target
+    /// concludes a drop ([`ForeignReads::look_again`]), for a drop that waits for
+    /// either; made by the first that does.
     settled: OnceLock<OwnedHandle>,
 }
 
@@ -362,6 +395,7 @@ impl ForeignReads {
     }
 
     /// Whether a request for `offer` is still to be answered.
+    #[cfg(test)]
     pub(super) fn owes(&self, offer: DataTransferId) -> bool {
         self.0.reads.lock().owes(offer)
     }
@@ -400,7 +434,7 @@ impl ForeignReads {
                 dropped.ask_to_outlive(effect);
                 // Nobody listens past the grace.
                 let _ = told.send(());
-                reads.settled();
+                reads.look_again();
                 drop(place);
             });
         if let Err(error) = asking {
@@ -411,8 +445,8 @@ impl ForeignReads {
         Ok(())
     }
 
-    /// Wait until `done`, for as long as a request may take, looking again as
-    /// each request is answered and as a source answers
+    /// Wait until `done`, for as long as a request may take, looking again as a
+    /// target concludes a drop ([`Self::look_again`]) and as a source answers
     /// [`Self::start_operation`], and running the calling thread's messages and
     /// the calls made to its objects meanwhile. They may run any code of the
     /// application, so the caller holds no borrow.
@@ -427,10 +461,20 @@ impl ForeignReads {
         }
         // A drop taken while an earlier one waited took that one's signals
         // too: it looks again.
-        self.settled();
+        self.look_again();
     }
 
-    /// The event [`Self::wait`] waits on, set by [`ReadSource::settled`];
+    /// What a waiting drop waits for may have come: it looks again.
+    pub(super) fn look_again(&self) {
+        if let Some(event) = self.0.settled.get() {
+            // SAFETY: the event is `self`'s own, live for the call.
+            if let Err(error) = unsafe { SetEvent(HANDLE(event.as_raw_handle())) } {
+                tracing::warn!(%error, "a drop was not told that it may return");
+            }
+        }
+    }
+
+    /// The event [`Self::wait`] waits on, set by [`Self::look_again`];
     /// `None`, logged, when the system refused one.
     fn settled_event(&self) -> Option<HANDLE> {
         if self.0.settled.get().is_none() {
@@ -510,15 +554,6 @@ impl ReadSource for ForeignReads {
             std::thread::sleep(CANCEL_RETRY);
         }
         tracing::debug!("a read of a drop is in no call that can be cancelled");
-    }
-
-    fn settled(&self) {
-        if let Some(event) = self.0.settled.get() {
-            // SAFETY: the event is `self`'s own, live for the call.
-            if let Err(error) = unsafe { SetEvent(HANDLE(event.as_raw_handle())) } {
-                tracing::warn!(%error, "a drop was not told its data was read");
-            }
-        }
     }
 }
 

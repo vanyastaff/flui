@@ -50,8 +50,8 @@ mod clip {
     use std::sync::Arc;
 
     use flui_platform::transfer::data::{
-        Mime, RepresentationDescriptor, TransferActions, TransferError, TransferFormat,
-        TransferLimits, TransferPayload,
+        DropConclusion, Mime, RepresentationDescriptor, TransferActions, TransferError,
+        TransferFormat, TransferLimits, TransferPayload,
     };
     use flui_platform::transfer::drag::{IDENTITY_ESSENCE, OsDragEnd};
 
@@ -339,19 +339,23 @@ mod clip {
 
     /// How a FLUI drag ended, from `ACTION_DRAG_ENDED`'s result: refused or
     /// cancelled when no target took it; the action FLUI's own target took when
-    /// it landed in this process; otherwise copy when the drag allowed it, since
-    /// another app's drop is a copy, else the one action it allowed first.
+    /// it landed in this process, cancelled when that target did not get the
+    /// data; otherwise copy when the drag allowed it, since another app's drop is
+    /// a copy, else the one action it allowed first.
     #[must_use]
     pub(super) fn source_end(
         result: bool,
-        local_drop: Option<TransferActions>,
+        own_drop: Option<(TransferActions, DropConclusion)>,
         allowed: TransferActions,
     ) -> OsDragEnd {
         if !result {
             return OsDragEnd::Cancelled;
         }
-        if let Some(action) = local_drop {
-            return OsDragEnd::Dropped(action);
+        if let Some((action, conclusion)) = own_drop {
+            return match conclusion {
+                DropConclusion::Taken => OsDragEnd::Dropped(action),
+                DropConclusion::Failed => OsDragEnd::Cancelled,
+            };
         }
         let action = [
             TransferActions::COPY,
@@ -388,8 +392,8 @@ mod drops {
     use flui_foundation::{DataTransferId, geometry::Point};
     use flui_platform::DragDropEvent;
     use flui_platform::transfer::data::{
-        DataTransferOffer, DropFeedback, RepresentationDescriptor, RepresentationIndex,
-        TransferActions, TransferError, TransferLimits, TransferRequest,
+        DataTransferOffer, DropConclusion, DropFeedback, RepresentationDescriptor,
+        RepresentationIndex, TransferActions, TransferError, TransferLimits, TransferRequest,
     };
 
     use super::clip::{ClipSource, ViewRead, delivered, incoming_allowed, offered};
@@ -444,6 +448,25 @@ mod drops {
         pub(super) limits: TransferLimits,
     }
 
+    /// FLUI's own drag dropped on FLUI's own target.
+    struct OwnDrop {
+        id: DataTransferId,
+        /// What the target took it as.
+        action: TransferActions,
+        conclusion: Option<DropConclusion>,
+        /// `ACTION_DRAG_ENDED` came, which does not wait for the conclusion.
+        ended: bool,
+    }
+
+    /// What a conclusion leaves the host to do.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) struct Concluded {
+        /// The view lets go of the drop's clip and URI permissions.
+        pub(super) releases: bool,
+        /// The source of FLUI's own drag hears that it ended.
+        pub(super) ends_own: bool,
+    }
+
     #[derive(Default)]
     pub(in crate::drag) struct Drops {
         table: OfferTable,
@@ -460,8 +483,8 @@ mod drops {
         description: Vec<String>,
         /// What FLUI's own running drag advertised.
         own: Option<TransferActions>,
-        /// The action FLUI's target took when FLUI's own drag dropped on it.
-        local_drop: Option<TransferActions>,
+        /// The drop of FLUI's own drag on FLUI's own target.
+        own_drop: Option<OwnDrop>,
         /// The reads of URIs' bytes.
         reads: Reads<UriRead>,
     }
@@ -583,7 +606,12 @@ mod drops {
             let sources = self.sources.remove(&id).unwrap_or_default();
             self.dropped.insert(id, sources);
             if local && self.own.is_some() {
-                self.local_drop = Some(action);
+                self.own_drop = Some(OwnDrop {
+                    id,
+                    action,
+                    conclusion: None,
+                    ended: false,
+                });
             }
             Some((
                 DragDropEvent::Dropped {
@@ -672,25 +700,52 @@ mod drops {
 
         /// The target is done with the drop of `id`: its offer retires, its
         /// reads answer `SourceGone` through `after` ([`Reads::retire`]), and
-        /// `true` when it was a taken drop, whose clip and URI permissions the
-        /// view lets go of. A stale, hovering or repeated conclusion has
-        /// nothing to let go of.
-        pub(super) fn conclude(&mut self, id: DataTransferId, after: &mut After<UriRead>) -> bool {
-            let taken = self.dropped.contains_key(&id);
+        /// the view lets go of the clip and the URI permissions of a taken drop.
+        /// A stale, hovering or repeated conclusion has nothing to let go of.
+        pub(super) fn conclude(
+            &mut self,
+            id: DataTransferId,
+            conclusion: DropConclusion,
+            after: &mut After<UriRead>,
+        ) -> Concluded {
+            let releases = self.dropped.contains_key(&id);
             self.close(id);
             self.reads.retire(id, after);
-            taken
+            let own = self
+                .own_drop
+                .as_mut()
+                .filter(|drop| drop.id == id && drop.conclusion.is_none());
+            let ends_own = own.is_some_and(|drop| {
+                drop.conclusion = Some(conclusion);
+                drop.ended
+            });
+            Concluded { releases, ends_own }
         }
 
         /// FLUI's own drag started with `allowed`, or ended (`None`).
         pub(super) fn set_own(&mut self, allowed: Option<TransferActions>) {
             self.own = allowed;
-            self.local_drop = None;
+            self.own_drop = None;
         }
 
-        /// The action FLUI's target took when FLUI's own drag dropped on it.
-        pub(super) fn take_local_drop(&mut self) -> Option<TransferActions> {
-            self.local_drop.take()
+        /// `ACTION_DRAG_ENDED` of FLUI's own drag: whether its source hears it now.
+        /// A drop on FLUI's own target ends the drag once that target concludes it,
+        /// since a source that hears of a move deletes its original; the source
+        /// then hears it from [`Self::conclude`].
+        #[must_use]
+        pub(super) fn own_ended(&mut self) -> bool {
+            let Some(drop) = &mut self.own_drop else {
+                return true;
+            };
+            drop.ended = true;
+            drop.conclusion.is_some()
+        }
+
+        /// The action FLUI's target took when FLUI's own drag dropped on it, and
+        /// what became of the drop.
+        pub(super) fn take_own_drop(&mut self) -> Option<(TransferActions, DropConclusion)> {
+            let drop = self.own_drop.take()?;
+            Some((drop.action, drop.conclusion?))
         }
     }
     #[cfg(test)]
@@ -716,8 +771,8 @@ use flui_foundation::{DataTransferId, panic::catch};
 use flui_platform::{
     Unsupported, UnsupportedReason,
     transfer::data::{
-        DragTransport, DropFeedback, RepresentationIndex, TransferActions, TransferError,
-        TransferLimits, TransferPayload, TransferRequest,
+        DragTransport, DropConclusion, DropFeedback, RepresentationIndex, TransferActions,
+        TransferError, TransferLimits, TransferPayload, TransferRequest,
     },
     transfer::drag::{
         DragError, OsDragEndHook, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
@@ -838,7 +893,7 @@ impl ViewTransfer for AndroidTransfer {
         for event in events {
             view.push_drag(event);
         }
-        if action == ACTION_DRAG_ENDED && local {
+        if action == ACTION_DRAG_ENDED && local && self.drops.lock().own_ended() {
             view.push_event(ViewEvent::DragEnded { result });
         }
         answer
@@ -864,8 +919,8 @@ impl ViewTransfer for AndroidTransfer {
         self.drops.lock().set_own(allowed);
     }
 
-    fn take_local_drop(&self) -> Option<TransferActions> {
-        self.drops.lock().take_local_drop()
+    fn take_own_drop(&self) -> Option<(TransferActions, DropConclusion)> {
+        self.drops.lock().take_own_drop()
     }
 
     fn drag_source(&self, view: Arc<JavaView>, api: AndroidApi) -> Rc<dyn ActivityDragSource> {
@@ -921,20 +976,27 @@ impl DragTransport for AndroidTransfer {
         self.drops.lock().update_feedback(id, feedback);
     }
 
-    fn conclude_drop(&self, id: DataTransferId) {
+    fn conclude_drop(&self, id: DataTransferId, conclusion: DropConclusion) {
+        // Another application's source was told as ACTION_DROP returned; FLUI's own
+        // hears it here.
         let mut after = After::default();
-        let taken = self.drops.lock().conclude(id, &mut after);
-        if taken && let Some(view) = self.view.upgrade() {
-            let offer = java_key(id);
-            view.post(move |env, view| {
-                env.call_method(
-                    view,
-                    jni_str!("releaseDrop"),
-                    jni_sig!("(J)V"),
-                    &[JValue::Long(offer)],
-                )
-                .map(drop)
-            });
+        let concluded = self.drops.lock().conclude(id, conclusion, &mut after);
+        if let Some(view) = self.view.upgrade() {
+            if concluded.ends_own {
+                view.push_event(ViewEvent::DragEnded { result: true });
+            }
+            if concluded.releases {
+                let offer = java_key(id);
+                view.post(move |env, view| {
+                    env.call_method(
+                        view,
+                        jni_str!("releaseDrop"),
+                        jni_sig!("(J)V"),
+                        &[JValue::Long(offer)],
+                    )
+                    .map(drop)
+                });
+            }
         }
         reads::run(self, after);
     }
@@ -1157,9 +1219,9 @@ impl ActivityDragSource for AndroidDragSource {
         let Some(Running { allowed, on_end }) = self.running.borrow_mut().take() else {
             return;
         };
-        let local = self.view.transfer().take_local_drop();
+        let own_drop = self.view.transfer().take_own_drop();
         self.view.transfer().set_own(None);
-        let end = source_end(result, local, allowed);
+        let end = source_end(result, own_drop, allowed);
         contain_owner_callback(|| on_end(end));
     }
 

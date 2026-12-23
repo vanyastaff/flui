@@ -545,7 +545,7 @@ fn elliptical_clip_rrect_uses_sdf_slot_and_clips_to_ellipses() {
             }
             painter.begin_frame().expect("frame begins");
             // A second run lets early-Z admit the segment so the analytic SDF
-            // clip slot (`RRECT_ELLIPTICAL`) is exercised with zero mask passes.
+            // clip slot of elliptical corners is exercised with zero mask passes.
             painter.draw_rect(
                 Rect::from_xywh(0.0, 0.0, 1.0, 1.0),
                 &Paint::fill(Color::BLACK),

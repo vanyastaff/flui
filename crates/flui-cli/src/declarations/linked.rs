@@ -418,7 +418,7 @@ impl Registries {
             // A file's layers, a later one over an earlier.
             let mut registries = BTreeMap::new();
             for layer in cargo_config::layers(&file) {
-                registries.extend(registries_in(&layer));
+                registries.extend(registries_in(&layer.table));
             }
             for (name, index) in registries {
                 files.entry(name).or_insert(index);

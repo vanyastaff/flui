@@ -495,7 +495,7 @@ impl PipelineVariants {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: true,
                         min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<
-                            crate::record::command_ir::ClipUniform,
+                            crate::record::clip_slot::ClipSlot,
                         >()
                             as u64),
                     },

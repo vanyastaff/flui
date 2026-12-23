@@ -240,7 +240,7 @@ pub(super) fn run(
 ) -> CliResult<()> {
     // From here Ctrl-C and `SIGTERM` raise the flag and no longer end the command, whose return
     // removes the session's files and closes `run.start` with `run.stop`.
-    let interrupted = super::run::install_interrupt_flag();
+    let interrupted = crate::interrupt::listen();
     match build_and_launch(udid, release, profile, agent, interrupted) {
         Ok(()) => Ok(()),
         failed => unless_stopped(failed, interrupted),

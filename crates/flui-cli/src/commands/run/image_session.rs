@@ -324,7 +324,7 @@ impl ImageSession {
                 Some((_, Replayed::Failed(errors))) => Err(errors),
                 // A compile Ctrl-C ended stops the build: the run is ending.
                 Some((_, Replayed::Unavailable(_)))
-                    if super::INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) =>
+                    if crate::interrupt::listen().load(std::sync::atomic::Ordering::SeqCst) =>
                 {
                     Err(Diagnostics::new())
                 }

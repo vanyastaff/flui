@@ -28,13 +28,13 @@ use crate::resources::memory::{
 /// Metal, and WebGL2 (`min_uniform_buffer_offset_alignment <= 256`).
 const UNIFORM_ALIGN: u64 = 256;
 
-/// Total padded byte size of `array<ClipEntry, 64>` (`64 * 96` bytes),
+/// Total padded byte size of `array<ClipShape, 64>` (`64 * 80` bytes),
 /// asserted to equal `record::clip_table::CLIP_TABLE_UNIFORM_BYTES` there.
-pub(crate) const CLIP_TABLE_UNIFORM_BYTES: u64 = 64 * 96;
+pub(crate) const CLIP_TABLE_UNIFORM_BYTES: u64 = 64 * 80;
 
-/// Byte size of `ClipUniform` (6 x 16 bytes), asserted to equal
-/// `size_of::<record::command_ir::ClipUniform>()` there.
-pub(crate) const CLIP_UNIFORM_BYTES: u64 = 96;
+/// Byte size of a path batch's clip, asserted to equal the size of a
+/// `record::clip_slot::ClipSlot` there.
+pub(crate) const CLIP_UNIFORM_BYTES: u64 = 80;
 
 /// Initial ring capacity (16 KiB = 64 aligned 256-byte slots).
 const INITIAL_RING_CAPACITY: u64 = 16 * 1024;
@@ -92,9 +92,9 @@ impl UniformSlice {
 /// dynamic offset of each allocation.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum RingBlock {
-    /// A segment's clip table, `array<ClipEntry, 64>`.
+    /// A segment's clip table, `array<ClipShape, 64>`.
     ClipTable,
-    /// The clip of a tessellated or resident path batch, `ClipUniform`.
+    /// The clip of a tessellated or resident path batch, a `ClipShape`.
     TessellatedClip,
     /// The colour a partial frame clears its region to.
     BackgroundClear,
