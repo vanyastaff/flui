@@ -186,6 +186,11 @@ impl ClickCounter {
         }
     }
 
+    /// The thresholds it counts by.
+    pub(super) const fn settings(&self) -> Option<ClickSettings> {
+        self.settings
+    }
+
     /// Replace the thresholds, as the OS settings change. The run so far ends.
     pub fn set_settings(&mut self, settings: Option<ClickSettings>) {
         self.settings = settings;

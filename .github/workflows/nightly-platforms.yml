@@ -22,11 +22,12 @@ name: Nightly platforms
 #   wayland — the native Wayland host on Weston, sway, Mutter and KWin, each
 #             without a display: the window cases and the counter scenario.
 #   ios     — the counter scenario on a booted iOS Simulator.
-#   android — the counter scenario on an Android emulator (x86_64, KVM).
+#   android — the counter scenario on an Android emulator (x86_64, KVM), and the counter
+#             used by ear there through TalkBack.
 #   web     — in Chrome, Firefox and Safari: flui-native's DOM suite, and in
 #             the first two the counter scenario.
-#   nvda    — a form of the driver's scenario app filled in by ear through NVDA, on
-#             windows-latest.
+#   nvda    — on windows-latest, a form of the driver's scenario app filled in by ear
+#             through NVDA, and Japanese written in it through Microsoft IME.
 #
 # The counter scenario is one test, `an_agent_presses_the_counter_on_a_live_device`
 # in crates/flui-cli/tests/cli_live_agent.rs: it creates the counter app, runs
@@ -538,7 +539,7 @@ jobs:
         run: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)"
 
   android:
-    name: Android emulator (counter scenario)
+    name: Android emulator (counter scenario, counter by ear through TalkBack)
     if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'android' }}
     # 24.04: the image the emulator runner's KVM and emulator dependencies are
     # documented on.
@@ -598,6 +599,23 @@ jobs:
           # the crash buffer, printed when the scenario fails, and bounded
           # in case the device has gone.
           script: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)" || { timeout 60 adb logcat -d -b crash; exit 1; }
+
+      # The counter by ear (`crates/flui-cli/tests/cli_live_talkback.rs`): the `google_apis` image
+      # carries TalkBack and a voice for it, and the test plugs in a keyboard of its own. The
+      # emulator is a new one, whatever the scenario left on the first.
+      - name: The counter used by ear through TalkBack
+        if: ${{ !cancelled() }}
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          FLUI_CLI_TALKBACK_EMULATOR: emulator-5554
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          avd-name: talkback
+          emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -noaudio -no-boot-anim -no-snapshot
+          disable-animations: true
+          script: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E 'test(=cli_live_talkback::the_counter_is_used_by_ear_through_talkback)' || { timeout 60 adb logcat -d -b crash; exit 1; }
 
   # The web host in the three engines: flui-native's DOM suite, which main's CI runs in Chrome
   # alone, and the counter in the two browsers `flui run --agent` drives (Safari has no remote
@@ -677,7 +695,7 @@ jobs:
   # built into FLUI. The runner has no user, so the test runs on its own desktop, where Windows
   # takes the injected keys.
   nvda:
-    name: Windows NVDA (a form filled in by ear)
+    name: Windows NVDA and Microsoft IME (a form filled in by ear, Japanese written)
     if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'nvda' }}
     runs-on: windows-latest
     permissions:
@@ -721,6 +739,39 @@ jobs:
         run: >-
           cargo nextest run -p flui-driver --locked --no-capture --stress-count 5 --no-fail-fast
           -E 'test(=nvda::a_form_is_filled_in_by_ear)'
+
+      # The image carries Microsoft's Japanese input method; it only has to be the user's first.
+      - name: Make Japanese the user's language
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Set-WinUserLanguageList ja-JP -Force
+          Get-WinUserLanguageList | Format-List LanguageTag, InputMethodTips
+
+      - name: Japanese written through Microsoft IME
+        if: ${{ !cancelled() }}
+        env:
+          FLUI_MICROSOFT_IME: "1"
+          FLUI_NATIVE_RECORDING_BLESS: "1"
+          FLUI_TEST_VISIBLE_DESKTOP: "1"
+          FLUI_REQUIRE_INPUT_DESKTOP: "1"
+        run: >-
+          cargo nextest run -p flui-driver --locked --no-capture
+          -E 'test(=microsoft_ime::japanese_is_written_through_microsoft_ime)'
+
+      # What the input method did, printed when this run wrote it. Checked in under this name, with
+      # a row in `input_method_recordings_replay_on_the_headless_host` of `flui-native`'s
+      # recordings, it replays on the headless host of every pull request.
+      - name: The recording of Microsoft IME
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          recording=crates/flui-native/tests/native_recording/win32_microsoft_ime_japanese.jsonl
+          if [ -n "$(git status --porcelain -- "$recording")" ]; then
+            cat "$recording"
+          else
+            echo "This run wrote no recording."
+          fi
 
   # ADR-0096 §2 times a host's image reload against its static build on the same edit, the
   # evidence that images serve there. A lane of its own, run by hand; the two sessions'

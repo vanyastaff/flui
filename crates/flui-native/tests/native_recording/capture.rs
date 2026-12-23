@@ -7,12 +7,13 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_native::input::assembly::{
-    ContactRegistry, ContactScroll, NativeClock, NativeContact, NativeReading, NativeSurface,
-    RawPoint, ReadingAction, ReadingTime, decode,
+    ClickSettings, ContactRegistry, ContactScroll, NativeClock, NativeContact, NativeReading,
+    NativeSurface, RawPoint, ReadingAction, ReadingTime, decode,
 };
 use flui_native::journal::capture::{CaptureGuard, CaptureSource, Captured, capture};
 use flui_platform::input::keyboard::Modifiers;
@@ -431,6 +432,36 @@ pub fn a_scroll_is_recorded_with_the_place_its_event_names() {
     }
 }
 
+/// The click thresholds an OS gives again unchanged, as Windows does on every settings
+/// message, are journaled once; ones that differ are a row.
+pub fn click_thresholds_read_again_unchanged_are_journaled_once() {
+    let settings = |ms: u64| {
+        Some(ClickSettings {
+            interval: Duration::from_millis(ms),
+            area: (4.0, 4.0),
+        })
+    };
+    let ((), captured) = record(Backend::Win32, || {
+        let mut registry = ContactRegistry::new(NativeClock::epoch_only());
+        registry.set_click_settings(settings(500));
+        decode(&mut registry, &touch(PRESS, 1)).expect("valid");
+        for ms in [500, 500, 300, 300, 500] {
+            registry.set_click_settings(settings(ms));
+        }
+    });
+    let [recording] = &captured[..] else {
+        panic!("one registry: {captured:?}");
+    };
+    assert_eq!(recording.header.click_settings, settings(500));
+    assert_eq!(
+        recording.rows[1..],
+        [
+            Row::ClickSettings(settings(300)),
+            Row::ClickSettings(settings(500)),
+        ]
+    );
+}
+
 /// A registry reports to the capture installed when it was created, for as
 /// long as that capture's guard lives; a stale guard does not uninstall a
 /// newer capture.
@@ -612,7 +643,7 @@ pub fn a_line_capture_sends_each_stream_s_header_then_its_rows_in_the_forms_aske
     }
 }
 
-pub const CASES: [(&str, fn()); 6] = [
+pub const CASES: [(&str, fn()); 7] = [
     (
         "a_line_capture_sends_each_stream_s_header_then_its_rows_in_the_forms_asked",
         a_line_capture_sends_each_stream_s_header_then_its_rows_in_the_forms_asked,
@@ -624,6 +655,10 @@ pub const CASES: [(&str, fn()); 6] = [
     (
         "a_scroll_is_recorded_with_the_place_its_event_names",
         a_scroll_is_recorded_with_the_place_its_event_names,
+    ),
+    (
+        "click_thresholds_read_again_unchanged_are_journaled_once",
+        click_thresholds_read_again_unchanged_are_journaled_once,
     ),
     (
         "a_registry_reports_to_its_own_capture_while_it_lives",

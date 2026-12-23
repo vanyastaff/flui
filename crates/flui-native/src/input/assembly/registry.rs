@@ -476,9 +476,13 @@ impl ContactRegistry {
         self
     }
 
-    /// Count clicks by the OS `settings`, at start or after they changed;
-    /// a click run in progress ends.
+    /// Count clicks by the OS `settings`, at start or after they were read again: an OS
+    /// that says a setting changed does not say which. A click run in progress ends where
+    /// they differ from those held, and thresholds that stay are not journaled again.
     pub fn set_click_settings(&mut self, settings: Option<ClickSettings>) {
+        if self.clicks.settings() == settings {
+            return;
+        }
         journal!(
             self.journal,
             super::capture::Captured::ClickSettings(settings)
