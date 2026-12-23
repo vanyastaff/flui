@@ -423,7 +423,7 @@ fn head(response: &NSURLResponse) -> Result<Head, HttpError> {
 
 /// What the last exchange `metrics` tell of says: whether it ran over HTTP/2
 /// or HTTP/3, whose connections carry many, and whether any byte of its
-/// response's head arrived.
+/// response arrived.
 fn measured(metrics: &NSURLSessionTaskMetrics) -> Measured {
     let Some(last) = metrics.transactionMetrics().lastObject() else {
         return Measured::default();
@@ -432,7 +432,13 @@ fn measured(metrics: &NSURLSessionTaskMetrics) -> Measured {
         let name = name.to_string();
         name.starts_with("h2") || name.starts_with("h3")
     });
-    let reached = if last.countOfResponseHeaderBytesReceived() > 0 {
+    // `responseStartDate` is when the response's first byte arrived, and
+    // comes with the metrics themselves (macOS 10.12, iOS 10).
+    // `countOfResponseHeaderBytesReceived` would tell the same only from
+    // macOS 10.15, and FLUI runs on x86_64 macOS from 10.13
+    // (`version::floor`), where reading it raises an exception no Rust code
+    // catches.
+    let reached = if last.responseStartDate().is_some() {
         Reached::Head
     } else {
         Reached::Nothing
