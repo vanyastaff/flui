@@ -14,17 +14,18 @@
 //! delivered, each in its own containment, and the first panic resumes
 //! afterwards (ADR-0207 §7).
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
 use std::marker::PhantomData;
-use std::rc::Rc;
+use std::rc::{self, Rc};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use flui_foundation::panic::catch;
 use static_assertions::assert_not_impl_any;
 
-use flui_platform::input::capabilities::InputCapabilities;
+use flui_platform::input::capabilities::{InputCapabilities, PointerKindSet};
+use flui_platform::input::pointer::PointerEvent;
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, SurfaceChange,
     WindowHandler,
@@ -34,6 +35,7 @@ use super::call_point::{Called, Failure, HandlerSlot, call};
 use super::frame_timing::{PresentationReports, frame_request_now};
 use super::panic_boundary::contain_owner_callback;
 use super::signal::WindowWake;
+use super::wake_deadline::FrameCount;
 
 /// Keys remembered as answered "not handled" while queued; a platform sends
 /// its follow-up right after the answer, so a few suffice.
@@ -169,6 +171,13 @@ impl HandlerSlot for ResidentHandler<'_> {
 /// delivery never keeps its window alive.
 pub(crate) type StatePublisher = Rc<dyn Fn() -> Publication>;
 
+/// Reads which kinds of pointer device the window's input comes from now, from
+/// the [`DeviceRegistry`](crate::input::assembly::DeviceRegistry) that mints
+/// its events' device ids; `None` once that is gone. The registry is the one
+/// record of the devices: the delivery asks it rather than keep a copy a host
+/// would have to refresh. Called with no borrow of the input held.
+type DeviceReader = Box<dyn Fn() -> Option<PointerKindSet>>;
+
 /// What a [`StatePublisher`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Publication {
@@ -191,9 +200,10 @@ pub(crate) enum Publication {
 
 /// One delivery the window's FIFO holds.
 enum Delivery {
-    /// The capability snapshot a handler receives as its first input, unless
-    /// an input already carried it.
-    Snapshot,
+    /// The input capabilities, where the handler has not heard them as they
+    /// are when this is reached: the snapshot it receives as its first input,
+    /// unless an input already carried it, or a change since.
+    Capabilities,
     Input(PlatformInput),
     Frame(FrameRequest),
     StateChanged,
@@ -347,13 +357,14 @@ impl Drop for Drain<'_> {
     }
 }
 
-/// The capability snapshot a window owes its handler, and the capabilities
-/// in effect.
+/// What a window says of its input: what its backend can deliver, and what of
+/// it the handler has heard.
 #[derive(Clone, Copy)]
 struct InputFront {
     capabilities: InputCapabilities,
-    /// The handler has not received its first input, the snapshot.
-    snapshot_due: bool,
+    /// What the handler was told last; `None` before its first input, the
+    /// snapshot.
+    told: Option<InputCapabilities>,
 }
 
 /// What a window delivers to its [`WindowHandler`]: one per window, made as
@@ -363,15 +374,18 @@ pub struct WindowDelivery {
     /// Asks the owner for a turn that delivers what a read queued.
     owner_turn: RefCell<Option<WindowWake>>,
     input: Cell<InputFront>,
+    /// Which kinds of device are present ([`Self::read_devices_through`]);
+    /// unset for a host whose readings name no device.
+    devices: OnceCell<DeviceReader>,
     /// Keys answered "not handled" while queued behind a running method,
     /// newest last, whose platform follow-up must not be delivered again.
     unanswered_keys: RefCell<VecDeque<flui_platform::input::keyboard::KeyEvent>>,
     dispatch: RefCell<DispatchState>,
-    /// Incremented each time `frame_requested` produces a frame (or fails, or panics),
-    /// nested requests delivered later included; a declined request, or one
-    /// with no handler to run, leaves it unchanged. Shareable so a backend can count frames across every window
-    /// it opens ([`Self::counting_frames`]).
-    frames_run: Arc<AtomicU64>,
+    /// Raised each time `frame_requested` produces a frame (or fails, or
+    /// panics), nested requests delivered later included; a declined request,
+    /// or one with no handler to run, leaves it unchanged. A backend shares
+    /// one count among the windows it opens ([`Self::counting_frames`]).
+    frames_run: FrameCount,
     /// Called on the owner thread, the only one it is reached from, at the
     /// end of each run of the FIFO, one that unwinds included
     /// (`after_each_run`). Runs no user code.
@@ -430,10 +444,10 @@ impl WindowDelivery {
     /// Called on the owner thread, which is the only one the handler is
     /// reached from.
     pub(crate) fn new(handler: Rc<dyn WindowHandler>, capabilities: InputCapabilities) -> Self {
-        Self::counting_frames(handler, capabilities, Arc::default())
+        Self::counting_frames(handler, capabilities, FrameCount::default())
     }
 
-    /// [`Self::new`], incrementing `frames_run` each time the handler's
+    /// [`Self::new`], raising `frames_run` each time the handler's
     /// `frame_requested` produces a frame. A declined request, or one with no
     /// handler to run (the window already let go of it), does not count, so a backend sharing one counter
     /// across its windows can tell a request a frame serviced from one that
@@ -441,15 +455,16 @@ impl WindowDelivery {
     pub(crate) fn counting_frames(
         handler: Rc<dyn WindowHandler>,
         capabilities: InputCapabilities,
-        frames_run: Arc<AtomicU64>,
+        frames_run: FrameCount,
     ) -> Self {
         Self {
             handler: RefCell::new(Some(handler)),
             owner_turn: RefCell::new(None),
             input: Cell::new(InputFront {
                 capabilities,
-                snapshot_due: true,
+                told: None,
             }),
+            devices: OnceCell::new(),
             unanswered_keys: RefCell::new(VecDeque::new()),
             dispatch: RefCell::new(DispatchState {
                 pending: VecDeque::new(),
@@ -528,7 +543,7 @@ impl WindowDelivery {
     /// window's capabilities before any later event whether input arrives or
     /// not.
     pub(crate) fn deliver_capability_snapshot(&self) {
-        self.drain(Delivery::Snapshot);
+        self.drain(Delivery::Capabilities);
     }
 
     /// Set how this window publishes its snapshot (ADR-0254 §1). The host
@@ -551,6 +566,24 @@ impl WindowDelivery {
                 .upgrade()
                 .map_or(Publication::Unchanged, |window| publish(&window))
         }));
+    }
+
+    /// Take which kinds of device are present from `input`, whose
+    /// [`DeviceRegistry`](crate::input::assembly::DeviceRegistry) mints the
+    /// device ids of the window's events, so that the two cannot disagree: the
+    /// snapshot says what is attached when it is delivered, and the handler
+    /// hears of each later change behind the event that brought it, or behind
+    /// an earlier one of the pointer still in the queue. The host sets it
+    /// once, as it opens the window; `present` is called with no borrow of the
+    /// input held.
+    pub(crate) fn read_devices_through<T: ?Sized + 'static>(
+        &self,
+        input: rc::Weak<T>,
+        present: fn(&T) -> PointerKindSet,
+    ) {
+        let reader: DeviceReader = Box::new(move || input.upgrade().map(|input| present(&input)));
+        let set = self.devices.set(reader);
+        debug_assert!(set.is_ok(), "BUG: a window's devices have one registry");
     }
 
     /// Whether the pointer is over the window, as the last hover report said;
@@ -780,9 +813,11 @@ impl WindowDelivery {
             return None;
         }
         match delivery {
-            Delivery::Snapshot => {
-                if let Some(failure) = self.deliver_snapshot_if_due() {
-                    failure.resume();
+            Delivery::Capabilities => {
+                let mut first = None;
+                self.tell_capabilities(&mut first);
+                if let Some(first) = first {
+                    first.resume();
                 }
             }
             Delivery::Input(event) => {
@@ -799,17 +834,28 @@ impl WindowDelivery {
                         .record(crate::journal::capture::Captured::Ime(ime)),
                     _ => {}
                 }
-                let snapshot_failure = self.deliver_snapshot_if_due();
-                let called = call(&self.handler(), |handler| handler.input(event));
-                let Some(first) = snapshot_failure else {
-                    return Some(called.or_resume(DispatchEventResult::default()));
+                // A cancel brings no device, and the cancels of one that left
+                // come before the removal that says it did.
+                let of_a_device = match &event {
+                    PlatformInput::Pointer(event) => !matches!(event, PointerEvent::Cancel(_)),
+                    PlatformInput::PointerFrame(_) => true,
+                    _ => false,
                 };
-                // The snapshot's panic came first: the input still had its
-                // delivery, and a panic of its own does not replace that one.
-                if let Called::Panicked(second) = called {
-                    second.contain("a window handler's input");
+                // Each call has its delivery whatever the ones before it did,
+                // and the first panic resumes.
+                let mut first = None;
+                if self.input.get().told.is_none() {
+                    self.tell_capabilities(&mut first);
                 }
-                first.resume();
+                let called = call(&self.handler(), |handler| handler.input(event));
+                let answer = answer_or_keep(called, &mut first);
+                if of_a_device {
+                    self.tell_capabilities(&mut first);
+                }
+                if let Some(first) = first {
+                    first.resume();
+                }
+                return Some(answer);
             }
             Delivery::Frame(request) => {
                 let called = call(&self.handler(), |handler| handler.frame_requested(request));
@@ -824,7 +870,7 @@ impl WindowDelivery {
                     Called::Returned(FrameOutcome::Produced | FrameOutcome::Failed)
                         | Called::Panicked(_)
                 ) {
-                    self.frames_run.fetch_add(1, Ordering::Relaxed);
+                    self.frames_run.raise();
                 }
                 called.or_resume(FrameOutcome::Declined);
             }
@@ -905,24 +951,21 @@ impl WindowDelivery {
         None
     }
 
-    /// Deliver the capability snapshot when the handler has not had it. Its
-    /// panic is handed back, not resumed: the input it precedes is still
-    /// delivered, and the caller resumes it afterwards.
-    #[must_use = "the snapshot's panic is the first failure: resume it"]
-    fn deliver_snapshot_if_due(&self) -> Option<Failure> {
+    /// Tell the handler the window's input capabilities as they are now, where
+    /// it has not heard them; its panic is kept as [`answer_or_keep`] keeps
+    /// one. A value a panicking handler was handed counts as heard.
+    fn tell_capabilities(&self, first: &mut Option<Failure>) {
+        let now = self.input_capabilities();
         let mut front = self.input.get();
-        if !front.snapshot_due {
-            return None;
+        if front.told == Some(now) {
+            return;
         }
-        front.snapshot_due = false;
+        front.told = Some(now);
         self.input.set(front);
-        let capabilities = front.capabilities;
-        match call(&self.handler(), |handler| {
-            handler.input(PlatformInput::Capabilities(capabilities));
-        }) {
-            Called::Panicked(failure) => Some(failure),
-            Called::Vacant | Called::Returned(()) => None,
-        }
+        let called = call(&self.handler(), |handler| {
+            handler.input(PlatformInput::Capabilities(now))
+        });
+        answer_or_keep(called, first);
     }
 
     /// Deliver an input event.
@@ -971,27 +1014,31 @@ impl WindowDelivery {
         self.run(drain).unwrap_or_default()
     }
 
-    /// Record the window's input capabilities. Before the handler has its
-    /// snapshot they become the snapshot; after it, a change delivered in
-    /// order with the input around it (ADR-0213). A backend gives the
-    /// capabilities of the devices already attached when it builds the
-    /// window.
+    /// Record what the window's backend can deliver. Before the handler has
+    /// its snapshot this becomes the snapshot; after it, a change delivered in
+    /// order with the input around it (ADR-0213), or nothing where it changes
+    /// nothing. Which devices are present is the registry's to say where the
+    /// window has one ([`Self::read_devices_through`]), whatever
+    /// `capabilities` holds.
     pub(crate) fn set_input_capabilities(&self, capabilities: InputCapabilities) {
-        {
-            let mut front = self.input.get();
-            front.capabilities = capabilities;
-            self.input.set(front);
-            if front.snapshot_due {
-                return;
-            }
+        let front = InputFront {
+            capabilities,
+            ..self.input.get()
+        };
+        self.input.set(front);
+        if front.told.is_some() {
+            self.drain(Delivery::Capabilities);
         }
-        self.drain(Delivery::Input(PlatformInput::Capabilities(capabilities)));
     }
 
     /// The window's current input capabilities.
     #[must_use]
     pub(crate) fn input_capabilities(&self) -> InputCapabilities {
-        self.input.get().capabilities
+        let capabilities = self.input.get().capabilities;
+        self.devices
+            .get()
+            .and_then(|read| read())
+            .map_or(capabilities, |present| capabilities.with_present(present))
     }
 
     /// Deliver a frame request that carries no platform timestamp: its vsync
@@ -1088,6 +1135,22 @@ impl WindowDelivery {
     pub(crate) fn dispatch_back_requested(&self) {
         self.drain(Delivery::BackRequested);
     }
+}
+
+/// The handler's answer to an input, the default where there was none. A panic
+/// becomes `first`, the one to resume, unless an earlier one is: then it is
+/// logged and discarded.
+fn answer_or_keep(
+    called: Called<DispatchEventResult>,
+    first: &mut Option<Failure>,
+) -> DispatchEventResult {
+    match called {
+        Called::Returned(answer) => return answer,
+        Called::Vacant => {}
+        Called::Panicked(failure) if first.is_none() => *first = Some(failure),
+        Called::Panicked(failure) => failure.contain("a window handler's input"),
+    }
+    DispatchEventResult::default()
 }
 
 impl std::fmt::Debug for WindowDelivery {

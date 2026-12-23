@@ -97,8 +97,8 @@ impl AndroidHost for Android {
     }
 
     /// The input feature's translation of the Activity's queue.
-    fn input() -> Box<dyn ActivityInput> {
-        Box::new(AndroidInput::default())
+    fn input() -> Rc<dyn ActivityInput> {
+        Rc::new(AndroidInput::default())
     }
 }
 

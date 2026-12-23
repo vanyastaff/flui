@@ -103,6 +103,8 @@ pub(crate) struct AppBundle {
     /// every command compiles the application with (`FLUI_APP_ID`); not for
     /// one derived from the directory, which the application never carries.
     pub(crate) declared: bool,
+    /// The icon `flui.toml` names (`[app] icon`), read and checked.
+    pub(crate) icon: Option<crate::build::app_icon::AppIcon>,
 }
 
 impl AppBundle {
@@ -120,12 +122,14 @@ impl AppBundle {
             version: None,
             build: None,
             declared: false,
+            icon: None,
         }
     }
 
     /// The bundle `app` (`flui.toml`'s `[app]`) declares, under `identifier`,
     /// which callers derive from its id: its names, its version and build
-    /// number, the identifier a declared one.
+    /// number, the identifier a declared one. Its icon is read beside it
+    /// ([`AppBundle::icon`]), since a file can be refused.
     #[must_use]
     pub(crate) fn of_app(app: &crate::config::AppConfig, identifier: String) -> Self {
         Self {
@@ -135,6 +139,7 @@ impl AppBundle {
             version: Some(app.version.clone()),
             build: app.build,
             declared: true,
+            icon: None,
         }
     }
 

@@ -501,22 +501,13 @@ impl MacOSWindow {
         // before anyone hears of the close.
         failure.contain(|| self.let_pointer_go());
 
-        // Untrack from the platform's window map here, on the owner thread the
-        // delegate notification runs on: the map holds the window strongly, so
-        // removing the entry lets the window drop (and so release its NSWindow
-        // and detach its bridge) as soon as the application drops its last
-        // handle; without it, every closed window stays pinned for the process
-        // lifetime.
-        //
-        // Removal precedes `dispatch_close()` so the closing window is already
-        // untracked when user close callbacks run. This ordering is safe here
-        // because the macOS map is private with no content readers: the early
-        // removal is observable only as the intended lifetime change. The
-        // removed entry drops at the end of this statement's scope, and the
+        // The loop holds the window strongly: until the window leaves, its
+        // NSWindow and its bridge outlive the application's last handle. It
+        // leaves before the close is dispatched, so what a close callback
+        // runs finds it gone: it owns no window opened from now on, and the
+        // loop does not count it among those that keep it running. The
         // delegate holds the window meanwhile.
-        let prev = self.windows_map.borrow_mut().remove(&self.native_key());
-        drop(prev);
-
+        drop(self.registry.remove(self.id));
         failure.contain(|| {
             self.delivery.dispatch_close();
             tracing::debug!("Window closed");

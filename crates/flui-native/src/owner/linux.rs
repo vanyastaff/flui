@@ -18,6 +18,15 @@ pub(crate) mod x11;
 #[cfg(any(wayland_host, x11_host))]
 pub(crate) use session::{LinuxNotices, LinuxPreferences, PortalSlot, SessionLoop};
 
+/// The earlier of two answers to "when next", either of which may be none.
+#[cfg(any(wayland_host, x11_host))]
+pub(crate) fn earlier<T: Ord>(first: Option<T>, second: Option<T>) -> Option<T> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(first.min(second)),
+        (first, second) => first.or(second),
+    }
+}
+
 #[cfg(any(wayland_host, x11_host))]
 mod session {
     use std::cell::RefCell;

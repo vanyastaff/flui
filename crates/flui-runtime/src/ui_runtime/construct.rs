@@ -149,7 +149,7 @@ impl UiRuntime {
         // `FrameWaker`, which sets the scheduler's frame latch, whose
         // `frame_scheduled` false->true transition fires this hook. Without it
         // that demand is a bare atomic store only an already-running pump can
-        // observe, so an idle `ControlFlow::Wait` loop sleeps through it and
+        // observe, so a loop blocked with nothing due sleeps through it and
         // the future silently stops advancing until unrelated input arrives.
         //
         // Installed here rather than at each constructor because `construct`

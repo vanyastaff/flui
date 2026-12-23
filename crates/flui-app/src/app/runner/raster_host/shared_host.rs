@@ -337,6 +337,14 @@ impl SharedRasterHost {
         self.try_read(|host| host.present_grant(address)).flatten()
     }
 
+    /// Whether a snapshot of `address` waits for a frame that leaves an image
+    /// of its window ([`RasterHost::owes_kept_image`]); `false` while the host
+    /// is turning, which a platform's frame request does not reach.
+    pub(crate) fn owes_kept_image(&self, address: PresentationAddress) -> bool {
+        self.try_read(|host| host.owes_kept_image(address))
+            .unwrap_or(false)
+    }
+
     /// Whether the host paces `address`'s frames by the refresh period
     /// ([`RasterHost::paces_by_refresh`]); `false` while the host is turning.
     #[cfg(all(

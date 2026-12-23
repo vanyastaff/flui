@@ -1,7 +1,7 @@
-//! The source the AppKit and Android hosts both are, driven through its
+//! The source the AppKit, Android and Web hosts are, driven through its
 //! system seam by the owner signal and its turn, in virtual time.
 //!
-//! The turn reads the source as the application's turn does on both hosts
+//! The turn reads the source as the application's turn does on every host
 //! (`Platform::preferences` inside the turn callback), delivers a value that
 //! differs from the last it delivered and confirms the delivery
 //! (`Platform::preferences_delivered`), unless the rig tells it to drop the
@@ -9,10 +9,11 @@
 //! arrives the way each host hears it: AppKit's notification runs
 //! [`NoticedPreferences::notice_handler`]; the Android loop hears `FluiView`'s
 //! report (after the turn its wake posts), a configuration change and `Start`
-//! through [`LoopReads::hear`], as the loop does. AppKit retries on a timer;
+//! through [`LoopReads::hear`], as the loop does; a browser event runs
+//! [`NoticedPreferences::notice_and_wake`]. AppKit retries on a timer;
 //! the Android loop reads on its own only as [`LoopReads`] says, and blocks as
-//! [`poll_timeout`] says. Nothing in the rig contains a read's panic: the
-//! source does.
+//! [`poll_timeout`] says; the browser host retries nothing. Nothing in the rig
+//! contains a read's panic: the source does.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -32,6 +33,8 @@ enum Host {
     AppKit,
     /// A retry is the loop's own read at the source's retry deadline.
     Android,
+    /// A failed read waits for the next notice.
+    Web,
 }
 
 /// How the virtual system answers a read.
@@ -87,6 +90,7 @@ impl SystemReads for VirtualSystem {
         match host {
             Host::AppKit => Retrying::OnTimer(self),
             Host::Android => Retrying::AtLoopDeadline,
+            Host::Web => Retrying::AtNextNotice,
         }
     }
 }
@@ -319,6 +323,12 @@ impl Rig {
         self.run_posted_turns();
     }
 
+    /// The browser fires one of the events the source listens for.
+    fn browser_event(&self) {
+        self.source.notice_and_wake();
+        self.run_posted_turns();
+    }
+
     /// `FluiView` reports a changed setting: as `JavaView::settings_changed`
     /// does, it tells the source, then wakes the owner; the loop hears it
     /// after the turn.
@@ -342,7 +352,7 @@ impl Rig {
 type Notice = (&'static str, Host, fn(&Rig));
 
 /// Each way a change reaches the source, on the host that hears it so.
-const NOTICES: [Notice; 3] = [
+const NOTICES: [Notice; 4] = [
     (
         "an AppKit notification",
         Host::AppKit,
@@ -354,15 +364,16 @@ const NOTICES: [Notice; 3] = [
         Host::Android,
         Rig::android_configuration_change,
     ),
+    ("a browser event", Host::Web, Rig::browser_event),
 ];
 
-/// An hour with no change costs the owner nothing on either host: no post,
+/// An hour with no change costs the owner nothing on any host: no post,
 /// no read, no retry, and the Android loop blocks with no timer. A periodic
 /// timer anywhere in the source, its retry or the loop's own reads posts,
 /// reads or names an instant within the hour.
 #[test]
 fn an_idle_source_never_wakes_the_owner() {
-    for host in [Host::AppKit, Host::Android] {
+    for host in [Host::AppKit, Host::Android, Host::Web] {
         let rig = Rig::settled(host);
         rig.idle(Duration::from_secs(3600));
         assert_eq!(rig.posts(), 0, "{host:?}: idle posted a turn");
@@ -495,6 +506,29 @@ fn an_inactive_application_retries_only_on_its_next_notice() {
     assert_eq!(rig.delivered.borrow().last(), Some(&values(800)));
 }
 
+/// A failed read on a host that retries nothing asks for no instant and no
+/// timer: the next notice reads again, once.
+#[test]
+fn a_host_without_retries_reads_again_at_the_next_notice() {
+    let rig = Rig::settled(Host::Web);
+    rig.system().answer = Answer::Error;
+    rig.browser_event();
+    rig.idle(Duration::from_secs(3600));
+    assert_eq!(rig.source.retry_deadline(), None);
+    assert!(rig.system().pauses.is_empty(), "a retry was scheduled");
+    assert_eq!(rig.system().reads, 1, "read with nothing noticed");
+    assert_eq!(rig.posts(), 1, "woke with nothing noticed");
+
+    {
+        let mut system = rig.system();
+        system.answer = Answer::Values;
+        system.values = values(800);
+    }
+    rig.browser_event();
+    assert_eq!(rig.system().reads, 2);
+    assert_eq!(rig.delivered.borrow().last(), Some(&values(800)));
+}
+
 /// A read outside a turn that recovers wakes the owner: the read that failed
 /// before it delivered nothing.
 #[test]
@@ -517,7 +551,8 @@ fn a_recovered_read_outside_a_turn_wakes_the_owner() {
 /// loop after the turn its wake posts, so its own read wakes once more.
 #[test]
 fn a_change_a_turn_drops_is_read_again_once() {
-    for ((notice, host, deliver), turns_for_a_dropped_change) in NOTICES.into_iter().zip([2, 3, 2])
+    for ((notice, host, deliver), turns_for_a_dropped_change) in
+        NOTICES.into_iter().zip([2, 3, 2, 2])
     {
         let rig = Rig::settled(host);
         rig.change(values(700));

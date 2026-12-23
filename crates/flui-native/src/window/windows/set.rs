@@ -2,10 +2,7 @@
 //! the deadline redraws and the modal paints, the window position that opens
 //! them into it, and where a window opens and returns to (its placement).
 
-use std::cell::RefCell;
 use std::rc::Rc;
-
-use rustc_hash::FxHashMap;
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size};
 use windows::Win32::{
@@ -15,7 +12,7 @@ use windows::Win32::{
 };
 
 use flui_platform::{
-    CapabilityAbsence, PlatformWindow, Unsupported, WindowCapabilities, WindowHandler,
+    CapabilityAbsence, PlatformWindow, Unsupported, WindowCapabilities, WindowHandler, WindowId,
     WindowIdMint, WindowOptions, WindowPosition,
 };
 
@@ -27,13 +24,14 @@ use crate::host::WindowPositions;
 use crate::host_window::HostWindow;
 use crate::owner::OpenWindowError;
 use crate::owner::OpenWindows;
+use crate::owner::window_roster::WindowRoster;
 use crate::owner::windows::{ClassWindows, WindowsLoop};
 use crate::version::gate::Since;
 use crate::version::gate::windows::WindowsBuild;
 use crate::window::desktop::DisplayFrame;
 use crate::window::state::device_extent;
 
-/// The windows of FLUI's class the platform tracks, keyed by HWND, and what
+/// The windows of FLUI's class the platform tracks, by id, and what
 /// every one of them opens with. The owner's message-only windows are never
 /// in it.
 ///
@@ -42,14 +40,11 @@ use crate::window::state::device_extent;
 /// it when the window closes. Public where it is defined, as the host's table
 /// names it, and nameable only inside the crate.
 pub struct WindowSet {
-    /// The windows, which only the owner thread holds (ADR-0327 §5). The only
-    /// way from an HWND to a [`WindowId`](flui_platform::WindowId): a handle not in it names no window
-    /// of this platform.
-    by_handle: RefCell<FxHashMap<isize, Rc<WindowsWindow>>>,
-    /// Issues the id of every window the set opens,
-    /// never one twice: Win32 recycles HWND values, so a handle is never an
-    /// id.
-    ids: RefCell<WindowIdMint>,
+    /// The windows, which only the owner thread holds (ADR-0327 §5).
+    open: WindowRoster<WindowsWindow>,
+    /// Issues the id of every window the set opens, never one twice: Win32
+    /// recycles HWND values, so a handle is never an id.
+    ids: WindowIdMint,
     /// What every window hands out of the window-level positions.
     pub(super) positions: WindowPositions<WindowRef>,
     /// Whether the build the platform runs on draws a material behind a
@@ -102,8 +97,8 @@ impl WindowSet {
     /// as `build` allows.
     pub(crate) fn new(positions: WindowPositions<WindowRef>, build: WindowsBuild) -> Self {
         Self {
-            by_handle: RefCell::default(),
-            ids: RefCell::default(),
+            open: WindowRoster::default(),
+            ids: WindowIdMint::new(),
             positions,
             material: material::gate(build),
             presentation: presentation_absence(&display_adapters()),
@@ -116,72 +111,25 @@ impl WindowSet {
         window_capabilities(&self.material, self.presentation)
     }
 
-    /// Stops tracking the window `hwnd` names, when it is the one with
-    /// `identity` (the OS recycles handles): the wrapper the set held, to be
-    /// dropped once the set's lock is released, and whether no window is left.
-    pub(crate) fn remove(
-        &self,
-        hwnd: HWND,
-        identity: crate::owner::windows::WindowIdentity,
-    ) -> Option<(Rc<WindowsWindow>, bool)> {
-        let key = hwnd.0 as isize;
-        let mut windows = self.by_handle.borrow_mut();
-        if windows
-            .get(&key)
-            .is_none_or(|window| window.identity != identity)
-        {
-            return None;
-        }
-        windows
-            .remove(&key)
-            .map(|window| (window, windows.is_empty()))
-    }
-
-    /// A snapshot of the windows: what each of them does next may run user
-    /// code, which may open or close windows.
-    fn snapshot(&self) -> Vec<Rc<WindowsWindow>> {
-        self.by_handle
-            .borrow()
-            .values()
-            .cloned()
-            .collect::<Vec<Rc<WindowsWindow>>>()
+    /// Stops tracking the window `id`: the wrapper the set held, which its
+    /// caller drops, and whether no window is left.
+    pub(crate) fn remove(&self, id: WindowId) -> Option<(Rc<WindowsWindow>, bool)> {
+        let window = self.open.remove(id)?;
+        Some((window, self.open.is_empty()))
     }
 
     /// The live native `HWND` of `id`, if it is currently open in this set.
-    pub(super) fn hwnd_of(
-        &self,
-        id: flui_platform::WindowId,
-    ) -> Option<windows::Win32::Foundation::HWND> {
-        self.by_handle
-            .borrow()
-            .values()
-            .find(|window| window.id() == id)
-            .map(|window| window.hwnd())
+    pub(super) fn hwnd_of(&self, id: WindowId) -> Option<HWND> {
+        self.open.get(id).map(|window| window.hwnd())
     }
 }
 
 impl std::fmt::Debug for WindowSet {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // The formatter's writer is code the set does not own, and it may
-        // open or close a window: every borrow is released before it runs.
-        // A set being changed is not there to count.
-        let windows = self
-            .by_handle
-            .try_borrow()
-            .map(|windows| windows.len())
-            .ok();
-        let ids = self.ids.try_borrow().map(|ids| format!("{:?}", *ids)).ok();
-        let borrowed = format_args!("<borrowed>");
-        let mut out = f.debug_struct("WindowSet");
-        match &windows {
-            Some(count) => out.field("windows", count),
-            None => out.field("windows", &borrowed),
-        };
-        match &ids {
-            Some(ids) => out.field("ids", &format_args!("{ids}")),
-            None => out.field("ids", &borrowed),
-        };
-        out.field("positions", &self.positions)
+        f.debug_struct("WindowSet")
+            .field("open", &self.open)
+            .field("ids", &self.ids)
+            .field("positions", &self.positions)
             .field("material", &self.material)
             .field("presentation", &self.presentation)
             .field("system_scale_streak", &self.system_scale_streak.get())
@@ -192,7 +140,7 @@ impl std::fmt::Debug for WindowSet {
 impl OpenWindows for WindowSet {
     /// A set no window was ever stored into is empty.
     fn is_empty(&self) -> bool {
-        self.by_handle.borrow().is_empty()
+        self.open.is_empty()
     }
 }
 
@@ -200,34 +148,7 @@ impl ClassWindows for WindowSet {
     /// The main loop's delivery of a wake deadline, and the modal drag
     /// loop's.
     fn redraw_for_deadline(&self) {
-        // Traverse a bounded identity snapshot without a per-frame Vec.
-        // A minimized window's frame request runs user code, which may open
-        // or close windows; each owning `Rc` is cloned out of the set and used
-        // only after the set is let go.
-        let Some(limit) = self
-            .by_handle
-            .borrow()
-            .values()
-            .map(|window| window.identity)
-            .max()
-        else {
-            return;
-        };
-        let mut after = None;
-        loop {
-            let next = self
-                .by_handle
-                .borrow()
-                .values()
-                .filter(|window| {
-                    after.is_none_or(|after| window.identity > after) && window.identity <= limit
-                })
-                .min_by_key(|window| window.identity)
-                .cloned();
-            let Some(window) = next else {
-                break;
-            };
-            after = Some(window.identity);
+        for window in self.open.walk() {
             let _ = with_window_context_checked(window.hwnd(), "deadline redraw", |context| {
                 if context.identity != window.identity {
                     return;
@@ -251,8 +172,7 @@ impl ClassWindows for WindowSet {
     }
 
     fn paint_invalid(&self) {
-        // A snapshot: a paint runs user code, which may open or close windows.
-        for window in self.snapshot() {
+        for window in self.open.walk() {
             // SAFETY: a window this thread created; a handle closed by an
             // earlier paint fails the call harmlessly. Nothing is borrowed.
             let _ = unsafe { UpdateWindow(window.hwnd()) };
@@ -261,22 +181,22 @@ impl ClassWindows for WindowSet {
 
     #[cfg(feature = "single-instance")]
     fn shows_any(&self) -> bool {
-        self.by_handle.borrow().values().any(|window| {
-            // SAFETY: a query of a handle this set holds; a closed one answers
-            // false.
-            unsafe { IsWindowVisible(window.hwnd()) }.as_bool()
-        })
+        self.open.find(shown).is_some()
     }
 
     #[cfg(feature = "single-instance")]
     fn activate_forwarded(&self) {
-        // Taken out of the set before it is activated: an activation runs
-        // user code, which may open or close windows.
-        let front = self.front_shown();
-        if let Some(window) = front {
+        if let Some(window) = self.front_shown() {
             window.activate_forwarded();
         }
     }
+}
+
+/// Whether `window` is on the screen, wherever it stands among the others.
+#[cfg(feature = "single-instance")]
+fn shown(window: &WindowsWindow) -> bool {
+    // SAFETY: a query of a handle, which one closed meanwhile answers false.
+    unsafe { IsWindowVisible(window.hwnd()) }.as_bool()
 }
 
 impl WindowSet {
@@ -291,11 +211,6 @@ impl WindowSet {
     fn front_shown(&self) -> Option<Rc<WindowsWindow>> {
         use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetTopWindow, GetWindow};
 
-        let windows = self.by_handle.borrow();
-        let shown = |window: &&Rc<WindowsWindow>| {
-            // SAFETY: a query of a handle this set holds.
-            unsafe { IsWindowVisible(window.hwnd()) }.as_bool()
-        };
         // SAFETY: `GetTopWindow` and `GetWindow` read the order of the
         // desktop's windows and dereference nothing of ours; a handle that
         // closed during the walk ends it with an error.
@@ -304,13 +219,16 @@ impl WindowSet {
             let Some(hwnd) = next else {
                 break;
             };
-            if let Some(window) = windows.get(&(hwnd.0 as isize)).filter(shown) {
-                return Some(Rc::clone(window));
+            let found = self
+                .open
+                .find(|window| window.hwnd() == hwnd && shown(window));
+            if found.is_some() {
+                return found;
             }
             // SAFETY: as above.
             next = unsafe { GetWindow(hwnd, GW_HWNDNEXT) }.ok();
         }
-        windows.values().find(shown).cloned()
+        self.open.find(shown)
     }
 }
 
@@ -342,7 +260,7 @@ impl crate::host::Window<WindowsLoop> for WindowsWindow {
 
         // Refused before an id is taken, for what a command is refused for.
         options.geometry()?;
-        let window_id = windows.ids.borrow_mut().next()?;
+        let window_id = windows.ids.next()?;
         let window = WindowsWindow::try_new(
             window_id,
             options,
@@ -352,16 +270,11 @@ impl crate::host::Window<WindowsLoop> for WindowsWindow {
             Rc::clone(&owner.apartment),
             Rc::clone(&owner.drag),
         )?;
-        let hwnd_value = window.hwnd().0 as isize;
-
-        // A window the OS gave the same handle before has closed; its
-        // wrapper is dropped with the set's borrow released.
-        let previous = windows
-            .by_handle
-            .borrow_mut()
-            .insert(hwnd_value, Rc::clone(&window));
-        drop(previous);
-
+        windows
+            .open
+            .add(window_id, Rc::clone(&window))
+            .map_err(drop)
+            .expect("BUG: a window's id is minted once");
         Ok(window)
     }
 

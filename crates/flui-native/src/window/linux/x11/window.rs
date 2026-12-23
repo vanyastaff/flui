@@ -1603,7 +1603,7 @@ impl X11Window {
         }
         failure.contain(|| self.delivery.dispatch_close());
         if let Some(windows) = self.windows.upgrade() {
-            windows.forget(self.id, self.xid);
+            windows.forget(self.id);
         }
         failure.contain(|| self.facets.text.detach());
         failure.contain(|| self.facets.accessibility.detach());

@@ -75,32 +75,14 @@ impl TurnDeadline {
 /// at the instant just serviced, which must be delivered again. The count of
 /// frames that ran is the delivery generation that tells them apart. A run
 /// has one handler, so the instant alone names the answer.
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(native_loop, test))]
 struct DeadlineDelivery {
     arm: DeadlineArm,
     /// The count of frames that ran when the delivery was made.
     frames: u64,
 }
 
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(native_loop, test))]
 impl DeadlineDelivery {
     /// Whether `deadline` may be armed after this delivery: a different
     /// instant always, the same one whenever a frame callback ran since. An
@@ -111,42 +93,26 @@ impl DeadlineDelivery {
     }
 }
 
-/// How many frames this platform's windows' handlers have produced. The
-/// loop compares it across a deadline delivery to tell an answer repeated
-/// after a serviced frame from one nothing has serviced yet. Each window's
-/// [`WindowDelivery`](crate::owner::window_delivery::WindowDelivery) counts
-/// into it when its handler's `frame_requested` produces a frame, so a frame
-/// request no handler ran a frame for (a declined one, or a window that let go
-/// of its handler) leaves it unchanged.
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32"
-))]
-#[derive(Default)]
-pub(crate) struct FrameCount(std::sync::Arc<std::sync::atomic::AtomicU64>);
+/// How many frames the handlers of a loop's windows have produced. The loop
+/// compares it across a deadline delivery to tell an answer repeated after a
+/// serviced frame from one nothing has serviced yet. The loop and each
+/// window's [`WindowDelivery`](crate::owner::window_delivery::WindowDelivery)
+/// hold a clone of the one count, on the owner thread: the delivery raises it
+/// when its handler's `frame_requested` produces a frame, so a frame request
+/// no handler ran a frame for (a declined one, or a window that let go of its
+/// handler) leaves it unchanged.
+#[derive(Clone, Default)]
+pub(crate) struct FrameCount(std::rc::Rc<std::cell::Cell<u64>>);
 
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32"
-))]
 impl FrameCount {
+    #[cfg(any(native_loop, test))]
     pub(crate) fn get(&self) -> u64 {
-        self.0.load(std::sync::atomic::Ordering::Relaxed)
+        self.0.get()
     }
 
-    /// The counter a window's callbacks increment.
-    pub(crate) fn counter(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
-        std::sync::Arc::clone(&self.0)
+    /// Count a frame a handler produced.
+    pub(crate) fn raise(&self) {
+        self.0.update(|frames| frames + 1);
     }
 }
 
@@ -211,16 +177,7 @@ impl WakeTurn {
 }
 
 /// A deadline the loop waits for.
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(native_loop, test))]
 struct DeadlineArm {
     deadline: web_time::Instant,
 }
@@ -228,32 +185,14 @@ struct DeadlineArm {
 /// The wake deadline of a loop that waits with a timeout of its own: the
 /// deadline armed, and the last one delivered, by the rule of
 /// [`DeadlineDelivery`].
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(native_loop, test))]
 #[derive(Default)]
 pub(crate) struct WakeDeadline {
     armed: Option<DeadlineArm>,
     delivered: Option<DeadlineDelivery>,
 }
 
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(native_loop, test))]
 impl WakeDeadline {
     /// Whether the armed deadline is due at `now`. A due deadline is delivery
     /// debt: the caller asks every window for a frame, and the delivery is

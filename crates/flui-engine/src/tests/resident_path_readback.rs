@@ -616,3 +616,70 @@ fn in_frame_overflow_does_not_evict_a_live_resident_path() {
         "P must render its pixels even after 520 distinct paths follow in the same frame"
     );
 }
+
+/// A layer's offscreen target covers the resident paths drawn into it: from
+/// the frame a path is promoted on, its instance is all the segment holds of
+/// it, and a layer sized without it crops the path or drops it.
+#[test]
+fn a_layer_is_sized_to_the_resident_paths_in_it() {
+    let Some((device, queue)) = try_test_device_and_queue("resident path in a layer") else {
+        return;
+    };
+    let texture = target_texture(&device);
+    let path = polygon_path(64.0, 64.0, 40.0, 1_000);
+    let layers = [
+        ("opacity", Layer::from(flui_layer::OpacityLayer::new(0.5))),
+        (
+            "blur",
+            Layer::from(flui_layer::ImageFilterLayer::new(
+                flui_painting::paint::ImageFilter::blur(2.0),
+            )),
+        ),
+    ];
+    for (name, layer) in layers {
+        for beside in [false, true] {
+            let mut painter = FramePainter::with_shared_device(
+                Arc::clone(&device),
+                Arc::clone(&queue),
+                FORMAT,
+                (SIZE, SIZE),
+            );
+            let mut canvas = Canvas::new();
+            canvas.draw_path(&path, &Paint::fill(Color::RED));
+            if beside {
+                canvas.draw_rect(
+                    Rect::from_xywh(60.0, 60.0, 8.0, 8.0),
+                    &Paint::fill(Color::RED),
+                );
+            }
+            let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY)));
+            let root = tree.root();
+            let node = tree.push_child(root, layer.clone());
+            tree.push_child(node, Layer::from(PictureLayer::new(canvas.finish())));
+            let scene = Scene::new(tree);
+            let frames: Vec<Vec<[u8; 4]>> = (0..3)
+                .map(|_| {
+                    render_frame(&device, &queue, &mut painter, &texture, |p| {
+                        let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(p);
+                        crate::layers::walk::record_scene(
+                            scene.version(),
+                            None,
+                            crate::record::cache::CachePolicy::Bypass,
+                            &mut dispatcher,
+                        )
+                        .expect("scene records");
+                    })
+                    .1
+                })
+                .collect();
+            assert_eq!(painter.batcher.path_cache.resident_count(), 1);
+            for (x, y) in [(64, 64), (40, 64), (64, 90), (85, 80)] {
+                assert_eq!(
+                    pixel(&frames[2], x, y),
+                    pixel(&frames[0], x, y),
+                    "{name}, a rect beside it: {beside}: the resident path at ({x}, {y})"
+                );
+            }
+        }
+    }
+}

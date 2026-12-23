@@ -241,6 +241,7 @@ pub(crate) mod motion {
 
     use flui_foundation::geometry::DevicePixelRatio;
     use flui_platform::EventTime;
+    use flui_platform::input::capabilities::PointerKindSet;
     use flui_platform::input::keyboard::Modifiers;
     use flui_platform::input::pointer::{
         MotionAcceleration, MotionDelta, PenTool, PointerButton, PointerButtons, PointerEvent,
@@ -497,10 +498,6 @@ pub(crate) mod motion {
             replaced: bool,
         },
         /// No device has the id any longer.
-        #[cfg_attr(
-            all(test, not(target_os = "android")),
-            expect(dead_code, reason = "only the Java device query finds a device gone")
-        )]
         Removed,
         /// The query failed: the event is delivered without device or sensors.
         Unavailable,
@@ -604,6 +601,12 @@ pub(crate) mod motion {
         pub fn event_time(&self, uptime_nanos: i64) -> Option<EventTime> {
             let uptime = Duration::from_nanos(u64::try_from(uptime_nanos).ok()?);
             Some(self.contacts.clock().at_uptime(uptime))
+        }
+
+        /// The kinds of the devices the events read so far came from.
+        #[must_use]
+        pub fn devices_present(&self) -> PointerKindSet {
+            self.contacts.devices().present()
         }
 
         /// End every contact: the activity paused, lost focus or its window went
@@ -1460,6 +1463,8 @@ use flui_foundation::geometry::DevicePixelRatio;
 #[cfg(target_os = "android")]
 use flui_platform::PlatformInput;
 #[cfg(target_os = "android")]
+use flui_platform::input::capabilities::PointerKindSet;
+#[cfg(target_os = "android")]
 use motion::{
     AndroidMotion, Axes, DeviceCapabilities, DeviceDiscovery, Motion, MotionAction, PointerFacts,
     Tool, axis, needs_device_query,
@@ -1601,6 +1606,10 @@ pub(crate) struct AndroidInput {
 
 #[cfg(target_os = "android")]
 impl ActivityInput for AndroidInput {
+    fn devices_present(&self) -> PointerKindSet {
+        self.state.lock().motion.devices_present()
+    }
+
     /// The first `MotionEvent` of the process is logged at `info`
     /// (`FIRST_MOTION_SEEN`), every later one at `debug`.
     fn motion(

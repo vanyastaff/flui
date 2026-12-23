@@ -102,6 +102,10 @@ impl Drop for CancelOnDrop {
     }
 }
 
+/// Runs a tool with its arguments, as [`ToolRunner::run`] does: its standard
+/// output, or the tool's own output as the error when it fails.
+pub(crate) type RunTool<'a> = dyn FnMut(&str, &[OsString]) -> BuildResult<Vec<u8>> + 'a;
+
 /// Runs a tool in a [`Publication`]'s keeping, as [`Publication::run`]
 /// does: a test answers in its place.
 // Only the macOS bundle publication takes a tool this way.

@@ -142,9 +142,9 @@ impl Host for Apple {
 /// exactly once, either as a composition or commit or as a key event. The displays are read
 /// from `NSScreen.screens`, each keyed by its UUID with the refresh period of
 /// its current mode, and read again after
-/// `NSApplicationDidChangeScreenParametersNotification`. AppKit has no
-/// `ControlFlow::WaitUntil`, so the loop's wake pump actuates the registered
-/// wake deadline (`owner::apple::macos`).
+/// `NSApplicationDidChangeScreenParametersNotification`. AppKit's loop takes
+/// no instant to wake at, so the loop's wake pump delivers the wake deadline
+/// the application asks for (`owner::apple::macos`).
 ///
 /// ```rust,ignore
 /// use flui_native::{MacOSPlatform, Platform};

@@ -11,7 +11,7 @@
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
   (the ledger that admits each attachment and scratch),
   [ADR-0466](ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md)
-  (a resident mesh, which now keeps the box of its positions),
+  (a resident mesh, whose recorded batch carries the box of its positions),
   [ADR-0481](ADR-0481-a-stroke-whose-blend-is-not-idempotent-tests-and-writes-a-monotonic-per-draw-depth-step-in-its-pass.md)
   (the stroke depth a rect's pass carries),
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
@@ -75,7 +75,7 @@ frame).
 store of the target, and WebGPU and GLES do not say. It also stays for:
 
 - a target the rects cannot be copied into or seeded from, and a format without four samples;
-- an edge whose box is not known (a non-finite vertex, a resident mesh the cache no longer holds);
+- an edge whose box is not known (a non-finite vertex);
 - a pass of more than 8192 triangles drawn from CPU vertices (`EdgeRects::MAX_TRIANGLES`), whose walk
   may cost more than it saves; a resident mesh is one box, however large;
 - a run whose blend replay draws in a pass of its own (`replay/flush/coverage.rs`).

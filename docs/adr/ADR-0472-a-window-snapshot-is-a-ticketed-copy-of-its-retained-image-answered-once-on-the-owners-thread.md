@@ -113,10 +113,15 @@ At the start of its next turn, the executor copies the slot's retained image (or
 clipped to the image) into a staging buffer created for that request. It does this in a
 submission of its own, then calls `map_async`. No frame is drawn. A hidden, minimised or occluded
 slot answers the same way, since its image stays valid.
-- **No valid retained image:** the slot answers `NoImage`. The owner may then ask for one frame
-  with `keep_image`, a field of the frame request that makes that frame a full draw into the
-  retained image, marked valid as any retained frame is, and send
-  the request again, once.
+- **No valid retained image:** the slot answers `NoImage`. The owner then asks for one frame with
+  `keep_image`, a field of the submitted frame that makes it a full draw into the retained image,
+  marked valid as any retained frame is. The window's next frame request carries the ask to the UI
+  runtime, which publishes its held scene with full damage as it does for a window whose content
+  the platform lost, so a window with nothing new to draw draws that frame too. The owner sends
+  the request again, once, after the first frame presented from that one on: a frame submitted
+  before it may present later and leaves no image. A window that draws none within
+  `KEPT_IMAGE_DEADLINE` (2 s: a hidden one, one a scene plugin draws) has the ticket refused
+  `NoImage`, so a ticket never keeps its place.
 - **Too large:** a copy whose bytes pass `MAX_SNAPSHOT_BYTES` (64 MiB) answers `TooLarge`.
 - **The pixels:** the working image, RGBA8 sRGB or, under a wide grant, `Rgba16Float` extended
   sRGB (ADR-0470), before the output transform the presentation blit applies. `SnapshotPixels`
@@ -172,6 +177,10 @@ extended channel as ADR-0470 does for a narrow target, and answers with
 - `a_hidden_window_answers_its_snapshot`: a `Hidden` slot answers with its last frame's pixels.
 - `a_snapshot_without_a_retained_image_is_refused_no_image`: the owner's one retry with
   `keep_image` then answers pixels.
+- `an_idle_window_draws_the_frame_its_snapshot_waits_for`: a window with nothing to draw draws one
+  full frame for its snapshot and none after it.
+- `a_frame_submitted_before_the_kept_one_does_not_answer_the_snapshot` and
+  `a_snapshot_whose_window_draws_no_frame_is_refused_at_the_end_of_its_wait`.
 - `a_fifth_pending_snapshot_is_refused_busy` and `a_full_lifecycle_queue_refuses_busy`.
 - `every_ticket_is_answered_once`: across a detach, a device loss and an executor stop, each
   ticket gets one answer, and a late answer is dropped.

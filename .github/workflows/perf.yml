@@ -67,10 +67,20 @@ jobs:
         with:
           tool: cargo-nextest@0.9
 
+      # The engine's scenarios count the GPU work of a frame, on lavapipe
+      # (Vulkan) as ci.yml's readbacks do. Without an adapter they hold no
+      # file, so a missing one fails here by name (`FLUI_REQUIRE_GPU`).
+      - name: Ensure lavapipe is available (the engine's scenarios)
+        uses: ./.github/actions/apt-install
+        with:
+          packages: mesa-vulkan-drivers
+
       - name: cargo nextest run (the perf binaries, counts against their files)
         env:
           FLUI_PERF_BASELINE: check
           FLUI_PERF_OUT: ${{ runner.temp }}/perf-records
+          FLUI_REQUIRE_GPU: "1"
+          WGPU_BACKEND: vulkan
         run: >-
           cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast
           --features "$TEST_FEATURES" --test perf

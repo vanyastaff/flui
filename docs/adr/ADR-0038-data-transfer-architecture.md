@@ -156,9 +156,9 @@ re-entrancy queue; every exhaustive match must decide to route or ignore DnD.
 Native mapping, chosen so no event or trait change is needed later:
 
 - **Win32 `IDropTarget`:** Enter/Over/Leave/Drop → Entered/Moved/Exited/Dropped;
-  effects answered from the cache; payload extracted via
-  `IDataObjectAsyncCapability` or, failing that, on the message thread during
-  `Drop`.
+  effects answered from the cache; payload extracted on threads of its own,
+  inside the source's `IDataObjectAsyncCapability` operation or, failing that,
+  before `Drop` returns.
 - **AppKit `NSDraggingDestination`:** entered/updated return the cached
   operation; `performDragOperation:` returns YES iff the cache accepts.
 - **Wayland `wl_data_device`:** `accept`/`set_actions` re-sent on each cache

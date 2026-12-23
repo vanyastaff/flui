@@ -1,4 +1,5 @@
-//! The X11 platform's windows: the table the loop reaches them through, opening a window and routing the server's events to it.
+//! The X11 platform's windows: the roster the loop reaches them through, opening a window and routing
+//! the server's events to it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -11,7 +12,6 @@ use flui_platform::{
     Brightness, WindowGeometry, WindowHandler, WindowId, WindowIdMint, WindowMode, WindowOptions,
     WindowState,
 };
-use rustc_hash::FxHashMap;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
@@ -33,6 +33,7 @@ use crate::owner::linux::x11::{
 };
 use crate::owner::wake_deadline::FrameCount;
 use crate::owner::window_delivery::WindowDelivery;
+use crate::owner::window_roster::WindowRoster;
 use crate::window::linux::class::AppClass;
 use crate::window::linux::x11::hints::WM_HINTS;
 use crate::window::linux::x11::placement::device_extent;
@@ -41,17 +42,7 @@ use crate::window::linux::x11::support::{WindowManager, WindowManagerSupport, ca
 use crate::window::plan::{FrameInset, OpenPlan};
 use crate::window::state::WindowStateCell;
 
-/// The X11 windows' table: each open window by its identity, the window each
-/// X id names now, and the identities issued.
-#[derive(Default)]
-pub(super) struct WindowTable {
-    pub(super) windows: FxHashMap<WindowId, Rc<X11Window>>,
-    by_xid: FxHashMap<xproto::Window, WindowId>,
-    /// Issues the id of every window, never one twice.
-    ids: WindowIdMint,
-}
-
-/// The platform's X11 windows: what they open with and share, and the table
+/// The platform's X11 windows: what they open with and share, and the roster
 /// the loop reaches them through.
 ///
 /// Built on the thread that builds the platform, which owns the windows and
@@ -74,7 +65,9 @@ pub struct X11Windows {
     /// The screen's compositing manager, whose coming and going changes
     /// whether a window tells a covering.
     compositing: CompositingManager,
-    pub(super) table: RefCell<WindowTable>,
+    pub(super) roster: WindowRoster<X11Window>,
+    /// Issues the id of every window, never one twice.
+    ids: WindowIdMint,
     /// A window closed since the loop last asked.
     closed: Cell<bool>,
     frames: FrameCount,
@@ -99,7 +92,7 @@ pub struct X11Windows {
     /// shows from the reopen it was asked.
     pub(super) forwarded_activation: Cell<Option<u32>>,
 }
-// Owner-local (ADR-0327 §5): the table is the owner thread's alone.
+// Owner-local (ADR-0327 §5): the roster is the owner thread's alone.
 static_assertions::assert_not_impl_any!(X11Windows: Send, Sync);
 
 impl std::fmt::Debug for X11Windows {
@@ -154,7 +147,8 @@ impl X11Windows {
             ),
             synchronises: initialize_sync(connection.xcb()),
             compositing,
-            table: RefCell::default(),
+            roster: WindowRoster::default(),
+            ids: WindowIdMint::new(),
             closed: Cell::new(false),
             frames: FrameCount::default(),
             frame_inset: Arc::new(FrameInset::default()),
@@ -319,35 +313,19 @@ impl X11Windows {
 
     /// The next identity, never one given before.
     fn mint_id(&self) -> Result<WindowId, OpenWindowError> {
-        Ok(self.table.borrow_mut().ids.next()?)
+        Ok(self.ids.next()?)
     }
 
-    /// The window an X id names now.
+    /// The window an X id names now: the last opened, since the server gives
+    /// the id of a window it destroyed to a later one.
     fn window_of(&self, xid: xproto::Window) -> Option<Rc<X11Window>> {
-        let table = self.table.borrow();
-        let id = table.by_xid.get(&xid)?;
-        table.windows.get(id).cloned()
+        self.roster.find(|window| window.xid == xid)
     }
 
-    /// The open windows as they are now: the caller reaches each with no
-    /// borrow of the table held, since a window's handler may open or close
-    /// windows.
-    fn open_windows(&self) -> Vec<Rc<X11Window>> {
-        self.table.borrow().windows.values().cloned().collect()
-    }
-
-    /// Take a closing window out of the table.
-    pub(super) fn forget(&self, id: WindowId, xid: xproto::Window) {
-        let window = {
-            let mut table = self.table.borrow_mut();
-            if table.by_xid.get(&xid) == Some(&id) {
-                table.by_xid.remove(&xid);
-            }
-            table.windows.remove(&id)
-        };
-        if let Some(window) = window {
-            // The table's handle goes outside its borrow: the caller holds
-            // another.
+    /// Take a closing window off the roster.
+    pub(super) fn forget(&self, id: WindowId) {
+        if let Some(window) = self.roster.remove(id) {
+            // The caller holds another handle, so no handler drops here.
             drop(window);
             self.closed.set(true);
         }
@@ -411,7 +389,8 @@ impl X11Windows {
             | EventMask::EXPOSURE;
         let owner_xid = options
             .owner
-            .and_then(|owner_id| self.table.borrow().windows.get(&owner_id).map(|w| w.xid));
+            .and_then(|owner_id| self.roster.get(owner_id))
+            .map(|owner| owner.xid);
         xcb.create_window(
             x11rb::COPY_DEPTH_FROM_PARENT,
             xid,
@@ -466,7 +445,7 @@ impl X11Windows {
         let delivery = Rc::new(WindowDelivery::counting_frames(
             handler,
             input.capabilities(),
-            self.frames.counter(),
+            self.frames.clone(),
         ));
         delivery.resume_through_signal(owner.signal(), owner.turn_slot());
         let window = Rc::new(X11Window {
@@ -538,11 +517,10 @@ impl X11Windows {
         if opens_in != WindowMode::Normal {
             window.seed_mode(opens_in);
         }
-        {
-            let mut table = self.table.borrow_mut();
-            table.windows.insert(id, Rc::clone(&window));
-            table.by_xid.insert(xid, id);
-        }
+        self.roster
+            .add(id, Rc::clone(&window))
+            .map_err(drop)
+            .expect("BUG: a window's id is minted once");
         let target = InputTarget {
             window: window.window_ref(),
             delivery: Rc::clone(&window.delivery),
@@ -638,7 +616,7 @@ impl X11Windows {
 
     /// Every window may differ from its snapshot.
     fn mark_all(&self) {
-        for window in self.table.borrow().windows.values() {
+        for window in self.roster.walk() {
             window.mark_stale();
         }
     }
@@ -762,7 +740,7 @@ impl X11Window {
 
 impl OpenWindows for X11Windows {
     fn is_empty(&self) -> bool {
-        self.table.borrow().windows.is_empty()
+        self.roster.is_empty()
     }
 }
 
@@ -782,12 +760,12 @@ impl LoopWindows for X11Windows {
         if !self.unread.take() {
             return;
         }
-        // Each window follows its state with no borrow of the table held:
+        // Each window follows its state with the roster free:
         // its handler hears `state_changed`, and may open or close windows.
         // One handler's panic leaves the other windows read, and the first
         // goes on after the last.
         let mut failure = FirstPanic::new();
-        for window in self.open_windows() {
+        for window in self.roster.walk() {
             // The handle goes inside the containment too: it is the last one
             // of a window a handler closed meanwhile, and letting go of that
             // window lets go of its handler.
@@ -822,7 +800,7 @@ impl LoopWindows for X11Windows {
         // `tracing` here, outside every window's containment.
         let paced = self.support.get().paces_frames;
         let mut failure = FirstPanic::new();
-        for window in self.open_windows() {
+        for window in self.roster.walk() {
             // The handle goes inside the containment: it may be the last one
             // of a window its handler closed.
             failure.contain(move || window.deliver_frame(paced));
@@ -831,15 +809,13 @@ impl LoopWindows for X11Windows {
     }
 
     fn wants_frame(&self) -> bool {
-        self.table
-            .borrow()
-            .windows
-            .values()
-            .any(|window| window.redraw.load(Ordering::Acquire))
+        self.roster
+            .find(|window| window.redraw.load(Ordering::Acquire))
+            .is_some()
     }
 
     fn redraw_for_deadline(&self) {
-        for window in self.open_windows() {
+        for window in self.roster.walk() {
             window.mark_redraw();
         }
     }
@@ -864,25 +840,18 @@ impl LoopWindows for X11Windows {
     }
 
     fn release(&self) {
-        // Each window is let go of with no borrow of the table held: its
-        // handler drops with it.
-        let windows: Vec<_> = {
-            let mut table = self.table.borrow_mut();
-            table.by_xid.clear();
-            table.windows.drain().map(|(_, window)| window).collect()
-        };
-        for window in windows {
+        for window in self.roster.take_all() {
             window.release();
         }
     }
 
     fn shows_any(&self) -> bool {
-        self.open_windows().iter().any(|window| window.shown())
+        self.roster.find(X11Window::shown).is_some()
     }
 
     /// The window that had the focus last comes forward, the one the
     /// runner routes the launch's links to; once it closed or was hidden,
-    /// any shown one. Activating a window not mapped yet would not bring it
+    /// the shown one opened last. Activating a window not mapped yet would not bring it
     /// forward: with none mapped, the time waits for the next window mapped,
     /// the one the application shows from the reopen it was asked, or the
     /// one waiting for its first frame.
@@ -890,14 +859,12 @@ impl LoopWindows for X11Windows {
         let time = token
             .and_then(crate::owner::linux::single_instance::startup_time)
             .unwrap_or(x11rb::CURRENT_TIME);
-        let windows = self.open_windows();
-        let open = |window: &&Rc<X11Window>| window.shown();
-        let last = self.last_focused.get();
-        let window = windows
-            .iter()
-            .filter(open)
-            .find(|window| Some(window.id) == last)
-            .or_else(|| windows.iter().find(open));
+        let window = self
+            .last_focused
+            .get()
+            .and_then(|last| self.roster.get(last))
+            .filter(|window| window.shown())
+            .or_else(|| self.roster.find(X11Window::shown));
         match window {
             Some(window) if !window.unmapped() => window.activate_at(time),
             _ => self.forwarded_activation.set(Some(time)),
