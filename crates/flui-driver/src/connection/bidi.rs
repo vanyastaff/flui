@@ -233,8 +233,8 @@ impl Transport for BidiConnection {
         }
     }
 
-    fn is_open(&mut self) -> bool {
-        self.broken.is_none()
+    fn ended(&mut self) -> Option<String> {
+        self.broken.clone()
     }
 
     fn take_events(&mut self) -> (Vec<Event>, u64) {

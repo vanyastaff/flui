@@ -32,7 +32,7 @@
 | TP15 | Цель `perf` в `flui-widgets` на `measure` | не начата | `crates/flui-widgets/tests/perf.rs` держит `const FRAME`, цель не зовёт `Tester::measure` |
 | TP16 | Доступность и движение, удаление `A11yQuery` | не начата | `A11yQuery` в `crates/flui-testing/src/a11y.rs` и `tests/a11y_query.rs` |
 | TP17 | `HeadlessHost`, `AppRun` и остальные пользователи | не начата | `HeadlessHost` в `crates/flui-system/tests`, `flui-sdk/tests/surface`, `flui-devtools/tests`; типа `AppRun` нет |
-| TP18 | Драйвер и CLI: `Device`, удаление `Window`, `Element`, `Expect` | частично | `Tester::attach` над `Driver` и список на все цели: `crates/flui-driver/tests/device.rs` (`every_scenario_runs_over_the_drivers_connection`), `x11_desktop.rs` (`one_list_of_scenarios_runs_in_the_window_and_through_the_x_server`); нет: в `crates/flui-driver/src` остались `window.rs`, `expect.rs`, `compose.rs`, типа `Device` нет |
+| TP18 | Драйвер и CLI: `Device`, удаление `Window`, `Element`, `Expect` | частично | клиент агента в `flui-cli` удалён, команды зовут `flui_driver::Driver` (`rg agent::client crates/flui-cli` пуст); `Tester::attach` над `Driver` и список на все цели: `crates/flui-driver/tests/device.rs` (`every_scenario_runs_over_the_drivers_connection`), `x11_desktop.rs` (`one_list_of_scenarios_runs_in_the_window_and_through_the_x_server`); нет: в `crates/flui-driver/src` остались `window.rs`, `expect.rs`, `compose.rs`, типа `Device` нет |
 | TP19 | Двойники по швам | не начата | `ScriptedSink`, `HeadlessSink` и двойники окна на месте |
 | TP20 | Золотые снимки | частично | `crates/flui-painting/src/pixels/{golden,run}.rs`, шов `flui_layer::testing::Rasterize`, `Settled::golden` и `Settled::screenshot`, цели `golden` `flui-engine` и фасада (`tests/golden.rs`) с шагом CI; нет: цель `golden` `flui-material`, `flui test --goldens`, перенос `.snap` `flui-objects`, опыты E5 и E10 |
 | TP21 | Устойчивость: `strategy`, `model`, `proptest!` | не начата | модулей `strategy` в китах нет |
@@ -227,8 +227,8 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   предикаты) остаются у `Device`; кодек PNG уходит в фичу `codec` `flui-painting` рядом с фичей
   `decode` и её границей размера, метрика и хранилище эталонов в её фичу `pixels`, дорожки,
   трасса и снятие кадров драйвера зовут их, инварианты `pixels::Baselines` и `pixels::codec`
-  переезжают из `crates/flui-driver/ARCHITECTURE.md` в `flui-painting`; клиент агента в
-  `flui-cli` заменён на `Device`, его пункт в `docs/gaps.md` снят; нативным раннерам, ещё не
+  переезжают из `crates/flui-driver/ARCHITECTURE.md` в `flui-painting`; команды `flui-cli`,
+  которые зовут `Driver`, получают `Device`; нативным раннерам, ещё не
   собирающим половину хоста, заводится пункт в `docs/gaps.md` и строка в
   `crates/flui-native/platform-parity.toml`; `scenarios::gallery` и остальные сценарии драйвера
   переносятся в `scenarios!`, а первый пример получает цель `device`, которую ночные
