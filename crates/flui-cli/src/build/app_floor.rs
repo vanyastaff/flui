@@ -307,6 +307,13 @@ impl AppFloors {
             .max(platform_floor::ANDROID_MIN_SDK)
     }
 
+    /// The Windows build the application runs on or above.
+    pub(crate) fn windows_build(&self) -> u32 {
+        self.windows
+            .unwrap_or(platform_floor::WINDOWS_BUILD)
+            .max(platform_floor::WINDOWS_BUILD)
+    }
+
     /// The iOS release the bundle and the binary state.
     pub(crate) fn ios(&self) -> AppleRelease {
         let floor = AppleRelease::from_parts(platform_floor::IOS);

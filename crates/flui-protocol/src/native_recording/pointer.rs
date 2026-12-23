@@ -505,7 +505,7 @@ pub struct Wheel {
     pub modifiers: Vec<Modifier>,
 }
 
-/// One scroll step under an open contact, in the owned sign and unit, its phase resolved.
+/// One scroll step of a contact, in the owned sign and unit, its phase resolved.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
@@ -526,8 +526,14 @@ pub struct Scroll {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub device: Option<u64>,
-    /// The contact it scrolls from.
+    /// The contact that scrolls.
     pub contact: u64,
+    /// Where the event says the cursor is, in logical pixels, when it does.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub position: Option<[f64; 2]>,
     /// The phase, when the device has one.
     #[cfg_attr(
         feature = "serde",

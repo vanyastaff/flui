@@ -95,7 +95,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 | `flui record <file>` | Write the input of an app started with `flui run --agent` to a recording file until Ctrl-C; `--native <dir>` writes its backend streams too. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
-| `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `flui build android --aab` also makes the app bundle Google Play takes, and `flui build windows --msix` an MSIX package. |
+| `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `flui build android --aab` also makes the app bundle Google Play takes, `flui build windows --msix` an MSIX package, and `flui build linux` an AppImage with `--appimage` and a Flatpak bundle with `--flatpak`. |
 | `flui upload ios` | Hands an `.ipa` to App Store Connect from any host and waits for its verdict. See [Uploading to App Store Connect](#uploading-to-app-store-connect). |
 | `flui test` | `cargo test` over every target, past one that fails, with `--unit`, `--integration`, `--release`, and harness args after `--`. |
 | `flui analyze` | Lints the workspace's agent skills (`SKILL.md` under `.agents/skills`, `.claude/skills` and `skills` at the workspace root; a link to a directory is not followed, and a link target must stay inside its skill), then `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). `--skills <PATH>…` lints only the skills under those paths, and fails on a path that holds none. |
@@ -350,6 +350,7 @@ flui drive element locate --role button                     # w1/e5 button "Incr
 flui drive element tap --name Increment                     # by name, role, identifier or value
 flui drive element type-text --identifier email --text a@b.c
 flui drive wait until --appears "role=label,name^=Saved"    # exits 1 when it never does
+flui drive window screenshot -o shot.png                    # what the window presents, as a PNG
 flui drive clock set --step-ms 16
 flui drive app reload
 flui drive call wait.until --params @wait.json              # any method, its parameters as JSON
@@ -440,6 +441,8 @@ flui build ios --dry-run                    # how the bundle is signed; compiles
 flui build android --release                # APK signed with [signing.android], no Gradle needed
 flui build android --release --aab          # and the app bundle for Google Play
 flui build windows --release --msix         # MSIX package, identity from flui.toml
+flui build linux --release --appimage       # one executable file, started without an installation
+flui build linux --release --flatpak        # a sandboxed package `flatpak install` takes
 flui build web --release
 flui build desktop --example counter   # inside the FLUI checkout
 flui build desktop --package my-app-host
@@ -684,6 +687,41 @@ Then the command waits up to an hour for App Store Connect to read the build and
 warnings, or fails with its reasons. A build it takes is ready for TestFlight; submitting a version
 for review stays on the App Store Connect site.
 
+### Packages for Linux
+
+`flui build linux --appimage` writes `<name>-<arch>.AppImage`, a file a user makes executable and
+starts, and `--flatpak` writes `<id>.flatpak`, which `flatpak install` takes. Both hold the
+executable, its assets, the desktop entry and the icon, so `flui.toml` names `[app] id` and
+`[app] icon`; Flatpak also asks for an id of three labels or more. What is missing, a permission
+`flatpak` does not know and a link or a directory where a package goes are refused before the
+compile. A format that cannot be made leaves the packages of an earlier build as they are.
+
+- An AppImage is made by [`appimagetool`](https://github.com/AppImage/appimagetool), which runs the
+  host's `file` command and downloads the newest runtime an AppImage starts with;
+  `FLUI_APPIMAGE_RUNTIME` names a file to use instead, so that a CI build stays the same. The
+  package carries no libraries. It takes those of the window system,
+  `libxkbcommon` and the graphics driver from the system that starts it, whose glibc has to be as new
+  as the build machine's, so build on the oldest distribution the application supports.
+- A Flatpak is made by `flatpak` itself, without a manifest or `flatpak-builder`, and runs on
+  `org.freedesktop.Platform` 26.08, which `flatpak install` fetches from Flathub. It holds the
+  executable this machine compiled, so a build machine with a glibc newer than that runtime's makes a
+  Flatpak that installs and does not start. The sandbox gives the application its window, on Wayland
+  or X11, and the GPU. Everything else is asked for by name.
+
+`[linux] categories` takes the
+[registered categories](https://specifications.freedesktop.org/menu/latest/) an application may
+name, a main one among them, and your own as `X-Name`. One that `desktop-file-validate` 0.27 does
+not know yet is refused, since `appimagetool` checks the entry with it:
+
+```toml
+[linux]
+categories = ["Office"]                          # the menu sections; `Utility` without it
+flatpak_permissions = ["--share=network"]        # as `flatpak build-finish` takes them
+```
+
+Flathub builds its packages from a manifest of its own and asks for AppStream metadata, which
+`flui build` does not write.
+
 ## Checking the environment
 
 ```bash
@@ -784,7 +822,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `test.start`, `test.case {target, executable?, name, outcome, reason?}` (a test that ended: `"passed"`, `"failed"` or `"ignored"`, with the reason its attribute gives), `test.failure {target, executable?, name, output, truncated}` (what a failed test printed, its first 64 KiB), `test.done {ok, exit_code?, targets, passed, failed, ignored, filtered_out}` (`targets` is 0 when the tests did not build) | `test` |
 | `analyze.skill`, `analyze.skill_not_copied`, `analyze.done`, `format.done` | `analyze`, `format` |
 | `skills.copied`, `skills.removed`, `skills.refused`, `skills.done` | `skills sync` |
-| `drive.answer {method, result}`, `drive.error {method, error}` (the protocol's error object: `code`, `message`, `retry`, …) | `drive` |
+| `drive.answer {method, result, file?}` (`file`: where a screenshot went), `drive.error {method, error}` (the protocol's error object: `code`, `message`, `retry`, …) | `drive` |
 | `clean.removed`, `clean.done` | `clean` |
 | `upgrade.check`, `upgrade.check_dependencies` | `upgrade --check` (crates.io) / `--check --dependencies` (`cargo update --dry-run`) |
 | `platform.added`, `platform.removed`, `platform.list` | `platform` |
@@ -812,7 +850,7 @@ flui devices --json | jq -r 'select(.event=="device" and .platform=="ios") | .id
 | 0 | Success (also: a prompt cancelled on purpose) |
 | 1 | Generic failure; for `flui drive`, a call the app refused or a check that does not hold |
 | 2 | Usage error (unknown flag, conflicting selectors) or an unsupported target |
-| 3 | Environment: a required tool is missing or `doctor` found errors |
+| 3 | Environment: a required tool, Rust target, Android SDK part or environment variable is missing, or `doctor` found errors |
 | 4 | The project's build, tests, lints or format check failed |
 | 5 | The requested device or emulator does not exist |
 | 6 | Not a FLUI project (wrong directory, or a library crate given to `run`) |
@@ -828,7 +866,7 @@ display_name = "My App"    # optional: the name the application is shown by
 version = "0.1.0"
 build = 12                 # optional: the store build number (versionCode, CFBundleVersion)
 id = "com.example.my_app"
-icon = "assets/icon.png"   # optional: a 1024x1024 opaque PNG; an iOS bundle carries it
+icon = "assets/icon.png"   # optional: a 1024x1024 opaque PNG; iOS and Linux packages carry it
 
 [build]
 target_platforms = ["macos", "ios", "web"]
@@ -871,8 +909,9 @@ leaving the rest of the file alone. A `flui.toml` that still names
 for `windows` (a build number), `macos` and `ios` (a release in quotes) and
 `android` (an API level); a value below FLUI's, or any `min` for `web` or
 `linux`, fails the build. `flui build` writes the higher of the two into the
-APK, the `Info.plist` and the deployment target rustc links with, and the app
-refuses to start below it. A plain `cargo build` uses FLUI's floor alone.
+APK, the `Info.plist`, the deployment target rustc links with and the MSIX
+manifest (at least 17763, the first Windows that installs a package by itself),
+and the app refuses to start below it. A plain `cargo build` uses FLUI's floor alone.
 
 `flui build web` writes the page (`index.html`) on every build, and puts the
 code it loads (`app.js`, `app_bg.wasm`, `flui.js`, `flui.css`) under
@@ -905,7 +944,9 @@ navigating to a path that is no file (a deep link into the app's routes) with
 the page; a missing asset, a request that is not a navigation and any path
 outside the build directory get a 404.
 
-Unknown keys are ignored. There is no global configuration file
+An unknown top-level table is ignored, and so is an unknown key of `[app]`, `[build]`, `[signing]` and
+`[web]`; the other tables refuse a key they do not know, and `[platforms]` an environment, so a
+misspelt one is told. There is no global configuration file
 and no telemetry setting, because the CLI stores nothing about you and sends
 nothing anywhere.
 

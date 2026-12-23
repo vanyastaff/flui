@@ -2,182 +2,178 @@
 //! with.
 
 use flui_foundation::RenderId;
+use flui_foundation::panic::FirstPanic;
 
-use crate::protocol::{BoxProtocol, SliverProtocol};
+use crate::protocol::{BoxProtocol, Protocol};
+use crate::storage::RenderNode;
+use crate::traits::RenderObject;
 
 use super::PipelineOwner;
+use super::removed_nodes::RemovedNodes;
 
 impl PipelineOwner {
-    /// Inserts a render object into the tree and marks it as needing layout.
+    /// Inserts a render object with no parent and queues it for layout, for
+    /// compositing bits and for its first paint: with no parent whose layout
+    /// and paint reach it, it is the root of that work itself.
     ///
-    /// This method:
-    /// 1. Inserts the render object into the RenderTree
-    /// 2. Adds the node to the dirty layout list (since new nodes need layout)
-    /// 3. Adds the node to the dirty paint list (since new nodes need paint)
-    ///
-    /// The tree's own insert does none of this; outside this crate this is the
-    /// way to add a parentless node with proper dirty
-    /// tracking.
+    /// A node that has a parent enters through
+    /// [`Self::insert_child_render_object`], which gives it no entry of its own.
     ///
     /// # Returns
     ///
     /// The `RenderId` of the inserted node.
-    pub fn insert<P>(&mut self, render_object: Box<dyn crate::traits::RenderObject<P>>) -> RenderId
+    ///
+    /// # Panics
+    ///
+    /// Resumes a panic of the render object's `attach`. The node leaves the
+    /// tree first, since no caller holds its id.
+    pub fn insert<P>(&mut self, render_object: Box<dyn RenderObject<P>>) -> RenderId
     where
-        P: crate::protocol::Protocol,
-        crate::storage::RenderNode: From<Box<dyn crate::traits::RenderObject<P>>>,
+        P: Protocol,
+        RenderNode: From<Box<dyn RenderObject<P>>>,
     {
-        let node: crate::storage::RenderNode = render_object.into();
-        let id = self.render_tree.insert(node);
-        let depth = self.render_tree.depth(id).unwrap_or(0) as usize;
-        self.finish_rootless_insert(id, depth)
+        self.insert_render_node(render_object.into())
     }
 
-    /// Inserts a Box-protocol child and records canonical membership impacts.
+    /// Inserts a render object of either protocol as the last child of
+    /// `parent_id` and marks the parent for what its child membership decides:
+    /// layout, compositing bits and, while semantics is on, semantics.
     ///
-    /// This method:
-    /// 1. Inserts the render object as a child in the RenderTree
-    /// 2. Adds the child to the dirty layout list
-    /// 3. Applies `LAYOUT | COMPOSITING_BITS | SEMANTICS` to the parent
-    ///    (semantics queueing remains gated by whether semantics is enabled)
-    /// 4. Defers paint queueing until the successful layout pass
-    ///
-    /// The tree's own child insert does none of this; outside this crate this is
-    /// the way to add a child with proper
-    /// dirty tracking.
-    ///
-    /// # Arguments
-    ///
-    /// * `parent_id` - The parent node ID
-    /// * `render_object` - The render object to insert as child
+    /// The layout mark climbs to the nearest relayout boundary and queues that
+    /// one, as any layout mark does, and the compositing mark climbs likewise;
+    /// a parent already marked queues nothing more. The child gets no entry of
+    /// its own in the layout, compositing or paint queue. Its constraints come
+    /// from the parent's layout, so an entry of a node never laid out is one
+    /// the layout pass drops; and a new node starts in need of both, so the
+    /// pass that serves the parent reaches it. Building a subtree of `n` nodes
+    /// top-down therefore adds one entry to the layout queue, not `n`.
+    /// Semantics has no such climb: each node that gains a child is queued.
     ///
     /// # Returns
     ///
-    /// The `RenderId` of the inserted child, or `None` if parent doesn't exist.
-    pub fn insert_child_render_object(
+    /// The `RenderId` of the inserted child, or `None`, with `render_object`
+    /// dropped, when `parent_id` is not in the tree.
+    ///
+    /// # Panics
+    ///
+    /// Resumes a panic of the render object's `attach`. The child leaves the
+    /// tree first, since no caller holds its id, and the parent stays marked.
+    pub fn insert_child_render_object<P>(
         &mut self,
         parent_id: RenderId,
-        render_object: Box<dyn crate::traits::RenderObject<BoxProtocol>>,
-    ) -> Option<RenderId> {
-        let parent_depth = self.render_tree.depth(parent_id)?;
-        let child_id = self
-            .render_tree
-            .insert_box_child(parent_id, render_object)?;
-        Some(self.finish_child_insert(parent_id, parent_depth, child_id))
+        render_object: Box<dyn RenderObject<P>>,
+    ) -> Option<RenderId>
+    where
+        P: Protocol,
+        RenderNode: From<Box<dyn RenderObject<P>>>,
+    {
+        self.try_insert_child_node(parent_id, render_object.into())
+            .unwrap_or_else(|removed| removed.refuse())
     }
 
-    /// Inserts a Sliver-protocol child and records canonical membership
-    /// impacts.
+    /// Inserts a raw `RenderNode` directly into the tree, with no parent.
     ///
-    /// The Sliver-protocol counterpart of [`Self::insert_child_render_object`]
-    /// — same dirty tracking and ADR-0013 attach wiring. The tree's own
-    /// Sliver-child insert, which this wraps, does neither: a Sliver render
-    /// object that subscribes to a `Listenable` in `attach` (e.g. a
-    /// snap-animation controller) would never get its self-dirty handle.
-    ///
-    /// This method:
-    /// 1. Inserts the render object as a Sliver child in the RenderTree
-    /// 2. Adds the child to the dirty layout list
-    /// 3. Applies `LAYOUT | COMPOSITING_BITS | SEMANTICS` to the parent
-    ///    (semantics queueing remains gated by whether semantics is enabled)
-    /// 4. Defers paint queueing until the successful layout pass
-    /// 5. Hands it its ADR-0013 self-dirty handle via `attach`
-    ///
-    /// # Arguments
-    ///
-    /// * `parent_id` - The parent node ID
-    /// * `render_object` - The Sliver render object to insert as child
-    ///
-    /// # Returns
-    ///
-    /// The `RenderId` of the inserted child, or `None` if parent doesn't exist.
-    pub fn insert_sliver_child_render_object(
-        &mut self,
-        parent_id: RenderId,
-        render_object: Box<dyn crate::traits::RenderObject<SliverProtocol>>,
-    ) -> Option<RenderId> {
-        let parent_depth = self.render_tree.depth(parent_id)?;
-        let child_id = self
-            .render_tree
-            .insert_sliver_child(parent_id, render_object)?;
-        Some(self.finish_child_insert(parent_id, parent_depth, child_id))
-    }
-
-    /// Inserts a raw `RenderNode` directly into the tree.
-    ///
-    /// This bypasses the `RenderObject<P>` trait requirement and is used for
-    /// special nodes like `RenderView` that manage their own layout/paint
-    /// lifecycle outside the standard protocol dispatch.
+    /// [`Self::insert`] for a caller that holds the node already wrapped in its
+    /// protocol.
     ///
     /// # Returns
     ///
     /// The `RenderId` of the inserted node.
-    pub fn insert_render_node(&mut self, node: crate::storage::RenderNode) -> RenderId {
-        let id = self.render_tree.insert(node);
-        let depth = self.render_tree.depth(id).unwrap_or(0) as usize;
-        self.finish_rootless_insert(id, depth)
+    pub fn insert_render_node(&mut self, node: RenderNode) -> RenderId {
+        self.try_insert_node(node)
+            .unwrap_or_else(|removed| removed.refuse())
     }
 
-    fn finish_rootless_insert(&mut self, id: RenderId, depth: usize) -> RenderId {
+    /// [`Self::insert_render_node`], which hands the node of a refused
+    /// insertion back undropped.
+    pub(super) fn try_insert_node(&mut self, node: RenderNode) -> Result<RenderId, RemovedNodes> {
+        let id = self.render_tree.insert(node);
+        let woke = self.queue_parentless(id);
+        self.finish_insertion(id, woke)
+    }
+
+    /// Queues the parentless node `id` for layout, for compositing bits and
+    /// for its first paint. Returns whether the host is owed a wake.
+    fn queue_parentless(&mut self, id: RenderId) -> bool {
+        let depth = self.render_tree.depth(id).unwrap_or(0) as usize;
         let mut woke = self.scheduler.commit_node_needing_layout(id, depth);
         woke |= self
             .scheduler
             .commit_needs_compositing_bits_update(&self.render_tree, id);
         woke |= self.scheduler.commit_initial_paint(id, depth);
-
-        let mut first = flui_foundation::panic::FirstPanic::new();
-        first.contain(|| self.bootstrap_repaint_boundary_flag(id));
-        first.contain(|| self.attach_inserted_node(id));
-        if !first.is_held() && woke {
-            first.contain(|| self.scheduler.notify_visual_update());
-        }
-        if first.is_held() {
-            // A parentless node whose insertion unwinds before returning `id`
-            // has no caller holding its id (for example `render_custody::adopt`),
-            // so roll it back before resuming to prevent an orphan render node.
-            first.contain(|| {
-                let _ = self.remove_render_object(id);
-            });
-            first.resume();
-        }
-        id
+        woke
     }
 
-    fn finish_child_insert(
+    /// Queues `id`, which is becoming the root, when it was never laid out: a
+    /// child that lost its parent before the parent's layout reached it has
+    /// no entry of its own.
+    pub(super) fn queue_new_root(&mut self, id: RenderId) {
+        if self
+            .render_tree
+            .get(id)
+            .is_some_and(RenderNode::needs_layout)
+            && self.queue_parentless(id)
+        {
+            self.scheduler.notify_visual_update();
+        }
+    }
+
+    /// [`Self::insert_child_render_object`] for a node, which hands the node of
+    /// a refused insertion back undropped.
+    pub(super) fn try_insert_child_node(
         &mut self,
         parent_id: RenderId,
-        parent_depth: u16,
-        child_id: RenderId,
-    ) -> RenderId {
-        let child_depth = usize::from(parent_depth) + 1;
-        let mut woke = self
-            .scheduler
-            .commit_node_needing_layout(child_id, child_depth);
-        woke |=
+        node: RenderNode,
+    ) -> Result<Option<RenderId>, RemovedNodes> {
+        let Some(child_id) = self.render_tree.insert_child(parent_id, node) else {
+            return Ok(None);
+        };
+        let mut woke =
             self.scheduler
                 .commit_needs_layout(&mut self.render_tree, parent_id, &mut |visited| {
                     self.layout_poison.unpoison(visited);
                 });
-        woke |= self
-            .scheduler
-            .commit_needs_compositing_bits_update(&self.render_tree, child_id);
-        woke |= self
-            .scheduler
-            .commit_needs_compositing_bits_update(&self.render_tree, parent_id);
-        if self.semantics_enabled() {
+        // The parent first: under a marked parent the child's own mark adds no entry.
+        for id in [parent_id, child_id] {
             woke |= self
                 .scheduler
-                .commit_node_needing_semantics(parent_id, parent_depth as usize);
+                .commit_needs_compositing_bits_update(&self.render_tree, id);
         }
+        if self.semantics_enabled()
+            && let Some(parent) = self.render_tree.get(parent_id)
+        {
+            let parent_depth = usize::from(parent.depth());
+            woke |= self
+                .scheduler
+                .commit_node_needing_semantics(parent_id, parent_depth);
+        }
+        self.finish_insertion(child_id, woke).map(Some)
+    }
 
-        let mut first = flui_foundation::panic::FirstPanic::new();
-        first.contain(|| self.bootstrap_repaint_boundary_flag(child_id));
-        first.contain(|| self.attach_inserted_node(child_id));
+    /// Runs the code of others an insertion owes the node `id`, once every
+    /// mark of the insertion is committed: its `attach`, then, when `woke`,
+    /// the visual-update callback.
+    ///
+    /// A panic of either takes the node back out: the insertion unwinds before
+    /// returning `id`, so nobody could remove it later. The caller destroys
+    /// the node, outside the borrow of this owner where it has one, and
+    /// resumes the panic ([`RemovedNodes::refuse`]). The wake is delivered
+    /// even then: the parent of the child stays marked, and a mark may have
+    /// resumed a layout that waited for its text, whose own wake it took.
+    fn finish_insertion(&mut self, id: RenderId, woke: bool) -> Result<RenderId, RemovedNodes> {
+        let mut first = FirstPanic::new();
+        first.contain(|| self.bootstrap_repaint_boundary_flag(id));
+        first.contain(|| self.attach_inserted_node(id));
         if woke {
             first.contain(|| self.scheduler.notify_visual_update());
         }
-        first.resume();
-        child_id
+        if !first.is_held() {
+            return Ok(id);
+        }
+        let mut removed = self.take_removed_render_object(id);
+        // A hook that panics on the way out panics second.
+        removed.failure = first;
+        Err(removed)
     }
 
     /// Sets the root render object and marks it as needing layout.
@@ -236,11 +232,11 @@ impl PipelineOwner {
 
     /// ADR-0013: hands the freshly-inserted node at `id` its self-dirty
     /// [`RenderInvalidationHandle`](crate::pipeline::RenderInvalidationHandle) via
-    /// [`RenderObject::attach`](crate::traits::RenderObject::attach).
+    /// [`RenderObject::attach`].
     ///
     /// Called by every insertion path (`insert`, `insert_child_render_object`,
-    /// `insert_sliver_child_render_object`, `insert_render_node`) right after
-    /// the id is minted and its `NodeLinks` are wired, alongside the initial
+    /// `insert_render_node`) right after the id is minted and its `NodeLinks`
+    /// are wired, alongside the initial
     /// dirty marks those methods already issue. `pub(super)` (rather than
     /// private) so those call sites can reach it. No-op if `id` is somehow
     /// not present (defensive — every call site holds a freshly-inserted id).
@@ -252,7 +248,7 @@ impl PipelineOwner {
         let Some(epoch) = self
             .render_tree
             .get(id)
-            .and_then(crate::storage::RenderNode::next_attachment_epoch)
+            .and_then(RenderNode::next_attachment_epoch)
         else {
             return;
         };
@@ -270,7 +266,8 @@ mod tests {
     use crate::context::{BoxLayoutContext, SliverLayoutContext};
     use crate::parent_data::{BoxParentData, SliverPhysicalParentData};
     use crate::pipeline::{LocalRenderInvalidationHandle, TextContextHandle};
-    use crate::traits::{RenderBox, RenderObject, RenderSliver};
+    use crate::protocol::SliverProtocol;
+    use crate::traits::{RenderBox, RenderSliver};
     use flui_foundation::geometry::Size;
     use flui_foundation::inspect::{Fields, Inspect};
     use flui_foundation::{Leaf, Variable};
@@ -303,7 +300,9 @@ mod tests {
     }
 
     #[derive(Debug)]
-    struct PanicInAttachBox;
+    struct PanicInAttachBox {
+        detach_panics: bool,
+    }
 
     impl Inspect for PanicInAttachBox {
         fn kind(&self) -> &'static str {
@@ -326,6 +325,10 @@ mod tests {
 
         fn attach(&mut self, _handle: LocalRenderInvalidationHandle) {
             panic!("attach boom");
+        }
+
+        fn detach(&mut self) {
+            assert!(!self.detach_panics, "detach boom");
         }
     }
 
@@ -356,99 +359,109 @@ mod tests {
         }
     }
 
+    /// An insertion whose `attach` panics leaves no node behind, since it unwinds before it
+    /// returns the id, and none when the node's `detach` panics too as it is taken back out. The
+    /// parent of the child that did not enter is still marked, queued and woken for, and it lays
+    /// out as before; a node with no parent leaves no mark. The host is woken either way: the marks
+    /// may have resumed a layout that waited for its text.
     #[test]
-    fn panicking_attach_leaves_inserted_nodes_and_parents_marked_dirty() {
-        let mut owner = PipelineOwner::new(TextContextHandle::standalone());
-        let parent = owner
-            .set_root_render_object(Box::new(CleanParentBox) as Box<dyn RenderObject<BoxProtocol>>);
-        owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 100.0))));
-        owner.layout_pass().run_layout().expect("initial layout");
-        owner.clear_all_dirty_nodes();
-        assert_eq!(owner.dirty_node_count(), 0);
-        assert!(!owner.render_tree.get(parent).unwrap().needs_layout());
+    fn an_insertion_whose_attach_panics_leaves_no_node() {
+        type Insertion = fn(&mut PipelineOwner, RenderId);
+        let insertions: [(&str, Insertion, bool); 5] = [
+            (
+                "a box child",
+                |owner, parent| {
+                    let child: Box<dyn RenderObject<BoxProtocol>> = Box::new(PanicInAttachBox {
+                        detach_panics: false,
+                    });
+                    let _ = owner.insert_child_render_object(parent, child);
+                },
+                true,
+            ),
+            (
+                "a box child whose `detach` panics too",
+                |owner, parent| {
+                    let child: Box<dyn RenderObject<BoxProtocol>> = Box::new(PanicInAttachBox {
+                        detach_panics: true,
+                    });
+                    let _ = owner.insert_child_render_object(parent, child);
+                },
+                true,
+            ),
+            (
+                "a sliver child",
+                |owner, parent| {
+                    let child: Box<dyn RenderObject<SliverProtocol>> =
+                        Box::new(PanicInAttachSliver);
+                    let _ = owner.insert_child_render_object(parent, child);
+                },
+                true,
+            ),
+            (
+                "a render object with no parent",
+                |owner, _| {
+                    let node: Box<dyn RenderObject<BoxProtocol>> = Box::new(PanicInAttachBox {
+                        detach_panics: false,
+                    });
+                    let _ = owner.insert(node);
+                },
+                false,
+            ),
+            (
+                "a node with no parent",
+                |owner, _| {
+                    let _ =
+                        owner.insert_render_node(RenderNode::new_box(Box::new(PanicInAttachBox {
+                            detach_panics: true,
+                        })));
+                },
+                false,
+            ),
+        ];
+        for (name, insertion, has_parent) in insertions {
+            let mut owner = PipelineOwner::new(TextContextHandle::standalone());
+            let parent = owner.set_root_render_object(Box::new(CleanParentBox));
+            owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 100.0))));
+            owner.layout_pass().run_layout().expect("initial layout");
+            owner.clear_all_dirty_nodes();
+            crate::testing::raw_tree::clear_dirty_flags(&mut owner, parent);
+            let wakes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let woken = std::sync::Arc::clone(&wakes);
+            owner.set_on_need_visual_update(move || {
+                woken.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            });
+            let nodes = owner.render_tree.len();
 
-        // 1. `insert_child_render_object` whose `attach` panics must still have scheduled
-        //    both the newly-linked child and parent membership dirty (and compositing bits)
-        //    before invoking `attach`.
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            owner.insert_child_render_object(
-                parent,
-                Box::new(PanicInAttachBox) as Box<dyn RenderObject<BoxProtocol>>,
-            )
-        }));
-        assert!(caught.is_err());
-        let inserted_box = *owner
-            .render_tree
-            .children(parent)
-            .last()
-            .expect("box child linked");
-        assert!(
-            owner.scheduler.has_layout_queued(parent)
-                && owner.scheduler.has_layout_queued(inserted_box)
-                && owner.render_tree.get(parent).unwrap().needs_layout()
-                && owner
-                    .render_tree
-                    .get(inserted_box)
-                    .unwrap()
-                    .needs_compositing_bits_update(),
-            "PipelineOwner must queue both parent and inserted box child for layout and compositing bits before calling RenderObject::attach"
-        );
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                insertion(&mut owner, parent);
+            }));
 
-        // Drain layout and clear dirty lists before testing sliver child insertion.
-        owner.layout_pass().run_layout().expect("recover layout");
-        owner.clear_all_dirty_nodes();
-        assert_eq!(owner.dirty_node_count(), 0);
-        assert!(!owner.render_tree.get(parent).unwrap().needs_layout());
-
-        // 2. `insert_sliver_child_render_object` must likewise mark child + parent dirty before `attach`.
-        let caught_sliver = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            owner.insert_sliver_child_render_object(
-                parent,
-                Box::new(PanicInAttachSliver) as Box<dyn RenderObject<SliverProtocol>>,
-            )
-        }));
-        assert!(caught_sliver.is_err());
-        let inserted_sliver = *owner
-            .render_tree
-            .children(parent)
-            .last()
-            .expect("sliver child linked");
-        assert!(
-            owner.scheduler.has_layout_queued(parent)
-                && owner.scheduler.has_layout_queued(inserted_sliver)
-                && owner.render_tree.get(parent).unwrap().needs_layout()
-                && owner
-                    .render_tree
-                    .get(inserted_sliver)
-                    .unwrap()
-                    .needs_compositing_bits_update(),
-            "PipelineOwner must queue both parent and inserted sliver child for layout and compositing bits before calling RenderObject::attach"
-        );
-
-        // 3. Parentless `insert` and `insert_render_node` whose `attach` panics roll back the
-        //    unreturned orphan node so `render_tree` and dirty queues leak nothing.
-        owner.clear_all_dirty_nodes();
-        let count_before = owner.render_tree.len();
-        let caught_rootless = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            owner.insert(Box::new(PanicInAttachBox) as Box<dyn RenderObject<BoxProtocol>>)
-        }));
-        assert!(caught_rootless.is_err());
-        assert_eq!(
-            (owner.render_tree.len(), owner.dirty_node_count()),
-            (count_before, 0),
-            "PipelineOwner::insert must roll back an unreturned rootless node when attach panics"
-        );
-
-        let raw_node: crate::storage::RenderNode =
-            (Box::new(PanicInAttachBox) as Box<dyn RenderObject<BoxProtocol>>).into();
-        let caught_raw = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            owner.insert_render_node(raw_node)
-        }));
-        assert!(caught_raw.is_err());
-        assert_eq!(
-            (owner.render_tree.len(), owner.dirty_node_count()),
-            (count_before, 0),
-            "PipelineOwner::insert_render_node must roll back an unreturned rootless node when attach panics"
-        );
+            let payload = caught.expect_err("the panic of `attach` goes on");
+            assert!(
+                flui_foundation::panic::payload_text(payload.as_ref())
+                    .is_some_and(|text| text.ends_with("attach boom")),
+                "{name}: the first panic is the one raised"
+            );
+            assert_eq!(owner.render_tree.len(), nodes, "{name}: the node left");
+            assert!(owner.render_tree.children(parent).is_empty(), "{name}");
+            let parent_node = owner.render_tree.get(parent).expect("the parent stays");
+            assert_eq!(
+                (
+                    parent_node.needs_layout(),
+                    parent_node.needs_compositing_bits_update(),
+                    owner.scheduler.has_layout_queued(parent),
+                    wakes.load(std::sync::atomic::Ordering::Relaxed),
+                ),
+                (has_parent, has_parent, has_parent, 1),
+                "{name}: the parent's marks, its queue entry and the wake"
+            );
+            if !has_parent {
+                assert_eq!(owner.dirty_node_count(), 0, "{name}: no mark is left");
+            }
+            owner
+                .layout_pass()
+                .run_layout()
+                .expect("the parent lays out");
+        }
     }
 }

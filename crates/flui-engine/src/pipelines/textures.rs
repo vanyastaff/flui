@@ -8,6 +8,8 @@
 //! bind-group layouts sit on `PipelineSet` for split-borrow
 //! replay flushes.
 
+use std::borrow::Cow;
+
 use rustc_hash::FxHashMap;
 
 use flui_painting::paint::BlendMode;
@@ -19,10 +21,7 @@ use crate::device::{
     samples::{PassDepth, Samples, StrokeDepth},
 };
 use crate::pipelines::{
-    unit_quad::{
-        ModuleQuadSpec, QuadPipelineSpec, create_unit_quad_pipeline,
-        create_unit_quad_pipeline_from_module, create_unit_quad_pipeline_with_targets,
-    },
+    unit_quad::{QuadPipelineSpec, blended_target, create_unit_quad_pipeline},
     variants::blend_state_for,
 };
 
@@ -49,8 +48,6 @@ pub(crate) struct TextureLayouts<'a> {
 pub(crate) struct TextureCompositePipelines {
     composite_layout: wgpu::PipelineLayout,
     composite_cache: FxHashMap<(BlendMode, Samples, StrokeDepth), wgpu::RenderPipeline>,
-    /// The instanced texture shader, kept to build the four-sample base pair.
-    texture_shader: wgpu::ShaderModule,
     filtered_layout: Option<wgpu::PipelineLayout>,
     filtered_composite_cache: FxHashMap<BlendMode, wgpu::RenderPipeline>,
     image_isolation: Option<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
@@ -73,11 +70,6 @@ impl TextureCompositePipelines {
                 Some(clip_table_layout),
             ],
             immediate_size: 0,
-        });
-
-        let texture_shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Instanced Texture Shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::shaders::TEXTURE_INSTANCED.into()),
         });
 
         let image_filter_layout = crate::record::image_source::layout(device);
@@ -103,7 +95,6 @@ impl TextureCompositePipelines {
             Self {
                 composite_layout,
                 composite_cache: FxHashMap::default(),
-                texture_shader: texture_shader_module,
                 filtered_layout,
                 filtered_composite_cache: FxHashMap::default(),
                 image_isolation: None,
@@ -130,14 +121,7 @@ impl TextureCompositePipelines {
         samples: Samples,
         depth: PassDepth,
     ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
-        instanced_texture_pair(
-            gpu,
-            surface_format,
-            &self.composite_layout,
-            &self.texture_shader,
-            samples,
-            depth,
-        )
+        instanced_texture_pair(gpu, surface_format, &self.composite_layout, samples, depth)
     }
 
     pub(crate) fn ensure_composite(
@@ -152,23 +136,21 @@ impl TextureCompositePipelines {
             return;
         }
         let layout = &self.composite_layout;
-        let shader = &self.texture_shader;
         let depth = PassDepth::passthrough(stroke_depth);
         self.composite_cache
             .entry((mode, samples, stroke_depth))
             .or_insert_with(|| {
-                create_instanced_texture_pipeline_from_module(
+                create_instanced_texture_pipeline(
                     gpu,
                     surface_format,
                     layout,
-                    shader,
+                    crate::shaders::TEXTURE_INSTANCED,
                     "Texture Composite Pipeline",
-                    TextureSourceAlpha::Premultiplied {
-                        blend: blend_state_for(mode).expect(
+                    TextureSourceAlpha::Premultiplied(
+                        blend_state_for(mode).expect(
                             "BUG: an image draw with an advanced mode composites through an isolated layer",
                         ),
-                        replaces_destination: !mode.keeps_destination_under_transparent_source(),
-                    },
+                    ),
                     samples,
                     depth,
                 )
@@ -208,26 +190,25 @@ impl TextureCompositePipelines {
         self.filtered_composite_cache
             .entry(mode)
             .or_insert_with(|| {
-                let source = TextureSourceAlpha::Premultiplied {
-                    blend: blend_state_for(mode).expect(
+                let source = TextureSourceAlpha::Premultiplied(
+                    blend_state_for(mode).expect(
                         "BUG: a filtered image with an advanced mode composites through an isolated layer",
                     ),
-                    replaces_destination: !mode.keeps_destination_under_transparent_source(),
-                };
+                );
                 create_unit_quad_pipeline(
                     gpu,
-                    surface_format,
                     layout_ref,
-                    &QuadPipelineSpec {
+                    &blended_target(surface_format, source.blend()),
+                    QuadPipelineSpec {
                         shader_label: "Filtered decoded image",
                         pipeline_label: "Filtered decoded image",
-                        shader_source: crate::shaders::TEXTURE_FILTERED,
+                        shader_source: Cow::Borrowed(crate::shaders::TEXTURE_FILTERED),
+                        vertex_entry: "vs_main",
                         instance_layout: crate::record::instancing::TextureInstance::layout(),
-                        blend: source.blend(),
                         constants: source.constants(),
                     },
                     Samples::One,
-                    PassDepth::None,
+                    None,
                 )
             })
     }
@@ -253,7 +234,6 @@ impl TextureCompositePipelines {
     pub(crate) fn absorb(&mut self, other: Self) {
         let Self {
             composite_layout: _,
-            texture_shader: _,
             composite_cache,
             filtered_layout,
             filtered_composite_cache,
@@ -383,26 +363,24 @@ fn create_image_isolation_pair(
         bind_group_layouts: &bind_group_layouts[..if filtered { 4 } else { 3 }],
         immediate_size: 0,
     });
-    let targets = crate::pipelines::variants::isolation_targets(surface_format);
-    let pipeline = create_unit_quad_pipeline_with_targets(
+    let pipeline = create_unit_quad_pipeline(
         gpu,
         &layout,
-        &QuadPipelineSpec {
+        &crate::pipelines::variants::isolation_targets(surface_format),
+        QuadPipelineSpec {
             shader_label: "Image isolation shader",
             pipeline_label: "Image isolation pipeline",
-            shader_source: if filtered {
+            shader_source: Cow::Borrowed(if filtered {
                 crate::shaders::TEXTURE_FILTERED_ISOLATION
             } else {
                 crate::shaders::TEXTURE_ISOLATION
-            },
+            }),
+            vertex_entry: "vs_isolation",
             instance_layout: crate::record::instancing::TextureInstance::layout(),
-            blend: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
             constants: &[("premultiplied_source", 1.0)],
         },
-        &targets,
-        "vs_isolation",
         Samples::One,
-        PassDepth::None,
+        None,
     );
     (mapping, pipeline)
 }
@@ -411,44 +389,27 @@ fn create_image_isolation_pair(
 /// texels carry straight or premultiplied alpha.
 const PREMULTIPLIED_SOURCE_OVERRIDE: &str = "premultiplied_source";
 
-/// Overridable WGSL constant telling `texture_instanced.wgsl` that the blend
-/// mode replaces the destination under a transparent source so transparent
-/// texels must not be discarded.
-const REPLACES_DESTINATION_OVERRIDE: &str = "replaces_destination";
-
-/// Pairs a texture pipeline's `BlendState` with the shader override constants
-/// required for clip coverage and transparent-texel handling to agree.
+/// The alpha a texture pipeline's source texels carry, with the blend state and the shader
+/// constant that have to agree with it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum TextureSourceAlpha {
     Straight,
-    Premultiplied {
-        blend: wgpu::BlendState,
-        replaces_destination: bool,
-    },
+    /// Premultiplied texels, blended this way.
+    Premultiplied(wgpu::BlendState),
 }
 
 impl TextureSourceAlpha {
     const fn blend(self) -> wgpu::BlendState {
         match self {
             Self::Straight => wgpu::BlendState::ALPHA_BLENDING,
-            Self::Premultiplied { blend, .. } => blend,
+            Self::Premultiplied(blend) => blend,
         }
     }
 
     const fn constants(self) -> &'static [(&'static str, f64)] {
         match self {
             Self::Straight => &[],
-            Self::Premultiplied {
-                replaces_destination: false,
-                ..
-            } => &[(PREMULTIPLIED_SOURCE_OVERRIDE, 1.0)],
-            Self::Premultiplied {
-                replaces_destination: true,
-                ..
-            } => &[
-                (PREMULTIPLIED_SOURCE_OVERRIDE, 1.0),
-                (REPLACES_DESTINATION_OVERRIDE, 1.0),
-            ],
+            Self::Premultiplied(_) => &[(PREMULTIPLIED_SOURCE_OVERRIDE, 1.0)],
         }
     }
 }
@@ -459,30 +420,26 @@ fn instanced_texture_pair(
     gpu: PipelineDevice<'_>,
     surface_format: wgpu::TextureFormat,
     layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
     samples: Samples,
     depth: PassDepth,
 ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
-    let straight = create_instanced_texture_pipeline_from_module(
+    let straight = create_instanced_texture_pipeline(
         gpu,
         surface_format,
         layout,
-        shader,
+        crate::shaders::TEXTURE_INSTANCED,
         "Instanced Texture Pipeline",
         TextureSourceAlpha::Straight,
         samples,
         depth,
     );
-    let premultiplied = create_instanced_texture_pipeline_from_module(
+    let premultiplied = create_instanced_texture_pipeline(
         gpu,
         surface_format,
         layout,
-        shader,
+        crate::shaders::TEXTURE_INSTANCED,
         "Instanced Texture Premultiplied Pipeline",
-        TextureSourceAlpha::Premultiplied {
-            blend: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-            replaces_destination: false,
-        },
+        TextureSourceAlpha::Premultiplied(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         samples,
         depth,
     );
@@ -491,44 +448,42 @@ fn instanced_texture_pair(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "internal texture pipeline builder taking format, layout, module, source alpha, sample count and pass depth"
+    reason = "internal texture pipeline builder taking format, layout, source text, source alpha, sample count and pass depth"
 )]
-pub(crate) fn create_instanced_texture_pipeline_from_module(
+pub(crate) fn create_instanced_texture_pipeline(
     gpu: PipelineDevice<'_>,
     surface_format: wgpu::TextureFormat,
     layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
+    shader_source: &'static str,
     pipeline_label: &str,
     source: TextureSourceAlpha,
     samples: Samples,
     depth: PassDepth,
 ) -> wgpu::RenderPipeline {
-    create_unit_quad_pipeline_from_module(
+    create_unit_quad_pipeline(
         gpu,
-        surface_format,
         layout,
-        source.blend(),
-        ModuleQuadSpec {
-            shader,
+        &blended_target(surface_format, source.blend()),
+        QuadPipelineSpec {
+            shader_label: pipeline_label,
             pipeline_label,
+            shader_source: Cow::Borrowed(shader_source),
             vertex_entry: "vs_main",
             instance_layout: crate::record::instancing::TextureInstance::layout(),
             constants: source.constants(),
         },
         samples,
-        depth,
+        depth.state(),
     )
 }
 
 #[cfg(test)]
 pub(crate) fn premultiplied_source_override_matches_the_shader() {
-    for name in [PREMULTIPLIED_SOURCE_OVERRIDE, REPLACES_DESTINATION_OVERRIDE] {
-        let declaration = format!("override {name}:");
-        assert!(
-            crate::shaders::TEXTURE_INSTANCED.contains(&declaration),
-            "no `{declaration}` in the instanced texture shader"
-        );
-    }
+    let declaration = format!("override {PREMULTIPLIED_SOURCE_OVERRIDE}:");
+    assert!(
+        crate::shaders::TEXTURE_INSTANCED.contains(&declaration),
+        "no `{declaration}` in the instanced texture shader"
+    );
 }
 
 #[cfg(all(test, feature = "testing"))]
@@ -536,7 +491,7 @@ mod tests {
     use flui_painting::paint::BlendMode;
 
     use crate::device::{
-        pipeline_device::PipelineDevice,
+        pipeline_device::PipelineSource,
         samples::{Samples, StrokeDepth},
     };
     use crate::replay::pipeline_set::PipelineSet;
@@ -545,7 +500,7 @@ mod tests {
     fn texture_composite_caches_non_src_over_and_reuses_src_over_base() {
         let device = crate::tests::support::noop_device();
         let mut set = PipelineSet::new(
-            PipelineDevice::uncached(&device),
+            PipelineSource::default().ahead(&device),
             wgpu::TextureFormat::Rgba8Unorm,
         );
 
@@ -638,7 +593,11 @@ mod tests {
             assert_eq!(set.take_pipeline_builds(), 0);
         }
 
-        let on_frame = PipelineSet::on_frame(&device, None, wgpu::TextureFormat::Rgba8Unorm);
+        let on_frame = PipelineSet::on_frame(
+            &device,
+            &PipelineSource::default(),
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
         // The first set of a device that isolates and filters (ADR-0456 §3).
         assert_eq!(on_frame.take_pipeline_builds(), 24);
     }

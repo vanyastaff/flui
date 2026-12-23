@@ -108,6 +108,8 @@ pub(crate) struct AppBundle {
     pub(crate) declared: bool,
     /// The icon `flui.toml` names (`[app] icon`), read and checked.
     pub(crate) icon: Option<crate::build::app_icon::AppIcon>,
+    /// The menu sections a Linux desktop lists it under (`[linux] categories`).
+    pub(crate) categories: crate::build::linux_categories::Categories,
 }
 
 impl AppBundle {
@@ -126,6 +128,7 @@ impl AppBundle {
             build: None,
             declared: false,
             icon: None,
+            categories: crate::build::linux_categories::Categories::default(),
         }
     }
 
@@ -143,6 +146,7 @@ impl AppBundle {
             build: app.build,
             declared: true,
             icon: None,
+            categories: crate::build::linux_categories::Categories::default(),
         }
     }
 

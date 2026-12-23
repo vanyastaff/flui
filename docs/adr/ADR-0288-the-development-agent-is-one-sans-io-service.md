@@ -93,7 +93,7 @@ let mut session = service.accept(now)?;      // Refused::Full | Refused::Stopped
 session.receive(&bytes, now);                // what the connection read
 session.peer_closed();                       // its input ended
 session.poll(now, &waker);                   // run what it holds; waker woken when more
-while let Some(line) = session.transmit() { /* write it */ }
+while let Some(frame) = session.transmit() { /* write it */ }
 session.next_deadline();                     // poll again by then, woken or not
 session.status();                            // Open | Closing (linger) | Closed
 ```

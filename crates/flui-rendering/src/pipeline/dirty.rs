@@ -120,8 +120,7 @@ impl DirtySet {
         self.index.reindex(self.vec.iter().map(|n| n.id));
     }
 
-    /// Drains the vector, clearing the index with it.
-    /// Gives back the room a burst of marks grew (a mount marks every node),
+    /// Gives back the room a burst of marks grew (every row of a table at once),
     /// keeping the entries still queued. A queue otherwise keeps its room, so
     /// a later frame of the same size does not grow it again; the owner calls
     /// this when the system asks for memory back.
@@ -137,6 +136,7 @@ impl DirtySet {
             + self.index.capacity() * std::mem::size_of::<u32>()
     }
 
+    /// Drains the vector, clearing the index with it.
     pub fn drain(&mut self) -> std::vec::Drain<'_, DirtyNode> {
         self.index.remove_all(self.vec.iter().map(|n| n.id));
         self.vec.drain(..)

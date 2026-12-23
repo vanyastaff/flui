@@ -286,7 +286,7 @@ pub(crate) fn subtree_cleanup_withdraws_all_selected_handles_before_user_code() 
             .mark_needs_paint()
             .expect("outside subtree stays attached");
         if let Some(token) = token {
-            owner.adopt_render_child(parent, root);
+            flui_rendering::testing::append_child(&mut owner, parent, root);
             owner
                 .attach_render_subtrees(token)
                 .expect("same subtree, fresh intervals");
@@ -593,14 +593,6 @@ static_assertions::assert_not_impl_any!(
 // Reparent = remove + insert (no dedicated API in this codebase)
 // ────────────────────────────────────────────────────────────────────────
 
-// ────────────────────────────────────────────────────────────────────────
-// Sliver-protocol coverage: no insertion path called `attach` for a Sliver
-// child before this fix. `insert_child_render_object` was hard-coded to
-// `BoxProtocol`. This test exercises the fixed call site: the new
-// `insert_sliver_child_render_object` (the Sliver-protocol counterpart of
-// `insert_child_render_object`).
-// ────────────────────────────────────────────────────────────────────────
-
 /// Paint must not change geometry: a layout mark made while painting is
 /// asserted against in debug builds and otherwise applies next frame.
 pub(crate) fn a_layout_mark_during_paint_is_diagnosed() {
@@ -660,7 +652,7 @@ pub(crate) fn a_relocated_subtree_takes_its_new_depth() {
     let token = owner
         .detach_render_subtrees(&[moved])
         .expect("attached subtree");
-    owner.adopt_render_child(deep, moved);
+    flui_rendering::testing::append_child(&mut owner, deep, moved);
     owner
         .attach_render_subtrees(token)
         .expect("same subtree, new position");

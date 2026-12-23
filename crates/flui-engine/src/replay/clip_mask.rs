@@ -353,7 +353,6 @@ impl MembershipKind {
 pub(crate) struct ClipMaskPipeline {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
-    shader: wgpu::ShaderModule,
     // Rect-only, curves (with rectangles), general (including paths).
     // Bounded by geometry kind, never by tape contents or sample count.
     pipelines: [std::cell::OnceCell<wgpu::RenderPipeline>; 3],
@@ -448,8 +447,7 @@ pub(crate) fn membership_work(
 }
 
 impl ClipMaskPipeline {
-    pub(crate) fn new(gpu: crate::device::pipeline_device::PipelineDevice<'_>) -> Self {
-        let device = gpu.device();
+    pub(crate) fn new(device: &wgpu::Device) -> Self {
         let uniform_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -482,14 +480,9 @@ impl ClipMaskPipeline {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Clip Mask Membership"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(crate::shaders::CLIP_MASK)),
-        });
         Self {
             layout,
             pipeline_layout,
-            shader,
             pipelines: std::array::from_fn(|_| std::cell::OnceCell::new()),
         }
     }
@@ -514,7 +507,6 @@ impl ClipMaskPipeline {
             // What `new` built, the same objects in both.
             layout: _,
             pipeline_layout: _,
-            shader: _,
         } = other;
         for (mine, theirs) in self.pipelines.iter().zip(pipelines) {
             if let Some(built) = theirs.into_inner() {
@@ -528,17 +520,18 @@ impl ClipMaskPipeline {
         gpu: crate::device::pipeline_device::PipelineDevice<'_>,
         kind: MembershipKind,
     ) -> wgpu::RenderPipeline {
+        let shader = gpu.shader_module("Clip Mask Membership", crate::shaders::CLIP_MASK);
         gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Clip Mask Resolve"),
             layout: Some(&self.pipeline_layout),
             vertex: wgpu::VertexState {
-                module: &self.shader,
+                module: &shader,
                 entry_point: Some("vs_main"),
                 buffers: &[],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
-                module: &self.shader,
+                module: &shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: wgpu::TextureFormat::R8Unorm,
@@ -876,7 +869,7 @@ mod tests {
     }
 
     /// The samples of one mask pixel that pass every node and how many were
-    /// taken, evaluated as `shaders/clip_mask.wgsl` evaluates them, in `f32`.
+    /// taken, by the membership rules of `shaders/clip_mask.wgsl` in `f32`.
     fn shader_coverage(nodes: &[MaskNode], mapping: &MaskMapping, px: u32, py: u32) -> (u32, u32) {
         let samples = if nodes.iter().all(|n| n.meta[2] == 1) {
             1

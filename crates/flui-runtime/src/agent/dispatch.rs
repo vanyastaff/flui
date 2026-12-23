@@ -26,12 +26,12 @@
 )]
 
 use std::collections::BTreeMap;
-use std::marker::PhantomData;
 use std::task::Waker;
 use std::time::Duration;
 
 use flui_protocol::method::{
     Addressed, EventsSubscribe, EventsUnsubscribe, Method, SessionHolds, WindowList, WindowMethod,
+    WindowRenderedScreenshot, WindowScreenshot,
 };
 use flui_protocol::{
     act::Effect, act::EffectKind, envelope::RequestId, error::ErrorCode, error::ErrorObject,
@@ -46,6 +46,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use web_time::Instant;
 
+use super::payload::{Answered, Payloads, capture};
 use super::process_events::{Cursor, ProcessEvents};
 use super::registry::{Lookup, Registry};
 use super::service::Shared;
@@ -60,7 +61,7 @@ pub(super) fn serves(shared: &Shared, method: &MethodRow) -> bool {
     if method.served_by != ServedBy::Agent {
         return false;
     }
-    if method.name == flui_protocol::method::WindowScreenshot::NAME {
+    if method.name == WindowScreenshot::NAME {
         return shared.serves_window_screenshot;
     }
     APPS_OWN.contains(&method.name) || crate::ui_runtime::window_answers(method.name)
@@ -132,7 +133,7 @@ pub(super) struct Running {
 
 enum Work {
     /// Answered when it started.
-    Done(Option<Result<Value, ErrorObject>>),
+    Done(Option<Result<Answered, ErrorObject>>),
     /// A window method, waiting for the conversation's lease on the window and then for the
     /// window's answer.
     Window(Box<dyn WindowAnswer>),
@@ -146,13 +147,16 @@ impl Running {
     pub(super) fn poll(
         &mut self,
         leases: &mut Leases,
+        payloads: &mut Payloads,
         now: Instant,
         waker: &Waker,
-    ) -> Option<Result<Value, ErrorObject>> {
+    ) -> Option<Result<Answered, ErrorObject>> {
         let answered = match &mut self.work {
             Work::Done(outcome) => outcome.take(),
-            Work::Window(answer) => answer.poll(leases, waker),
-            Work::Holds(asked) => asked.poll(leases, waker),
+            Work::Window(answer) => answer.poll(leases, payloads, waker),
+            Work::Holds(asked) => asked
+                .poll(leases, waker)
+                .map(|holds| holds.map(Answered::from)),
         };
         if answered.is_some() {
             return answered;
@@ -272,7 +276,7 @@ struct Routed {
 impl Routed {
     fn done(outcome: Result<Value, ErrorObject>) -> Self {
         Self {
-            work: Work::Done(Some(outcome)),
+            work: Work::Done(Some(outcome.map(Answered::from))),
             holds_for: Duration::ZERO,
             window: None,
             repeats: true,
@@ -319,7 +323,13 @@ fn window_route(
     macro_rules! routes {
         ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
             match method.name {
-                $($name => ask::<flui_protocol::method::$ty>(shared, role, leases, params),)+
+                WindowScreenshot::NAME => {
+                    ask::<WindowScreenshot>(shared, role, leases, params, capture)
+                }
+                WindowRenderedScreenshot::NAME => {
+                    ask::<WindowRenderedScreenshot>(shared, role, leases, params, capture)
+                }
+                $($name => ask::<flui_protocol::method::$ty>(shared, role, leases, params, plain::<flui_protocol::method::$ty>),)+
                 _ => Routed::done(Err(not_supported(method))),
             }
         };
@@ -334,6 +344,7 @@ fn ask<M: WindowMethod>(
     role: ClientRole,
     leases: &mut Leases,
     params: Value,
+    finish: Finish<M>,
 ) -> Routed
 where
     M::Params: DeserializeOwned,
@@ -361,7 +372,7 @@ where
             window: window.id(),
             params: Some(params),
             answer: None,
-            _method: PhantomData,
+            finish,
         })),
         holds_for,
         window: Some(window.id()),
@@ -375,8 +386,16 @@ trait WindowAnswer: Send {
     fn is_sent(&self) -> bool;
 
     /// The answer once the owner gave it, registering `waker` while it has not.
-    fn poll(&mut self, leases: &mut Leases, waker: &Waker) -> Option<Result<Value, ErrorObject>>;
+    fn poll(
+        &mut self,
+        leases: &mut Leases,
+        payloads: &mut Payloads,
+        waker: &Waker,
+    ) -> Option<Result<Answered, ErrorObject>>;
 }
+
+/// How a window method's output becomes the answer the conversation writes.
+type Finish<M> = fn(<M as Method>::Output, &mut Payloads) -> Result<Answered, ErrorObject>;
 
 /// A window method asked through the conversation's lease: its parameters until the lease is
 /// open, then its answer.
@@ -384,7 +403,8 @@ struct Leased<M: WindowMethod> {
     window: WindowId,
     params: Option<M::Params>,
     answer: Option<AgentAnswer<M::Output>>,
-    _method: PhantomData<fn() -> M>,
+    /// What its output becomes as the conversation writes it.
+    finish: Finish<M>,
 }
 
 impl<M: WindowMethod> WindowAnswer for Leased<M>
@@ -395,7 +415,12 @@ where
         self.answer.is_some()
     }
 
-    fn poll(&mut self, leases: &mut Leases, waker: &Waker) -> Option<Result<Value, ErrorObject>> {
+    fn poll(
+        &mut self,
+        leases: &mut Leases,
+        payloads: &mut Payloads,
+        waker: &Waker,
+    ) -> Option<Result<Answered, ErrorObject>> {
         if self.answer.is_none() {
             let lease = match leases.ready(self.window, waker)? {
                 Ok(lease) => lease,
@@ -414,7 +439,7 @@ where
         // Registered before the answer is looked at, so one sent in between still wakes.
         answer.register(waker);
         let outcome = answer.try_take()?;
-        Some(outcome.and_then(encode::<M>))
+        Some(outcome.and_then(|output| (self.finish)(output, payloads)))
     }
 }
 
@@ -534,6 +559,14 @@ where
             format!("{}'s answer did not serialize", M::NAME),
         )
     })
+}
+
+/// `M`'s output with nothing following it.
+fn plain<M: Method>(output: M::Output, _: &mut Payloads) -> Result<Answered, ErrorObject>
+where
+    M::Output: Serialize,
+{
+    encode::<M>(output).map(Answered::from)
 }
 
 /// Parse `M`'s parameters, run `body`, and write its output.

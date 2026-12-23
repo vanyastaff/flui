@@ -35,9 +35,6 @@ pub(crate) const NATIVE_DIR: &str = "native";
 /// The evidence directory.
 pub(crate) const EVIDENCE_DIR: &str = "evidence";
 
-/// The index of the native recordings, inside their directory.
-const NATIVE_INDEX: &str = "index.json";
-
 /// The most native streams a trace may hold: a backend opens a handful.
 pub const MAX_NATIVE_STREAMS: usize = 256;
 
@@ -318,7 +315,7 @@ impl Trace {
             return Ok(Vec::new());
         }
         let dir = self.dir.join(NATIVE_DIR);
-        let index_path = dir.join(NATIVE_INDEX);
+        let index_path = dir.join(native::INDEX_FILE);
         if fs::symlink_metadata(&index_path).is_err() {
             return Err(Error::unreadable(
                 &index_path,

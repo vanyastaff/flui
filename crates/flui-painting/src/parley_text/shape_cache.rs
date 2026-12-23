@@ -10,7 +10,7 @@
 //! line; the width, the alignment and the line limit are therefore part of the
 //! key, and a paragraph laid out at another width is not found here: the
 //! painter that laid it out breaks its own shaping into lines again instead
-//! (`TextContext::relayout_measured`), as Skia does, or keeps its lines where
+//! (`TextContext::relayout`), as Skia does, or keeps its lines where
 //! the width moves none (`stable_widths`). The entry
 //! also keeps the paragraph its first painter built for the display list, which
 //! the later painters share.
@@ -44,7 +44,6 @@ use smallvec::SmallVec;
 use super::shape::{ParagraphLayout, ParagraphSpec, ShapedSpan, SpanBrush};
 use crate::display_list::ShapedParagraph;
 use crate::styling::Color;
-use crate::text_layout::TextLayoutResult;
 use crate::typography::{TextAlign, TextStyle};
 
 /// How many laid-out paragraphs a context keeps. A table of 3000 orders of
@@ -106,6 +105,11 @@ pub(super) struct Shaping {
     /// The colour each paint run paints with, by the run's index in its
     /// glyph runs' [`SpanBrush`], as the spans gave them.
     pub(super) run_colors: Box<[Option<Color>]>,
+    /// The narrowest and widest width of the text: `(min, max)`, with every soft
+    /// break taken and with none.
+    pub(super) content_widths: (f64, f64),
+    /// Whether a cluster moves the pen back, once a breaking has asked.
+    pub(super) steps_back: Option<bool>,
 }
 
 /// A shaping the cache keeps, with the paragraph it was first painted as.
@@ -557,7 +561,6 @@ struct Entry {
     key: ShapeKey,
     /// Laid out and validated; its layout is shared.
     paragraph: ParagraphLayout,
-    metrics: TextLayoutResult,
     /// [`held_bytes`] of the paragraph and the key's bytes.
     bytes: usize,
 }
@@ -617,7 +620,7 @@ impl Default for ShapeCache {
 }
 
 impl ShapeCache {
-    /// The paragraph `spec` names, laid out at `generation`, with its metrics;
+    /// The paragraph `spec` names, laid out at `generation`;
     /// or what [`offer`](Self::offer) needs to keep it once it is laid out.
     /// A generation other than the entries' drops them all first: a face
     /// registered since may shape the same text differently.
@@ -625,13 +628,13 @@ impl ShapeCache {
         &mut self,
         generation: u64,
         spec: &ParagraphSpec<'_>,
-    ) -> Result<(ParagraphLayout, TextLayoutResult), Miss> {
+    ) -> Result<ParagraphLayout, Miss> {
         self.retire_older_than(generation);
         let hash = spec_hash(spec);
         let miss = Miss { hash };
         match self.entries.get_mut(&hash) {
             Some(entry) if entry.key.matches(spec, &entry.paragraph.shaping.text) => {
-                Ok((entry.paragraph.share(), entry.metrics.clone()))
+                Ok(entry.paragraph.share())
             }
             _ => Err(miss),
         }
@@ -646,7 +649,6 @@ impl ShapeCache {
         miss: Miss,
         spec: &ParagraphSpec<'_>,
         paragraph: &mut ParagraphLayout,
-        metrics: &TextLayoutResult,
         spare: &mut Option<Layout<SpanBrush>>,
     ) {
         if self.bounds.entries == 0 || self.bounds.seen == 0 {
@@ -683,7 +685,6 @@ impl ShapeCache {
             Entry {
                 key,
                 paragraph: paragraph.share(),
-                metrics: metrics.clone(),
                 bytes,
             },
         );

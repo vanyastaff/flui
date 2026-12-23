@@ -112,7 +112,8 @@ pub use snapshot::{
     serialize_layer_subtree, serialize_layer_tree, snapshot_subtree, snapshot_tree,
 };
 pub use tree::{
-    RenderLabelRegistry, TreeNode, box_node, box_node_boxed, sliver_node, sliver_node_boxed,
+    RenderLabelRegistry, TreeNode, append_child, box_node, box_node_boxed, sliver_node,
+    sliver_node_boxed,
 };
 
 // Harness self-tests belong in integration tests, not lib unit tests: a lib

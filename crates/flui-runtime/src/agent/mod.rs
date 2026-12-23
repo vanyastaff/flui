@@ -67,6 +67,7 @@
 //! the app is ending, so a later driver's hello is answered `shutting_down`.
 
 mod dispatch;
+mod payload;
 mod process_events;
 mod registry;
 mod service;

@@ -2,6 +2,7 @@
 //! [`SceneVersion`] its [`SceneOwner`] changes by typed patches (ADR-0304).
 
 mod background;
+mod bounds;
 mod content;
 mod footprint;
 mod from_tree;

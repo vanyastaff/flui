@@ -92,7 +92,8 @@ impl StableWidths {
 /// Breaks `layout`, laid out at `before`, into lines at `width`, as
 /// `Layout::break_all_lines` does, and finds how far the width can go on the
 /// same way with the lines as they are. `em` is the paragraph's font size, the
-/// scale it looks at.
+/// scale it looks at, and `steps_back` whether a cluster of it moves the pen back
+/// ([`steps_back`]).
 ///
 /// The width Parley keeps of the layout and of each line is then the last one
 /// tried. Its alignment alone reads them, and `align_allocated_lines`, the one
@@ -102,6 +103,7 @@ pub(super) fn break_lines(
     before: StableWidths,
     width: f32,
     em: f32,
+    steps_back: bool,
 ) -> StableWidths {
     let step = width - before.current;
     let search = Search {
@@ -121,11 +123,8 @@ pub(super) fn break_lines(
         };
     // The farthest width known to break every line so far as `width` does, or
     // `None` once one is known to move before the drag's next width.
-    let mut bound = (step.abs() <= reach && !steps_back(layout)).then_some(if grows {
-        width + reach
-    } else {
-        0.0
-    });
+    let mut bound =
+        (step.abs() <= reach && !steps_back).then_some(if grows { width + reach } else { 0.0 });
     let mut breaker = LineBreaker {
         lines: layout.break_lines(),
         line_start: BreakerState::default(),
@@ -160,7 +159,7 @@ pub(super) fn break_lines(
 
 /// Whether a cluster of `layout` moves the pen back: one spaced closer than it
 /// is wide.
-fn steps_back(layout: &Layout<SpanBrush>) -> bool {
+pub(super) fn steps_back(layout: &Layout<SpanBrush>) -> bool {
     layout
         .lines()
         .flat_map(|line| line.runs())

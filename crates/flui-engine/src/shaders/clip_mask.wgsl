@@ -37,57 +37,127 @@ fn node_point_idx(idx: u32, root: vec2<f32>) -> vec2<f32> {
     let m = nodes[idx].inverse;
     return vec2<f32>(m.x*root.x + m.z*root.y, m.y*root.x + m.w*root.y) + nodes[idx].translation.xy;
 }
-fn path_contains_idx(idx: u32, p: vec2<f32>) -> bool {
+// A rectangle, rounded rectangle or rounded superellipse, read from its node
+// before its samples: a load from the `nodes` array at an index the shader computes
+// is slow on some devices, and 64 samples would repeat it.
+struct Shape {
+    lo: vec2<f32>,
+    hi: vec2<f32>,
+    // For each corner (top left, top right, bottom right, bottom left): the
+    // centre of its curve and one over its radii, zero for a square corner,
+    // which leaves no point past the curve.
+    center_x: vec4<f32>,
+    center_y: vec4<f32>,
+    per_x: vec4<f32>,
+    per_y: vec4<f32>,
+    superellipse: bool,
+};
+fn load_shape(i: u32) -> Shape {
+    let bounds = nodes[i].bounds;
+    let radii_x = nodes[i].radii_x;
+    let radii_y = nodes[i].radii_y;
+    let lo = bounds.xy;
+    let hi = lo + bounds.zw;
+    let kind = nodes[i].flags.x;
+    let curved = (radii_x > vec4<f32>(0.0)) & (radii_y > vec4<f32>(0.0)) & vec4<bool>(kind != 0u);
+    let one = vec4<f32>(1.0);
+    return Shape(
+        lo,
+        hi,
+        vec4<f32>(lo.x, hi.x, hi.x, lo.x) - radii_x * TOWARDS_X,
+        vec4<f32>(lo.y, lo.y, hi.y, hi.y) - radii_y * TOWARDS_Y,
+        select(vec4<f32>(0.0), one / select(one, radii_x, curved), curved),
+        select(vec4<f32>(0.0), one / select(one, radii_y, curved), curved),
+        kind == 2u,
+    );
+}
+// The way from the middle of a box to each of its corners.
+const TOWARDS_X = vec4<f32>(-1.0, 1.0, 1.0, -1.0);
+const TOWARDS_Y = vec4<f32>(-1.0, -1.0, 1.0, 1.0);
+// Whether a point lies past the curve of a corner, `x` and `y` being how far
+// it lies past the centre of each corner's curve, towards the corner.
+fn past_a_curve(shape: Shape, x: vec4<f32>, y: vec4<f32>) -> bool {
+    let qx = max(x, vec4<f32>(0.0)) * shape.per_x;
+    let qy = max(y, vec4<f32>(0.0)) * shape.per_y;
+    let x2 = qx * qx;
+    let y2 = qy * qy;
+    let norm = select(x2 + y2, x2 * x2 + y2 * y2, shape.superellipse);
+    // Both distances are positive in a corner's zone alone.
+    return any((norm > vec4<f32>(1.0)) & (qx > vec4<f32>(0.0)) & (qy > vec4<f32>(0.0)));
+}
+fn shape_contains(shape: Shape, p: vec2<f32>) -> bool {
+    if (any(p < shape.lo) || any(p >= shape.hi)) { return false; }
+    if (!HAS_CURVES) { return true; }
+    let x = (vec4<f32>(p.x) - shape.center_x) * TOWARDS_X;
+    let y = (vec4<f32>(p.y) - shape.center_y) * TOWARDS_Y;
+    return !past_a_curve(shape, x, y);
+}
+const OUTSIDE = 0u;
+const INSIDE = 1u;
+const ACROSS = 2u;
+// Where the points of the box around `p` lie, `reach` its half extents. Every
+// shape is convex, so a box whose far corner is inside a curve is inside it,
+// and one whose near corner is past the curve is past it.
+fn place_box(shape: Shape, p: vec2<f32>, reach: vec2<f32>) -> u32 {
+    if (any(p + reach < shape.lo) || any(p - reach >= shape.hi)) { return OUTSIDE; }
+    var inside = all(p - reach >= shape.lo) && all(p + reach < shape.hi);
+    if (HAS_CURVES) {
+        let x = (vec4<f32>(p.x) - shape.center_x) * TOWARDS_X;
+        let y = (vec4<f32>(p.y) - shape.center_y) * TOWARDS_Y;
+        if (past_a_curve(shape, x - reach.x, y - reach.y)) { return OUTSIDE; }
+        inside = inside && !past_a_curve(shape, x + reach.x, y + reach.y);
+    }
+    return select(ACROSS, INSIDE, inside);
+}
+fn path_contains(range: vec2<u32>, even_odd: bool, p: vec2<f32>) -> bool {
     // Admission bounds payloads by 2^20 and attachments by 2^14. Two
     // affine mappings then bound p below 2^64; cross products below 2^88,
     // so finite payloads cannot overflow this membership arithmetic.
-    let range = nodes[idx].path_range;
     var winding = 0i;
-    var parity = false;
     for (var i = 0u; i < range.y; i += 1u) {
-        let e = edges[range.x + i];
-        let up = e.y <= p.y && e.w > p.y;
-        let down = e.w <= p.y && e.y > p.y;
-        if (up || down) {
-            let cross = (e.z - e.x) * (p.y - e.y) - (p.x - e.x) * (e.w - e.y);
-            if ((up && cross > 0.0) || (down && cross < 0.0)) {
-                parity = !parity;
-                winding += select(-1i, 1i, up);
-            }
-        }
+        winding += edge_winding(edges[range.x + i], p);
     }
-    return select(winding != 0i, parity, nodes[idx].flags.w == 1u);
+    return winding_contains(even_odd, winding);
 }
-fn shape_contains_idx(idx: u32, p: vec2<f32>) -> bool {
-    let bounds = nodes[idx].bounds;
-    let lo = bounds.xy;
-    let hi = lo + bounds.zw;
-    if (any(p < lo) || any(p >= hi)) { return false; }
-    let kind = nodes[idx].flags.x;
-    if (!HAS_CURVES || kind == 0u) { return true; }
-    let radii_x = nodes[idx].radii_x;
-    let radii_y = nodes[idx].radii_y;
-    // Evaluate each corner zone: asymmetric radii may extend past the midpoint.
-    for (var corner = 0u; corner < 4u; corner += 1u) {
-        let right = corner == 1u || corner == 2u;
-        let bottom = corner >= 2u;
-        let radius = vec2<f32>(radii_x[corner], radii_y[corner]);
-        if (any(radius <= vec2<f32>(0.0))) { continue; }
-        let center = vec2<f32>(select(lo.x+radius.x, hi.x-radius.x, right), select(lo.y+radius.y, hi.y-radius.y, bottom));
-        let delta = vec2<f32>(select(center.x-p.x, p.x-center.x, right), select(center.y-p.y, p.y-center.y, bottom));
-        if (all(delta > vec2<f32>(0.0))) {
-            let q = delta / radius;
-            let q2 = q*q;
-            if (select(q2.x+q2.y, dot(q2,q2), kind == 2u) > 1.0) { return false; }
-        }
-    }
-    return true;
+// What an edge adds to the winding number of `p`: a ray along +x meets an
+// edge whose `y` grows (1) or falls (-1). Its interval of `y` is half open, so
+// a vertex counts once and a level edge never.
+fn edge_winding(e: vec4<f32>, p: vec2<f32>) -> i32 {
+    let grows = e.y <= p.y && e.w > p.y;
+    let falls = e.w <= p.y && e.y > p.y;
+    if (!grows && !falls) { return 0i; }
+    let cross = (e.z - e.x) * (p.y - e.y) - (p.x - e.x) * (e.w - e.y);
+    if (grows) { return select(0i, 1i, cross > 0.0); }
+    return select(0i, -1i, cross < 0.0);
 }
-fn is_active(lo: u32, hi: u32, idx: u32) -> bool {
-    if (idx < 32u) {
-        return (lo & (1u << idx)) != 0u;
-    }
-    return (hi & (1u << (idx - 32u))) != 0u;
+fn winding_contains(even_odd: bool, winding: i32) -> bool {
+    return select(winding != 0i, (winding & 1i) != 0i, even_odd);
+}
+// Whether an edge meets the box around `p`, `reach` its half extents.
+fn edge_crosses(e: vec4<f32>, p: vec2<f32>, reach: vec2<f32>) -> bool {
+    if (any(max(e.xy, e.zw) < p - reach) || any(min(e.xy, e.zw) > p + reach)) { return false; }
+    let d = e.zw - e.xy;
+    let side = d.x * (p.y - e.y) - (p.x - e.x) * d.y;
+    return abs(side) <= abs(d.x) * reach.y + abs(d.y) * reach.x;
+}
+// The step from one sample to the next in the space of a node, along a row of
+// the grid (xy) and along a column (zw).
+fn sample_step(idx: u32) -> vec4<f32> {
+    let m = nodes[idx].inverse;
+    let r = mapping.attachment_to_root * 0.125;
+    return vec4<f32>(m.x*r.x + m.z*r.y, m.y*r.x + m.w*r.y, m.x*r.z + m.z*r.w, m.y*r.z + m.w*r.w);
+}
+fn has_bit(bits: vec2<u32>, idx: u32) -> bool {
+    return (select(bits.y, bits.x, idx < 32u) & (1u << (idx & 31u))) != 0u;
+}
+fn bit(idx: u32) -> vec2<u32> {
+    let bit = 1u << (idx & 31u);
+    return select(vec2<u32>(0u, bit), vec2<u32>(bit, 0u), idx < 32u);
+}
+fn count_bits(word: u32) -> u32 {
+    let pairs = word - ((word >> 1u) & 0x55555555u);
+    let nibbles = (pairs & 0x33333333u) + ((pairs >> 2u) & 0x33333333u);
+    return (((nibbles + (nibbles >> 4u)) & 0x0f0f0f0fu) * 0x01010101u) >> 24u;
 }
 @fragment fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) f32 {
     let pixel = floor(position.xy);
@@ -100,149 +170,87 @@ fn is_active(lo: u32, hi: u32, idx: u32) -> bool {
         return 1.0;
     }
     let center = root_point(pixel + vec2<f32>(0.5));
+    let root_terms = abs(mapping.attachment_to_root.xy) * (position.x + abs(mapping.translation.z))
+        + abs(mapping.attachment_to_root.zw) * (position.y + abs(mapping.translation.w))
+        + abs(mapping.translation.xy);
     let node_count = mapping.extent_counts.z;
-    let samples = mapping.extent_counts.w;
-    let all_hard = samples <= 1u;
+    let all_hard = mapping.extent_counts.w <= 1u;
 
-    // Pre-pass: classify each node against this pixel's 8x8 sample box.
-    // Pixels strictly outside (or inside a subtracted node) return 0.0
-    // immediately; strictly satisfied nodes are omitted from the sample loop.
-    var active_lo = 0u;
-    var active_hi = 0u;
-    var active_count = 0u;
-    var single_idx = 0u;
-
+    // Each node against the box of the pixel's samples, its own space's. A
+    // pixel wholly outside one (or inside a subtracted one) is 0 at once, and
+    // one whose edge misses the box leaves the samples as they are.
+    var across = vec2<u32>(0u);
     for (var i = 0u; i < node_count; i += 1u) {
         let flags = nodes[i].flags;
         let subtract = flags.y == 1u;
+        let p = node_point_idx(i, center);
         let hard = all_hard || flags.z != 0u;
-        let kind = flags.x;
-        let pc = node_point_idx(i, center);
-
-        var b_min = pc;
-        var b_max = pc;
-        if (!hard) {
-            // Evaluate all four corners of the 8x8 sample grid directly
-            // rather than extrapolating finite differences (which can cancel
-            // at large root translations near the 2^20 admission bound).
-            let c0 = node_point_idx(i, root_point(pixel + vec2<f32>(0.0625, 0.0625)));
-            let c1 = node_point_idx(i, root_point(pixel + vec2<f32>(0.9375, 0.0625)));
-            let c2 = node_point_idx(i, root_point(pixel + vec2<f32>(0.0625, 0.9375)));
-            let c3 = node_point_idx(i, root_point(pixel + vec2<f32>(0.9375, 0.9375)));
-            let m = nodes[i].inverse;
-            let corner_mag = max(max(abs(c0), abs(c1)), max(abs(c2), abs(c3)));
-            let xform_mag = abs(m.xy) * abs(center.x) + abs(m.zw) * abs(center.y) + abs(nodes[i].translation.xy);
-            let eps = max(vec2<f32>(1e-4), (corner_mag + xform_mag) * 1e-4);
-            b_min = min(min(c0, c1), min(c2, c3)) - eps;
-            b_max = max(max(c0, c1), max(c2, c3)) + eps;
-        }
-
-        if (HAS_PATHS && kind == 3u) {
+        // The outer samples lie 3.5 steps from the centre, where a hard node
+        // is asked. The box is widened by 64 units in the last place of the
+        // terms its points are added up from, several times what they round by.
+        let step = abs(sample_step(i));
+        let m = abs(nodes[i].inverse);
+        let terms = m.xy * root_terms.x + m.zw * root_terms.y + abs(nodes[i].translation.xy);
+        let reach = 3.5 * (step.xy + step.zw) + terms * (1.0 / 262144.0);
+        var place = ACROSS;
+        if (HAS_PATHS && flags.x == 3u) {
             let range = nodes[i].path_range;
             var winding = 0i;
-            var parity = false;
             var crosses = false;
             for (var k = 0u; k < range.y; k += 1u) {
                 let e = edges[range.x + k];
-                if (!hard) {
-                    let e_min = min(e.xy, e.zw);
-                    let e_max = max(e.xy, e.zw);
-                    if (all(e_max >= b_min) && all(e_min <= b_max)) {
-                        let d = e.zw - e.xy;
-                        let p_lo = vec2<f32>(select(b_min.x, b_max.x, d.y > 0.0), select(b_min.y, b_max.y, d.x < 0.0));
-                        let p_hi = vec2<f32>(select(b_max.x, b_min.x, d.y > 0.0), select(b_max.y, b_min.y, d.x < 0.0));
-                        let s_lo = d.x * (p_lo.y - e.y) - (p_lo.x - e.x) * d.y;
-                        let s_hi = d.x * (p_hi.y - e.y) - (p_hi.x - e.x) * d.y;
-                        if (s_lo <= 0.0 && s_hi >= 0.0) {
-                            crosses = true;
-                            break;
-                        }
-                    }
+                if (!hard && edge_crosses(e, p, reach)) {
+                    crosses = true;
+                    break;
                 }
-                let up = e.y <= pc.y && e.w > pc.y;
-                let down = e.w <= pc.y && e.y > pc.y;
-                if (up || down) {
-                    let cross = (e.z - e.x) * (pc.y - e.y) - (pc.x - e.x) * (e.w - e.y);
-                    if ((up && cross > 0.0) || (down && cross < 0.0)) {
-                        parity = !parity;
-                        winding += select(-1i, 1i, up);
-                    }
-                }
+                winding += edge_winding(e, p);
             }
             if (!crosses) {
-                let hit = select(winding != 0i, parity, flags.w == 1u);
-                if (!select(hit, !hit, subtract)) { return 0.0; }
-                continue;
+                place = select(OUTSIDE, INSIDE, winding_contains(flags.w == 1u, winding));
             }
         } else {
+            let shape = load_shape(i);
             if (hard) {
-                let hit = shape_contains_idx(i, pc);
-                if (!select(hit, !hit, subtract)) { return 0.0; }
-                continue;
-            }
-            let bounds = nodes[i].bounds;
-            let lo = bounds.xy;
-            let hi = lo + bounds.zw;
-            if (any(b_max < lo) || any(b_min >= hi)) {
-                if (!subtract) { return 0.0; }
-                continue;
-            }
-            if (all(b_min >= lo) && all(b_max < hi)) {
-                if (!HAS_CURVES || kind == 0u) {
-                    if (subtract) { return 0.0; }
-                    continue;
-                }
-                let rx = nodes[i].radii_x;
-                let ry = nodes[i].radii_y;
-                let clear_x = b_min.x >= lo.x + max(rx.x, rx.w) && b_max.x <= hi.x - max(rx.y, rx.z);
-                let clear_y = b_min.y >= lo.y + max(ry.x, ry.y) && b_max.y <= hi.y - max(ry.z, ry.w);
-                if (clear_x || clear_y) {
-                    if (subtract) { return 0.0; }
-                    continue;
-                }
-            }
-        }
-
-        active_count += 1u;
-        single_idx = i;
-        if (i < 32u) {
-            active_lo |= (1u << i);
-        } else {
-            active_hi |= (1u << (i - 32u));
-        }
-    }
-
-    if (active_count == 0u) {
-        return 1.0;
-    }
-
-    // Unified 8x8 sample loop: single path-membership call site keeps HLSL/FXC
-    // compile time bounded while iterating only active boundary nodes.
-    let start_i = select(0u, single_idx, active_count == 1u);
-    let end_i = select(node_count, single_idx + 1u, active_count == 1u);
-    var covered = 0u;
-    for (var s = 0u; s < samples; s += 1u) {
-        let sx = s & 7u;
-        let sy = s >> 3u;
-        let sample = root_point(pixel + (vec2<f32>(f32(sx), f32(sy)) + vec2<f32>(0.5)) / 8.0);
-        var inside = true;
-        for (var i = start_i; i < end_i; i += 1u) {
-            if (active_count > 1u && !is_active(active_lo, active_hi, i)) {
-                continue;
-            }
-            let local = node_point_idx(i, sample);
-            var hit = false;
-            if (HAS_PATHS && nodes[i].flags.x == 3u) {
-                hit = path_contains_idx(i, local);
+                place = select(OUTSIDE, INSIDE, shape_contains(shape, p));
             } else {
-                hit = shape_contains_idx(i, local);
-            }
-            if (!select(hit, !hit, nodes[i].flags.y == 1u)) {
-                inside = false;
-                break;
+                place = place_box(shape, p, reach);
             }
         }
-        covered += select(0u, 1u, inside);
+        if (place == ACROSS) {
+            across |= bit(i);
+        } else if ((place == INSIDE) == subtract) {
+            return 0.0;
+        }
     }
-    return f32(covered) / f32(samples);
+    if (all(across == vec2<u32>(0u))) { return 1.0; }
+
+    // The samples every node passes, a bit each: one node after the other, so
+    // that a node is read ahead of its samples and not at each.
+    var passed = vec2<u32>(0xffffffffu);
+    for (var i = 0u; i < node_count; i += 1u) {
+        if (!has_bit(across, i)) { continue; }
+        let flags = nodes[i].flags;
+        let subtract = flags.y == 1u;
+        let p = node_point_idx(i, center);
+        let step = sample_step(i);
+        var missed = vec2<u32>(0u);
+        if (HAS_PATHS && flags.x == 3u) {
+            let range = nodes[i].path_range.xy;
+            let even_odd = flags.w == 1u;
+            for (var s = 0u; s < mapping.extent_counts.w; s += 1u) {
+                if (!has_bit(passed, s)) { continue; }
+                let at = vec2<f32>(vec2<u32>(s & 7u, s >> 3u)) - 3.5;
+                if (path_contains(range, even_odd, p + at.x * step.xy + at.y * step.zw) == subtract) { missed |= bit(s); }
+            }
+        } else {
+            let shape = load_shape(i);
+            for (var s = 0u; s < mapping.extent_counts.w; s += 1u) {
+                let at = vec2<f32>(vec2<u32>(s & 7u, s >> 3u)) - 3.5;
+                if (shape_contains(shape, p + at.x * step.xy + at.y * step.zw) == subtract) { missed |= bit(s); }
+            }
+        }
+        passed &= ~missed;
+        if (all(passed == vec2<u32>(0u))) { return 0.0; }
+    }
+    return f32(count_bits(passed.x) + count_bits(passed.y)) / 64.0;
 }

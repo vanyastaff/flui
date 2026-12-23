@@ -609,47 +609,52 @@ pub(crate) mod wheel {
     //! AppKit's wheel step. An `NSEvent`'s `scrollingDeltaX` and
     //! `scrollingDeltaY` move the content, in points when the device reports
     //! `hasPreciseScrollingDeltas` (a trackpad, a precise mouse) and in lines
-    //! otherwise; they go through the one wheel rule, and a step it refuses is
-    //! zero in its unit.
+    //! otherwise; they go through the one wheel rule.
 
     #![forbid(unsafe_code)]
 
-    use flui_platform::input::pointer::{ScrollDelta, ScrollPrecision, ScrollUnit};
+    use flui_platform::input::pointer::{ScrollDelta, ScrollPhase, ScrollPrecision, ScrollUnit};
 
     use crate::input::scroll::{WheelAmount, wheel_step};
 
-    /// The step and precision of a scroll event whose deltas are
-    /// `scrolling_delta_x` and `scrolling_delta_y`, precise or not.
+    /// The step and precision of a scroll event in `phase` whose deltas are
+    /// `scrolling_delta_x` and `scrolling_delta_y`, precise or not; `None` for
+    /// a wheel's step that is not finite.
     pub(crate) fn step(
+        phase: Option<ScrollPhase>,
         precise: bool,
         scrolling_delta_x: f64,
         scrolling_delta_y: f64,
-    ) -> (ScrollDelta, ScrollPrecision) {
+    ) -> Option<(ScrollDelta, ScrollPrecision)> {
         let (unit, precision) = if precise {
             (ScrollUnit::Pixels, ScrollPrecision::Precise)
         } else {
             (ScrollUnit::Lines, ScrollPrecision::Notched)
         };
         let delta = wheel_step(
+            phase,
             unit,
             WheelAmount::content(scrolling_delta_x),
             WheelAmount::content(scrolling_delta_y),
-        )
-        .unwrap_or_else(|_| ScrollDelta::zero(unit));
-        (delta, precision)
+        )?;
+        Some((delta, precision))
     }
 
     /// The step of a UIKit discrete scroll (a mouse wheel's notches), which
-    /// the pan recognizer reports as a translation in points.
+    /// the pan recognizer reports as a translation in points. A translation that
+    /// did not change, as when UIKit's was not finite, turned no notch.
     #[cfg(any(target_os = "ios", test))]
-    pub(crate) fn notched_points(dx: f64, dy: f64) -> (ScrollDelta, ScrollPrecision) {
+    pub(crate) fn notched_points(dx: f64, dy: f64) -> Option<(ScrollDelta, ScrollPrecision)> {
+        if dx == 0.0 && dy == 0.0 {
+            return None;
+        }
         let delta = wheel_step(
+            None,
             ScrollUnit::Pixels,
             WheelAmount::content(dx),
             WheelAmount::content(dy),
-        )
-        .unwrap_or_else(|_| ScrollDelta::zero(ScrollUnit::Pixels));
-        (delta, ScrollPrecision::Notched)
+        )?;
+        Some((delta, ScrollPrecision::Notched))
     }
 }
 
@@ -1520,10 +1525,12 @@ pub(crate) mod indirect {
         #[test]
         fn a_wheel_notch_reads_as_notched_points_and_a_trackpad_as_precise() {
             use flui_platform::input::pointer::{ScrollPrecision, ScrollUnit};
-            let (notch, precision) = crate::input::apple::wheel::notched_points(0.0, 12.0);
+            let (notch, precision) =
+                crate::input::apple::wheel::notched_points(0.0, 12.0).expect("a finite step");
             assert_eq!(precision, ScrollPrecision::Notched);
             assert_eq!(notch.unit(), ScrollUnit::Pixels);
-            let (_, precision) = crate::input::apple::wheel::step(true, 0.0, 12.0);
+            let (_, precision) =
+                crate::input::apple::wheel::step(None, true, 0.0, 12.0).expect("a finite step");
             assert_eq!(precision, ScrollPrecision::Precise);
         }
 
@@ -1866,7 +1873,7 @@ pub(crate) mod macos {
         //! the native finger/momentum phase and delta precision; fingers resting
         //! before it are a touchpad hold (`resting`).
 
-        use std::num::{NonZeroU8, NonZeroU64};
+        use std::num::NonZeroU8;
         use std::time::Duration;
 
         use flui_platform::EventTime;
@@ -1875,8 +1882,8 @@ pub(crate) mod macos {
         };
         use flui_platform::input::pointer::{
             MotionAcceleration, MotionDelta, PanZoomEvent, PenTool, PointerButton, PointerButtons,
-            PointerEvent, PointerId, PointerKind, PointerPosition, PointerRole, PointerSource,
-            ScrollEvent, ScrollInversion, ScrollPhase, SmartZoomEvent,
+            PointerEvent, PointerKind, PointerPosition, ScrollInversion, ScrollPhase,
+            SmartZoomEvent,
         };
         use objc2_app_kit::{
             NSEvent, NSEventModifierFlags, NSEventPhase, NSEventSubtype, NSEventType,
@@ -1886,12 +1893,13 @@ pub(crate) mod macos {
 
         use crate::input::apple::resting::FingerPhase;
         use crate::input::apple::tablet::{PointingDeviceKind, ProximityChange, TabletState};
+        use crate::input::primary_mouse_info;
 
         use crate::input::assembly::{
-            ClockChoice, ContactRegistry, DecodeError, GestureComponent, GestureDelta,
-            GesturePhase, GestureReading, NativeCancel, NativeClock, NativeContact, NativeReading,
-            NativeSurface, NativeTime, RawSensors, ReadingAction, ReadingTime, ScrollPhases,
-            ScrollReading, decode,
+            ClockChoice, ContactRegistry, ContactScroll, DecodeError, GestureComponent,
+            GestureDelta, GesturePhase, GestureReading, NativeCancel, NativeClock, NativeContact,
+            NativeReading, NativeSurface, NativeTime, RawPoint, RawSensors, ReadingAction,
+            ReadingTime, ScrollPhases, ScrollReading, decode,
         };
         use flui_platform::PlatformInput;
 
@@ -2182,7 +2190,7 @@ pub(crate) mod macos {
                     let pointer = self
                         .contacts
                         .pointer(NativeSurface::default(), None, GESTURE)
-                        .unwrap_or_else(mouse_info);
+                        .unwrap_or_else(primary_mouse_info);
                     return vec![PlatformInput::Pointer(PointerEvent::SmartZoom(
                         SmartZoomEvent::new(pointer, time, position).with_modifiers(modifiers),
                     ))];
@@ -2243,32 +2251,6 @@ pub(crate) mod macos {
                 y: f64,
                 modifiers: Modifiers,
             ) -> Vec<PlatformInput> {
-                let Ok(position) =
-                    PointerPosition::try_new(flui_foundation::geometry::Point::new(x, y))
-                else {
-                    return Vec::new();
-                };
-                let pointer = self
-                    .contacts
-                    .pointer(NativeSurface::default(), None, MOUSE)
-                    .unwrap_or_else(mouse_info);
-                let precise = event.hasPreciseScrollingDeltas();
-                let (delta, precision) = crate::input::apple::wheel::step(
-                    precise,
-                    event.scrollingDeltaX(),
-                    event.scrollingDeltaY(),
-                );
-                // The deltas are already in content terms; natural scrolling
-                // is AppKit's own reversal of the device's direction.
-                let inversion = if event.isDirectionInvertedFromDevice() {
-                    ScrollInversion::InvertedFromDevice
-                } else {
-                    ScrollInversion::FromDevice
-                };
-                let mut scroll = ScrollEvent::new(pointer, time, position, delta)
-                    .with_modifiers(modifiers)
-                    .with_precision(precision)
-                    .with_inversion(inversion);
                 let (phase, momentum) = (event.phase(), event.momentumPhase());
                 // Fingers that come to rest begin a hold, which stops a fling
                 // in progress as the platform's own momentum would stop.
@@ -2301,17 +2283,41 @@ pub(crate) mod macos {
                 if step.consumed {
                     return out;
                 }
-                match scroll_phase(&mut self.scrolling, phase, momentum, precise) {
-                    Some(phase) => scroll = scroll.with_phase(phase),
-                    // A phased event the grammar declines (a cancel of a
-                    // gesture that never began) moved nothing: it is no wheel
-                    // tick either.
-                    None if phase != NSEventPhase::None || momentum != NSEventPhase::None => {
-                        return out;
-                    }
-                    None => {}
+                let precise = event.hasPreciseScrollingDeltas();
+                let owned = scroll_phase(&mut self.scrolling, phase, momentum, precise);
+                // A phased event the grammar declines (a cancel of a gesture
+                // that never began) moved nothing: it is no wheel tick either.
+                let phased = phase != NSEventPhase::None || momentum != NSEventPhase::None;
+                if owned.is_none() && phased {
+                    return out;
                 }
-                out.push(PlatformInput::Pointer(PointerEvent::Scroll(scroll)));
+                let Some((delta, precision)) = crate::input::apple::wheel::step(
+                    owned,
+                    precise,
+                    event.scrollingDeltaX(),
+                    event.scrollingDeltaY(),
+                ) else {
+                    return out;
+                };
+                // The deltas are already in content terms; natural scrolling
+                // is AppKit's own reversal of the device's direction.
+                let inversion = if event.isDirectionInvertedFromDevice() {
+                    ScrollInversion::InvertedFromDevice
+                } else {
+                    ScrollInversion::FromDevice
+                };
+                out.extend(self.contacts.scroll(&ContactScroll {
+                    surface: NativeSurface::default(),
+                    device: None,
+                    contact: MOUSE,
+                    position: Some(RawPoint { x, y }),
+                    phase: owned,
+                    delta,
+                    precision,
+                    inversion,
+                    time,
+                    modifiers,
+                }));
                 out
             }
 
@@ -2383,11 +2389,6 @@ pub(crate) mod macos {
             } else {
                 None
             }
-        }
-
-        fn mouse_info() -> PointerSource {
-            PointerSource::new(PointerId::new(NonZeroU64::MIN), PointerKind::Mouse)
-                .with_role(PointerRole::Primary)
         }
 
         fn mouse_button(number: isize) -> Option<PointerButton> {
@@ -3190,13 +3191,13 @@ pub(crate) mod ios {
         reason = "a gesture recognizer's state is read through an Objective-C message, which has no safe wrapper"
     )]
 
-    use std::num::NonZeroU64;
     use std::time::Duration;
 
     use flui_platform::EventTime;
+    use flui_platform::input::keyboard::Modifiers;
     use flui_platform::input::pointer::{
-        MotionAcceleration, MotionDelta, PenOrientation, PenTool, PointerButton, PointerEvent,
-        PointerId, PointerKind, PointerPosition, PointerRole, PointerSource, ScrollEvent,
+        MotionAcceleration, MotionDelta, PenOrientation, PenTool, PointerButton, PointerKind,
+        ScrollInversion,
     };
     use objc2::{MainThreadMarker, msg_send, sel};
     use objc2_foundation::NSObjectProtocol;
@@ -3208,10 +3209,10 @@ pub(crate) mod ios {
 
     use crate::input::apple::indirect::IndirectGestures;
     use crate::input::assembly::{
-        ClockChoice, ContactRegistry, DecodeError, GestureComponent, GestureDelta, GesturePhase,
-        GestureReading, MoveBatch, NativeCancel, NativeClock, NativeContact, NativeReading,
-        NativeSurface, NativeTime, PenAngles, RawSensors, ReadingAction, ReadingTime, ScrollPhases,
-        ScrollReading, decode,
+        ClockChoice, ContactRegistry, ContactScroll, DecodeError, GestureComponent, GestureDelta,
+        GesturePhase, GestureReading, MoveBatch, NativeCancel, NativeClock, NativeContact,
+        NativeReading, NativeSurface, NativeTime, PenAngles, RawPoint, RawSensors, ReadingAction,
+        ReadingTime, ScrollPhases, ScrollReading, decode,
     };
     use crate::owner::apple::ios::{TouchPhase, TrackpadGesture, ViewTouches};
     use flui_platform::PlatformInput;
@@ -3541,9 +3542,12 @@ pub(crate) mod ios {
                 }
                 None
             };
-            let Ok(position) =
-                PointerPosition::try_new(flui_foundation::geometry::Point::new(x, y))
-            else {
+            let step = if precise {
+                crate::input::apple::wheel::step(owned, true, dx, dy)
+            } else {
+                crate::input::apple::wheel::notched_points(dx, dy)
+            };
+            let Some((delta, precision)) = step else {
                 return Vec::new();
             };
             let time = self
@@ -3551,24 +3555,19 @@ pub(crate) mod ios {
                 .clock()
                 .stamp(reading_time, ClockChoice::Coarse)
                 .unwrap_or_else(|| EventTime::from_nanos(crate::input::event_timestamp_ns()));
-            let pointer = self
-                .contacts
-                .pointer(NativeSurface::default(), None, CURSOR)
-                .unwrap_or_else(|| {
-                    PointerSource::new(PointerId::new(NonZeroU64::MIN), PointerKind::Mouse)
-                        .with_role(PointerRole::Primary)
-                });
-            let (delta, precision) = if precise {
-                crate::input::apple::wheel::step(true, dx, dy)
-            } else {
-                crate::input::apple::wheel::notched_points(dx, dy)
-            };
-            let scroll = ScrollEvent::new(pointer, time, position, delta).with_precision(precision);
-            let scroll = match owned {
-                Some(owned) => scroll.with_phase(owned),
-                None => scroll,
-            };
-            vec![PlatformInput::Pointer(PointerEvent::Scroll(scroll))]
+            let scroll = self.contacts.scroll(&ContactScroll {
+                surface: NativeSurface::default(),
+                device: None,
+                contact: CURSOR,
+                position: Some(RawPoint { x, y }),
+                phase: owned,
+                delta,
+                precision,
+                inversion: ScrollInversion::Unknown,
+                time,
+                modifiers: Modifiers::NONE,
+            });
+            scroll.into_iter().collect()
         }
 
         pub(crate) fn convert(

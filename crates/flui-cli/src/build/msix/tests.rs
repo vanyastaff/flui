@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use super::Signing;
 use super::identity::{Architecture, identity_name, package_version};
 use super::logo::{project_logo_dir, read_logos};
-use super::manifest::{Extensions, ManifestFacts, appx_manifest};
+use super::manifest::{Extensions, ManifestFacts, appx_manifest, oldest_build};
 use super::publisher::Publisher;
 use super::signing::{CERTIFICATE_PASSWORD_ENV, Signer, SigningKey, Thumbprint};
 use super::tools::{Packager, ToolSearch};
@@ -46,6 +46,7 @@ fn manifest(identity: &Identity, shown_name: &str, declarations: &Declarations) 
         identity,
         shown_name,
         executable: "notes.exe",
+        oldest_build: oldest_build(0),
         extensions: &Extensions::try_new(declarations).expect("the extensions"),
     })
 }
@@ -476,6 +477,7 @@ fn a_protocol_name_is_at_most_2048_characters() {
         identity: &identity(None),
         shown_name: "Notes",
         executable: "notes.exe",
+        oldest_build: oldest_build(0),
         extensions: &longest,
     });
     assert!(
@@ -1015,6 +1017,53 @@ fn makemsix_on_path_packs_the_layout() {
     .expect("a plan");
     let package = retrying_busy(|| published.package(&executable)).expect("the package");
     assert_eq!(package.signing, Signing::Unsigned);
+}
+
+/// Windows refuses to install a package on a release below the `MinVersion`
+/// its manifest states: the floor `[platforms.windows]` asks for, or the
+/// first release that installs MSIX packages where that is newer.
+#[cfg(unix)]
+#[test]
+fn a_package_installs_from_the_windows_floor_the_project_asks_for() {
+    let bin = tempfile::tempdir().expect("a temporary directory");
+    stand_in(bin.path(), "makemsix", &packing_body("-p"));
+    for (min, oldest, tested) in [
+        ("", 17763, 26100),
+        ("[platforms.windows]\nmin = 17134\n", 17763, 26100),
+        ("[platforms.windows]\nmin = 22621\n", 22621, 26100),
+        ("[platforms.windows]\nmin = 28000\n", 28000, 28000),
+    ] {
+        let project_dir = tempfile::tempdir().expect("a temporary directory");
+        let executable = project_dir.path().join("notes.exe");
+        std::fs::write(&executable, b"MZ").expect("the executable");
+        let output = tempfile::tempdir().expect("a temporary directory");
+        let plan = Plan::try_new(
+            declared(&project(project_dir.path(), min), false, &|_| None),
+            &Declarations::default(),
+            output.path(),
+            &search_in(false, bin.path()),
+        )
+        .expect("a plan");
+        retrying_busy(|| plan.package(&executable)).expect("the package");
+        let manifest = output.path().join("msix/layout/AppxManifest.xml");
+        let manifest = std::fs::read_to_string(manifest).expect("the manifest");
+        let states = format!("MinVersion=\"10.0.{oldest}.0\" MaxVersionTested=\"10.0.{tested}.0\"");
+        assert!(manifest.contains(&states), "{min}\n{manifest}");
+    }
+    for (min, refusal) in [(9600, "below FLUI's floor"), (65536, "is above 65535")] {
+        let project_dir = tempfile::tempdir().expect("a temporary directory");
+        let table = format!("[platforms.windows]\nmin = {min}\n");
+        let refused = DeclaredPackage::try_new(
+            &project(project_dir.path(), &table),
+            Profile::Debug,
+            "x86_64-pc-windows-msvc",
+            false,
+            &|_| None,
+        )
+        .expect_err("refused before the build")
+        .to_string();
+        assert!(refused.contains(refusal), "{min}: {refused}");
+    }
 }
 
 /// An executable whose name is not UTF-8 is refused before anything is

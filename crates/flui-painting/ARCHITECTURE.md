@@ -153,10 +153,13 @@ sizing authority. Standalone `layout`, intrinsics, `dry_size` and `dry_baseline`
 also accept `&mut TextContext`, using fixed sizing unless the painter has an
 override (decision 14). `layout` shapes the paragraph once on Parley
 (`TextContext::shape`: a `ParagraphSpec` with prepared numeric span sizes,
-width, `max_lines` and ellipsis), reads size and baselines from the
-`ParagraphLayout`'s `metrics()`, and turns the same layout into the
-`ShapedParagraph` it paints (`ParagraphLayout::to_shaped`). Intrinsic widths
-come from a second shape without truncation (`content_widths`, decision 9).
+width, `max_lines` and ellipsis) and reads size and baselines from the
+`ParagraphLayout`'s `metrics()`, which are read off the lines once a breaking.
+The `ShapedParagraph` it paints is collected from the same layout by the first
+painting (`ParagraphLayout::painted`), so a paragraph that is measured and never
+drawn collects no glyph. Intrinsic widths come from the same shaping, or from a
+second one without truncation where an ellipsis replaced the text
+(`content_widths`, decision 9).
 Merged/scaled span styles and the root default are prepared once per uncached
 measurement. A committed layout reuses that owned typography for its intrinsic
 and ellipsis shapes; height and dry probes use the same preparation path.
@@ -201,15 +204,22 @@ them (`parley_text/stable_widths.rs`). Each breaking in Parley starts a
 reshaper of its own, which reads the face again at the first edge the font
 kerns across, so the breaking that moves the lines also finds how far the
 width can go on the same way before they move again. In that range left-aligned
-text of a left-to-right paragraph keeps its lines and its `ShapedParagraph`,
-the same `Arc`: that painting is as wide as its lines and not as the box. Text
-its alignment places by the box is broken once more for each box, since Parley
+text of a left-to-right paragraph keeps its lines, their heights and baselines, its
+intrinsic widths and its `ShapedParagraph`, the same `Arc`: only the width of its box
+changes, and the painting is as wide as its lines and not as the box.
+`TextPainter::layout` answers such a width from its cache before it prepares a span, and
+asks the heap for nothing under a fixed or linear text sizing; under an exact one the
+sizes the answer stands on are pinned in the attempt that asks (decision 14). Text its
+alignment places by the box is broken once more for each box, since Parley
 aligns lines only as a breaking ends. Text with a letter spaced back by more
 than its own width, or wider than its box, has no such range while a line of it
-wraps, since the length of its line does not tell where the line ends.
+wraps, since the length of its line does not tell where the line ends. Whether a
+letter is spaced back is walked once a shaping, and at each breaking where a span sets
+its letters or words closer than the font does, since a line edge shapes the letters
+beside it on their own.
 `text_rewrap_contract` holds how often a dragged paragraph is broken in each
-case, that a left-aligned one keeps its painting, and that every one lays out at
-every width what a fresh one does.
+case, that a left-aligned one keeps its painting and costs no allocation in the range
+found, and that every one lays out at every width what a fresh one does.
 
 `TextPainter::paint` records `DrawOp::Paragraph { paragraph, offset, color }`
 with the very `Arc<ShapedParagraph>` its cache holds (ADR-0065, ADR-0416 §4):
@@ -622,9 +632,10 @@ tests load them.
 
 ### 9. Intrinsic width probes skip `max_lines` truncation, floor at ellipsis
 
-**Choice:** [`TextPainter`](src/text_painter/measure.rs) min/max intrinsic width probes
-(`layout()` cache fill and the uncached getters) shape with
-`LineOverflow::IgnoreForWidthIntrinsic`, so `max_lines` truncation does not reach
+**Choice:** [`TextPainter`](src/text_painter/measure.rs) min/max intrinsic widths are measured
+with no `max_lines` truncation: `layout()` takes them from the shaping it commits, and shapes
+once more with `LineOverflow::IgnoreForWidthIntrinsic` only where an ellipsis replaced the text;
+the uncached getters always shape so, and `max_lines` truncation does not reach
 `TextContext::shape`. When `max_lines` and a non-empty ellipsis are both set, the
 probe then floors at the shaped ellipsis width (`ellipsis_width_floor`) — truncating
 layouts may commit an ellipsis-only buffer once the text prefix is exhausted. Committed

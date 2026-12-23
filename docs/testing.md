@@ -1845,9 +1845,13 @@ Pull-request CI validates at run time on Linux only, and
 plan does not read PR labels. The other
 environments run every night on main, on GitHub's hosted runners, in
 `nightly-platforms.yml`: on `windows-latest` and `macos-latest`,
-`cargo nextest run -p flui-native` (Win32, AppKit; default features, then all) and the GPU readbacks on
-Direct3D 12 (WARP, the runner has no GPU) and on Metal, and the test of the reader of an
-image's code ranges (`cargo nextest run -p flui-hot-reload --lib -E 'test(/code_range/)'`); on those two, on a
+`cargo nextest run -p flui-native` (Win32, AppKit; default features, then all) and the test of
+the reader of an image's code ranges
+(`cargo nextest run -p flui-hot-reload --lib -E 'test(/code_range/)'`), and in jobs of their
+own the GPU readbacks on Metal and on Direct3D 12. A hosted Windows runner has no GPU, so WARP
+draws the latter under nextest's `warp` profile, which runs them beside each other and gives each
+its time; a Windows machine without a GPU does the same by hand
+(`cargo nextest run --profile warp`). On those two systems, on a
 booted iOS Simulator and on an x86_64 Android emulator under KVM, the counter
 scenario `an_agent_presses_the_counter_on_a_live_device` (`flui-cli`'s
 `tests/cli_live_agent.rs`), which `FLUI_CLI_LIVE_DEVICE` points at a device
@@ -1870,7 +1874,16 @@ there (`a_release_bundle_runs_on_a_device_with_16_kb_pages` in `tests/cli_live_p
 `flui-cli`, which `FLUI_CLI_LIVE_BUNDLE` points at a device and `BUNDLETOOL_JAR` at Google's tool). Its
 `ios-archive` job builds an unsigned `.ipa` of the counter on a Mac and reads back with Apple's tools
 what App Store Connect checks first (`an_ios_release_is_archived_with_what_app_store_connect_reads`,
-under `FLUI_CLI_LIVE_IPA=1`). A red run on main keeps the "Store packages are red on main" issue open.
+under `FLUI_CLI_LIVE_IPA=1`). Its `linux-packages` job builds an AppImage and a Flatpak of the
+counter, starts the first as a file and the second from `flatpak install`, and presses Increment in
+both by the keyboard, on an Xvfb with openbox
+(`a_linux_release_runs_as_an_appimage_and_as_a_flatpak`, under `FLUI_CLI_LIVE_LINUX=1`). Its `msix`
+job signs an MSIX package of the counter with a certificate it makes and trusts, installs it, starts
+it from its Start entry and presses Increment by UI Automation
+(`a_windows_release_installs_from_its_package`, under `FLUI_CLI_LIVE_MSIX=1` and
+`FLUI_TEST_VISIBLE_DESKTOP=1`, since Windows starts a packaged application on the user's desktop; it
+needs an administrator, for the certificate). A red run on
+main keeps the "Store packages are red on main" issue open.
 
 `WGPU_BACKEND=vulkan|gl|metal|dx12`
 is read by every engine test instance; `test` runs it

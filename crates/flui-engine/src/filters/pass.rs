@@ -1,8 +1,6 @@
 //! Shared pipeline builders, clamped samplers, and single-source pass encoding
 //! for vertex-less fullscreen `BlendState::REPLACE` filter passes.
 
-use std::borrow::Cow;
-
 use crate::{
     device::{encoder::FrameEncoder, pipeline_device::PipelineDevice},
     graph::PassTarget,
@@ -117,10 +115,7 @@ pub(crate) fn create_fullscreen_replace_pipeline(
         bind_group_layouts: spec.bind_group_layouts,
         immediate_size: 0,
     });
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(spec.label),
-        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(spec.wgsl)),
-    });
+    let shader = gpu.shader_module(spec.label, spec.wgsl);
     create_fullscreen_replace_pipeline_from_module(
         gpu,
         &pipeline_layout,
@@ -197,12 +192,12 @@ mod tests {
     #[cfg(feature = "testing")]
     #[test]
     fn pipeline_set_shares_clamped_filter_samplers() {
-        use crate::device::pipeline_device::PipelineDevice;
+        use crate::device::pipeline_device::PipelineSource;
         use crate::replay::pipeline_set::PipelineSet;
 
         let device = crate::tests::support::noop_device();
         let mut set = PipelineSet::new(
-            PipelineDevice::uncached(&device),
+            PipelineSource::default().ahead(&device),
             wgpu::TextureFormat::Rgba8UnormSrgb,
         );
         set.ensure_filters(&device);

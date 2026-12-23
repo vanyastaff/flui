@@ -626,7 +626,7 @@ impl GpuReplay {
             let fallback = self
                 .clips
                 .mask_pipeline
-                .get_or_insert_with(|| ClipMaskPipeline::new(pipelines.frame_device(device)));
+                .get_or_insert_with(|| ClipMaskPipeline::new(device));
             fallback.prepare(
                 pipelines.frame_device(device),
                 resources,
@@ -1066,7 +1066,7 @@ mod clip_state_tests {
 
     use crate::{
         device::domain::DeviceDomain,
-        device::pipeline_device::PipelineDevice,
+        device::pipeline_device::PipelineSource,
         pixel_space::AttachmentOrigin,
         replay::{GpuReplay, pipeline_set::PipelineSet},
         resources::{GpuResources, texture_pool::TexturePool},
@@ -1076,7 +1076,7 @@ mod clip_state_tests {
     fn clip_replay_state_caches_32_unclipped_bindings_and_reclaims_tape() {
         let (device, queue) = crate::tests::support::noop_device_and_queue();
         let pipelines = PipelineSet::new(
-            PipelineDevice::uncached(&device),
+            PipelineSource::default().ahead(&device),
             wgpu::TextureFormat::Rgba8UnormSrgb,
         );
         let domain = DeviceDomain::new(Arc::clone(&device), queue);

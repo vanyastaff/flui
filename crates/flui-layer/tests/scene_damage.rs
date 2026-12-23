@@ -20,7 +20,7 @@ use flui_painting::paint::{BlendMode, Clip, ImageFilter, ImageSampling, ImageTra
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
 
-const SURFACE: SurfaceKey = SurfaceKey {
+pub(crate) const SURFACE: SurfaceKey = SurfaceKey {
     size: (800, 600),
     generation: SurfaceGeneration::ZERO,
 };
@@ -31,7 +31,7 @@ fn paint(rect: Rect<f64>) -> flui_painting::DisplayList {
     canvas.finish()
 }
 
-fn chunk(owner: u32, version: ContentVersion, rect: Rect<f64>) -> Arc<Chunk> {
+pub(crate) fn chunk(owner: u32, version: ContentVersion, rect: Rect<f64>) -> Arc<Chunk> {
     Arc::new(Chunk::new(
         RenderId::new(owner as usize),
         0,
@@ -47,7 +47,7 @@ fn place(node: SceneNodeId, x: f64, y: f64) -> SceneOp {
     }
 }
 
-fn publish(node: SceneNodeId, content: BoundaryContent) -> SceneOp {
+pub(crate) fn publish(node: SceneNodeId, content: BoundaryContent) -> SceneOp {
     SceneOp::Publish {
         node,
         content: Arc::new(content),
@@ -924,6 +924,17 @@ pub(crate) fn filter_inputs_are_read_once_the_damage_reaches_them() {
         2 * u64::from(FILTERS) + 2 * u64::from(FILTERS + CHUNKS),
         "each version's filters, then one fold of each version"
     );
+
+    let mut writer = owner.writer();
+    writer.push(place(mover, 480.0, 100.0));
+    owner
+        .apply(SURFACE)
+        .expect("the far node moves into what the blurs spread to");
+    let damage = rects(owner.patch_damage());
+    assert!(
+        covered(&damage, covering(500.0, 0.0, 510.0, 209.0)),
+        "the damage takes the chunks the blurs under it read: {damage:?}"
+    );
 }
 
 /// Followers pair across a patch in one pass over a republished boundary's
@@ -1338,17 +1349,17 @@ pub(crate) fn a_version_draws_only_the_textures_of_attached_users() {
 
 /// A small deterministic generator, so a failing case is reproducible by its
 /// seed.
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
 
-    fn below(&mut self, n: usize) -> usize {
+    pub(crate) fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
 
@@ -1356,11 +1367,11 @@ impl Rng {
         self.next() % 100 < percent
     }
 
-    fn coord(&mut self, max: usize) -> f64 {
+    pub(crate) fn coord(&mut self, max: usize) -> f64 {
         self.below(max) as f64
     }
 
-    fn rect(&mut self) -> Rect<f64> {
+    pub(crate) fn rect(&mut self) -> Rect<f64> {
         Rect::from_xywh(
             self.coord(700),
             self.coord(500),
@@ -1372,7 +1383,7 @@ impl Rng {
 
 /// One entry of a model boundary.
 #[derive(Clone)]
-enum Item {
+pub(crate) enum Item {
     Chunk {
         owner: u32,
         version: ContentVersion,
@@ -1387,20 +1398,140 @@ enum Item {
 }
 
 /// The scene a case drives, as plain data: node 0 is the root.
-struct Model {
-    ids: Vec<SceneNodeId>,
-    items: Vec<Vec<Item>>,
+pub(crate) struct Model {
+    pub(crate) ids: Vec<SceneNodeId>,
+    pub(crate) items: Vec<Vec<Item>>,
     owners: u32,
     leader: Option<(usize, LayerLink)>,
+    /// What makes its effects.
+    effect: fn(&mut Rng) -> Effect,
+    /// How many boundaries it has at most.
+    most: usize,
+    /// The nodes retired since: no slot names one and no patch touches it.
+    pub(crate) gone: Vec<bool>,
+    /// Whether a slot may stand under an effect.
+    nested_slots: bool,
+    /// Whether a patch may move a boundary to another parent, leave it
+    /// unattached, add one and retire one, and slots share an effect.
+    reshapes: bool,
 }
 
 impl Model {
+    /// A model of up to eight boundaries whose damage the full diff bounds:
+    /// it cuts no backdrop by a clip above it, so every slot stands at the
+    /// top of its boundary, where no clip is.
+    fn bounded_by_the_diff() -> Self {
+        Self {
+            nested_slots: false,
+            ..Self::of(effect, 8)
+        }
+    }
+
+    /// A model of up to `most` boundaries, some of them slotted under the
+    /// effects `effect` makes.
+    pub(crate) fn of(effect: fn(&mut Rng) -> Effect, most: usize) -> Self {
+        Self {
+            ids: Vec::new(),
+            gone: Vec::new(),
+            items: Vec::new(),
+            owners: 0,
+            leader: None,
+            effect,
+            most,
+            nested_slots: true,
+            reshapes: false,
+        }
+    }
+
+    /// [`Self::of`], whose tree the patches change too, and whose
+    /// boundaries stand several to an effect.
+    pub(crate) fn reshaped(effect: fn(&mut Rng) -> Effect, most: usize) -> Self {
+        Self {
+            reshapes: true,
+            ..Self::of(effect, most)
+        }
+    }
+
+    /// The same scene over the nodes `ids`.
+    pub(crate) fn over(&self, ids: Vec<SceneNodeId>) -> Self {
+        Self {
+            ids,
+            items: self.items.clone(),
+            owners: self.owners,
+            leader: self.leader,
+            effect: self.effect,
+            most: self.most,
+            nested_slots: self.nested_slots,
+            gone: self.gone.clone(),
+            reshapes: self.reshapes,
+        }
+    }
+
+    /// Adds a boundary with nothing in it, slotted nowhere.
+    fn add(&mut self, id: SceneNodeId) -> usize {
+        self.ids.push(id);
+        self.items.push(Vec::new());
+        self.gone.push(false);
+        self.ids.len() - 1
+    }
+
+    /// Whether `node` stands in the subtree of `top`.
+    fn inside(&self, node: usize, top: usize) -> bool {
+        node == top
+            || slots(&self.items[top])
+                .into_iter()
+                .any(|child| self.inside(node, child))
+    }
+
+    /// Takes the slot of `child` out of its parent, which is returned.
+    fn take_slot(&mut self, child: usize) -> Option<usize> {
+        let parent = self
+            .items
+            .iter()
+            .position(|items| slots(items).contains(&child))?;
+        drop_slot(&mut self.items[parent], child);
+        Some(parent)
+    }
+
+    /// Slots `child` in `parent`: often beside others under an effect it
+    /// has, else under one or two of its own or at the top.
+    fn hold_slot(&mut self, rng: &mut Rng, parent: usize, child: usize) {
+        let effects = plain_effects(&self.items[parent]);
+        if !effects.is_empty() && rng.chance(60) {
+            let at = effects[rng.below(effects.len())];
+            let Item::Effect { items, .. } = &mut self.items[parent][at] else {
+                unreachable!("the position holds an effect");
+            };
+            items.insert(rng.below(items.len() + 1), Item::Slot(child));
+            return;
+        }
+        let slot = if rng.chance(50) {
+            Item::Effect {
+                owner: self.owner(),
+                layer: (self.effect)(rng),
+                items: vec![if rng.chance(30) {
+                    Item::Effect {
+                        owner: self.owner(),
+                        layer: (self.effect)(rng),
+                        items: vec![Item::Slot(child)],
+                    }
+                } else {
+                    Item::Slot(child)
+                }],
+            }
+        } else {
+            Item::Slot(child)
+        };
+        let at = rng.below(self.items[parent].len() + 1);
+        self.items[parent].insert(at, slot);
+    }
+
     fn owner(&mut self) -> u32 {
         self.owners += 1;
         self.owners
     }
 
-    fn content(&self, node: usize) -> BoundaryContent {
+    pub(crate) fn content(&self, node: usize) -> BoundaryContent {
         fn build(model: &Model, builder: &mut flui_layer::ContentBuilder, items: &[Item]) {
             for item in items {
                 match item {
@@ -1434,7 +1565,7 @@ impl Model {
 
 /// An effect the oracle bounds the way the patch does: an opacity, an
 /// affine transform, a clip or a backdrop blur.
-fn effect(rng: &mut Rng) -> Effect {
+pub(crate) fn effect(rng: &mut Rng) -> Effect {
     match rng.below(4) {
         0 => Effect::from(OpacityLayer::new([0.3, 0.6, 1.0][rng.below(3)])),
         1 => {
@@ -1465,18 +1596,30 @@ fn new_chunk(rng: &mut Rng, model: &mut Model, writer: &mut flui_layer::SceneWri
     }
 }
 
-/// A random tree of up to eight boundaries, with a leader in one of them
+/// A random tree of the boundaries `model` allows, with a leader in one of them
 /// and its follower drawn last by the root.
-fn initial(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model) {
+pub(crate) fn initial(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model) {
     let mut writer = owner.writer();
-    let count = 2 + rng.below(7);
-    model.ids.push(writer.current().root());
-    model.items.push(Vec::new());
+    let count = 2 + rng.below(model.most - 1);
+    model.add(writer.current().root());
     for node in 1..count {
-        model.ids.push(writer.mint_node());
-        model.items.push(Vec::new());
+        model.add(writer.mint_node());
         let parent = rng.below(node);
-        model.items[parent].push(Item::Slot(node));
+        if model.reshapes {
+            model.hold_slot(rng, parent, node);
+            continue;
+        }
+        let slot = Item::Slot(node);
+        let slot = if model.nested_slots && rng.chance(30) {
+            Item::Effect {
+                owner: model.owner(),
+                layer: (model.effect)(rng),
+                items: vec![slot],
+            }
+        } else {
+            slot
+        };
+        model.items[parent].push(slot);
     }
     for node in 0..count {
         for _ in 0..rng.below(4) {
@@ -1486,7 +1629,7 @@ fn initial(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model) {
                 let items = vec![new_chunk(rng, model, &mut writer)];
                 Item::Effect {
                     owner: model.owner(),
-                    layer: effect(rng),
+                    layer: (model.effect)(rng),
                     items,
                 }
             };
@@ -1528,6 +1671,39 @@ fn initial(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model) {
     owner.apply(SURFACE).expect("a generated scene applies");
 }
 
+/// The children `items` slots, nested ones included.
+fn slots(items: &[Item]) -> Vec<usize> {
+    let mut children = Vec::new();
+    for item in items {
+        match item {
+            Item::Chunk { .. } => {}
+            Item::Effect { items, .. } => children.extend(slots(items)),
+            Item::Slot(child) => children.push(*child),
+        }
+    }
+    children
+}
+
+/// Drops the slot of `child` out of `items`.
+fn drop_slot(items: &mut Vec<Item>, child: usize) {
+    items.retain(|item| !matches!(item, Item::Slot(slotted) if *slotted == child));
+    for item in items {
+        if let Item::Effect { items, .. } = item {
+            drop_slot(items, child);
+        }
+    }
+}
+
+/// The positions of the top-level effects of `items` that link nothing.
+fn plain_effects(items: &[Item]) -> Vec<usize> {
+    (0..items.len())
+        .filter(|&index| {
+            matches!(&items[index], Item::Effect { layer, .. }
+                if !matches!(layer.as_layer(), Layer::Leader(_) | Layer::Follower(_)))
+        })
+        .collect()
+}
+
 /// The chunks of `items`, as paths of top-level and nested positions.
 fn chunk_paths(items: &[Item]) -> Vec<(usize, Option<usize>)> {
     let mut paths = Vec::new();
@@ -1547,16 +1723,67 @@ fn chunk_paths(items: &[Item]) -> Vec<(usize, Option<usize>)> {
     paths
 }
 
+/// Moves `node` to another parent or leaves it unattached, adds a boundary to
+/// it, or retires it when it holds none.
+fn reshape(
+    rng: &mut Rng,
+    writer: &mut flui_layer::SceneWriter<'_>,
+    model: &mut Model,
+    node: usize,
+    ops: &mut Vec<SceneOp>,
+    republish: &mut Vec<usize>,
+) {
+    match rng.below(4) {
+        0 if model.ids.len() < model.most => {
+            let child = model.add(writer.mint_node());
+            let drawn = new_chunk(rng, model, writer);
+            model.items[child].push(drawn);
+            model.hold_slot(rng, node, child);
+            republish.extend([node, child]);
+        }
+        1 if node > 0
+            && slots(&model.items[node]).is_empty()
+            && model.leader.is_none_or(|(leader, _)| leader != node)
+            && writer.current().node(model.ids[node]).is_some() =>
+        {
+            republish.extend(model.take_slot(node));
+            model.gone[node] = true;
+            model.items[node].clear();
+            ops.push(SceneOp::Retire {
+                node: model.ids[node],
+            });
+        }
+        _ if node > 0 => {
+            republish.extend(model.take_slot(node));
+            let parent = rng.below(model.ids.len());
+            if !model.gone[parent] && !model.inside(parent, node) {
+                model.hold_slot(rng, parent, node);
+                republish.push(parent);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// One random patch of one to three marks, moves, effect changes, added or
-/// dropped chunks, swaps and leader moves; returns its operation count.
-fn mutate(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model, plant: bool) -> usize {
+/// dropped chunks, swaps and leader moves, and of a model that reshapes its
+/// tree, moved, added and retired boundaries; returns its operation count.
+pub(crate) fn mutate(
+    rng: &mut Rng,
+    owner: &mut SceneOwner,
+    model: &mut Model,
+    plant: bool,
+) -> usize {
     let mut writer = owner.writer();
     let mut ops = Vec::new();
     let mut republish = Vec::new();
     let count = model.ids.len();
     for _ in 0..=rng.below(3) {
         let node = rng.below(count);
-        match rng.below(6) {
+        if model.gone[node] {
+            continue;
+        }
+        match rng.below(if model.reshapes { 10 } else { 6 }) {
             0 => {
                 let paths = chunk_paths(&model.items[node]);
                 if paths.is_empty() {
@@ -1587,18 +1814,13 @@ fn mutate(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model, plant: bool)
                 ops.push(place(model.ids[node], rng.coord(400), rng.coord(300)));
             }
             2 => {
-                let effects: Vec<usize> = (0..model.items[node].len())
-                    .filter(|&index| {
-                        matches!(&model.items[node][index], Item::Effect { layer, .. }
-                            if !matches!(layer.as_layer(), Layer::Leader(_) | Layer::Follower(_)))
-                    })
-                    .collect();
+                let effects = plain_effects(&model.items[node]);
                 if effects.is_empty() {
                     continue;
                 }
                 let index = effects[rng.below(effects.len())];
                 if let Item::Effect { layer, .. } = &mut model.items[node][index] {
-                    *layer = effect(rng);
+                    *layer = (model.effect)(rng);
                 }
                 republish.push(node);
             }
@@ -1630,6 +1852,7 @@ fn mutate(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model, plant: bool)
                 items.swap(at - 1, at);
                 republish.push(node);
             }
+            6..=8 => reshape(rng, &mut writer, model, node, &mut ops, &mut republish),
             _ => {
                 let Some((leader, link)) = model.leader else {
                     continue;
@@ -1652,6 +1875,7 @@ fn mutate(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model, plant: bool)
             }
         }
     }
+    republish.retain(|&node| !model.gone[node]);
     republish.sort_unstable();
     republish.dedup();
     for node in republish {
@@ -1845,12 +2069,7 @@ fn first_miss(cases: u64, plant: bool) -> Option<String> {
         let seed = 0x9E37_79B9_7F4A_7C15 ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         let mut rng = Rng(seed);
         let mut owner = SceneOwner::new();
-        let mut model = Model {
-            ids: Vec::new(),
-            items: Vec::new(),
-            owners: 0,
-            leader: None,
-        };
+        let mut model = Model::bounded_by_the_diff();
         let mut oracle = Oracle::new();
         initial(&mut rng, &mut owner, &mut model);
         let _ = oracle.diff(owner.current());
@@ -1896,12 +2115,7 @@ pub(crate) fn shared_chain_reads_damage_as_each_entry_read_alone() {
             if unshared {
                 owner.force_unshared_damage();
             }
-            let mut model = Model {
-                ids: Vec::new(),
-                items: Vec::new(),
-                owners: 0,
-                leader: None,
-            };
+            let mut model = Model::of(effect, 8);
             initial(&mut rng, &mut owner, &mut model);
             let mut seen = vec![owner.patch_damage()];
             for _ in 0..3 {
@@ -2039,12 +2253,7 @@ pub(crate) fn a_region_cull_reaches_what_its_rects_reach() {
         let seed = 0x2545_F491_4F6C_DD1D ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         let mut rng = Rng(seed);
         let mut owner = SceneOwner::new();
-        let mut model = Model {
-            ids: Vec::new(),
-            items: Vec::new(),
-            owners: 0,
-            leader: None,
-        };
+        let mut model = Model::of(effect, 8);
         initial(&mut rng, &mut owner, &mut model);
         owner.apply(SURFACE).expect("the scene applies");
         let version = owner.current();
@@ -2089,12 +2298,7 @@ pub(crate) fn a_cull_asked_in_walk_order_answers_as_one_asked_alone() {
         let seed = 0x2545_F491_4F6C_DD1D ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         let mut rng = Rng(seed);
         let mut owner = SceneOwner::new();
-        let mut model = Model {
-            ids: Vec::new(),
-            items: Vec::new(),
-            owners: 0,
-            leader: None,
-        };
+        let mut model = Model::of(effect, 8);
         initial(&mut rng, &mut owner, &mut model);
         mutate(&mut rng, &mut owner, &mut model, false);
         let version = owner.current();

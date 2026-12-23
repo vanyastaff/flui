@@ -61,17 +61,6 @@ struct VertexOutput {
 // the straight-alpha pipeline, which passes no constants.
 override premultiplied_source: bool = false;
 
-// Whether the pipeline's blend replaces the destination under a transparent
-// source (`Clear`, `Src`, `SrcIn`, `DstIn`, `SrcOut`, `DstAtop`, `Modulate`).
-//
-// A layer composited with such a mode changes every pixel of its region, the
-// ones its content left transparent included, so a transparent texel is a
-// write, not a skip: discarding it would keep the destination exactly where
-// the mode asks to replace it. Only a fragment the clip excludes outright is
-// discarded then. Every other pipeline discards transparent texels, which
-// leaves the destination as the blend would.
-override replaces_destination: bool = false;
-
 // Viewport uniform (for screen-space to clip-space conversion)
 struct Viewport {
     size: vec2<f32>,      // Viewport size in pixels
@@ -172,11 +161,15 @@ fn filter_level_coverage(
     let position = uv * f_size - vec2<f32>(0.5);
     let base = vec2<i32>(floor(position));
     let weight = fract(position);
-    let tl = load_filtered_premultiplied_texel_at(base, size, first, last, level, headroom, map_lod);
-    let tr = load_filtered_premultiplied_texel_at(base + vec2<i32>(1, 0), size, first, last, level, headroom, map_lod);
-    let bl = load_filtered_premultiplied_texel_at(base + vec2<i32>(0, 1), size, first, last, level, headroom, map_lod);
-    let br = load_filtered_premultiplied_texel_at(base + vec2<i32>(1, 1), size, first, last, level, headroom, map_lod);
-    return mix(mix(tl, tr, weight.x), mix(bl, br, weight.x), weight.y);
+    // One call in a loop and not one a corner, so the shader holds the image's colour filter
+    // five times and not fourteen: the WARP of Windows Server 2025 corrupts its heap
+    // compiling the longer one.
+    var taps: array<vec4<f32>, 4>;
+    for (var i = 0; i < 4; i = i + 1) {
+        let corner = base + vec2<i32>(i & 1, i >> 1);
+        taps[i] = load_filtered_premultiplied_texel_at(corner, size, first, last, level, headroom, map_lod);
+    }
+    return mix(mix(taps[0], taps[1], weight.x), mix(taps[2], taps[3], weight.x), weight.y);
 }
 
 fn filter_straight_coverage(uv: vec2<f32>, bounds: vec4<f32>, headroom: f32) -> vec4<f32> {
@@ -357,6 +350,12 @@ fn sampledImage(in: VertexOutput) -> vec4<f32> {
 
 // The clip's coverage folded into a tinted source colour, shared by every
 // fragment entry over this vertex stage.
+//
+// The clip lookup discards a fragment it excludes outright, and nothing here
+// discards another: a transparent texel is a write, because a blend mode that
+// replaces the destination (`Clear`, `Src`, `SrcIn`, ...) changes the pixels its
+// source left transparent. A second `discard` on the lookup's answer would also be an
+// internal error of FXC, which optimises a release build's shaders on Direct3D 12.
 fn fold_clip(source: vec4<f32>, in: VertexOutput) -> vec4<f32> {
     var tex_color = source;
 
@@ -370,12 +369,6 @@ fn fold_clip(source: vec4<f32>, in: VertexOutput) -> vec4<f32> {
     // ones scale alpha alone. See `premultiplied_source`.
     let rgb_scale = select(1.0, clip_alpha, premultiplied_source);
     tex_color = vec4<f32>(tex_color.rgb * rgb_scale, tex_color.a * clip_alpha);
-
-    // Preserve low-alpha fades. Destination-replacing modes also write zero-
-    // alpha sources, but must leave fully clipped-out pixels untouched.
-    if (replaces_destination && clip_alpha <= 0.0) {
-        discard;
-    }
 
     return tex_color;
 }

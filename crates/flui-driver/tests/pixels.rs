@@ -9,10 +9,15 @@ use flui_driver::pixels::{
     BaselineOptions, BaselineStatus, Baselines, Capture, CaptureSource, DeviceRect, Image,
     MASK_COLOR, Tolerance, UpdateMode,
 };
+use flui_driver::protocol::framing::{BlobId, Frame};
 use flui_driver::protocol::geometry::{LogicalPoint, LogicalRect};
+use flui_driver::protocol::method::{self, Method as _};
 use flui_driver::protocol::tree::Rect;
-use flui_driver::testing::ScriptedLane;
+use flui_driver::protocol::window::{Pixels, Screenshot, ScreenshotParams};
+use flui_driver::testing::{Reply, ScriptedAgent, ScriptedLane};
 use flui_driver::{Awaited, Driver, Error, Isolation, Launch, Locator, TextMatch};
+
+use serde_json::json;
 
 use crate::fixtures::{Counter, Probe};
 
@@ -662,7 +667,7 @@ fn a_window_stable_for_n_frames_passes_and_a_moving_one_names_the_frame() {
 }
 
 #[test]
-fn the_apps_own_sources_are_named_as_not_supported_until_the_app_serves_them() {
+fn a_source_the_app_does_not_serve_is_named_as_not_supported() {
     let (mut driver, _) = counter_with_clock();
     let mut window = driver.main_window().expect("a window");
     for source in [CaptureSource::Presented, CaptureSource::Rendered] {
@@ -684,4 +689,203 @@ fn source_method(source: CaptureSource) -> &'static str {
         CaptureSource::Presented => "window.screenshot",
         _ => "window.rendered_screenshot",
     }
+}
+
+/// What an app sends behind a screenshot's answer: rows of RGBA, 8 bits each, from the top.
+const ROWS: &str = "image/x-rgba8";
+
+/// What the driver makes of an app that answers `window.screenshot` with a 2 by 1 capture whose
+/// blob is number 1 of `announced` bytes of `media`, and sends `followed` behind the answer.
+fn captured(
+    media: &'static str,
+    announced: usize,
+    followed: Vec<u8>,
+) -> flui_driver::Result<Capture> {
+    let agent = ScriptedAgent::start(
+        &[method::WindowList::NAME, method::WindowScreenshot::NAME],
+        Box::new(move |name, _| match name {
+            "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
+            _ => Reply::ResultThenBytes {
+                result: json!({
+                    "source": "presented", "width": 2, "height": 1, "scale": 2.0, "frame": 7,
+                    "blob": { "id": 1, "bytes": announced, "media": media },
+                }),
+                bytes: followed.clone(),
+            },
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
+        .expect("the driver attaches");
+    driver
+        .main_window()
+        .expect("a window")
+        .capture(CaptureSource::Presented)
+}
+
+/// A capture by the app is the rows that follow its answer, with what the answer says of them.
+#[test]
+fn the_apps_capture_is_the_rows_behind_its_answer() {
+    let mut drawn = image(2, 1, WHITE);
+    drawn.set_pixel(1, 0, BLACK);
+    let rows = drawn.rgba().to_vec();
+    let payload = Frame::Payload {
+        id: BlobId::new(1),
+        bytes: rows.clone(),
+    };
+    let capture = captured(ROWS, rows.len(), payload.into_runs().concat()).expect("a capture");
+    assert_eq!(capture.image(), &drawn);
+    assert_eq!(capture.source(), CaptureSource::Presented);
+    assert_eq!(capture.backend(), "app");
+    assert_eq!(capture.frame_id(), Some(7));
+    assert!((capture.scale() - 2.0).abs() < f64::EPSILON);
+}
+
+/// What follows the answer is held to it: another payload, a line in its place, another kind of
+/// payload and rows of another size are each a broken protocol, and an app that goes before it
+/// has sent the payload is gone.
+#[test]
+fn a_payload_that_is_not_what_the_answer_announced_is_no_capture() {
+    let rows = image(2, 1, WHITE).rgba().to_vec();
+    let taller = image(2, 2, WHITE).rgba().to_vec();
+    let payload = |id: u64, bytes: &[u8]| {
+        Frame::Payload {
+            id: BlobId::new(id),
+            bytes: bytes.to_vec(),
+        }
+        .into_runs()
+        .concat()
+    };
+    let event = Frame::Line(br#"{"event":"tree_changed","window":"w1"}"#.to_vec())
+        .into_runs()
+        .concat();
+    for (name, media, announced, followed, says) in [
+        (
+            "another number",
+            ROWS,
+            rows.len(),
+            payload(2, &rows),
+            "announced payload 1",
+        ),
+        (
+            "another length",
+            ROWS,
+            rows.len() + 1,
+            payload(1, &rows),
+            "announced payload 1",
+        ),
+        (
+            "a line in its place",
+            ROWS,
+            rows.len(),
+            event,
+            "announced payload 1",
+        ),
+        (
+            "another kind",
+            "image/png",
+            rows.len(),
+            payload(1, &rows),
+            "it is `image/png`, and this driver reads `image/x-rgba8`",
+        ),
+        (
+            "another size",
+            ROWS,
+            taller.len(),
+            payload(1, &taller),
+            "a 2 x 1 image holds 8 bytes, not 16",
+        ),
+    ] {
+        let refused = captured(media, announced, followed).expect_err(name);
+        assert!(
+            matches!(&refused, Error::Protocol { message } if message.contains(says)),
+            "{name}: {refused:?}"
+        );
+    }
+    let cut = payload(1, &rows)[..20].to_vec();
+    let refused = captured(ROWS, rows.len(), cut).expect_err("the app went first");
+    assert!(matches!(refused, Error::Gone { .. }), "{refused:?}");
+}
+
+/// A driver of an app whose window shows `drawn` at scale 1 and which captures it itself.
+fn capturing(drawn: Image) -> (ScriptedAgent, Driver) {
+    let agent = ScriptedAgent::start(
+        &[
+            method::WindowList::NAME,
+            method::WindowPlacement::NAME,
+            method::WindowScreenshot::NAME,
+        ],
+        Box::new(move |name, _| match name {
+            "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
+            "window.placement" => Reply::Result(json!({
+                "window": "w1", "size": { "width": 2.0, "height": 1.0 }, "scale": 1.0,
+                "visible": true, "focused": true,
+            })),
+            _ => Reply::Screenshot(Screenshot::new(
+                CaptureSource::Presented,
+                drawn.width(),
+                drawn.height(),
+                1.0,
+                Pixels::rgba8(drawn.rgba().to_vec()),
+            )),
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
+        .expect("the driver attaches");
+    (agent, driver)
+}
+
+/// A call by the method's type answers with the pixels in its output, and a call by its name with
+/// them beside it. Fails if the driver reads them off the connection and lets them go.
+#[test]
+fn a_capture_called_by_its_method_holds_the_pixels() {
+    let mut drawn = image(2, 1, WHITE);
+    drawn.set_pixel(1, 0, BLACK);
+    let (_agent, mut driver) = capturing(drawn.clone());
+    let window = driver.main_window().expect("a window").id();
+
+    let shot = driver
+        .call::<method::WindowScreenshot>(ScreenshotParams::new(window))
+        .expect("the typed call");
+    assert_eq!(shot.pixels.as_rgba8(), drawn.rgba());
+    assert_eq!(Image::of_screenshot(shot).expect("an image"), drawn);
+
+    let (answer, payload) = driver
+        .call_with_payload(method::WindowScreenshot::NAME, json!({ "window": window }))
+        .expect("the call by name");
+    assert_eq!(answer["blob"]["id"], 2, "the connection's second payload");
+    assert_eq!(payload.as_deref(), Some(drawn.rgba()));
+}
+
+/// A stable capture, a window that keeps still and a baseline each work from the app's own pixels,
+/// in a session with no OS lane.
+#[test]
+fn a_baseline_compares_the_apps_own_capture() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let baselines = || Baselines::new(dir.path());
+    let options = BaselineOptions::new(CaptureSource::Presented);
+    let (_agent, mut driver) = capturing(image(2, 1, WHITE));
+    let mut window = driver.main_window().expect("a window");
+    let still = window
+        .capture_stable(CaptureSource::Presented, Duration::from_secs(1))
+        .expect("nothing moves");
+    assert_eq!(still.image(), &image(2, 1, WHITE));
+    window
+        .expect_stable_for(CaptureSource::Presented, 2)
+        .expect("nothing moves");
+    window
+        .expect_baseline(&baselines().update(UpdateMode::Missing), "own", &options)
+        .expect_err("a written baseline is no pass");
+    window
+        .expect_baseline(&baselines(), "own", &options)
+        .expect("the same picture matches");
+
+    let (_agent, mut driver) = capturing(image(2, 1, BLACK));
+    let differs = driver
+        .main_window()
+        .expect("a window")
+        .expect_baseline(&baselines(), "own", &options)
+        .expect_err("another picture does not");
+    assert!(matches!(differs, Error::Expectation { .. }), "{differs:?}");
 }

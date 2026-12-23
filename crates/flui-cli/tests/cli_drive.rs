@@ -10,7 +10,9 @@ use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 
+use flui_driver::pixels::read_png;
 use flui_protocol::envelope::Greeting;
+use flui_protocol::framing::{BlobId, Frame};
 use flui_protocol::session::ClientRole;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -344,5 +346,118 @@ fn an_answer_nobody_reads_to_its_end_is_no_failure() {
         let full = std::fs::File::options().write(true).open("/dev/full");
         let full = full.expect("a device that is always full");
         assert_eq!(answered(Stdio::from(full), true).code(), Some(1));
+    }
+}
+
+/// What an app answers a capture of two pixels with, and the rows that follow.
+fn two_pixels() -> (Value, Vec<u8>) {
+    let rows = vec![98, 0, 238, 255, 250, 250, 252, 255];
+    let result = json!({
+        "source": "presented", "width": 2, "height": 1, "scale": 2.0, "frame": 7,
+        "blob": { "id": 1, "bytes": rows.len(), "media": "image/x-rgba8" },
+    });
+    (result, rows)
+}
+
+/// `flui drive` with `args`, a capture written to a file of the project, against an app of one
+/// window that answers it with [`two_pixels`].
+fn capture_with(args: &[&str]) -> (TempDir, Output) {
+    let (project, listener) = app();
+    let command = flui_drive(project.path(), args);
+    let mut peer = Peer::serving(&listener, &["window.list", "window.screenshot"]);
+    assert_eq!(role(&peer), ClientRole::Observer);
+    let (id, _, _) = peer.request();
+    peer.answer(&id, &json!({ "windows": ["w1"] }));
+    let (id, method, params) = peer.request();
+    assert_eq!(method, "window.screenshot");
+    assert_eq!(params, json!({ "window": "w1" }));
+    let (result, rows) = two_pixels();
+    peer.answer(&id, &result);
+    peer.send_frame(Frame::Payload {
+        id: BlobId::new(1),
+        bytes: rows,
+    });
+    let output = command.wait_with_output().expect("the command ends");
+    (project, output)
+}
+
+/// A capture's answer names a payload, the rows of its pixels: they are written to the file `-o`
+/// names as a PNG, and what is printed is what the file holds.
+#[test]
+fn a_screenshot_goes_to_the_file_the_command_names() {
+    let (result, rows) = two_pixels();
+    for json_output in [false, true] {
+        let mut args = vec!["window", "screenshot", "-o", "shot.png"];
+        if json_output {
+            args.push("--json");
+        }
+        let (project, output) = capture_with(&args);
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        let written = read_png(&project.path().join("shot.png")).expect("a PNG");
+        assert_eq!((written.width(), written.height()), (2, 1));
+        assert_eq!(written.rgba(), rows);
+        if json_output {
+            assert_eq!(
+                events(&output)[0]["file"],
+                "shot.png",
+                "{}",
+                text(&output.stdout)
+            );
+            assert_eq!(events(&output)[0]["result"], result);
+        } else {
+            assert_eq!(
+                text(&output.stdout),
+                "shot.png: 2 x 1 pixels of what the window presents\n"
+            );
+        }
+    }
+}
+
+/// A capture that cannot be written fails by the file's name, and with `--json` as the event every
+/// refusal of the command is. Fails if a script reading events learns of it from the exit code
+/// alone.
+#[test]
+fn a_screenshot_that_cannot_be_written_is_a_refusal() {
+    let file = "no-such-directory/shot.png";
+    let (_project, output) = capture_with(&["window", "screenshot", "-o", file, "--json"]);
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let events = events(&output);
+    assert_eq!(events[0]["event"], "drive.error", "{events:?}");
+    assert_eq!(events[0]["method"], "window.screenshot");
+    let message = events[0]["error"]["message"].as_str().unwrap_or("");
+    assert!(message.contains(file), "{events:?}");
+}
+
+/// An image with nowhere to go, and a file for an answer that is no image, are each refused
+/// before anything is asked: here there is no app to ask.
+#[test]
+fn a_file_is_named_for_an_image_and_for_nothing_else() {
+    let project = TempDir::new().expect("a directory");
+    let table: [(&[&str], &str); 3] = [
+        (
+            &["window", "screenshot"],
+            "name the PNG it goes to with `-o`",
+        ),
+        (
+            &[
+                "call",
+                "window.screenshot",
+                "--params",
+                r#"{"window":"w1"}"#,
+            ],
+            "name the PNG it goes to with `-o`",
+        ),
+        (
+            &["call", "window.list", "-o", "list.png"],
+            "`window.list` answers with no image to write with `-o`",
+        ),
+    ];
+    for (args, says) in table {
+        let output = flui_drive(project.path(), args)
+            .wait_with_output()
+            .expect("the command ends");
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let said = text(&output.stderr);
+        assert!(said.contains(says), "{args:?}: {said}");
     }
 }

@@ -1,6 +1,7 @@
 //! What `flui drive` prints of an answer, and whether the answer is a check that did not pass.
 
 use std::io::{self, Write as _};
+use std::path::Path;
 
 use flui_protocol::audit::AuditReport;
 use flui_protocol::locator::Matches;
@@ -9,6 +10,7 @@ use flui_protocol::reload::{ReloadReport, Reloaded};
 use flui_protocol::tree::{Tree, outline};
 use flui_protocol::verdict::Verdict;
 use flui_protocol::wait::{WaitEnd, WaitOutcome};
+use flui_protocol::window::{CaptureSource, Screenshot};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -16,20 +18,22 @@ use crate::error::CliResult;
 use crate::ui;
 
 /// Prints `answer` of `method` on standard output: a `drive.answer` event with `--json`, else
-/// text a person reads.
-pub(super) fn print(method: &str, answer: &Value) -> CliResult<()> {
+/// text a person reads. `file` is where the image that followed it was written.
+pub(super) fn print(method: &str, answer: &Value, file: Option<&Path>) -> CliResult<()> {
     if ui::is_json() {
-        ui::emit(
-            "drive.answer",
-            &json!({ "method": method, "result": answer }),
-        );
+        let mut event = json!({ "method": method, "result": answer });
+        if let Some(file) = file {
+            event["file"] = json!(file);
+        }
+        ui::emit("drive.answer", &event);
         return Ok(());
     }
+    let said = match file.zip(read::<Screenshot>(answer).ok()) {
+        Some((file, shot)) => image_text(file, &shot),
+        None => text(method, answer),
+    };
     let mut out = io::stdout().lock();
-    match out
-        .write_all(text(method, answer).as_bytes())
-        .and_then(|()| out.flush())
-    {
+    match out.write_all(said.as_bytes()).and_then(|()| out.flush()) {
         // Whoever read it has what they wanted (`flui drive … | head`).
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         written => Ok(written?),
@@ -55,6 +59,15 @@ fn text(method: &str, answer: &Value) -> String {
 
 fn read<T: DeserializeOwned>(answer: &Value) -> serde_json::Result<T> {
     T::deserialize(answer)
+}
+
+fn image_text(file: &Path, shot: &Screenshot) -> String {
+    let of = match shot.source {
+        CaptureSource::Presented => "what the window presents",
+        _ => "the window drawn again",
+    };
+    let Screenshot { width, height, .. } = shot;
+    format!("{}: {width} x {height} pixels of {of}\n", file.display())
 }
 
 fn tree_text(tree: &Tree) -> String {

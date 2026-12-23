@@ -140,11 +140,18 @@ device without waiting.
 
 ### §4. The protocol
 
-`window.screenshot` sends a request with its region converted from logical to device pixels at
-the window's scale, rounded out; a region of zero area after that answers `invalid_argument`
-before anything is sent. The runtime encodes the pixels as 8-bit sRGB, clipping each
+`window.screenshot` sends a request with the part of its region inside the window, converted from
+logical to device pixels at the window's scale and rounded out, and the answer names that part. A
+region of zero area, or with no part in the window, answers `invalid_argument` before anything
+is sent. The runtime encodes the pixels as 8-bit sRGB, clipping each
 extended channel as ADR-0470 does for a narrow target, and answers with
 `CaptureSource::Presented`, whose doc becomes "the working image of the last presented frame".
+A connection sends the pixels as they are, `width` times `height` times 4 bytes in the frame
+behind the answer (`image/x-rgba8`), and a client that wants a file writes the PNG. An encoder in
+the runtime would add eight packages to every application, for a client that has one, and no
+speed: for a surface of 3840 by 2160, copying the 33 MB took 14 ms and encoding them 34 ms in an
+optimized build, and 1.8 s in one without optimizations. The bound of a payload is the bound of a
+snapshot, 64 MiB, so a capture that was taken can be sent.
 - `NoImage` after the one retry, and `DeviceLost`, answer the protocol's `gone` error with the
   reason; `TimedOut` answers `timeout`, and `Busy` answers `busy`.
 - The headless host draws no pixels and keeps answering `NotSupported`.

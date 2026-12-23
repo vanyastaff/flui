@@ -75,6 +75,7 @@ impl ContactRegistry {
             WheelAxis::Horizontal => (detents, 0.0),
         };
         let delta = wheel_step(
+            None,
             ScrollUnit::Detents,
             WheelAmount::offset(x),
             WheelAmount::content(y),

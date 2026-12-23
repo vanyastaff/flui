@@ -14,6 +14,8 @@ app's trees, frames and input, and this crate composes that with what only the O
   `onLine`, each line a `script.message`, each request a `send` through `script.callFunction`),
   and the headless target runs the agent's own `flui_runtime::agent::Session` through
   `flui_testing::agent_service::HeadlessAgentService`, so the in-process answers are the ones a socket carries.
+  A payload is the frame right behind the answer that announced it: `connection::PendingReply` holds
+  the answer until its payload comes, and anything else there breaks the call as a protocol error.
   The transport trait, `connection::Transport`, is private. The driver is a
   `flui_protocol::client::Connection` (`client.rs`, ADR-0400 §1) over the window that had content
   when the connection was first used, kept for the session: every call, wait, input and end
@@ -38,14 +40,15 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **The socket goes with the driver.** One thread owns the stream, non-blocking; dropping the
   connection (a close, an error returned, a panic unwinding past it) closes its channel, and the
   thread shuts the stream down and is joined, so the app sees the driver leave on every exit. At
-  most `INCOMING_ROOM` lines wait for the caller; past that the thread stops reading, and drops
-  nothing. Why the connection broke is recorded in one place (`SocketConnection::take`), the first
-  failure kept for every later call. Before why it ended, the thread hands over every complete
-  line it read and those the stream has ready, reading at most `MAX_REPLY` bytes past the
-  failure and one more to learn whether anything followed, and why it ended names what it did
-  not hand over (an unfinished last line, a line too long, what the app sent past the bound); a
-  send that finds the thread ended keeps the lines it
-  reads to learn why.
+  most `INCOMING_ROOM` frames of at most `INCOMING_BYTES` together (one payload and one line) wait
+  for the caller; past that the thread stops reading, and drops nothing. Where the app has no room
+  for a request, the thread takes in what the app sends; a payload on its way excuses an app that
+  takes nothing (`TakenIn::Payload`), lines do not. Why the connection broke is recorded in one place
+  (`SocketConnection::take`), the first failure kept for every later call. Before why it ended, the
+  thread hands over every complete line it read and those the stream has ready, reading at most
+  `INCOMING_BYTES` past the failure and one more to learn whether anything followed, and why it
+  ended names what it did not hand over (an unfinished last line, a line too long, what the app
+  sent past the bound); a send that finds the thread ended keeps the lines it reads to learn why.
 - **A timed-out call is resent only when it repeats.** A call with no answer in its budget is
   `timeout`, with `may_have_run` and retry `never` for a call that does not repeat
   (`Method::repeats`, ADR-0421 §4: an act, a start, a stop), and retry `soon` for one that does
@@ -443,8 +446,9 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **A capture names its source, and a source the driver cannot read is named, never faked.**
   `pixels::Capture` carries its `CaptureSource`, backend, scale and frame. `os` comes from the
   lane (`Lane::capture_window`, one `pixels::Image` type for every lane); `presented` and
-  `rendered` are `not_supported` naming the method while the app does not serve it, and naming
-  `capture_payload` while the connections read no binary frame.
+  `rendered` are the app's own, the rows of RGBA that follow its answer (`Image::of_screenshot`),
+  refused when they are not as long as the answer's size takes; one the app does not serve is
+  `not_supported` naming the method.
 - **A baseline check passes only by matching.** `pixels::Baselines::compare` answers `Matched`
   or a status that fails (`Missing`, `SizeDiffers`, `Differs`, `Written`): a baseline an update
   wrote fails its check, and `FLUI_DRIVER_UPDATE_BASELINES` is refused under `CI`. A missing or
@@ -473,23 +477,45 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **The app records only while a trace holds its recording.** `start_trace` makes the trace's
   files before it sends `recording.start`, and every way out after it (a recording file that cannot
   be made, a panic) sends `recording.stop` and removes what it made, never what was there: each
-  file is made new (`create_new`), and the directory goes only if the trace made it.
+  file is made new (`create_new`), and the directory goes only if the trace made it and nothing
+  else is in it. A passing run that keeps no trace removes the same files by the same rule
+  (`TraceWriter::remove`).
   `finish_trace` takes the trace out of the session before its own stop, so the stop is no row.
 - **One writer of native recordings.** `trace::native::NativeFiles` writes a recording's native
   layer for a trace and for `flui record --native` alike, and `trace::native::read` reads one
   back through `flui-protocol`'s schema, without the core.
-- **Redaction is by field over the JSON a row carries** (`trace::TEXT_FIELDS`), a command's
-  `TextMatch` kept as the caller's own; `trace::every_text_field_of_the_wire_is_redacted_or_named_as_kept`
-  holds every free string field of the protocol's schema to one side of the list. A replay never
-  sends redacted text: a redacted row ends it, refused there.
+- **Redaction follows the protocol's schema** (`trace::redact` over `trace::handles::WireSchema`).
+  A string whose schema closes it (a word, a handle, a pattern) is kept; free text is redacted
+  under the names of `trace::TEXT_FIELDS`, a command's `TextMatch` kept as the caller's own; what
+  the schema does not describe, and every string and number of a command its method does not
+  read, are redacted, since nothing says what they are.
+  `trace::every_text_field_of_the_wire_is_redacted_or_named_as_kept` holds every free string field
+  of the schema to one side of the list, so a new field cannot join the wire unread. A string that
+  names keys (`trace::KEY_FIELDS`) is kept only when none of them may have typed a character: the
+  names kept are listed (`trace::NAMED_KEYS`), since a word put where a key goes has the shape of
+  a name. A capture is text too, kept only with `keep_text` or `keep_captures` and else counted in
+  its result's `withheld`. A replay never sends redacted text (a redacted row ends it, refused
+  there) and redacts what the target answers before it compares or reports it.
+- **A replay that matched replayed the whole trace.** `ReplayReport::matched` needs the trace's
+  `end`, a command, an answer to each and no difference; what a redacted trace could not compare is
+  counted (`redacted_texts`). A failure is compared by its cause (`TraceError::cause`: the wire's
+  code, or the name of the driver's own failure), since a message is prose.
+- **A generated test claims what the trace shows** (`trace::codegen`): a statement is written for a
+  command that succeeded and a check that held, each check asserted (`Check::of`), and every other
+  command that acts is a comment with its reason. A trace can come from elsewhere, so its text
+  reaches the test only through `{:?}`, as a literal, or through `in_comment`; a handle of the
+  recorded run other than the main window's is never sent, and a recording's or a subscription's
+  number is the one the test's own start answered.
 - **A trace replays against the protocol it was recorded at.** A replay compares each result
   field by field, so `trace::replay` refuses a trace whose header names another protocol than the
   app speaks (`Error::Version`), before any command.
 - **A replay reads handles only where the method's schema has one** (`trace::handles` walks
   each value along the protocol's own schema of its method, made with `schemars`): a text, a
   locator's name or an input source's id shaped like `e1` is text, though a node's `id` is a
-  handle. `trace::no_field_the_trace_redacts_holds_a_handle` keeps the redaction, which goes by
-  name, off every name that is a handle anywhere.
+  handle. The numbers of recordings and subscriptions are plain integers in the schema, and a perf
+  span has none, so `trace::handles::Hold` names each start with its stop.
+  `trace::no_field_the_trace_redacts_holds_a_handle` keeps the names the redaction goes by off
+  every name that is a handle anywhere.
 - **The verdict rule is one function.** `flui_protocol::report::Report::verdict`: `fail` when a
   check failed, else `cannot_verify` when a check could not be made or nothing was checked, else
   `pass`.

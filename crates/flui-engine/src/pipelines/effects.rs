@@ -8,17 +8,16 @@
 //! All of them are specs over [`crate::pipelines::unit_quad::create_unit_quad_pipeline`],
 //! the shared unit-quad instanced constructor.
 
+use std::borrow::Cow;
+
 use rustc_hash::FxHashMap;
 
 use flui_painting::paint::BlendMode;
 
 use crate::device::pipeline_device::PipelineDevice;
 use crate::device::samples::{PassDepth, Samples, StrokeDepth};
-use crate::pipelines::unit_quad::{
-    ModuleQuadSpec, create_unit_quad_pipeline_from_module,
-    create_unit_quad_pipeline_with_targets_from_module,
-};
-use crate::pipelines::variants::{BlendKey, folded_blend_state, select_coverage_blend};
+use crate::pipelines::unit_quad::{QuadPipelineSpec, create_unit_quad_pipeline};
+use crate::pipelines::variants::{BlendAssembly, BlendKey, folds_porter_duff};
 use crate::shaders::keys::{CoverageShaderSources, GRADIENT_STOP_ROW_BYTES};
 
 /// The rows `stops_bytes` takes in the gradient stop texture, or `None` when
@@ -84,15 +83,6 @@ pub(crate) enum GradientKind {
 impl GradientKind {
     pub(crate) const ALL: [Self; 3] = [Self::Linear, Self::Radial, Self::Sweep];
 
-    /// This kind's position in [`Self::ALL`].
-    const fn index(self) -> usize {
-        match self {
-            Self::Linear => 0,
-            Self::Radial => 1,
-            Self::Sweep => 2,
-        }
-    }
-
     /// The folded, dual-source and isolation assemblies of this kind's shader.
     fn shader_sources(self) -> CoverageShaderSources {
         match self {
@@ -119,16 +109,6 @@ impl GradientKind {
             Self::Sweep => "Sweep Gradient Pipeline",
         }
     }
-}
-
-#[derive(Clone)]
-struct CompiledGradientShaders {
-    folded: wgpu::ShaderModule,
-    second_source: Option<wgpu::ShaderModule>,
-    isolation: Option<wgpu::ShaderModule>,
-    /// The assembly of [`BlendKey::Folded`], compiled with the kind's
-    /// first folded pipeline.
-    folded_modes: Option<wgpu::ShaderModule>,
 }
 
 fn create_clip_and_isolation_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
@@ -168,7 +148,6 @@ fn create_clip_and_isolation_bind_group_layout(device: &wgpu::Device) -> wgpu::B
 pub(crate) struct GradientPipelines {
     layout: wgpu::PipelineLayout,
     surface_format: wgpu::TextureFormat,
-    shaders: [CompiledGradientShaders; 3],
     /// Whether the device folds [`crate::shaders::keys::FOLDED_MODES`]
     /// into one pipeline (ADR-0456 §2).
     folds: bool,
@@ -181,7 +160,8 @@ pub(crate) struct GradientPipelines {
 }
 
 impl GradientPipelines {
-    /// Compile each gradient shader module once and pre-build all blend and isolation variants.
+    /// Builds the one-sample `SrcOver` pipeline of each kind; every other variant is built
+    /// on demand.
     pub(crate) fn new(
         gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
@@ -190,40 +170,10 @@ impl GradientPipelines {
         clip_table_bind_group_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         let device = gpu.device();
-        let second_source_available = device
-            .features()
-            .contains(wgpu::Features::DUAL_SOURCE_BLENDING);
         let can_isolate =
             crate::pipelines::variants::validate_portable_coverage_limits(device, surface_format)
                 .is_ok();
 
-        let compile_kind = |kind: GradientKind| {
-            let sources = kind.shader_sources();
-            let folded = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(kind.pipeline_label()),
-                source: wgpu::ShaderSource::Wgsl(sources.folded.into()),
-            });
-            let second_source = second_source_available.then(|| {
-                device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some(kind.pipeline_label()),
-                    source: wgpu::ShaderSource::Wgsl(sources.second_source.into()),
-                })
-            });
-            let isolation = can_isolate.then(|| {
-                device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Gradient isolation shader"),
-                    source: wgpu::ShaderSource::Wgsl(sources.isolation.into()),
-                })
-            });
-            CompiledGradientShaders {
-                folded,
-                second_source,
-                isolation,
-                folded_modes: None,
-            }
-        };
-
-        let shaders = GradientKind::ALL.map(compile_kind);
         let layout = create_gradient_pipeline_layout(
             device,
             viewport_bind_group_layout,
@@ -249,8 +199,7 @@ impl GradientPipelines {
         let mut pipelines = Self {
             layout,
             surface_format,
-            shaders,
-            folds: second_source_available,
+            folds: folds_porter_duff(device),
             cache: FxHashMap::with_capacity_and_hasher(48, rustc_hash::FxBuildHasher),
             isolation_cache: FxHashMap::with_capacity_and_hasher(4, rustc_hash::FxBuildHasher),
             isolation_layout,
@@ -274,10 +223,6 @@ impl GradientPipelines {
             .keys()
             .filter(|(built, _, _, _)| *built == kind)
             .count()
-    }
-
-    fn shaders_for(&self, kind: GradientKind) -> &CompiledGradientShaders {
-        &self.shaders[kind.index()]
     }
 
     /// Ensure the pipeline for `(kind, mode)` at `samples` and `depth` exists.
@@ -351,34 +296,22 @@ impl GradientPipelines {
             self.isolation_bind_group_layout = Some(bgl);
             self.isolation_layout = Some(pl);
         }
-        let idx = kind.index();
-        if self.shaders[idx].isolation.is_none() {
-            self.shaders[idx].isolation =
-                Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Gradient isolation shader"),
-                    source: wgpu::ShaderSource::Wgsl(kind.shader_sources().isolation.into()),
-                }));
-        }
-        let targets = crate::pipelines::variants::isolation_targets(self.surface_format);
-        let pipeline = create_unit_quad_pipeline_with_targets_from_module(
+        let pipeline = create_unit_quad_pipeline(
             gpu,
             self.isolation_layout
                 .as_ref()
                 .expect("BUG: isolation layout created above"),
-            &targets,
-            ModuleQuadSpec {
-                shader: self
-                    .shaders_for(kind)
-                    .isolation
-                    .as_ref()
-                    .expect("BUG: isolation shader created above"),
+            &crate::pipelines::variants::isolation_targets(self.surface_format),
+            QuadPipelineSpec {
+                shader_label: "Gradient isolation shader",
                 pipeline_label: "Gradient isolation pipeline",
+                shader_source: Cow::Borrowed(kind.shader_sources().isolation),
                 vertex_entry: "vs_isolation",
                 instance_layout: kind.instance_layout(),
                 constants: &[],
             },
             Samples::One,
-            PassDepth::single_coverage(stroke_depth),
+            PassDepth::single_coverage(stroke_depth).state(),
         );
         self.isolation_cache.insert((kind, stroke_depth), pipeline);
     }
@@ -398,7 +331,6 @@ impl GradientPipelines {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn absorb(&mut self, other: Self) {
         let Self {
-            shaders,
             cache,
             isolation_cache,
             isolation_layout,
@@ -410,14 +342,6 @@ impl GradientPipelines {
             isolation_viewport_layout: _,
             isolation_stops_layout: _,
         } = other;
-        for (mine, theirs) in self.shaders.iter_mut().zip(shaders) {
-            if mine.isolation.is_none() {
-                mine.isolation = theirs.isolation;
-            }
-            if mine.folded_modes.is_none() {
-                mine.folded_modes = theirs.folded_modes;
-            }
-        }
         for (key, pipeline) in cache {
             self.cache.entry(key).or_insert(pipeline);
         }
@@ -434,54 +358,32 @@ impl GradientPipelines {
     }
 
     fn create(
-        &mut self,
+        &self,
         gpu: PipelineDevice<'_>,
         kind: GradientKind,
         blend: BlendKey,
         samples: Samples,
         depth: PassDepth,
     ) -> wgpu::RenderPipeline {
-        let index = kind.index();
-        if blend == BlendKey::Folded && self.shaders[index].folded_modes.is_none() {
-            self.shaders[index].folded_modes = Some(gpu.device().create_shader_module(
-                wgpu::ShaderModuleDescriptor {
-                    label: Some(kind.pipeline_label()),
-                    source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(
-                        kind.shader_sources().folded_modes(),
-                    )),
-                },
-            ));
-        }
-        let compiled = self.shaders_for(kind);
-        let selection = match blend {
-            BlendKey::Fixed(mode) => {
-                select_coverage_blend(mode, &compiled.folded, compiled.second_source.as_ref())
-            }
-            BlendKey::Folded => crate::pipelines::variants::CoverageBlendSelection {
-                shader: compiled
-                    .folded_modes
-                    .as_ref()
-                    .expect("BUG: the folded shader is compiled above"),
-                blend_state: folded_blend_state(),
-                constants: &[],
-            },
-            // A gradient is never drawn without blending.
-            BlendKey::Opaque => select_coverage_blend(BlendMode::SrcOver, &compiled.folded, None),
-        };
-        create_unit_quad_pipeline_from_module(
+        let assembly = BlendAssembly::of(blend, &kind.shader_sources(), self.folds);
+        create_unit_quad_pipeline(
             gpu,
-            self.surface_format,
             &self.layout,
-            selection.blend_state,
-            ModuleQuadSpec {
-                shader: selection.shader,
+            &[Some(wgpu::ColorTargetState {
+                format: self.surface_format,
+                blend: assembly.blend_state,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            QuadPipelineSpec {
+                shader_label: kind.pipeline_label(),
                 pipeline_label: kind.pipeline_label(),
+                shader_source: assembly.wgsl,
                 vertex_entry: "vs_main",
                 instance_layout: kind.instance_layout(),
-                constants: selection.constants,
+                constants: assembly.constants,
             },
             samples,
-            depth,
+            depth.state(),
         )
     }
 }

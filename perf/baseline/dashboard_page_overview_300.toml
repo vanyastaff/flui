@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [dashboard_page_overview_300]
-allocated_bytes = 14812175
-allocations = 61886
+allocated_bytes = 14591015
+allocations = 61874
 builds_run = 8888
 damage_full = 0
 damage_rects = 1
@@ -17,7 +17,7 @@ instructions = 186777104
 layers_produced = 1200
 layers_reused = 535
 layout_passes = 2
-layout_roots = 5871
+layout_roots = 4
 nodes_laid_out = 5901
 nodes_painted = 8020
 paragraphs_shaped = 836

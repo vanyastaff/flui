@@ -670,6 +670,22 @@ impl Error {
         })
     }
 
+    /// The name of the driver's own failure, one with no [`Self::code`]: a trace keeps it, so a
+    /// replay tells two of them apart.
+    pub(crate) fn own_failure(&self) -> &'static str {
+        match self {
+            Self::PartlySent { first, .. } => first.own_failure(),
+            Self::InterruptedByUser { .. } => "interrupted_by_user",
+            Self::Lane { .. } => "lane",
+            Self::ReleaseFailed { .. } => "release_failed",
+            Self::Protocol { .. } => "protocol",
+            Self::Expectation { .. } => "expectation",
+            Self::Unreadable { .. } => "unreadable",
+            Self::Io(_) => "io",
+            _ => "driver",
+        }
+    }
+
     /// Whether the same call can succeed later: what the app said for its answers, what a partly
     /// sent call says ([`Error::PartlySent`]), and never for the driver's own failures.
     #[must_use]

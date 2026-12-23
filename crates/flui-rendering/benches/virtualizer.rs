@@ -440,7 +440,7 @@ fn build_settled_list(
     let root_id = owner
         .insert(Box::new(BenchSliverHost { constraints }) as Box<dyn RenderObject<BoxProtocol>>);
     let sliver_id = owner
-        .insert_sliver_child_render_object(
+        .insert_child_render_object(
             root_id,
             Box::new(list) as Box<dyn RenderObject<SliverProtocol>>,
         )

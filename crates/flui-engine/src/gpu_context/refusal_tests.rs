@@ -586,3 +586,36 @@ fn deferred_error_scopes_deliver_late_fault_and_reset_retained_damage() {
     assert_eq!(wakes.load(Ordering::SeqCst), 0);
     assert_eq!(rig.context.poll_scope_event(slot), None);
 }
+
+/// A frame out of GPU memory lets the compiled shaders go: one of them may be
+/// the module the device had no memory for, which would fail every later
+/// pipeline of its source. The pipelines stay, so the next frame draws and
+/// compiles only the blitter's; a frame with another fault keeps them all.
+///
+/// Red-check: drop the `forget` call from `GpuContext::after_fault` and the
+/// modules survive the out-of-memory frame.
+#[test]
+fn an_out_of_memory_frame_lets_the_compiled_shaders_go() {
+    let mut rig = Rig::new();
+    // The worker compiles in the same store, so what it still owes would count here.
+    rig.context.finish_warmup();
+    let compiled = rig.context.domain.shader_modules().sources();
+    assert!(compiled > 0, "the context compiled its first set");
+
+    rig.context.fault_next_frame(GpuFault::Validation);
+    let answered = rig.frame(Path::Offscreen);
+    assert_eq!(fault_of(&answered), Some(GpuFault::Validation));
+    assert!(rig.context.domain.shader_modules().sources() >= compiled);
+
+    rig.context.fault_next_frame(GpuFault::OutOfMemory);
+    let answered = rig.frame(Path::Offscreen);
+    assert_eq!(fault_of(&answered), Some(GpuFault::OutOfMemory));
+    assert_eq!(rig.context.domain.shader_modules().sources(), 0);
+
+    rig.frame(Path::Window).expect("the window draws again");
+    assert_eq!(
+        rig.context.domain.shader_modules().sources(),
+        1,
+        "the presentation blit's, whose pipeline went with the memory given back"
+    );
+}

@@ -784,7 +784,7 @@ mod tests {
         };
         let mut resources = Scene3dResources::new(&device);
         let pipelines = crate::replay::scene3d::Scene3dPipelines::try_new(
-            crate::device::pipeline_device::PipelineDevice::ahead(&device, None),
+            crate::device::pipeline_device::PipelineSource::default().ahead(&device),
             wgpu::TextureFormat::Rgba8Unorm,
         )
         .expect("the test device draws 3D");
@@ -874,7 +874,7 @@ mod tests {
         };
         let mut resources = Scene3dResources::new(&device);
         let pipelines = crate::replay::scene3d::Scene3dPipelines::try_new(
-            crate::device::pipeline_device::PipelineDevice::ahead(&device, None),
+            crate::device::pipeline_device::PipelineSource::default().ahead(&device),
             wgpu::TextureFormat::Rgba8Unorm,
         )
         .expect("the test device draws 3D");

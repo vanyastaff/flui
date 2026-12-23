@@ -31,7 +31,15 @@ wayland = ["dep:reis"]
 # The Chrome lane: a web build of the app served on the loopback, driven in headless Chrome through
 # ChromeDriver's WebDriver BiDi session (trusted input, the Chrome DevTools input method, the
 # canvas's screenshot), with the agent reached through the page's export (ADR-0238 §5, ADR-0239).
-chrome = ["dep:base64", "dep:icu_segmenter", "dep:rustls", "dep:tungstenite", "dep:ureq", "dep:zip"]
+chrome = [
+    "dep:base64",
+    "flui-protocol/page",
+    "dep:icu_segmenter",
+    "dep:rustls",
+    "dep:tungstenite",
+    "dep:ureq",
+    "dep:zip",
+]
 
 [dependencies]
 # The wire: the method table, its parameters and outputs, the envelope and the launch contract.
@@ -242,7 +250,7 @@ flui-native = { workspace = true, features = ["testing"] }
 x11rb = { workspace = true, features = ["xtest"] }
 reis = "0.7"
 enumflags2 = "0.7"
-rustix = { workspace = true, features = ["event"] }
+rustix = { workspace = true, features = ["event", "net"] }
 
 [[test]]
 name = "driver_it"
