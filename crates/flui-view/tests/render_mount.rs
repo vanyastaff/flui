@@ -147,7 +147,13 @@ fn mounted(root: &Nest) -> (PipelineCell, ElementTree, BuildOwner, ElementId) {
 #[test]
 fn a_mounted_subtree_queues_its_root_alone() {
     for (depth, width, nodes) in [(0, 0, 1), (1, 3, 4), (3, 3, 40)] {
-        let (pipeline, tree, _owner, root_id) = mounted(&Nest::new(depth, width));
+        let ((pipeline, tree, _owner, root_id), log) =
+            flui_testing::log_capture::capture(|| mounted(&Nest::new(depth, width)));
+        assert_eq!(
+            log.at_level(tracing::Level::ERROR).count(),
+            0,
+            "every render parent was in the tree: {log}"
+        );
         let root = tree
             .get(root_id)
             .and_then(|node| node.element().child_render_id())
@@ -251,6 +257,15 @@ fn an_element_whose_render_object_panics_on_detach_leaves_whole() {
         assert_eq!(record.hook, LifecycleHook::UnmountRenderObject);
         assert_eq!(record.element(), Some(removed));
         assert_eq!(record.payload_text.as_deref(), Some("detach refuses"));
+        assert!(
+            record
+                .error
+                .details
+                .as_deref()
+                .is_some_and(|details| details.contains("removing the render object")),
+            "{:?}",
+            record.error.details
+        );
         assert!(!tree.contains(removed));
         pipeline.with(|pipeline| {
             let kept = render_children(&tree);

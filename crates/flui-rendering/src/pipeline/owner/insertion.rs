@@ -112,7 +112,6 @@ impl PipelineOwner {
             .render_tree
             .get(id)
             .is_some_and(RenderNode::needs_layout)
-            && self.render_tree.parent(id).is_none()
             && self.queue_parentless(id)
         {
             self.scheduler.notify_visual_update();
@@ -172,7 +171,7 @@ impl PipelineOwner {
             return Ok(id);
         }
         let mut removed = self.take_removed_render_object(id);
-        first.absorb(std::mem::take(&mut removed.failure));
+        // A hook that panics on the way out panics second.
         removed.failure = first;
         Err(removed)
     }
@@ -233,7 +232,7 @@ impl PipelineOwner {
 
     /// ADR-0013: hands the freshly-inserted node at `id` its self-dirty
     /// [`RenderInvalidationHandle`](crate::pipeline::RenderInvalidationHandle) via
-    /// [`RenderObject::attach`](crate::traits::RenderObject::attach).
+    /// [`RenderObject::attach`].
     ///
     /// Called by every insertion path (`insert`, `insert_child_render_object`,
     /// `insert_render_node`) right after the id is minted and its `NodeLinks`

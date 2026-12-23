@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use flui_foundation::geometry::{AxisDirection, EdgeInsets, Size};
 use flui_objects::{RenderColoredBox, RenderPadding, RenderSliverToBoxAdapter, RenderViewport};
 use flui_rendering::constraints::BoxConstraints;
@@ -128,6 +131,79 @@ fn an_insertion_whose_wake_panics_leaves_no_node() {
     }
 }
 
+/// Counts the visual updates `owner` asks its host for from now on.
+fn count_wakes(owner: &mut PipelineOwner) -> Arc<AtomicUsize> {
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let woken = Arc::clone(&wakes);
+    owner.set_on_need_visual_update(move || {
+        woken.fetch_add(1, Ordering::Relaxed);
+    });
+    wakes
+}
+
+/// An insertion under a parent that left the tree gives nothing back and changes nothing.
+#[test]
+fn an_insertion_under_a_parent_that_is_gone_inserts_nothing() {
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let root = owner.set_root_render_object(Box::new(RenderPadding::new(EdgeInsets::all(4.0))));
+    let gone = owner
+        .insert_child_render_object::<BoxProtocol>(
+            root,
+            Box::new(RenderColoredBox::red(10.0, 10.0)),
+        )
+        .expect("the root is live");
+    assert_eq!(owner.remove_render_object(gone), 1);
+
+    let child = || Box::new(RenderColoredBox::red(1.0, 1.0));
+    assert_eq!(
+        owner.insert_child_render_object::<BoxProtocol>(gone, child()),
+        None
+    );
+    let pipeline = PipelineCell::new(owner);
+    assert_eq!(
+        pipeline.insert_child_render_object::<BoxProtocol>(gone, child()),
+        None
+    );
+    assert_eq!(pipeline.with(|owner| owner.render_tree().len()), 1);
+}
+
+/// The marks an insertion makes on the parent wake the host once when any of them is new: the
+/// semantics one alone, and the others when the semantics one stood already.
+#[test]
+fn an_insertion_wakes_the_host_for_any_new_mark_of_its_parent() {
+    let new_owner = || {
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let root = owner.set_root_render_object(Box::new(RenderPadding::new(EdgeInsets::all(4.0))));
+        owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 100.0))));
+        owner.set_semantics_enabled(true);
+        SceneHost::new()
+            .run_frame(&mut owner)
+            .expect("the frame before the insertion");
+        (owner, root)
+    };
+    let insert = |owner: &mut PipelineOwner, root| {
+        let wakes = count_wakes(owner);
+        owner
+            .insert_child_render_object::<BoxProtocol>(
+                root,
+                Box::new(RenderColoredBox::red(10.0, 10.0)),
+            )
+            .expect("the root is live");
+        assert!(owner.queued_for_semantics().contains(&root));
+        assert_eq!(owner.queued_for_layout(), [root]);
+        wakes.load(Ordering::Relaxed)
+    };
+
+    let (mut owner, root) = new_owner();
+    owner.mark_needs_semantics(root);
+    assert_eq!(insert(&mut owner, root), 1, "the semantics mark stood");
+
+    let (mut owner, root) = new_owner();
+    owner.mark_needs_layout(root);
+    owner.mark_needs_compositing_bits_update(root);
+    assert_eq!(insert(&mut owner, root), 1, "the layout mark stood");
+}
+
 /// A box whose `attach` panics and whose destructor reads the pipeline it was inserted into.
 #[derive(Debug)]
 struct ReadsPipelineOnDrop {
@@ -212,7 +288,10 @@ fn a_child_never_laid_out_is_laid_out_once_it_becomes_the_root() {
         .expect("the root is live");
     owner.set_render_children(first, &[]);
 
+    let wakes = count_wakes(&mut owner);
+
     owner.set_root_id(Some(child));
+    assert_eq!(wakes.load(Ordering::Relaxed), 1, "the host owes it a frame");
     assert_eq!(owner.remove_render_object(first), 1);
 
     assert_eq!(owner.queued_for_layout(), [child]);
@@ -222,6 +301,16 @@ fn a_child_never_laid_out_is_laid_out_once_it_becomes_the_root() {
     let node = owner.render_tree().get(child).expect("the root is live");
     assert!(!node.needs_layout());
     assert_eq!(node.size(), Some(Size::new(100.0, 100.0)));
+
+    owner.set_root_id(None);
+    let woken = wakes.load(Ordering::Relaxed);
+    owner.set_root_id(Some(child));
+    assert_eq!(owner.queued_for_layout(), []);
+    assert_eq!(
+        wakes.load(Ordering::Relaxed),
+        woken,
+        "a node laid out before owes nothing"
+    );
 }
 
 /// A root over two holders, `left` with two children and `right` with one,
@@ -374,4 +463,14 @@ fn a_batch_does_not_mark_the_parents_of_the_batch_before_it() {
     owner.edit_render_children(|edit| edit.set_children(right, &[right_child, first]));
     assert_eq!(laid_out(&owner, &[left, right]), [right]);
     assert_eq!(rebits(&owner, &[left, right]), [right]);
+}
+
+/// Appending a child to the parent that already holds it moves nothing.
+#[test]
+fn appending_a_child_its_parent_already_holds_moves_nothing() {
+    let mut holders = holders();
+    let [first, second] = holders.left_children;
+    flui_rendering::testing::append_child(&mut holders.owner, holders.left, first);
+    let tree = holders.owner.render_tree();
+    assert_eq!(tree.children(holders.left), [first, second]);
 }

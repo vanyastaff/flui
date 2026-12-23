@@ -301,6 +301,39 @@ fn a_removal_batch_compacts_the_parent_once_and_keeps_the_order_of_the_rest() {
     });
 }
 
+/// A batch inside a batch closes nothing: one for the same parent leaves the list to the
+/// outermost, and one for another parent runs unbatched, its removals written at once.
+#[test]
+fn a_batch_inside_a_batch_leaves_the_list_to_the_outermost() {
+    let log = DropLog::default();
+    let (cell, top, rows) = parent_of_rows(4, &log);
+    let nested = cell
+        .with_mut(|owner| owner.insert_child_render_object(rows[3], object("nested", &log)))
+        .expect("live parent");
+    let assert_uncompacted = |when: &str| {
+        cell.with(|owner| {
+            assert_eq!(owner.render_tree().children(top), rows, "{when}");
+        });
+    };
+
+    cell.with_batched_removals(top, || {
+        cell.with_batched_removals(top, || {
+            assert_eq!(cell.remove_render_object(rows[0]), 1);
+        });
+        assert_uncompacted("a batch for the same parent ended");
+        cell.with_batched_removals(rows[3], || {
+            assert_eq!(cell.remove_render_object(nested), 1);
+            cell.with(|owner| assert_eq!(owner.render_tree().children(rows[3]), []));
+        });
+        assert_uncompacted("a batch for another parent ended");
+        assert_eq!(cell.remove_render_object(rows[1]), 1);
+        assert_uncompacted("the outer batch is still open");
+    });
+    cell.with(|owner| {
+        assert_eq!(owner.render_tree().children(top), &rows[2..]);
+    });
+}
+
 /// A batch ends whether its scope returns or unwinds, by a panic of the scope itself or of a
 /// removed node: the parent's list is compacted, the parent queued and the host woken, and a
 /// removal after it writes the list at once again.
@@ -454,22 +487,26 @@ fn a_teardown_removes_at_its_end_the_members_still_in_the_tree() {
     });
 }
 
-/// The sweep at a teardown's end takes out every member still in the tree, past one whose
-/// destructor panics, and raises that panic once it is done; the destructors run outside the
+/// The sweep at a teardown's end takes out every member still in the tree, past two whose
+/// destructors panic, and raises the first panic once it is done; the destructors run outside the
 /// cell's borrow.
 #[test]
-fn the_end_of_a_teardown_removes_every_member_past_a_panicking_one() {
+fn the_end_of_a_teardown_removes_every_member_past_the_panicking_ones() {
     let log = DropLog::default();
     let (cell, top, rows) = parent_of_rows(2, &log);
     let failing = cell
         .with_mut(|owner| owner.insert_child_render_object(rows[0], panicking_row(&log)))
         .expect("live parent");
+    let failing_too = cell
+        .with_mut(|owner| owner.insert_child_render_object(rows[1], panicking_row(&log)))
+        .expect("live parent");
     let after = cell
         .with_mut(|owner| owner.insert_child_render_object(rows[1], object("after", &log)))
         .expect("live parent");
 
+    let mut members = vec![failing, failing_too, after];
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        cell.with_teardown(&mut vec![failing, after], || {});
+        cell.with_teardown(&mut members, || {});
     }))
     .expect_err("the panic goes on");
 
@@ -477,7 +514,11 @@ fn the_end_of_a_teardown_removes_every_member_past_a_panicking_one() {
         flui_foundation::panic::payload_text(unwound.as_ref()),
         Some("the row's destructor panics")
     );
-    assert_eq!(*log.borrow(), ["panicking row", "after"]);
+    assert_eq!(*log.borrow(), ["panicking row", "panicking row", "after"]);
+    assert!(
+        members.is_empty() && members.capacity() >= 3,
+        "the buffer comes back emptied"
+    );
     cell.with(|owner| {
         assert_eq!(owner.render_tree().len(), 3);
         assert_eq!(owner.render_tree().children(top), rows);
