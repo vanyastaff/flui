@@ -45,6 +45,9 @@ wasm_bindgen_test_configure!(run_in_browser);
 #[path = "web_browser/http.rs"]
 mod http;
 
+#[path = "web_browser/page.rs"]
+mod page;
+
 #[path = "web_browser/accessibility.rs"]
 mod accessibility;
 
@@ -571,6 +574,17 @@ async fn wait(millis: u32) {
     js_sys::futures::JsFuture::from(sleep(millis))
         .await
         .expect("a timeout resolves");
+}
+
+/// Waits for `met` to hold, two seconds at most, and says whether it did.
+async fn until(met: impl Fn() -> bool) -> bool {
+    for _ in 0..100 {
+        if met() {
+            return true;
+        }
+        wait(20).await;
+    }
+    met()
 }
 
 /// Returns once the page has drawn two frames and their observers have run.

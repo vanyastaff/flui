@@ -1,0 +1,399 @@
+//! What the page tells the window and what the window shows on the page: the
+//! title, the canvas's box, focus, the page's own life, its history and its
+//! address, the keys, the cursor and the samples behind a move. Each goes
+//! through the browser's own DOM where a script can drive it, and by a
+//! constructed event where only the browser raises it (`freeze`, `pagehide`,
+//! a lost WebGL context).
+
+use std::rc::Rc;
+
+use flui_native::testing::app::{AppCall, AppLog, run_keeping_owner};
+use flui_native::{HostWindow, OwnerPlatform, Platform as _, WebPlatform};
+use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, Modifiers};
+use flui_platform::input::pointer::{PointerEvent, PointerMove};
+use flui_platform::{
+    Cursor, CursorIcon, CursorImage, InputLatency, Launch, OpenTarget, Opened, PlatformInput,
+    SessionEndPhase, SurfaceChange, SystemNavigationState, WindowCommand, WindowExecutionState,
+    WindowOptions,
+};
+use flui_testing::window_commands::AdmitAndApply as _;
+use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_test::wasm_bindgen_test;
+
+use super::{HostedCanvas, focus_canvas, fresh_canvas, page_canvas, two_frames_drawn, until, wait};
+
+#[wasm_bindgen(inline_js = r#"
+function canvas() { return document.getElementById('flui-canvas'); }
+export function documentTitle() { return document.title; }
+export function resizePageCanvas(width, height) {
+    canvas().style.width = `${width}px`;
+    canvas().style.height = `${height}px`;
+}
+// Focus a control of the page's own beside the canvas, then take it out.
+export function focusElsewhere() {
+    const button = document.createElement('button');
+    document.body.append(button);
+    button.focus();
+    const moved = document.activeElement === button;
+    button.remove();
+    return moved;
+}
+export function fireOnDocument(name) { document.dispatchEvent(new Event(name)); }
+export function firePageTransition(name, persisted) {
+    window.dispatchEvent(new PageTransitionEvent(name, { persisted }));
+}
+// Whether a listener cancelled the event, as the browser reads it to decide
+// on restoring a context.
+export function fireOnCanvas(name) {
+    const event = new Event(name, { cancelable: true });
+    canvas().dispatchEvent(event);
+    return event.defaultPrevented;
+}
+export function pageAddress() { return location.href; }
+export function pagePath() { return location.pathname; }
+export function goBack() { history.back(); }
+// The entry the test page was loaded with, put back at its own address.
+export function restoreAddress(address) { history.replaceState(null, '', address); }
+export function cursorShown() { return getComputedStyle(canvas()).cursor; }
+// The sides of the image a cursor's `url("…")` holds, once the browser has decoded it.
+export async function cursorImageSides(cursor) {
+    const image = new Image();
+    image.src = cursor.match(/^url\("([^"]*)"\)/)[1];
+    await image.decode();
+    return `${image.naturalWidth}x${image.naturalHeight}`;
+}
+export function keyWith(type, key, code, shift, repeat) {
+    canvas().dispatchEvent(new KeyboardEvent(type, {
+        bubbles: true, cancelable: true, key, code, shiftKey: shift, repeat,
+    }));
+}
+export function hasRawUpdates() { return 'onpointerrawupdate' in window; }
+// One mouse move to (30, 10) by way of (10, 10) and (20, 10), which the
+// browser held back for the frame.
+export function moveThrough(type) {
+    const sample = x => new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true,
+        clientX: x, clientY: 10,
+    });
+    const move = new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true,
+        clientX: 30, clientY: 10,
+    });
+    // `coalescedEvents` of the constructor is not in every browser.
+    Object.defineProperty(move, 'getCoalescedEvents', { value: () => [sample(10), sample(20), sample(30)] });
+    canvas().dispatchEvent(move);
+}
+"#)]
+extern "C" {
+    #[wasm_bindgen(js_name = documentTitle)]
+    fn document_title() -> String;
+    #[wasm_bindgen(js_name = resizePageCanvas)]
+    fn resize_page_canvas(width: u32, height: u32);
+    #[wasm_bindgen(js_name = focusElsewhere)]
+    fn focus_elsewhere() -> bool;
+    #[wasm_bindgen(js_name = fireOnDocument)]
+    fn fire_on_document(name: &str);
+    #[wasm_bindgen(js_name = firePageTransition)]
+    fn fire_page_transition(name: &str, persisted: bool);
+    #[wasm_bindgen(js_name = fireOnCanvas)]
+    fn fire_on_canvas(name: &str) -> bool;
+    #[wasm_bindgen(js_name = pageAddress)]
+    fn page_address() -> String;
+    #[wasm_bindgen(js_name = pagePath)]
+    fn page_path() -> String;
+    #[wasm_bindgen(js_name = goBack)]
+    fn go_back();
+    #[wasm_bindgen(js_name = restoreAddress)]
+    fn restore_address(address: &str);
+    #[wasm_bindgen(js_name = cursorShown)]
+    fn cursor_shown() -> String;
+    #[wasm_bindgen(js_name = cursorImageSides, catch)]
+    async fn cursor_image_sides(cursor: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(js_name = keyWith)]
+    fn key_with(kind: &str, key: &str, code: &str, shift: bool, repeat: bool);
+    #[wasm_bindgen(js_name = hasRawUpdates)]
+    fn has_raw_updates() -> bool;
+    #[wasm_bindgen(js_name = moveThrough)]
+    fn move_through(kind: &str);
+}
+
+/// The platform running with a log of what it tells the application, quit
+/// when dropped.
+struct RunningPage {
+    log: Rc<AppLog>,
+    owner: OwnerPlatform,
+}
+
+impl RunningPage {
+    fn start() -> Self {
+        let log = AppLog::new();
+        let platform = WebPlatform::try_new().expect("a browser platform");
+        let owner = run_keeping_owner(Box::new(platform), &log);
+        Self { log, owner }
+    }
+}
+
+impl Drop for RunningPage {
+    fn drop(&mut self) {
+        self.owner.quit();
+    }
+}
+
+/// The page's title is the window's, and the snapshot holds it.
+#[wasm_bindgen_test]
+fn the_page_takes_the_window_s_title() {
+    let canvas = HostedCanvas::open();
+    canvas
+        .window
+        .admit_and_apply(WindowCommand::SetTitle("Unsent notes".to_owned()))
+        .expect("a page has a title");
+    assert_eq!(document_title(), "Unsent notes");
+    assert_eq!(canvas.window.state().title.as_deref(), Some("Unsent notes"));
+}
+
+/// The page lays its canvas out at another size, with no resize of the
+/// browser's window: the window's extent follows it and its handler hears of
+/// the change.
+#[wasm_bindgen_test]
+async fn a_canvas_the_page_lays_out_again_is_the_window_s_new_size() {
+    let canvas = HostedCanvas::open_on(page_canvas);
+    two_frames_drawn().await;
+    let size = |window: &Rc<dyn HostWindow>| {
+        let extent = window.state().content_size;
+        (extent.width(), extent.height())
+    };
+    assert_eq!(
+        size(&canvas.window),
+        (300.0, 200.0),
+        "as the page styled it"
+    );
+    canvas.handler.take_calls();
+    resize_page_canvas(240, 120);
+    two_frames_drawn().await;
+    assert_eq!(size(&canvas.window), (240.0, 120.0));
+    assert!(
+        canvas.handler.count(&HandlerCall::StateChanged) >= 1,
+        "{:?}",
+        canvas.handler.calls()
+    );
+}
+
+/// The window has the focus while its canvas has the page's, and loses it to
+/// another control of the page.
+#[wasm_bindgen_test]
+fn the_window_has_the_focus_its_canvas_has_on_the_page() {
+    let canvas = HostedCanvas::open();
+    assert!(focus_canvas(), "the page focuses its canvas");
+    assert!(canvas.window.state().focus.is_focused());
+    assert!(focus_elsewhere(), "the page focuses its button");
+    assert!(!canvas.window.state().focus.is_focused());
+    assert_eq!(*canvas.active.borrow(), [true, false]);
+}
+
+/// A page the browser freezes is suspended until it resumes, and a WebGL
+/// context the browser takes away releases the surface, is asked for again
+/// (the loss is cancelled) and rebuilds the surface when it comes back.
+#[wasm_bindgen_test]
+fn a_frozen_page_is_suspended_and_a_lost_context_is_built_again() {
+    let canvas = HostedCanvas::open();
+    let execution = || canvas.window.state().execution;
+    fire_on_document("freeze");
+    assert_eq!(execution(), WindowExecutionState::Suspended);
+    fire_on_document("resume");
+    assert_eq!(execution(), WindowExecutionState::Running);
+
+    canvas.handler.take_calls();
+    assert!(
+        fire_on_canvas("webglcontextlost"),
+        "an uncancelled loss is never restored"
+    );
+    fire_on_canvas("webglcontextrestored");
+    let changes: Vec<HandlerCall> = canvas
+        .handler
+        .take_calls()
+        .into_iter()
+        .filter(|call| matches!(call, HandlerCall::SurfaceChanged(_)))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            HandlerCall::SurfaceChanged(SurfaceChange::Release),
+            HandlerCall::SurfaceChanged(SurfaceChange::Rebuild)
+        ]
+    );
+}
+
+/// A page going away ends the session, and one the browser kept and shows
+/// again takes the end back; a page shown for the first time takes back
+/// nothing.
+#[wasm_bindgen_test]
+fn a_page_that_goes_ends_the_session_until_it_is_shown_again() {
+    let page = RunningPage::start();
+    let phases = || -> Vec<SessionEndPhase> {
+        page.log
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                AppCall::SessionEnd(phase) => Some(phase),
+                _ => None,
+            })
+            .collect()
+    };
+    fire_page_transition("pageshow", false);
+    assert!(phases().is_empty(), "a first load: {:?}", phases());
+    fire_page_transition("pagehide", true);
+    assert_eq!(phases(), [SessionEndPhase::Ending]);
+    fire_page_transition("pageshow", true);
+    assert_eq!(
+        phases(),
+        [SessionEndPhase::Ending, SessionEndPhase::Cancelled]
+    );
+}
+
+/// The address the page was loaded from is the link the application launched
+/// with.
+#[wasm_bindgen_test]
+fn the_page_s_address_is_the_link_the_application_opens() {
+    let page = RunningPage::start();
+    assert_eq!(
+        page.log.opens(),
+        [Opened::bounded([page_address()], [], OpenTarget::Application, Launch::Cold).0]
+    );
+}
+
+/// The browser's Back, through its own history, is asked of the window while
+/// a route handles it, with the route's path in the address bar; once none
+/// does, the entry the window added is gone.
+#[wasm_bindgen_test]
+async fn the_browser_s_back_is_asked_of_the_window_that_handles_it() {
+    let loaded = page_address();
+    let canvas = HostedCanvas::open();
+    let navigation = canvas
+        .window
+        .system_navigation()
+        .expect("the page has a history");
+    let state = |handles_back: bool, location: &str| {
+        SystemNavigationState::new(handles_back, Some(location.to_owned()))
+    };
+    navigation.set_state(&state(true, "/letters/3"));
+    assert_eq!(page_path(), "/letters/3");
+    let asked = || canvas.handler.count(&HandlerCall::BackRequested);
+    go_back();
+    assert!(until(|| asked() == 1).await, "the browser's Back is asked");
+
+    // The route popped, and nothing handles Back any more.
+    navigation.set_state(&state(false, "/letters"));
+    until(|| page_path() == "/letters").await;
+    // Time for a Back the entry's leaving would wrongly ask.
+    wait(100).await;
+    let path = page_path();
+    restore_address(&loaded);
+    assert_eq!(path, "/letters");
+    assert_eq!(
+        asked(),
+        1,
+        "leaving the window's own entry asks for no Back"
+    );
+}
+
+/// A key carries what it means, which key it is, the modifiers held and
+/// whether it repeats.
+#[wasm_bindgen_test]
+fn a_key_reaches_the_window_with_its_modifiers_and_its_repeat() {
+    let canvas = HostedCanvas::open();
+    assert!(focus_canvas());
+    key_with("keydown", "K", "KeyK", true, false);
+    key_with("keydown", "K", "KeyK", true, true);
+    key_with("keyup", "K", "KeyK", true, false);
+    let keys = canvas.keys.borrow();
+    let states: Vec<KeyState> = keys.iter().map(|key| key.state).collect();
+    assert_eq!(
+        states,
+        [
+            KeyState::Down(KeyPress::First),
+            KeyState::Down(KeyPress::AutoRepeat),
+            KeyState::Up
+        ]
+    );
+    for key in keys.iter() {
+        assert_eq!(key.key, Key::character("K"));
+        assert_eq!(key.code, Code::KeyK);
+        assert!(key.modifiers.contains(Modifiers::SHIFT), "{key:?}");
+    }
+}
+
+/// The canvas shows the cursor the window asks for: a system one by its
+/// name, none, and an image the browser decodes, with its hotspot.
+#[wasm_bindgen_test]
+async fn the_canvas_shows_the_cursor_the_window_asks_for() {
+    let canvas = HostedCanvas::open();
+    let shown = |cursor: Cursor| {
+        canvas.window.set_cursor(&cursor).expect("a page's cursor");
+        cursor_shown()
+    };
+    assert_eq!(shown(CursorIcon::Text.into()), "text");
+    assert_eq!(shown(Cursor::Hidden), "none");
+    let image = CursorImage::try_new(3, 2, (1, 0), [255_u8; 24]).expect("six pixels");
+    let value = shown(Cursor::Image(image));
+    assert!(
+        value.starts_with("url(\"data:image/png;base64,") && value.contains("1 0"),
+        "{value}"
+    );
+    let sides = cursor_image_sides(&value)
+        .await
+        .expect("the browser decodes the cursor's image");
+    assert_eq!(sides.as_string().as_deref(), Some("3x2"));
+    assert_eq!(shown(CursorIcon::Default.into()), "default");
+}
+
+/// A move holds the samples the browser held back for the frame, oldest
+/// first, and a window of low latency hears the browser's raw updates in
+/// place of its frame-paced moves, where it has them.
+#[wasm_bindgen_test]
+fn a_move_holds_its_samples_and_low_latency_hears_raw_updates() {
+    for (latency, heard, unheard) in [
+        (InputLatency::Balanced, "pointermove", "pointerrawupdate"),
+        (InputLatency::Low, "pointerrawupdate", "pointermove"),
+    ] {
+        // Only Chromium has raw updates; the others keep to `pointermove`.
+        let (heard, unheard) = if has_raw_updates() {
+            (heard, unheard)
+        } else {
+            ("pointermove", "pointerrawupdate")
+        };
+        fresh_canvas();
+        let platform = WebPlatform::try_new().expect("a browser platform");
+        let handler = RecordingWindowHandler::new();
+        let window = platform
+            .open_window(
+                WindowOptions::default().input_latency(latency),
+                handler.clone(),
+            )
+            .expect("the page's canvas opens");
+        move_through(unheard);
+        move_through(heard);
+        let moves: Vec<PointerMove> = handler
+            .inputs()
+            .into_iter()
+            .filter_map(|input| match input {
+                PlatformInput::Pointer(PointerEvent::Move(event)) => Some(event),
+                _ => None,
+            })
+            .collect();
+        window.close_for_cleanup();
+        let [event] = moves.as_slice() else {
+            panic!("{latency:?}: {heard} alone moves the pointer: {moves:?}");
+        };
+        let x = |sample: &flui_platform::input::pointer::PointerSample| sample.position.get().x;
+        let past: Vec<f64> = event.coalesced().iter().map(x).collect();
+        let step = |from: usize| past[from + 1] - past[from];
+        assert_eq!(
+            past.len(),
+            2,
+            "{latency:?}: the two samples before the last"
+        );
+        assert_eq!(step(0), 10.0, "{latency:?}: {past:?}");
+        assert_eq!(x(event.current()) - past[1], 10.0, "{latency:?}: {past:?}");
+    }
+}

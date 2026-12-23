@@ -10,12 +10,14 @@ applies too; [`AGENTS.md`](../../AGENTS.md) says what "Rules a reader holds" are
   linted by hand for its target (the `cross-typecheck` and `wasm-check` rows of
   [testing](../testing.md#ci-jobs-and-their-local-commands)) or by `gh workflow run CI --ref <branch>`,
   and a Windows or macOS one runs `cargo heli nextest run -p flui-native` where that host is at hand.
-- The body names the platforms the change still needs a run on. The owner starts the nightly run on a
-  branch by hand (Actions, "Nightly platforms", "Run workflow"); an agent does not.
+- The body names the platforms the change still needs a run on. The owner starts the nightly run, or one
+  `lane` of it, on a branch by hand (Actions, "Nightly platforms", "Run workflow"); an agent does not.
 - **Status lives in the sources:** `crates/flui-native/platform-parity.toml`, `platform-support.toml`
   and [gaps](../gaps.md), never a status line in an ADR, a spec or an `ARCHITECTURE.md`. A row is ✅
   only after a run on that platform. `docs/platform-parity.md` is rendered from the first with
-  `FLUI_OVERWRITE=1 cargo test -p flui-native --lib parity_document_matches_its_source`, not edited.
+  `FLUI_OVERWRITE=1 cargo test -p flui-native --lib parity_document_matches_its_source`, not edited. In
+  a section marked `held_nightly` a cell that claims support names the test its nightly runner passes
+  (`nightly`) or why there is none (`unheld`); a test holds both.
 
 ## Rules a reader holds
 

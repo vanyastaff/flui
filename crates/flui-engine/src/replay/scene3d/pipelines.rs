@@ -4,7 +4,7 @@
 use crate::device::pipeline_device::PipelineDevice;
 
 use super::{
-    DEPTH_FORMAT, WBOIT_ACCUM_FORMAT, WBOIT_REVEAL_FORMAT,
+    DEPTH_FORMAT, WBOIT_ACCUM_FORMAT, WBOIT_WEIGHT_FORMAT,
     uniforms::{GpuVertex3d, MESH_INSTANCE_SIZE},
 };
 
@@ -82,7 +82,7 @@ impl Scene3dPipelines {
         let msaa4_resolve = wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4
             | wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE;
         let supports_msaa4 = format_flags.contains(msaa4_resolve);
-        let wboit_supports_msaa4 = [WBOIT_ACCUM_FORMAT, WBOIT_REVEAL_FORMAT]
+        let wboit_supports_msaa4 = [WBOIT_ACCUM_FORMAT, WBOIT_WEIGHT_FORMAT]
             .iter()
             .all(|format| {
                 format
@@ -165,22 +165,13 @@ impl Scene3dPipelines {
             cache: None,
         });
 
-        let wboit_accum_blend = wgpu::BlendState {
+        // Both targets blend alike: colour adds, alpha multiplies by what the source
+        // leaves uncovered. GLES 3.0 and WebGL2 have one blend state for all of a
+        // pass's targets (`DownlevelFlags::INDEPENDENT_BLEND`).
+        let wboit_blend = wgpu::BlendState {
             color: wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::One,
                 dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
-        let wboit_reveal_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::OneMinusSrc,
                 operation: wgpu::BlendOperation::Add,
             },
             alpha: wgpu::BlendComponent {
@@ -189,18 +180,13 @@ impl Scene3dPipelines {
                 operation: wgpu::BlendOperation::Add,
             },
         };
-        let wboit_targets = [
+        let wboit_targets = [WBOIT_ACCUM_FORMAT, WBOIT_WEIGHT_FORMAT].map(|format| {
             Some(wgpu::ColorTargetState {
-                format: WBOIT_ACCUM_FORMAT,
-                blend: Some(wboit_accum_blend),
+                format,
+                blend: Some(wboit_blend),
                 write_mask: wgpu::ColorWrites::ALL,
-            }),
-            Some(wgpu::ColorTargetState {
-                format: WBOIT_REVEAL_FORMAT,
-                blend: Some(wboit_reveal_blend),
-                write_mask: wgpu::ColorWrites::ALL,
-            }),
-        ];
+            })
+        });
 
         // 2. Cook-Torrance PBR Pipelines (`1x` and optional `MSAA 4x`)
         let pbr_mod = gpu.shader_module("FLUI Scene3d PBR Shader", crate::shaders::SCENE3D_PBR);
