@@ -157,6 +157,7 @@ macro_rules! texture_shader {
         concat!(
             texture_shader!(@clip $clip),
             wgsl_source!("cubic.wgsl"),
+            wgsl_source!("include/cubic_fetch.wgsl"),
             wgsl_source!("texture_instanced.wgsl"),
             texture_shader!(@source $source),
             texture_shader!(@read $read),
@@ -469,16 +470,15 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     LUT_1D = wgsl_source!("effects/lut_1d.wgsl");
     /// 3D trilinear RGBA8 lookup cube filter (`filters::lut`).
     LUT_3D = wgsl_source!("effects/lut_3d.wgsl");
-    /// Tiled and transformed `Shader::Image` rounded quad (`pipelines::custom_shader`).
+    /// A tiled and transformed `Shader::Image` over a box or a mesh (`pipelines::fragment_program`).
     IMAGE_SHADER = concat!(
         clip_prelude!(masked),
-        wgsl_source!("include/coverage.wgsl"),
         wgsl_source!("blend_math.wgsl"),
         wgsl_source!("cubic.wgsl"),
-        wgsl_source!("include/tiled_image.wgsl"),
+        wgsl_source!("include/cubic_fetch.wgsl"),
+        wgsl_source!("include/tile_texel.wgsl"),
         image_sample_in_group!(1),
         wgsl_source!("image_shader.wgsl"),
-        wgsl_source!("include/fragment_folded.wgsl"),
     );
     /// Separable dilate or erode (`filters::morphology`).
     MORPHOLOGY = wgsl_source!("effects/morphology.wgsl");
@@ -533,6 +533,7 @@ pub(crate) const FRAGMENT_PROGRAM_PREFIX: &str = concat!(
     clip_prelude!(masked),
     wgsl_source!("include/coverage.wgsl"),
     wgsl_source!("cubic.wgsl"),
+    wgsl_source!("include/tile_texel.wgsl"),
     wgsl_source!("include/tiled_image.wgsl"),
     wgsl_source!("fragment_program_host.wgsl"),
 );

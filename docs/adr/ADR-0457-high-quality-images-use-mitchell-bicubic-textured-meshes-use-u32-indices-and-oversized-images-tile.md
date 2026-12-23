@@ -2,8 +2,9 @@
 
 - **Status:** Accepted (2026-12-18)
 - **Date:** 2026-12-16
-- **Superseded-by:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md) for the taps an image draw loads one by one (option 2, §1), the colour
-  filter on each (option 2, §1) and the anisotropic image sampler with its target (option 5, §1)
+- **Superseded-by:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
+  for the taps an image draw and an image shader load one by one (option 2, §1), the colour filter on
+  each (option 2, §1) and the anisotropic image sampler with its target (option 5, §1)
 - **Related:** [ADR-0422](ADR-0422-an-image-decodes-at-the-size-its-layout-can-show.md) (mip chains for
   `FilterQuality::Medium` and `High`),
   [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (closed
@@ -115,7 +116,7 @@ Targets, each held by a test in Confirmation:
   alpha first, then rgb to `0..=alpha` (`clamp_premultiplied`). The image shader's taps follow its
   tile modes, a decal tap outside the image reads transparent.
 - The derivatives of both shaders are taken before the first branch on a per-instance or
-  per-fragment value (the `// wgsl-uniformity` comments of `sampledImage` and `shadeFragment`).
+  per-fragment value (the `// wgsl-uniformity` comments of `texture_image.wgsl` and `image_shader.wgsl`).
 - A decoded image's draw and the image shader bind `samplers::TRILINEAR_IMAGE`, whose
   `anisotropy_clamp` is `4` over three linear filters; wgpu lowers it to `1` on an adapter without
   `DownlevelFlags::ANISOTROPIC_FILTERING`. Straight-alpha mip-chain minification in
@@ -189,7 +190,7 @@ Targets, each held by a test in Confirmation:
     `bicubic_high_quality_filters_the_sample_and_clamps_to_image_bounds`,
     `bicubic_weights_premultiplied_taps_at_a_transparent_edge`,
     `image_shader_high_quality_matches_mitchell_weights`,
-    `image_shader_cubic_taps_follow_the_tile_modes`,
+    `an_image_shader_reads_its_tiled_plane`,
     `high_quality_at_one_texel_per_pixel_reads_the_texels`,
     `high_quality_minified_along_one_axis_reads_as_medium` and
     `high_quality_reads_the_cubic_over_a_ktx2_image` (`painter/tests/image_sampling.rs`):

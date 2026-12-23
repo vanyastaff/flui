@@ -1290,18 +1290,20 @@ The limits of `flui-engine`, each stated where the code holds it:
   §1): a block-compressed image whose format has an alpha channel, an opaque photograph in `BC3`,
   `BC7`, `ETC2` RGBA or `ASTC` too, since no scan reads the blocks for their alpha, and a translucent
   `Rgba16Float` or `KTX2` image of plain pixels.
-- An image drawn by an image draw and by an image shader, a fragment program or a 3D material holds a
-  texture for each of the two uses, an opaque one too: whether a decoded image is opaque is found at
-  upload, in the frame that first draws it, and not by its decoder.
-- An image shader reads the texels one by one at every quality, since its tile modes wrap inside a
-  kernel, and passes each through the image's range, where an image draw passes the interpolated colour:
-  the two differ along an edge under a steep gain map, and beside an HDR highlight on a window with no
-  headroom. A sampler with the tile mode as its address mode could read a premultiplied texture of its
-  own.
-- The cubic of an image shader, of a fragment program's image and of the resample pass
-  (`ImageFilter::Transform`) clamps its sum to `0..=alpha` (`clamp_premultiplied`), so a magnified
-  HDR highlight is cut to white and a colour outside sRGB to its edge at `FilterQuality::High`, where an
-  image draw keeps the furthest colour it weighed (`the_cubic_keeps_a_highlight`).
+- An image drawn by an image draw and by a fragment program or a 3D material holds a texture for each of
+  the two uses, an opaque one too: whether a decoded image is opaque is found at upload, in the frame that
+  first draws it, and not by its decoder. A small image also drawn by an image shader holds one beside its
+  atlas entry, since the sampler tiles a whole texture.
+- A fragment program's image (`flui_image`) is read texel by texel at every quality, since its tile modes
+  wrap inside a kernel and its slots are rectangles of the atlas. It reads level zero alone, so a minified
+  one aliases, and an image with a range shows its base. Slots of textures of their own, as an image
+  shader's is, would hand the tiling and the levels to the sampler.
+- Each fill by an image shader opens a render pass of its own, as a fragment program's does, so many
+  small tiled boxes cost more than their pixels.
+- The cubic of a fragment program's image and of the resample pass (`ImageFilter::Transform`) clamps its
+  sum to `0..=alpha` (`clamp_premultiplied`), so a magnified HDR highlight is cut to white and a colour
+  outside sRGB to its edge at `FilterQuality::High`, where an image draw and an image shader keep the
+  furthest colour they weighed (`the_cubic_keeps_a_highlight`).
 - A 3D material's base colour and a 3D card's picture are interpolated by the sampler from straight
   texels, so a cut-out in one takes the colour of its transparent texels along its edge. No test holds it.
 - A `KTX2` image brings its author's levels, whose filter may have reached past a crop, and a gain map is

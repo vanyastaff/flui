@@ -5,7 +5,7 @@
 // Four texels are read without a loop: one whose bound the instance gives, over
 // weights indexed by its counter, took a UHD 770 twice as long.
 //
-// Needs `cubic.wgsl` beside it.
+// Needs `cubic.wgsl` and `include/cubic_fetch.wgsl` beside it.
 
 // The texels between the first and the last one's centre in `clamps`, of a level of
 // `size` texels.

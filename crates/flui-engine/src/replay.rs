@@ -672,16 +672,15 @@ impl GpuReplay {
                 let load_result = {
                     let (cache, ledger) = ctx.resources.texture_cache_and_memory_mut();
                     match cache.load_admitted(
-                        crate::resources::texture_cache::TextureKey::as_given(image, wants_mips),
+                        crate::resources::texture_cache::TextureKey::standalone(image, wants_mips),
                         ledger,
                     ) {
-                        Ok(entry) => Ok(Some((
-                            entry.view.clone(),
-                            entry.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
-                            entry.mip_count,
-                            entry.uv_rect.is_none(),
-                            entry.range.clone(),
-                        ))),
+                        Ok(entry) => Ok(Some(ShaderImage {
+                            view: entry.view.clone(),
+                            mip_count: entry.mip_count,
+                            route: entry.route(),
+                            range: entry.range.clone(),
+                        })),
                         // The cache warned once when it stored the refusal.
                         Err(crate::resources::texture_cache::TextureLoadError::Refused(_)) => {
                             tracing::warn!("image shader draw refused: image could not be loaded");
@@ -709,24 +708,14 @@ impl GpuReplay {
                         }
                     }
                 }?;
-                let Some((view, atlas_uv, mip_count, is_standalone, range)) = load_result else {
+                let Some(loaded) = load_result else {
                     ctx.resources.record_shader_image_missing();
                     return Ok(());
                 };
-                let range =
-                    range.unwrap_or_else(|| ctx.resources.texture_cache().sdr_range().clone());
                 ctx.resources
                     .texture_cache_mut()
                     .encode_pending_mipmaps(ctx.encoder);
-                Some((
-                    image.width(),
-                    image.height(),
-                    (view, range),
-                    atlas_uv,
-                    mip_count,
-                    is_standalone,
-                    img_shader,
-                ))
+                Some((loaded, image, img_shader))
             }
             crate::record::command_ir::ShaderFillPayload::Fragment(_)
             | crate::record::command_ir::ShaderFillPayload::FragmentMask(_) => None,
@@ -821,26 +810,20 @@ impl GpuReplay {
                     wgpu::LoadOp::Load
                 };
 
-                if let Some((
-                    img_w,
-                    img_h,
-                    (view, range),
-                    atlas_uv,
-                    mip_count,
-                    is_standalone,
-                    img_shader,
-                )) = prepared_image
-                {
-                    let use_nearest = img_shader.filter_quality == Some(FilterQuality::None);
+                if let Some((loaded, image, img_shader)) = prepared_image {
+                    let nearest = img_shader.filter_quality == Some(FilterQuality::None);
                     // A `KTX2` image keeps its own levels at every quality, so the
                     // quality, not the level count, decides whether they are read.
                     let mip_levels = match img_shader.filter_quality {
-                        Some(FilterQuality::Medium | FilterQuality::High) => mip_count,
+                        Some(FilterQuality::Medium | FilterQuality::High) => loaded.mip_count,
                         _ => 0,
                     };
                     let flag_bits = crate::pipelines::fragment_program::ImageShaderFlags {
                         mip_levels,
-                        standalone: is_standalone,
+                        nearest,
+                        straight: loaded.route
+                            == crate::resources::texture_cache::TexelRoute::Walked,
+                        ranged: loaded.range.is_some(),
                         mesh: is_mesh,
                         bicubic: img_shader.filter_quality == Some(FilterQuality::High),
                         vertex_blend: vertex_blend
@@ -856,13 +839,7 @@ impl GpuReplay {
                         transform_translate: op.transform_translate,
                         inv_row0,
                         inv_row1,
-                        image_meta: [
-                            img_w as f32,
-                            img_h as f32,
-                            op.opacity,
-                            if use_nearest { 1.0 } else { 0.0 },
-                        ],
-                        atlas_uv,
+                        image_meta: [image.width() as f32, image.height() as f32, op.opacity, 0.0],
                         flags: [
                             encode_tile(img_shader.tile_mode_x),
                             encode_tile(img_shader.tile_mode_y),
@@ -871,11 +848,14 @@ impl GpuReplay {
                         ],
                     };
                     let u_slice = ctx.resources.uniform_pool_mut().alloc(cast_slice(&[u]));
-                    let sampler = if use_nearest {
-                        &frag_pipes.nearest_sampler
-                    } else {
-                        &frag_pipes.linear_sampler
-                    };
+                    let sampler = frag_pipes
+                        .tiling_sampler(
+                            ctx.device,
+                            crate::pipelines::samplers::Tiling::of(img_shader),
+                        )
+                        .clone();
+                    let range = loaded.range.as_ref();
+                    let range = range.unwrap_or_else(|| ctx.resources.texture_cache().sdr_range());
                     let [range_map, range_uniform] = range.entries();
                     ctx.encoder.count_bind_group_creations(1);
                     let bg1 = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -888,11 +868,11 @@ impl GpuReplay {
                             },
                             wgpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(&view),
+                                resource: wgpu::BindingResource::TextureView(&loaded.view),
                             },
                             wgpu::BindGroupEntry {
                                 binding: 2,
-                                resource: wgpu::BindingResource::Sampler(sampler),
+                                resource: wgpu::BindingResource::Sampler(&sampler),
                             },
                             range_map,
                             range_uniform,
@@ -1133,6 +1113,16 @@ impl GpuReplay {
         }
         Ok(())
     }
+}
+
+/// The texture an image shader reads: the image's own, whole.
+struct ShaderImage {
+    view: wgpu::TextureView,
+    mip_count: u32,
+    /// Whether the sampler or the shader weighs its texels.
+    route: crate::resources::texture_cache::TexelRoute,
+    /// The range its sample passes through; `None` for an image without one.
+    range: Option<crate::resources::image_range::ImageRangeBinding>,
 }
 
 fn shader_fill_device_bounds(

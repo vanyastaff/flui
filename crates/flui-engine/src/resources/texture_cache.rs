@@ -8,7 +8,8 @@
 //! standalone texture of its format. Nor does an image with an `ImageRange` other
 //! than SDR: its entry also holds the range's parameters and, for a gain map, the
 //! map's texture ([`ImageRangeBinding`], ADR-0477 §2), charged to the entry's
-//! size. A decoded image drawn at `FilterQuality::Medium`
+//! size. Nor does the image of an image shader, which the sampler tiles whole
+//! ([`TextureKey::standalone`]). A decoded image drawn at `FilterQuality::Medium`
 //! or `High` gets a standalone texture whose mip chain [`GpuMipmapGenerator`]
 //! generates once, charged at four thirds of its level zero; a cache rebuilt
 //! for a new device generates it again on the next such draw. `KTX 2.0` images
@@ -69,17 +70,20 @@ pub(crate) const WIDE_IMAGE_TEXTURE_FORMAT: TextureFormat = TextureFormat::Rgba1
 const MAX_ATLAS_PAGES: usize = 4;
 
 /// The texture of an image a draw reads: the image's identity, whether its mip chain
-/// is read, whether its texels are premultiplied, and which tile of a tiled image
-/// ([`TileGrid`]); `0` for an image of one texture. The cache keeps one entry per
-/// image, chain and alpha, under tile `0`, so the tiles of an image are charged and
-/// evicted together; a draw's key names its tile, so each tile binds and batches as
-/// a texture of its own.
+/// is read, whether its texels are premultiplied, whether it is kept out of the atlas,
+/// and which tile of a tiled image ([`TileGrid`]); `0` for an image of one texture. The
+/// cache keeps one entry per image, chain, alpha and place, under tile `0`, so the tiles
+/// of an image are charged and evicted together; a draw's key names its tile, so each
+/// tile binds and batches as a texture of its own.
 #[derive(Debug, Clone)]
 pub(crate) struct TextureKey {
     image: Image,
     mipmapped: bool,
     /// Whether the upload premultiplies the texels ([`Self::drawn`]).
     premultiplied: bool,
+    /// Whether the texture is the image's own where the atlas would take it
+    /// ([`Self::standalone`]).
+    own: bool,
     tile: u32,
 }
 
@@ -88,6 +92,7 @@ impl PartialEq for TextureKey {
         self.image.data_ptr() == other.image.data_ptr()
             && self.mipmapped == other.mipmapped
             && self.premultiplied == other.premultiplied
+            && self.own == other.own
             && self.tile == other.tile
     }
 }
@@ -99,6 +104,7 @@ impl std::hash::Hash for TextureKey {
         self.image.data_ptr().hash(state);
         self.mipmapped.hash(state);
         self.premultiplied.hash(state);
+        self.own.hash(state);
         self.tile.hash(state);
     }
 }
@@ -111,6 +117,7 @@ impl TextureKey {
             image: self.image.clone_handle(),
             mipmapped: self.mipmapped,
             premultiplied: self.premultiplied,
+            own: self.own,
             tile,
         }
     }
@@ -148,9 +155,22 @@ impl TextureKey {
         }
     }
 
+    /// The key of the texture a draw reads that lets the sampler tile `image`: the one of
+    /// [`Self::drawn`], outside the atlas, whose neighbours a wrapped read would take.
+    pub(crate) fn standalone(image: &Image, mip_chain: bool) -> Self {
+        let drawn = Self::drawn(image, mip_chain);
+        Self {
+            own: drawn.premultiplied
+                && !drawn.mipmapped
+                && matches!(image.range(), ImageRange::Sdr)
+                && crate::resources::atlas::fits_in_atlas(image.width(), image.height()),
+            ..drawn
+        }
+    }
+
     /// The key of `image`'s texture with the texels as the image gives them, for a shader
-    /// that weighs their alpha itself or reads other data than a colour from them: an image
-    /// shader, a fragment program and a 3D material.
+    /// that weighs their alpha itself or reads other data than a colour from them: a
+    /// fragment program and a 3D material.
     ///
     /// It is the key of [`Self::drawn`] too where nothing is premultiplied at the upload: a
     /// `KTX2` image, an image wider than sRGB.
@@ -165,6 +185,7 @@ impl TextureKey {
                 _ => mip_chain,
             },
             premultiplied: false,
+            own: false,
             tile: 0,
         }
     }
@@ -843,6 +864,7 @@ impl TextureCache {
             // entry is charged its pixels, its map and its range's parameters.
             ImageContent::Pixels { bytes, .. }
                 if wants_mipmaps
+                    || key.own
                     || image.pixels() != ImagePixels::Rgba8
                     || !matches!(image.range(), ImageRange::Sdr) =>
             {
@@ -1140,6 +1162,7 @@ impl TextureCache {
             image,
             mipmapped: mip_chain,
             premultiplied: premultiply,
+            own: _,
             tile: _,
         } = key;
         let (mip_chain, premultiply) = (*mip_chain, *premultiply);

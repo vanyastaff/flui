@@ -15,8 +15,9 @@
   [ADR-0472](ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md)
   (copies of a window's image)
 - **Superseded-by:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
-  for §2 only for a range applied to each texel before it is filtered, in an image draw: it applies to
-  the interpolated colour
+  for §2 only for a range applied to each texel before it is filtered, in an image draw and an image
+  shader: it applies to the interpolated colour
+- **Revised:** 2026-12-23 (§2, "One include": the 2D shaders interpolate before they call it, ADR-0501 §4)
 
 ## Context and problem statement
 
@@ -169,11 +170,11 @@ The rule is in `Image::decode_at`, which `Image::decode` calls, so every decode 
 
 ### §2. Sampling
 
-- **One include.** Every shader that samples an `Image` reads it through one WGSL function,
-  `image_sample`, in `shaders/include/image_sample.wgsl`: the 2D texture draws, their image-filter
-  and isolation variants, the image shader, `scene3d/pbr.wgsl` (for `base_color_tex`, while
-  metallic-roughness and normal maps stay linear data) and `scene3d/projective_card.wgsl`. The
-  shader's texture bind group carries the image's map at binding 3 and its range's parameters at
+- **One include.** Every shader that samples an `Image` passes what it read through
+  `shaders/include/image_sample.wgsl`: the 2D texture draws, their image-filter and isolation
+  variants and the image shader hand it the premultiplied colour they interpolated (`image_shown`),
+  `scene3d/pbr.wgsl` (for `base_color_tex`, while metallic-roughness and normal maps stay linear
+  data) and `scene3d/projective_card.wgsl` one straight sample (`image_sample`). The
   binding 4, a 6x1 `Rgba32Float` texture: the 2D fragment stages already bind two uniform buffers,
   and the engine draws on a device that allows two per stage
   (`a_device_of_two_fragment_uniforms_draws_under_a_clip_mask`). A texture that is not an `Image` with a

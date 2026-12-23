@@ -34,6 +34,24 @@ fn mitchell(x: f64) -> f64 {
     }
 }
 
+/// The texel at `index` of an axis of `size` texels tiled by `mode`; `None` past the edge of a
+/// decal.
+fn tiled_index(index: i64, size: i64, mode: TileMode) -> Option<i64> {
+    match mode {
+        TileMode::Clamp => Some(index.clamp(0, size - 1)),
+        TileMode::Repeat => Some(index.rem_euclid(size)),
+        TileMode::Mirror => {
+            let folded = index.rem_euclid(2 * size);
+            Some(if folded >= size {
+                2 * size - 1 - folded
+            } else {
+                folded
+            })
+        }
+        TileMode::Decal => (0..size).contains(&index).then_some(index),
+    }
+}
+
 /// An image's texels, row by row.
 pub(super) struct Texels {
     width: u32,
@@ -78,24 +96,9 @@ impl Texels {
     /// The straight texel at `(x, y)` under the tile modes `modes` (x, then y): a decal
     /// tap outside the image reads transparent.
     fn tiled(&self, x: i64, y: i64, modes: [TileMode; 2]) -> [f64; 4] {
-        fn axis(index: i64, size: i64, mode: TileMode) -> Option<i64> {
-            match mode {
-                TileMode::Clamp => Some(index.clamp(0, size - 1)),
-                TileMode::Repeat => Some(index.rem_euclid(size)),
-                TileMode::Mirror => {
-                    let folded = index.rem_euclid(2 * size);
-                    Some(if folded >= size {
-                        2 * size - 1 - folded
-                    } else {
-                        folded
-                    })
-                }
-                TileMode::Decal => (0..size).contains(&index).then_some(index),
-            }
-        }
         match (
-            axis(x, i64::from(self.width), modes[0]),
-            axis(y, i64::from(self.height), modes[1]),
+            tiled_index(x, i64::from(self.width), modes[0]),
+            tiled_index(y, i64::from(self.height), modes[1]),
         ) {
             (Some(x), Some(y)) => self.at(x, y),
             _ => [0.0; 4],
@@ -530,7 +533,7 @@ fn bicubic_high_quality_filters_the_sample_and_clamps_to_image_bounds() {
 /// magnified along both axes: a rectangle filled with the clamped image under the rotated,
 /// unevenly scaled placement matches the `f64` kernel, with `rgb <= alpha` at every pixel.
 ///
-/// Red-check: drop the `FLAG_BICUBIC` branch of `shadeFragment` in `image_shader.wgsl` and
+/// Red-check: drop the `FLAG_BICUBIC` branch of `fs_main` in `image_shader.wgsl` and
 /// the comparison fails.
 #[test]
 fn image_shader_high_quality_matches_mitchell_weights() {
@@ -679,83 +682,228 @@ fn draw_shader(
     canvas.restore();
 }
 
-/// An image shader's cubic taps follow its tile modes: past the image's edge a repeat
-/// wraps to the far edge, a mirror folds back, and a decal tap reads transparent while the
-/// pixels outside the image draw nothing. Each mode, and a repeat along x with a mirror
-/// along y, matches the `f64` kernel over the same tiling, the seams included.
-///
-/// Red-check: drop `+ size` from the repeat branch of `tileTexel` in `tile_texel.wgsl`,
-/// fold the mirror at `size` instead of `period - 1 - m`, return `index` for a decal tap,
-/// or tile the taps along x by `flags.y`, and the comparison fails.
-#[test]
-fn image_shader_cubic_taps_follow_the_tile_modes() {
-    let (device, queue) = test_device_and_queue();
-    let texels = steps();
-    // Magnified three and four times, rotated: the image and a margin of four texels on
-    // every side fit the target.
-    let placement = Placement::new([60.0, 20.0], std::f64::consts::FRAC_PI_6, [3.0, 4.0]);
-    let margin = Rect::from_ltrb(-4.0, -4.0, 12.0, 12.0);
-    for modes in [
-        [TileMode::Repeat, TileMode::Repeat],
-        [TileMode::Mirror, TileMode::Mirror],
-        [TileMode::Decal, TileMode::Decal],
-        [TileMode::Repeat, TileMode::Mirror],
-    ] {
-        let frame = render(
-            &mut painter(&device, &queue),
-            &device,
-            &queue,
-            wgpu::Color::TRANSPARENT,
-            |canvas| {
-                draw_shader(
-                    canvas,
-                    texels.image(),
-                    &placement,
-                    margin,
-                    modes,
-                    FilterQuality::High,
-                );
-            },
-        );
-        // A decal draws only inside the image, 24 by 32 pixels; the others fill the
-        // margin, whose edge the rectangle's coverage softens.
-        let decal = modes[0] == TileMode::Decal;
-        let (region, least) = if decal {
-            ([0.05, 0.05, 7.95, 7.95], 600)
-        } else {
-            ([-3.5, -3.5, 11.5, 11.5], 2000)
-        };
-        let (compared, differing) =
-            compare_in(&frame.pixels, &placement, region, [0.0; 4], 1, |u, v| {
-                texels.mitchell_tiled(u, v, modes, premultiplied)
-            });
-        assert!(
-            compared > least,
-            "{modes:?}: the shader covers the target: {compared}"
-        );
-        if decal {
-            // Beside the image the taps still reach its edge texels, and the decal mask
-            // leaves the pixel clear.
-            for beside in [[-3.5, -3.5, -0.3, 11.5], [8.3, -3.5, 11.5, 11.5]] {
-                let (outside, drawn) =
-                    compare_in(&frame.pixels, &placement, beside, [0.0; 4], 1, |_, _| {
-                        [0.0; 4]
-                    });
-                assert!(outside > 200, "{modes:?}: the margin is read: {outside}");
-                assert!(
-                    drawn.is_empty(),
-                    "{modes:?}: a decal draws outside the image: {:?}",
-                    &drawn[..drawn.len().min(8)]
-                );
+/// A level of an image's chain: its premultiplied texels, row by row.
+struct Level {
+    size: [i64; 2],
+    texels: Vec<[f64; 4]>,
+}
+
+impl Level {
+    /// The levels of `texels`, each half the one before along both axes, whose sizes are a
+    /// power of two.
+    fn chain(texels: &Texels) -> Vec<Self> {
+        let mut chain = vec![Self {
+            size: [i64::from(texels.width), i64::from(texels.height)],
+            texels: texels
+                .rgba
+                .iter()
+                .map(|texel| premultiplied(texel.map(|c| f64::from(c) / 255.0)))
+                .collect(),
+        }];
+        while chain[chain.len() - 1].size != [1, 1] {
+            let above = &chain[chain.len() - 1];
+            let size = above.size.map(|side| (side / 2).max(1));
+            let texels = (0..size[1])
+                .flat_map(|y| (0..size[0]).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let four = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                        .map(|(i, j)| above.read(2 * x + i, 2 * y + j, [TileMode::Clamp; 2]));
+                    std::array::from_fn(|c| four.iter().map(|texel| texel[c]).sum::<f64>() / 4.0)
+                })
+                .collect();
+            chain.push(Self { size, texels });
+        }
+        chain
+    }
+
+    fn read(&self, x: i64, y: i64, modes: [TileMode; 2]) -> [f64; 4] {
+        match (
+            tiled_index(x, self.size[0], modes[0]),
+            tiled_index(y, self.size[1], modes[1]),
+        ) {
+            (Some(x), Some(y)) => self.texels[(y * self.size[0] + x) as usize],
+            _ => [0.0; 4],
+        }
+    }
+
+    /// The bilinear read at `(u, v)`, in texels of this level.
+    fn bilinear(&self, u: f64, v: f64, modes: [TileMode; 2]) -> [f64; 4] {
+        let (x, y) = ((u - 0.5).floor(), (v - 0.5).floor());
+        let (tx, ty) = (u - 0.5 - x, v - 0.5 - y);
+        let mut sum = [0.0; 4];
+        for (i, j, weight) in [
+            (0, 0, (1.0 - tx) * (1.0 - ty)),
+            (1, 0, tx * (1.0 - ty)),
+            (0, 1, (1.0 - tx) * ty),
+            (1, 1, tx * ty),
+        ] {
+            let texel = self.read(x as i64 + i, y as i64 + j, modes);
+            for (total, channel) in sum.iter_mut().zip(texel) {
+                *total += weight * channel;
             }
         }
-        assert!(
-            differing.is_empty(),
-            "{modes:?}: {} of {compared} pixels miss the tiled Mitchell oracle: {:?}",
-            differing.len(),
-            &differing[..differing.len().min(8)]
-        );
+        sum
     }
+}
+
+/// What a pixel of a minified image covers: `count` points `step` apart about its own, each read
+/// in the level `lod` names and mixed with the next.
+struct Footprint {
+    step: [f64; 2],
+    count: f64,
+    lod: f64,
+}
+
+impl Footprint {
+    /// The footprint of every pixel under `placement`: up to four points along the longer of the
+    /// steps across a pixel and down it.
+    fn of(placement: &Placement) -> Self {
+        let origin = placement.image_point(0.0, 0.0);
+        let [across, down] = [(1.0, 0.0), (0.0, 1.0)].map(|(x, y)| {
+            let (u, v) = placement.image_point(x, y);
+            [u - origin.0, v - origin.1]
+        });
+        let length = |[u, v]: [f64; 2]| u.hypot(v);
+        let (longer, shorter) = if length(across) >= length(down) {
+            (across, down)
+        } else {
+            (down, across)
+        };
+        // A ratio within a twentieth of a whole one takes no point for the rest.
+        let count = (length(longer) / length(shorter) - 0.05).ceil().min(4.0);
+        Self {
+            step: longer.map(|side| side / count),
+            count,
+            lod: (length(longer) / count).log2().max(0.0),
+        }
+    }
+
+    fn averaged(&self, chain: &[Level], u: f64, v: f64, modes: [TileMode; 2]) -> [f64; 4] {
+        let level = self.lod.floor();
+        let mut sum = [0.0; 4];
+        for (level, share) in [
+            (level, 1.0 - self.lod.fract()),
+            (level + 1.0, self.lod.fract()),
+        ] {
+            for point in 0..self.count as u32 {
+                let along = f64::from(point) - 0.5 * (self.count - 1.0);
+                let [u, v] = [u + along * self.step[0], v + along * self.step[1]]
+                    .map(|place| place / level.exp2());
+                let read = chain[level as usize].bilinear(u, v, modes);
+                for (total, channel) in sum.iter_mut().zip(read) {
+                    *total += channel * share / self.count;
+                }
+            }
+        }
+        sum
+    }
+}
+
+/// An image shader reads as if its tile modes filled the plane with texels, a decal's past
+/// its edge transparent, and what it interpolates were taken from there: one texel at `None`,
+/// four at `Low`, four of each of two levels where `Medium` minifies and sixteen where `High`
+/// magnifies. So a repeat's seam blends the far edge in, at every level, and a decal's edge
+/// fades to nothing over one texel, half of it past the image. The texels are read through
+/// the sampler, and one by one where their colour is not multiplied by their alpha.
+///
+/// Red-check: with `AddressMode::ClampToEdge` for a repeat or a mirror in `samplers::Tiling::of`,
+/// its rows of the sampler miss; with `tileTexel` clamping, the other ones; with `decalShare`
+/// answering one, or `cubicWeights` its `weights`, a decal's; with the texel's own colour in
+/// `premultipliedTexel`, the straight ones; with `share` left out of `readPoint`, `Medium`'s.
+#[test]
+fn an_image_shader_reads_its_tiled_plane() {
+    let (device, queue) = test_device_and_queue();
+    // Translucent, and a step along each axis.
+    let texels = Texels::new(8, 8, |x, y| {
+        let step = |at: u32| if at < 4 { 0 } else { 160 };
+        let ramp = 25 * x as u8;
+        [30 + step(x), 220 - step(y), ramp, 90 + step(x.abs_diff(y))]
+    });
+    let chain = Level::chain(&texels);
+    let mut failures = Vec::new();
+    let turned = std::f64::consts::FRAC_PI_6;
+    for (quality, radians, scale) in [
+        (FilterQuality::None, turned, [3.0_f64, 4.0]),
+        (FilterQuality::Low, turned, [3.0, 4.0]),
+        (FilterQuality::Medium, turned, [0.4, 0.4]),
+        // Four points along the longer axis of a pixel's footprint, then two.
+        (FilterQuality::Medium, 0.1, [0.2, 0.9]),
+        (FilterQuality::Medium, turned, [0.9, 0.2]),
+        (FilterQuality::High, turned, [3.0, 4.0]),
+    ] {
+        let placement = Placement::new([60.0, 30.0], radians, scale);
+        let footprint = Footprint::of(&placement);
+        for modes in [
+            [TileMode::Clamp, TileMode::Clamp],
+            [TileMode::Repeat, TileMode::Repeat],
+            [TileMode::Mirror, TileMode::Mirror],
+            [TileMode::Decal, TileMode::Decal],
+            [TileMode::Repeat, TileMode::Decal],
+            [TileMode::Decal, TileMode::Mirror],
+        ] {
+            for route in [TexelRoute::Sampled, TexelRoute::Walked] {
+                let read = |u: f64, v: f64| -> [f64; 4] {
+                    match quality {
+                        FilterQuality::None => {
+                            chain[0].read(u.floor() as i64, v.floor() as i64, modes)
+                        }
+                        FilterQuality::Low => chain[0].bilinear(u, v, modes),
+                        FilterQuality::High => texels.mitchell_tiled(u, v, modes, premultiplied),
+                        _ => footprint.averaged(&chain, u, v, modes),
+                    }
+                };
+                // Four texels past the image, and at least forty pixels.
+                let least = scale[0].min(scale[1]);
+                let past = 4.0_f64.max(40.0 / least - 8.0).min(60.0);
+                let frame = render(
+                    &mut painter(&device, &queue),
+                    &device,
+                    &queue,
+                    wgpu::Color::TRANSPARENT,
+                    |canvas| {
+                        draw_shader(
+                            canvas,
+                            on_route(&texels, route),
+                            &placement,
+                            Rect::from_ltrb(-past, -past, 8.0 + past, 8.0 + past),
+                            modes,
+                            quality,
+                        );
+                    },
+                );
+                // The rectangle's own edge is soft.
+                let soft = past - 1.5 / least;
+                let region = [-soft, -soft, 8.0 + soft, 8.0 + soft];
+                let (compared, differing) = compare_in(
+                    &frame.pixels,
+                    &placement,
+                    region,
+                    [0.0; 4],
+                    NINE_FETCHES,
+                    read,
+                );
+                // A pixel whose centre is on the side between two texels reads either.
+                let differing = differing
+                    .into_iter()
+                    .filter(|miss| {
+                        let (u, v) =
+                            placement.image_point(f64::from(miss.x) + 0.5, f64::from(miss.y) + 0.5);
+                        let on_side = |at: f64| (at - at.round()).abs() < 0.01;
+                        quality != FilterQuality::None || !(on_side(u) || on_side(v))
+                    })
+                    .collect::<Vec<_>>();
+                assert!(compared > 1000, "{quality:?} {modes:?}: {compared} pixels");
+                if !differing.is_empty() {
+                    failures.push(format!(
+                        "{quality:?} {modes:?} {route:?}: {} of {compared}, {:?}",
+                        differing.len(),
+                        &differing[..differing.len().min(3)]
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 /// `FilterQuality::High` at one texel per pixel keeps the bilinear read, which reads each

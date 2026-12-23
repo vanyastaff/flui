@@ -1,6 +1,6 @@
-// Shared tiled-image addressing and sampling for `image_shader.wgsl` and
-// `fragment_program_host.wgsl` (`flui_image`, ADR-0467 §1).
-// Requires `cubic.wgsl` before it in the assembly.
+// Tiled-image addressing and sampling: `fragment_program_host.wgsl` reads its
+// slots by it (`flui_image`, ADR-0467 §1).
+// Requires `cubic.wgsl` and `include/tile_texel.wgsl` before it in the assembly.
 
 fn tileCoord(t: f32, mode: u32) -> f32 {
     if (mode == 1u) {
@@ -11,24 +11,6 @@ fn tileCoord(t: f32, mode: u32) -> f32 {
         return 1.0 - abs(m - 1.0);
     }
     return clamp(t, 0.0, 1.0);
-}
-
-// The texel of a tap at `index` along an axis of `size` texels under the tile
-// mode `mode` (`0` clamp, `1` repeat, `2` mirror, `3` decal), or `-1` for a
-// decal tap outside the image, which reads transparent.
-fn tileTexel(index: i32, size: i32, mode: u32) -> i32 {
-    if (mode == 1u) {
-        return ((index % size) + size) % size;
-    }
-    if (mode == 2u) {
-        let period = 2 * size;
-        let m = ((index % period) + period) % period;
-        return select(m, period - 1 - m, m >= size);
-    }
-    if (mode == 3u) {
-        return select(index, -1, index < 0 || index >= size);
-    }
-    return clamp(index, 0, size - 1);
 }
 
 // Maps normalised `raw_uv` through `tile_x`/`tile_y` into `atlas_uv`, returning
@@ -42,10 +24,10 @@ fn tiledAtlasUv(
     is_standalone: bool,
 ) -> vec3<f32> {
     var decal_mask: f32 = 1.0;
-    if (tile_x == 3u && (raw_uv.x < 0.0 || raw_uv.x > 1.0)) {
+    if (tile_x == 3u && (raw_uv.x < 0.0 || raw_uv.x >= 1.0)) {
         decal_mask = 0.0;
     }
-    if (tile_y == 3u && (raw_uv.y < 0.0 || raw_uv.y > 1.0)) {
+    if (tile_y == 3u && (raw_uv.y < 0.0 || raw_uv.y >= 1.0)) {
         decal_mask = 0.0;
     }
     let tiled_uv = vec2<f32>(
@@ -106,7 +88,7 @@ fn bicubicSampleTexture(
 }
 
 // Premultiplied 2x2 bilinear read at level zero for a straight-RGBA tiled
-// texture slot, matching `image_shader.wgsl`'s `bilinearImage` across atlas
+// texture slot: what `image_shader.wgsl` reads of a level, across atlas
 // seams and every `TileMode`.
 fn bilinearSampleTexture(
     tex: texture_2d<f32>,
@@ -160,11 +142,11 @@ fn sampleTiledTextureLevel(
 ) -> vec4<f32> {
     let tex_size = vec2<f32>(textureDimensions(tex, 0));
     let img_size = max(round((atlas_uv.zw - atlas_uv.xy) * tex_size), vec2<f32>(1.0));
-    let mapped = tiledAtlasUv(raw_uv, img_size, atlas_uv, tile_x, tile_y, is_standalone);
-    if (mapped.z <= 0.0) {
-        return vec4<f32>(0.0);
-    }
     if (use_nearest) {
+        let mapped = tiledAtlasUv(raw_uv, img_size, atlas_uv, tile_x, tile_y, is_standalone);
+        if (mapped.z <= 0.0) {
+            return vec4<f32>(0.0);
+        }
         return textureSampleLevel(tex, samp, mapped.xy, 0.0);
     }
     if (use_bicubic) {

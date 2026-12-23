@@ -3,18 +3,20 @@
 - **Status:** Accepted (2026-12-23)
 - **Date:** 2026-12-23
 - **Supersedes:** [ADR-0457](ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md)
-  for the taps an image draw loads one by one (option 2, §1), the colour filter on each (option 2, §1)
-  and the anisotropic image sampler with its target (option 5, §1);
+  for the taps an image draw and an image shader load one by one (option 2, §1), the colour filter on
+  each (option 2, §1) and the anisotropic image sampler with its target (option 5, §1);
   [ADR-0115](ADR-0115-image-source-affine-paint-boundary.md) for the colour filter of each texel before
   it is interpolated and for how an image draw reads its texels;
   [ADR-0194](ADR-0194-continuous-color-and-opacity.md) for the image filter on each straight texel,
   before it is interpolated;
   [ADR-0477](ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md)
-  §2 only for a range applied to each texel before it is filtered, in an image draw
+  §2 only for a range applied to each texel before it is filtered, in an image draw and an image shader
 - **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (the pipelines a process builds at its start)
+- **Revised:** 2026-12-23 (§6, and with it §1, §3, §4, Consequences and Confirmation: the image shader reads
+  its image through the sampler too, where it weighed its texels one by one)
 - **Sources:** `crates/flui-engine/src/resources/texture_cache.rs` (`TextureKey`, `TexelAlpha`),
   `crates/flui-engine/src/record/texel_read.rs` (`TexelRead`),
-  `crates/flui-engine/src/shaders/{texture_image,texture_sampled,texture_walked}.wgsl`;
+  `crates/flui-engine/src/shaders/{texture_image,texture_sampled,texture_walked,image_shader}.wgsl`;
   `flutter/flutter@44a626f4f0027bc38a46dc68aed5964b05a83c18` and
   `google/skia@b88b661b7fca3a45cf6d5d684d1259939eca1c71`, cited in More information
 
@@ -86,9 +88,9 @@ pixel and every picture is still the one the walk draws.
   every channel each way, and so does one in a `KTX2` container, whose levels its author made: a
   translucent one of either is rare beside decoded bytes.
 - A block format with an alpha channel counts as straight, whatever its blocks hold: they are not read.
-- A shader that takes the image's texels as they are given (the image shader, a fragment program, a 3D
-  material) asks for `TextureKey::as_given`, which is never premultiplied. The key says which of the two
-  an entry is, so an image used both ways has two entries.
+- A shader that takes the image's texels as they are given (a fragment program, a 3D material) asks for
+  `TextureKey::as_given`, which is never premultiplied. The key says which of the two an entry is, so an
+  image used both ways has two entries.
 - `CachedTexture::route` answers `TexelRoute::Sampled` for opaque and premultiplied texels and
   `TexelRoute::Walked` for straight ones. The route is part of the pipeline's key, so a batch breaks
   where it changes and neither shader carries the other's code. The first set of a format holds the
@@ -121,17 +123,15 @@ pixel and every picture is still the one the walk draws.
   stops at `0..=1` or, where the texels it weighs hold colours past that, at the furthest of them: the
   range reads the sum, and a highlight cut to white before it would lose its hue.
 - `texture_walked.wgsl` loads the texels of a kernel, premultiplies each and weighs them.
-- An image shader walks its texels at every quality: its tile modes wrap inside a kernel.
 
 ### §4. The range and the colour filter read the sample
 
 - An image's range (ADR-0477 §2) applies to the mean of the points, its alpha divided out: the gain map
   is interpolated at the same points, at the level of its own nearest the one the colour was read at,
   and the metadata's formula runs once a pixel; an HDR colour on a window with no headroom is scaled by
-  the peak of the sample. The 3D shaders apply it so already. An image shader still applies it to each
-  texel; the two agree where neighbouring texels do.
+  the peak of the sample. The 3D shaders apply it so already, and the image shader does (§6).
 - A `KTX2` image still takes no range (ADR-0477 §1). The reason given there, that a gain acts on a
-  texel's own pixels before they are filtered, now holds for the image shader alone.
+  texel's own pixels before they are filtered, holds for no shader any more, so one could be given.
 - `filterSampledImage` divides the alpha out of the interpolated sample, runs the filter and
   premultiplies, before the tint. It is the function a filter layer runs on a pixel, so
   `Canvas::draw_image_filtered` under an opaque paint and a `ColorFilter` layer over the image draw the
@@ -142,6 +142,30 @@ pixel and every picture is still the one the walk draws.
 
 - An image binds `samplers::LINEAR`, as a composited layer does. The points of §2 are the anisotropy,
   up to 4x, on every adapter alike.
+
+### §6. The image shader
+
+- `Shader::Image` asks for `TextureKey::standalone`: the draw's premultiplied entry, never packed into
+  the atlas. An image whose own draw is not packed either (a large one, one with a chain or a range)
+  serves both from one texture.
+- The sampler tiles. `samplers::Tiling` gives each axis its tile mode as a hardware address mode
+  (`ClampToEdge`, `Repeat`, `MirrorRepeat`), so a tile's last texel is interpolated with the first of the
+  next at every level. The shader hands it the untiled place, whose derivatives have no step at a wrap.
+- A decal is not an address mode: WebGPU has none, and `ClampToBorder` is a feature. The sampler clamps,
+  and the shader takes away the share of the bilinear read that fell past the edge
+  (`decalShare`), which is the read with transparent texels beside the image. The cubic drops the weights
+  of the taps outside, and the nearest texel is there or not.
+- The footprint is worked out at each pixel and not on the host, as §2 has it for an image draw: a
+  textured mesh maps each triangle by a matrix of its own.
+- A straight texel (§1) is premultiplied and weighed by the shader at the texels the sampler would have
+  read. That is a flag of the draw's uniforms and not a pipeline, as the range is: a shader fill is a draw
+  of its own, so no batch is broken by it, and each pipeline is a start's time.
+- The range applies to the mean of the points, as in §4, with the gain map tiled by the same sampler and
+  weighed over the points by the share of each inside a decal, as the colour is.
+- A fragment program's `flui_image` still weighs its texels one by one: its slots are atlas rectangles,
+  and the sampler cannot wrap a rectangle. An image of bytes read at level zero is one picture both ways
+  (`flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode`); a slot has no chain
+  and applies no range ([gaps](../gaps.md#image-sampling-limits-adr-0457-leaves)).
 
 ### Consequences
 
@@ -162,9 +186,9 @@ pixel and every picture is still the one the walk draws.
   image's once more: for 1024x1024 texels 0.3 ms to find every one opaque, 1.0 ms to copy and
   premultiply them (the container's CPU, optimised build), with a second copy of the image in memory
   until then.
-- **Bad:** an image drawn both by an image draw and by an image shader, a fragment program or a 3D
-  material holds two textures, even where every texel is opaque: the key is made before the bytes are
-  read.
+- **Bad:** an image drawn both by an image draw and by a fragment program or a 3D material holds two
+  textures, even where every texel is opaque: the key is made before the bytes are read. So does a small
+  one drawn by an image draw, from the atlas, and by an image shader, which tiles a texture of its own.
 - **Bad:** a block-compressed photograph in `BC3`, `BC7`, `ETC2` RGBA or `ASTC` is walked though it is
   opaque.
 - **Bad:** a gain between two texels is the gain of their mean and not the mean of their gains: an edge
@@ -182,8 +206,9 @@ pixel and every picture is still the one the walk draws.
 - **Bad:** the first set's shader asks each pixel whether the image has a range. Without the question
   an image that has none takes 1 to 5 % less there; composites of their own for them would save it, at
   as many pipelines again.
-- **Bad:** an image shader still weighs its texels itself, and takes 6 to 8 % longer on the UHD 770
-  than it did, with no difference on the RTX 3070 Ti.
+- **Bad:** a decal ends softly on both sides of its edge, over the reach of the read (one texel of the level
+  read, the cubic's two), where `flui-engine` cut it on the edge: a decal that ends on a whole pixel is no
+  longer sharp there. `FilterQuality::None` keeps the cut.
 - **Neutral:** the instance grows from 80 to 96 bytes for the second level's clamp.
 
 ### Confirmation
@@ -202,6 +227,9 @@ pixel and every picture is still the one the walk draws.
   - `a_premultiplied_channel_is_the_nearest_code` (`resources/texture_cache.rs`);
   - `a_gain_applies_to_the_interpolated_sample`, `an_hdr_colour_is_scaled_after_it_is_interpolated` and
     `the_cubic_keeps_a_highlight` (`tests/image_range_readback.rs`);
+  - `an_image_shader_reads_its_tiled_plane` (`painter/tests/image_sampling.rs`), which draws every quality
+    under pairs of tile modes, premultiplied and straight, beside the tiled plane weighed in `f64`, and
+    `textured_vertices.rs` for a mesh's own coordinates;
   - `the_first_set_draws_an_image_of_bytes_at_every_quality` (`gpu_context/warm_up_tests.rs`): a first
     frame waits for no pipeline to draw a translucent image, with a range or without.
 - The PC's timings are taken by hand before a change of these shaders is merged; no test reads a time.
