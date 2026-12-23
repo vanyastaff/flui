@@ -4,10 +4,8 @@
 //! drawn so far (ADR-0305 §1) alongside the format-independent
 //! [`GpuMipmapGenerator`] used by the decoded-image cache.
 
-use std::cell::Cell;
-
 use crate::{
-    device::pipeline_device::{PipelineDevice, PipelineSource},
+    device::pipeline_device::{BuildCount, PipelineDevice, PipelineSource},
     pipelines::registered::Programs,
     replay::pipeline_set::PipelineSet,
     resources::mipmap::GpuMipmapGenerator,
@@ -107,7 +105,7 @@ impl PipelineLibrary {
         format: wgpu::TextureFormat,
     ) -> Self {
         let set = PipelineSet::on_frame(device, source, format);
-        let mipmaps = Cell::new(0);
+        let mipmaps = BuildCount::default();
         let library = Self::over(source.on_frame(device, &mipmaps), format, set);
         let builds = &library.sets[0].1.mid_frame_builds;
         builds.set(builds.get().saturating_add(mipmaps.get()));

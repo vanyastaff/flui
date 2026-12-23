@@ -15,6 +15,7 @@ use crate::device::{
     samples::{PassDepth, Samples, StrokeDepth},
 };
 use crate::pipelines::{
+    build_pool::{BuildPool, Builders},
     textures::TextureCompositePipelines,
     unit_quad::{QuadPipelineSpec, blended_target, create_unit_quad_pipeline},
 };
@@ -51,6 +52,7 @@ pub(crate) struct RunPipelines {
 }
 
 impl RunPipelines {
+    /// The run pipelines, built one after another on the calling thread.
     pub(crate) fn new(
         gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
@@ -59,29 +61,75 @@ impl RunPipelines {
         samples: Samples,
         stroke_depth: StrokeDepth,
     ) -> Self {
+        BuildPool::scope(Builders::ALONE, |pool| {
+            Self::start(
+                pool,
+                gpu,
+                surface_format,
+                layouts,
+                textures,
+                samples,
+                stroke_depth,
+            )()
+        })
+        .expect("BUG: nothing stops the calling thread's own builds")
+    }
+
+    /// Hands every run pipeline to `pool`, the longest to compile first, and answers with the
+    /// wait for them: `None` when the pool was stopped before the last had started.
+    pub(crate) fn start<'pool, 'scope, 'env>(
+        pool: &'pool BuildPool<'scope, 'env>,
+        gpu: PipelineDevice<'scope>,
+        surface_format: wgpu::TextureFormat,
+        layouts: &'scope RunLayouts,
+        textures: &'scope TextureCompositePipelines,
+        samples: Samples,
+        stroke_depth: StrokeDepth,
+    ) -> impl FnOnce() -> Option<Self> + use<'pool, 'scope, 'env> {
         let depth = PassDepth::passthrough(stroke_depth);
-        let targets = blended_target(surface_format, wgpu::BlendState::ALPHA_BLENDING);
-        let quad = |layout: &wgpu::PipelineLayout,
+        let quad = |layout: &'scope wgpu::PipelineLayout,
                     label: &'static str,
                     source: &'static str,
                     instance_layout: wgpu::VertexBufferLayout<'static>| {
-            create_unit_quad_pipeline(
-                gpu,
-                layout,
-                &targets,
-                QuadPipelineSpec {
-                    shader_label: label,
-                    pipeline_label: label,
-                    shader_source: Cow::Borrowed(source),
-                    vertex_entry: "vs_main",
-                    instance_layout,
-                    constants: &[],
-                },
-                samples,
-                depth.state(),
-            )
+            pool.start(move || {
+                create_unit_quad_pipeline(
+                    gpu,
+                    layout,
+                    &blended_target(surface_format, wgpu::BlendState::ALPHA_BLENDING),
+                    QuadPipelineSpec {
+                        shader_label: label,
+                        pipeline_label: label,
+                        shader_source: Cow::Borrowed(source),
+                        vertex_entry: "vs_main",
+                        instance_layout,
+                        constants: &[],
+                    },
+                    samples,
+                    depth.state(),
+                )
+            })
         };
         use crate::record::instancing as instance;
+        let texture =
+            pool.start(move || textures.sampled_src_over(gpu, surface_format, samples, depth));
+        let shadow = quad(
+            &layouts.shape,
+            "Shadow Pipeline",
+            crate::shaders::SHADOW,
+            instance::ShadowInstance::layout(),
+        );
+        let elliptical_rect = quad(
+            &layouts.shape_clipped,
+            "Instanced Elliptical Rect Pipeline",
+            crate::shaders::RECT_ELLIPTICAL,
+            instance::EllipticalRectInstance::layout(),
+        );
+        let arc = quad(
+            &layouts.shape_clipped,
+            "Instanced Arc Pipeline",
+            crate::shaders::ARC_INSTANCED,
+            instance::ArcInstance::layout(),
+        );
         let rect = quad(
             &layouts.shape_clipped,
             "Instanced Rect Pipeline",
@@ -93,12 +141,6 @@ impl RunPipelines {
             "Instanced Rect Unclipped Pipeline",
             crate::shaders::RECT_INSTANCED_UNCLIPPED,
             instance::RectInstance::layout(),
-        );
-        let elliptical_rect = quad(
-            &layouts.shape_clipped,
-            "Instanced Elliptical Rect Pipeline",
-            crate::shaders::RECT_ELLIPTICAL,
-            instance::EllipticalRectInstance::layout(),
         );
         let circle = quad(
             &layouts.shape_clipped,
@@ -112,18 +154,6 @@ impl RunPipelines {
             crate::shaders::CIRCLE_INSTANCED_UNCLIPPED,
             instance::CircleInstance::layout(),
         );
-        let arc = quad(
-            &layouts.shape_clipped,
-            "Instanced Arc Pipeline",
-            crate::shaders::ARC_INSTANCED,
-            instance::ArcInstance::layout(),
-        );
-        let shadow = quad(
-            &layouts.shape,
-            "Shadow Pipeline",
-            crate::shaders::SHADOW,
-            instance::ShadowInstance::layout(),
-        );
         let glyph = quad(
             &layouts.glyph_clipped,
             "Instanced Glyph Pipeline",
@@ -136,18 +166,19 @@ impl RunPipelines {
             crate::shaders::GLYPH_INSTANCED_UNCLIPPED,
             instance::GlyphInstance::layout(),
         );
-        let texture = textures.sampled_src_over(gpu, surface_format, samples, depth);
-        Self {
-            rect,
-            rect_unclipped,
-            elliptical_rect,
-            circle,
-            circle_unclipped,
-            arc,
-            shadow,
-            glyph,
-            glyph_unclipped,
-            texture,
+        move || {
+            Some(Self {
+                rect: rect.wait()?,
+                rect_unclipped: rect_unclipped.wait()?,
+                elliptical_rect: elliptical_rect.wait()?,
+                circle: circle.wait()?,
+                circle_unclipped: circle_unclipped.wait()?,
+                arc: arc.wait()?,
+                shadow: shadow.wait()?,
+                glyph: glyph.wait()?,
+                glyph_unclipped: glyph_unclipped.wait()?,
+                texture: texture.wait()?,
+            })
         }
     }
 }

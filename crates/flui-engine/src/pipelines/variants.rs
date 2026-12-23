@@ -466,25 +466,18 @@ pub(crate) struct PipelineVariants {
 }
 
 impl PipelineVariants {
-    /// Create a new pipeline cache.
+    /// The cache of the baked shape, holding no pipeline yet: the set builds the first two
+    /// ([`Self::build_first`]).
     ///
-    /// # Arguments
-    /// * `gpu` - the device, and the driver cache every pipeline is created through
-    /// * `shader_sources` - the four assemblies of the shape shader
-    /// * `format` - Surface texture format
-    /// * `viewport_bind_group_layout` - Bind group layout for viewport uniform
-    ///
-    /// # Optional dual-source fast path
-    /// The second-source assembly requires `DUAL_SOURCE_BLENDING`. Portable
-    /// replay instead isolates source and coverage and composites against a
-    /// destination snapshot; devices without that feature retain coverage fidelity.
+    /// The second-source assembly of `shader_sources` requires `DUAL_SOURCE_BLENDING`. Portable
+    /// replay instead isolates source and coverage and composites against a destination
+    /// snapshot, so a device without that feature retains coverage fidelity.
     pub(crate) fn new(
-        gpu: PipelineDevice<'_>,
+        device: &wgpu::Device,
         shader_sources: CoverageShaderSources,
         format: wgpu::TextureFormat,
         viewport_bind_group_layout: wgpu::BindGroupLayout,
     ) -> Self {
-        let device = gpu.device();
         let clip_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Tessellated Clip Bind Group Layout"),
@@ -502,45 +495,57 @@ impl PipelineVariants {
                     count: None,
                 }],
             });
-        let mut variants = Self::without_pipelines(
+        Self::without_pipelines(
             device,
             ShapeGeometry::Baked,
             shader_sources,
             format,
             viewport_bind_group_layout,
             clip_bind_group_layout,
-        );
+        )
+    }
 
-        // Pre-warm the opaque and SrcOver one-sample variants. The context's
-        // worker builds the other Porter-Duff modes and the four-sample twins
-        // (ADR-0456 §6, ADR-0454 §1); a painter that no worker served builds
-        // one on the frame that first draws with it.
-        for key in [
+    /// The one-sample opaque and `SrcOver` pipelines, which the set a first frame draws with
+    /// holds ([`Self::hold_first`]). The context's worker builds the other Porter-Duff modes
+    /// and the four-sample twins (ADR-0456 §6, ADR-0454 §1); a painter that no worker served
+    /// builds one on the frame that first draws with it.
+    pub(crate) fn build_first(&self, gpu: PipelineDevice<'_>) -> [RenderPipeline; 2] {
+        self.first_keys()
+            .map(|key| self.create_pipeline_inner(gpu, key, Samples::One, PassDepth::None, false))
+    }
+
+    /// Holds what [`Self::build_first`] built.
+    pub(crate) fn hold_first(&mut self, pipelines: [RenderPipeline; 2]) {
+        for (key, pipeline) in self.first_keys().into_iter().zip(pipelines) {
+            self.cache
+                .insert((key, Samples::One, PassDepth::None), pipeline);
+        }
+    }
+
+    fn first_keys(&self) -> [BlendKey; 2] {
+        [
             PipelineKey::opaque(),
             PipelineKey::with_blend(BlendMode::SrcOver),
-        ] {
-            let _ = variants.get_or_create(gpu, key, Samples::One, PassDepth::None);
-        }
-
-        variants
+        ]
+        .map(|key| BlendKey::of_key(key, self.folds))
     }
 
     /// Create the instanced variant cache for GPU-resident cached path meshes
     /// (ADR-0466 §2), sharing the baked cache's viewport and clip layouts.
     ///
-    /// Builds no pipelines eagerly so the first-frame set stays at 24
-    /// pipelines (ADR-0456 §3); the deferred warm-up builds the four-sample
-    /// opaque and `SrcOver` twins at its head (`DeferredPipeline::FourSample`)
-    /// and the remaining modes alongside `DeferredPipeline::Shape`.
+    /// It holds no pipeline, and the set a first frame waits for has none of it (ADR-0456 §3):
+    /// the deferred warm-up builds the four-sample opaque and `SrcOver` twins at its head
+    /// (`DeferredPipeline::FourSample`) and the remaining modes alongside
+    /// `DeferredPipeline::Shape`.
     pub(crate) fn new_instanced(
-        gpu: PipelineDevice<'_>,
+        device: &wgpu::Device,
         shader_sources: CoverageShaderSources,
         format: wgpu::TextureFormat,
         viewport_bind_group_layout: wgpu::BindGroupLayout,
         clip_bind_group_layout: wgpu::BindGroupLayout,
     ) -> Self {
         Self::without_pipelines(
-            gpu.device(),
+            device,
             ShapeGeometry::Instanced,
             shader_sources,
             format,

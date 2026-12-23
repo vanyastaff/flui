@@ -130,16 +130,15 @@ pub(crate) struct GradientPipelines {
 }
 
 impl GradientPipelines {
-    /// Builds the one-sample `SrcOver` pipeline of each kind; every other variant is built
-    /// on demand.
-    pub(crate) fn new(
-        gpu: PipelineDevice<'_>,
+    /// The layouts, and no pipeline yet: the set builds each kind's first ([`Self::build_first`])
+    /// and every other variant is built on demand.
+    pub(crate) fn without_pipelines(
+        device: &wgpu::Device,
         surface_format: wgpu::TextureFormat,
         viewport_bind_group_layout: &wgpu::BindGroupLayout,
         gradient_bind_group_layout: &wgpu::BindGroupLayout,
         clip_table_bind_group_layout: &wgpu::BindGroupLayout,
     ) -> Self {
-        let device = gpu.device();
         let can_isolate =
             crate::pipelines::variants::validate_portable_coverage_limits(device, surface_format)
                 .is_ok();
@@ -166,7 +165,7 @@ impl GradientPipelines {
             (None, None)
         };
 
-        let mut pipelines = Self {
+        Self {
             layout,
             surface_format,
             folds: folds_porter_duff(device),
@@ -176,13 +175,25 @@ impl GradientPipelines {
             isolation_bind_group_layout,
             isolation_viewport_layout: viewport_bind_group_layout.clone(),
             isolation_stops_layout: gradient_bind_group_layout.clone(),
-        };
-
-        for kind in GradientKind::ALL {
-            pipelines.ensure(gpu, kind, BlendMode::SrcOver, Samples::One, PassDepth::None);
         }
+    }
 
-        pipelines
+    /// The one-sample `SrcOver` pipeline of `kind`, which the set a first frame draws with
+    /// holds ([`Self::hold_first`]).
+    pub(crate) fn build_first(
+        &self,
+        gpu: PipelineDevice<'_>,
+        kind: GradientKind,
+    ) -> wgpu::RenderPipeline {
+        let blend = BlendKey::of_mode(BlendMode::SrcOver, self.folds);
+        self.create(gpu, kind, blend, Samples::One, PassDepth::None)
+    }
+
+    /// Holds what [`Self::build_first`] built of `kind`.
+    pub(crate) fn hold_first(&mut self, kind: GradientKind, pipeline: wgpu::RenderPipeline) {
+        let blend = BlendKey::of_mode(BlendMode::SrcOver, self.folds);
+        self.cache
+            .insert((kind, blend, Samples::One, PassDepth::None), pipeline);
     }
 
     /// How many pipelines of `kind` this cache holds, the isolation

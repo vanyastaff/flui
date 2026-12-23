@@ -1,7 +1,10 @@
 //! The one seam through which render pipelines are created (ADR-0456 §5,
 //! ADR-0458 §3 M7).
 
-use std::{borrow::Cow, cell::Cell};
+use std::{
+    borrow::Cow,
+    sync::atomic::{AtomicU32, Ordering},
+};
 
 use crate::device::shader_modules::ShaderModules;
 
@@ -14,6 +17,43 @@ use crate::device::shader_modules::ShaderModules;
 pub(crate) struct PipelineSource {
     cache: Option<wgpu::PipelineCache>,
     modules: ShaderModules,
+}
+
+/// How many pipelines a frame under way asked for (ADR-0456 §5).
+///
+/// A frame counts on its own thread. The count is atomic because the pipelines of a set are
+/// built side by side (`crate::pipelines::build_pool`), whoever asked for the set.
+#[derive(Debug, Default)]
+pub(crate) struct BuildCount(AtomicU32);
+
+impl BuildCount {
+    pub(crate) const fn new(count: u32) -> Self {
+        Self(AtomicU32::new(count))
+    }
+
+    pub(crate) fn get(&self) -> u32 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set(&self, count: u32) {
+        self.0.store(count, Ordering::Relaxed);
+    }
+
+    /// The count, which starts again from zero.
+    pub(crate) fn take(&self) -> u32 {
+        self.0.swap(0, Ordering::Relaxed)
+    }
+
+    fn add_one(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// A copy counts on from the same number, apart from the original.
+impl Clone for BuildCount {
+    fn clone(&self) -> Self {
+        Self::new(self.get())
+    }
 }
 
 impl PipelineSource {
@@ -42,7 +82,7 @@ impl PipelineSource {
     pub(crate) fn on_frame<'a>(
         &'a self,
         device: &'a wgpu::Device,
-        demanded: &'a Cell<u32>,
+        demanded: &'a BuildCount,
     ) -> PipelineDevice<'a> {
         PipelineDevice {
             device,
@@ -72,7 +112,7 @@ pub(crate) struct PipelineDevice<'a> {
     device: &'a wgpu::Device,
     source: &'a PipelineSource,
     /// The count of builds a frame asked for; `None` ahead of any frame.
-    demanded: Option<&'a Cell<u32>>,
+    demanded: Option<&'a BuildCount>,
 }
 
 impl<'a> PipelineDevice<'a> {
@@ -119,6 +159,7 @@ impl<'a> PipelineDevice<'a> {
             cache: self.source.cache.as_ref(),
             ..descriptor.clone()
         };
+        let started = web_time::Instant::now();
         #[expect(
             clippy::disallowed_methods,
             reason = "ADR-0456 §5: the one site that creates a render pipeline"
@@ -128,8 +169,14 @@ impl<'a> PipelineDevice<'a> {
         // error handler) built none, and the frame that asks again counts
         // its own.
         if let Some(demanded) = self.demanded {
-            demanded.set(demanded.get().saturating_add(1));
+            demanded.add_one();
         }
+        tracing::debug!(
+            label = descriptor.label,
+            on_frame = self.demanded.is_some(),
+            took = ?started.elapsed(),
+            "created a render pipeline"
+        );
         pipeline
     }
 }
