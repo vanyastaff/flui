@@ -627,9 +627,9 @@ Import-Certificate -FilePath signing.cer -CertStoreLocation Cert:\\LocalMachine\
 
 /// Installs `$env:PACKAGE`, starts the application from its Start entry,
 /// presses Increment once and closes it. The window is found by the process
-/// Windows started out of the package's directory; it has to be the one
-/// window of the application, so a console beside it fails the script, as an
-/// exit code other than 0 does.
+/// Windows started out of the package's directory; it has to be the main
+/// window of that process, the one the script closes. An exit code other than
+/// 0 fails the script.
 const PRESS: &str = "
 Add-AppxPackage $env:PACKAGE
 $installed = Get-AppxPackage | Where-Object Publisher -eq $env:PUBLISHER
@@ -680,18 +680,34 @@ if (-not $process.WaitForExit(1000 * $env:SETTLE)) { throw 'it outlived its wind
 if ($process.ExitCode -ne 0) { throw \"it ended with $($process.ExitCode)\" }
 \"pressed and closed $($started.ExecutablePath)\"";
 
+/// The subsystem the Windows executable at `path` is linked for: Windows opens
+/// a console for one of `IMAGE_SUBSYSTEM_WINDOWS_CUI`.
+fn subsystem(path: &Path) -> object::pe::Subsystem {
+    use object::read::pe::{ImageNtHeaders as _, ImageOptionalHeader as _, PeFile64};
+
+    let image = std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    PeFile64::parse(&*image)
+        .expect("a 64-bit Windows executable")
+        .nt_headers()
+        .optional_header()
+        .subsystem()
+}
+
 /// An MSIX package of a release installs as a user's does, by the signature
 /// the machine trusts: the application starts from its entry in the Start
 /// menu, out of the directory Windows keeps packages in, and reads the new
-/// count after a press. It installs a certificate for the whole machine while
-/// it runs, so it needs an administrator.
+/// count after a press, with no console beside its window. It installs a
+/// certificate for the whole machine while it runs, so it needs an
+/// administrator, and Windows shows the window on the user's desktop, so the
+/// test runs there too.
 #[test]
 fn a_windows_release_installs_from_its_package() {
     const PASSWORD: &str = "a-throwaway-password";
     if std::env::var_os("FLUI_CLI_LIVE_MSIX").is_none() {
         eprintln!(
-            "skipping a_windows_release_installs_from_its_package: set FLUI_CLI_LIVE_MSIX=1 as an \
-             administrator of a Windows machine with the Windows SDK"
+            "skipping a_windows_release_installs_from_its_package: set FLUI_CLI_LIVE_MSIX=1 and \
+             FLUI_TEST_VISIBLE_DESKTOP=1 as an administrator of a Windows machine with the Windows \
+             SDK"
         );
         return;
     }
@@ -721,9 +737,15 @@ fn a_windows_release_installs_from_its_package() {
         ["msix"],
     );
     assert_eq!(package["signing"], "signed", "{package}");
+    let package = Path::new(package["path"].as_str().expect("a path"));
+    let layout = package.with_file_name("msix").join("layout");
+    assert_eq!(
+        subsystem(&layout.join(PROJECT).with_extension("exe")),
+        object::pe::IMAGE_SUBSYSTEM_WINDOWS_GUI
+    );
     let pressed = stdout_of(
         powershell(PRESS)
-            .env("PACKAGE", package["path"].as_str().expect("a path"))
+            .env("PACKAGE", package)
             .env("PUBLISHER", PUBLISHER)
             .env("SETTLE", SETTLE.as_secs().to_string()),
     );

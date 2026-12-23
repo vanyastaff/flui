@@ -55,6 +55,7 @@ on:
       - "crates/flui-cli/src/build/staging.rs"
       - "crates/flui-cli/src/build/util/png.rs"
       - "crates/flui-cli/src/build/msix/**"
+      - "crates/flui-cli/src/templates/**"
 
 permissions:
   contents: read

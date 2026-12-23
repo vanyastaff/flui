@@ -1876,8 +1876,9 @@ both by the keyboard, on an Xvfb with openbox
 (`a_linux_release_runs_as_an_appimage_and_as_a_flatpak`, under `FLUI_CLI_LIVE_LINUX=1`). Its `msix`
 job signs an MSIX package of the counter with a certificate it makes and trusts, installs it, starts
 it from its Start entry and presses Increment by UI Automation
-(`a_windows_release_installs_from_its_package`, under `FLUI_CLI_LIVE_MSIX=1`; it needs an
-administrator, for the certificate). A red run on
+(`a_windows_release_installs_from_its_package`, under `FLUI_CLI_LIVE_MSIX=1` and
+`FLUI_TEST_VISIBLE_DESKTOP=1`, since Windows starts a packaged application on the user's desktop; it
+needs an administrator, for the certificate). A red run on
 main keeps the "Store packages are red on main" issue open.
 
 `WGPU_BACKEND=vulkan|gl|metal|dx12`
