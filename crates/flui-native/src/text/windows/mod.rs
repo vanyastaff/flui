@@ -363,6 +363,7 @@ impl WindowMessages for Tsf {
             WindowStep::Rescaled
             | WindowStep::Resized(_)
             | WindowStep::Minimized
+            | WindowStep::FocusGained
             | WindowStep::FocusLost
             | WindowStep::Painting
             | WindowStep::SizeMoveStarted

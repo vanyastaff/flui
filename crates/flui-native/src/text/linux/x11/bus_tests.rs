@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use flui_foundation::sync::CrossThreadMutex;
@@ -430,6 +430,22 @@ enum Portal {
     Installed,
 }
 
+/// Where the bus task wakes the owner: it stops there while a test holds `shut`.
+struct WakeGate {
+    shut: CrossThreadMutex<()>,
+    /// The task came while it was shut.
+    stopped: AtomicBool,
+}
+
+impl WakeGate {
+    fn pass(&self) {
+        if self.shut.try_lock().is_none() {
+            self.stopped.store(true, Ordering::SeqCst);
+            drop(self.shut.lock());
+        }
+    }
+}
+
 /// The text input with one window, its field `store`, served by a stand-in
 /// IBus on a private bus.
 struct Rig {
@@ -448,6 +464,7 @@ struct Rig {
     create_delay: Arc<AtomicU64>,
     /// How long the stand-in takes to answer a focus, in milliseconds.
     focus_delay: Arc<AtomicU64>,
+    gate: Arc<WakeGate>,
 }
 
 impl Rig {
@@ -501,9 +518,21 @@ impl Rig {
             },
             address: bus.address.clone(),
         };
+        let gate = Arc::new(WakeGate {
+            shut: CrossThreadMutex::new(()),
+            stopped: AtomicBool::new(false),
+        });
         let ime = X11Ime::with_bus(
             None,
-            Bus::start(runtime.handle(), reach, ANSWER_TIMEOUT, Box::new(|| {})),
+            Bus::start(
+                runtime.handle(),
+                reach,
+                ANSWER_TIMEOUT,
+                Box::new({
+                    let gate = Arc::clone(&gate);
+                    move || gate.pass()
+                }),
+            ),
         );
         if let Some(started) = started {
             wait_for("the bus starts the portal", || started.exists());
@@ -543,6 +572,7 @@ impl Rig {
             typist,
             create_delay,
             focus_delay,
+            gate,
         };
         rig.ime.event(&focus(FocusInEvent {
             response_type: xproto::FOCUS_IN_EVENT,
@@ -1448,48 +1478,38 @@ fn a_key_the_bus_refuses_mid_composition_reaches_a_field_no_longer_composing() {
         .ime
         .ime(|ime| ime.by_id(rig.window.id).map(|held| held.wire.context.get()))
         .expect("the window's context");
-    // Each supersedes the one before it, so the context's own queue stays
-    // short and only the bus's fills.
+    // The task stops as it wakes the owner, for a context no window has, and
+    // takes nothing more: its queue, once full, is full for the key.
+    let shut = rig.gate.shut.lock();
+    let nobodys = (0..9).fold(context, |id, _| id.next());
+    rig.ime.bus.open(nobodys, rig.window.xid);
+    wait_for("the bus task stops", || {
+        rig.gate.stopped.load(Ordering::SeqCst)
+    });
     let moved = super::bus::Request::Cursor {
         x: 0,
         y: 0,
         width: 1,
         height: 1,
     };
-    // The bus task may take a command between the queue filling and the
-    // key: the key is tried until the bus refuses it, which delivers it at
-    // once.
-    for _ in 0..20 {
-        let mut full = false;
-        for _ in 0..1_000_000 {
-            if !rig.ime.bus.send(context, moved.clone()) {
-                full = true;
-                break;
-            }
-        }
-        assert!(full, "the bus task fell behind");
-        let composing = Rc::new(Cell::new(None));
-        let (seen, store) = (Rc::clone(&composing), Rc::clone(&rig.store));
-        rig.ime.key(X11Key {
-            window: rig.window,
-            keysym: u32::from('b'),
-            keycode: 38,
-            state: 0,
-            release: false,
-            time: 0,
-            deliver: Box::new(move || seen.set(Some(store.composition().is_some()))),
-        });
-        if let Some(composing) = composing.get() {
-            assert!(!composing, "the composition ends before the key goes");
-            return;
-        }
-        rig.settle("the key the bus took", || composing.get().is_some());
-        assert!(
-            rig.store.composition().is_some(),
-            "the composition stays for the next try"
-        );
-    }
-    panic!("the bus never refused the key");
+    while rig.ime.bus.send(context, moved.clone()) {}
+    let composing = Rc::new(Cell::new(None));
+    let (seen, store) = (Rc::clone(&composing), Rc::clone(&rig.store));
+    rig.ime.key(X11Key {
+        window: rig.window,
+        keysym: u32::from('b'),
+        keycode: 38,
+        state: 0,
+        release: false,
+        time: 0,
+        deliver: Box::new(move || seen.set(Some(store.composition().is_some()))),
+    });
+    assert_eq!(
+        composing.get(),
+        Some(false),
+        "the key goes at once, and the composition ends before it"
+    );
+    drop(shut);
 }
 
 /// A focus the input method leaves unanswered retires its context: what it

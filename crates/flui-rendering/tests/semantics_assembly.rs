@@ -374,84 +374,324 @@ pub(crate) fn a_removed_root_empties_the_semantics_tree() {
     assert!(!owner.has_stale_semantics(), "an empty tree is not stale");
 }
 
-/// A field the pass rebuilds forgets the runs it no longer has: the run that stays keeps its
-/// identity, and a run that leaves and comes back takes a new one (ADR-0204).
-///
-/// Fails if the pass stops recording which fields it rebuilt while runs are kept, so a run
-/// that left keeps its identity and hands the old one back when it returns.
-pub(crate) fn a_rebuilt_field_forgets_the_runs_it_no_longer_has() {
+/// A field that holds `lines`, one run to a line.
+fn text_field(lines: &[&str]) -> SemanticsLeaf {
     use flui_foundation::TextDirection;
     use flui_semantics::{TextContent, TextRun, TextRunParts};
-    fn field(lines: &[&str]) -> SemanticsLeaf {
-        let mut start = 0;
-        let mut runs = Vec::new();
-        for (line, text) in lines.iter().enumerate() {
-            let top = 10.0 * f64::from(u8::try_from(line).expect("a few lines"));
-            let mut parts = TextRunParts::new(
-                text,
-                start,
-                line,
-                TextDirection::Ltr,
-                semantics_rect(0.0, top, 40.0, 10.0),
-            );
-            // One byte and ten pixels to a character: the lines are ASCII.
-            parts.character_lengths = vec![1; text.len()];
-            parts.character_positions = (0..text.len()).map(|at| 10.0 * at as f32).collect();
-            parts.character_widths = vec![10.0; text.len()];
-            runs.push(TextRun::try_new(parts).expect("a run of plain text"));
-            start += text.len();
-        }
-        let mut configuration = SemanticsConfiguration::new();
-        configuration.set_label(lines.concat());
-        configuration.set_text_content(TextContent::try_new(runs).expect("contiguous runs"));
-        SemanticsLeaf {
-            side: 40.0,
-            boundary: true,
-            configuration: Some(configuration),
-            ..Default::default()
-        }
+    let mut start = 0;
+    let mut runs = Vec::new();
+    for (line, text) in lines.iter().enumerate() {
+        let top = 10.0 * f64::from(u8::try_from(line).expect("a few lines"));
+        let mut parts = TextRunParts::new(
+            text,
+            start,
+            line,
+            TextDirection::Ltr,
+            semantics_rect(0.0, top, 40.0, 10.0),
+        );
+        // One byte and ten pixels to a character: the lines are ASCII.
+        parts.character_lengths = vec![1; text.len()];
+        parts.character_positions = (0..text.len()).map(|at| 10.0 * at as f32).collect();
+        parts.character_widths = vec![10.0; text.len()];
+        runs.push(TextRun::try_new(parts).expect("a run of plain text"));
+        start += text.len();
     }
-    let tree = box_node(SemanticsContainer::default().with_boundary())
-        .label("root")
-        .child(box_node(field(&["one", "two"])).label("field"));
-    let mut run = RenderTester::mount(tree)
-        .with_constraints(constraints())
-        .with_semantics_enabled()
-        .run_frame();
-    let identities = |run: &FrameRun| -> Vec<AccessibilityNodeId> {
-        let owner = run.owner().semantics_owner().expect("semantics enabled");
+    let mut configuration = SemanticsConfiguration::new();
+    configuration.set_label(lines.concat());
+    configuration.set_text_content(TextContent::try_new(runs).expect("contiguous runs"));
+    SemanticsLeaf {
+        side: 40.0,
+        boundary: true,
+        configuration: Some(configuration),
+        ..Default::default()
+    }
+}
+
+/// A published [`text_field`] that takes edits.
+struct EditedField(FrameRun);
+
+impl EditedField {
+    fn publish(lines: &[&str]) -> Self {
+        let tree = box_node(SemanticsContainer::default().with_boundary())
+            .label("root")
+            .child(box_node(text_field(lines)).label("field"));
+        Self(
+            RenderTester::mount(tree)
+                .with_constraints(constraints())
+                .with_semantics_enabled()
+                .run_frame(),
+        )
+    }
+
+    /// The identities of its runs, in order; none where it publishes no text.
+    fn identities(&self) -> Vec<AccessibilityNodeId> {
+        let owner = self.0.owner().semantics_owner().expect("semantics enabled");
         owner
             .tree()
             .iter()
             .find_map(|(_, node)| node.config().text_content()?.run_identities())
-            .expect("the field publishes its runs")
+            .unwrap_or_default()
             .to_vec()
-    };
-    let first = identities(&run);
-    assert_eq!(first.len(), 2, "one identity per run");
+    }
 
-    let field_id = run.id("field");
-    let edit = |run: &mut FrameRun, lines: &[&str]| {
-        let edited = field(lines);
-        edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), field_id, |leaf| {
+    fn becomes(&mut self, edited: SemanticsLeaf) {
+        let field = self.0.id("field");
+        edit_render_object::<SemanticsLeaf, _>(self.0.owner_mut(), field, |leaf| {
             leaf.configuration = edited.configuration;
         });
-        run.owner_mut().mark_needs_semantics(field_id);
-        run.pump();
-    };
-    edit(&mut run, &["one"]);
+        self.0.owner_mut().mark_needs_semantics(field);
+        self.0.pump();
+    }
+}
+
+/// A position a screen reader took before an edit still names a line of the field after it: the
+/// edited line keeps its identity, and so does every other, wherever the edit moved it
+/// (ADR-0487). Only a line the edit added has a new one.
+///
+/// Fails where a run's identity depends on its text or on its place.
+pub(crate) fn a_run_keeps_its_identity_through_an_edit() {
+    // What the lines were, what they are, and which of the old lines each new one is.
+    type Edit = (
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [Option<usize>],
+    );
+    const EDITS: &[Edit] = &[
+        (
+            "no edit",
+            &["one\n", "two"],
+            &["one\n", "two"],
+            &[Some(0), Some(1)],
+        ),
+        ("a letter typed", &["ada"], &["adam"], &[Some(0)]),
+        ("a letter erased", &["ada"], &["aa"], &[Some(0)]),
+        ("the text erased", &["ada"], &[""], &[Some(0)]),
+        (
+            "a letter erased from the first line, which moves the others",
+            &["one\n", "two\n", "ten"],
+            &["on\n", "two\n", "ten"],
+            &[Some(0), Some(1), Some(2)],
+        ),
+        (
+            "a line added above",
+            &["one\n", "two"],
+            &["zero\n", "one\n", "two"],
+            &[None, Some(0), Some(1)],
+        ),
+        (
+            "a line added below",
+            &["one\n", "two"],
+            &["one\n", "two\n", ""],
+            &[Some(0), Some(1), None],
+        ),
+        (
+            "a line cut in two",
+            &["one\n", "twoten\n", "end"],
+            &["one\n", "two\n", "ten\n", "end"],
+            &[Some(0), Some(1), None, Some(2)],
+        ),
+        (
+            "two lines joined",
+            &["one\n", "two\n", "ten"],
+            &["onetwo\n", "ten"],
+            &[Some(0), Some(2)],
+        ),
+        (
+            "a line removed",
+            &["one\n", "two\n", "ten"],
+            &["one\n", "ten"],
+            &[Some(0), Some(2)],
+        ),
+        (
+            "one of three equal lines removed",
+            &["a\n", "a\n", "a\n"],
+            &["a\n", "a\n"],
+            &[Some(0), Some(1)],
+        ),
+        (
+            "all of it replaced by more",
+            &["one\n", "two"],
+            &["a\n", "b\n", "c"],
+            &[Some(0), Some(1), None],
+        ),
+        (
+            "a log drops its first line and takes a new last one",
+            &["one\n", "two\n", "ten\n", ""],
+            &["two\n", "ten\n", "end\n", ""],
+            &[Some(1), Some(2), None, Some(3)],
+        ),
+        (
+            "a line added above, and the first and the last edited",
+            &["one\n", "two\n", "ten\n", "end"],
+            &["zero\n", "ones\n", "two\n", "ten\n", "ends"],
+            &[Some(0), None, Some(1), Some(2), Some(3)],
+        ),
+        (
+            "a word replaced in two lines, with equal ones between them, under a new first line",
+            &["a one\n", "\n", "\n", "mid\n", "\n", "a two\n", "\n"],
+            &[
+                "new\n",
+                "the one\n",
+                "\n",
+                "\n",
+                "mid\n",
+                "\n",
+                "the two\n",
+                "\n",
+            ],
+            &[
+                Some(0),
+                None,
+                Some(1),
+                Some(2),
+                Some(3),
+                Some(4),
+                Some(5),
+                Some(6),
+            ],
+        ),
+        (
+            "a line moved below the next",
+            &["one\n", "two\n", "ten\n", "end"],
+            &["two\n", "ten\n", "one\n", "end"],
+            &[Some(1), Some(2), None, Some(3)],
+        ),
+        (
+            "a line that stands alone between two others, but not in the text",
+            &["a\n", "=\n", "x\n", "y\n", "b\n", "="],
+            &["a\n", "z\n", "=\n", "w\n", "b\n", "=\n", "end"],
+            &[Some(0), None, Some(1), Some(2), Some(4), Some(5), None],
+        ),
+        (
+            "an equal line before the one that stands alone, with a line added",
+            &["x\n", "=\n", "a\n", "y"],
+            &["one\n", "two\n", "=\n", "a\n", "ten"],
+            &[Some(0), None, Some(1), Some(2), Some(3)],
+        ),
+        (
+            "two lines that repeat, taken by their place",
+            &["get\n", "ok\n", "get\n", "ok\n"],
+            &["ok\n", "get\n", "ok\n", "get\n"],
+            &[Some(0), Some(1), Some(2), Some(3)],
+        ),
+        (
+            "one of two equal lines between the same ones removed",
+            &["x\n", "=\n", "a\n", "=\n", "=\n", "b\n", "=\n", "y\n"],
+            &["w\n", "=\n", "a\n", "=\n", "b\n", "=\n", "z\n"],
+            &[
+                Some(0),
+                Some(1),
+                Some(2),
+                Some(3),
+                Some(5),
+                Some(6),
+                Some(7),
+            ],
+        ),
+    ];
+    for &(edit, before, after, expected) in EDITS {
+        let mut field = EditedField::publish(before);
+        let old = field.identities();
+        assert_eq!(old.len(), before.len(), "{edit}: one identity per run");
+        field.becomes(text_field(after));
+        let new = field.identities();
+        let from: Vec<Option<usize>> = new
+            .iter()
+            .map(|id| old.iter().position(|old| old == id))
+            .collect();
+        assert_eq!(from, expected, "{edit}");
+        let distinct: std::collections::BTreeSet<_> = new.iter().map(|id| id.as_u64()).collect();
+        assert_eq!(distinct.len(), new.len(), "{edit}: no two runs share one");
+    }
+}
+
+/// A run that left gives its identity back: one that returns, alone or with the field's whole
+/// text, is a new run (ADR-0487).
+///
+/// Fails if a pass keeps the identity of a run its field no longer has.
+pub(crate) fn a_run_that_left_comes_back_as_a_new_one() {
+    let mut field = EditedField::publish(&["one", "two"]);
+    let first = field.identities();
+    assert_eq!(first.len(), 2, "one identity per run");
+
+    field.becomes(text_field(&["one"]));
     assert_eq!(
-        identities(&run),
+        field.identities(),
         first[..1],
         "the run that stays keeps its identity"
     );
 
-    edit(&mut run, &["one", "two"]);
-    let again = identities(&run);
+    field.becomes(text_field(&["one", "two"]));
+    let again = field.identities();
     assert_eq!(again[0], first[0]);
     assert_ne!(
         again[1], first[1],
         "a run that left and came back is a new run"
+    );
+
+    field.becomes(SemanticsLeaf {
+        configuration: Some(SemanticsConfiguration::new()),
+        ..text_field(&[""])
+    });
+    assert!(field.identities().is_empty(), "a field without text");
+    field.becomes(text_field(&["one", "two"]));
+    let returned = field.identities();
+    assert_eq!(returned.len(), 2, "one identity per run");
+    assert!(
+        returned.iter().all(|id| !again.contains(id)),
+        "a text that left and came back is new runs"
+    );
+}
+
+/// A field that leaves the tree gives its runs' identities back: the runs another field adds take
+/// their slots, each under its next generation (ADR-0320), and the space does not run out as
+/// fields come and go.
+///
+/// Fails if a pass forgets a field without giving its identities back.
+pub(crate) fn a_field_that_left_gives_its_identities_back() {
+    let tree = box_node(SemanticsContainer::default().with_boundary())
+        .child(box_node(text_field(&["one\n", "two"])).label("leaves"))
+        .child(box_node(text_field(&["a"])).label("field"));
+    let run = RenderTester::mount(tree)
+        .with_constraints(constraints())
+        .with_semantics_enabled()
+        .run_frame();
+    let mut field = EditedField(run);
+    let owner = field
+        .0
+        .owner()
+        .semantics_owner()
+        .expect("semantics enabled");
+    let both: Vec<AccessibilityNodeId> = owner
+        .tree()
+        .iter()
+        .filter_map(|(_, node)| node.config().text_content()?.run_identities())
+        .flatten()
+        .copied()
+        .collect();
+    assert_eq!(both.len(), 3, "one identity per run of both fields");
+
+    let leaves = field.0.id("leaves");
+    field.0.owner_mut().remove_render_object(leaves);
+    field.0.pump();
+    let stays = field.identities();
+    assert_eq!(stays.len(), 1, "the field that stays");
+
+    field.becomes(text_field(&["a", "b\n", "c"]));
+    let slots = |ids: &[AccessibilityNodeId]| -> std::collections::BTreeSet<u64> {
+        let slot = |id: &AccessibilityNodeId| id.as_u64() & u64::from(u32::MAX);
+        ids.iter().map(slot).collect()
+    };
+    let now = field.identities();
+    assert_eq!(slots(&now), slots(&both), "no slot is lost");
+    assert_eq!(
+        now.iter()
+            .filter(|id| both.contains(id))
+            .copied()
+            .collect::<Vec<_>>(),
+        stays,
+        "and no identity is handed out twice"
     );
 }
 

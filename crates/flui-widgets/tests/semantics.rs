@@ -846,11 +846,11 @@ pub(crate) fn custom_painter_regions_follow_semantics_only_updates_and_layout_si
     }
 }
 
-/// A field's text runs keep their identities while their text stays, take
-/// new ones when it changes, and, once the identity space is exhausted, the
+/// A field's text runs keep their identities through an edit, a run the edit adds takes a
+/// new one, and, once the identity space is exhausted, the
 /// field is published without runs or selection rather than with runs it
 /// cannot name.
-pub(crate) fn a_fields_runs_keep_their_identities_until_their_text_changes() {
+pub(crate) fn a_fields_runs_keep_their_identities_through_an_edit() {
     use flui_foundation::geometry::{Point, Rect, Size};
     use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
     use flui_semantics::{
@@ -939,17 +939,20 @@ pub(crate) fn a_fields_runs_keep_their_identities_until_their_text_changes() {
     assert_eq!(runs(&laid).0, first, "the same text keeps its runs");
 
     laid.pump_widget(view("ab\nce"));
-    let edited = runs(&laid).0;
-    assert_eq!(edited[0], first[0], "an unchanged line keeps its run");
-    assert_ne!(edited[1], first[1], "an edited line is a new run");
+    assert_eq!(runs(&laid).0, first, "an edited line keeps its run");
+
+    laid.pump_widget(view("0\nab\nce"));
+    let added = runs(&laid).0;
+    assert_eq!(added[1..], first, "the lines an edit moved keep their runs");
+    assert!(!first.contains(&added[0]), "a line added is a new run");
 
     laid.pipeline_owner()
         .with_mut(flui_rendering::pipeline::PipelineOwner::exhaust_semantics_identities);
-    laid.pump_widget(view("ab\ncf"));
+    laid.pump_widget(view("0\nab\nce\nf"));
     let (withheld, selection) = runs(&laid);
     assert!(
         withheld.is_empty(),
-        "no identity for the edited line: no runs"
+        "no identity for the line added: no runs"
     );
     assert!(
         selection.is_none(),

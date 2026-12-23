@@ -227,9 +227,14 @@ fn what_opens_a_window_or_sends_input_is_written_only_where_the_token_is_taken()
         "WindowsGuard::default(",
         "KillOnCloseJob::try_new(",
         "SendInput(",
+        "SetForegroundWindow(",
     ] {
         for (at, _) in source.match_indices(spelling) {
-            let start = source[..at].rfind("\nfn ").expect("inside a function");
+            let start = ["\nfn ", "\npub fn "]
+                .into_iter()
+                .filter_map(|head| source[..at].rfind(head))
+                .max()
+                .expect("inside a function");
             let end = start + source[start..].find("{\n").expect("a body");
             assert!(
                 source[start..end].contains("&LiveDesktop"),
