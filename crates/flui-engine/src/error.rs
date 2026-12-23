@@ -531,9 +531,11 @@ pub enum Error {
     IncompatibleSurface,
 
     /// A window slot's surface stayed lost after a reconfigure and the slot
-    /// dropped it (ADR-0305 §2, §8). The executor makes no surface: the owner
-    /// makes a new one with its [`SurfaceFactory`](crate::SurfaceFactory),
-    /// on the thread the window system serves, and sends it in a
+    /// dropped it, or the window showed neither its layers nor a swap chain of its
+    /// own (ADR-0305 §2, §8; ADR-0500 §4). The executor makes no surface on a
+    /// window: the owner makes a new one with its
+    /// [`SurfaceFactory`](crate::SurfaceFactory), on the thread the window system
+    /// serves, and sends it in a
     /// `RasterCommand::Restore`. Until then the slot's record says it wants
     /// a surface and its frames settle not shown.
     #[error("the window's surface was lost; its owner must restore a new one")]

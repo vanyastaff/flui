@@ -574,7 +574,7 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
         Format::Bgra8Unorm,
         Format::Bgra8UnormSrgb,
     ] {
-        for (copy_source, copy_destination, scale, convert) in [
+        for (copy_source, copy_destination, times, convert) in [
             (true, true, 1, false),
             (true, false, 1, false),
             (false, true, 1, false),
@@ -587,7 +587,7 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
             if copy_source {
                 source_usage |= Usage::COPY_SRC;
             }
-            if !copy_destination || !copy_source || scale != 1 || convert {
+            if !copy_destination || !copy_source || times != 1 || convert {
                 source_usage |= Usage::TEXTURE_BINDING;
             }
             let (source, _) =
@@ -624,8 +624,8 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
             let (destination, view) = create_target(
                 &device,
                 "presentation output",
-                32 * scale,
-                16 * scale,
+                32 * times,
+                16 * times,
                 if convert {
                     match format {
                         Format::Rgba8Unorm => Format::Bgra8Unorm,
@@ -649,11 +649,12 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
                     crate::surface::color::OutputEncoding::Identity,
                 )
                 .expect("presentation submits");
-            let actual = readback_bytes(&device, &queue, &destination, 32 * scale, 16 * scale);
-            for y in 0..16 * scale {
-                for x in 0..32 * scale {
-                    let output = ((y * 32 * scale + x) * 4) as usize;
-                    let input = (((y / scale) * 32 + x / scale) * 4) as usize;
+            let actual = readback_bytes(&device, &queue, &destination, 32 * times, 16 * times);
+            for y in 0..16 * times {
+                for x in 0..32 * times {
+                    let output = ((y * 32 * times + x) * 4) as usize;
+                    // Past the image its last row and column run on.
+                    let input = ((y.min(15) * 32 + x.min(31)) * 4) as usize;
                     let mut expected: [u8; 4] =
                         bytes[input..input + 4].try_into().expect("one pixel");
                     if convert {
@@ -662,10 +663,64 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
                     assert_eq!(
                         &actual[output..output + 4],
                         &expected,
-                        "{format:?}, copy-source={copy_source}, copy-destination={copy_destination}, scale={scale}, convert={convert}, ({x},{y})"
+                        "{format:?}, copy-source={copy_source}, copy-destination={copy_destination}, times={times}, convert={convert}, ({x},{y})"
                     );
                 }
             }
+        }
+    }
+}
+
+/// The debug overlay marks a frame where the frame is: in the corner of a target
+/// larger than it, one texel for one, and nothing past it.
+///
+/// Red-check: leave the viewport to wgpu, which spans the target, and the marks are
+/// stretched over it.
+fn a_debug_overlay_marks_the_frame_in_the_corner_of_a_larger_target() {
+    use crate::blit::overlay::{OverlayDamage, OverlayPass};
+    use crate::tests::support::{create_target, readback_bytes};
+    use wgpu::{TextureFormat, TextureUsages as Usage};
+
+    let (device, queue) = test_device_and_queue();
+    let format = TextureFormat::Rgba8Unorm;
+    let (target, view) = create_target(
+        &device,
+        "overlay target",
+        64,
+        48,
+        format,
+        Usage::RENDER_ATTACHMENT | Usage::COPY_SRC,
+    );
+    let mut blitter = crate::blit::SurfaceBlitter::new(Arc::clone(&device), Arc::clone(&queue));
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+    let encoded = blitter.encode_debug_overlay(
+        OverlayPass {
+            overlays: flui_foundation::DebugOverlays::DAMAGE,
+            recorded_tint_phase: 0,
+            damage: OverlayDamage::Whole,
+            recorded: &[],
+            layer_bounds: &[],
+            surface_view: &view,
+            surface_format: format,
+            size: (32, 16),
+            output: crate::surface::color::OutputEncoding::Identity,
+        },
+        &mut encoder,
+    );
+    assert!(encoded.permit.is_some(), "the overlay draws");
+    queue.submit(encoder.finish());
+    let bytes = readback_bytes(&device, &queue, &target, 64, 48);
+    for y in 0..48_usize {
+        for x in 0..64_usize {
+            let in_frame = x < 32 && y < 16;
+            let inside_the_line = (2..30).contains(&x) && (2..14).contains(&y);
+            let at = (y * 64 + x) * 4;
+            let expected = if in_frame && !inside_the_line {
+                [255, 56, 56, 255]
+            } else {
+                [0; 4]
+            };
+            assert_eq!(bytes[at..at + 4], expected, "({x},{y})");
         }
     }
 }
@@ -674,7 +729,11 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
 /// composites with its own blend mode.
 #[test]
 fn painter_images_and_offscreen_results_read_back_as_specified() {
-    let cases: [(&str, fn()); 102] = [
+    let cases: [(&str, fn()); 103] = [
+        (
+            "debug overlay in the corner of a larger target",
+            a_debug_overlay_marks_the_frame_in_the_corner_of_a_larger_target,
+        ),
         (
             "rounded paths of radii past their sides",
             a_path_of_radii_past_its_sides_draws_the_fitted_shape,

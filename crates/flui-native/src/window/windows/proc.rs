@@ -986,8 +986,11 @@ impl WindowProc {
                 // proportion the application asked for.
                 windows::Win32::UI::WindowsAndMessaging::WM_SIZING => {
                     if let Some(ctx) = ctx {
-                        if ctx.in_size_move.get() && !ctx.live_resize.replace(true) {
-                            ctx.publish_window_state(hwnd);
+                        if ctx.in_size_move.get() {
+                            if !ctx.live_resize.replace(true) {
+                                ctx.publish_window_state(hwnd);
+                            }
+                            ctx.awaits_step(hwnd);
                         }
                         // SAFETY: for this message `lParam` is the address of
                         // the dragged `RECT`, which the system owns for the call
@@ -1205,9 +1208,8 @@ impl WindowProc {
                         // intermediate sizes. So does a step whose swap chain gives no
                         // room in time. A minimized window has nothing to present.
                         if size_type != SIZE_MINIMIZED {
-                            if ctx.in_size_move.get() && ctx.starts_frame(hwnd) {
-                                ctx.request_frame();
-                            } else {
+                            let drawn = ctx.in_size_move.get() && ctx.draws_step(hwnd);
+                            if !drawn {
                                 ctx.redraw_if_still_owned(hwnd);
                             }
                         }

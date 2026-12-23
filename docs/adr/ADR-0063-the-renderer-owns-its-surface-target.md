@@ -37,7 +37,9 @@
   and `WindowTarget` is that lease's crate-private blanket bound. A borrowed window does not
   compile (`surface_factory_rejects_borrowed_window`), probing before creating answers
   `SurfaceTargetUnavailable`, and a returned window is always rebuilt through the raster
-  executor's `Release` and `Restore` commands (ADR-0305).
+  executor's `Release` and `Restore` commands (ADR-0305). The lease holds the surface together with
+  the window's layer it is made on, where the host composes the window of layers
+  ([ADR-0500](ADR-0500-a-window-shows-a-swap-chain-once-it-holds-a-frame.md)).
 
 *A `wgpu::Surface<'static>` is sound only while the window behind it exists. The engine used to
 prove that with another crate's convention; now it proves it with ownership, and recovery asks

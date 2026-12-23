@@ -28,9 +28,6 @@ pub struct SurfaceBlitter {
     overlay_scratch: Vec<overlay::OverlayQuad>,
     #[cfg(feature = "testing")]
     refuse_next_overlay: bool,
-    /// Shared nearest-neighbour sampler reused across all swapchain formats
-    /// and both presentation blit pipeline kinds.
-    sampler: Option<wgpu::Sampler>,
     /// What both kinds of pipeline are created from.
     source: PipelineSource,
     /// The pipelines a frame built because no attach had built them for its
@@ -94,7 +91,6 @@ impl SurfaceBlitter {
             overlay_scratch: Vec::new(),
             #[cfg(feature = "testing")]
             refuse_next_overlay: false,
-            sampler: None,
             source,
             demanded: std::cell::Cell::new(0),
         }
@@ -137,25 +133,6 @@ impl SurfaceBlitter {
         }
     }
 
-    /// Lazily create and return the shared nearest sampler reused by both
-    /// identity and colour-transform presentation blit paths.
-    fn nearest_sampler(&mut self) -> wgpu::Sampler {
-        self.sampler
-            .get_or_insert_with(|| {
-                self.device.create_sampler(&wgpu::SamplerDescriptor {
-                    label: Some("SurfaceBlitter Nearest Sampler"),
-                    address_mode_u: wgpu::AddressMode::ClampToEdge,
-                    address_mode_v: wgpu::AddressMode::ClampToEdge,
-                    address_mode_w: wgpu::AddressMode::ClampToEdge,
-                    mag_filter: wgpu::FilterMode::Nearest,
-                    min_filter: wgpu::FilterMode::Nearest,
-                    mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-                    ..Default::default()
-                })
-            })
-            .clone()
-    }
-
     /// Release cached intermediate-texture bind groups under memory pressure.
     pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
         self.clear_bind_group_cache();
@@ -166,7 +143,6 @@ impl SurfaceBlitter {
             self.overlay_buffer = None;
             self.overlay_scratch.clear();
             self.overlay_scratch.shrink_to_fit();
-            self.sampler = None;
         }
     }
 }
@@ -190,29 +166,5 @@ fn creator<'a>(
     match asked {
         Asked::ByFrame => source.on_frame(device, demanded),
         Asked::Ahead => source.ahead(device),
-    }
-}
-
-#[cfg(all(test, feature = "testing"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nearest_sampler_reused_across_calls_and_cleared_on_critical_reclaim() {
-        let (device, queue) = crate::tests::support::noop_device_and_queue();
-        let mut blitter = SurfaceBlitter::new(device, queue);
-        assert!(blitter.sampler.is_none());
-
-        let s1 = blitter.nearest_sampler();
-        let s2 = blitter.nearest_sampler();
-        assert_eq!(s1, s2, "shared nearest sampler must be reused");
-
-        blitter.reclaim(flui_foundation::memory::MemoryPressureLevel::Moderate);
-        assert!(blitter.sampler.is_some());
-
-        blitter.reclaim(flui_foundation::memory::MemoryPressureLevel::Critical);
-        assert!(blitter.sampler.is_none());
-        let s3 = blitter.nearest_sampler();
-        assert_ne!(s1, s3, "Critical reclaim forces a fresh nearest sampler");
     }
 }

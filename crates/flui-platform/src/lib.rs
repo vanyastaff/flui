@@ -226,6 +226,7 @@ pub use window::icon::{IconImage, IconImageError, WindowIcon, WindowIconError};
 pub use window::insets::{
     InsetCurve, InsetMotion, InvalidInsets, KeyboardPlacement, SoftKeyboard, WindowInsets,
 };
+pub use window::layers::{LayerSurface, SurfaceLayers};
 pub use window::options::{
     InputLatency, InvalidWindowOption, OpeningGeometry, WindowExecutionState, WindowId,
     WindowIdMint, WindowMaterial, WindowOption, WindowOptions, WindowReveal,

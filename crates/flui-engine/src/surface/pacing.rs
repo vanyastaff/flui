@@ -14,10 +14,9 @@
 //! the refresh period instead (ADR-0462 §2), since an uncapped present on a
 //! wake-driven loop spins (~30 000 frames a second, observed).
 //!
-//! No mode cures Windows' live-resize wobble: `Fifo` blocks on vsync and
-//! ghosts a stale frame during the modal resize loop, as `Mailbox` stretches
-//! the in-flight one. The wobble is inherent to flip-model DWM compositing; the
-//! fix is `DXGI_SCALING_NONE`, which wgpu 31 does not expose.
+//! No mode decides what a Windows window shows while it is resized. On DX12
+//! that is the slot's layers (ADR-0500): a swap chain is shown once it holds a
+//! frame, and a resize makes another beside it.
 //!
 //! A Wayland surface is paced by its compositor whatever the application
 //! asked: the host arms a frame callback with every present

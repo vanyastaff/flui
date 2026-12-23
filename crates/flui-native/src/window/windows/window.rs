@@ -43,6 +43,7 @@ use flui_platform::{
 
 use flui_platform::window::os_options::WindowsCornerPreference;
 
+use super::layers::WindowLayers;
 use super::material::SystemBackdrop;
 use super::mode::NativeMode;
 use super::proc::{
@@ -2180,6 +2181,19 @@ impl flui_platform::SurfaceTarget for Win32Surface {
     /// one ([`SwapChainRoom`]).
     fn swap_chain_notify(&self, chain: Option<flui_platform::NewSwapChain>) {
         self.room.chain(chain);
+    }
+
+    fn layers(&self) -> Option<Box<dyn flui_platform::SurfaceLayers>> {
+        if !self.is_live() {
+            return None;
+        }
+        match WindowLayers::try_new(self.hwnd()) {
+            Ok(layers) => Some(Box::new(layers)),
+            Err(error) => {
+                tracing::warn!(%error, "the window's swap chains go on the window itself");
+                None
+            }
+        }
     }
 
     /// Records the keep and changes nothing else: a window still open keeps

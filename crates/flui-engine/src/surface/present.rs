@@ -125,9 +125,9 @@ pub(crate) struct SuboptimalEpisode {
 /// which is how the escalation is pinned without a GPU surface.
 ///
 /// No method fails: wgpu answers an acquisition with an outcome and a
-/// configure with nothing. The seam drops no surface and makes none, since a
-/// surface belongs to its slot and is made on the thread the window system
-/// serves, which the frame may not run on (ADR-0305 §2).
+/// configure with nothing. The seam drops no surface and makes none: a surface
+/// belongs to its slot, and one on a window is made on the thread the window
+/// system serves, which the frame may not run on (ADR-0305 §2).
 pub(crate) trait SurfaceAcquireBackend {
     type Frame;
 

@@ -585,6 +585,10 @@ mod grid {
             self.inner.swap_chain_notify(chain);
         }
 
+        fn layers(&self) -> Option<Box<dyn flui_platform::SurfaceLayers>> {
+            self.inner.layers()
+        }
+
         fn keep_past_close(&self) {
             self.inner.keep_past_close();
         }

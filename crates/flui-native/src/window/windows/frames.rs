@@ -188,4 +188,50 @@ impl WindowContext {
         }
         false
     }
+
+    /// Draws the frame of the size `hwnd`, this context's window, took inside a
+    /// move or a resize, in the message that says so, and ends with the frame on
+    /// the screen (ADR-0500 §5): the loop then asks for the pointer's newest place
+    /// right after a refresh, and the frame of the next size has the whole of the
+    /// next one to be drawn in. Waits [`ROOM_SLICE`] at most, for room and for the
+    /// screen together. `false` where the frame did not start.
+    pub(super) fn draws_step(&self, hwnd: HWND) -> bool {
+        let began = Instant::now();
+        if !self.starts_frame(hwnd) {
+            return false;
+        }
+        let waited = began.elapsed();
+        self.request_frame();
+        if !self.waits_until_shown(hwnd, ROOM_SLICE.saturating_sub(waited)) {
+            self.frame_room.chain.step_skips_display();
+        }
+        true
+    }
+
+    /// The user is about to give `hwnd`, this context's window, another size: what
+    /// it drew since the last one, or before the first, is on the screen before
+    /// the window takes it, or the frame of the new size would queue behind it.
+    pub(super) fn awaits_step(&self, hwnd: HWND) {
+        self.waits_until_shown(hwnd, ROOM_SLICE);
+    }
+
+    /// Waits until the display shows the last frame of `hwnd`, for `most` at the
+    /// longest. `false` without a wait, where the display did not answer the waits
+    /// before ([`SwapChainRoom::awaits_display`]). As in [`Self::starts_frame`],
+    /// the application's code may run meanwhile and close the window.
+    fn waits_until_shown(&self, hwnd: HWND, most: Duration) -> bool {
+        let (chain, end) = (&self.frame_room.chain, Instant::now() + most);
+        while self.still_owns(hwnd) && self.snapshot.presents_frames() && !chain.is_empty() {
+            if !chain.awaits_display() {
+                return false;
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                chain.display_is_silent();
+                break;
+            }
+            chain.wait(left);
+        }
+        true
+    }
 }

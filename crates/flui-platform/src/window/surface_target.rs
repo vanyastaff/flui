@@ -9,6 +9,7 @@
 use flui_foundation::FrameStamp;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
+use super::layers::SurfaceLayers;
 use super::swap_chain::NewSwapChain;
 
 /// The surface of one window, as the thread that presents its frames holds
@@ -99,6 +100,20 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
     /// target that wraps another passes it on, or the frames of the wrapped
     /// window start over a full chain.
     fn swap_chain_notify(&self, _chain: Option<NewSwapChain>) {}
+
+    /// The layers this window is composed of, for a presenter whose swap chains
+    /// go on layers and not on the window itself (ADR-0500). Called on the thread
+    /// that presents, once for each surface it is given, after the layers of the
+    /// surface before are dropped.
+    ///
+    /// Win32 answers with `DirectComposition`'s. `None`, the default, where the
+    /// swap chain is made on the window: the window system then keeps what the
+    /// window showed until the chain's first present (Wayland, X11), or a chain
+    /// changes its size without a new one (Metal, the browser). A target that
+    /// wraps another passes it on.
+    fn layers(&self) -> Option<Box<dyn SurfaceLayers>> {
+        None
+    }
 
     /// No frame of the window is on its way to a present: the frame under way
     /// had no work or ended without a present. Called from any thread: by the

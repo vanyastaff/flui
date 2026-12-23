@@ -1341,7 +1341,8 @@ trait depends on `flui-platform` instead.
     `DxgiShown::Disjoint` forgets the last refresh, and each present's frame
     is kept by its DXGI number until the statistics name it or a later one
     shown, per surface generation, since a present number is a swap chain's
-    and a replaced surface numbers from the start again). The X11 window
+    and a replaced surface, or a new chain of the same one, numbers from the
+    start again). The X11 window
     selects its own Present events (`present_events::PresentEvents`): the
     server completes each present by the number the GPU driver gave it, which
     is its place in its swap chain, the count the renderer hands over
@@ -3882,10 +3883,12 @@ deadline asleep while no window can start a frame.
   is entered, before any code of the application's. Where another loop dispatches the paint, and in a
   step of a live resize, the window's procedure waits for room itself for a slice
   (`WindowContext::starts_frame`), serving the messages other threads send, and leaves the paint pending
-  when it gets none.
-- A resize keeps DXGI's object and the room taken of it. `CompareObjectHandles` tells that from
-  another chain, whose count starts over. A chain set to hold fewer presents takes nothing back from the
-  object, so `CountedRoom::holds_fewer` takes it.
+  when it gets none. A step of a live resize (`WindowContext::draws_step`) then waits, in the same slice,
+  until the display shows its frame, and `WM_SIZING` for one drawn since (`awaits_step`, ADR-0500 §5): the
+  window's next size and the frame of that size then fall between the same two refreshes.
+- A resize in place keeps DXGI's object and the room taken of it. `CompareObjectHandles` tells that
+  from another chain, whose count starts over, as each chain on a window's layers is. A chain set to hold
+  fewer presents takes nothing back from the object, so `CountedRoom::holds_fewer` takes it.
 - A window that shows nothing (`WindowState::is_seen`) presents nothing, so its frames wait for nothing.
 
 **Rejected:** waiting in the window's procedure always, which is the wait this removes; and leaving
@@ -3897,6 +3900,28 @@ as the chain is full.
   `a_moving_deadline_sleeps_while_a_frame_waits_for_its_chain`, on a real X server.
 - `window::windows::frame_tests`, real windows over a semaphore in place of the chain's object.
 - `owner::frame_hold::tests` and `owner::windows::room::tests`.
+
+### A Win32 window composes its swap chains from a thread of its own
+
+**Rule:** a window's DirectComposition tree lives on one thread for its whole life, and what asks for a
+layer or shows one talks to that thread.
+
+**Context:** a DX12 window goes from one swap chain to the next through layers
+([ADR-0500](../../docs/adr/ADR-0500-a-window-shows-a-swap-chain-once-it-holds-a-frame.md)). The raster
+slot holds them and may run on any thread, while the tree's COM interfaces are not `Send` and ADR-0323
+§3 lets the list of `unsafe impl Send` only shrink.
+
+**Choice:** `window::windows::layers::WindowLayers`, the host's `SurfaceLayers`, is a channel to a
+thread `flui-window-layers` that owns the tree. A layer is a surface handle, which any thread makes and
+which goes to that thread to be shown; `show` returns once the commit is made. A window has one tree at
+a time, since DirectComposition takes one target for a window, and dropping the layers joins the thread,
+so the next tree finds the window free.
+
+**Rejected:** the tree on the window's own thread, which a raster thread would wait for inside a modal
+size loop; and an `unsafe impl Send` over interfaces Microsoft calls thread-safe.
+
+**Enforced by:** `window::windows::layers::tests::a_window_is_composed_of_the_layers_of_one_tree`, on a
+real window.
 
 ### AppKit's frame source stays the view's display pass, and its re-arm crosses one owner-lane turn
 

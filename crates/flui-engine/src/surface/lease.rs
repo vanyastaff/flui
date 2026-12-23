@@ -69,6 +69,12 @@ impl<S> SurfaceLease<S> {
         self.surface = None;
     }
 
+    /// Hold `surface`, made for the same target, and answer the one held before:
+    /// a window composed of layers gets one for each swap chain (ADR-0500).
+    pub(crate) fn replace(&mut self, surface: S) -> Option<S> {
+        self.surface.replace(surface)
+    }
+
     /// Who paces the surfaces the retained target makes, which picks their
     /// present mode: fixed when the lease was made, so a reconfiguration
     /// after the window retired its target presents as before.

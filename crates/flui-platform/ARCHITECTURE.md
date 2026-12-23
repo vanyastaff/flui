@@ -346,6 +346,9 @@ this one path (ADR-0151 §9).
   of each swap chain before the chain's first present, and of a surface left with
   none, so an X11 or Win32 host
   counts the chain's room and starts a frame once there is some (ADR-0495).
+  `layers`, which only the Win32 host answers, gives the presenter layers the
+  window can be composed of, so it makes a swap chain beside the one on the
+  screen and shows it once it holds a frame (ADR-0500).
   The Apple targets hand out their view on the
   main thread only, where AppKit and UIKit make a surface, and Android's on
   its looper thread. A thread that wants a frame asks

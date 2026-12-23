@@ -9,9 +9,11 @@
 //! wgpu sees the target.
 //!
 //! The factory is owner-local: it is built on an [`Rc`], so code that makes a
-//! surface on the raster thread does not compile. That is where the Apple and
-//! Android targets answer `Unavailable`. The surface it makes is `Send` and
-//! travels to the executor in a `RasterCommand::Attach` or `Restore`.
+//! surface on a window from the raster thread does not compile. That is where the
+//! Apple and Android targets answer `Unavailable`. The surface it makes is `Send`
+//! and travels to the executor in a `RasterCommand::Attach` or `Restore`, with the
+//! layers of a window composed of them, whose surfaces the slot makes
+//! (`surface::layers`, ADR-0500).
 
 use std::{fmt, rc::Rc, sync::Arc};
 
@@ -19,6 +21,7 @@ use flui_platform::{DisplayConnection, SurfaceTarget};
 
 use crate::{
     error::{Error, Result},
+    surface::layers::{HeldSurface, LayeredChains},
     surface::lease::{SurfaceLease, probe_target},
     surface::target::WindowTarget,
 };
@@ -110,7 +113,7 @@ impl SurfaceFactory {
         Ok(PendingSurface::new(
             leased,
             target,
-            surface,
+            (surface, &self.parts.instance),
             self.parts.display.waits_for_room(),
         ))
     }
@@ -122,9 +125,11 @@ impl SurfaceFactory {
 /// [`RasterCommand::Restore`](crate::executor::RasterCommand::Restore).
 pub struct PendingSurface {
     /// The surface and the target it needs (ADR-0063): the surface drops first.
-    pub(crate) lease: SurfaceLease<wgpu::Surface<'static>>,
+    pub(crate) lease: SurfaceLease<HeldSurface>,
     /// The same target, which the slot tells before each present.
     pub(crate) target: Arc<dyn SurfaceTarget>,
+    /// What the surfaces on the window's layers are made on.
+    pub(crate) instance: wgpu::Instance,
 }
 
 static_assertions::assert_impl_all!(PendingSurface: Send);
@@ -141,13 +146,21 @@ impl PendingSurface {
     pub(crate) fn new(
         leased: Arc<dyn WindowTarget>,
         target: Arc<dyn SurfaceTarget>,
-        surface: wgpu::Surface<'static>,
+        (surface, instance): (wgpu::Surface<'static>, &wgpu::Instance),
         host_waits: bool,
     ) -> Self {
+        let held = HeldSurface::on_window(surface);
         Self {
-            lease: SurfaceLease::from_parts(leased, surface, target.frame_pacing(), host_waits),
+            lease: SurfaceLease::from_parts(leased, held, target.frame_pacing(), host_waits),
             target,
+            instance: instance.clone(),
         }
+    }
+
+    /// The layers of the window, where its swap chains go on layers: asked on the
+    /// thread that presents, once the layers of the surface before are dropped.
+    pub(crate) fn layers(&self, adapter: &wgpu::Adapter) -> Option<LayeredChains> {
+        LayeredChains::of(&self.target, &self.instance, adapter)
     }
 }
 

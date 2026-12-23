@@ -177,10 +177,17 @@ pub(crate) fn instance_descriptor(
     }
 }
 
+/// Whether DX12 windows are presented through DirectComposition: always, unless
+/// opted out with `FLUI_DX12_NO_DCOMP=1`.
+pub(crate) fn presents_through_composition() -> bool {
+    std::env::var_os("FLUI_DX12_NO_DCOMP").is_none()
+}
+
 /// DX12 backend options for an instance whose windows a host shows: swap
 /// chains presented through DirectComposition (`CreateSwapChainForComposition`
-/// and an `IDCompositionVisual` wgpu makes) instead of the redirection bitmap
-/// of `CreateSwapChainForHwnd`, unless opted out with `FLUI_DX12_NO_DCOMP=1`.
+/// and an `IDCompositionVisual` wgpu makes, where the host gives no layers) instead
+/// of the redirection bitmap of `CreateSwapChainForHwnd`, where
+/// [`presents_through_composition`] says so.
 /// With `host_waits` the host waits for each swap chain's room before it starts
 /// a frame, so wgpu makes the waitable object and never waits on it (ADR-0495).
 pub(crate) fn dx12_options(host_waits: bool) -> wgpu::Dx12BackendOptions {
@@ -189,11 +196,11 @@ pub(crate) fn dx12_options(host_waits: bool) -> wgpu::Dx12BackendOptions {
     } else {
         wgpu::Dx12UseFrameLatencyWaitableObject::Wait
     };
-    let presentation_system = if std::env::var_os("FLUI_DX12_NO_DCOMP").is_some() {
+    let presentation_system = if presents_through_composition() {
+        wgpu::Dx12SwapchainKind::DxgiFromVisual
+    } else {
         tracing::debug!("DX12 DComp presentation disabled via FLUI_DX12_NO_DCOMP");
         wgpu::Dx12SwapchainKind::default()
-    } else {
-        wgpu::Dx12SwapchainKind::DxgiFromVisual
     };
     wgpu::Dx12BackendOptions {
         presentation_system,
