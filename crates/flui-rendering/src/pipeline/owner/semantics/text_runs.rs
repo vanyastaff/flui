@@ -20,9 +20,9 @@ struct NamedRun {
 ///
 /// A screen reader takes a position in one call and asks about it in the next, and an edit may be
 /// published between the two: a position whose run is gone answers that with an error, and the
-/// reader falls silent. So an identity outlives the edit of its run. A run whose text is the same
-/// keeps its own wherever an edit before it moved it, and one the edit changed keeps its own too.
-/// Only a run the edit added takes a new one, and only one it took away gives its own back.
+/// reader falls silent. So an identity outlives the edit of its run, and stays with a line that an
+/// edit moved ([`match_between`]). A run the match leaves out takes a new one, and the old run it
+/// leaves out gives its own back.
 #[derive(Debug, Default)]
 pub(super) struct TextRunIdentities {
     fields: FxHashMap<SemanticsSource, Vec<NamedRun>>,
@@ -82,8 +82,8 @@ impl TextRunIdentities {
     }
 
     /// The identities of `runs`, the runs of `field` now, each the one [`matched`] gives it or a
-    /// new one. Runs at both ends whose text is the same are the same runs: an edit of one place,
-    /// which nearly every edit is, compares the runs around it and no others.
+    /// new one. The runs before and after an edit are compared in place; only those between are
+    /// matched and named again.
     fn follow(
         &mut self,
         field: SemanticsSource,
@@ -91,13 +91,7 @@ impl TextRunIdentities {
         source: &mut SemanticsIdentitySource,
     ) -> Result<Vec<SemanticsRegionId>, SemanticsIdentityExhausted> {
         let named = self.fields.entry(field).or_default();
-        let head = named.iter().zip(runs).take_while(same).count();
-        let tail = named[head..]
-            .iter()
-            .rev()
-            .zip(runs[head..].iter().rev())
-            .take_while(same)
-            .count();
+        let (head, tail) = equal_ends(named, runs);
         let before = head..named.len() - tail;
         let edited = &runs[head..runs.len() - tail];
         let matched = matched(&named[before.clone()], edited);
@@ -129,49 +123,85 @@ fn same((named, run): &(&NamedRun, &TextRun)) -> bool {
     *named.text == *run.text()
 }
 
+/// How many runs at the start and, past those, at the end of `before` and `after` have the same text.
+fn equal_ends(before: &[NamedRun], after: &[TextRun]) -> (usize, usize) {
+    let head = before.iter().zip(after).take_while(same).count();
+    let rest = before[head..].iter().rev().zip(after[head..].iter().rev());
+    (head, rest.take_while(same).count())
+}
+
 /// Which run of `before` each run of `after` is, `None` for an added one; the runs named rise.
-///
-/// A run whose text stands once in each is the same run, and so are the equal ones beside it: a log
-/// that drops its first line as it takes a new last one, or a word replaced in many lines, leaves
-/// every other line itself. The runs between two such are the edited ones, taken one for one from
-/// the first.
 fn matched(before: &[NamedRun], after: &[TextRun]) -> Vec<Option<usize>> {
     let mut matched = vec![None; after.len()];
-    // Up to where the runs of both are matched.
-    let (mut old, mut new) = (0, 0);
-    for anchor in anchors(before, after)
-        .into_iter()
-        .chain([(before.len(), after.len())])
-    {
-        // Another anchor's equal runs reached past this one, whose text stands nowhere else: they
-        // took it too.
-        if anchor.0 < old {
-            continue;
-        }
-        let ahead = before[old..anchor.0]
-            .iter()
-            .rev()
-            .zip(after[new..anchor.1].iter().rev())
-            .take_while(same)
-            .count();
-        let edited = (new..anchor.1 - ahead).zip(old..anchor.0 - ahead);
-        let along = before[anchor.0..]
-            .iter()
-            .zip(&after[anchor.1..])
-            .take_while(same)
-            .count();
-        let equal = (anchor.1 - ahead..anchor.1 + along).zip(anchor.0 - ahead..);
-        for (new, old) in edited.chain(equal) {
-            matched[new] = Some(old);
-        }
-        (old, new) = (anchor.0 + along, anchor.1 + along);
-    }
+    match_between(before, after, 0, &mut matched, GAP_LEVELS);
     matched
+}
+
+/// How deep [`match_between`] looks for runs that stand alone in the gaps it leaves: a text made
+/// for it could otherwise have one in each of thousands of gaps, one inside the other.
+const GAP_LEVELS: u32 = 8;
+
+/// Patience diff: runs with the same text at both ends are the same runs, and so is one whose text
+/// stands once in each, of these the most that come in the same order in both; what lies between
+/// two of them is matched in the same way. A log that drops its first line as it takes a new last
+/// one, or a word replaced in many lines, leaves every other line itself.
+///
+/// Where no run stands alone the runs are taken for the edited ones, one for one from the first.
+/// Among lines that repeat, that can name a line whose text is another's.
+///
+/// `first` is the place of `before`'s first run in the field's edited runs.
+fn match_between(
+    before: &[NamedRun],
+    after: &[TextRun],
+    first: usize,
+    matched: &mut [Option<usize>],
+    levels: u32,
+) {
+    let (head, tail) = equal_ends(before, after);
+    for (at, run) in matched.iter_mut().take(head).enumerate() {
+        *run = Some(first + at);
+    }
+    for from_end in 1..=tail {
+        matched[after.len() - from_end] = Some(first + before.len() - from_end);
+    }
+    let old = head..before.len() - tail;
+    let new = head..after.len() - tail;
+    if old.is_empty() || new.is_empty() {
+        return;
+    }
+    let first = first + head;
+    let (before, after, matched) = (&before[old], &after[new.clone()], &mut matched[new]);
+    let alone = if levels == 0 {
+        Vec::new()
+    } else {
+        alone_in_both(before, after)
+    };
+    if alone.is_empty() {
+        for (at, run) in matched.iter_mut().take(before.len()).enumerate() {
+            *run = Some(first + at);
+        }
+        return;
+    }
+    let (mut old, mut new) = (0, 0);
+    for (was, is) in alone.into_iter().chain([(before.len(), after.len())]) {
+        let gap = &mut matched[new..is];
+        match_between(
+            &before[old..was],
+            &after[new..is],
+            first + old,
+            gap,
+            levels - 1,
+        );
+        if let Some(run) = matched.get_mut(is) {
+            *run = Some(first + was);
+        }
+        (old, new) = (was + 1, is + 1);
+    }
 }
 
 /// The places in `before` and in `after` of the runs whose text stands once in each, the most of
 /// them that come in the same order in both.
-fn anchors(before: &[NamedRun], after: &[TextRun]) -> Vec<(usize, usize)> {
+fn alone_in_both(before: &[NamedRun], after: &[TextRun]) -> Vec<(usize, usize)> {
     fn once<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<(&'a str, usize)> {
         let mut sorted: Vec<_> = texts.enumerate().map(|(at, text)| (text, at)).collect();
         sorted.sort_unstable();

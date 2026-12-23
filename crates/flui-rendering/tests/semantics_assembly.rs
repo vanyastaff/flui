@@ -528,11 +528,21 @@ pub(crate) fn a_run_keeps_its_identity_through_an_edit() {
             &[Some(0), None, Some(1), Some(2), Some(3)],
         ),
         (
-            "a word replaced in two lines, with equal ones between them",
+            "a word replaced in two lines, with equal ones between them, under a new first line",
             &["a one\n", "\n", "\n", "mid\n", "\n", "a two\n", "\n"],
-            &["the one\n", "\n", "\n", "mid\n", "\n", "the two\n", "\n"],
+            &[
+                "new\n",
+                "the one\n",
+                "\n",
+                "\n",
+                "mid\n",
+                "\n",
+                "the two\n",
+                "\n",
+            ],
             &[
                 Some(0),
+                None,
                 Some(1),
                 Some(2),
                 Some(3),
@@ -546,6 +556,24 @@ pub(crate) fn a_run_keeps_its_identity_through_an_edit() {
             &["one\n", "two\n", "ten\n", "end"],
             &["two\n", "ten\n", "one\n", "end"],
             &[Some(1), Some(2), None, Some(3)],
+        ),
+        (
+            "a line that stands alone between two others, but not in the text",
+            &["a\n", "=\n", "x\n", "y\n", "b\n", "="],
+            &["a\n", "z\n", "=\n", "w\n", "b\n", "=\n", "end"],
+            &[Some(0), None, Some(1), Some(2), Some(4), Some(5), None],
+        ),
+        (
+            "an equal line before the one that stands alone, with a line added",
+            &["x\n", "=\n", "a\n", "y"],
+            &["one\n", "two\n", "=\n", "a\n", "ten"],
+            &[Some(0), None, Some(1), Some(2), Some(3)],
+        ),
+        (
+            "two lines that repeat, taken by their place",
+            &["get\n", "ok\n", "get\n", "ok\n"],
+            &["ok\n", "get\n", "ok\n", "get\n"],
+            &[Some(0), Some(1), Some(2), Some(3)],
         ),
         (
             "one of two equal lines between the same ones removed",

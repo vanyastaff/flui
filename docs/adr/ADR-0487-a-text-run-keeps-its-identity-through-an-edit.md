@@ -40,8 +40,8 @@ stop being the run it was?
 
 1. A run is its text, its start and its place (ADR-0204).
 2. A run is its place: line and position in the line.
-3. A run is matched with the runs published before: equal text at both ends and around the runs that
-   stand once in each, and what is between them one for one.
+3. A run is matched with the runs published before by a diff of their texts, and the edited ones
+   between equal ones are paired one for one.
 4. A run follows the edits themselves, reported by the text's owner.
 
 ## Decision outcome
@@ -54,12 +54,12 @@ keeps a position both answerable in the edited line and right in every other.
 
 - from the first run on, and from the last run back, runs with the same text keep their
   identities, wherever they start now;
-- between them, a run whose text stands once before and once now keeps its identity, and so do the
-  equal runs beside it (of these, the most that come in the same order in both: Cohen's patience
-  diff). A log that drops its first line as it takes a new last one, or a word replaced in many
-  lines, leaves every other line itself;
-- the runs left between two such are the edited ones: they give their identities in order to the
-  runs that took their place;
+- between them, a run whose text stands once before and once now keeps its identity (of these, the
+  most that come in the same order in both), and the runs between two such are matched in the same
+  way, eight levels deep: Cohen's patience diff. A log that drops its first line as it takes a new
+  last one, or a word replaced in many lines, leaves every other line itself;
+- where no run stands alone, the runs left are the edited ones: they give their identities in order
+  to the runs that took their place;
 - a run left over on the new side takes an identity from the source, and one left over on the old
   side gives its own back.
 
@@ -113,8 +113,8 @@ only the text changed
 - Good, because it keeps the edited line answerable and every other line exact.
 - Neutral, because lines rewrapped by an edit are paired in order, so a position in one of them is as
   near as its place.
-- Neutral, because of lines that are equal to others and lie between two edits, with no line that
-  stands alone beside them, the match may take one for another: they read the same.
+- Neutral, because between two edits in one pass, lines that repeat with none that stands alone among
+  them are paired by their place, so a position held in one can name a line with other text.
 - Bad, because the last published text of each field is held once more while semantics is on, as it
   was under ADR-0204.
 
