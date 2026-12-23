@@ -736,8 +736,8 @@ fn update_or_replace_resident(
 /// layout and the replacement scheduled for its initial build.
 ///
 /// A panic while mounting the replacement propagates after `failed` was
-/// removed and before the map is re-pointed: fatal, with no rollback, as for
-/// the dense primitive.
+/// removed and before the map is re-pointed: fatal, with no rollback, where
+/// the dense primitive leaves its slot empty for the parent's next build.
 ///
 /// # Panics
 ///
