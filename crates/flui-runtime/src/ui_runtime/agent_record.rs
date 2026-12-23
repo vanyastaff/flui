@@ -862,7 +862,7 @@ mod tests {
 
     /// A recording of window 1, writing to a lease's stream of its own.
     fn recording() -> Arc<RecordQueue> {
-        let window = WindowId::from_u64(1).expect("a non-zero window id");
+        let window = WindowId::nth(1).expect("a non-zero window id");
         let number = RecordingNumber::new(std::num::NonZeroU32::MIN);
         Arc::new(RecordQueue::new(
             Arc::new(LeaseLines::default()),

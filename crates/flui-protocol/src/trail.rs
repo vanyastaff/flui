@@ -10,8 +10,13 @@
 //! An act answers the part from its first input to its answer: what ran in that time, in its
 //! window or in none, whether or not the act caused it.
 
+use std::fmt;
+use std::num::NonZeroU64;
+use std::str::FromStr;
+
 use crate::overlay::SourceLocation;
-use crate::tree::WindowId;
+use crate::tree::{ParseHandleError, WindowId};
+use crate::version::canonical_decimal;
 
 vocabulary! {
     /// What an entry of a trail records.
@@ -40,12 +45,48 @@ vocabulary! {
     }
 }
 
-crate::tree::handle! {
-    /// An entry of the application's trail, `t47` on the wire. The app numbers its entries from 1
-    /// in the order they run, and anew in every run of it, so a later entry of one run is the greater
-    /// one.
-    TrailEntryId, "t", "^t[1-9][0-9]*$"
+/// An entry of the application's trail, `t47` on the wire. The app numbers its entries from 1
+/// in the order they run, and anew in every run of it, so a later entry of one run is the greater
+/// one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TrailEntryId(NonZeroU64);
+
+impl TrailEntryId {
+    /// The `n`th entry of a run, or `None` for zero.
+    #[must_use]
+    pub const fn from_u64(n: u64) -> Option<Self> {
+        match NonZeroU64::new(n) {
+            Some(n) => Some(Self(n)),
+            None => None,
+        }
+    }
+
+    /// The entry's number.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0.get()
+    }
 }
+
+impl fmt::Display for TrailEntryId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "t{}", self.0)
+    }
+}
+
+impl FromStr for TrailEntryId {
+    type Err = ParseHandleError;
+
+    /// Only the spelling [`Display`](fmt::Display) writes, with no leading zero.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.strip_prefix('t')
+            .and_then(canonical_decimal::<u64>)
+            .and_then(Self::from_u64)
+            .ok_or_else(|| ParseHandleError::new(text, "t"))
+    }
+}
+
+crate::tree::handle_text!(TrailEntryId, "^t[1-9][0-9]*$");
 
 /// One entry of a trail, or several alike as one.
 ///

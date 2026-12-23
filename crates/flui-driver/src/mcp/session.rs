@@ -475,6 +475,7 @@ impl<H: Host> Session<H> {
     fn connect(&self, app: &App, role: ClientRole) -> Result<(Driver, Option<PathBuf>), NotOpen> {
         let mut connection = Driver::connect(&app.endpoint, &app.token, role, TRY, &self.interrupt)
             .map_err(NotOpen::App)?;
+        connection.hold_out_for_a_window(CONNECT_WAIT);
         let trace = match &self.traces {
             Some(traces) => Some(
                 connection
@@ -530,7 +531,7 @@ fn attempt(
     mut params: Value,
 ) -> crate::Result<(Value, Option<Vec<u8>>)> {
     if row.name_window(&mut params, None) {
-        let windows = connection.windows()?;
+        let windows = connection.windows_once_shown()?;
         let [only] = windows.as_slice() else {
             return Err(which_window(&windows, run));
         };
@@ -543,7 +544,7 @@ fn attempt(
 fn which_window(windows: &[flui_protocol::tree::WindowId], run: RunMark) -> Error {
     if windows.is_empty() {
         return Error::NotFound {
-            message: "the app has no window with content yet".to_owned(),
+            message: "the app shows no window".to_owned(),
             candidates: Vec::new(),
             effect: None,
             retry: Retry::Soon,

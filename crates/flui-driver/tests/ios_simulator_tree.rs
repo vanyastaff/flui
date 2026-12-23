@@ -74,8 +74,8 @@ fn request_shared(others: usize) -> ScreenRequest {
     ScreenRequest::new(TITLE, udid(), others, SIZE, 3.0)
 }
 
-fn id(number: u64) -> ElementId {
-    ElementId::from_u64(number).expect("test handles are non-zero")
+fn id(number: u32) -> ElementId {
+    ElementId::nth(number).expect("test handles are non-zero")
 }
 
 fn window() -> WindowId {
@@ -89,7 +89,7 @@ fn placement() -> Placement {
 /// An app node of `role`, published as the AccessKit role `accesskit`, named `name`, at `rect` on
 /// the surface.
 fn app_node(
-    number: u64,
+    number: u32,
     role: Role,
     accesskit: &str,
     name: Option<&str>,
@@ -2774,7 +2774,7 @@ fn count(nodes: &[Node], identifier: &str) -> usize {
 #[test]
 fn an_app_past_the_budget_projects_as_truncated() {
     let mut app = controls();
-    let filler = (0..=u64::try_from(MAX_NODES).expect("the budget fits"))
+    let filler = (0..=u32::try_from(MAX_NODES).expect("the budget fits"))
         .map(|number| app_node(100 + number, Role::Label, "Label", None, (0, 0, 1, 1)))
         .collect::<Vec<Node>>();
     app.roots[0].children.extend(filler);

@@ -713,7 +713,7 @@ fn a_hidden_element_is_attached_and_an_absent_one_is_not() {
 fn an_element_of_another_window_is_not_attached() {
     let f = window();
     let other = ElementRef::new(
-        flui_protocol::tree::WindowId::from_u64(2).expect("non-zero"),
+        flui_protocol::tree::WindowId::nth(2).expect("non-zero"),
         element(2).element,
     );
     assert!(!facts(&f, other, None, &ids(&[2])).attached);
@@ -768,7 +768,7 @@ fn a_reader_stops_past_a_scroll_views_edge_and_an_agent_reads_every_row() {
     let reader: Vec<String> = tree
         .state()
         .node_by_tree_local_id(
-            accesskit::NodeId(element(13).element.get()),
+            accesskit::NodeId(element(13).element.as_u64()),
             accesskit::TreeId::ROOT,
         )
         .expect("the scroll view is published")

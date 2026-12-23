@@ -784,9 +784,11 @@ fn only_the_first_look_for_a_window_holds_out_for_it() {
         Box::new({
             let looks = Arc::clone(&looks);
             move |_, _| {
-                let is_open = looks.fetch_add(1, Ordering::SeqCst) == 2;
-                let windows: &[&str] = if is_open { &["w1"] } else { &[] };
-                Reply::Result(serde_json::json!({ "windows": windows }))
+                Reply::Result(match looks.fetch_add(1, Ordering::SeqCst) {
+                    0 | 1 => serde_json::json!({ "windows": [], "starting": true }),
+                    2 => serde_json::json!({ "windows": ["w1"] }),
+                    _ => serde_json::json!({ "windows": [] }),
+                })
             }
         }),
     )
@@ -798,4 +800,31 @@ fn only_the_first_look_for_a_window_holds_out_for_it() {
     let closed = driver.main_window().map(|window| window.id());
     assert!(matches!(closed, Err(Error::NotFound { .. })), "{closed:?}");
     assert_eq!(looks.load(Ordering::SeqCst), 4, "looks at the app");
+}
+
+/// An app that never gets to its first window costs a connection its wait once, not at every look.
+#[test]
+fn an_app_that_never_shows_a_window_is_waited_for_once() {
+    let looks = Arc::new(AtomicU32::new(0));
+    let agent = ScriptedAgent::start(
+        &[method::WindowList::NAME],
+        Box::new({
+            let looks = Arc::clone(&looks);
+            move |_, _| {
+                looks.fetch_add(1, Ordering::SeqCst);
+                Reply::Result(serde_json::json!({ "windows": [], "starting": true }))
+            }
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_millis(300))
+        .expect("the driver attaches");
+    let mut look = || {
+        let before = looks.load(Ordering::SeqCst);
+        let none = driver.main_window().map(|window| window.id());
+        assert!(matches!(none, Err(Error::NotFound { .. })), "{none:?}");
+        looks.load(Ordering::SeqCst) - before
+    };
+    assert!(look() > 1, "the first look asks until its time is up");
+    assert_eq!(look(), 1, "the second asks once");
 }

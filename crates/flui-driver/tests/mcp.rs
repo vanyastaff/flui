@@ -787,6 +787,32 @@ fn an_app_of_several_windows_is_asked_which() {
     );
 }
 
+/// An app that starts answers before it has a window. The first call means the window that comes, however
+/// soon after the start it is made.
+#[test]
+fn a_call_right_after_the_start_waits_for_the_apps_window() {
+    let mut started = None;
+    let starts = ScriptedAgent::start(
+        &["window.list", "window.log"],
+        Box::new(move |name, params| match name {
+            // Longer than one try to connect takes.
+            "window.list"
+                if started.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(1) =>
+            {
+                Reply::Result(json!({ "windows": [], "starting": true }))
+            }
+            "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
+            _ => {
+                assert_eq!(params["window"], "w1");
+                read()
+            }
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut client = Client::start(Grant::default(), vec![starts]);
+    client.call("window_log", json!({}));
+}
+
 /// A pixel of the image is a logical pixel of the window, so the point read off it is the point to
 /// tap, and the image is one the model's API does not scale again.
 #[test]

@@ -978,7 +978,7 @@ impl SemanticsOwner {
                 }
                 Some(id) => {
                     let node = state
-                        .node_by_tree_local_id(NodeId(id.get()), TreeId::ROOT)
+                        .node_by_tree_local_id(NodeId(id.as_u64()), TreeId::ROOT)
                         .filter(|node| AgentFilter::of(self).apply(node) == FilterResult::Include)
                         .ok_or(WireReadError::NotFound { element: id })?;
                     (node, id, node.is_root())
@@ -1036,14 +1036,14 @@ impl SemanticsOwner {
         let element = request.element;
         let checked = self.with_published(|state, root_claims_focus| {
             let node = state
-                .node_by_tree_local_id(NodeId(element.get()), TreeId::ROOT)
+                .node_by_tree_local_id(NodeId(element.as_u64()), TreeId::ROOT)
                 .filter(|node| AgentFilter::of(self).apply(node) == FilterResult::Include)
                 .ok_or(WireActionError::NotFound { element })?;
             let wire = wire_node(&node, element, root_claims_focus);
             // Focus and reveal move the cursor or the viewport, not the
             // control, so they stay available on a disabled element, as the
             // owner's rule has it.
-            if (self.is_element_or_ancestor_disabled(element.get())
+            if (self.is_element_or_ancestor_disabled(element.as_u64())
                 || actionability::disabled_through_ancestors(&node))
                 && !matches!(
                     request.action,
@@ -1106,7 +1106,7 @@ impl SemanticsOwner {
                 .and_then(ActionCall::without_payload)
                 .ok_or(WireActionError::ActionUnsupported { element, action })?,
         };
-        let node_id = AccessibilityNodeId::from_u64(element.get())
+        let node_id = AccessibilityNodeId::from_u64(element.as_u64())
             .ok_or(WireActionError::NotFound { element })?;
         Ok(SemanticsActionRequest::new(node_id, call))
     }

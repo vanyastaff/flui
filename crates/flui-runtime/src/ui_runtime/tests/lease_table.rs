@@ -558,7 +558,7 @@ fn a_subscription_is_one_hold_of_one_lease() {
             .and_then(|answer| served(&ui_runtime, answer))
     };
 
-    let elsewhere = WindowId::new(std::num::NonZeroU64::new(at.get() + 1).expect("past zero"));
+    let elsewhere = WindowId::from_u64(at.as_u64() + 1).expect("another window");
     let refused =
         subscribe(subscribe_frames(elsewhere)).expect_err("a filter naming another window");
     assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");

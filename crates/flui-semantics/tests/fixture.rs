@@ -28,7 +28,7 @@ pub fn render_id(index: u32, generation: u32) -> RenderId {
 
 /// The window the fixture tree is the root of.
 pub fn window() -> WindowId {
-    WindowId::from_u64(1).expect("a window handle is non-zero")
+    WindowId::nth(1).expect("a window handle is non-zero")
 }
 
 /// The wire handle of fixture node `index` at the first generation.
@@ -230,7 +230,7 @@ impl Fixture {
         let (identity, host, id) = *self
             .authored
             .iter()
-            .find(|(identity, ..)| identity.accessibility_id().as_u64() == region.element.get())
+            .find(|(identity, ..)| identity.accessibility_id().as_u64() == region.element.as_u64())
             .expect("the fixture authored that region");
         let node = self.owner.get_mut(id).expect("the region is in the tree");
         *node = std::mem::take(node).with_region(identity, host, Some(Vec::new()));

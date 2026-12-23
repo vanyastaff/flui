@@ -98,7 +98,7 @@ macro_rules! params {
 }
 
 fn window() -> WindowId {
-    WindowId::from_u64(3).expect("a window handle is numbered from 1")
+    WindowId::nth(3).expect("a window handle is numbered from 1")
 }
 
 /// A call's change from a lease that holds nothing, and whether it repeats.

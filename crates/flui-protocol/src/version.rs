@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 64);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 65);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -399,6 +399,16 @@ pub const BREAKING: &[Break] = &[
             "/$defs/TrailEntry/properties/seq",
         ],
         required: &["/$defs/TrailEntry/required/id"],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 65),
+        adr: "ADR-0238",
+        // A handle is written as the place of its window or element and, where that is not the first
+        // to stand there, which one it is: `e12`, `e12.3`. An app speaking 0.65 refuses older
+        // clients, whose `e4294967307` is no handle.
+        renamed: &[],
+        removed: &[],
+        required: &[],
     },
 ];
 

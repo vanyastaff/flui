@@ -74,7 +74,7 @@ fn wire_button(owner: &SemanticsOwner) -> flui_protocol::tree::Node {
         ElementId::from_u64(button_id().as_u64()).expect("an accessibility id is non-zero");
     let placement = Placement::new(
         DevicePixelRatio::try_new(1.0).expect("1 is a ratio"),
-        WindowId::from_u64(1).expect("non-zero"),
+        WindowId::nth(1).expect("non-zero"),
     );
     owner
         .read_wire(&ReadQuery::new().root(element), placement)
@@ -279,7 +279,7 @@ fn siblings_sharing_an_identifier_are_reported_and_published_as_written() {
     };
     let placement = Placement::new(
         DevicePixelRatio::try_new(1.0).expect("1 is a ratio"),
-        WindowId::from_u64(1).expect("non-zero"),
+        WindowId::nth(1).expect("non-zero"),
     );
     let clash = vec![flui_protocol::tree::TreeDiagnostic::DuplicateIdentifier {
         identifier: "delete".into(),
@@ -441,7 +441,7 @@ fn an_identifier_on_a_node_that_publishes_nothing_else_is_reported() {
     };
     let placement = Placement::new(
         DevicePixelRatio::try_new(1.0).expect("1 is a ratio"),
-        WindowId::from_u64(1).expect("non-zero"),
+        WindowId::nth(1).expect("non-zero"),
     );
     let tree = owner
         .read_wire(&ReadQuery::new(), placement)
@@ -488,7 +488,7 @@ fn unpublished_identifiers_are_reported_once_per_parent_and_bounded() {
 
     let placement = Placement::new(
         DevicePixelRatio::try_new(1.0).expect("1 is a ratio"),
-        WindowId::from_u64(1).expect("non-zero"),
+        WindowId::nth(1).expect("non-zero"),
     );
     let tree = owner
         .read_wire(&ReadQuery::new(), placement)
@@ -538,7 +538,7 @@ fn an_identifier_lifted_under_many_parents_leaves_room_for_the_rest() {
 
     let placement = Placement::new(
         DevicePixelRatio::try_new(1.0).expect("1 is a ratio"),
-        WindowId::from_u64(1).expect("non-zero"),
+        WindowId::nth(1).expect("non-zero"),
     );
     let tree = owner
         .read_wire(&ReadQuery::new(), placement)

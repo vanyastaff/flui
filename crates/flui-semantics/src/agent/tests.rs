@@ -35,7 +35,7 @@ fn noop() -> crate::SemanticsActionHandler {
 fn placement() -> Placement {
     Placement::new(
         DevicePixelRatio::try_new(2.0).expect("2 is a ratio"),
-        WindowId::from_u64(1).expect("non-zero"),
+        WindowId::nth(1).expect("non-zero"),
     )
 }
 
@@ -642,7 +642,7 @@ fn disclosure_case(shape: Disclosure, expanded: bool) {
     let platform = |action| accesskit::ActionRequest {
         action,
         target_tree: accesskit::TreeId::ROOT,
-        target_node: accesskit::NodeId(e(2).get()),
+        target_node: accesskit::NodeId(e(2).as_u64()),
         data: None,
     };
     let translated = crate::semantics_action_request_for(&platform(ak_allowed))

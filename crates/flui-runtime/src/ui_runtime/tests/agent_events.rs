@@ -149,8 +149,9 @@ fn a_filter_selects_the_kinds_of_its_own_window_and_names_no_other() {
         .expect("the window admits it");
     let other = observer(&ui_runtime, &window);
     let mut filter = EventFilter::new(EventName::WindowFrame);
-    filter.window =
-        Some(WindowId::from_u64(window_id(&ui_runtime).get() + 1).expect("another window number"));
+    filter.window = Some(
+        WindowId::from_u64(window_id(&ui_runtime).as_u64() + 1).expect("another window number"),
+    );
     let refused = match other.call::<method::EventsSubscribe>(SubscribeParams::new(vec![filter])) {
         Err(refused) => refused,
         Ok(reply) => answer(&ui_runtime, reply).expect_err("another window's events are not here"),

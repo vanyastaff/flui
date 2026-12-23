@@ -206,12 +206,31 @@ impl Screenshot {
 pub struct Windows {
     /// The app's windows with content, in the order they opened.
     pub windows: Vec<WindowId>,
+    /// Whether the app has yet to show its first window, as one that has just started does. An app whose
+    /// windows are closed has none and is not starting.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub starting: bool,
 }
 
 impl Windows {
-    /// `windows`.
+    /// `windows` of an app that has shown one.
     #[must_use]
     pub fn new(windows: Vec<WindowId>) -> Self {
-        Self { windows }
+        Self {
+            windows,
+            starting: false,
+        }
+    }
+
+    /// The answer of an app that has shown no window since it started.
+    #[must_use]
+    pub const fn starting() -> Self {
+        Self {
+            windows: Vec::new(),
+            starting: true,
+        }
     }
 }

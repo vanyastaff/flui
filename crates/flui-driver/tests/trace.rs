@@ -337,23 +337,24 @@ fn a_trace_cut_short_reads_as_incomplete() {
 }
 
 #[test]
-fn a_reader_refuses_a_newer_format_an_unknown_row_and_a_row_after_the_end() {
+fn a_reader_refuses_another_format_an_unknown_row_and_a_row_after_the_end() {
     let root = tempfile::tempdir().expect("a temporary directory");
     let dir = trace_dir(&root, "valid");
     let mut driver = counter();
     record(&mut driver, &dir, TraceOptions::new(&dir), |_| Ok(()));
     let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
     let (header, rest) = rows.split_once('\n').expect("a header line");
+    let ours = format!("\"flui_trace\":{}", trace::FORMAT_VERSION);
+    assert!(header.contains(&ours), "{header}");
+    let of_format = |format: u32| {
+        let header = header.replace(&ours, &format!("\"flui_trace\":{format}"));
+        format!("{header}\n{rest}")
+    };
 
     let cases = [
-        (
-            "newer",
-            format!(
-                "{}\n{rest}",
-                header.replace("\"flui_trace\":1", "\"flui_trace\":2")
-            ),
-            "format 2",
-        ),
+        ("newer", of_format(3), "a trace of format 3"),
+        // Its handles are packed numbers, which this version refuses as handles.
+        ("older", of_format(1), "a trace of format 1"),
         (
             "unknown_row",
             format!("{header}\n{{\"bookmark\":{{\"t_ms\":0}}}}\n{rest}"),
@@ -1618,7 +1619,11 @@ fn a_trace_and_its_replay_wait_for_the_window_of_an_app_that_starts() {
                 Reply::Result(match name {
                     "window.list" => {
                         looked += 1;
-                        json!({ "windows": if looked > 2 { vec!["w1"] } else { vec![] } })
+                        if looked > 2 {
+                            json!({ "windows": ["w1"] })
+                        } else {
+                            json!({ "windows": [], "starting": true })
+                        }
                     }
                     _ => json!({
                         "window": "w1", "size": { "width": 320.0, "height": 200.0 }, "scale": 2.0,
