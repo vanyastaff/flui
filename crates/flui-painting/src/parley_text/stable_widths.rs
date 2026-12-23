@@ -13,9 +13,9 @@
 //! One range describes it because the breaker is greedy. A line ends at the
 //! last opportunity before the first cluster past the width, so its end only
 //! moves forward as the width grows, and two widths that end it at one place
-//! end it there at every width between them. Both bounds are widths the
-//! breaker was run at, so they hold whatever reshaping does to a line's edges;
-//! only lines that all fit have none above.
+//! end it there at every width between them. Both bounds [`break_lines`] finds are
+//! widths the breaker was run at, so they hold whatever reshaping does to a line's
+//! edges; only lines that all fit have none above.
 //!
 //! Parley says how long a line is and not where in the text it ends, and the
 //! one tells the other only while every cluster moves the pen on and the line
@@ -28,9 +28,11 @@
 //! moved and stops at the first line that moves before the width a drag at that
 //! speed comes to next.
 //!
-//! The range is of the breaking alone. Text its alignment places by the box is
-//! broken again for each box all the same, since Parley aligns only as a
-//! breaking ends (`align_allocated_lines`), and a cut paragraph is shaped again.
+//! The search is for text whose lines sums do not tell: the lines of any other are
+//! added up from its shaping ([`line_ends`](super::line_ends)), which gives the whole
+//! range without a trial. The range is of where the lines end: text its alignment
+//! places by the box has its lines placed again in each box, and a cut paragraph is
+//! shaped again.
 
 use parley::Layout;
 use parley::layout::{BreakLines, BreakReason, BreakerState, LineBreakData, YieldData};
@@ -63,19 +65,42 @@ pub(super) struct StableWidths {
 
 impl StableWidths {
     /// What `layout` shows of a breaking at `width` with nothing tried. Lines
-    /// that end the text or at a hard break, and leave no spaces hanging, all
-    /// fit, and no wider box moves them. How narrow a box they fit takes a
+    /// that end the text or at a hard break, leave no spaces hanging and are no
+    /// wider than the box all fit, and no wider box moves them; one wider than it,
+    /// a letter in a narrow box, may still move. How narrow a box they fit takes a
     /// breaking to find: letters set closer than they are wide reach past the
     /// end of the line they add up to.
     pub(super) fn of(layout: &Layout<SpanBrush>, width: f32) -> Self {
-        let all_fit = layout
-            .lines()
-            .all(|line| !is_wrapped(line.break_reason()) && line.metrics().hanging_advance <= 0.0);
+        let all_fit = layout.lines().all(|line| {
+            let metrics = line.metrics();
+            !is_wrapped(line.break_reason())
+                && metrics.hanging_advance <= 0.0
+                && metrics.advance <= width
+        });
+        Self::around(width, width, if all_fit { f32::INFINITY } else { width })
+    }
+
+    /// `width` alone.
+    pub(super) fn only(width: f32) -> Self {
+        Self::around(width, width, width)
+    }
+
+    /// The widths from `min` to `max`, and `width`, which lies between them but for
+    /// a rounding of either.
+    pub(super) fn around(width: f32, min: f32, max: f32) -> Self {
         Self {
             current: width,
-            min: width,
-            max: if all_fit { f32::INFINITY } else { width },
+            min: min.min(width),
+            max: max.max(width),
         }
+    }
+
+    /// Holds no width from now on, not the current one either: the layout has
+    /// other lines than the ones this was found for. The current width still
+    /// tells which way the next one moves.
+    pub(super) fn forget(&mut self) {
+        self.min = f32::INFINITY;
+        self.max = f32::NEG_INFINITY;
     }
 
     /// Moves to `width` when breaking there ends every line where it ends now;
@@ -167,7 +192,7 @@ pub(super) fn steps_back(layout: &Layout<SpanBrush>) -> bool {
         .any(|cluster| cluster.advance() < 0.0)
 }
 
-fn is_wrapped(reason: BreakReason) -> bool {
+pub(super) fn is_wrapped(reason: BreakReason) -> bool {
     matches!(reason, BreakReason::Regular | BreakReason::Emergency)
 }
 
@@ -263,7 +288,7 @@ impl LineBreaker<'_> {
         None
     }
 
-    /// Breaks the next line at `width`; `None` after the last one.
+    /// Breaks the next line in a box `width` wide; `None` after the last one.
     fn break_at(&mut self, width: f32) -> Option<LineEnd> {
         let state = self.lines.state_mut();
         state.set_layout_max_advance(width);

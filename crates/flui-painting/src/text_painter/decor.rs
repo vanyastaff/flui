@@ -150,6 +150,14 @@ impl SpanDecor {
         }))
     }
 
+    /// Drops what was built from where the lines stood.
+    pub(super) fn lines_moved(&mut self) {
+        self.cache = OnceLock::new();
+        for casting in &mut self.shadows {
+            casting.cached_silhouette = OnceLock::new();
+        }
+    }
+
     /// The stretches the spans' decorations are drawn along, over glyphs
     /// whose root colour is `root`.
     pub(super) fn decorated(

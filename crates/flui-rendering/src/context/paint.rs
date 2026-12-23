@@ -310,9 +310,9 @@ pub(crate) struct AbandonedRecording {
     pub(crate) ops: Vec<FragmentOp>,
     /// What stood on its open canvas, where that has to be handed on.
     pub(crate) run: Option<DisplayList>,
-    /// Whether the node recorded without reading back a command it had drawn. One that did on a
-    /// canvas that only measures read a list that lacks its texts.
-    pub(crate) drawn_blind: bool,
+    /// Whether a paint of the node panics too: the recording was one, or a measure in which the
+    /// node read back no command it had drawn, which a canvas that only measures lacks.
+    pub(crate) paint_panics_too: bool,
 }
 
 /// Accumulates fragment ops for one render object's `paint` call.
@@ -437,8 +437,8 @@ impl FragmentRecorder {
                 (measured.held, measured.drawn_blind)
             }
             (true, false) => {
-                let recorded = std::mem::take(&mut self.canvas).abandon();
-                (Some(recorded.list), recorded.drawn_blind)
+                let drawn = std::mem::take(&mut self.canvas).abandon();
+                (Some(drawn), true)
             }
         };
         let ops = self.ops.split_off(self.start.min(self.ops.len()));
@@ -446,7 +446,7 @@ impl FragmentRecorder {
         AbandonedRecording {
             ops,
             run,
-            drawn_blind: run_blind && sealed_blind,
+            paint_panics_too: run_blind && sealed_blind,
         }
     }
 

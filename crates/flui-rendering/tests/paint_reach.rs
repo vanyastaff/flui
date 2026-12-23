@@ -37,7 +37,9 @@ use flui_rendering::{
 };
 
 pub(crate) const STRIPS: usize = 5;
-pub(crate) const STRIP_LABELS: [&str; STRIPS] = ["strip0", "strip1", "strip2", "strip3", "strip4"];
+pub(crate) const STRIP_LABELS: [&str; 8] = [
+    "strip0", "strip1", "strip2", "strip3", "strip4", "strip5", "strip6", "strip7",
+];
 /// Labels for what a test wraps each strip in.
 pub(crate) const ROW_LABELS: [&str; STRIPS] = ["row0", "row1", "row2", "row3", "row4"];
 pub(crate) const STRIP_HEIGHT: f64 = 20.0;

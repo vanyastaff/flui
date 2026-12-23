@@ -689,6 +689,10 @@ pub(crate) fn the_platforms_edit_menu_reaches_the_field_through_its_store() {
         // own line, never one past a break.
         ("abc\r, xyz", 5, 6..9),
         ("abc,\nxyz", 4, 0..3),
+        // A vertical tab, a form feed and U+0085 end no line.
+        ("abc\u{B}, ", 6, 0..3),
+        ("abc,\u{C} ", 6, 0..3),
+        ("abc\u{85}, ", 7, 0..3),
     ] {
         controller.set_text(text);
         controller.set_caret_byte_offset(caret);

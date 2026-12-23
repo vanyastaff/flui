@@ -3,7 +3,7 @@
 
 [navigation_bar_alone]
 allocations = 363
-bytes = 68039
+bytes = 68199
 elements = 49
 reallocations = 3
 render_nodes = 26

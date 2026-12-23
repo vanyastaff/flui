@@ -95,9 +95,10 @@ pub fn text_context_shapings(text: &TextContext) -> u64 {
     text.shaped
 }
 
-/// How many times `text` has broken text it had shaped into lines again: for a
-/// width outside the ones found to leave the lines as they are, and once more
-/// for each box its alignment places the lines by.
+/// How many times `text` had Parley find the lines of text it had shaped: for a width
+/// outside the ones found to leave the lines as they are, where sums do not tell them,
+/// and once more for each box the lines it found are placed in. Lines that are added
+/// up count nothing here, and neither does placing them.
 #[must_use]
 pub fn text_context_rebreaks(text: &TextContext) -> u64 {
     text.rebroken

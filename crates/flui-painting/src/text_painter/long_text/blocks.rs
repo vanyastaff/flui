@@ -8,9 +8,10 @@ use std::sync::{Arc, OnceLock};
 use flui_foundation::TextEdit;
 use smallvec::SmallVec;
 
+use super::Widths;
 use super::cut::{Extent, cut, starts_paragraph};
 use crate::display_list::ShapedParagraph;
-use crate::parley_text::ParagraphLayout;
+use crate::parley_text::{Moved, ParagraphLayout};
 use crate::text_layout::SpanPaint;
 use crate::text_painter::decor::SpanDecor;
 
@@ -132,6 +133,40 @@ impl Block {
         layout.leave_last_line_out(!last);
         self.measure(&layout);
         self.laid = Some(Box::new(LaidBlock::new(layout)));
+    }
+
+    /// Takes the layout it has to `widths`, where its shaping tells the lines they
+    /// have. `false` where it is to be laid out, from that layout if there is one.
+    /// Lines that a box places are owed [`place_read_lines`](Self::place_read_lines)
+    /// once how wide the box is has been settled.
+    pub(super) fn move_to_widths(&mut self, (least, most): Widths, last: bool) -> bool {
+        // Taken for the time of it: a panic leaves no half of a move to be read.
+        let Some(mut laid) = self.laid.take() else {
+            return false;
+        };
+        let moved = laid.layout.move_to_widths(least, most);
+        if moved == Moved::Lines {
+            laid.glyphs = RefCell::new(None);
+            if let Some(Some(decor)) = laid.decor.get_mut() {
+                decor.lines_moved();
+            }
+            laid.layout.leave_last_line_out(!last);
+            if !laid.layout.is_placed_in_box() {
+                laid.layout.place_read_lines();
+            }
+            self.measure(&laid.layout);
+        }
+        self.laid = Some(laid);
+        moved != Moved::Unknown
+    }
+
+    /// Places the lines it moved to, where the ones before were read.
+    pub(super) fn place_read_lines(&mut self) {
+        // Taken as `move_to_widths` takes it.
+        if let Some(mut laid) = self.laid.take() {
+            laid.layout.place_read_lines();
+            self.laid = Some(laid);
+        }
     }
 
     fn measure(&mut self, layout: &ParagraphLayout) {

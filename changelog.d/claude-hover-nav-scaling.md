@@ -8,4 +8,4 @@
   boundary, such as a nested scroll view, once the row lies farther from the clip than a viewport's
   250-unit cache extent; a scroll over 200 rows that each hold a viewport paints 507 render objects
   where it painted 2 003
-  ([ADR-0442](/docs/adr/ADR-0442-a-paint-leaves-out-a-hidden-repaint-boundary-past-a-cache-extent.md)).
+  ([ADR-0490 §6](/docs/adr/ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md)).

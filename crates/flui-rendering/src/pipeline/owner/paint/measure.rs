@@ -34,7 +34,7 @@ impl PipelineOwner {
     /// when its box may show.
     ///
     /// A child of which the last walk found that only a paint tells how far it reaches is
-    /// painted: what stops a measure, such as a repaint boundary or a transform below the
+    /// painted: what stops a measure, such as a repaint boundary or a read of the anchor below the
     /// child, is found again by the paint, which says when it is gone.
     pub(super) fn look(
         &self,
@@ -133,10 +133,6 @@ impl PipelineOwner {
             read_anchor,
             anchor,
         } = recorded;
-        if read_anchor {
-            composer.abandon_fragment(node_id, start);
-            return pinned;
-        }
         let children = render_node.children().len();
         let mut painted_children = PaintedChildren::default();
         let mut reach = FragmentReach::new(cull, edge, own_transform);
@@ -203,9 +199,6 @@ impl PipelineOwner {
                     };
                     let measured =
                         self.measure_child(composer, child_id, child, site, children, inputs);
-                    if measured.reach == Reach::Pinned {
-                        break 'fragment true;
-                    }
                     reach.add_child(measured);
                 }
             }

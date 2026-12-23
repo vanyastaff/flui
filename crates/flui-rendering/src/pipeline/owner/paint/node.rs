@@ -126,10 +126,6 @@ impl PipelineOwner {
         // children.
         let laid_out = render_node.take_laid_out_since_paint();
         let paint_changed = render_node.take_paint_changed();
-        let owes_paint = laid_out
-            || paint_changed
-            || render_node.needs_paint()
-            || render_node.needs_composited_layer_update();
         // What changed of the node itself since its last paint, not below it:
         // a layout of it, a paint mark of it, a composited-layer update of it.
         // An update of the node's own effects can bring or take a transform,
@@ -138,6 +134,7 @@ impl PipelineOwner {
         // are not clean, as below a node that moved its children.
         let own_invalidation =
             laid_out || paint_changed || render_node.needs_composited_layer_update();
+        let owes_paint = own_invalidation || render_node.needs_paint();
 
         // Clear BEFORE paint so the post-paint check catches a paint
         // body that marks its own node dirty (paint-must-not-redirty).
@@ -331,9 +328,9 @@ impl PipelineOwner {
                 // What the node left is let go of before the panic is told of, which runs a
                 // subscriber's code: one that unwinds leaves no value of a caller's to drop here.
                 let recording = composer.work.recorder.0.abandon();
-                let blind = recording.drawn_blind;
+                let paint_panics_too = recording.paint_panics_too;
                 composer.let_go_of_all(node_id, recording);
-                if recorded_for == RecordedFor::Paint || blind {
+                if paint_panics_too {
                     let site = PaintPanicSite::Paint;
                     composer.work.caught.catch(self, node_id, kind, site, panic);
                 } else {

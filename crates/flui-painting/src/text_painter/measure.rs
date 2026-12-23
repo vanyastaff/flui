@@ -82,9 +82,6 @@ impl TextPainter {
             min_width,
             max_width,
             size: metrics.size,
-            alphabetic_baseline: metrics.alphabetic_baseline,
-            ideographic_baseline: metrics.ideographic_baseline,
-            did_exceed_max_lines: metrics.did_exceed_max_lines,
             paragraph: OnceLock::new(),
             layout,
             decor,
@@ -194,7 +191,6 @@ impl TextPainter {
             alphabetic_baseline: result.alphabetic_baseline,
             // Shaper-derived (descent edge of the first line).
             ideographic_baseline: result.ideographic_baseline,
-            did_exceed_max_lines: result.truncated,
         }
     }
 
@@ -315,14 +311,16 @@ impl TextPainter {
         reason = "documented precondition: `layout()` must be called first"
     )]
     pub fn compute_distance_to_actual_baseline(&self, baseline: TextBaseline) -> f64 {
-        let cache = self
+        let metrics = self
             .layout_cache
             .current()
-            .expect("layout() must be called before accessing baseline");
+            .expect("layout() must be called before accessing baseline")
+            .layout
+            .metrics();
 
         match baseline {
-            TextBaseline::Alphabetic => cache.alphabetic_baseline,
-            TextBaseline::Ideographic => cache.ideographic_baseline,
+            TextBaseline::Alphabetic => metrics.alphabetic_baseline,
+            TextBaseline::Ideographic => metrics.ideographic_baseline,
         }
     }
 
@@ -340,7 +338,9 @@ impl TextPainter {
         self.layout_cache
             .current()
             .expect("layout() must be called before accessing did_exceed_max_lines")
-            .did_exceed_max_lines
+            .layout
+            .metrics()
+            .truncated
     }
 
     // ===== Intrinsic dimensions =====

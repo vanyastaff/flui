@@ -127,6 +127,10 @@ fn caret_contract() {
                 cc::crlf_is_one_break_for_carets,
             ),
             (
+                "a_vertical_tab_and_a_form_feed_are_text_of_their_line",
+                cc::a_vertical_tab_and_a_form_feed_are_text_of_their_line,
+            ),
+            (
                 "multi_line_selection_boxes_follow_their_line",
                 cc::multi_line_selection_boxes_follow_their_line,
             ),
@@ -415,6 +419,8 @@ mod shapes_contract;
 mod text_boundaries;
 #[path = "text_context.rs"]
 mod text_context;
+#[path = "text_counted_lines.rs"]
+mod text_counted_lines;
 #[path = "text_decorations.rs"]
 mod text_decorations;
 #[path = "text_layout_pipeline.rs"]
@@ -432,8 +438,44 @@ mod values;
 
 use cases::run_cases;
 
-/// A painter laid out again at another width breaks the text it shaped into
-/// new lines, and lays out what a fresh shaping at that width does.
+/// The lines counted for a width from the sums of a shaped text are the lines the
+/// breaker gives it there, and what was read off the lines before goes with them.
+#[test]
+fn text_counted_lines_contract() {
+    use text_counted_lines as tc;
+    run_cases(
+        "text_counted_lines",
+        &[
+            (
+                "a_text_fits_the_width_it_says_it_has",
+                tc::a_text_fits_the_width_it_says_it_has,
+            ),
+            (
+                "a_line_whose_last_space_is_shaped_again_fits_its_own_width",
+                tc::a_line_whose_last_space_is_shaped_again_fits_its_own_width,
+            ),
+            (
+                "a_width_that_drops_lines_sets_the_ellipsis",
+                tc::a_width_that_drops_lines_sets_the_ellipsis,
+            ),
+            (
+                "what_is_drawn_beside_the_glyphs_moves_with_the_lines",
+                tc::what_is_drawn_beside_the_glyphs_moves_with_the_lines,
+            ),
+            (
+                "lines_read_at_every_width_are_placed_in_one_layout",
+                tc::lines_read_at_every_width_are_placed_in_one_layout,
+            ),
+            (
+                "placed_lines_stand_where_a_fresh_layout_has_them",
+                tc::placed_lines_stand_where_a_fresh_layout_has_them,
+            ),
+        ],
+    );
+}
+
+/// A painter laid out again at another width takes the text it shaped there, and
+/// lays out what a fresh shaping at that width does.
 #[test]
 fn text_rewrap_contract() {
     use text_rewrap as tr;
@@ -441,8 +483,8 @@ fn text_rewrap_contract() {
         "text_rewrap",
         &[
             (
-                "a_new_width_breaks_the_shaped_text_again_without_shaping",
-                tr::a_new_width_breaks_the_shaped_text_again_without_shaping,
+                "a_new_width_takes_the_shaped_text_without_shaping",
+                tr::a_new_width_takes_the_shaped_text_without_shaping,
             ),
             (
                 "new_text_at_a_new_width_is_shaped",
@@ -453,12 +495,16 @@ fn text_rewrap_contract() {
                 tr::a_layout_broken_again_lays_out_what_a_fresh_one_does,
             ),
             (
-                "a_dragged_paragraph_is_broken_about_when_its_lines_move",
-                tr::a_dragged_paragraph_is_broken_about_when_its_lines_move,
+                "a_dragged_paragraph_is_broken_only_where_sums_do_not_tell_its_lines",
+                tr::a_dragged_paragraph_is_broken_only_where_sums_do_not_tell_its_lines,
             ),
             (
                 "a_dragged_layout_lays_out_what_a_fresh_one_does",
                 tr::a_dragged_layout_lays_out_what_a_fresh_one_does,
+            ),
+            (
+                "words_a_line_edge_reshapes_lay_out_what_a_fresh_one_does",
+                tr::words_a_line_edge_reshapes_lay_out_what_a_fresh_one_does,
             ),
             (
                 "a_space_at_the_end_is_measured_at_every_width",
@@ -475,6 +521,14 @@ fn text_rewrap_contract() {
             (
                 "any_text_dragged_lays_out_what_a_fresh_one_does",
                 tr::any_text_dragged_lays_out_what_a_fresh_one_does,
+            ),
+            (
+                "a_paragraph_nobody_reads_is_laid_out_by_addition",
+                tr::a_paragraph_nobody_reads_is_laid_out_by_addition,
+            ),
+            (
+                "a_second_move_reads_where_the_lines_may_end",
+                tr::a_second_move_reads_where_the_lines_may_end,
             ),
             (
                 "a_line_past_the_limit_widens_nothing",
@@ -1981,8 +2035,8 @@ fn long_text_contract() {
                 lt::a_block_is_laid_out_into_the_buffers_of_one_that_went,
             ),
             (
-                "a_new_widest_line_places_every_block_once",
-                lt::a_new_widest_line_places_every_block_once,
+                "a_new_widest_line_breaks_the_touched_block_alone",
+                lt::a_new_widest_line_breaks_the_touched_block_alone,
             ),
             (
                 "a_setting_that_shapes_lays_every_block_out",

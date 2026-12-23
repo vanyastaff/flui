@@ -68,14 +68,10 @@ impl RecordingCanvas {
         }
     }
 
-    /// Ends a recording its painter did not finish, a panic having cut it short: a save it left
-    /// open is not told of.
-    pub fn abandon(self) -> Recorded {
-        Recorded {
-            moves_with_start: self.0.moves_with_start.get(),
-            drawn_blind: self.0.drawn_blind.get(),
-            list: self.0.display_list,
-        }
+    /// Ends a recording its painter did not finish, a panic having cut it short, and hands back
+    /// what was drawn: a save it left open is not told of.
+    pub fn abandon(self) -> DisplayList {
+        self.0.display_list
     }
 
     /// Gives the canvas `buffer`'s room for its next recording ([`Canvas::record_into`]).
