@@ -12,7 +12,7 @@ use super::Canvas;
 use crate::display_list::{DrawOp, Paint, TransformRefusal};
 
 /// Saved canvas state (for save/restore).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct CanvasState {
     /// Saved transform matrix.
     pub(crate) transform: Matrix4,

@@ -14,7 +14,7 @@ since ADR-0478) leaves `run_paint` **before** `clear_paint_queue()` and before e
 (retained captures, layer patches, flag clears). The root descent is all-or-nothing, so the
 queue has to survive for the retry.
 
-But `paint_subtree_impl` clears node flags **as it walks** — `NEEDS_PAINT` is
+But the paint walk (`enter_node`) clears node flags **as it walks**: `NEEDS_PAINT` is
 cleared before the node paints, which is what makes `mark_needs_paint`'s
 idempotence check work and what gives the paint-must-not-redirty assertion its
 oracle.
