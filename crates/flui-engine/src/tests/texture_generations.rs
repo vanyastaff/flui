@@ -74,23 +74,12 @@ fn publish(owner: &mut SceneOwner, chunks: impl IntoIterator<Item = Arc<Chunk>>)
         .expect("the scene applies");
 }
 
-/// One full frame of `owner`'s scene, its GPU work done: what it recorded
-/// and replayed.
-///
-/// An evicted image counts against the hard limit until the submission that
-/// read it completes. A window's swapchain bounds how many frames are in
-/// flight; a capture has none, so on a hardware queue or WARP the images of
-/// unpaced frames pile up past a small budget's limit.
+/// One full frame of `owner`'s scene: what it recorded and replayed.
 fn full_frame(capture: &mut RetainedCapture, owner: &SceneOwner) -> RasterCounters {
     capture.apply_damage(DamageRegion::Full(FullReason::FirstFrame));
     capture
         .render_scene(&Scene::from_version(owner.current().clone()))
         .expect("the frame renders");
-    capture
-        .painter_mut()
-        .device()
-        .poll(wgpu::PollType::wait_indefinitely())
-        .expect("the frame's work completes");
     capture.counters()
 }
 

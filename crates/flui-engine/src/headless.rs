@@ -413,7 +413,7 @@ impl HeadlessRenderer {
             mint,
             ..
         } = &mut *capture;
-        drain(context)?;
+        drain(context.domain())?;
         let captured: Result<Vec<[f32; 4]>> = (|| {
             let slot = if let Some(attached) = *hdr_slot {
                 context.resize_slot(attached, size)?;
@@ -440,7 +440,7 @@ impl HeadlessRenderer {
             }
             Ok(out)
         })();
-        let drained = drain(context);
+        let drained = drain(context.domain());
         let pixels = captured?;
         drained?;
         Ok(pixels)
@@ -460,7 +460,7 @@ impl HeadlessRenderer {
             ..
         } = &mut *capture;
         // One that unwound partway left its work in flight too.
-        drain(context)?;
+        drain(context.domain())?;
         let captured: Result<Vec<u8>> = (|| {
             let slot = if let Some(attached) = *slot {
                 context.resize_slot(attached, size)?;
@@ -485,7 +485,7 @@ impl HeadlessRenderer {
         // would find that room still held and answer `GpuBackpressure` for
         // room that is only late. The capture's own failure is the one it
         // reports.
-        let drained = drain(context);
+        let drained = drain(context.domain());
         let pixels = captured?;
         drained?;
         Ok(pixels)
@@ -1296,6 +1296,10 @@ impl RetainedCapture {
         use crate::executor::PresentOutcome;
         use crate::frame::damage::FramePlan;
 
+        // A window's swapchain bounds how many of its frames are in flight. A capture has none,
+        // and on a slow device a loop of frames would fill the submission budget, or hold every
+        // image evicted since the last wait, and be refused for room that is only late.
+        drain(&self.domain)?;
         // The capture is driven frame by frame: each frame is a draw.
         self.frame.settle_memory(self.painter.memory_mut());
         self.painter.begin_draw();
@@ -1447,7 +1451,10 @@ impl RetainedCapture {
     }
 }
 
-use crate::device::readback::{READBACK_TIMEOUT, readback_wait_outcome};
+use crate::device::{
+    domain::DeviceDomain,
+    readback::{READBACK_TIMEOUT, readback_wait_outcome},
+};
 
 /// The poll that drains a capture's device: every submission so far, at most
 /// [`READBACK_TIMEOUT`].
@@ -1458,13 +1465,10 @@ const fn drain_wait() -> wgpu::wgt::PollType<wgpu::SubmissionIndex> {
     }
 }
 
-/// Waits for every submission on `context`'s device and retires what it held.
-fn drain(context: &GpuContext) -> Result<()> {
-    readback_wait_outcome(
-        &context.domain().device().poll(drain_wait()),
-        READBACK_TIMEOUT,
-    )?;
-    context.domain().poll()?;
+/// Waits for every submission on `domain`'s device and retires what it held.
+fn drain(domain: &DeviceDomain) -> Result<()> {
+    readback_wait_outcome(&domain.device().poll(drain_wait()), READBACK_TIMEOUT)?;
+    domain.poll()?;
     Ok(())
 }
 
