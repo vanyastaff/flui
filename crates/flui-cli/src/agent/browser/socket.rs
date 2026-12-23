@@ -1,24 +1,32 @@
-//! The browser's WebSocket as JSON messages. Both dialects answer a request with the message
-//! that carries its `id`; every message without one is an event, kept in order until it is
-//! read, including those that arrive while a request waits for its answer.
+//! A browser's messages, as JSON over its WebSocket or its pipes. Both dialects answer a request
+//! with the message that carries its `id`; every message without one is an event, kept in order
+//! until it is read, including those that arrive while a request waits for its answer.
 
 use std::collections::VecDeque;
 use std::io;
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs as _};
+#[cfg(unix)]
+use std::process::{ChildStdin, ChildStdout};
 use std::time::{Duration, Instant};
 
 use flui_protocol::framing::MAX_PAYLOAD;
 use serde_json::{Map, Value};
 use tungstenite::protocol::WebSocketConfig;
-use tungstenite::{Message, WebSocket};
+use tungstenite::{Message, Utf8Bytes, WebSocket};
 
+#[cfg(unix)]
+use super::pipe::Pipe;
 use super::relay::MAX_CLIENTS;
-use super::{Late, LinkError};
+use super::{Late, LinkError, message};
 
 /// The longest message read from the browser: the base64 of a payload of the protocol's longest,
 /// four characters for three bytes, and its envelope.
 const MAX_MESSAGE: usize = 96 << 20;
 const _: () = assert!(MAX_MESSAGE as u64 > MAX_PAYLOAD / 3 * 4 + (1 << 20));
+
+/// How long the browser has to read a command from its pipe, which it does on a thread of its own.
+#[cfg(unix)]
+const PIPE_WRITE: Duration = Duration::from_secs(10);
 
 /// The most events kept while a request waits for its answer.
 const MAX_EVENTS: usize = 4096;
@@ -65,9 +73,18 @@ impl Events {
     }
 }
 
-/// A WebSocket to a browser on this host.
+/// What carries the messages to a browser on this host and back.
+enum Wire {
+    /// The WebSocket the browser opened on the loopback.
+    WebSocket(Box<WebSocket<TcpStream>>),
+    /// The pipes the browser was started with.
+    #[cfg(unix)]
+    Pipe(Pipe),
+}
+
+/// The messages of one browser on this host.
 pub(super) struct Socket {
-    ws: WebSocket<TcpStream>,
+    wire: Wire,
     events: Events,
     /// What answers that came after their request gave up waiting hold in the page, oldest
     /// first, at most [`MAX_LATE`]: the link's to release ([`Socket::take_late`]).
@@ -93,22 +110,36 @@ impl Socket {
             .max_frame_size(Some(MAX_MESSAGE));
         let (ws, _) = tungstenite::client::client_with_config(url, stream, Some(config))
             .map_err(|error| LinkError::Gone(format!("the WebSocket handshake failed: {error}")))?;
-        Ok(Self {
-            ws,
+        Ok(Self::over(Wire::WebSocket(Box::new(ws))))
+    }
+
+    /// Takes the pipes of a browser started with `--remote-debugging-pipe`: it reads its commands
+    /// from `commands` and writes its messages to `messages`.
+    #[cfg(unix)]
+    pub(super) fn piped(commands: ChildStdin, messages: ChildStdout) -> Result<Self, LinkError> {
+        let pipe = Pipe::try_new(commands, messages, MAX_MESSAGE).map_err(broken)?;
+        Ok(Self::over(Wire::Pipe(pipe)))
+    }
+
+    fn over(wire: Wire) -> Self {
+        Self {
+            wire,
             events: Events::default(),
             late: VecDeque::new(),
             held: None,
             next_id: 1,
-        })
+        }
     }
 
     /// Sends `message` with a fresh `id` and waits no later than `deadline` for the message
     /// that answers it. A late answer to an earlier request is kept aside
-    /// ([`Socket::take_late`]).
+    /// ([`Socket::take_late`]), and an event is kept for [`Socket::next_event`] where `heeds` has a
+    /// use for it.
     pub(super) fn request(
         &mut self,
         mut message: Map<String, Value>,
         deadline: Instant,
+        heeds: &mut dyn FnMut(&Value) -> bool,
     ) -> Result<Value, LinkError> {
         let id = self.next_id;
         self.next_id = id
@@ -123,22 +154,32 @@ impl Socket {
             match message.get("id") {
                 Some(answered) if answered.as_u64() == Some(id) => return Ok(message),
                 Some(_) => self.keep_late(message),
-                None => {
+                None if heeds(&message) => {
                     self.events.keep(message, len)?;
                 }
+                None => {}
             }
         }
     }
 
-    /// The next event, waiting no later than `deadline`; `None` once it has passed.
-    pub(super) fn next_event(&mut self, deadline: Instant) -> Result<Option<Value>, LinkError> {
+    /// The next event `heeds` has a use for, waiting no later than `deadline`; `None` once it has
+    /// passed. An event kept while a request waited was asked about when it arrived.
+    pub(super) fn next_event(
+        &mut self,
+        deadline: Instant,
+        heeds: &mut dyn FnMut(&Value) -> bool,
+    ) -> Result<Option<Value>, LinkError> {
         if let Some(event) = self.events.take() {
             return Ok(Some(event));
         }
         loop {
             match self.read(deadline)? {
                 None => return Ok(None),
-                Some((message, _)) if message.get("id").is_none() => return Ok(Some(message)),
+                Some((message, _)) if message.get("id").is_none() => {
+                    if heeds(&message) {
+                        return Ok(Some(message));
+                    }
+                }
                 // An answer no request waits for any more.
                 Some((message, _)) => self.keep_late(message),
             }
@@ -176,46 +217,74 @@ impl Socket {
     }
 
     fn send(&mut self, message: &Value) -> Result<(), LinkError> {
-        self.ws
-            .send(Message::text(message.to_string()))
-            .map_err(broken)
+        let message = message.to_string();
+        match &mut self.wire {
+            Wire::WebSocket(ws) => ws.send(Message::text(message)).map_err(broken),
+            #[cfg(unix)]
+            Wire::Pipe(pipe) => pipe
+                .send(&message, Instant::now() + PIPE_WRITE)
+                .map_err(broken),
+        }
     }
 
-    /// The next message and how many bytes it was, or `None` once `deadline` has passed.
+    /// The next message with its length in bytes, or `None` once `deadline` has passed. One that is
+    /// no JSON is passed over ([`message`]).
     fn read(&mut self, deadline: Instant) -> Result<Option<(Value, usize)>, LinkError> {
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(None);
-            }
-            self.ws
-                .get_ref()
-                .set_read_timeout(Some(left))
-                .map_err(broken)?;
-            match self.ws.read() {
-                Ok(Message::Text(text)) => {
-                    return serde_json::from_str::<Value>(&text)
-                        .map(|message| Some((message, text.len())))
-                        .map_err(|error| {
-                            LinkError::Gone(format!(
-                                "the browser sent a message that is not JSON: {error}"
-                            ))
-                        });
+            let (message, len) = match &mut self.wire {
+                Wire::WebSocket(ws) => {
+                    let Some(text) = read_text(ws, deadline)? else {
+                        return Ok(None);
+                    };
+                    (message::parse(text.as_bytes()), text.len())
                 }
-                Ok(Message::Close(_)) => {
-                    return Err(LinkError::Gone("the browser closed its WebSocket".into()));
+                #[cfg(unix)]
+                Wire::Pipe(pipe) => {
+                    let next = pipe.next(deadline).map_err(|error| match error.kind() {
+                        io::ErrorKind::UnexpectedEof => {
+                            LinkError::Gone("the browser closed its pipe".into())
+                        }
+                        _ => broken(error),
+                    })?;
+                    let Some(bytes) = next else {
+                        return Ok(None);
+                    };
+                    (message::parse(bytes), bytes.len())
                 }
-                // Pings are answered as the socket reads; nothing else carries a message.
-                Ok(_) => {}
-                Err(tungstenite::Error::Io(error))
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::Interrupted
-                    ) => {}
-                Err(error) => return Err(broken(error)),
+            };
+            if let Some(message) = message {
+                return Ok(Some((message, len)));
             }
+        }
+    }
+}
+
+/// The next text message of `ws`, or `None` once `deadline` has passed.
+fn read_text(
+    ws: &mut WebSocket<TcpStream>,
+    deadline: Instant,
+) -> Result<Option<Utf8Bytes>, LinkError> {
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        ws.get_ref().set_read_timeout(Some(left)).map_err(broken)?;
+        match ws.read() {
+            Ok(Message::Text(text)) => return Ok(Some(text)),
+            Ok(Message::Close(_)) => {
+                return Err(LinkError::Gone("the browser closed its WebSocket".into()));
+            }
+            // Pings are answered as the socket reads; nothing else carries a message.
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(error))
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(error) => return Err(broken(error)),
         }
     }
 }
@@ -356,11 +425,15 @@ mod tests {
         });
         let mut socket = Socket::connect(&url, WAIT).expect("the socket");
         socket.hold_late_at("objectId");
-        let asked = socket.request(call(), Instant::now() + Duration::from_millis(50));
+        let asked = socket.request(
+            call(),
+            Instant::now() + Duration::from_millis(50),
+            &mut |_| true,
+        );
         assert_eq!(asked.map(drop), Err(LinkError::Timeout));
         gave_up.send(()).expect("the browser's side waits");
         let event = socket
-            .next_event(Instant::now() + WAIT)
+            .next_event(Instant::now() + WAIT, &mut |_| true)
             .expect("the link reads")
             .expect("the event");
         assert_eq!(event["method"], "after");
@@ -388,10 +461,14 @@ mod tests {
         });
         let mut socket = Socket::connect(&url, WAIT).expect("the socket");
         socket.hold_late_at("objectId");
-        let asked = socket.request(call(), Instant::now() + Duration::from_millis(50));
+        let asked = socket.request(
+            call(),
+            Instant::now() + Duration::from_millis(50),
+            &mut |_| true,
+        );
         assert_eq!(asked.map(drop), Err(LinkError::Timeout));
         let answered = socket
-            .request(call(), Instant::now() + WAIT)
+            .request(call(), Instant::now() + WAIT, &mut |_| true)
             .expect("the second is answered");
         assert_eq!(answered["result"]["result"]["objectId"], "answer");
         let late = socket.take_late();
@@ -423,11 +500,11 @@ mod tests {
         let mut socket = Socket::connect(&url, WAIT).expect("the socket");
         socket.hold_late_at("objectId");
         for _ in 0..=MAX_LATE {
-            let asked = socket.request(call(), Instant::now());
+            let asked = socket.request(call(), Instant::now(), &mut |_| true);
             assert_eq!(asked.map(drop), Err(LinkError::Timeout));
         }
         let event = socket
-            .next_event(Instant::now() + WAIT)
+            .next_event(Instant::now() + WAIT, &mut |_| true)
             .expect("the link reads")
             .expect("the event");
         assert_eq!(event["method"], "after");

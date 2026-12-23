@@ -16,7 +16,7 @@
 
 use crate::agent::browser::launch::{LaunchError, LaunchedBrowser};
 use crate::agent::browser::relay::Relay;
-use crate::agent::browser::{self, Dialect};
+use crate::agent::browser::{self, Dialect, PageOrigin};
 use crate::agent::build_report::BuildReporter;
 use crate::agent::reload_outcome::{OUTCOME_DEADLINE, OutcomeWatch, Settled};
 
@@ -1797,15 +1797,22 @@ impl BrowserSession {
         let (launched, mut link) =
             LaunchedBrowser::start(&executable, dialect, self.options.headless)
                 .map_err(|error| agent_start_error(&self.browser.name, error))?;
-        link.open(&browser::preload(&session.next_run()?.values()), url)
-            .context("open the app in the browser")?;
+        let origin = PageOrigin::of(url).ok_or_else(|| CliError::Unsupported {
+            what: format!("`flui run --agent` for a page at {url}"),
+            reason: "the agent knows its page by an http or https origin".into(),
+        })?;
+        link.open(
+            &browser::preload(&origin, &session.next_run()?.values()),
+            url,
+        )
+        .context("open the app in the browser")?;
         let agent::Endpoint::Local(endpoint) = &session.credentials().endpoint else {
             return Err(CliError::Unsupported {
                 what: "a page's agent behind a forwarded endpoint".into(),
                 reason: "a page's session serves a local endpoint".into(),
             });
         };
-        let relay = Relay::start(link, endpoint, session.app_endpoint().to_owned())
+        let relay = Relay::start(link, endpoint, session.app_endpoint().to_owned(), &origin)
             .context("serve the agent's endpoint")?;
         ui::info(format!(
             "Opened {url} in {} for the agent (connect with `flui mcp`)",

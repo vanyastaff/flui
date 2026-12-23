@@ -639,7 +639,14 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   feature, or cargo would build twice. The token is in the app's
   environment and the file, never in the `--json` stream. Each process the run
   starts is counted (`Session::next_run`) and handed its tag beside them, `1`
-  for the first (ADR-0421 §5).
+  for the first (ADR-0421 §5). On Unix a client takes the file only where its own
+  user or the superuser owns it (`agent::read_own`), since whoever wrote it names
+  the endpoint a client tells its token to, and tells the token only to an endpoint
+  its own user serves (`flui-driver`'s `connect_local`, by the peer the kernel names):
+  a killed run leaves a file whose directory under `/tmp` another user can make
+  again. A forwarded port names no peer, so the file of a run that has ended is
+  refused for one. On Windows neither is asked
+  ([gap](../../docs/gaps.md#on-windows-a-session-file-is-read-whoever-wrote-it)).
 - **Android.** The app binds the abstract socket `@flui-agent-<hex>` (ADR-0288
   §6), which only the device reaches, so the session holds an
   `adb forward tcp:0 localabstract:<name>` and the file names that loopback
@@ -651,8 +658,16 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   `cargo ndk`. The token stays out of every rendered `adb` command.
 - **Browser.** A page has no socket, so the command reaches it for the client
   (ADR-0288 §6): it starts the browser itself (`agent::browser::launch`, a
-  profile of its own, `--remote-debugging-port=0`, the WebSocket read off its
-  stderr) and drives one tab through a `BrowserLink`, the five things the relay
+  profile of its own) and reaches a Chromium on Linux and macOS over two pipes
+  only it holds (`--remote-debugging-pipe`, `browser::pipe`): a debugging port
+  lets whatever finds it on the machine drive the browser. The browser reads
+  them as descriptors 3 and 4, where `/bin/sh` moves the stdin and stdout
+  `std::process` hands it, and ends itself once they close, however the command
+  ended. Firefox, which has no pipes and takes one session, and a Chromium on
+  Windows ([gap](../../docs/gaps.md#a-chromium-on-windows-listens-on-a-debugging-port))
+  listen on a loopback port they pick (`--remote-debugging-port=0`), the
+  WebSocket read off their stderr. The command drives one tab through a
+  `BrowserLink`, the five things the relay
   asks of a tab: install a preload and load a URL, call a function that gets a
   report function last and keep what it returns, call a function on what was
   kept, release what was kept, and read the tab's events. A call waits for its
@@ -667,9 +682,22 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   binding); the session and the relay never see which. Both report a
   navigation once its document commits (`browsingContext.navigationCommitted`,
   `Page.frameNavigated`), so a Firefox older than `bidi::MIN_FIREFOX`, which
-  reports no commit, is refused at `session.new`. The preload installs
-  `PAGE_LAUNCH_GLOBAL` in top-level documents only, so every reload is given
-  the launch again. The relay (`agent::browser::relay`) serves the session's
+  reports no commit, is refused at `session.new`. The tab goes where its page
+  sends it, so both what the preload installs and what a connect call opens are
+  bound to the origin the app is served at (`PageOrigin`): the preload installs
+  `PAGE_LAUNCH_GLOBAL` in top-level documents of that origin alone, so every
+  reload is given the launch again and another site never holds the token, and a
+  connect call finds no export in another site's document, whatever it defines.
+  Over the DevTools protocol the report function is a global of every frame and
+  of every site the tab shows, so a report counts only from the execution context
+  the browser made for the app's origin in the top frame, checked as the event
+  arrives: another site can neither answer a client nor fill the queue. What any
+  page writes does not end the link: half a surrogate pair in a string is read as
+  U+FFFD (`browser::message`), and a pipe's message longer than one may be is
+  skipped; over a WebSocket such a message ends the link, since `tungstenite` reads
+  nothing after it. A document the
+  browser brings back from its cache would come with connections the relay ended,
+  so that cache is off. The relay (`agent::browser::relay`) serves the session's
   usual local endpoint on one polling thread, holding at most `MAX_CLIENTS`
   connections at once and closing any connection past that bound as it connects,
   and carries each client to a
