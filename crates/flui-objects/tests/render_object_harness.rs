@@ -246,7 +246,7 @@ use flui_painting::{Canvas, DrawOp, PaintValue, paint::Paint};
 use flui_painting::{
     paint::{Clip, ImageFilter, Path, Shader},
     styling::{BorderSide, BorderStyle, BoxDecoration, Color, TableBorder},
-    typography::TextSpan,
+    typography::{TextSpan, TextStyle},
 };
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::parent_data::TableCellVerticalAlignment;
@@ -2770,7 +2770,7 @@ fn harness_icon_pending_layout_withdraws_old_glyph_geometry() {
 
 fn harness_editable_lays_out_and_paints_collapsed_caret() {
     let run = RenderTester::mount(box_node(
-        RenderEditable::new(TextSpan::new("edit me"), TextDirection::Ltr)
+        RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr)
             .with_caret_byte_offset(7)
             .with_show_caret(true)
             .with_caret_width(2.0)
@@ -2806,11 +2806,11 @@ fn harness_editable_lays_out_and_paints_collapsed_caret() {
 /// The caret is hidden so the only `DrawRect` in the frame is the highlight;
 /// the assertion is a strict index comparison, not "a rect exists somewhere".
 ///
-/// Red-check: move `self.paint_selection(ctx)` after `self.painter.paint(..)`
+/// Red-check: move `self.paint_selection(ctx)` after `self.text.paint(..)`
 /// in `RenderEditable::paint` — the indices invert and this fails.
 fn harness_editable_paints_the_selection_behind_the_glyphs() {
     let run = RenderTester::mount(box_node(
-        RenderEditable::new(TextSpan::new("edit me"), TextDirection::Ltr)
+        RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr)
             .with_show_caret(false)
             .with_selection(Some(0..4))
             .with_selection_color(Color::BLUE),
@@ -2846,7 +2846,7 @@ fn harness_editable_publishes_its_selection_ends_for_handles() {
         } else {
             (None, None)
         };
-        let mut editable = RenderEditable::new(TextSpan::new("edit me"), TextDirection::Ltr)
+        let mut editable = RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr)
             .with_caret_byte_offset(4)
             .with_selection(selection);
         let _ = editable.set_selection_handles(start, end);
@@ -2887,7 +2887,7 @@ fn harness_editable_composing_underline_is_the_span_underline_of_its_bytes() {
     let style = TextStyle::default().with_font_size(40.0);
 
     let run = RenderTester::mount(box_node(
-        RenderEditable::new(TextSpan::styled(text, style.clone()), TextDirection::Ltr)
+        RenderEditable::new(text, style.clone(), TextDirection::Ltr)
             .with_composing_range(Some(composing_start..composing_end))
             .with_show_caret(false),
     ))
@@ -2930,9 +2930,7 @@ fn harness_editable_composing_underline_is_the_span_underline_of_its_bytes() {
         .render_object()
         .downcast_ref::<RenderEditable>()
         .expect("root is a RenderEditable");
-    let boxes = editable
-        .painter()
-        .boxes_for_selection(composing_start, composing_end);
+    let boxes = editable.boxes_for_range(composing_start..composing_end);
     assert_eq!(
         boxes.len(),
         1,
@@ -17093,6 +17091,14 @@ fn family_text_and_image() {
                 "editable_lines_publish_each_line_where_it_is_painted",
                 editable_lines::harness_editable_lines_publish_each_line_where_it_is_painted,
             ),
+            (
+                "editable_lines_paint_what_is_in_view",
+                editable_lines::harness_editable_lines_paint_what_is_in_view,
+            ),
+            (
+                "editable_lines_take_the_settings_of_one_line",
+                editable_lines::harness_editable_lines_take_the_settings_of_one_line,
+            ),
         ],
     );
 }
@@ -19243,7 +19249,7 @@ fn a_sized_box_describes_an_infinite_dimension_as_infinite() {
 /// Red-check: report a direction change as layout alone, and assistive
 /// technology keeps the old runs.
 fn harness_editable_direction_relays_out_and_describes_again() {
-    let mut editable = RenderEditable::new(TextSpan::new("edit me"), TextDirection::Ltr);
+    let mut editable = RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr);
     assert_eq!(
         editable.set_text_direction(TextDirection::Rtl),
         flui_rendering::RenderUpdateImpact::LAYOUT | flui_rendering::RenderUpdateImpact::SEMANTICS,

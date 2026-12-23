@@ -22,12 +22,15 @@ use super::super::{PAINT_PANIC_REPORT_BOUND, PaintPanic, PaintPanicSite, Pipelin
 pub(in crate::pipeline::owner) enum PassPaint {
     /// Its paint panicked: every later reach of the pass fills its box.
     Caught,
-    /// It was poisoned when the pass began and painted without a panic: every later reach of
-    /// the pass paints it, and the commit lifts its poison.
+    /// It was poisoned when the pass began, and a walk of the pass spent the invalidation that
+    /// lets its paint be called again: a paint or a measure that did not panic, or a measure
+    /// whose panic is not the node's, which the paint after it answers for ([`Self::Caught`] if
+    /// that panics too). Every later reach of the pass calls its paint, and the commit lifts its
+    /// poison.
     Recovered,
 }
 
-/// The paints one pass caught, and the poisoned nodes it painted without a panic.
+/// The paints one pass caught, and the poisoned nodes whose paint it called without catching one.
 #[derive(Debug, Default)]
 pub(in crate::pipeline::owner) struct CaughtPaints {
     /// The status of each node the pass caught or found poisoned and painted.
@@ -96,8 +99,8 @@ impl CaughtPaints {
         }
     }
 
-    /// Records that the poisoned node `id` painted without a panic. A node the pass caught
-    /// already stays caught.
+    /// Records that the pass spent the invalidation of the poisoned node `id` and caught no
+    /// paint of it ([`PassPaint::Recovered`]). A node the pass caught already stays caught.
     pub(super) fn recover(&mut self, id: RenderId) {
         self.status.entry(id).or_insert(PassPaint::Recovered);
     }

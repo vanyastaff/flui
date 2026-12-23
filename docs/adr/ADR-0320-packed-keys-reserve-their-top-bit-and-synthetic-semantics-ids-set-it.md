@@ -12,7 +12,7 @@
 - **Related:** [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md) §2–§3 (the
   `GenSlots` ledger and its adoption map, in force),
   [ADR-0098](ADR-0098-owned-f64-geometry-values.md) (checked values, the rule the packed keys
-  inherit), the **ID offset** row of `AGENTS.md` ("What the compiler and gates enforce")
+  inherit), the **ID offset** rule of [rust.md](../agents/rust.md)
 
 ## Context and problem statement
 

@@ -64,7 +64,6 @@ pub(crate) struct BidiConnection {
     lines: PageLines,
     /// The page's connection object, by the browser's handle.
     remote: String,
-    hello: HelloReply,
     next_id: u64,
     events: Events,
     /// Why the conversation broke, once it did.
@@ -80,7 +79,7 @@ impl BidiConnection {
         lines: PageLines,
         token: &str,
         wait: Duration,
-    ) -> Result<Self> {
+    ) -> Result<(Self, HelloReply)> {
         let now = Instant::now();
         let deadline = now.checked_add(wait).unwrap_or(now + COMMAND_TIMEOUT);
         let connect = CONNECT.replace("VERSION", &PAGE_EXPORT_VERSION.to_string());
@@ -112,17 +111,17 @@ impl BidiConnection {
             session,
             lines,
             remote,
-            hello: HelloReply::new(flui_protocol::version::PROTOCOL_VERSION),
             next_id: 1,
             events: Events::default(),
             broken: None,
             opened: Instant::now(),
         };
-        connection.greet(token)?;
-        Ok(connection)
+        let hello = connection.greet(token)?;
+        Ok((connection, hello))
     }
 
-    fn greet(&mut self, token: &str) -> Result<()> {
+    /// Present `token`: what the agent introduces itself with.
+    fn greet(&mut self, token: &str) -> Result<HelloReply> {
         self.send(&super::hello_line(token, ClientRole::Driver)?)?;
         let deadline = Instant::now() + HELLO_TIMEOUT;
         loop {
@@ -138,10 +137,7 @@ impl BidiConnection {
                 });
             };
             match PendingReply::default().hear(line)? {
-                Heard::Hello(hello) => {
-                    self.hello = *hello;
-                    return Ok(());
-                }
+                Heard::Hello(hello) => return Ok(*hello),
                 Heard::Answer(Err(refused)) => return Err(refused),
                 Heard::Event(event) => self.events.push(event),
                 Heard::Answer(Ok(_)) | Heard::Other => {}
@@ -208,10 +204,6 @@ impl BidiConnection {
 }
 
 impl Transport for BidiConnection {
-    fn hello(&self) -> &HelloReply {
-        &self.hello
-    }
-
     fn call(&mut self, call: Call) -> Result<Reply> {
         let id = self.next_id;
         self.next_id += 1;
@@ -226,7 +218,7 @@ impl Transport for BidiConnection {
             let line = match self.receive(deadline) {
                 Ok(Some(line)) => line,
                 Ok(None) => return Err(super::unanswered(&call)),
-                Err(why) => return Err(Error::process_gone(why, None)),
+                Err(why) => return Err(super::broken_off(&call, why)),
             };
             match awaited.hear(line)? {
                 Heard::Answer(answer) => return answer,
@@ -239,6 +231,10 @@ impl Transport for BidiConnection {
                 Heard::Other => {}
             }
         }
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.broken.is_none()
     }
 
     fn take_events(&mut self) -> (Vec<Event>, u64) {

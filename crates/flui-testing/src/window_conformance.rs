@@ -195,6 +195,15 @@ pub trait WindowFixture {
         None
     }
 
+    /// Whether the window system carries a grab out only while a pointer is
+    /// over the window, and none is: a Wayland compositor activates a pointer
+    /// constraint then (`zwp_pointer_constraints_v1`), so on one whose
+    /// pointer rests elsewhere, or that has none, the window rightly
+    /// publishes no grab.
+    fn grab_waits_for_a_pointer(&self) -> bool {
+        false
+    }
+
     /// Take the keyboard focus away from the window the way the user
     /// switching to another window does, and settle; `false` where the
     /// window system gives a test no such lever, which skips the check that
@@ -363,7 +372,9 @@ fn extent(width: f64, height: f64) -> WindowExtent {
 }
 
 /// A window holds the pointer only while it has the keyboard focus: a grab
-/// it takes is published and held by the window system, and once the focus
+/// it takes is published and held by the window system (published as none
+/// while the window system waits for a pointer to come over the window,
+/// [`WindowFixture::grab_waits_for_a_pointer`]), and once the focus
 /// goes the window system holds none and the snapshot says so. A window that
 /// takes no grab, cannot be focused here, or whose fixture cannot take the
 /// focus away, skips the part it cannot show.
@@ -388,7 +399,8 @@ fn a_grab_ends_with_the_focus(fixture: &mut dyn WindowFixture) -> Result<(), Str
     }
     fixture.settle();
     let held = window.state().cursor_grab;
-    if held != grab {
+    let waits = held == CursorGrab::None && fixture.grab_waits_for_a_pointer();
+    if held != grab && !waits {
         broken.push(format!(
             "a focused window asked for {grab:?} publishes {held:?}"
         ));
@@ -835,19 +847,20 @@ fn fixture_presentation() -> flui_foundation::PresentationAddress {
 /// the frames the fixture presented ([`fixture_frame`]) and stamped on the
 /// event timeline between the first present and the time the request arrived;
 /// a window that says it does not answers why with a lasting reason and
-/// carries none.
+/// carries none. The capability is read as the request arrives: a host may learn from the first
+/// frame the window system shows whether its windows report (X11's GPU driver).
 fn presentation_is_reported_exactly_when_claimed(
     fixture: &mut dyn WindowFixture,
 ) -> Result<(), String> {
-    // An absent capability names a lasting reason by its type
-    // (`CapabilityAbsence`): there is no answer that asks to be tried again.
-    let claimed = fixture.window().state().capabilities.reports_presentation();
     let mut broken = Vec::new();
     let before = EventTime::now();
     let Some(request) = fixture.present_and_request_frame() else {
         return Ok(());
     };
     let after = EventTime::now();
+    // An absent capability names a lasting reason by its type
+    // (`CapabilityAbsence`): there is no answer that asks to be tried again.
+    let claimed = fixture.window().state().capabilities.reports_presentation();
     match (claimed, request.presented) {
         (WindowCapability::Native | WindowCapability::Emulated, Some(presented))
             if presented.frame.address != fixture_presentation()

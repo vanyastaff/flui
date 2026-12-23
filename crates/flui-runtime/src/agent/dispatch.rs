@@ -36,9 +36,9 @@ use flui_protocol::method::{
 use flui_protocol::{
     act::Effect, act::EffectKind, envelope::RequestId, error::ErrorCode, error::ErrorObject,
     error::HandleKind, error::Retry, events::Event, events::EventFilter, events::EventName,
-    events::Subscription, method::METHODS, method::MethodRow, method::ServedBy,
-    session::ClientRole, session::Empty, session::Holds, session::WindowHolds, tree::WindowId,
-    window::Windows,
+    events::Subscription, events::SubscriptionNumber, method::METHODS, method::MethodRow,
+    method::ServedBy, session::ClientRole, session::Empty, session::Holds, session::WindowHolds,
+    tree::WindowId, window::Windows,
 };
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, WindowLease};
 use serde::Serialize;
@@ -457,7 +457,7 @@ struct HoldsAsked {
     /// The answers taken, by window.
     answered: BTreeMap<WindowId, WindowHolds>,
     /// The conversation's subscriptions to the app's events, read as the request started.
-    app_subscriptions: Vec<u64>,
+    app_subscriptions: Vec<SubscriptionNumber>,
 }
 
 impl HoldsAsked {
@@ -625,17 +625,16 @@ pub(super) struct Drained {
 }
 
 /// One conversation's subscriptions to the app's events (`app.reloaded`): a cursor each on the
-/// service's log, numbered by the conversation. They hold nothing in a window, and end with the
+/// service's log, numbered by the service. They hold nothing in a window, and end with the
 /// conversation.
 #[derive(Default)]
 pub(super) struct AppSubscriptions {
-    next: u64,
-    live: BTreeMap<u64, Cursor>,
+    live: BTreeMap<SubscriptionNumber, Cursor>,
 }
 
 impl AppSubscriptions {
     /// The numbers of the conversation's subscriptions to the app's events, in order.
-    fn numbers(&self) -> Vec<u64> {
+    fn numbers(&self) -> Vec<SubscriptionNumber> {
         self.live.keys().copied().collect()
     }
 
@@ -651,12 +650,19 @@ impl AppSubscriptions {
             )
             .retry(Retry::Soon));
         }
-        self.next += 1;
-        self.live.insert(self.next, shared.process_events.cursor());
-        encode::<EventsSubscribe>(Subscription::new(None, self.next))
+        let number = shared.app_subscriptions.next().map_err(|_| {
+            ErrorObject::new(
+                ErrorCode::Busy,
+                "the app has given every number a subscription to its events can have",
+            )
+            .retry(Retry::Never)
+        })?;
+        let number = SubscriptionNumber::new(number);
+        self.live.insert(number, shared.process_events.cursor());
+        encode::<EventsSubscribe>(Subscription::new(None, number))
     }
 
-    fn unsubscribe(&mut self, subscription: u64) -> Result<Value, ErrorObject> {
+    fn unsubscribe(&mut self, subscription: SubscriptionNumber) -> Result<Value, ErrorObject> {
         if self.live.remove(&subscription).is_some() {
             encode::<EventsUnsubscribe>(Empty::default())
         } else {
@@ -854,10 +860,12 @@ impl Leases {
 
 #[cfg(test)]
 mod tests {
+    use flui_protocol::error::{ErrorCode, Retry};
     use flui_protocol::method::{METHODS, MethodEffect};
-    use flui_protocol::session::ClientRole;
+    use flui_protocol::session::{AppDescription, ClientRole, Epoch, RunTag};
 
-    use super::may_call;
+    use super::{AppSubscriptions, may_call};
+    use crate::agent::service::{Limits, Service, ServiceConfig};
 
     /// Over every method of the table, an observer may call exactly those that read or only
     /// annotate, and the driver every one. Fails if an observer is let act, or refused an
@@ -884,5 +892,33 @@ mod tests {
                 .any(|method| method.effect == MethodEffect::Annotates),
             "the table holds an annotating method for the rule to cover"
         );
+    }
+
+    /// The last number a subscription to the app's events can have is given once, and the next
+    /// start is refused for good, never numbered past it or again from one.
+    #[test]
+    fn an_app_that_gave_every_subscription_number_refuses_the_next() {
+        let service = Service::new(ServiceConfig {
+            token: "0123456789abcdef0123456789abcdef".to_owned(),
+            epoch: "0000001".parse::<Epoch>().expect("an epoch"),
+            run_tag: RunTag::FIRST,
+            app: AppDescription::new("numbers", "headless"),
+            limits: Limits::default(),
+            on_driver_gone: None,
+            records_native: false,
+            serves_window_screenshot: false,
+        });
+        service
+            .shared
+            .app_subscriptions
+            .reserve_through(u64::from(u32::MAX) - 1);
+        let mut held = AppSubscriptions::default();
+        let last = held.subscribe(&service.shared).expect("the last number");
+        assert_eq!(last["subscription"], u32::MAX, "{last}");
+        let refused = held
+            .subscribe(&service.shared)
+            .expect_err("no number is left");
+        assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
+        assert_eq!(refused.retry, Retry::Never, "{refused:?}");
     }
 }

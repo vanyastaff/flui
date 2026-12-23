@@ -190,11 +190,10 @@ impl ElementBase for RootRenderElement {
             );
         }
 
-        // The child is NOT built here. It is a
-        // slab-resident node: `build_into_views` returns the child
-        // view and the slab id-reconciler in `BuildOwner::build_scope`
-        // creates / updates it (and schedules it for its own build). The
-        // RenderObject bootstrap above is the only mount-time work.
+        // The child is NOT built here. It is a slab-resident node:
+        // `build_into_views` returns the child view and
+        // `BuildOwner::build_scope` mounts or updates the element it stands
+        // for. The RenderObject bootstrap above is the only mount-time work.
     }
 
     fn unmount(&mut self, _element_owner: &mut crate::ElementOwner<'_>) {
@@ -263,17 +262,15 @@ impl ElementBase for RootRenderElement {
         _element_owner: &mut crate::ElementOwner<'_>,
     ) -> crate::view::ChildViews {
         // The root's single child is a slab-resident node. Return the child
-        // view; the slab
-        // id-reconciler in `BuildOwner::build_scope` creates / updates the
-        // child element under this root (propagating this element's
-        // `PipelineOwner` + `render_id` via `ElementTree::insert`, so the
-        // child's `on_mount` attaches its `RenderObject` under the
-        // RenderView) and schedules it for its own build. The old inline
-        // mount + recursive build + manual render-attach is gone.
+        // view: `BuildOwner::build_scope` mounts it under this root and builds
+        // the subtree below it, or on a later build updates the child it has.
+        // Mounting hands on this element's `PipelineOwner` and `render_id`, so
+        // the child's `on_mount` attaches its `RenderObject` under the
+        // RenderView.
         //
         // `build_scope` only calls this when `is_dirty()` is true, so the
-        // returned child is always the one to reconcile; clear the flag now
-        // that it has been handed off.
+        // returned child is always the one to mount or update; clear the flag
+        // now that it has been handed off.
         self.needs_build = false;
         crate::view::ChildViews::shared(&self.view.child)
     }

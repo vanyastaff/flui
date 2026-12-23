@@ -8,9 +8,11 @@ use std::thread;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
 use flui_painting::glyphs::Synthesis;
 use flui_painting::paint::Path;
-use flui_painting::styling::Color;
+use flui_painting::styling::{Color, Shadow};
+use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{
-    Canvas, DisplayList, DrawCommand, DrawOp, PayloadId, RefusedOps, paint::Paint,
+    BlurSigma, Canvas, DamageExtent, DisplayList, DrawCommand, DrawOp, MeasuringCanvas, PayloadId,
+    RecordingCanvas, RefusedOps, paint::Paint,
 };
 
 pub(crate) fn save_restore_tracks_the_save_count() {
@@ -300,6 +302,8 @@ enum Refusal {
 }
 
 type Record = Box<dyn Fn(&mut Canvas)>;
+/// The same, over what the test holds.
+type Drawing<'a> = &'a dyn Fn(&mut Canvas);
 
 /// One row per recorded variant: a call holding one non-finite value.
 fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
@@ -385,7 +389,7 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
                     &shadow_paragraph,
                     Offset::new(0.0, NAN),
                     Color::BLACK,
-                    flui_painting::BlurSigma::ZERO,
+                    BlurSigma::ZERO,
                 );
             }),
             Refusal::Omitted,
@@ -471,7 +475,7 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
                 c.draw_inset_shadow(
                     RRect::from_rect_circular(rect, 4.0),
                     Offset::new(NAN, 2.0),
-                    flui_painting::BlurSigma::ZERO,
+                    BlurSigma::ZERO,
                     1.0,
                     Color::BLACK,
                 );
@@ -685,22 +689,28 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
     rows
 }
 
-/// A laid-out paragraph to record, from the bundled faces.
-fn shaped_paragraph() -> Arc<flui_painting::ShapedParagraph> {
+/// A painter of "Ag", laid out from the bundled faces.
+fn laid_out_text() -> flui_painting::TextPainter {
+    laid_out(flui_painting::TextPainter::new().with_text(TextSpan::new("Ag")))
+}
+
+/// `painter` laid out from the bundled faces.
+fn laid_out(painter: flui_painting::TextPainter) -> flui_painting::TextPainter {
     use flui_foundation::TextDirection;
-    use flui_foundation::geometry::Offset;
-    use flui_painting::typography::TextSpan;
-    use flui_painting::{FontCollection, TextContext, TextPainter};
+    use flui_painting::{FontCollection, TextContext};
 
     let fonts = FontCollection::new();
-    let mut painter = TextPainter::new()
-        .with_text(TextSpan::new("Ag"))
-        .with_text_direction(TextDirection::Ltr);
+    let mut painter = painter.with_text_direction(TextDirection::Ltr);
     painter
         .layout(&mut TextContext::new(&fonts), 0.0, 200.0)
         .expect("valid fixture lays out");
+    painter
+}
+
+/// The paragraph [`laid_out_text`] records.
+fn shaped_paragraph() -> Arc<flui_painting::ShapedParagraph> {
     let mut canvas = Canvas::new();
-    painter.paint(&mut canvas, Offset::ZERO);
+    laid_out_text().paint(&mut canvas, Offset::ZERO);
     canvas
         .finish()
         .iter()
@@ -894,43 +904,301 @@ impl Drop for PanicOnDrop {
     }
 }
 
-/// `DisplayList::clear` resets what the list caches before it drops what it
-/// recorded, so a destructor that panics leaves an empty list with no cached
-/// extent, and what is appended to it next reports only its own (ADR-0306 §7).
-pub(crate) fn a_destructor_that_panics_during_clear_leaves_the_list_empty() {
-    use flui_foundation::geometry::Offset;
-
+/// A paragraph whose last owner's drop panics.
+fn paragraph_that_panics_on_drop() -> Arc<flui_painting::ShapedParagraph> {
     let bytes: flui_painting::glyphs::FontBytes = Arc::new(PanicOnDrop(b""));
-    let paragraph = Arc::new(flui_painting::testing::paragraph_with_font_bytes(
+    Arc::new(flui_painting::testing::paragraph_with_font_bytes(
         &shaped_paragraph(),
         &bytes,
-    ));
-    drop(bytes);
-    let mut canvas = Canvas::new();
-    canvas.draw_rect(
-        Rect::from_xywh(0.0, 0.0, 40.0, 40.0),
-        &Paint::fill(Color::RED),
-    );
-    canvas.draw_paragraph(&paragraph, Offset::ZERO, Color::BLACK);
+    ))
+}
+
+/// `DisplayList::clear` resets what the list caches before it drops what it
+/// recorded, so a destructor that panics, a command's own or the one of a scene the list
+/// keeps beside its commands, leaves an empty list with no cached extent, and what is
+/// appended to it next reports only its own (ADR-0306 §7).
+pub(crate) fn a_destructor_that_panics_during_clear_leaves_the_list_empty() {
+    use flui_painting::scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d};
+
+    let own = |canvas: &mut Canvas| {
+        let paragraph = paragraph_that_panics_on_drop();
+        canvas.draw_paragraph(&paragraph, Offset::ZERO, Color::BLACK);
+    };
+    let of_a_scene = |canvas: &mut Canvas| {
+        let paragraph = paragraph_that_panics_on_drop();
+        let mut label = Canvas::new();
+        label.draw_paragraph(&paragraph, Offset::ZERO, Color::BLACK);
+        let material = PbrMaterial::from_color(Color::RED, 0.5)
+            .try_live_2d_surface(Arc::new(label.finish()), 8, 8, Color::WHITE)
+            .expect("one surface deep");
+        let sphere =
+            MeshInstance3d::new(Mesh3d::uv_sphere(1.0, 4, 4), material, Matrix4::identity());
+        canvas.draw_scene3d(
+            Rect::from_xywh(0.0, 0.0, 40.0, 40.0),
+            Scene3d::new(Camera3d::default()).with_instance(sphere),
+        );
+    };
+    let cases: [(&str, Drawing<'_>); 2] = [("a paragraph", &own), ("a scene", &of_a_scene)];
+    for (name, draw) in cases {
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 40.0, 40.0),
+            &Paint::fill(Color::RED),
+        );
+        draw(&mut canvas);
+        let mut list = canvas.take_recording();
+
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| list.clear()));
+        assert!(
+            unwound.is_err(),
+            "{name}: the list was the last owner of the bytes"
+        );
+        assert!(list.is_empty(), "{name}");
+        assert_eq!(list.bounds(), None, "{name}");
+        assert_eq!(list.damage_extent(), None, "{name}");
+        assert_eq!(list.volatile_extent(), None, "{name}");
+        assert_eq!(list.refused(), RefusedOps::default(), "{name}");
+
+        let rect = Rect::from_xywh(1.0, 2.0, 3.0, 4.0);
+        let mut next = Canvas::new();
+        next.draw_rect(rect, &Paint::fill(Color::RED));
+        list.append(next.finish());
+        assert_eq!(list.bounds(), Some(rect), "{name}: the list records again");
+    }
+}
+
+/// A measure hands back a recording whose drop can run a caller's code, where the code runs,
+/// and drops every other itself. The canvas measures the next drawing either way.
+pub(crate) fn a_measure_hands_back_what_a_callers_code_may_drop() {
+    use flui_painting::scene3d::{Camera3d, Scene3d};
+
+    let rect = Rect::from_xywh(0.0, 0.0, 400.0, 400.0);
+    let extent = |rect| Some(DamageExtent::Bounded { rect, spread: 0.0 });
+    let mut measuring = MeasuringCanvas::new();
+    let paragraph = paragraph_that_panics_on_drop();
+    let canvas = measuring.start_at(Offset::new(7.0, 9.0));
+    canvas.draw_rect(rect, &Paint::fill(Color::RED));
+    canvas.draw_paragraph(&paragraph, Offset::new(100.0, 100.0), Color::BLACK);
     drop(paragraph);
-    let mut list = canvas.take_recording();
-
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| list.clear()));
-    assert!(
-        unwound.is_err(),
-        "the recorded paragraph was the bytes' last owner"
+    let measured = measuring.take();
+    assert_eq!(
+        measured.extent,
+        extent(Rect::from_xywh(7.0, 9.0, 400.0, 400.0))
     );
-    assert!(list.is_empty());
-    assert_eq!(list.bounds(), None);
-    assert_eq!(list.damage_extent(), None);
-    assert_eq!(list.volatile_extent(), None);
-    assert_eq!(list.refused(), RefusedOps::default());
+    assert!(measured.moves_with_start && measured.drawn_blind);
+    assert!(measuring.is_empty());
+    let held = measured.held.expect("it holds a paragraph");
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(held)));
+    assert!(dropped.is_err(), "the taker dropped the caller's bytes");
 
-    let rect = Rect::from_xywh(1.0, 2.0, 3.0, 4.0);
-    let mut next = Canvas::new();
-    next.draw_rect(rect, &Paint::fill(Color::RED));
-    list.append(next.finish());
-    assert_eq!(list.bounds(), Some(rect), "the list records again");
+    let shadow = shaped_paragraph();
+    let holds: [(&str, Drawing<'_>); 2] = [
+        ("the shadow of a paragraph", &|canvas| {
+            canvas.draw_paragraph_shadow(&shadow, Offset::ZERO, Color::BLACK, BlurSigma::ZERO);
+        }),
+        ("a scene, whose materials hold lists", &|canvas| {
+            canvas.draw_scene3d(rect, Scene3d::new(Camera3d::default()));
+        }),
+    ];
+    for (name, draw) in holds {
+        draw(measuring.start_at(Offset::ZERO));
+        assert!(measuring.take().held.is_some(), "{name}");
+    }
+
+    let canvas = measuring.start_at(Offset::ZERO);
+    canvas.draw_rect(rect, &Paint::fill(Color::RED));
+    laid_out_text().paint(canvas, Offset::new(100.0, 100.0));
+    let measured = measuring.take();
+    assert!(measured.held.is_none(), "nothing of a caller is recorded");
+    assert_eq!(measured.extent, extent(rect), "the text lies in the rect");
+    let nothing = measuring.take();
+    assert!(nothing.extent.is_none() && nothing.held.is_none());
+}
+
+/// A list dropped while another stands runs no caller's code where the other holds each of its
+/// paragraphs at the same command. One shaped anew, one at another command and any scene are
+/// the list's own to drop.
+pub(crate) fn a_list_tells_which_paragraphs_another_holds() {
+    use flui_painting::scene3d::{Camera3d, Scene3d};
+
+    let rect = Rect::from_xywh(0.0, 0.0, 40.0, 40.0);
+    let [text, again] = [shaped_paragraph(), shaped_paragraph()];
+    let list = |draw: &dyn Fn(&mut Canvas)| {
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(rect, &Paint::fill(Color::RED));
+        draw(&mut canvas);
+        canvas.finish()
+    };
+    let drawn = |paragraph: &Arc<_>| {
+        list(&|canvas| canvas.draw_paragraph(paragraph, Offset::ZERO, Color::BLACK))
+    };
+    let cast = |paragraph: &Arc<_>| {
+        list(&|canvas| {
+            canvas.draw_paragraph_shadow(paragraph, Offset::ZERO, Color::BLACK, BlurSigma::ZERO);
+        })
+    };
+    let twice = list(&|canvas| {
+        canvas.draw_rect(rect, &Paint::fill(Color::RED));
+        canvas.draw_paragraph(&text, Offset::ZERO, Color::BLACK);
+    });
+    let scene = || list(&|canvas| canvas.draw_scene3d(rect, Scene3d::new(Camera3d::default())));
+    let cases = [
+        ("no paragraph", list(&|_| {}), drawn(&text), true),
+        ("the same", drawn(&text), drawn(&text), true),
+        ("the same shadow", cast(&text), cast(&text), true),
+        ("shaped anew", drawn(&again), drawn(&text), false),
+        ("a shadow shaped anew", cast(&again), cast(&text), false),
+        ("at another command", twice, drawn(&text), false),
+        ("a scene", scene(), scene(), false),
+    ];
+    for (name, list, kept, shares) in cases {
+        assert_eq!(list.shares_callers_values(&kept), shares, "{name}");
+    }
+}
+
+/// A canvas that measures records into the room of the drawing before, and gives back the room
+/// of a drawing far larger than a node's: one such node leaves every later pass no more.
+pub(crate) fn a_measuring_canvas_keeps_room_up_to_a_bound() {
+    use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+
+    assert!(CountingAllocator::is_installed());
+    let paint = Paint::fill(Color::RED);
+    let mut measuring = MeasuringCanvas::new();
+    let mut measure = |draws: usize| {
+        HeapCounts::during(|| {
+            let canvas = measuring.start_at(Offset::ZERO);
+            for _ in 0..draws {
+                canvas.draw_rect(Rect::from_xywh(0.0, 0.0, 1.0, 1.0), &paint);
+            }
+            assert!(measuring.take().extent.is_some());
+        })
+        .0
+    };
+    for (draws, keeps) in [(100, true), (10_000, false)] {
+        let first = measure(draws).allocated_bytes;
+        let again = measure(draws).allocated_bytes;
+        assert_eq!(
+            again < first / 4,
+            keeps,
+            "{draws} draws: {first} bytes, then {again}"
+        );
+    }
+}
+
+/// A painter that reads the list it drew on a canvas that measures reads one its text is missing
+/// from, and one that starts the canvas anew or puts another in its place takes what it measured
+/// out of it: the canvas says of each that only a drawing tells how far it reaches, until the
+/// next recording. How many draws there are and which box they take it answers as a canvas that
+/// draws does, so a painter may ask that.
+pub(crate) fn a_painter_that_reads_or_replaces_a_measure_is_told_of() {
+    type Read = fn(&mut Canvas, &DisplayList);
+    let reads: [(&str, bool, Read); 7] = [
+        ("len", true, |canvas, drawn| {
+            assert_eq!(canvas.len(), drawn.len());
+        }),
+        ("bounds", true, |canvas, drawn| {
+            assert_eq!(canvas.bounds(), drawn.bounds());
+        }),
+        ("display_list", false, |canvas, _| {
+            assert!(canvas.display_list().is_empty());
+        }),
+        ("as_ref", false, |canvas, _| {
+            assert!(AsRef::<DisplayList>::as_ref(canvas).is_empty());
+        }),
+        ("take_recording", false, |canvas, _| {
+            assert!(canvas.take_recording().is_empty());
+        }),
+        ("reset", false, |canvas, _| canvas.reset()),
+        ("mem::take", false, |canvas, _| drop(std::mem::take(canvas))),
+    ];
+    let text = laid_out_text();
+    let drawn = flui_painting::testing::record(|canvas| text.paint(canvas, Offset::ZERO));
+    let mut measuring = MeasuringCanvas::new();
+    for (name, still_blind, read) in reads {
+        text.paint(measuring.start_at(Offset::ZERO), Offset::ZERO);
+        assert!(!measuring.canvas().is_empty(), "{name}: the text is drawn");
+        let whole = measuring.take();
+        assert!(whole.drawn_blind, "{name}: nothing read it");
+        assert!(whole.extent.is_some());
+
+        text.paint(measuring.start_at(Offset::ZERO), Offset::ZERO);
+        read(measuring.canvas(), &drawn);
+        text.paint(measuring.canvas(), Offset::ZERO);
+        assert_eq!(measuring.take().drawn_blind, still_blind, "{name}");
+        assert_eq!(measuring.canvas().len(), 0, "{name}: nothing is drawn yet");
+    }
+}
+
+/// A shadow is known to have no glyph to cast it once it is drawn, as one of a span on a line
+/// that is cut off: a measure counts it, and both canvases say of a painter that asked for the
+/// count or the box after it that only a drawing answers.
+///
+/// Fails against a drawing that says a measure would have answered: the painter's node is
+/// measured again before each of its paints.
+pub(crate) fn a_count_a_shadow_may_not_be_in_is_told_of() {
+    let shadowed = TextStyle::new().with_shadow(Shadow {
+        color: Color::BLACK,
+        offset: Offset::new(0.0, 40.0),
+        blur_radius: 0.0,
+    });
+    let text = laid_out(
+        flui_painting::TextPainter::new()
+            .with_text(TextSpan::new("Ag\n").with_child(TextSpan::styled("cut", shadowed)))
+            .with_max_lines(Some(1)),
+    );
+    let drawn = flui_painting::testing::record(|canvas| text.paint(canvas, Offset::ZERO));
+    let mut measuring = MeasuringCanvas::new();
+    let reads: [fn(&Canvas); 2] = [
+        |canvas| {
+            let _ = canvas.len();
+        },
+        |canvas| {
+            let _ = canvas.bounds();
+        },
+    ];
+    let canvas = measuring.start_at(Offset::ZERO);
+    text.paint(canvas, Offset::ZERO);
+    assert_eq!(canvas.len(), drawn.len() + 1, "the shadow draws nothing");
+    let _ = measuring.take();
+    let mut recording = RecordingCanvas::new();
+    for read in reads {
+        for asks_after in [false, true] {
+            let paint = |canvas: &mut Canvas| {
+                if !asks_after {
+                    read(canvas);
+                }
+                text.paint(canvas, Offset::ZERO);
+                if asks_after {
+                    read(canvas);
+                }
+            };
+            paint(measuring.start_at(Offset::ZERO));
+            assert!(!measuring.is_empty(), "the lender's own question");
+            assert_eq!(measuring.take().drawn_blind, !asks_after);
+            paint(recording.start_at(Offset::ZERO));
+            assert_eq!(recording.take().drawn_blind, !asks_after);
+        }
+    }
+}
+
+/// A buffer handed to a canvas that measured something and recorded no command leaves what it
+/// measured: the canvas takes a buffer only where it holds nothing.
+pub(crate) fn a_buffer_handed_to_a_measure_leaves_its_extent() {
+    let mut drawn = Canvas::new();
+    for _ in 0..64 {
+        drawn.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 1.0, 1.0),
+            &Paint::fill(Color::RED),
+        );
+    }
+    let mut measuring = MeasuringCanvas::new();
+    let text = laid_out_text();
+    text.paint(measuring.start_at(Offset::ZERO), Offset::ZERO);
+    measuring.canvas().record_into(drawn.finish());
+    let measured = measuring.take();
+    text.paint(measuring.start_at(Offset::ZERO), Offset::ZERO);
+    assert!(measured.extent.is_some());
+    assert_eq!(measured.extent, measuring.take().extent);
 }
 
 /// `Canvas::reset` resets every field before it drops what it recorded, so a
@@ -1967,35 +2235,59 @@ pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
     );
 }
 
-/// A canvas reports that its transform was set outright or read, or its bounds read, which
-/// composing a transform and drawing are not, and reports it until the recording that saw
-/// it ends.
-pub(crate) fn a_canvas_reports_that_its_placement_was_used_until_its_recording_ends() {
-    use flui_painting::Canvas;
+/// A lent recording is the same one, moved, wherever it starts while its painter only composes
+/// transforms and draws. Setting the transform outright, reading it, the list or its box, and
+/// starting the canvas anew each end that until the next start, and all but the transform's and
+/// the box's are told of as a reading of the commands too.
+pub(crate) fn a_recording_moves_with_its_start_until_the_painter_uses_where_it_is() {
+    type Use = fn(&mut Canvas);
+    let uses: [(&str, bool, Use); 7] = [
+        ("set_transform", true, |canvas| {
+            canvas.set_transform(Matrix4::identity());
+        }),
+        ("transform_matrix", true, |canvas| {
+            let _ = canvas.transform_matrix();
+        }),
+        ("bounds", true, |canvas| {
+            let _ = canvas.bounds();
+        }),
+        ("display_list", false, |canvas| {
+            assert!(!canvas.display_list().is_empty());
+        }),
+        ("take_recording", false, |canvas| {
+            let _ = canvas.take_recording();
+        }),
+        ("reset", false, Canvas::reset),
+        ("another canvas", false, |canvas| *canvas = Canvas::new()),
+    ];
+    let mut lent = RecordingCanvas::new();
+    for (name, still_blind, uses) in uses {
+        let draw = |canvas: &mut Canvas| {
+            canvas.scale(2.0, 2.0);
+            canvas.draw_rect(
+                Rect::from_ltrb(0.0, 0.0, 1.0, 1.0),
+                &Paint::fill(Color::RED),
+            );
+            assert!(!canvas.is_empty(), "{name}: asking that reads nothing");
+            assert_ne!(canvas.len(), 0, "{name}");
+        };
+        draw(lent.start_at(Offset::new(5.0, 0.0)));
+        let recorded = lent.take();
+        assert!(recorded.moves_with_start && recorded.drawn_blind, "{name}");
+        assert_eq!(
+            recorded.list.bounds(),
+            Some(Rect::from_ltrb(5.0, 0.0, 7.0, 2.0)),
+            "{name}"
+        );
 
-    let mut canvas = Canvas::new();
-    canvas.translate(5.0, 0.0);
-    canvas.scale(2.0, 2.0);
-    canvas.draw_rect(
-        Rect::from_ltrb(0.0, 0.0, 1.0, 1.0),
-        &Paint::fill(Color::RED),
-    );
-    assert!(!canvas.placement_used());
-    canvas.set_transform(Matrix4::identity());
-    canvas.translate(1.0, 0.0);
-    assert!(canvas.placement_used());
-    let _ = canvas.take_recording();
-    assert!(!canvas.placement_used());
-
-    let _ = canvas.transform_matrix();
-    assert!(canvas.placement_used());
-    canvas.reset();
-    assert!(!canvas.placement_used());
-
-    let _ = canvas.bounds();
-    assert!(canvas.placement_used());
-    let _ = canvas.take_recording();
-    assert!(!canvas.placement_used());
+        draw(lent.start_at(Offset::new(5.0, 0.0)));
+        uses(lent.canvas());
+        draw(lent.canvas());
+        let recorded = lent.take();
+        assert!(!recorded.moves_with_start, "{name}");
+        assert_eq!(recorded.drawn_blind, still_blind, "{name}");
+        assert!(lent.is_empty(), "{name}");
+    }
 }
 
 /// Interning hundreds of distinct paints deduplicates equal paints (including

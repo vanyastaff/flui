@@ -242,7 +242,7 @@ pub(crate) enum AgentError {
         /// What the number names: [`HandleKind::Recording`] or [`HandleKind::Subscription`].
         kind: HandleKind,
         /// The number the call named.
-        number: u64,
+        number: u32,
     },
     /// A lease that observes asked a row that changes the app: only the driver's lease acts.
     #[error("{method} changes the app, and this lease observes: only the window's driver acts")]

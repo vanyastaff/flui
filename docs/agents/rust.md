@@ -1,0 +1,49 @@
+# Rust in the crates
+
+For production code under `crates/`, `packages/` and `src/`. The two headings are the lists
+[`AGENTS.md`](../../AGENTS.md) describes; tests, views, rendering and hosts have files of their own
+beside this one.
+
+## Current forms
+
+| Need | Use | Not |
+|------|-----|-----|
+| An owner changes its state, then runs code it does not own | `flui_foundation::panic::commit` or `commit_into`, and `Outbox` (ADR-0287) | the listener, waker or `Drop` run while the borrow or guard is held |
+| Keep the first of several caught panics and resume it after cleanup | `FirstPanic`; a payload nobody resumes goes to `discard_payload` (ADR-0281); `PanicRecovery` only where a seam lends its `RecoveryScope`: a notifier, `commit_into` (ADR-0287 §3) | a crate-local fold, `PanicRecovery` as one, a payload kept or `mem::forget`ten |
+| State only the owner thread touches | `Rc` with `Cell` or `RefCell`; a re-entry that finds it busy gets a typed outcome (ADR-0323 §1) | `Arc<Mutex<_>>`, atomics, `try_lock` as a re-entrancy detector, `Send + Sync` on a callback that never leaves the thread |
+| State two threads share, for a crossing ADR-0323 §2 names | `flui_foundation::sync::CrossThreadMutex`, `CrossThreadCondvar`, or `CrossThreadReentrantMutex` where the holder may lock again (ADR-0418); a read-write lock is `parking_lot::RwLock` until its own form lands | a new raw `parking_lot` lock ([gaps](../gaps.md#crates-still-lock-with-raw-parking_lot-types)) |
+| A list of listeners | `Notifier<Arg>` or `ChangeNotifier`, whose `listen` and `subscribe` return a `Subscription`; `flui_foundation::Hosted` for a value shared through one `Rc` that tells its readers; `flui_painting::PaintSource` for a record read at paint (ADR-0423 §1) | a `Vec` of callbacks behind a `notifying: bool` |
+| A hash table keyed by ids or fingerprints the process mints | `rustc_hash::FxHashMap` or `FxHashSet`; a per-frame set over tree ids is `flui_foundation::SlotSet` or `SlotIndex` | `FxHash*` for keys an application or its content supplies (view keys, authored sizes, font names, paths): those keep std with `#[expect(clippy::disallowed_types, reason = "…")]` |
+| A new identity | `flui_foundation::sequence::IdMint`, `AtomicIdMint` where two threads mint from one domain, or a generational key over `GenSlots` (ADR-0313) | `wrapping_add`, a `pub` integer field, an ID taken from an OS handle or a pointer |
+| Read or write a local pipe or socket without blocking | `flui_protocol::endpoint::PolledStream` | a write probe, chunking or `Ok(0)` mapping of your own; `set_recv_timeout` on a Windows pipe, which has none |
+
+**ID offset.** `ViewId`, `LayerId` and `SemanticsId` hold `slab_index + 1`. `ElementId`, `RenderId`
+and `UiRuntimeId` are generational: minted with `new_gen(slab_index, generation)`, read with
+`.index()`.
+
+## Rules a reader holds
+
+- **Tiers.** A dependency points down the tiers its manifest's `[package.metadata.flui]` states and
+  keeps to the `reach-forbid` and `allowed-dependents` beside them; an exception names the ADR that
+  removes it (ADR-0081, [crates](../crates.md)). A crate's top-level modules import in one
+  direction (ADR-0081 §5).
+- **The language is the pinned toolchain's** (`rust-toolchain.toml`): what it made stable is read in
+  its release notes, not recalled.
+- **No process-global state.** A `static` or `thread_local!` outside tests is immutable data, a
+  private ID counter, or granted by ADR-0097 or, for `OWNER_VALUES`, ADR-0419 §3. State belongs to a
+  UI runtime.
+- **Threads.** No new `unsafe impl Send` or `Sync` (ADR-0323 §3). A `Send` or `Sync` in the facade's
+  API sits at one of the seven kinds of value ADR-0323 §2 lets cross.
+- **Public API.** A Stable crate names an upstream type only as ADR-0089 §2 allows. No snapshot
+  lists the facade's surface, so a change to it is read in the diff. A new `pub` item has a
+  production caller, or the pull request names the follow-up that brings one.
+- **Names.** A constructor that can fail is `try_new`. A context is bound as `ctx`. A description
+  type's builder method has the bare name, without `with_` (ADR-0325; what keeps `with_` is in
+  [extending](../extending.md#a-widgets-constructor-and-names)).
+- **Panics.** A production `expect` or `panic!` says `BUG: <invariant>` or names its `try_` twin;
+  libraries return `thiserror` types, applications use `anyhow` ([policy](../PANIC-POLICY.md)).
+- **Types over reading.** Values that are easy to confuse are newtypes, not `type` aliases. A
+  generic-return call (`.into()`, `.parse()`, `collect()`) names its target type where the reader
+  would have to infer it. A `SAFETY:` comment names the invariant, not the operation.
+- **Lint exceptions** are `#[expect(lint, reason = "…")]`; `#[allow]` only where the lint fires under
+  some configurations.

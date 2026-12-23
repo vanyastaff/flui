@@ -1506,7 +1506,8 @@ fn drives_a_page(executable: &Path, dialect: Dialect) {
     let project = tempfile::tempdir().expect("a project directory");
     let session = Session::create_relayed(project.path(), None, Some(project.path()), PAGE_EXPORT)
         .expect("a relayed session");
-    link.open(&preload(&session.page_launch()), &server.url())
+    let launch = session.next_run().expect("a first run");
+    link.open(&preload(&launch.values()), &server.url())
         .expect("the page opens");
     the_relay_functions_run_in_the_page(&mut *link);
     let Endpoint::Local(endpoint) = &session.credentials().endpoint else {

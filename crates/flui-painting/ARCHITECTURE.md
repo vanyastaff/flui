@@ -18,9 +18,9 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 
 | Concern | Files | What lives there |
 |---|---|---|
-| Recorder | `canvas/{mod,state,transform,clipping,drawing,scoped}.rs` | `Canvas`: the `dart:ui` surface, save/restore, transforms, clips, `draw_*`, and the `with_*` helpers that pair a save with its restore |
+| Recorder | `canvas.rs`, `canvas/{state,transform,clipping,drawing,scoped,recording,measuring}.rs` | `Canvas`: the `dart:ui` surface, save/restore, transforms, clips, `draw_*`, and the `with_*` helpers that pair a save with its restore; `RecordingCanvas`: a canvas lent to a painter, which answers what it drew and whether that moves with where it was started; `MeasuringCanvas`: one that answers how far it draws |
 | Wire vocabulary | `display_list/{mod,command,command_ops,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `BlurSigma` (a text or inset box shadow's bounded blur) |
-| Text | `text_layout/{host,fallback_chain,fallback_tables,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs` | `TextPainter`; `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
+| Text | `text_layout/{host,fallback_chain,fallback_tables,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs`, `text_painter/long_text.rs` | `TextPainter`; `LongTextPainter`, a long text of one style in blocks; `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
 | Per-UI runtime text context | `text_layout/context.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `TextContext` (one UI runtime's Parley font and layout contexts over it, used through `&mut`); constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
 | Parley shaping | `parley_text/{shape,shape_cache,stable_widths,caret}.rs`, `parley_text/shape/display.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, ellipsis) to a `ParagraphLayout` whose `metrics()` read the laid-out lines, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
 | Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line |
@@ -39,7 +39,8 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 
 ## The recorder
 
-Every `draw_*` records one op through `Canvas::record` under the absolute
+Every `draw_*` on a canvas that keeps its drawing records one op through
+`Canvas::record` under the absolute
 transform at recording time. The list interns that transform (ADR-0306 §1):
 it stores each op with a list-private id of its entry in the list's transform
 table, the identity takes no entry, and an op under the same CTM as the last
@@ -59,6 +60,20 @@ save/restore scope: the run inherits the caller's clip, and its own root clips e
 that only draws changes no replay state and is appended as it stands (`DrawOp::scopes_replay`).
 An empty run records nothing. The engine's
 `inline_picture_replay_owns_its_root_clips` pins this through readback.
+
+A `MeasuringCanvas` lends its painter a `Canvas` (`start_at`) and answers only what it learned of the
+recording (`take`), for the paint walk's measure of a subtree a clip hides
+([ADR-0490](../../docs/adr/ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md) §4).
+On it a draw whose extent is known before what it draws is built goes through
+`Canvas::draw_or_measure` and records the extent, the bounds and no op: a paragraph and its shadow,
+whose glyph lists are what a hidden row would cost. The canvas counts it, so `Canvas::len`, `is_empty`
+and `bounds` answer as in a drawing, and only the list lacks it. A shadow may turn out to draw nothing
+(`Canvas::draw_or_measure_in_doubt`), so after one neither the count nor the bounds are a drawing's. A
+painter that asks for them then, reads the list, or ends the measure (`take_recording`, `reset`,
+another canvas in its place) has `Measured::drawn_blind` answer no, and `Recorded::drawn_blind` too
+where it drew: only a drawing tells how far its ink reaches. A recording that holds a caller's value
+(`DisplayList::holds_callers_value`) is handed back in `Measured::held`, to be dropped where the caller's
+code may run.
 
 Non-finite input is refused at record, by the op's kind
 ([ADR-0306](../../docs/adr/ADR-0306-display-list-commands-hold-local-geometry-under-interned-transforms.md)
@@ -221,6 +236,17 @@ beside it on their own.
 case, that a left-aligned one keeps its painting and costs no allocation in the range
 found, and that every one lays out at every width what a fresh one does.
 
+`LongTextPainter` (`text_painter/long_text.rs` and its folder) is the painter of
+a text of one style that may be long and is edited, a field of many lines. It cuts
+the text into blocks of whole paragraphs, each a `ParagraphLayout` of its own; an
+edit lays out the blocks it touches, and a viewport paints the blocks it shows
+([ADR-0492](../../docs/adr/ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)).
+Every query answers what a `TextPainter` over the same text answers, but for the glyphs of
+characters without a script that begin a paragraph (ADR-0492 §1), which
+`long_text_contract` holds over generated texts and chains of edits, with the count
+of shapings an edit makes and the order of what the blocks paint. The blocks stay
+out of the shape cache, where a long text would push out what labels share.
+
 `TextPainter::paint` records `DrawOp::Paragraph { paragraph, offset, color }`
 with the very `Arc<ShapedParagraph>` its cache holds (ADR-0065, ADR-0416 §4):
 the engine rasterises those runs and shapes nothing. The root colour rides on
@@ -272,7 +298,8 @@ record before the paragraph, line-throughs after, as rectangles or paths of the
 existing vocabulary (`text_painter/decoration.rs`); a pattern of more than 4096
 steps, or finer than its coordinates can place, draws solid.
 `TextPainter::paint_with_decorations` draws a decoration over byte ranges the
-same way, which `RenderEditable`'s composing underline uses.
+same way, and `LongTextPainter::paint` over the blocks in view: `RenderEditable`'s composing
+underline uses one or the other.
 `text_decorations_contract` pins each rule.
 
 Carets, selection boxes, word boundaries, line metrics and hit-testing read
@@ -950,8 +977,9 @@ clusters, glyphs) in its cache beside the shaped paragraph, text that never
 gets a cursor query included: with the paragraph, about 66 bytes per char of
 a 570-char paragraph (ADR-0092 gate 6, `benches/text_startup.rs`). The first cursor query places the kept lines' clusters once and
 keeps them with the layout; a later query walks them without allocating, in
-time linear in the paragraph's length. Editable text is short, and a query
-never shapes.
+time linear in the paragraph's length. A long text that is edited is a `LongTextPainter`'s,
+whose layouts are blocks of at most 16 paragraphs and 512 bytes, or of one longer
+paragraph, and a query never shapes.
 
 Locked by the table `caret_contract` (`tests/main.rs`, rows in
 `tests/caret_contract.rs`): `a_combining_mark_is_one_hit_target` and

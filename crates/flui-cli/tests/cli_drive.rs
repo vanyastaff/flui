@@ -195,20 +195,6 @@ fn a_wait_that_ran_out_is_printed_and_exits_1() {
     );
 }
 
-/// With several windows a call that names none is not guessed at.
-#[test]
-fn a_call_that_names_none_of_several_windows_says_which_there_are() {
-    let (project, listener) = app();
-    let call = flui_drive(project.path(), &["wait", "settled"]);
-    let mut peer = Peer::serving(&listener, &["window.list", "wait.settled"]);
-    let (id, _, _) = peer.request();
-    peer.answer(&id, &json!({ "windows": ["w1", "w4"] }));
-    let output = call.wait_with_output().expect("the command ends");
-    assert_eq!(output.status.code(), Some(2));
-    let said = text(&output.stderr);
-    assert!(said.contains("2 windows (w1, w4)"), "{said}");
-}
-
 /// A hold ends with the command that made it, so the command is refused before it connects:
 /// here there is no app to connect to.
 #[test]
@@ -299,22 +285,27 @@ fn a_reload_is_asked_of_the_run_that_builds_the_app() {
     assert_eq!(said[0]["error"]["message"], "a build is under way");
     assert_eq!(said[1]["message"], "a build is under way");
 
+    // One the run took and never answered may have built: no script starts it again unread.
+    let lost = reload();
+    let mut peer = Peer::serving(&run, &["app.reload"]);
+    peer.request();
+    drop(peer);
+    let output = lost.wait_with_output().expect("the command ends");
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let said = events(&output);
+    assert_eq!(said[0]["event"], "drive.error");
+    assert_eq!(said[0]["error"]["code"], "gone");
+    assert_eq!(said[0]["error"]["effect"]["kind"], "may_have_run");
+    assert!(
+        said[1]["message"]
+            .as_str()
+            .is_some_and(|it| it.contains("may have taken")),
+        "{}",
+        said[1]
+    );
+
     app.set_nonblocking(true).expect("a listener asked once");
     assert!(app.accept().is_err(), "the app is not asked");
-}
-
-/// Before the app shows its first window there is none to name.
-#[test]
-fn a_call_of_an_app_with_no_window_yet_is_refused() {
-    let (project, listener) = app();
-    let call = flui_drive(project.path(), &["wait", "settled"]);
-    let mut peer = Peer::serving(&listener, &["window.list", "wait.settled"]);
-    let (id, _, _) = peer.request();
-    peer.answer(&id, &json!({ "windows": [] }));
-    let output = call.wait_with_output().expect("the command ends");
-    assert_eq!(output.status.code(), Some(1));
-    let said = text(&output.stderr);
-    assert!(said.contains("no window with content yet"), "{said}");
 }
 
 /// A reader that has what it wanted (`flui drive … | head`) is no failure; an output that cannot
@@ -459,5 +450,35 @@ fn a_file_is_named_for_an_image_and_for_nothing_else() {
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         let said = text(&output.stderr);
         assert!(said.contains(says), "{args:?}: {said}");
+    }
+}
+
+/// A call that names no window goes to the app's only one. With several, none is guessed at, and
+/// before the first there is none: each is refused as the app's own refusals are.
+#[test]
+fn a_call_that_names_no_window_is_refused_unless_there_is_one() {
+    let table = [
+        (
+            json!(["w1", "w4"]),
+            2,
+            "invalid_argument",
+            "2 windows (w1, w4)",
+        ),
+        (json!([]), 1, "not_found", "no window with content yet"),
+    ];
+    for (windows, code, error, says) in table {
+        let (project, listener) = app();
+        let call = flui_drive(project.path(), &["--json", "wait", "settled"]);
+        let mut peer = Peer::serving(&listener, &["window.list", "wait.settled"]);
+        let (id, _, _) = peer.request();
+        peer.answer(&id, &json!({ "windows": windows }));
+        let output = call.wait_with_output().expect("the command ends");
+        assert_eq!(output.status.code(), Some(code), "{windows}");
+        let events = events(&output);
+        assert_eq!(events[0]["event"], "drive.error");
+        assert_eq!(events[0]["method"], "wait.settled");
+        assert_eq!(events[0]["error"]["code"], error);
+        let said = events[1]["message"].as_str().expect("a message");
+        assert!(said.contains(says), "{said}");
     }
 }

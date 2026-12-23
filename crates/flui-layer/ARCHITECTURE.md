@@ -227,8 +227,8 @@ texture and closure entries. `SceneWriter::with_effects`, the composited-layer u
 layers into a content the owner reclaimed when it holds one, rebuilds the indexes they feed (links,
 texture layers, filter closures) and shares the stream, so it costs the content's effects and never
 its chunks. A refused update (an index that names no effect, or names one twice) hands the
-layers it was given to the owner, which drops them when the next patch opens, as it does a
-discarded content.
+layers it was given to the owner, which drops them with what the next apply or completion releases,
+or when the next patch opens if neither comes first, as it does a discarded content.
 
 `SceneOwner::apply` builds the patch on a copy of the version and keeps it only when every
 operation is valid: an id of another lineage, an unknown or stale id, a retired node a slot still
@@ -318,10 +318,11 @@ newest; one that kept a stream only when none is held), `SceneWriter::content_bu
 repainted boundary's content over one that kept a stream (else one that kept only layer room),
 and `SceneWriter::chunk` writes a repainted run into an emptied chunk and hands back its emptied
 command list for the next recording, so a steady layer update and a steady repaint reuse the same
-buffers each frame, in one frame or apart. A
-painter that gives up contents it recorded for a patch never applied hands them to
-`SceneWriter::discard`; the owner drops them when `writer` opens the next patch or `renew` returns
-them, both outside the painter's borrows.
+buffers each frame, in one frame or apart. A painter hands what it gives up to `SceneWriter::discard`:
+a content it recorded for a patch never applied, what a walk of a hidden subtree read (ADR-0490 §4),
+and a chunk `SceneWriter::truncate` takes back whose drop can run a caller's code. The owner drops
+them outside the painter's borrows, with what the next apply or completion releases, or when `writer`
+opens the next patch or `renew` returns them if neither comes first.
 
 Pinned by `layer_it`: `pending_log_contract`, `scene_patch_damage`, `patch_damage_covers_diff_damage` (random patches,
 whose damage must cover what `LayerDiffer` finds between the flattened versions),

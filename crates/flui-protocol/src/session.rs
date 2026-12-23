@@ -1,12 +1,20 @@
 //! The session around the calls: the `hello` that opens a connection, launching or attaching
 //! to an app, what the target can do, and its windows (ADR-0238 §2, §5).
 
+use crate::events::SubscriptionNumber;
 use crate::geometry::{LogicalInsets, LogicalPoint, LogicalSize};
 use crate::input::{InputPath, InputPolicy, PointerDevice};
 use crate::method::MethodEffect;
+use crate::record::RecordingNumber;
 use crate::tree::WindowId;
 use crate::version::ProtocolVersion;
 use crate::window::CaptureSource;
+
+mod run;
+
+pub use run::{
+    Epoch, EpochUnavailable, ParseEpochError, ParseRunTagError, RunTag, RunTagExhausted,
+};
 
 /// Parameters of a method that takes none: `{}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -171,6 +179,11 @@ impl AppDescription {
 pub struct HelloReply {
     /// The schema the app speaks on this connection.
     pub protocol: ProtocolVersion,
+    /// The run of the app this connection reached: a request that carries another is refused
+    /// `stale`.
+    pub epoch: Epoch,
+    /// The run's count under the supervisor that started the app; `1` when none counts.
+    pub run_tag: RunTag,
     /// The app.
     #[cfg_attr(
         feature = "serde",
@@ -186,11 +199,14 @@ pub struct HelloReply {
 }
 
 impl HelloReply {
-    /// A reply in `protocol`, naming neither the app nor what it can do.
+    /// A reply in `protocol` from run `epoch` of the app, the `run_tag`th its supervisor started,
+    /// naming neither the app nor what it can do.
     #[must_use]
-    pub const fn new(protocol: ProtocolVersion) -> Self {
+    pub const fn new(protocol: ProtocolVersion, epoch: Epoch, run_tag: RunTag) -> Self {
         Self {
             protocol,
+            epoch,
+            run_tag,
             app: None,
             capabilities: None,
         }
@@ -520,13 +536,16 @@ pub struct Holds {
     /// window the connection never called, and one that closed, has none.
     pub windows: Vec<WindowHolds>,
     /// The connection's subscriptions to the app's events, no window's, by ascending number.
-    pub app_subscriptions: Vec<u64>,
+    pub app_subscriptions: Vec<SubscriptionNumber>,
 }
 
 impl Holds {
     /// `windows`' holds, and the subscriptions to the app's events numbered `app_subscriptions`.
     #[must_use]
-    pub const fn new(windows: Vec<WindowHolds>, app_subscriptions: Vec<u64>) -> Self {
+    pub const fn new(
+        windows: Vec<WindowHolds>,
+        app_subscriptions: Vec<SubscriptionNumber>,
+    ) -> Self {
         Self {
             windows,
             app_subscriptions,
@@ -566,9 +585,9 @@ pub struct WindowHolds {
     pub span: bool,
     /// The window's numbers of the lease's recordings, including one that ended by itself and
     /// that `recording.stop` has not named yet.
-    pub recordings: Vec<u64>,
+    pub recordings: Vec<RecordingNumber>,
     /// The window's numbers of the lease's event subscriptions.
-    pub subscriptions: Vec<u64>,
+    pub subscriptions: Vec<SubscriptionNumber>,
     /// Whether the build status the window draws was set by this lease.
     pub build_status: bool,
 }

@@ -57,7 +57,7 @@ pub(crate) fn execute_record(args: RecordArgs) -> CliResult<()> {
         .map(|window| {
             window.parse::<WindowId>().map_err(|_| {
                 CliError::Usage(format!(
-                    "`{window}` is not a window handle; `flui mcp`'s flui_windows names them (`w3`)"
+                    "`{window}` is not a window handle; `flui drive window list` names them (`w3`)"
                 ))
             })
         })

@@ -29,6 +29,7 @@ mod baseline;
 pub(crate) mod capture;
 pub(crate) mod codec;
 pub mod metric;
+mod shrink;
 
 use std::fmt;
 

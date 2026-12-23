@@ -948,7 +948,7 @@ real element tree and checks preserved render IDs and child state.
 ### Text objects measure through the context their layout lends
 
 `RenderParagraph` and `RenderEditable` acquire fallible `ctx.text()?` loans for every
-`TextPainter` measurement: `perform_layout`, the four intrinsics,
+measurement of their text: `perform_layout`, the four intrinsics,
 `compute_dry_layout` and `compute_dry_baseline`. The context is the UI runtime's
 `TextContext`, lent by the pipeline (flui-rendering's "Layout and paint contexts lend the
 UI runtime's text context"), so a paragraph measures with its own UI runtime's fonts
@@ -1388,7 +1388,10 @@ changes, and its `ImageConfiguration` have no counterpart, and the background is
 
 ### Editable text scrolls its content within the allocated viewport
 
-`RenderEditable` lays the whole text out and clips text, selection,
+`RenderEditable` lays its text out, one line in a `TextPainter` and many in a
+`LongTextPainter` (`text/editable/field_text.rs`), where an edit lays out the blocks
+it touches and the field paints the ones it shows
+([ADR-0492](../../docs/adr/ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)), and clips text, selection,
 composition and caret to the allocated viewport. A field of one line
 (`FieldLines::ONE`) displaces its text sideways by an offset of its own; a field
 of many wraps at its width and displaces it down its lines by the

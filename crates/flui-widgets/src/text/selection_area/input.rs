@@ -233,7 +233,12 @@ impl SelectionModel {
     /// see [`run_direction_at`].
     pub(super) fn end_run_direction(&self, side: HandleSide) -> Option<TextDirection> {
         self.with_end(side, |painter, text, position, _to_root| {
-            run_direction_at(painter, text, position)
+            run_direction_at(
+                text,
+                position,
+                |range| painter.boxes_for_selection(range.start, range.end),
+                painter.text_direction(),
+            )
         })
     }
 

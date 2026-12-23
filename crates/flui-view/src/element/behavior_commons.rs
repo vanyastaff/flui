@@ -134,21 +134,21 @@ pub(crate) fn stamp_sliver_slot(
 /// captures just the immutable build inputs (`&V` / `&V::State` /
 /// `&BuildContext`) — asserted unwind-safe because a user
 /// `build()` is logically pure and a half-finished one leaks no shared
-/// state into `core`. The child reconcile — the id-reconciler the
-/// surrounding `BuildOwner::build_scope` drives once `build_into_views`
-/// has returned — runs strictly *after* this function, so a panic can
-/// never be observed mid-reconcile (which would leave `core` half-mutated).
+/// state into `core`. The children are mounted or matched by the
+/// surrounding `BuildOwner::build_scope` once `build_into_views` has
+/// returned, strictly *after* this function, so a panic of `build` never
+/// meets a half-changed child list.
 ///
 /// # Recovery on a caught panic
 ///
 /// The element does not own a child graph,
 /// so there is no half-built child subtree to tear down here. On a caught
 /// panic this returns the substituted `ErrorView` box; the caller
-/// (`build_into_views`) returns it as the single child view, and the slab
-/// id-reconciler in `build_scope` replaces the prior child element with a
-/// fresh `ErrorElement`. That id-reconcile (type mismatch → remove old +
-/// insert new) is the slab-resident form of a force-from-null rebuild: the
-/// old child is deactivated and the error view mounted fresh.
+/// (`build_into_views`) returns it as the single child view. In a first build
+/// `build_scope` mounts it; on a later one the reconcile replaces the prior
+/// child element with a fresh `ErrorElement` (type mismatch: remove the old
+/// one, insert the new), so the old child is deactivated and the error view
+/// mounted fresh.
 ///
 /// `behavior_name` names what was building (e.g. `"building
 /// StatelessElement"`) for the `FrameworkError` breadcrumb.

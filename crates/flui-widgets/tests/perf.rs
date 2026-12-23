@@ -76,6 +76,9 @@ use flui_widgets::{
     Text, Texture, Viewport,
 };
 
+#[path = "perf/long_field.rs"]
+mod long_field;
+
 #[path = "perf/baseline.rs"]
 mod baseline;
 
@@ -227,9 +230,11 @@ fn counter(report: &FrameReport, name: &str) -> u64 {
 /// was on screen and its chunks are kept (the full one moves only on a frame
 /// with no base on screen), the depth one, which only a reparented boundary
 /// moves, the mount and creation ones, since a reassemble keeps every element
-/// and render object, the hit-test one, since it delivers no input, and the
-/// shaping one, since every paragraph is laid out again from the shape cache.
-/// Removing any other increment site fails here.
+/// and render object, the measuring one, since each row of the list is a repaint
+/// boundary, which a paint serves out of view too (ADR-0490 §6), the hit-test
+/// one, since it delivers no input, and the shaping one, since every paragraph is
+/// laid out again from the shape cache. Removing any other increment site fails
+/// here.
 #[test]
 fn perf_counters_are_live_on_a_full_reassemble() {
     let mut app = mount();
@@ -247,6 +252,7 @@ fn perf_counters_are_live_on_a_full_reassemble() {
                 | "elements_mounted"
                 | "elements_unmounted"
                 | "render_objects_created"
+                | "nodes_measured"
                 | "hit_test_nodes_visited"
                 | "paragraphs_shaped"
         ) {
@@ -965,7 +971,7 @@ fn perf_filtering_3000_memo_rows_rebuilds_none_of_the_rows_that_stay() {
 /// header makes. Every row keeps its element by key and is offered an equal
 /// view, so none is built again (ADR-0412); the column lays its rows out in
 /// their new order, and the paint walks the rows the viewport shows
-/// (ADR-0411).
+/// (ADR-0490).
 #[test]
 fn perf_sorting_3000_equal_rows_builds_none_and_paints_the_ones_in_view() {
     let (report, cost) = edit_frame(Rows::Equal, Edit::Reverse);

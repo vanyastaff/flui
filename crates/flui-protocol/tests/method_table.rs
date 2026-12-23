@@ -164,7 +164,6 @@ fn the_core_set_is_the_thirteen_tools_mcp_lists_by_default() {
     assert_eq!(
         core,
         [
-            "app.launch",
             "audit.screen",
             "element.locate",
             "element.perform_action",
@@ -175,6 +174,7 @@ fn the_core_set_is_the_thirteen_tools_mcp_lists_by_default() {
             "session.close",
             "wait.until",
             "window.list",
+            "window.log",
             "window.screenshot",
             "window.snapshot",
         ],

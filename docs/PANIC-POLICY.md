@@ -2,7 +2,7 @@
 
 > When FLUI code is allowed to panic, what a panic message must say, and how
 > the `clippy::unwrap_used` gate enforces the boundary. Applies to every crate
-> in the workspace. Companion to the error-handling split in `AGENTS.md`
+> in the workspace. Companion to the error-handling split in [rust.md](agents/rust.md)
 > (`thiserror` in libraries, `anyhow` in applications).
 
 ## The rule
@@ -15,7 +15,7 @@ A panic is a **bug report**, never a control-flow mechanism.
 | Internal invariant that the module itself maintains (slab index handed out by this arena, ID minted by this tree, state machine transition guarded upstream) | `expect("BUG: <invariant that was violated>")` |
 | Test code, benches, examples | `unwrap()`/`expect()` freely — a panic *is* the failure report there. |
 | Convenience twin over a fallible form (`get` over `try_get`, `with` over `try_with`, `signal` over `try_signal`) | Allowed when the failure is a **programming error with a stale or misused handle** — the same class as `RefCell::borrow` over `try_borrow` or slice indexing over `get`. The `# Panics` section documents it, the message **names the `try_` form**, and the `try_` form exists with a typed error. Never for caller-triggerable failures that a `Result` should carry. |
-| Compile-time-checkable invariant | Prefer the type system (`NonZeroUsize` IDs, Arity system) over any runtime check. This is the house style — see the ID offset pattern in `AGENTS.md`. |
+| Compile-time-checkable invariant | Prefer the type system (`NonZeroUsize` IDs, Arity system) over any runtime check. See the ID offset rule in [rust.md](agents/rust.md). |
 
 ### The `BUG:` message convention
 

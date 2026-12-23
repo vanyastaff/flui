@@ -277,7 +277,8 @@ pub use sequence::{
 };
 pub use slot_table::{SlotIndex, SlotKey, SlotSet};
 pub use text::{
-    TextDirection, TextScaleProfile, TextSize, TextSizeError, TextSizeRequest, TextSizingIntent,
+    TextDirection, TextEdit, TextScaleProfile, TextSize, TextSizeError, TextSizeRequest,
+    TextSizingIntent,
 };
 pub use ticket::{Ticket, TicketSource};
 pub use tree_error::{PathEntry, TREE_CONTEXT_DEPTH, TreeContext, TreeError};

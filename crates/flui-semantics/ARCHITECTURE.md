@@ -578,7 +578,7 @@ still reads. A platform `SetTextSelection` names run positions, so the owner dec
 both ends must lie in the target field's current runs, else `ActionDecodeError::InvalidTextPosition`,
 and the handler receives a `TextSelection` in bytes of the value. A request on a run goes to its
 field. An agent reads the value, not the runs. `RenderEditable` builds the runs from
-`TextPainter::line_layouts`, cutting a cluster longer than 255 bytes into pieces and a run at 256
+the lines its painter laid out, cutting a cluster longer than 255 bytes into pieces and a run at 256
 characters, with the word starts the caret steps between (`text_boundaries::word_starts`);
 `EditableText` takes a selection or a replacement through its keyboard edit path, on the source
 behind its mask.

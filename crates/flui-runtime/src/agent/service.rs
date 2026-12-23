@@ -2,13 +2,15 @@
 
 use flui_foundation::panic::catch;
 use std::fmt;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use flui_foundation::AtomicIdMint;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::events::{Event, ReloadEvent};
-use flui_protocol::session::AppDescription;
+use flui_protocol::session::{AppDescription, Epoch, RunTag};
 use flui_view::dev_agent::AgentWindow;
 use web_time::Instant;
 
@@ -25,6 +27,8 @@ pub struct Limits {
     /// How long a new conversation has to present its hello.
     pub handshake_timeout: Duration,
     /// How many conversations are served at once; [`Service::accept`] refuses one beyond it.
+    /// The default leaves room for what one development session opens: `flui run` holds two,
+    /// each `flui mcp` two, and `flui drive` and `flui perf` one each.
     pub max_connections: usize,
     /// How many requests one conversation holds: waiting, running, and answered but not yet
     /// transmitted. One beyond it is answered `busy`. At least one is always held.
@@ -39,7 +43,7 @@ impl Default for Limits {
         Self {
             reply_timeout: Duration::from_secs(5),
             handshake_timeout: Duration::from_secs(5),
-            max_connections: 4,
+            max_connections: 16,
             queue: 32,
             subscriptions: 16,
         }
@@ -51,6 +55,12 @@ pub struct ServiceConfig {
     /// The token a driver presents in its hello. Where the launch is read, it is refused
     /// shorter than [`MIN_TOKEN_LEN`](flui_protocol::launch::MIN_TOKEN_LEN) bytes.
     pub token: String,
+    /// The run of the app this service is, drawn as the host starts it.
+    pub epoch: Epoch,
+    /// The run's count under the supervisor that started the app, read from the launch
+    /// ([`RUN_TAG_ENV`](flui_protocol::launch::RUN_TAG_ENV)); [`RunTag::FIRST`] when it names
+    /// none.
+    pub run_tag: RunTag,
     /// What the hello's answer says of the app.
     pub app: AppDescription,
     /// The bounds the service serves within.
@@ -73,6 +83,8 @@ impl fmt::Debug for ServiceConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServiceConfig")
             .field("token", &"<redacted>")
+            .field("epoch", &self.epoch)
+            .field("run_tag", &self.run_tag)
             .field("app", &self.app)
             .field("limits", &self.limits)
             .field("on_driver_gone", &self.on_driver_gone.is_some())
@@ -110,7 +122,7 @@ impl std::error::Error for Refused {}
 /// conversations while the host hands it windows through another.
 #[derive(Clone)]
 pub struct Service {
-    shared: Arc<Shared>,
+    pub(super) shared: Arc<Shared>,
 }
 
 /// The app's driver seat (ADR-0288 §8): one conversation drives the app at a time.
@@ -139,6 +151,11 @@ pub(super) struct Shared {
     /// The application's events, which no window streams.
     pub(super) process_events: ProcessEvents,
     pub(super) token: String,
+    pub(super) epoch: Epoch,
+    pub(super) run_tag: RunTag,
+    /// The numbers of the subscriptions to the app's events, across the conversations: a number
+    /// one conversation printed never names another's.
+    pub(super) app_subscriptions: AtomicIdMint<NonZeroU32>,
     pub(super) limits: Limits,
     pub(super) app: AppDescription,
     on_driver_gone: Option<Box<dyn Fn() + Send + Sync>>,
@@ -210,6 +227,8 @@ impl Service {
     pub fn new(config: ServiceConfig) -> Self {
         let ServiceConfig {
             token,
+            epoch,
+            run_tag,
             app,
             limits,
             on_driver_gone,
@@ -221,6 +240,9 @@ impl Service {
                 registry: Registry::default(),
                 process_events: ProcessEvents::default(),
                 token,
+                epoch,
+                run_tag,
+                app_subscriptions: AtomicIdMint::new(),
                 limits,
                 app,
                 on_driver_gone,

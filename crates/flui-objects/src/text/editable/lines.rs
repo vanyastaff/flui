@@ -6,13 +6,13 @@ use std::ops::{Bound, Range, RangeBounds};
 use flui_foundation::geometry::Offset;
 use flui_foundation::inspect::{ToValue, Value};
 use flui_foundation::panic::FirstPanic;
-use flui_painting::typography::{InlineSpan, TextPosition, TextSpan};
-use flui_painting::{TextMeasurement, TextMeasurementError, TextPainter};
+use flui_painting::typography::TextPosition;
+use flui_painting::{TextMeasurement, TextMeasurementError};
 use flui_rendering::pipeline::LocalRenderInvalidationHandle;
 use flui_rendering::view::{ScrollPosition, ViewportLayout, ViewportOffset};
 use flui_rendering::{RenderResult, RenderUpdateImpact};
 
-use super::RenderEditable;
+use super::{FieldText, RenderEditable};
 use crate::subscription::RenderSubscription;
 
 /// How many lines an editable field shows.
@@ -149,45 +149,39 @@ const ROUNDING: f64 = 1e-2;
 pub(super) struct LinesViewport {
     lines: FieldLines,
     position: ScrollPosition,
-    /// An empty line in the text's root style ([`line_of`]), whose height the
+    /// An empty line in the text's style ([`line_of`]), whose height the
     /// least and the most lines multiply. It keeps its layout between the
     /// field's.
-    line: TextPainter,
+    line: FieldText,
     /// Marks the field for paint when `position` moves, while it is attached.
     listening: Option<RenderSubscription>,
     /// The caret or the text changed since the last layout.
     pub(super) reveal: bool,
 }
 
-/// An empty line in the root style, direction and sizing of `text`.
-fn line_of(text: &TextPainter) -> TextPainter {
-    let mut line = TextPainter::new().with_max_lines(Some(1));
+/// An empty line with the style, direction and sizing of `text`.
+fn line_of(text: &FieldText) -> FieldText {
+    let mut line = FieldText::new(String::new(), text.style().clone(), text.text_direction());
     take_style(&mut line, text);
     line
 }
 
-/// Gives the empty `line` the root style, direction and sizing of `text`. A
-/// line that has them keeps its layout.
-fn take_style(line: &mut TextPainter, text: &TextPainter) {
-    let style = text.text().and_then(InlineSpan::style);
-    if line.text().is_none() || line.text().and_then(InlineSpan::style) != style {
-        let empty = match style.cloned() {
-            Some(style) => TextSpan::styled("", style),
-            None => TextSpan::new(""),
-        };
-        let _ = line.set_text(Some(empty.into()));
-    }
-    line.set_text_direction(text.text_direction());
-    line.set_text_sizing(text.text_sizing().cloned());
-    line.set_font_weight_adjustment(text.font_weight_adjustment());
+/// Gives the empty `line` the style, direction and sizing of `text`. A line that has
+/// them keeps its layout.
+fn take_style(line: &mut FieldText, text: &FieldText) {
+    let _ = line.set("", text.style());
+    let _ = line.set_text_direction(text.text_direction());
+    let _ = line.set_text_sizing(text.text_sizing().cloned());
+    let _ = line.set_font_weight_adjustment(text.font_weight_adjustment());
 }
 
 impl LinesViewport {
-    pub(super) fn new(lines: FieldLines, position: ScrollPosition) -> Self {
+    /// The viewport of a field of `lines` lines that shows `text` through `position`.
+    pub(super) fn new(lines: FieldLines, position: ScrollPosition, text: &FieldText) -> Self {
         Self {
             lines,
             position,
-            line: TextPainter::new().with_max_lines(Some(1)),
+            line: line_of(text),
             listening: None,
             reveal: true,
         }
@@ -254,22 +248,21 @@ impl LinesViewport {
     /// The height of one line of `text`.
     pub(super) fn line_height(
         &mut self,
-        text: &TextPainter,
+        text: &FieldText,
         measurement: &mut TextMeasurement<'_>,
     ) -> Result<f64, TextMeasurementError> {
         take_style(&mut self.line, text);
-        measurement.layout(&mut self.line, 0.0, f64::INFINITY)?;
-        Ok(self.line.height())
+        self.line.layout(measurement, 0.0, f64::INFINITY)?;
+        Ok(self.line.size().height)
     }
 
     /// The height of one line of `text`, for a layout that commits nothing.
     pub(super) fn dry_line_height(
-        text: &TextPainter,
+        text: &FieldText,
         measurement: &mut TextMeasurement<'_>,
     ) -> Result<f64, TextMeasurementError> {
-        Ok(measurement
-            .dry_size(&line_of(text), 0.0, f64::INFINITY)?
-            .height)
+        let line = line_of(text).dry_size(measurement, 0.0, f64::INFINITY)?;
+        Ok(line.height)
     }
 
     /// Publishes a field `extent` tall over text `text` tall and, for a caret
@@ -319,11 +312,11 @@ impl RenderEditable {
     /// caret at a soft wrap follows its affinity. `None` before layout.
     #[must_use]
     pub fn line_range_at(&self, position: TextPosition) -> Option<Range<usize>> {
-        if !self.painter.has_layout() {
+        if !self.text.has_layout() {
             return None;
         }
-        let line = self.painter.line_of(self.clamped(position));
-        self.painter.line_bounds(line).map(|bounds| bounds.text)
+        let line = self.text.line_of(self.clamped(position));
+        self.text.line_bounds(line).map(|bounds| bounds.text)
     }
 
     /// Moves a caret at `from` by `step`, aiming for `x` of the text, or for
@@ -338,12 +331,12 @@ impl RenderEditable {
         step: LineStep,
         x: Option<f64>,
     ) -> Option<LineMove> {
-        if !self.painter.has_layout() {
+        if !self.text.has_layout() {
             return None;
         }
         let from = self.clamped(from);
-        let line = self.painter.line_of(from);
-        let bounds = self.painter.line_bounds(line)?;
+        let line = self.text.line_of(from);
+        let bounds = self.text.line_bounds(line)?;
         let (up, page) = match step {
             LineStep::LineUp => (true, false),
             LineStep::LineDown => (false, false),
@@ -351,7 +344,7 @@ impl RenderEditable {
             LineStep::PageDown => (false, true),
         };
         let neighbour = if up { line.checked_sub(1)? } else { line + 1 };
-        let neighbour = self.painter.line_bounds(neighbour)?;
+        let neighbour = self.text.line_bounds(neighbour)?;
         let mut y = f64::midpoint(neighbour.top, neighbour.bottom);
         if page {
             let height = bounds.bottom - bounds.top;
@@ -367,9 +360,9 @@ impl RenderEditable {
                 y.max(middle + by)
             };
         }
-        let x = x.unwrap_or_else(|| self.painter.offset_for_caret(from).dx);
+        let x = x.unwrap_or_else(|| self.text.offset_for_caret(from).dx);
         Some(LineMove {
-            position: self.painter.position_for_offset(Offset::new(x, y)),
+            position: self.text.position_for_offset(Offset::new(x, y)),
             x,
         })
     }

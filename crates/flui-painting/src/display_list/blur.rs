@@ -39,6 +39,15 @@ impl BlurSigma {
         Self::try_new((radius * 0.577_35 + 0.5).min(f64::from(Self::MAX.0)))
     }
 
+    /// How far past the edge of what it blurs it draws, in logical pixels.
+    #[must_use]
+    pub(crate) fn reach(self) -> f64 {
+        if self == Self::ZERO {
+            return 0.0;
+        }
+        3.0 * f64::from(self.0) + 1.0
+    }
+
     /// The sigma in logical pixels.
     #[must_use]
     pub const fn get(self) -> f32 {

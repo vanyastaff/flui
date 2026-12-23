@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [label_change_large]
-allocated_bytes = 13656
+allocated_bytes = 13704
 allocations = 72
 builds_run = 12
 damage_full = 0
@@ -19,6 +19,7 @@ layers_reused = 0
 layout_passes = 4
 layout_roots = 4
 nodes_laid_out = 12
+nodes_measured = 0
 nodes_painted = 60
 paragraphs_shaped = 4
 reallocations = 0

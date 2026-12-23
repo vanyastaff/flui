@@ -5,11 +5,12 @@
 //! No script can change the browser's font size, so a test changes the
 //! element's own size as the browser would.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_native::testing::app;
 use flui_native::{OwnerPlatform, Platform, WebPlatform};
+use flui_platform::DisplayRevision;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::wasm_bindgen_test;
 
@@ -53,7 +54,7 @@ extern "C" {
 /// application's does.
 struct Reader {
     owner: Rc<RefCell<Option<OwnerPlatform>>>,
-    /// The text scale each turn read.
+    /// The text scale each turn read, but for the turns the displays woke.
     scales: Rc<RefCell<Vec<Option<f64>>>>,
 }
 
@@ -62,6 +63,8 @@ impl Reader {
         let owner = Rc::new(RefCell::new(None::<OwnerPlatform>));
         let scales = Rc::new(RefCell::new(Vec::new()));
         let (installed, turns) = (Rc::clone(&owner), Rc::clone(&scales));
+        // The displays and the text scale the last turn found.
+        let found = Cell::new(None::<(DisplayRevision, Option<f64>)>);
         Box::new(WebPlatform::try_new().expect("a browser platform"))
             .run(app::on_ready(move |capability| {
                 let owner = Rc::clone(&installed);
@@ -70,7 +73,16 @@ impl Reader {
                     let owner = owner.as_ref().expect("the owner is installed");
                     let values = owner.preferences().expect("the browser answers");
                     owner.preferences_delivered(&values);
-                    turns.borrow_mut().push(values.text_scale());
+                    let displays = owner.display_snapshot().expect("the browser answers");
+                    let (revision, scale) = (displays.revision(), values.text_scale());
+                    let last = found.replace(Some((revision, scale)));
+                    // The loop measures the refresh rate from the page's
+                    // frames and wakes the owner with it about half a second
+                    // in: a turn that brought new displays alone is theirs.
+                    if last.is_some_and(|last| last.0 != revision && last.1 == scale) {
+                        return;
+                    }
+                    turns.borrow_mut().push(scale);
                 }));
                 installed.replace(Some(capability));
                 Ok(())

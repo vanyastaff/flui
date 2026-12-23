@@ -9,6 +9,7 @@ use raw_window_handle::{
     RawWindowHandle, WindowHandle, XcbDisplayHandle, XcbWindowHandle,
 };
 
+use super::present_events::PresentEvents;
 use crate::owner::linux::x11::{Doorbell, X11Connection};
 use crate::owner::window_delivery::Retirement;
 
@@ -19,6 +20,9 @@ pub(super) struct X11Surface {
     pub(super) connection: Arc<X11Connection>,
     pub(super) xid: NonZeroU32,
     pub(super) visual: Option<NonZeroU32>,
+    /// Where each present is told of before it is made, where the server says
+    /// when it shows one.
+    pub(super) presents: Option<PresentEvents>,
     pub(super) retirement: Retirement,
 }
 
@@ -82,14 +86,20 @@ fn xcb_display(connection: &X11Connection) -> Result<DisplayHandle<'_>, HandleEr
 
 impl flui_platform::SurfaceTarget for X11Surface {
     /// X11 has no frame callback to arm: a present is paced by the swap
-    /// chain, and this returns at once. The swap chain's completion events go
-    /// to the GPU driver's own connection, so the host learns nothing of when
-    /// the frame is shown.
+    /// chain, and this returns at once. The frame is kept by the number the
+    /// driver gives its present, until the server says when it showed that
+    /// one (`PresentEvents`).
     fn pre_present_notify(
         &self,
-        _: Option<flui_foundation::FrameStamp>,
-        _: flui_platform::SwapChainStatistics,
+        frame: Option<flui_foundation::FrameStamp>,
+        statistics: flui_platform::SwapChainStatistics,
     ) {
+        if self.retirement.is_retired() {
+            return;
+        }
+        if let Some(presents) = &self.presents {
+            presents.presenting(frame, statistics);
+        }
     }
 
     /// Records the keep and changes nothing else: a window still open keeps

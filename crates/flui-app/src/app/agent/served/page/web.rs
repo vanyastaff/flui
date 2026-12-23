@@ -13,7 +13,7 @@ use flui_native::page_export::{
 };
 use flui_protocol::events::ReloadEvent;
 use flui_protocol::framing::MAX_LINE;
-use flui_protocol::session::AppDescription;
+use flui_protocol::session::{AppDescription, Epoch};
 use flui_runtime::agent::{Service, ServiceConfig};
 use flui_view::dev_agent::AgentWindow;
 use web_time::Instant;
@@ -79,6 +79,7 @@ impl Drop for Running {
 /// Define the global `launch` names and start accepting the connections its scripts open.
 pub(in super::super) fn listen(
     launch: &Launch,
+    epoch: Epoch,
     app: AppDescription,
     disconnect: Option<Arc<Disconnect>>,
     records_native: bool,
@@ -89,6 +90,8 @@ pub(in super::super) fn listen(
         records_native,
         serves_window_screenshot: true,
         token: launch.token.clone(),
+        epoch,
+        run_tag: launch.run_tag,
         app,
         limits: launch.limits,
         on_driver_gone,

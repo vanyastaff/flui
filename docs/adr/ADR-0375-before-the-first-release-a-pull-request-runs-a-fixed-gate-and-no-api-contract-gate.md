@@ -19,8 +19,11 @@
   [ADR-0396](ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md)
   for the Consequences only for a perf count: no pull request or push to `main` runs the perf
   scenarios, and `perf.yml` holds the baseline files on request; `perf-gates` leaves `FULL_JOBS`.
+  [ADR-0493](ADR-0493-a-merge-runs-the-pull-requests-gate-and-the-full-lane-reads-main-on-a-schedule.md)
+  for §1 only for when main runs the full lane: on a schedule, not on a push.
 - **Related:** [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   (the source gates, removed by the same reasoning).
+- **Revised:** 2026-12-23 (which pull requests a reader checks against the API rules; the decision stands)
 
 ## Context and problem statement
 
@@ -74,8 +77,8 @@ run by main, the merge queue and a manual run. `feature-scope` is removed; main'
 `public-api` or `api-contracts` job, and the repository no `api/flui.txt`, no
 `[package.metadata.flui.api-closure]` table and no `tools/xtask/allowlists/`. `cargo xtask
 expectations` no longer counts an API snapshot or an allowlist. The rules those gates held stay
-written where they were decided (ADR-0089 §2 and §6, ADR-0151 §8, ADR-0323 §2 and §3); the
-readers of "Before a merge" check a change against them.
+written where they were decided (ADR-0089 §2 and §6, ADR-0151 §8, ADR-0323 §2 and §3); a change to a
+public API gets a reader per lens (AGENTS.md, "Before a merge"), who check it against them.
 
 ### Consequences
 

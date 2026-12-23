@@ -9,6 +9,7 @@ use flui_foundation::geometry::{Offset, Rect};
 
 use super::built_once;
 use super::decoration::Drawn;
+use super::footprint::Footprint;
 use crate::canvas::Canvas;
 use crate::display_list::{BlurSigma, ShapedParagraph};
 use crate::paint::Paint;
@@ -101,7 +102,13 @@ impl SpanDecor {
     pub(super) fn of<'a>(
         styles: impl ExactSizeIterator<Item = Option<&'a TextStyle>> + Clone,
     ) -> Option<Box<Self>> {
-        let paints = styles.map(|style| style.map_or_default(SpanPaint::of));
+        Self::of_paints(styles.map(|style| style.map_or_default(SpanPaint::of)))
+    }
+
+    /// [`of`](Self::of) for spans whose paint is read already.
+    pub(super) fn of_paints<'a>(
+        paints: impl ExactSizeIterator<Item = SpanPaint<'a>> + Clone,
+    ) -> Option<Box<Self>> {
         // Most paragraphs paint their glyphs alone: they ask the heap for
         // nothing here.
         if !paints.clone().any(|paint| paints_beside_glyphs(&paint)) {
@@ -170,53 +177,104 @@ impl SpanDecor {
         }))
     }
 
-    /// Records the span backgrounds, then each shadow in list order, for a
-    /// paragraph laid out as `layout` with its top-left at `offset`.
-    ///
-    /// A shadow is skipped when it is transparent or its blur radius is not
-    /// finite; [`Canvas::draw_paragraph_shadow`] refuses one whose offset
-    /// sum is not finite.
-    pub(super) fn paint_backgrounds_and_shadows(
+    /// Records the span backgrounds of a paragraph laid out as `layout` with
+    /// its top-left at `offset`.
+    pub(super) fn paint_backgrounds(
         &self,
         canvas: &mut Canvas,
         layout: &ParagraphLayout,
         offset: Offset<f64>,
     ) {
-        if self.backgrounds.iter().any(Option::is_some) {
-            let cache = self.cache.get_or_init(Box::default);
-            let rects = cache.backgrounds.get_or_init(|| {
-                let fill = |span: usize| self.backgrounds.get(span).copied().flatten();
-                layout.backgrounds(&fill).into_boxed_slice()
-            });
-            for &(rect, color) in rects {
-                canvas.draw_rect(rect.translate_offset(offset), &Paint::fill(color));
-            }
+        if !self.backgrounds.iter().any(Option::is_some) {
+            return;
         }
+        let cache = self.cache.get_or_init(Box::default);
+        let rects = cache.backgrounds.get_or_init(|| {
+            let fill = |span: usize| self.backgrounds.get(span).copied().flatten();
+            layout.backgrounds(&fill).into_boxed_slice()
+        });
+        for &(rect, color) in rects {
+            canvas.draw_rect(rect.translate_offset(offset), &Paint::fill(color));
+        }
+    }
+
+    /// Records each shadow the spans cast, in list order, for a paragraph laid
+    /// out as `layout` with its top-left at `offset`.
+    pub(super) fn paint_shadows(
+        &self,
+        canvas: &mut Canvas,
+        layout: &ParagraphLayout,
+        offset: Offset<f64>,
+    ) {
         for Casting {
             list,
             casters,
             cached_silhouette,
         } in &self.shadows
         {
-            let Some(silhouette) = built_once(cached_silhouette, || {
-                let casts = |span: usize| casters.binary_search(&span).is_ok();
-                layout.silhouette(&casts).map(Arc::new)
-            })
-            .as_ref() else {
-                continue;
+            let silhouette = || {
+                built_once(cached_silhouette, || {
+                    let casts = |span: usize| casters.binary_search(&span).is_ok();
+                    layout.silhouette(&casts).map(Arc::new)
+                })
             };
             for shadow in list {
-                if shadow.color.is_transparent() {
-                    continue;
-                }
-                let Some(sigma) = BlurSigma::from_blur_radius(shadow.blur_radius) else {
-                    continue;
-                };
-                let at = Offset::new(offset.dx + shadow.offset.dx, offset.dy + shadow.offset.dy);
-                canvas.draw_paragraph_shadow(silhouette, at, shadow.color, sigma);
+                // Of every glyph: which ones the spans cast, if any, is known once their
+                // silhouette is built.
+                paint_shadow(
+                    canvas,
+                    || Footprint::of(layout),
+                    || silhouette().clone(),
+                    offset,
+                    shadow,
+                );
             }
         }
     }
+}
+
+/// Records `shadow` as the glyphs `cast` collects cast it, if it collects any: glyphs of a text
+/// that reaches `footprint` and has its top-left at `offset`.
+///
+/// It is skipped when it [draws nothing](drawn_blur);
+/// [`Canvas::draw_paragraph_shadow`] refuses one whose offset sum is not finite. A canvas that
+/// only measures collects no glyph.
+pub(super) fn paint_shadow(
+    canvas: &mut Canvas,
+    footprint: impl FnOnce() -> Footprint,
+    cast: impl FnOnce() -> Option<Arc<ShapedParagraph>>,
+    offset: Offset<f64>,
+    shadow: &Shadow,
+) {
+    let Some(sigma) = drawn_blur(shadow) else {
+        return;
+    };
+    let at = Offset::new(offset.dx + shadow.offset.dx, offset.dy + shadow.offset.dy);
+    canvas.draw_or_measure_in_doubt(
+        || footprint().shadow_at(at, sigma),
+        |canvas| {
+            if let Some(paragraph) = cast() {
+                canvas.draw_paragraph_shadow(&paragraph, at, shadow.color, sigma);
+            }
+        },
+    );
+}
+
+/// How far above or below the glyphs that cast it [`paint_shadow`] draws `shadow`:
+/// nowhere, where it draws nothing.
+pub(super) fn shadow_reach(shadow: &Shadow) -> f64 {
+    drawn_blur(shadow)
+        .filter(|_| shadow.offset.dy.is_finite())
+        .map_or(0.0, |sigma| shadow.offset.dy.abs() + sigma.reach())
+}
+
+/// The blur `shadow` is drawn with; `None` where it is transparent or the radius is
+/// not finite, and nothing of it is drawn.
+fn drawn_blur(shadow: &Shadow) -> Option<BlurSigma> {
+    if shadow.color.is_transparent() {
+        return None;
+    }
+    BlurSigma::from_blur_radius(shadow.blur_radius)
 }
 
 /// Whether a span painted as `paint` fills a background, casts a shadow or

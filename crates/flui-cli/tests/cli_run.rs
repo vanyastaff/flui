@@ -460,6 +460,8 @@ fn a_restart_replaces_the_running_build_only_with_one_that_succeeded() {
 fn serve_agent() {
     use std::io::{BufRead as _, Write as _};
     let Ok(path) = std::env::var("FLUI_AGENT_ENDPOINT") else { return };
+    let tag = std::env::var("FLUI_AGENT_RUN_TAG").expect("a run under an agent is counted");
+    println!("RUN_TAG {tag}");
     // The build it replaced left its socket behind.
     let _ = std::fs::remove_file(&path);
     let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind the endpoint");
@@ -470,7 +472,7 @@ fn serve_agent() {
             if lines.next().is_none() {
                 continue;
             }
-            let _ = writeln!(out, "{{\"hello\":{{\"protocol\":\"PROTOCOL\"}}}}");
+            let _ = writeln!(out, "{{\"hello\":{{\"protocol\":\"PROTOCOL\",\"epoch\":\"0000001\",\"run_tag\":\"{tag}\"}}}}");
             for line in lines {
                 let id = line
                     .split("\"id\":")
@@ -600,6 +602,10 @@ fn serve_agent() {
             Duration::from_secs(60),
         );
     }
+    assert!(
+        seen.iter().any(says("RUN_TAG 1")),
+        "the first build is the session's first run: {seen:?}"
+    );
     // The run opened its session only to report its builds: `flui mcp` finds no app through
     // it, and a session file a `flui run --agent` wrote would be left alone.
     assert!(
@@ -671,6 +677,10 @@ fn serve_agent() {
         names(&seen[mark..]),
         ["run.app.stop", "run.app.start"],
         "the fixed build replaced the previous one: {seen:?}"
+    );
+    assert!(
+        seen[mark..].iter().any(says("RUN_TAG 2")),
+        "a build that failed starts nothing, so its successor is the second run: {seen:?}"
     );
     // The success clears the failure: shown to the build it replaced or, once that one is
     // stopped, to its successor.

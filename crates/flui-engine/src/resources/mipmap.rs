@@ -63,6 +63,18 @@ impl GpuMipmapGenerator {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) const PIPELINES: u32 = 1;
 
+    /// A generator with this one's `Rgba8Unorm` pipeline that builds the others itself, through
+    /// `source`: a clone shares them.
+    #[cfg(test)]
+    pub(crate) fn copied_through(&self, source: &PipelineSource) -> Self {
+        Self {
+            wide: Arc::new(OnceLock::new()),
+            single: Arc::new(OnceLock::new()),
+            source: source.clone(),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn new(gpu: PipelineDevice<'_>) -> Self {
         let device = gpu.device();
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -238,5 +250,51 @@ impl GpuMipmapGenerator {
             pass.set_bind_group(0, &bg, &[]);
             pass.draw(0..3, 0..1);
         }
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+    use crate::{device::encoder::FrameEncoder, tests::support::noop_device_and_queue};
+
+    /// A generator copied for another painter holds the `Rgba8Unorm` pipeline and builds the
+    /// other two itself, through the source it was given; the one it was copied from holds
+    /// neither.
+    ///
+    /// Red-check: clone the `wide` or the `single` cell, or the source, in `copied_through`.
+    #[test]
+    fn a_copied_generator_builds_its_later_pipelines_through_its_own_source() {
+        // An encoder asks the device for its queue, which lives as long as this handle.
+        let (device, _queue) = noop_device_and_queue();
+        let (theirs, own) = (PipelineSource::default(), PipelineSource::default());
+        let first = GpuMipmapGenerator::new(theirs.ahead(&device));
+        let copy = first.copied_through(&own);
+        assert_eq!(own.modules().created(), 0, "the first pipeline is copied");
+
+        let mut encoder = FrameEncoder::new(&device, None);
+        for format in [WIDE_IMAGE_TEXTURE_FORMAT, wgpu::TextureFormat::R8Unorm] {
+            let image = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 2,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            copy.encode(&device, &mut encoder, &image, 2);
+        }
+        assert!(copy.wide.get().is_some() && copy.single.get().is_some());
+        assert!(first.wide.get().is_none() && first.single.get().is_none());
+        assert_eq!(own.modules().created(), 1, "one module for both");
+        assert_eq!(theirs.modules().created(), 1, "and none for the first");
     }
 }

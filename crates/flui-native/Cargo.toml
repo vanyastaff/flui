@@ -436,6 +436,10 @@ x11rb = { workspace = true, optional = true, features = [
     "cursor",
     # The XSync counters a window answers a synchronised resize on.
     "sync",
+    # When the server shows each present of a window (`window::linux::x11::presented`);
+    # x11rb 0.14 names `dri3` in that module and does not turn it on with it.
+    "present",
+    "dri3",
 ] }
 # libxkbcommon and libxkbcommon-x11, loaded at run time:
 # the keymap, the keyboard state and compose, which both Linux hosts read
@@ -870,9 +874,10 @@ libtest-mimic.workspace = true
 # The X11 host's input tests press keys and buttons and move the pointer on
 # their own X server through XTest, as a user's devices do; `wayland_input`
 # drives a Weston's X11 backend the same way. `sync`: the window tests read a
-# window's resize counters as a window manager does.
+# window's resize counters as a window manager does. `present`: they show a window's
+# presents as a GPU driver does.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-x11rb = { workspace = true, features = ["xtest", "sync"] }
+x11rb = { workspace = true, features = ["xtest", "sync", "present", "dri3"] }
 # The stand-in D-Bus services the logind and portal tests serve.
 zbus = { workspace = true, features = ["service"] }
 # The AT-SPI client `linux_atspi` reads a window's tree with: the proxies

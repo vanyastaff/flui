@@ -377,7 +377,9 @@ this one path (ADR-0151 §9).
   hands the surface target what it read before each present
   (`SwapChainStatistics::Dxgi(DxgiStatistics)`: the presents made so far,
   which number the next, and `DxgiShown`, in the platform's own units), and
-  the host rebases it; a presenter that reads nothing passes
+  the host rebases it. Where the swap chain tells nothing it hands over the count of
+  the presents alone (`SwapChainStatistics::Presents`), which the X11 host matches
+  the server's completions by; a presenter that reads nothing passes
   `SwapChainStatistics::None`.
 - **A frame request says when the platform discarded what the window
   showed.** `FrameRequest::content_lost` is set by a host whose server keeps

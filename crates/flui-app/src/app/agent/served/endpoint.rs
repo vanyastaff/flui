@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::events::ReloadEvent;
-use flui_protocol::session::AppDescription;
+use flui_protocol::session::{AppDescription, Epoch};
 use flui_runtime::agent::{Refused, Service, ServiceConfig};
 use flui_view::dev_agent::AgentWindow;
 use interprocess::local_socket::traits::Listener as _;
@@ -180,6 +180,7 @@ impl Drop for Running {
 /// layer when `records_native`.
 pub(super) fn listen(
     launch: &Launch,
+    epoch: Epoch,
     app: AppDescription,
     disconnect: Option<Arc<Disconnect>>,
     records_native: bool,
@@ -191,6 +192,8 @@ pub(super) fn listen(
         records_native,
         serves_window_screenshot: true,
         token: launch.token.clone(),
+        epoch,
+        run_tag: launch.run_tag,
         app,
         limits: launch.limits,
         on_driver_gone,

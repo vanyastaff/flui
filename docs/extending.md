@@ -1,7 +1,7 @@
 # Extending FLUI
 
-What adding each kind of thing takes. The rules behind the rows are in
-[AGENTS.md](../AGENTS.md) ("What the compiler and gates enforce", "Definition of Done").
+What adding each kind of thing takes. The rules behind the rows are in the area files under
+[docs/agents/](agents/) and in [AGENTS.md](../AGENTS.md) ("Definition of Done").
 
 | Adding | What it takes |
 |--------|---------------|

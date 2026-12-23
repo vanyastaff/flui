@@ -4,6 +4,7 @@
 //! selection by a layer link the paragraph holding that end publishes.
 
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::{Rc, Weak};
 
 use flui_foundation::Listenable;
@@ -16,8 +17,8 @@ use flui_layer::{LayerLink, LeaderClip};
 use flui_objects::RenderFollowerLayer;
 use flui_painting::Alignment;
 use flui_painting::styling::{BoxDecoration, Color};
-use flui_painting::typography::{TextAffinity, TextPosition};
-use flui_painting::{BoxShape, TextPainter, text_boundaries};
+use flui_painting::typography::{TextAffinity, TextBox, TextPosition};
+use flui_painting::{BoxShape, text_boundaries};
 use flui_platform::HapticFeedback;
 use flui_platform::haptics::{HapticRequest, HapticTiming};
 use flui_rendering::pipeline::LeaderWatch;
@@ -62,15 +63,16 @@ pub struct HandleInfo {
     pub line_height: f64,
 }
 
-/// The direction of the run an end at `position` of `text`, laid out by
-/// `painter`, sits in: the grapheme after it for a downstream end (a
-/// selection's start, a caret), the one before it for an upstream end (a
-/// selection's end). Where that grapheme paints no box, a hard break or
-/// text past the kept lines, the paragraph's own direction, if it has one.
+/// The direction of the run an end at `position` of `text` sits in, where `boxes`
+/// answers with the boxes a range of it is painted in: the grapheme after it for a
+/// downstream end (a selection's start, a caret), the one before it for an upstream
+/// end (a selection's end). Where that grapheme paints no box, a hard break or
+/// text past the kept lines, the paragraph's own direction, `base`, if it has one.
 pub(crate) fn run_direction_at(
-    painter: &TextPainter,
     text: &str,
     position: TextPosition,
+    boxes: impl FnOnce(Range<usize>) -> Vec<TextBox>,
+    base: Option<TextDirection>,
 ) -> Option<TextDirection> {
     let byte = position.offset.min(text.len());
     let (start, end) = match position.affinity {
@@ -80,11 +82,10 @@ pub(crate) fn run_direction_at(
         ),
         TextAffinity::Downstream => (byte, text_boundaries::next_grapheme_boundary(text, byte)),
     };
-    painter
-        .boxes_for_selection(start, end)
+    boxes(start..end)
         .first()
         .map(|text_box| text_box.direction)
-        .or_else(|| painter.text_direction())
+        .or(base)
 }
 
 /// Builds the touch handles of a [`SelectionArea`](super::SelectionArea).
