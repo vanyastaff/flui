@@ -479,6 +479,14 @@ fn text_rewrap_contract() {
                 tr::a_line_past_the_limit_widens_nothing,
             ),
             (
+                "a_least_width_moves_the_size_where_no_line_moves",
+                tr::a_least_width_moves_the_size_where_no_line_moves,
+            ),
+            (
+                "a_dry_measure_answers_as_a_layout_does",
+                tr::a_dry_measure_answers_as_a_layout_does,
+            ),
+            (
                 "a_recoloured_layout_broken_again_paints_its_new_colours",
                 tr::a_recoloured_layout_broken_again_paints_its_new_colours,
             ),
@@ -1133,6 +1141,10 @@ fn damage_extent_contract() {
             (
                 "a_mark_off_the_baseline_takes_the_ink_with_it",
                 damage_extent::a_mark_off_the_baseline_takes_the_ink_with_it,
+            ),
+            (
+                "an_ink_box_is_the_faces_bounds_about_the_pens",
+                damage_extent::an_ink_box_is_the_faces_bounds_about_the_pens,
             ),
             (
                 "stroke_and_shadow_extents_cover_their_outsets",

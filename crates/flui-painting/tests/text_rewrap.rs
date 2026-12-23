@@ -10,7 +10,10 @@ use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_painting::styling::{Color, Shadow};
 use flui_painting::testing::{text_context_rebreaks, text_context_shapings};
 use flui_painting::typography::{InlineSpan, TextAlign, TextSpan, TextStyle};
-use flui_painting::{Canvas, DrawOp, FontCollection, ShapedParagraph, TextContext, TextPainter};
+use flui_painting::{
+    Canvas, DrawOp, FontCollection, Invalidation, ShapedParagraph, TextContext, TextLayoutError,
+    TextMeasurement, TextMeasurementError, TextPainter, TextSizing,
+};
 use proptest::collection::vec;
 use proptest::prelude::{ProptestConfig, any, prop_assert_eq};
 use proptest::sample::select;
@@ -574,6 +577,67 @@ pub(crate) fn a_width_that_moves_no_line_keeps_the_painting() {
     assert!((x(&moved) - x(&first) - 5.0).abs() < 0.01, "half of 10 px");
 }
 
+/// The least width is part of what a paragraph was laid out at: one that moves no
+/// line still moves its size, there and back, whichever width moved beside it.
+pub(crate) fn a_least_width_moves_the_size_where_no_line_moves() {
+    let mut ctx = TextContext::new(&fonts());
+    let mut label = painter(TextSpan::new("A label"));
+    label.layout(&mut ctx, 0.0, WIDE).expect("lays out");
+    let own = label.width();
+    let breakings = text_context_rebreaks(&ctx);
+    for (least, most) in [
+        (100.0, WIDE),
+        (200.0, WIDE),
+        (100.0, WIDE),
+        (0.0, WIDE),
+        (100.0, WIDE + 10.0),
+        (0.0, WIDE + 10.0),
+    ] {
+        label.layout(&mut ctx, least, most).expect("lays out");
+        assert_eq!(
+            label.width(),
+            f64::max(own, least),
+            "from {least} to {most}"
+        );
+    }
+    assert_eq!(text_context_rebreaks(&ctx), breakings, "no line was asked");
+}
+
+/// A measure that keeps nothing wraps where a layout does, and either refuses a
+/// spacing no `f32` holds with an error.
+pub(crate) fn a_dry_measure_answers_as_a_layout_does() {
+    let mut ctx = TextContext::new(&fonts());
+    let sizing = TextSizing::fixed();
+    let mut text = painter(TextSpan::new(PROSE));
+    let mut heights = Vec::new();
+    for width in [NARROW, 180.0, WIDE] {
+        let dry = TextMeasurement::new(&mut ctx, &sizing)
+            .dry_size(&text, 0.0, width)
+            .expect("measures");
+        text.layout(&mut ctx, 0.0, width).expect("lays out");
+        assert_eq!(dry, text.size(), "at {width}");
+        heights.push(text.height());
+    }
+    heights.dedup();
+    assert_eq!(heights.len(), 3, "each width wraps elsewhere: {heights:?}");
+
+    let spaced = TextStyle::new().with_letter_spacing(f64::MAX);
+    let mut refused = painter(TextSpan::styled("A label", spaced));
+    let dry = TextMeasurement::new(&mut ctx, &sizing).dry_size(&refused, 0.0, WIDE);
+    let laid_out = refused.layout(&mut ctx, 0.0, WIDE);
+    for refusal in [dry.map(drop), laid_out] {
+        assert!(
+            matches!(
+                refusal,
+                Err(TextMeasurementError::Layout(
+                    TextLayoutError::InvalidSpacing { .. }
+                ))
+            ),
+            "{refusal:?}"
+        );
+    }
+}
+
 /// A line past the limit is not painted, so it widens neither the paragraph
 /// nor what it is painted as.
 pub(crate) fn a_line_past_the_limit_widens_nothing() {
@@ -739,6 +803,9 @@ pub(crate) fn a_recolour_before_the_first_drawing_is_drawn() {
         let tail = (tail != root).then_some(tail);
         assert_eq!(runs(&painter), [None, tail], "{name} colour changed");
     }
+    let mut unseen = painter(colored(red, red));
+    let owed = unseen.set_text(Some(colored(blue, blue).into()));
+    assert_eq!(owed, Invalidation::Paint, "a colour owes no layout");
 }
 
 /// Roboto under the family name `Rebato`, whose Latin letters are glyphs past

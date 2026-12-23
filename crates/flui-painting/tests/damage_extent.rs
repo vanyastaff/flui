@@ -107,6 +107,65 @@ pub(crate) fn a_mark_off_the_baseline_takes_the_ink_with_it() {
     );
 }
 
+/// A glyph's ink box is its face's bounds about its pen: it grows with the size of
+/// the text and the constant margin does not, a leaning face reaches as far again on
+/// either side, and a second glyph moves the right edge by the first one's advance.
+pub(crate) fn an_ink_box_is_the_faces_bounds_about_the_pens() {
+    use flui_foundation::TextDirection;
+    use flui_painting::typography::{FontStyle, TextBaseline, TextSpan, TextStyle};
+    use flui_painting::{FontCollection, TextContext, TextPainter};
+
+    let mut ctx = TextContext::new(&FontCollection::new());
+    // The box, its top and bottom told from the baseline.
+    let mut ink = |text: &str, style: TextStyle| {
+        let mut painter = TextPainter::new()
+            .with_text(TextSpan::styled(text, style))
+            .with_text_direction(TextDirection::Ltr);
+        painter
+            .layout(&mut ctx, 0.0, f64::INFINITY)
+            .expect("lays out");
+        let baseline = painter.compute_distance_to_actual_baseline(TextBaseline::Alphabetic);
+        let ink = flui_painting::testing::record(|canvas| {
+            painter.paint(canvas, flui_foundation::geometry::Offset::ZERO);
+        })
+        .iter()
+        .find_map(|command| match &command.op {
+            DrawOp::Paragraph { paragraph, .. } => paragraph.ink_bounds(),
+            _ => None,
+        })
+        .expect("Roboto states its bounds");
+        let sides = [
+            -ink.min.x,
+            baseline - ink.min.y,
+            ink.max.x,
+            ink.max.y - baseline,
+        ];
+        (sides, painter.width())
+    };
+    let sized = |size| TextStyle::new().with_font_size(size);
+    let near = |was: f64, is: f64| (was - is).abs() < 0.05;
+
+    let (small, advance) = ink("n", sized(40.0));
+    let (large, _) = ink("n", sized(80.0));
+    for (small, large) in small.into_iter().zip(large) {
+        let margin = 2.0 * small - large;
+        assert!(near(margin, 2.0), "{small} at 40 px, {large} at 80 px");
+        assert!(small > 2.0 + 0.05 * 40.0, "the face has bounds: {small}");
+    }
+
+    let (two, _) = ink("nn", sized(40.0));
+    assert!(near(two[2], small[2] + advance), "{two:?}, {small:?}");
+    assert!(near(two[0], small[0]), "{two:?}, {small:?}");
+
+    let (leaning, _) = ink("n", sized(40.0).with_font_style(FontStyle::Italic));
+    let lean = leaning[0] - small[0];
+    assert!(
+        lean > 1.0,
+        "a synthetic oblique leans: {leaning:?}, {small:?}"
+    );
+    assert!(near(leaning[2], small[2] + lean), "{leaning:?}, {small:?}");
+}
+
 /// Every glyph bitmap the rasterizer produces for a paragraph lies inside
 /// the list's damage extent, however far the ink reaches past the laid-out
 /// box: under a line height a third of the font size, the glyphs' ascenders
