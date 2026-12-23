@@ -41,6 +41,7 @@ mod derive_hygiene;
 mod derived_equality;
 #[path = "derived_key.rs"]
 mod derived_key;
+mod failed_inserts;
 #[path = "finalize_rebuild.rs"]
 mod finalize_rebuild;
 mod first_build;
@@ -148,6 +149,7 @@ fn dense_and_production_reconcile_matrix() {
             ("dense_update_containment::phase_five_a_shifted_suffix_update_panic_uses_final_slot", dense_update_containment::phase_five_a_shifted_suffix_update_panic_uses_final_slot as fn()),
             ("lazy_keyed_residents::evicting_keyed_residents_copies_no_key", lazy_keyed_residents::evicting_keyed_residents_copies_no_key as fn()),
             ("lazy_keyed_residents::keyed_lazy_items_mount_update_and_move_without_copying_a_key", lazy_keyed_residents::keyed_lazy_items_mount_update_and_move_without_copying_a_key as fn()),
+            ("lazy_update_containment::lazy_error_view_that_fails_too_leaves_its_index_to_the_item", lazy_update_containment::lazy_error_view_that_fails_too_leaves_its_index_to_the_item as fn()),
             ("lazy_update_containment::lazy_render_update_panic_substitutes_at_its_logical_index", lazy_update_containment::lazy_render_update_panic_substitutes_at_its_logical_index as fn()),
             #[cfg(feature = "testing")]
             ("production_reconcile_emits::object_keys_follow_retained_allocations_through_reorder", production_reconcile_emits::object_keys_follow_retained_allocations_through_reorder as fn()),

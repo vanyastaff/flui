@@ -197,9 +197,6 @@ impl BuildOwner {
             .map(|element| element.id);
         for id in unfinished.chain(path.building) {
             tree.mark_needs_build(id);
-            // A child whose mount failed after it attached is in no child list: the reorder takes
-            // its render object off the render parent.
-            tree.mark_render_reorder_needed_for(id);
             let Some(depth) = tree.get(id).map(crate::tree::ElementNode::depth) else {
                 continue;
             };

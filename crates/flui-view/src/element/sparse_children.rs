@@ -27,6 +27,7 @@ use crate::tree::ElementNode;
 use crate::tree::ElementTree;
 use crate::tree::ProvisionalOrder;
 use crate::tree::SubtreeRemoval;
+use crate::tree::contain_cleanup;
 use crate::view::View;
 use crate::view::recovery_view_for;
 
@@ -103,10 +104,10 @@ impl SparseChildren {
         child
     }
 
-    /// Drop the bookkeeping for `child` without touching the tree — the
-    /// child was grafted to another parent by a `GlobalKey` retake and is
-    /// no longer this sliver's to evict or refresh. Returns the logical
-    /// index it held, if it was resident.
+    /// Drop the bookkeeping for `child` without touching the tree: a
+    /// `GlobalKey` retake grafted it to another parent, or it failed and is
+    /// about to leave, and it is no longer this sliver's to evict or refresh.
+    /// Returns the logical index it held, if it was resident.
     pub(crate) fn forget(&mut self, child: ElementId) -> Option<usize> {
         let index = self
             .by_logical_index
@@ -116,34 +117,20 @@ impl SparseChildren {
         tracing::trace!(
             logical_index = index,
             ?child,
-            "SparseChildren forgot a grafted child"
+            "SparseChildren forgot a child"
         );
         Some(index)
     }
 
-    /// Re-point `logical_index` from `failed` to `replacement`, the error child
-    /// [`replace_failed_resident`] mounted in its place. Bookkeeping only: the
+    /// Record `child`, which [`replace_failed_resident`] mounted in the place
+    /// of a failed one, at the vacant `logical_index`. Bookkeeping only: the
     /// tree edit is the caller's.
-    ///
-    /// # Panics
-    ///
-    /// Panics with a `BUG:` invariant failure if `logical_index` does not hold
-    /// `failed`.
-    pub(crate) fn replace_resident(
-        &mut self,
-        logical_index: usize,
-        failed: ElementId,
-        replacement: ElementId,
-    ) {
-        let resident = self
-            .by_logical_index
-            .get_mut(&logical_index)
-            .expect("BUG: a replaced lazy resident must hold its logical index");
-        assert!(
-            *resident == failed,
-            "BUG: a replaced lazy resident's index must still name the failed child"
+    pub(crate) fn seat(&mut self, logical_index: usize, child: ElementId) {
+        let vacated = self.by_logical_index.insert(logical_index, child);
+        debug_assert!(
+            vacated.is_none(),
+            "BUG: a lazy index is vacant before a child takes it"
         );
-        *resident = replacement;
     }
 
     /// Evict the child at `logical_index`, unmounting its element subtree (and
@@ -155,7 +142,9 @@ impl SparseChildren {
         tree: &mut ElementTree,
         owner: &mut ElementOwner<'_>,
     ) -> bool {
-        let Some(child) = self.by_logical_index.get(&logical_index).copied() else {
+        // Out of the map first: a destructor that panics while the subtree
+        // leaves must not leave the id of a freed element behind.
+        let Some(child) = self.by_logical_index.remove(&logical_index) else {
             return false;
         };
         // Use `remove_subtree` so the child's entire descendant subtree is
@@ -163,7 +152,6 @@ impl SparseChildren {
         // and leaks every descendant (e.g. the Padding and Text inside a
         // Container child stay as orphaned slab entries and dangling render nodes).
         tree.remove_subtree(child, owner, SubtreeRemoval::DeactivateKeyed);
-        self.by_logical_index.remove(&logical_index);
         tracing::trace!(logical_index, ?child, "SparseChildren evicted lazy child");
         true
     }
@@ -730,14 +718,14 @@ fn update_or_replace_resident(
 /// host never has (its `child_ids` stay empty).
 ///
 /// Validation completes before mutation: the host is live with a registered
-/// manager, and `failed` is the resident at `logical_index`. The failed
-/// subtree is then finalized, the replacement mounted, the map re-pointed, the
-/// replacement's render frontier stamped with its slot, the host marked for
-/// layout and the replacement scheduled for its initial build.
+/// manager, and `failed` is the resident at `logical_index`. The index is then
+/// vacated and the host marked for layout, the failed subtree finalized, the
+/// replacement mounted, seated at the index and stamped with it, and scheduled
+/// for its initial build.
 ///
-/// A panic while mounting the replacement propagates after `failed` was
-/// removed and before the map is re-pointed: fatal, with no rollback, where
-/// the dense primitive leaves its slot empty for the parent's next build.
+/// A destructor of the failed subtree that panics is contained, as in the
+/// dense primitive. A panic while mounting the replacement propagates with the
+/// index vacant, so the layout the host waits for asks for the item again.
 ///
 /// # Panics
 ///
@@ -780,14 +768,15 @@ pub(crate) fn replace_failed_resident(
         "BUG: a failed lazy resident must be resident at its logical index",
     );
 
+    manager.borrow_mut().forget_child(failed);
+    pipeline.with_mut(|pipeline_owner| pipeline_owner.mark_needs_layout(render_id));
     owner.forget_global_key_reservation(host, failed);
-    tree.remove_subtree(failed, owner, SubtreeRemoval::Finalize);
+    contain_cleanup(|| tree.remove_subtree(failed, owner, SubtreeRemoval::Finalize));
     let replacement = tree.insert(view, host, logical_index, owner);
     manager
         .borrow_mut()
-        .replace_resident(logical_index, failed, replacement);
+        .seat_resident(logical_index, replacement);
     stamp_logical_index(tree, &pipeline, host, replacement, logical_index);
-    pipeline.with_mut(|pipeline_owner| pipeline_owner.mark_needs_layout(render_id));
     owner.schedule_build_for(
         replacement,
         host_depth + 1,

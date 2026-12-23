@@ -21,6 +21,11 @@
 - **`flui-view`**: a parent that lost a child to a `GlobalKey` elsewhere matches its remaining
   children by the slots they were built at, so they keep the same state whether the child moves
   before or after the old parent is built again.
-- **`flui-view`**: an error view that cannot be mounted in place of a failed child leaves the parent
-  waiting for a build, which mounts the child again. The place stayed empty until something else
-  rebuilt the parent.
+- **`flui-view`**: an error view that cannot be mounted in the place of a child whose lifecycle hook
+  panicked leaves the parent waiting for a build, which mounts the child again, and a lazy list for
+  the layout that asks for the item. The place stayed empty until something else rebuilt the parent.
+- **`flui-view`**: a child that fails after its element was mounted, as its `GlobalKey` is registered
+  or its parent data is applied, leaves the tree with its render object and its key. It stayed
+  outside every child list, and the next build of its parent panicked on a duplicate key.
+- **`flui-view`**: a state that panics when dropped no longer stops the removal of the subtree around
+  it. The panic goes on once every element has left.

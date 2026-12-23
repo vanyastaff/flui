@@ -285,17 +285,40 @@ lifecycle hook panics during its build is replaced by the error view, which
 waits in the queue and marks the render parent for a reorder, as everything the
 queue replaces does. When that error view cannot be mounted either, its place is
 left empty and the parent is queued (`ElementTree::replace_child_with`,
-`an_error_view_that_cannot_be_mounted_leaves_the_parent_queued`). Any other
+`an_error_view_that_cannot_be_mounted_leaves_the_parent_queued`); a lazy host
+leaves the index vacant and waits for the layout that asks for the item
+(`replace_failed_resident`,
+`lazy_error_view_that_fails_too_leaves_its_index_to_the_item`). Any other
 panic queues every element of the path that still misses a child, and the one
 that was building, and then goes on: the next `build_scope` mounts what is
 missing and builds no finished element again
-(`a_first_build_that_panics_is_finished_by_the_next_one`). Their render parents
-are marked for a reorder, which drops the render object of a child whose mount
-failed after it attached
-(`a_mount_that_fails_after_it_attached_leaves_no_render_object_behind`). The views no
+(`a_first_build_that_panics_is_finished_by_the_next_one`). The views no
 child was mounted from are dropped after that, each contained, since their
 `Drop` is user code
 (`a_view_that_panics_when_dropped_loses_neither_the_rebuild_nor_the_first_panic`).
+
+### A failed insert leaves nothing behind
+
+**Rule:** an insert returns a child or leaves nothing of it in the tree,
+wherever it panics: in the hooks of the mount, as the `GlobalKey` is registered,
+as an ancestor's parent data is applied, or as a retaken element is activated
+and updated (`ElementTree::withdraw_insert`). A removal always finishes: a
+destructor of the application's that panics stops nothing, and the first such
+panic goes on once the whole subtree has left (`ElementTree::remove_subtree`),
+or everything the frame's last sweep unmounts (`BuildOwner::finalize_tree`).
+A removal that cleans up after a failure destroys its own panic instead, so the
+first failure is the one that is recorded and the error view still takes the
+place (`contain_cleanup`).
+
+**Reason:** a child that failed is in no child list, so nothing would ever take
+it out: its key would answer for the next mount of the same view, which panics
+as a duplicate, and every retry would leave one more element and render object
+(`a_child_that_fails_after_it_mounted_leaves_nothing_behind`,
+`a_retaken_child_that_fails_under_its_new_parent_leaves_nothing_behind`,
+`an_error_view_that_fails_too_leaves_no_element`,
+`a_failed_child_that_panics_when_dropped_leaves_its_place_to_the_error_view`,
+`a_state_that_panics_when_dropped_leaves_nothing_of_its_subtree`,
+`a_state_that_panics_when_dropped_stops_no_sweep`).
 
 ### A child keeps its slot when a sibling leaves
 

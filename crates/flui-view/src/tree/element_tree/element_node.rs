@@ -34,8 +34,10 @@ pub struct ElementNode {
     /// Narrower than the `usize` it is read as, so that `child_slots` fits
     /// beside it.
     depth: u32,
-    /// How many children the last build of this element declared, which is more
-    /// than [`Self::child_ids`] lists once a `GlobalKey` took one of them away.
+    /// How many children the last build declared, which is more than
+    /// [`Self::child_ids`] lists once one of them was released
+    /// ([`Self::release_child`]). Read only while the list holds a child: an
+    /// element without one has every child mounted by its next build.
     child_slots: u32,
     /// Slot index within parent's children.
     pub(crate) slot: usize,
@@ -278,8 +280,9 @@ impl ElementNode {
             u32::try_from(slots).expect("BUG: an element declares fewer than 2^32 children");
     }
 
-    /// How many slots this node's children stand in: the number of views its
-    /// last build declared, including the slots of children that left since.
+    /// How many slots the children of a node that has any stand in: the number
+    /// of views its last build declared, the slots of released children
+    /// included.
     pub(crate) fn child_slots(&self) -> usize {
         self.child_slots as usize
     }
@@ -300,9 +303,11 @@ impl ElementNode {
         self.set_child_slots(slot + 1);
     }
 
-    /// Take `child` out of the list and leave its slot empty: the children
-    /// after it stand where the last build put them, and the next one matches
-    /// its views against those slots. Returns whether the child was listed.
+    /// Take `child` out of the list and leave its slot empty: a `GlobalKey`
+    /// took the child away, or it failed and nothing could take its place. The
+    /// children after it stand where the last build put them, and the next one
+    /// matches its views against those slots. Returns whether the child was
+    /// listed.
     pub(crate) fn release_child(&mut self, child: ElementId) -> bool {
         let index = self.child_ids.iter().position(|&listed| listed == child);
         if let Some(index) = index {

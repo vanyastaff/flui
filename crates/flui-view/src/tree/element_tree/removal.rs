@@ -1,5 +1,6 @@
 //! Removal and unmount of subtrees, including the inherited-dependency and unmount-hook bookkeeping they run.
 
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ElementId, RenderId};
 
 use super::render_children::{RenderRelocation, collect_render_frontier, detach_render_relocation};
@@ -369,6 +370,11 @@ impl ElementTree {
     /// paid only for an un-keyed root; a keyed root is O(1). The buffers are
     /// the tree's [`RemovalScratch`], so a removal no larger than one before
     /// it allocates nothing.
+    ///
+    /// # Panics
+    ///
+    /// Raises the first panic of a destructor the removal ran, once the whole
+    /// subtree has left the tree.
     pub(crate) fn remove_subtree(
         &mut self,
         id: ElementId,
@@ -436,14 +442,23 @@ impl ElementTree {
         // The subtree's render objects leave the tree with their topmost one
         // (`PipelineCell::with_teardown`): every element below still finds its
         // own render object present when it unmounts.
+        let mut failure = FirstPanic::new();
         match self.teardown_members(subtree, render_members) {
-            Some(pipeline) => pipeline.with_teardown(render_members, || {
-                self.unmount_snapshot(id, owner, mode, subtree, keyed_descendants);
-            }),
-            None => self.unmount_snapshot(id, owner, mode, subtree, keyed_descendants),
+            Some(pipeline) => {
+                let mut teardown = FirstPanic::new();
+                teardown.contain(|| {
+                    pipeline.with_teardown(render_members, || {
+                        failure =
+                            self.unmount_snapshot(id, owner, mode, subtree, keyed_descendants);
+                    });
+                });
+                failure.absorb(teardown);
+            }
+            None => failure = self.unmount_snapshot(id, owner, mode, subtree, keyed_descendants),
         }
         scratch.reset();
         self.removal_scratch = scratch;
+        failure.resume();
     }
 
     /// The pipeline whose teardown `subtree`'s render objects leave the tree
@@ -479,6 +494,10 @@ impl ElementTree {
     /// The teardown of a snapshot [`remove_subtree`](Self::remove_subtree)
     /// took: the keyed descendants soft-removed, then every other element
     /// freed deepest first, the root last.
+    ///
+    /// A panic on the way, of a state's destructor or of a retired sparse
+    /// child's, stops nothing: the first is handed back once every element has
+    /// left.
     fn unmount_snapshot(
         &mut self,
         id: ElementId,
@@ -486,39 +505,66 @@ impl ElementTree {
         mode: SubtreeRemoval,
         subtree: &[ElementId],
         keyed_descendants: &[ElementId],
-    ) {
+    ) -> FirstPanic {
+        let mut failure = FirstPanic::new();
         // Soft-remove the keyed descendants BEFORE their ancestors are freed,
         // so `remove`'s unlink-from-parent and render detach run against a
         // tree that is still intact. No keyed node here is an ancestor of
         // another — the walk never descended past one — so the order among
         // them does not matter.
-        for &keyed in keyed_descendants {
-            self.remove(keyed, owner);
-        }
-        self.retire_sparse_children(subtree, owner.child_manager_registry);
+        let mut keyed = keyed_descendants.iter();
+        while failure
+            .contain(|| {
+                for &keyed in keyed.by_ref() {
+                    self.remove(keyed, owner);
+                }
+            })
+            .is_none()
+        {}
+        failure.contain(|| self.retire_sparse_children(subtree, owner.child_manager_registry));
 
         // Free descendants deepest-first -- `subtree[0]` is the root itself
         // (removed below, last); iterating the rest in reverse visits each
         // descendant after all of ITS OWN descendants, so a nested unmount
         // hook (e.g. a `MouseRegion` two levels down) always still finds its
         // own render object present.
-        for &descendant in subtree[1..].iter().rev() {
-            self.remove_finalized(descendant, owner);
-        }
+        failure.absorb(self.remove_finalized_in_reverse(&subtree[1..], owner));
         // The root goes out by the same rule as the rest of the subtree.
         // Under `Finalize` nothing survives — a keyed root soft-removed here
         // would sit in the inactive queue with no frame coming to drain it,
         // which is the leak this mode exists to prevent; and a root removed
         // because its own update panicked must never be retakeable, or the
         // half-configured render object resurfaces on the next retake.
-        match mode {
-            SubtreeRemoval::Finalize => {
-                self.remove_finalized(id, owner);
-            }
-            SubtreeRemoval::DeactivateKeyed => {
-                self.remove(id, owner);
-            }
-        }
+        failure.contain(|| {
+            drop(match mode {
+                SubtreeRemoval::Finalize => self.remove_finalized(id, owner),
+                SubtreeRemoval::DeactivateKeyed => self.remove(id, owner),
+            });
+        });
+        failure
+    }
+
+    /// [`remove_finalized`](Self::remove_finalized) each of `elements`, which
+    /// lists parents before their children, from the last to the first.
+    ///
+    /// A destructor that panics on the way stops nothing: the first panic is
+    /// handed back once every element has left.
+    pub(crate) fn remove_finalized_in_reverse(
+        &mut self,
+        elements: &[ElementId],
+        owner: &mut crate::ElementOwner<'_>,
+    ) -> FirstPanic {
+        let mut failure = FirstPanic::new();
+        let mut pending = elements.iter().rev();
+        while failure
+            .contain(|| {
+                for &id in pending.by_ref() {
+                    self.remove_finalized(id, owner);
+                }
+            })
+            .is_none()
+        {}
+        failure
     }
 
     /// Fully remove an element that has already been unmounted (e.g.

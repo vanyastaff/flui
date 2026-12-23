@@ -1,31 +1,29 @@
 //! How a subtree that was never built is built: depth first, each child whole
 //! before its next sibling mounts, and nothing of it waiting in the dirty queue.
 
-use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use flui_foundation::{ElementId, RebuildReasons, ViewKey};
+use flui_foundation::{ElementId, RebuildReasons, RenderId, ViewKey};
 use flui_objects::RenderSizedBox;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
 use flui_view::{
-    BoxedView, BuildContext, ErrorViewBuilder, GlobalKey, IntoView, LifecycleContext,
-    RebuildHandle, RebuildReason, RenderView, StatefulView, StatelessView, View, ViewExt,
-    ViewState,
+    BoxedView, BuildContext, GlobalKey, IntoView, LifecycleContext, RebuildHandle, RebuildReason,
+    RenderView, StatefulView, StatelessView, View, ViewExt, ViewState,
 };
 
 /// The names of the views built so far, in order.
-type BuildLog = Rc<RefCell<Vec<&'static str>>>;
+pub(crate) type BuildLog = Rc<RefCell<Vec<&'static str>>>;
 
 /// A render element over `children`.
 #[derive(Clone, Default)]
-struct Row {
-    children: Vec<BoxedView>,
+pub(crate) struct Row {
+    pub(crate) children: Vec<BoxedView>,
 }
 
 impl RenderView for Row {
@@ -88,13 +86,13 @@ impl View for Named {
 /// A component whose state cannot be initialized while `fails` is set, logging
 /// the build of one that was.
 #[derive(Clone)]
-struct FailsToStart {
-    fails: Rc<Cell<bool>>,
-    log: BuildLog,
+pub(crate) struct FailsToStart {
+    pub(crate) fails: Rc<Cell<bool>>,
+    pub(crate) log: BuildLog,
 }
 
 /// The state of a [`FailsToStart`].
-struct Starting {
+pub(crate) struct Starting {
     fails: Rc<Cell<bool>>,
 }
 
@@ -126,13 +124,13 @@ impl View for FailsToStart {
 }
 
 /// The state of a [`Keyed`].
-struct KeyedState;
+pub(crate) struct KeyedState;
 
 /// A component with a `GlobalKey`, logging its builds.
 #[derive(Clone)]
-struct Keyed {
-    key: GlobalKey<KeyedState>,
-    log: BuildLog,
+pub(crate) struct Keyed {
+    pub(crate) key: GlobalKey<KeyedState>,
+    pub(crate) log: BuildLog,
 }
 
 impl StatefulView for Keyed {
@@ -251,8 +249,8 @@ impl View for Raises {
 }
 
 /// Panics when dropped, once, while `armed`.
-struct PanicsWhenDropped {
-    armed: Rc<Cell<bool>>,
+pub(crate) struct PanicsWhenDropped {
+    pub(crate) armed: Rc<Cell<bool>>,
 }
 
 impl Drop for PanicsWhenDropped {
@@ -263,64 +261,15 @@ impl Drop for PanicsWhenDropped {
 
 /// A view that makes no element while `fails` is set.
 #[derive(Clone)]
-struct FailsToMount {
-    fails: Rc<Cell<bool>>,
-    _guard: Rc<PanicsWhenDropped>,
+pub(crate) struct FailsToMount {
+    pub(crate) fails: Rc<Cell<bool>>,
+    pub(crate) _guard: Rc<PanicsWhenDropped>,
 }
 
 impl View for FailsToMount {
     fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
         assert!(!self.fails.get(), "the element cannot be made");
         flui_view::element::ElementKind::render_variable(Rc::new(Row::default()))
-    }
-}
-
-/// A `GlobalKey` that cannot be copied while `fails` is set, so its element is
-/// mounted and never registered.
-struct FailsToCopy {
-    fails: Rc<Cell<bool>>,
-}
-
-impl ViewKey for FailsToCopy {
-    fn key_eq(&self, other: &dyn ViewKey) -> bool {
-        (other as &dyn Any)
-            .downcast_ref::<Self>()
-            .is_some_and(|other| Rc::ptr_eq(&self.fails, &other.fails))
-    }
-
-    fn key_hash(&self) -> u64 {
-        1
-    }
-
-    fn clone_key(&self) -> Box<dyn ViewKey> {
-        assert!(!self.fails.get(), "the key cannot be copied");
-        Box::new(Self {
-            fails: Rc::clone(&self.fails),
-        })
-    }
-
-    fn debug_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("FailsToCopy")
-    }
-
-    fn is_global_key(&self) -> bool {
-        true
-    }
-}
-
-/// A render element without children under a key.
-#[derive(Clone)]
-struct KeyedRow {
-    key: Rc<FailsToCopy>,
-}
-
-impl View for KeyedRow {
-    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
-        flui_view::element::ElementKind::render_variable(Rc::new(Row::default()))
-    }
-
-    fn key(&self) -> Option<&dyn ViewKey> {
-        Some(&*self.key)
     }
 }
 
@@ -343,16 +292,16 @@ impl View for MakesChild {
 }
 
 /// One presentation's trees, with a [`Row`] at the root.
-struct Trees {
-    pipeline: PipelineCell,
-    tree: ElementTree,
-    owner: BuildOwner,
-    root: ElementId,
+pub(crate) struct Trees {
+    pub(crate) pipeline: PipelineCell,
+    pub(crate) tree: ElementTree,
+    pub(crate) owner: BuildOwner,
+    pub(crate) root: ElementId,
 }
 
 impl Trees {
     /// An empty root, built.
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let pipeline = PipelineCell::new(PipelineOwner::new(
             flui_rendering::TextContextHandle::standalone(),
         ));
@@ -374,7 +323,7 @@ impl Trees {
     }
 
     /// Gives the root `children`, queued and not built yet.
-    fn declare(&mut self, children: Vec<BoxedView>) {
+    pub(crate) fn declare(&mut self, children: Vec<BoxedView>) {
         self.tree.update(
             self.root,
             &Row { children },
@@ -384,11 +333,11 @@ impl Trees {
             .schedule_build_for(self.root, 0, RebuildReason::ParentUpdate);
     }
 
-    fn build(&mut self) {
+    pub(crate) fn build(&mut self) {
         self.owner.build_scope(&mut self.tree);
     }
 
-    fn children(&self, id: ElementId) -> Vec<ElementId> {
+    pub(crate) fn children(&self, id: ElementId) -> Vec<ElementId> {
         self.tree
             .get(id)
             .expect("the element is live")
@@ -400,10 +349,21 @@ impl Trees {
         self.tree.get(id).expect("the element is live").slot()
     }
 
+    /// The render objects under the one of `parent`.
+    pub(crate) fn render_children(&self, parent: ElementId) -> Vec<RenderId> {
+        let element = self.tree.get(parent).expect("the element is live");
+        let render_id = element
+            .element()
+            .render_id()
+            .expect("the parent owns its render object");
+        self.pipeline
+            .with(|pipeline| pipeline.render_tree().children(render_id).to_vec())
+    }
+
     /// Asserts that the render object of `parent` holds one render object an
     /// element child, in slot order.
     #[track_caller]
-    fn assert_render_children_follow_slots(&self, parent: ElementId) {
+    pub(crate) fn assert_render_children_follow_slots(&self, parent: ElementId) {
         let render_of = |id: ElementId| {
             let element = self.tree.get(id).expect("the element is live").element();
             element.child_render_id()
@@ -424,13 +384,7 @@ impl Trees {
                 render_of(id).expect("a render element owns its render object")
             })
             .collect();
-        let render_parent = render_of(parent).expect("the parent owns its render object");
-        self.pipeline.with(|pipeline| {
-            assert_eq!(
-                pipeline.render_tree().children(render_parent),
-                &expected[..]
-            );
-        });
+        assert_eq!(self.render_children(parent), expected);
     }
 }
 
@@ -1124,150 +1078,4 @@ fn a_view_that_panics_when_dropped_loses_neither_the_rebuild_nor_the_first_panic
 
     assert_eq!(trees.children(component).len(), 1);
     assert_eq!(trees.owner.dirty_count(), 0);
-}
-
-/// An error view no element can be made from.
-#[derive(Clone)]
-struct NoElementError;
-
-impl View for NoElementError {
-    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
-        panic!("the error view has no element")
-    }
-}
-
-/// An error view whose render object cannot be created.
-#[derive(Clone)]
-struct NoRenderObjectError;
-
-impl RenderView for NoRenderObjectError {
-    type Protocol = BoxProtocol;
-    type RenderObject = RenderSizedBox;
-
-    fn create_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        panic!("the error view has no render object")
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        _render_object: &mut Self::RenderObject,
-    ) -> RenderUpdateImpact {
-        RenderUpdateImpact::NONE
-    }
-}
-
-impl View for NoRenderObjectError {
-    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
-        flui_view::element::ElementKind::render_variable(self)
-    }
-}
-
-/// A child that fails while it is built, whose error view cannot be mounted
-/// either, leaves its place empty and its parent waiting: the next build mounts
-/// the child, whether a first build or the queue built it, and the siblings
-/// after it that a first build did not reach.
-#[test]
-fn an_error_view_that_cannot_be_mounted_leaves_the_parent_queued() {
-    // One fails before it has an element, the other once its element stands in the tree.
-    let no_element: ErrorViewBuilder = |_| NoElementError.boxed();
-    let no_render_object: ErrorViewBuilder = |_| NoRenderObjectError.boxed();
-    let errors = [
-        (no_element, "the error view has no element"),
-        (no_render_object, "the error view has no render object"),
-    ];
-    for ((error_view, message), (built_before, after)) in errors
-        .into_iter()
-        .flat_map(|error| [(0, 0), (1, 0), (0, 1)].map(|place| (error, place)))
-    {
-        let fails = Rc::new(Cell::new(true));
-        let log = BuildLog::default();
-        let mut trees = Trees::new();
-        trees.owner.capabilities_mut().error_view_builder = Some(error_view);
-        let rows = || vec![Row::default().boxed(); built_before];
-        trees.declare(rows());
-        trees.build();
-        let kept = trees.children(trees.root);
-        let elements = trees.tree.len();
-
-        let mut children = rows();
-        children.push(
-            FailsToStart {
-                fails: Rc::clone(&fails),
-                log: Rc::clone(&log),
-            }
-            .boxed(),
-        );
-        children.extend(vec![Row::default().boxed(); after]);
-        trees.declare(children);
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
-            .expect_err("the panic of the error view goes on");
-        assert_eq!(
-            flui_foundation::panic::payload_text(payload.as_ref()),
-            Some(message)
-        );
-        assert_eq!(trees.children(trees.root), kept, "the place is empty");
-        assert_eq!(trees.tree.len(), elements, "neither view left an element");
-        assert_eq!(trees.owner.dirty_count(), 1, "the root waits");
-        assert_eq!(
-            trees
-                .owner
-                .pending_rebuild_reasons(trees.root)
-                .is_some_and(|reasons| reasons.contains(RebuildReason::ParentUpdate)),
-            after > 0,
-            "the root keeps the cause of a build that did not finish"
-        );
-
-        fails.set(false);
-        trees.build();
-
-        assert_eq!(*log.borrow(), ["started"]);
-        let children = trees.children(trees.root);
-        assert_eq!(children.len(), built_before + 1 + after);
-        assert_eq!(children[..built_before], kept);
-        trees.assert_render_children_follow_slots(trees.root);
-        assert_eq!(trees.owner.dirty_count(), 0);
-    }
-}
-
-/// A child whose mount fails after its render object was attached is in no
-/// child list. The render object leaves with the panic, so the build that
-/// mounts the child again attaches the only one, whether that is a first build
-/// again or, with a sibling before the child, a reconcile, which builds the
-/// sibling no second time.
-#[test]
-fn a_mount_that_fails_after_it_attached_leaves_no_render_object_behind() {
-    for before in [0, 1] {
-        let fails = Rc::new(Cell::new(true));
-        let log = BuildLog::default();
-        let mut trees = Trees::new();
-        let mut children = vec![named("before", &log, Row::default()); before];
-        children.push(
-            KeyedRow {
-                key: Rc::new(FailsToCopy {
-                    fails: Rc::clone(&fails),
-                }),
-            }
-            .boxed(),
-        );
-        trees.declare(vec![Row { children }.boxed()]);
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
-            .expect_err("the panic of the key goes on");
-        assert_eq!(
-            flui_foundation::panic::payload_text(payload.as_ref()),
-            Some("the key cannot be copied")
-        );
-        let row = trees.children(trees.root)[0];
-        assert_eq!(trees.children(row).len(), before);
-
-        fails.set(false);
-        trees.build();
-
-        assert_eq!(*log.borrow(), vec!["before"; before]);
-        assert_eq!(trees.children(row).len(), before + 1);
-        trees.assert_render_children_follow_slots(row);
-    }
 }
