@@ -26,12 +26,15 @@ application does and survives the application restarting.
 4. The lines under `ran` are the application's code the act ran, in order: the handler
    (`- handler notes::Home::build at src/lib.rs:46:26`), the signals it wrote, whether a key was
    taken, the views built again. An `effect` of `ran` alone says that the input reached the window.
-   `(no handler of the app was seen to run)` means that nobody handles it there: look for the
-   missing `on_*`, not for a wrong handler.
+   `(no handler of the app was seen to run)` mostly means that nobody handles it there: look for the
+   missing `on_*` first, not for a wrong handler. A widget may have taken the input for itself, as a
+   text field does, and a recognizer used without a widget shows only by what it writes.
 5. To see inside a function, put `flui::mark!(count, name);` or `flui::mark!("loaded {n} rows");`
    where you want to know whether the code gets there and with what values. After the reload the
    line is in the answer of the act that reached it, `- mark count = 4 at src/lib.rs:52:9`, and in
-   the terminal of `flui run`. No line: the code did not get there. Take the marks out when done.
+   the terminal of `flui run`. No line, and none of the notes that say why one may be missing (more
+   entries, input that still waits, marks not kept): the code did not get there. Take the marks out
+   when done.
    `flui drive app trail --since 47` has what ran outside an act: a timer, a task, startup.
 6. `wait_until` holds until an element appears, goes, matches or an event comes. Use it for what
    happens later instead of reading in a loop.

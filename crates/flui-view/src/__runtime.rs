@@ -51,6 +51,7 @@ use flui_protocol::{error::ErrorObject, tree::WindowId};
 // The owners a composition root builds and drives: the binding, the build
 // owner and its element tree, the root element they mount, the presentation's
 // capability source and key scope, and what a frame's build reports.
+use crate::WriterSource;
 pub use crate::binding::{AttachError, WidgetsBinding};
 pub use crate::close_guard::{CloseGuardSource, SettledClose};
 use crate::dev_agent::{AgentAnswer, AgentWindow, WindowLease};
@@ -411,6 +412,12 @@ pub fn agent_window(
     trail: Trail,
 ) -> AgentWindow {
     AgentWindow::new(id, port, collecting, trail)
+}
+
+/// Says in the trail of `source`'s window that a key other than a modifier went down, and whether
+/// anyone took it (ADR-0495 §1). Which key is not said.
+pub fn trail_key(source: &WriterSource, taken: bool) {
+    source.enter_key(taken);
 }
 
 /// The lease `id` of window `window`, opened in `role`: calls go through `port`, its end through

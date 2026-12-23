@@ -737,8 +737,11 @@ impl UiRuntime {
                 if says_a_key(&keyboard_event) {
                     // A handler that panicked had taken the key.
                     let taken = handled || dispatch.is_held();
+                    // The log's subscriber hears it too, with no borrow of the owner held.
                     let widgets = presentation.widgets();
-                    widgets.with_build_owner(|owner| owner.trail_key(taken));
+                    let graph =
+                        widgets.with_build_owner(flui_view::__runtime::BuildOwner::writer_source);
+                    flui_view::__runtime::trail_key(&graph, taken);
                 }
                 self.finish_addressed_input_dispatch(presentation, dispatch);
                 Applied {

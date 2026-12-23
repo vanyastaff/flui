@@ -95,48 +95,49 @@ fn act(answer: &Value, budget: usize) -> serde_json::Result<String> {
     Ok(text)
 }
 
+/// Where the rest of a trail is read: a tool no group but `control` lists.
+const APP_TRAIL: &str = "`app.trail`, a `control` tool,";
+
 /// The part of the application's trail `app.trail` answers.
 fn trail(trail: &Trail, budget: usize) -> String {
-    if trail.entries.is_empty() {
-        let last = last_number(trail);
-        return format!("(nothing ran since entry {last})\n{}", untold(trail));
+    let (mut text, last) = ran(trail, budget);
+    if trail.entries.is_empty() && trail.dropped == 0 && trail.omitted == 0 {
+        let _ = writeln!(text, "(nothing of the app ran since entry {last})");
     }
-    format!("{}{}", ran(trail, budget), untold(trail))
+    text.push_str(&untold(trail, last));
+    text
 }
 
 /// What an act's trail says: the code that ran, or that none was seen to take the act's input.
 fn act_trail(trail: &Trail, budget: usize) -> String {
-    let mut text = ran(trail, budget);
+    let (mut text, last) = ran(trail, budget);
     if trail.is_unhandled() {
-        let last = last_number(trail);
         let _ = writeln!(
             text,
             "(no handler of the app was seen to run, up to entry {last})"
         );
-        if trail.framework > 0 {
-            text.push_str(
-                "(the framework's own code ran: `app.trail` with `include_framework` has it)\n",
-            );
-        }
     }
-    text.push_str(&untold(trail));
+    text.push_str(&untold(trail, last));
     text
 }
 
-/// The entries, a line for each: `- write at src/lib.rs:47:19, 1 reader`.
-fn ran(trail: &Trail, budget: usize) -> String {
-    let mut lines = Lines::within(budget, TextLimit::WHOLE);
-    if !trail.entries.is_empty() {
-        let last = last_number(trail);
-        let _ = writeln!(lines.text, "ran, up to entry {last}:");
-        lines.all(
-            trail
-                .entries
-                .iter()
-                .map(|entry| Line::from(entry_line(entry))),
-        );
+/// The entries, a line for each, `- write at src/lib.rs:47:19, 1 reader`, and the number of the
+/// last one written: the next `since`, whatever the budget cut.
+fn ran(trail: &Trail, budget: usize) -> (String, u64) {
+    let entries = &trail.entries;
+    if entries.is_empty() {
+        return (String::new(), trail.since);
     }
-    lines.end()
+    let mut lines = Lines::within(budget, TextLimit::WHOLE);
+    let written = lines.all(entries.iter().map(|entry| Line::from(entry_line(entry))));
+    let last = written.checked_sub(1).and_then(|last| entries.get(last));
+    let last = last.map_or(trail.since, |entry| entry.seq);
+    let left_out = match trail.framework {
+        0 => String::new(),
+        framework => format!(", {framework} of the framework's own left out"),
+    };
+    let text = lines.end();
+    (format!("ran, up to entry {last}{left_out}:\n{text}"), last)
 }
 
 fn entry_line(entry: &TrailEntry) -> String {
@@ -187,27 +188,28 @@ fn entry_line(entry: &TrailEntry) -> String {
     line
 }
 
-/// The number of the last entry read, which is the next `since`.
-fn last_number(trail: &Trail) -> u64 {
-    trail.entries.last().map_or(trail.since, |entry| entry.seq)
-}
-
-/// What `trail` leaves out, and how to read it.
-fn untold(trail: &Trail) -> String {
-    let last = last_number(trail);
+/// What `trail` leaves out after entry `last`, and how to read it.
+fn untold(trail: &Trail, last: u64) -> String {
     let mut text = String::new();
+    if trail.entries.is_empty() && trail.framework > 0 {
+        let framework = trail.framework;
+        let _ = writeln!(
+            text,
+            "({framework} of the framework's own ran: {APP_TRAIL} with `include_framework`)"
+        );
+    }
     if trail.dropped > 0 {
         let _ = writeln!(text, "({} earlier are gone)", trail.dropped);
     }
     if trail.omitted > 0 {
         let omitted = trail.omitted;
-        let _ = writeln!(text, "({omitted} more: `app.trail` since {last})");
+        let _ = writeln!(text, "({omitted} more: {APP_TRAIL} since {last})");
     }
-    if trail.gesture_waits {
+    if trail.input_waits {
         let _ = writeln!(
             text,
-            "(a gesture still waits, as a double tap does for its second tap: what it runs is in \
-             `app.trail` since {last})"
+            "(some input still waits, as a tap does for a double tap's second: what it runs is in \
+             {APP_TRAIL} since {last})"
         );
     }
     match trail.marks_unseen {
@@ -337,20 +339,22 @@ impl Lines {
         }));
     }
 
-    /// Writes `lines` until one does not fit, and says how many were not written.
-    fn all(&mut self, lines: impl ExactSizeIterator<Item = Line>) {
+    /// Writes `lines` until one does not fit, and says how many were not written. Answers how many
+    /// were.
+    fn all(&mut self, lines: impl ExactSizeIterator<Item = Line>) -> usize {
         let total = lines.len();
         for (written, line) in lines.enumerate() {
             let Some(left) = self.left.checked_sub(line.text.len()) else {
                 // A shorter line of a later list is no reason to go on.
                 self.left = 0;
                 let _ = writeln!(self.text, "- … {} more", total - written);
-                return;
+                return written;
             };
             self.left = left;
             self.text.push_str(&line.text);
             self.are_cut |= line.is_cut;
         }
+        total
     }
 
     /// Says how many the answer itself left out.

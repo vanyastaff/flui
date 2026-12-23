@@ -304,7 +304,7 @@ lists the core ones, and `--caps` adds groups:
 | Group | Tools |
 |-------|-------|
 | core | `window_list`, `window_snapshot` (the accessibility tree), `window_screenshot` (an image), `window_log` (panics a view or a callback contained, dropped frames), `element_locate`, `element_tap`, `element_type_text`, `element_press_keys`, `element_scroll_into_view`, `element_perform_action`, `wait_until` |
-| `control` | `app_reload`, `app_process`, `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement` and the overlays |
+| `control` | `app_reload`, `app_process`, `app_trail` (which of the application's code ran), `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement` and the overlays |
 | `input` | the other gestures (a drag, a swipe, a pinch, a long press), raw input, `element_actionability` and the input journal |
 | `inspect` | the widget, render and layer trees |
 | `pixels` | `window_rendered_screenshot` |

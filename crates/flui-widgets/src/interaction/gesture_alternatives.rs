@@ -38,6 +38,7 @@ use flui_interaction::{
 use flui_platform::TargetPlatform;
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_view::environment::{GestureArenaScope, GesturePolicy, PlatformConvention};
+use flui_view::handler::Handler;
 use flui_view::prelude::*;
 use flui_view::{InheritedView, RebuildHandle, RebuildReason, WriterSource, impl_inherited_view};
 use smallvec::SmallVec;
@@ -421,6 +422,15 @@ pub struct MenuSpec {
     dismiss: Option<MenuDismiss>,
 }
 
+/// Keeps an application's presenter.
+#[track_caller]
+fn menu_presenter(
+    presenter: impl Fn(&mut EventContext<'_>, MenuRequest) + 'static,
+) -> MenuPresenter {
+    let presenter = Handler::new(presenter);
+    Rc::new(move |ctx, request| presenter.enter(ctx)(ctx, request))
+}
+
 /// Closes the menu a [`MenuPresenter`] shows.
 type MenuDismiss = Rc<dyn Fn(&mut EventContext<'_>)>;
 
@@ -435,7 +445,7 @@ impl MenuSpec {
     ) -> Self {
         Self {
             items: vec![first],
-            presenter: Rc::new(presenter),
+            presenter: menu_presenter(presenter),
             dismiss: None,
         }
     }
@@ -453,7 +463,8 @@ impl MenuSpec {
     #[must_use]
     #[track_caller]
     pub fn dismiss(mut self, dismiss: impl Fn(&mut EventContext<'_>) + 'static) -> Self {
-        self.dismiss = Some(Rc::new(dismiss));
+        let dismiss = Handler::new(dismiss);
+        self.dismiss = Some(Rc::new(move |ctx| dismiss.enter(ctx)(ctx)));
         self
     }
 }
@@ -615,7 +626,7 @@ impl AlternativeKind {
     #[must_use]
     #[track_caller]
     pub fn context_menu(presenter: impl Fn(&mut EventContext<'_>, MenuRequest) + 'static) -> Self {
-        Self::ContextMenu(Rc::new(presenter))
+        Self::ContextMenu(menu_presenter(presenter))
     }
 }
 
@@ -955,7 +966,6 @@ impl GestureAlternatives {
     /// Show the menu through `presenter` and close it through `dismiss`,
     /// keeping the commands already checked. Ignored by visible controls and
     /// companions.
-    #[track_caller]
     pub(crate) fn present_menu_with(
         mut self,
         presenter: MenuPresenter,

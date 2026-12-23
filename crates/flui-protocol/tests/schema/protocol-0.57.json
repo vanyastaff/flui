@@ -12131,7 +12131,7 @@
           "minimum": 0,
           "type": "integer"
         },
-        "gesture_waits": {
+        "input_waits": {
           "type": "boolean"
         },
         "marks_unseen": {

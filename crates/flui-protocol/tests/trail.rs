@@ -26,7 +26,7 @@ fn an_acts_answer_carries_the_entries_and_says_what_it_left_out() {
                 { "seq": 7, "kind": "mark", "text": "count = 4" }
             ],
             "since": 3, "dropped": 1, "omitted": 2, "framework": 3,
-            "gesture_waits": true, "marks_unseen": "no_layer"
+            "input_waits": true, "marks_unseen": "no_layer"
         }
     });
     let outcome: ActOutcome = read(wire.clone());
@@ -61,7 +61,7 @@ fn an_input_is_unhandled_only_when_the_trail_shows_all_of_it_and_nobody_took_it(
     for unsure in [
         json!({ "entries": [], "dropped": 1 }),
         json!({ "entries": [], "omitted": 1 }),
-        json!({ "entries": [], "gesture_waits": true }),
+        json!({ "entries": [], "input_waits": true }),
     ] {
         assert!(!read::<Trail>(unsure.clone()).is_unhandled(), "{unsure}");
     }

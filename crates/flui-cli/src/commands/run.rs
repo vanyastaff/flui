@@ -87,6 +87,13 @@ pub(crate) fn execute(
     let release = crate::build::Profile::of_run(release, profile.as_deref())
         == crate::build::Profile::Release;
     let profile = profile.filter(|_| !release);
+    if asks.trail && release {
+        return Err(CliError::Usage(
+            "--trail names the lines of the app that ran, which a release build does not keep: run it \
+             without --release"
+                .into(),
+        ));
+    }
     let mode = if release { "release" } else { "debug" };
     ui::intro(style(" flui run ").on_green().black())?;
     ui::info(format!("Mode: {}", style(mode).cyan()))?;
@@ -551,14 +558,23 @@ impl AppAsks {
     }
 }
 
-/// The log filter that shows the trail beside what `asked` for, or beside what is worth a
-/// person's eye where nobody asked for a filter: the application's own default is lost with the
-/// variable set, and would bury the trail under the framework's DEBUG events.
+/// The log filter that shows the trail and the marks beside what `asked` for, or beside what is worth
+/// a person's eye where nobody asked for a filter: the application's own default is lost with the
+/// variable set, and would bury the trail under the framework's DEBUG events. A target `asked` for
+/// at some level keeps it.
 fn trail_filter(asked: Option<OsString>) -> OsString {
     let mut filter = asked
         .filter(|asked| !asked.is_empty())
         .unwrap_or_else(|| "info,wgpu=warn".into());
-    filter.push(",flui.trail=debug");
+    let named = filter.to_string_lossy().into_owned();
+    for (target, level) in [("flui.trail", "debug"), ("flui.mark", "info")] {
+        let is_named = named
+            .split(',')
+            .any(|directive| directive.split('=').next().map(str::trim) == Some(target));
+        if !is_named {
+            filter.push(format!(",{target}={level}"));
+        }
+    }
     filter
 }
 
@@ -3253,11 +3269,17 @@ mod tests {
         assert_eq!(asked(trail), [("RUST_LOG".into(), Some(filter))]);
 
         let filter = |asked: Option<&str>| super::trail_filter(asked.map(OsString::from));
-        assert_eq!(filter(None), "info,wgpu=warn,flui.trail=debug");
-        assert_eq!(filter(Some("")), "info,wgpu=warn,flui.trail=debug");
+        let shown = "info,wgpu=warn,flui.trail=debug,flui.mark=info";
+        assert_eq!(filter(None), shown);
+        assert_eq!(filter(Some("")), shown);
         assert_eq!(
             filter(Some("warn,notes=debug")),
-            "warn,notes=debug,flui.trail=debug"
+            "warn,notes=debug,flui.trail=debug,flui.mark=info"
+        );
+        // What a person asked of the trail itself stays.
+        assert_eq!(
+            filter(Some("warn, flui.trail=trace")),
+            "warn, flui.trail=trace,flui.mark=info"
         );
     }
 

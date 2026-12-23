@@ -290,6 +290,12 @@ pub struct SlotInfo {
     pub owner: Option<ElementId>,
 }
 
+/// Whether the log takes the trail's events. A subscriber that panics as it is asked takes none:
+/// what runs next is the application's, and runs all the same.
+fn is_trail_logged() -> bool {
+    catch(|| tracing::enabled!(target: TRAIL_TARGET, tracing::Level::DEBUG)).unwrap_or(false)
+}
+
 impl Reactive {
     /// A graph with no scheduler: writes still update values, but no element
     /// is scheduled until the crate-private `set_scheduler` is called (the
@@ -323,9 +329,9 @@ impl Reactive {
 
     /// Whether anyone reads what runs: an agent's trail, or a terminal that asked for its target.
     pub(crate) fn is_followed(&self) -> bool {
-        CreationSite::KEPT
-            && (self.inner.borrow().trail.is_some()
-                || tracing::enabled!(target: TRAIL_TARGET, tracing::Level::DEBUG))
+        // Read out of the graph's borrow, which the subscriber is not asked under.
+        let has_trail = self.inner.borrow().trail.is_some();
+        CreationSite::KEPT && (has_trail || is_trail_logged())
     }
 
     /// Say in the window's trail what `ran` at `site`, and in the log on the trail's target: the
@@ -337,14 +343,12 @@ impl Reactive {
             return;
         }
         let trail = self.inner.borrow().trail.clone();
-        let logged = tracing::enabled!(target: TRAIL_TARGET, tracing::Level::DEBUG).then(|| {
-            let place = Place::of(site);
-            (ran.is_framework(place.as_ref()), place, ran.to_string())
-        });
         if let Some(trail) = trail {
-            trail.add(site, ran);
+            trail.add(site, ran.clone());
         }
-        if let Some((framework, place, ran)) = logged {
+        if is_trail_logged() {
+            let place = Place::of(site);
+            let framework = ran.is_framework(place.as_ref());
             let place = place.map(|place| place.to_string());
             drop(catch(|| {
                 if framework {

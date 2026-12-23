@@ -23,8 +23,8 @@ vocabulary! {
     )]
     #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
     pub enum TrailKind {
-        /// A callback given to a widget was called: `name` is the function it is written in, `at`
-        /// where it was given.
+        /// A callback given to a widget was called, or a closure the application opened a write
+        /// with: `name` is the function it is written in, `at` where it was given.
         Handler => "handler",
         /// A key other than a modifier went down: `taken` says whether anyone took it.
         Key => "key",
@@ -191,14 +191,14 @@ pub struct Trail {
         serde(default, skip_serializing_if = "crate::skip::is_default")
     )]
     pub framework: u64,
-    /// In an act's answer: a gesture of the window still waits, a double tap for its second tap
-    /// or a press for its time, and its handler may run after this answer. `app.trail` has it
-    /// then.
+    /// In an act's answer: input of the window still waits, a gesture for its time or for a double
+    /// tap's second tap, or a pointer's event for the frame it is for, and its handler may run
+    /// after this answer. `app.trail` has it then.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "crate::skip::is_default")
     )]
-    pub gesture_waits: bool,
+    pub input_waits: bool,
     /// Why no `mark!` is among the entries, when none can be.
     #[cfg_attr(
         feature = "serde",
@@ -217,16 +217,16 @@ impl Trail {
             dropped: 0,
             omitted: 0,
             framework: 0,
-            gesture_waits: false,
+            input_waits: false,
             marks_unseen: None,
         }
     }
 
     /// Whether the trail says that no code of the application took the input: no handler ran and
-    /// no key was taken, nothing was lost or left out, and no gesture still waits.
+    /// no key was taken, nothing was lost or left out, and no input still waits.
     ///
-    /// Code the trail does not see may have run: a callback with no event context, such as a raw
-    /// pointer listener's or a timer's, that neither wrote a signal nor has a mark.
+    /// Code the trail does not see may have run: a callback with no event context, such as a
+    /// timer's, that neither wrote a signal nor has a mark.
     #[must_use]
     pub fn is_unhandled(&self) -> bool {
         let handled = |entry: &TrailEntry| match entry.kind {
@@ -234,7 +234,7 @@ impl Trail {
             TrailKind::Key => entry.taken == Some(true),
             _ => false,
         };
-        !self.gesture_waits
+        !self.input_waits
             && self.dropped == 0
             && self.omitted == 0
             && !self.entries.iter().any(handled)

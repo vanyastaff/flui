@@ -14,6 +14,8 @@ use std::fmt::{self, Write as _};
 use std::panic::Location;
 use std::sync::Arc;
 
+use rustc_hash::FxHashMap;
+
 use crate::sync::CrossThreadMutex;
 use crate::{CreationSite, PresentationId};
 
@@ -30,7 +32,7 @@ pub const ENTRIES_HELD: usize = 4096;
 pub const MARK_TEXT_BYTES: usize = 512;
 
 /// Where in the source an entry points.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Place {
     /// The file, as the compiler names it.
     pub file: Cow<'static, str>,
@@ -149,10 +151,11 @@ const fn underscored(byte: u8) -> u8 {
 }
 
 /// What ran.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Ran {
-    /// A callback given to a widget was about to run.
+    /// A callback given to a widget, or a closure the application opened a write with, was about to
+    /// run.
     Handler {
         /// The callback's [`type_name`](std::any::type_name): for a closure, the function it is
         /// written in.
@@ -225,10 +228,6 @@ pub struct Entry {
 }
 
 impl Entry {
-    fn is_alike(&self, other: &Self) -> bool {
-        self.window == other.window && self.ran == other.ran && self.place == other.place
-    }
-
     /// Whether what ran is the framework's own code, not the application's.
     #[must_use]
     pub fn is_framework(&self) -> bool {
@@ -277,6 +276,28 @@ struct Journal {
     held: VecDeque<Entry>,
     /// The number the last entry took; 0 before the first.
     last: u64,
+}
+
+impl Journal {
+    /// The entries held after `query.since`, of the window it names and of none, and how many
+    /// after it are gone.
+    fn asked(&self, query: &Query) -> (Vec<Entry>, u64) {
+        let first_held = self
+            .held
+            .front()
+            .map_or(self.last.saturating_add(1), |entry| entry.seq);
+        let asked = self.held.iter();
+        let asked = asked
+            .skip_while(|entry| entry.seq <= query.since)
+            .filter(|entry| match (query.window, entry.window) {
+                (Some(asked), Some(ran_in)) => asked == ran_in,
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        let dropped = first_held.saturating_sub(query.since.saturating_add(1));
+        (asked, dropped)
+    }
 }
 
 impl Trail {
@@ -331,42 +352,42 @@ impl Trail {
     /// The entries `query` asks for, those alike as one.
     #[must_use]
     pub fn read(&self, query: &Query) -> Reading {
-        let journal = self.0.journal.lock();
-        let first_held = journal
-            .held
-            .front()
-            .map_or(journal.last.saturating_add(1), |entry| entry.seq);
-        let asked = journal
-            .held
-            .iter()
-            .skip_while(|entry| entry.seq <= query.since)
-            .filter(|entry| match (query.window, entry.window) {
-                (Some(asked), Some(ran_in)) => asked == ran_in,
-                _ => true,
-            });
-        let mut entries: Vec<Entry> = Vec::new();
+        // Copied out, so that whoever adds an entry meanwhile waits for no more than the copy.
+        let (asked, dropped) = self.0.journal.lock().asked(query);
+        // Those alike, by what makes them so: the last one's number and how many there are.
+        let mut read: FxHashMap<_, (u64, u64)> = FxHashMap::default();
         let (mut framework, mut omitted): (u64, u64) = (0, 0);
-        for entry in asked {
+        for entry in &asked {
+            let alike = (entry.window, &entry.place, &entry.ran);
             if !query.framework && entry.is_framework() {
                 // One after the cut is the next read's to count.
                 framework = framework.saturating_add(u64::from(omitted == 0));
             } else if omitted > 0 {
                 omitted = omitted.saturating_add(1);
-            } else if let Some(at) = entries.iter().position(|earlier| earlier.is_alike(entry)) {
-                // Moved to where it last ran, so the last entry's number is the last one read.
-                let mut alike = entries.remove(at);
-                alike.seq = entry.seq;
-                alike.times = alike.times.saturating_add(1);
-                entries.push(alike);
-            } else if entries.len() < query.max_entries {
-                entries.push(entry.clone());
+            } else if let Some((seq, times)) = read.get_mut(&alike) {
+                *seq = entry.seq;
+                *times = times.saturating_add(1);
+            } else if read.len() < query.max_entries {
+                read.insert(alike, (entry.seq, 1));
             } else {
                 omitted = 1;
             }
         }
+        let read = read.into_iter();
+        let mut entries: Vec<Entry> = read
+            .map(|((window, place, ran), (seq, times))| Entry {
+                seq,
+                times,
+                window,
+                place: place.clone(),
+                ran: ran.clone(),
+            })
+            .collect();
+        // Each stands where it last ran, so the last entry's number is the last one read.
+        entries.sort_unstable_by_key(|entry| entry.seq);
         Reading {
             entries,
-            dropped: first_held.saturating_sub(query.since.saturating_add(1)),
+            dropped,
             framework,
             omitted,
         }

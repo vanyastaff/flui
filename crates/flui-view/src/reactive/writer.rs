@@ -31,7 +31,7 @@ use std::fmt;
 use std::ops::{Deref, DerefMut};
 
 use flui_foundation::CreationSite;
-use flui_foundation::trail::Ran;
+use flui_foundation::trail::{Ran, is_framework_type};
 
 use super::{Reactive, ReadGraph, SignalError, SignalSlot};
 
@@ -75,9 +75,10 @@ impl Writer {
     }
 }
 
-/// Who opened an [`EventContext`]: what the trail names when no
-/// [`Handler`](crate::handler::Handler) was entered with it, so that no callback that received a
-/// context runs unseen (ADR-0495 §1).
+/// Who opened an [`EventContext`] and to run what: a closure of the application's own is a handler
+/// the trail names before it runs. One of the framework's mostly calls the application's, which
+/// [`Handler`](crate::handler::Handler) names; it is told itself only where none was entered, so that
+/// a widget that keeps a callback without one shows as the framework's code (ADR-0495 §1).
 pub(super) struct Opening {
     site: CreationSite,
     function: &'static str,
@@ -263,6 +264,11 @@ impl WriterSource {
         Ok(())
     }
 
+    /// Say in the window's trail that a key went down, and whether anyone took it.
+    pub(crate) fn enter_key(&self, taken: bool) {
+        self.graph.ran(CreationSite::unknown(), Ran::Key { taken });
+    }
+
     /// Open one [`EventContext`] for the duration of `f`.
     ///
     /// The run-time guard still applies: a write made through it while an
@@ -274,6 +280,9 @@ impl WriterSource {
         F: FnOnce(&mut EventContext<'_>) -> R,
     {
         let mut writer = Writer::new(self.graph.clone(), Opening::of::<F>());
+        if self.graph.is_followed() && !is_framework_type(std::any::type_name::<F>()) {
+            writer.enter_opening();
+        }
         let mut ctx = EventContext::new(&mut writer);
         let answer = f(&mut ctx);
         writer.enter_opening();

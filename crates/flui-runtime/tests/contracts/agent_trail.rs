@@ -17,7 +17,10 @@ use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::Signal;
 use flui_view::dev_agent::{AgentWindow, DevAgentHook, WindowLease};
 use flui_view::prelude::*;
-use flui_widgets::{Column, Focus, GestureDetector, ListView, RawButton, SizedBox, Text};
+use flui_widgets::{
+    ActivateIntent, Alternative, Column, Focus, GestureAlternatives, GestureCommand,
+    GestureDetector, ListView, MenuSpec, RawButton, Semantics, SizedBox, Text,
+};
 
 /// Buttons, a label and a field whose handlers' lines the tests look up by the comments on them.
 #[derive(Clone, StatefulView)]
@@ -106,10 +109,14 @@ struct Shown {
 
 impl Shown {
     fn new() -> Self {
+        Self::of(&Desk)
+    }
+
+    fn of(root: &(impl View + Clone + 'static)) -> Self {
         let windows = Arc::new(CrossThreadMutex::new(None));
         let mut agent = HeadlessDevAgent::attach(Windows(Arc::clone(&windows)));
         let mut host = HeadlessHost::new(HeadlessWindow::new(200, 400)).with_dev_agent(&mut agent);
-        host.attach(&Desk).expect("mount");
+        host.attach(root).expect("mount");
         let _ = host.pump(Duration::from_millis(16));
         let window = windows.lock().take().expect("the agent has its window");
         let _ = host.pump(Duration::from_millis(16));
@@ -248,14 +255,14 @@ fn a_gesture_that_still_waits_is_not_called_unhandled() {
     let mut shown = Shown::new();
     let once = shown.tap("Twice");
     assert_eq!(lines(&once), []);
-    assert!(once.gesture_waits && !once.is_unhandled(), "{once:?}");
+    assert!(once.input_waits && !once.is_unhandled(), "{once:?}");
 
     for _ in 0..60 {
         let _ = shown.host.pump(Duration::from_millis(16));
     }
     let twice = shown.act::<method::ElementDoubleTap>(TapParams::new(named("Twice")));
     assert_eq!(lines(&twice), [(TrailKind::Handler, line_of("twice"))]);
-    assert!(!twice.gesture_waits, "{twice:?}");
+    assert!(!twice.input_waits, "{twice:?}");
 }
 
 /// A search that shows its element at once, and one that scrolls to it, answer their trail too.
@@ -269,4 +276,31 @@ fn a_scroll_answers_its_trail() {
         assert_eq!(trail.since, last, "{name}: {trail:?}");
         assert!(trail.is_unhandled(), "{name}: {trail:?}");
     }
+}
+
+/// A context menu's presenter is a callback of the application's as any other: the act that opens
+/// the menu names it, though it writes nothing.
+#[test]
+fn a_context_menus_presenter_is_named() {
+    let menu = MenuSpec::new(
+        GestureCommand::new("Delete", ActivateIntent),
+        |_ctx, _request| {}, // presenter
+    );
+    let row = GestureAlternatives::try_new(Alternative::ContextMenu(menu))
+        .expect("one labelled command")
+        .target("Alice")
+        .child(
+            Semantics::new()
+                .container(true)
+                .label("Alice")
+                .child(SizedBox::new(100.0, 50.0)),
+        );
+    let mut shown = Shown::of(&row);
+    let asked = ActParams::new(named("Alice"), ActionName::ShowContextMenu);
+    let trail = shown.act::<method::ElementPerformAction>(asked);
+    assert_eq!(
+        lines(&trail).first(),
+        Some(&(TrailKind::Handler, line_of("presenter") - 2)),
+        "{trail:?}"
+    );
 }

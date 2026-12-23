@@ -204,14 +204,6 @@ impl BuildOwner {
         self.reactive.set_trail(trail);
     }
 
-    /// Say in the window's trail that a key went down, and whether anyone took it.
-    pub fn trail_key(&self, taken: bool) {
-        self.reactive.ran(
-            flui_foundation::CreationSite::unknown(),
-            flui_foundation::trail::Ran::Key { taken },
-        );
-    }
-
     /// The write capability of this owner's graph, for host code that writes
     /// a signal outside any widget: a cross-thread write delivered on the
     /// owner thread, a test harness. Each [`WriterSource::write`] opens its

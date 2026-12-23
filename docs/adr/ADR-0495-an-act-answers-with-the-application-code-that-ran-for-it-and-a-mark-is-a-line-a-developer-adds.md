@@ -61,7 +61,7 @@ serves. An entry says what ran, where in the source, and in which window where o
 
 | Entry | Written when | Its place |
 |---|---|---|
-| `handler` | a callback given to a widget is about to run | the line that gave it: the caller of `on_pressed` |
+| `handler` | a callback given to a widget, or a closure the application opens a write with (`WriterSource::write`), is about to run | the line that gave it: the caller of `on_pressed`, or of `write` |
 | `key` | a key other than a modifier went down and was offered to the focused widgets | none; it says whether one took it, and never which key |
 | `write` | a signal took a value | the line that wrote, and how many elements read the signal |
 | `build` | a view was built again for a cause of its own, not because its parent was | the line that made the view |
@@ -75,6 +75,9 @@ that gave it and is called through `Handler::enter`, which writes the entry. The
 `#[track_caller]` on the widget's builder. A builder without it would name its own line; in a build
 with the `testing` feature `Handler::new` panics then, since a callback that is not the framework's
 was given at a line that is.
+
+A write opened by the framework's own code that enters no `Handler` is an entry too, under the
+framework's name: a widget that keeps a callback bare shows as one, not as silence.
 
 The trail holds the last 4096 entries. It is written while an agent is attached, through the reactive
 graph that every handler, write and build already holds. A build that keeps no creation sites (a
@@ -101,14 +104,14 @@ of 60 moves is four entries and not 180, and the last `seq` is still the next `s
 at most 32 of them and says how many it left out.
 
 An act with no handler and no key taken is called unhandled (`Trail::is_unhandled`) only when that is
-known: not when entries were dropped or left out, nor when a gesture of the window still waits, as a
-double tap does for its second tap. What the trail does not see is a callback the framework calls
-without an `EventContext` (a raw pointer listener, a timer, a future): one shows by what it writes
-or marks. The text of an answer (ADR-0486) therefore says that no handler of the application *was seen
-to run*:
+known: not when entries were dropped or left out, nor while input of the window still waits, a gesture
+for its time or for a double tap's second tap, a pointer's event for the frame it is for. What the
+trail does not see is a callback the framework calls without an `EventContext` (a recognizer used
+without a widget, a timer, a future): one shows by the write it opens, or by a mark. The text of an
+answer (ADR-0486) therefore says that no handler of the application *was seen to run*:
 
 ```text
-ran, up to entry 47:
+ran, up to entry 47, 6 of the framework's own left out:
 - handler notes::Home::build at src/lib.rs:46:26
 - write at src/lib.rs:47:19, 1 reader
 - mark count = 4 at src/lib.rs:48:9
@@ -140,7 +143,8 @@ withheld: a developer adds the line to read the value, and no released build say
 ### §4. In the terminal
 
 The entries other than marks are events of the target `flui.trail` as well, at `DEBUG`, the
-framework's own at `TRACE`. `flui run --trail` shows them, by adding the target to `RUST_LOG`.
+framework's own at `TRACE`. `flui run --trail` shows them, by adding the target to `RUST_LOG`. A
+subscriber that panics keeps no handler from running and no entry from the trail.
 
 ### Consequences
 
@@ -157,11 +161,14 @@ framework's own at `TRACE`. `flui run --trail` shows them, by adding the target 
 ### Confirmation
 
 - `flui-runtime`'s `agent_trail` contracts: a press names the application's line, its writes and its
-  build; an input nobody takes, a key somebody takes, a gesture that still waits and a scroll each say
-  so. In `agent_service`, `app.trail` is answered without a turn of the owner.
+  build; an input nobody takes, a key somebody takes, a gesture that still waits, a scroll and a
+  context menu's presenter each say so. In `agent_service`, `app.trail` is answered without a turn of
+  the owner.
 - The facade's `agent_trail` tests: a tap on a Material button lists the application's lines with a
   mark between the handler and the write, and counts the button's own; without the layer an answer
   says so.
+- `flui-testing`'s `trail` tests: a write the application opens is named before it runs, the levels of
+  the log, and a subscriber that panics.
 - `flui-foundation`'s `trail` tests: the bound, `since`, `max_entries`, entries that are alike, and
   which code is the framework's. `flui-log`'s `marks` tests: the layer takes marks alone, whatever
   the sink's filter says.
