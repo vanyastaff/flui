@@ -95,24 +95,73 @@ fn shown(driver: &mut Driver) {
 
 /// Gives the app's window the keyboard once it shows the control `identifier`, as a press on it
 /// does; a window a test's app opens may stay behind the one in front.
-pub fn give_keyboard(_live: &LiveDesktop, driver: &mut Driver, identifier: &str) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetForegroundWindow, SetForegroundWindow,
-    };
+pub fn give_keyboard(live: &LiveDesktop, driver: &mut Driver, identifier: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetForegroundWindow};
+    /// A window comes to the front through its own thread's messages.
+    const WITHIN: Duration = Duration::from_secs(5);
     let mut window = driver.main_window().expect("the app shows a window");
     expect(window.locate(Locator::identifier(identifier)))
         .timeout(Duration::from_secs(30))
         .to_have_count(1)
         .expect("the app shows its controls");
-    #[expect(unsafe_code, reason = "finds the app's window and asks for its turn")]
-    // SAFETY: a title that names a literal, and then the handle found.
-    let given = unsafe {
-        let window = FindWindowW(None, windows::core::w!("flui-driver scenario"))
-            .expect("the scenario app's window");
+    #[expect(unsafe_code, reason = "finds the app's window by its title")]
+    // SAFETY: a title that names a literal.
+    let window = unsafe { FindWindowW(None, windows::core::w!("flui-driver scenario")) }
+        .expect("the scenario app's window");
+    let deadline = Instant::now() + WITHIN;
+    loop {
+        #[expect(unsafe_code, reason = "reads which window is in front")]
+        // SAFETY: no arguments.
+        let front = unsafe { GetForegroundWindow() };
+        if front == window {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Windows leaves another window in front: {:?}",
+            title(front)
+        );
+        ask_for_the_front(live, window, front);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Asks Windows to put `window` before `front`. It refuses a process that neither is in front nor
+/// had the last input, for minutes after any input, that of the test before included; joined to
+/// the input of the thread in front for the one call, this process has the right.
+fn ask_for_the_front(
+    _live: &LiveDesktop,
+    window: windows::Win32::Foundation::HWND,
+    front: windows::Win32::Foundation::HWND,
+) {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, SetForegroundWindow};
+    #[expect(unsafe_code, reason = "asks for the window's turn")]
+    // SAFETY: plain calls on window handles and thread ids, which may be stale; the input joined
+    // is let go before the block ends.
+    unsafe {
+        if SetForegroundWindow(window).as_bool() {
+            return;
+        }
+        let ours = GetCurrentThreadId();
+        let theirs = GetWindowThreadProcessId(front, None);
+        let joined =
+            theirs != 0 && theirs != ours && AttachThreadInput(ours, theirs, true).as_bool();
         let _ = SetForegroundWindow(window);
-        GetForegroundWindow() == window
-    };
-    assert!(given, "Windows leaves another window in front");
+        if joined {
+            let _ = AttachThreadInput(ours, theirs, false);
+        }
+    }
+}
+
+/// The title of `window`, for a person to know it by.
+fn title(window: windows::Win32::Foundation::HWND) -> String {
+    let mut text = [0_u16; 256];
+    #[expect(unsafe_code, reason = "reads a window's title")]
+    // SAFETY: a window handle, which may be stale, and a buffer that outlives the call.
+    let length =
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(window, &mut text) };
+    String::from_utf16_lossy(&text[..usize::try_from(length).unwrap_or(0)])
 }
 
 /// Whether this test runs where injected input goes; off it, the run reports `CANNOT_VERIFY`, or
