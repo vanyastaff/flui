@@ -13,6 +13,10 @@
 //! and so does the end of a lease ([`SemanticsOwner::release_agent_tree`]): an idle window holds
 //! the copy an attached agent read last until that agent leaves.
 //!
+//! Every binary publishes, and one that serves no agent links none of what reads a tree (ADR-0402).
+//! So the publication reaches a kept tree through [`Follows`] alone, whose only implementation is
+//! named by the read that builds the tree.
+//!
 //! [`SemanticsOwner::release_agent_tree`]: crate::SemanticsOwner::release_agent_tree
 
 use std::cell::{Cell, Ref, RefCell};
@@ -23,16 +27,46 @@ use flui_foundation::panic::FirstPanic;
 
 use crate::stamped::Stamp;
 
+/// A kept tree, as the owner knows it: the vtable is made where a read keeps one, so only a binary
+/// that serves an agent has it.
+trait Follows {
+    /// The tree a read asks.
+    fn tree(&self) -> &Tree;
+
+    /// Applies a publication; `false` where the tree broke on it and is to be dropped.
+    fn follow(&mut self, update: &TreeUpdate) -> bool;
+}
+
+impl Follows for Tree {
+    fn tree(&self) -> &Tree {
+        self
+    }
+
+    fn follow(&mut self, update: &TreeUpdate) -> bool {
+        // The consumer panics on an update that breaks its contract, as the adapter does: what it
+        // left half applied is dropped.
+        FirstPanic::new()
+            .contain(|| self.update_and_process_changes(update.clone(), &mut Unheard))
+            .is_some()
+    }
+}
+
 /// The trees kept between an agent's reads of one window.
 #[derive(Default)]
 pub(crate) struct KeptTree {
     /// The tree of the last publication, once something read it.
-    delivered: RefCell<Option<Tree>>,
+    delivered: RefCell<Option<Box<dyn Follows>>>,
     /// Whether anything read `delivered` since that publication.
     read: Cell<bool>,
-    /// The tree of one state of the owner that no publication delivered, or that has no tree by
-    /// AccessKit's contract (`None`).
-    of_state: RefCell<Option<(Stamp, Option<Tree>)>>,
+    /// The tree of one state of the owner that no publication delivered, or that has none.
+    of_state: RefCell<Option<OfState>>,
+}
+
+/// What was built for one state of the owner.
+struct OfState {
+    state: Stamp,
+    /// `None` where the state has no tree by AccessKit's contract.
+    tree: Option<Box<dyn Follows>>,
 }
 
 /// Which tree a read asks for.
@@ -60,16 +94,16 @@ impl KeptTree {
             && let Ok(tree) = Ref::filter_map(self.delivered.borrow(), Option::as_ref)
         {
             self.read.set(true);
-            return Kept::Tree(tree);
+            return Kept::Tree(Ref::map(tree, |kept| kept.tree()));
         }
         let built = Ref::filter_map(self.of_state.borrow(), |built| {
             built
                 .as_ref()
-                .filter(|(of, _)| of == now)
-                .map(|(_, tree)| tree)
+                .filter(|built| built.state == *now)
+                .map(|built| &built.tree)
         });
         match built.map(|tree| Ref::filter_map(tree, Option::as_ref)) {
-            Ok(Ok(tree)) => Kept::Tree(tree),
+            Ok(Ok(tree)) => Kept::Tree(Ref::map(tree, |kept| kept.tree())),
             Ok(Err(_)) => Kept::Malformed,
             Err(_) => Kept::Nothing,
         }
@@ -78,12 +112,16 @@ impl KeptTree {
     /// Keeps `tree`, built whole for `wanted` with the owner in the state `now`; `None` where the
     /// contract refused it.
     pub(crate) fn keep(&self, wanted: Wanted, now: &Stamp, tree: Option<Tree>) {
-        match (wanted, tree) {
-            (Wanted::Delivered, Some(tree)) => {
-                self.delivered.replace(Some(tree));
+        let kept = tree.map(|tree| Box::new(tree) as Box<dyn Follows>);
+        match (wanted, kept) {
+            (Wanted::Delivered, Some(kept)) => {
+                self.delivered.replace(Some(kept));
             }
-            (_, tree) => {
-                self.of_state.replace(Some((now.clone(), tree)));
+            (_, kept) => {
+                self.of_state.replace(Some(OfState {
+                    state: now.clone(),
+                    tree: kept,
+                }));
             }
         }
     }
@@ -104,14 +142,7 @@ impl KeptTree {
         self.settle();
         let read = self.read.take();
         let kept = self.delivered.get_mut();
-        let follows = read
-            && kept.as_mut().is_some_and(|tree| {
-                // The consumer panics on an update that breaks its contract, as the adapter does:
-                // what it left half applied is dropped.
-                FirstPanic::new()
-                    .contain(|| tree.update_and_process_changes(update.clone(), &mut Unheard))
-                    .is_some()
-            });
+        let follows = read && kept.as_mut().is_some_and(|kept| kept.follow(update));
         if !follows {
             *kept = None;
         }

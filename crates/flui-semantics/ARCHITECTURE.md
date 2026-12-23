@@ -721,7 +721,9 @@ does the end of a lease on the window (`SemanticsOwner::release_agent_tree`): an
 the copy an attached agent read last until that agent leaves. While something waits for the next
 flush, and where the tree cannot be published, the reads of that one state of the window share a
 tree, or the finding that there is none, built for it. A message that waits to be announced is no
-part of what an agent reads and builds nothing.
+part of what an agent reads and builds nothing. The owner holds what is kept
+behind a trait only a read implements (`agent::kept::Follows`), so a binary that serves no agent links
+no `accesskit_consumer` for its publications (ADR-0402).
 
 A search walks the kept tree once (`agent::outline`), so its time grows with the window, and
 copies no node but its matches: a criterion reads the one field it compares (`WireFields`, the
