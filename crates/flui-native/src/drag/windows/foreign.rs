@@ -522,7 +522,7 @@ impl AskingPlace {
     fn take(shared: &Arc<Shared>) -> Option<Self> {
         shared
             .asking
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |asking| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |asking| {
                 (asking < MAX_TRANSFERS).then_some(asking + 1)
             })
             .is_ok()
