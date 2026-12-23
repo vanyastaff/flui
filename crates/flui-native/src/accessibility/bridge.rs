@@ -549,10 +549,11 @@ impl BridgeShared {
     /// assistive technology has not ended. The second covers a root whose
     /// listener turned semantics on and then panicked: the bridge reads
     /// inactive, the adapter holds a placeholder that takes the root's next
-    /// whole tree, and only [`deactivate`](Self::deactivate) turns it off. A
-    /// host that ends the tree when nobody listens asks this, not
-    /// [`is_active`](Self::is_active).
-    #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
+    /// whole tree, and only [`deactivate`](Self::deactivate) turns it off. The
+    /// macOS end of a tree asks this, not [`is_active`](Self::is_active);
+    /// Windows' still asks `is_active` (docs/gaps.md, "A Windows window misses
+    /// the end of its tree in two orders").
+    #[cfg(any(target_os = "macos", all(test, not(target_arch = "wasm32"))))]
     pub(crate) fn may_hold_a_tree(&self) -> bool {
         // The attachment ends under this lock (`deactivate`).
         let holding = self.holding.lock();

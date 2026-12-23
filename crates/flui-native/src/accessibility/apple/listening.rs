@@ -1,5 +1,5 @@
-//! The end of a macOS window's tree when the assistive technologies macOS
-//! names stop, and the adapter a bridge replaces to end it.
+//! Who macOS says listens to a window's tree, and the adapter a bridge
+//! replaces to end the tree when nobody it names does.
 //!
 //! macOS names two assistive technologies a process can watch, VoiceOver and
 //! Switch Control (`NSWorkspace`'s `voiceOverEnabled` and
@@ -21,7 +21,8 @@ use flui_foundation::panic::FirstPanic;
 use crate::accessibility::bridge::BridgeShared;
 
 /// How long a bridge whose adapter was in use waits before it reads who
-/// listens again.
+/// listens again, and a detached adapter AppKit was inside waits before it
+/// is dropped.
 pub(crate) const BUSY_RETRY: Duration = Duration::from_millis(250);
 
 /// The assistive technologies macOS says run.
@@ -76,19 +77,24 @@ impl TreeEnd {
     }
 }
 
-/// The adapter, `A`, of one window's bridge, which the tree's end replaces.
+/// The adapter, `A`, of one window's bridge, which the tree's end replaces,
+/// and the focus a new adapter starts from.
 pub(crate) struct AdapterSlot<A> {
     adapter: RefCell<Option<A>>,
+    /// Whether the view is in the key window, as last told.
+    focused: Cell<bool>,
     /// The window let go of the bridge: no adapter is put back or made, and
     /// every later call through a still-live `Rc` clone does nothing.
     detached: Cell<bool>,
 }
 
 impl<A> AdapterSlot<A> {
-    /// The bridge's first adapter.
+    /// The bridge's first adapter, made for a view that is not in the key
+    /// window.
     pub(crate) fn new(adapter: A) -> Self {
         Self {
             adapter: RefCell::new(Some(adapter)),
+            focused: Cell::new(false),
             detached: Cell::new(false),
         }
     }
@@ -96,30 +102,44 @@ impl<A> AdapterSlot<A> {
     /// `change` on the adapter, unless the bridge is detached or a call on
     /// this thread already holds the adapter.
     pub(crate) fn with<R>(&self, change: impl FnOnce(&mut A) -> R) -> Option<R> {
+        if self.detached.get() {
+            return None;
+        }
         let mut adapter = self.adapter.try_borrow_mut().ok()?;
         adapter.as_mut().map(change)
     }
 
-    /// Let go of the adapter for good: it drops now, or, while a call on this
-    /// thread holds it, with the bridge, since no change of the listeners
-    /// makes or takes one after a detach. Idempotent.
-    pub(crate) fn detach(&self) {
+    /// The view's key-window state is `focused`: a new adapter starts from it.
+    pub(crate) fn set_focused(&self, focused: bool) {
+        self.focused.set(focused);
+    }
+
+    /// Let go of the adapter for good. It drops now, unless the adapter's
+    /// activation runs on this thread (the window closed from the root's
+    /// listener): AppKit is inside the adapter then, so it goes to `inside`,
+    /// which drops it once that call returned. While a call through the
+    /// bridge holds it, it drops with the bridge, since no change of the
+    /// listeners makes or takes one after a detach. Idempotent.
+    pub(crate) fn detach(&self, shared: &BridgeShared, inside: impl FnOnce(A)) {
         self.detached.set(true);
         let adapter = self
             .adapter
             .try_borrow_mut()
             .ok()
             .and_then(|mut adapter| adapter.take());
-        drop(adapter);
+        match adapter {
+            Some(adapter) if shared.activating_here() => inside(adapter),
+            adapter => drop(adapter),
+        }
     }
 
     /// macOS says `listeners` run. With neither, while the root may be
     /// building a tree (`BridgeShared::may_hold_a_tree`, which counts an
     /// activation whose listener panicked), the tree of `shared` ends: the
     /// asked adapter is retired, `unasked` makes the one the next client
-    /// asks, and only then is the bridge deactivated, so a composition root
-    /// whose listener panics still leaves a bridge that answers the next
-    /// client.
+    /// asks, from the focus last told, and only then is the bridge
+    /// deactivated, so a composition root whose listener panics still leaves
+    /// a bridge that answers the next client.
     ///
     /// The asked adapter drops before the next one is made, since a view
     /// takes one subclassing adapter at a time. Nothing is replaced while the
@@ -139,7 +159,7 @@ impl<A> AdapterSlot<A> {
         &self,
         shared: &BridgeShared,
         listeners: NamedListeners,
-        unasked: impl FnOnce() -> A,
+        unasked: impl FnOnce(bool) -> A,
     ) -> TreeEnd {
         if self.detached.get() {
             return TreeEnd::Detached;
@@ -165,7 +185,8 @@ impl<A> AdapterSlot<A> {
         drop(slot);
         let mut failure = FirstPanic::new();
         failure.retire(asked);
-        if let Some(adapter) = failure.contain(unasked)
+        let focused = self.focused.get();
+        if let Some(adapter) = failure.contain(|| unasked(focused))
             && !self.detached.get()
         {
             *self.adapter.borrow_mut() = Some(adapter);
@@ -179,12 +200,13 @@ impl<A> AdapterSlot<A> {
     ///
     /// # Panics
     /// Resumes a panic of `unasked`; the slot stays empty.
-    fn refill(&self, unasked: impl FnOnce() -> A) {
+    fn refill(&self, unasked: impl FnOnce(bool) -> A) {
         if !self.adapter.try_borrow().is_ok_and(|slot| slot.is_none()) {
             return;
         }
         let mut failure = FirstPanic::new();
-        if let Some(adapter) = failure.contain(unasked)
+        let focused = self.focused.get();
+        if let Some(adapter) = failure.contain(|| unasked(focused))
             && !self.detached.get()
             && let Ok(mut slot) = self.adapter.try_borrow_mut()
         {
@@ -213,6 +235,7 @@ mod tests {
     /// drops when made to.
     struct Recorded {
         number: usize,
+        focused: bool,
         log: Log,
         panics_as_it_drops: bool,
     }
@@ -239,12 +262,17 @@ mod tests {
         }
 
         fn make(this: &Rc<RefCell<Self>>) -> Recorded {
+            Self::make_focused(this, false)
+        }
+
+        fn make_focused(this: &Rc<RefCell<Self>>, focused: bool) -> Recorded {
             let mut adapters = this.borrow_mut();
             adapters.made += 1;
             let number = adapters.made;
             adapters.log.borrow_mut().push(format!("make {number}"));
             Recorded {
                 number,
+                focused,
                 log: Rc::clone(&adapters.log),
                 panics_as_it_drops: false,
             }
@@ -294,8 +322,9 @@ mod tests {
         for round in 1..=2 {
             ask(&shared);
             assert!(shared.is_active(), "round {round}: the tree runs");
-            let end =
-                slot.listeners_changed(&shared, NamedListeners::NONE, || Adapters::make(&adapters));
+            let end = slot.listeners_changed(&shared, NamedListeners::NONE, |focused| {
+                Adapters::make_focused(&adapters, focused)
+            });
             assert_eq!(end, TreeEnd::Ended, "round {round}");
             assert!(!shared.is_active(), "round {round}: the tree ended");
         }
@@ -305,6 +334,47 @@ mod tests {
             ["make 1", "drop 1", "make 2", "drop 2", "make 3"],
             "each asked adapter goes before the next is made"
         );
+    }
+
+    /// A new adapter starts from the focus last told, at an end and at a
+    /// refill. Red-check: make it unfocused (VoiceOver takes the key window's
+    /// view for an unfocused one until the next key change).
+    #[test]
+    fn a_new_adapter_starts_from_the_focus_last_told() {
+        for focused in [true, false] {
+            let adapters = Adapters::new();
+            let (shared, slot, _) = bridge(&adapters);
+            slot.set_focused(focused);
+            ask(&shared);
+            let end = slot.listeners_changed(&shared, NamedListeners::NONE, |focused| {
+                Adapters::make_focused(&adapters, focused)
+            });
+            assert_eq!(end, TreeEnd::Ended, "focused {focused}");
+            assert_eq!(
+                slot.with(|adapter| adapter.focused),
+                Some(focused),
+                "at the end"
+            );
+
+            let (shared, slot, _) = bridge(&adapters);
+            slot.set_focused(focused);
+            ask(&shared);
+            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                slot.listeners_changed(&shared, NamedListeners::NONE, |_| -> Recorded {
+                    panic!("the view refused a subclass")
+                })
+            }));
+            assert!(failed.is_err(), "focused {focused}");
+            let end = slot.listeners_changed(&shared, NamedListeners::NONE, |focused| {
+                Adapters::make_focused(&adapters, focused)
+            });
+            assert_eq!(end, TreeEnd::NotStarted, "focused {focused}");
+            assert_eq!(
+                slot.with(|adapter| adapter.focused),
+                Some(focused),
+                "at the refill"
+            );
+        }
     }
 
     /// A named technology that still runs keeps the tree and its adapter.
@@ -328,7 +398,7 @@ mod tests {
             let adapters = Adapters::new();
             let (shared, slot, heard) = bridge(&adapters);
             ask(&shared);
-            let end = slot.listeners_changed(&shared, listeners, || Adapters::make(&adapters));
+            let end = slot.listeners_changed(&shared, listeners, |_| Adapters::make(&adapters));
             assert_eq!(end, TreeEnd::Listened, "{listeners:?}");
             assert!(shared.is_active(), "{listeners:?}: the tree runs");
             assert_eq!(*heard.lock(), [true], "{listeners:?}");
@@ -337,22 +407,34 @@ mod tests {
     }
 
     /// A bridge no client asked, or one its window let go of, is left as it
-    /// is: no adapter is made, and the root hears nothing.
+    /// is: no adapter is made, the root hears nothing, and a detached bridge
+    /// reaches no adapter. Red-check: let `with` reach an adapter after a
+    /// detach.
     #[test]
     fn a_tree_never_asked_for_or_let_go_of_is_left_alone() {
         let adapters = Adapters::new();
         let (shared, slot, heard) = bridge(&adapters);
         let end =
-            slot.listeners_changed(&shared, NamedListeners::NONE, || Adapters::make(&adapters));
+            slot.listeners_changed(&shared, NamedListeners::NONE, |_| Adapters::make(&adapters));
         assert_eq!(end, TreeEnd::NotStarted);
 
         ask(&shared);
-        slot.detach();
+        slot.detach(&shared, drop);
         let end =
-            slot.listeners_changed(&shared, NamedListeners::NONE, || Adapters::make(&adapters));
+            slot.listeners_changed(&shared, NamedListeners::NONE, |_| Adapters::make(&adapters));
         assert_eq!(end, TreeEnd::Detached);
         assert_eq!(*heard.lock(), [true]);
         assert_eq!(Adapters::log(&adapters), ["make 1", "drop 1"]);
+
+        // A detach while a call through the bridge holds the adapter leaves
+        // it in the slot, out of reach.
+        let (shared, slot, _) = bridge(&adapters);
+        let inside = slot.with(|_| slot.detach(&shared, drop));
+        assert_eq!(inside, Some(()));
+        assert!(
+            slot.with(|_| ()).is_none(),
+            "a detached bridge reaches no adapter"
+        );
     }
 
     /// A root whose listener turned semantics on and then panicked still
@@ -378,19 +460,19 @@ mod tests {
         assert!(!shared.is_active() && *building.lock(), "half taken");
 
         let end =
-            slot.listeners_changed(&shared, NamedListeners::NONE, || Adapters::make(&adapters));
+            slot.listeners_changed(&shared, NamedListeners::NONE, |_| Adapters::make(&adapters));
         assert_eq!(end, TreeEnd::Ended);
         assert!(!*building.lock(), "the root stopped building");
         assert_eq!(Adapters::log(&adapters), ["make 1", "drop 1", "make 2"]);
     }
 
     /// The named technologies stop while a client's question runs the
-    /// activation, from a nested run loop in the root's listener: the
-    /// adapter AppKit is inside stays, and the bridge is asked again later.
-    /// Red-check: leave out the activation check (the adapter drops under
-    /// the call).
+    /// activation, from a nested run loop in the root's listener, or while a
+    /// call through the bridge holds the adapter: the adapter stays, and the
+    /// bridge is asked again later. Red-check: leave out either check (the
+    /// adapter drops under the call).
     #[test]
-    fn a_tree_is_not_renewed_inside_its_own_activation() {
+    fn a_tree_is_not_ended_inside_a_call_on_its_adapter() {
         thread_local! {
             static INSIDE: RefCell<Option<TreeEnd>> = const { RefCell::new(None) };
         }
@@ -404,21 +486,30 @@ mod tests {
                 return;
             };
             let end = UnderTest::with(|slot, adapters| {
-                slot.listeners_changed(&shared, NamedListeners::NONE, || Adapters::make(adapters))
+                slot.listeners_changed(&shared, NamedListeners::NONE, |_| Adapters::make(adapters))
             });
             INSIDE.set(end);
         }));
         ask(&shared);
-        assert_eq!(INSIDE.take(), Some(TreeEnd::Busy));
+        assert_eq!(INSIDE.take(), Some(TreeEnd::Busy), "inside the activation");
         assert!(
             shared.is_active(),
             "the tree runs once the question returns"
         );
-        assert_eq!(Adapters::log(&adapters), ["make 1"]);
+
+        let held = slot.with(|_| {
+            slot.listeners_changed(&shared, NamedListeners::NONE, |_| Adapters::make(&adapters))
+        });
+        assert_eq!(
+            held,
+            Some(TreeEnd::Busy),
+            "inside a call through the bridge"
+        );
+        assert_eq!(Adapters::log(&adapters), ["make 1"], "the adapter stayed");
 
         let end =
-            slot.listeners_changed(&shared, NamedListeners::NONE, || Adapters::make(&adapters));
-        assert_eq!(end, TreeEnd::Ended, "asked again after the question");
+            slot.listeners_changed(&shared, NamedListeners::NONE, |_| Adapters::make(&adapters));
+        assert_eq!(end, TreeEnd::Ended, "asked again after the calls");
     }
 
     /// Only a busy bridge reads who listens again, after `BUSY_RETRY`: the
@@ -438,6 +529,91 @@ mod tests {
         }
     }
 
+    /// The window closes from the root's listener, inside a client's
+    /// question: the adapter AppKit is inside is not dropped there but handed
+    /// on to be dropped once the call returned, and a detach outside any
+    /// activation drops it at once. Red-check: drop it in the detach
+    /// whatever runs (the adapter's state is freed under AppKit's call).
+    #[test]
+    fn a_window_closed_inside_its_activation_drops_the_adapter_after_it() {
+        thread_local! {
+            static HANDED_ON: RefCell<Vec<Recorded>> = const { RefCell::new(Vec::new()) };
+        }
+        let adapters = Adapters::new();
+        let shared = Arc::new(BridgeShared::new());
+        let slot = Rc::new(AdapterSlot::new(Adapters::make(&adapters)));
+        UnderTest::set(&slot, &adapters);
+        let weak_shared = Arc::downgrade(&shared);
+        shared.set_activation_listener(Arc::new(move |active| {
+            let Some(shared) = weak_shared.upgrade().filter(|_| active) else {
+                return;
+            };
+            UnderTest::with(|slot, _| {
+                slot.detach(&shared, |adapter| {
+                    HANDED_ON.with_borrow_mut(|on| on.push(adapter));
+                });
+            });
+        }));
+        ask(&shared);
+        assert_eq!(
+            Adapters::log(&adapters),
+            ["make 1"],
+            "not dropped inside the call"
+        );
+        assert_eq!(HANDED_ON.with_borrow(Vec::len), 1, "handed on");
+        drop(HANDED_ON.take());
+        assert_eq!(Adapters::log(&adapters), ["make 1", "drop 1"]);
+
+        let (shared, slot, _) = bridge(&adapters);
+        slot.detach(&shared, |_| {
+            panic!("no activation runs: the adapter drops at once")
+        });
+        assert_eq!(
+            Adapters::log(&adapters),
+            ["make 1", "drop 1", "make 2", "drop 2"]
+        );
+    }
+
+    /// The window closes while the end or the refill makes the next adapter:
+    /// the adapter made is dropped, not put back. Red-check: leave out the
+    /// detached check before either put-back (an adapter outlives the view
+    /// it subclasses).
+    #[test]
+    fn an_adapter_made_while_the_window_closes_is_dropped() {
+        for refill in [false, true] {
+            let adapters = Adapters::new();
+            let (shared, slot, _) = bridge(&adapters);
+            let slot = Rc::new(slot);
+            UnderTest::set(&slot, &adapters);
+            ask(&shared);
+            if refill {
+                let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    slot.listeners_changed(&shared, NamedListeners::NONE, |_| -> Recorded {
+                        panic!("the view refused a subclass")
+                    })
+                }));
+                assert!(failed.is_err());
+            }
+            let closing = |_| {
+                UnderTest::with(|slot, _| slot.detach(&shared, drop));
+                Adapters::make(&adapters)
+            };
+            let end = slot.listeners_changed(&shared, NamedListeners::NONE, closing);
+            let expected = if refill {
+                TreeEnd::NotStarted
+            } else {
+                TreeEnd::Ended
+            };
+            assert_eq!(end, expected, "refill {refill}");
+            assert_eq!(
+                Adapters::log(&adapters),
+                ["make 1", "drop 1", "make 2", "drop 2"],
+                "refill {refill}: the adapter made is dropped"
+            );
+            assert!(slot.with(|_| ()).is_none(), "refill {refill}");
+        }
+    }
+
     /// The root's listener, told the tree ended, uses the bridge: it
     /// publishes through the new adapter, or closes the window. Neither finds
     /// the adapter held. Red-check: deactivate before the new adapter is put
@@ -452,22 +628,26 @@ mod tests {
             let shared = Arc::new(BridgeShared::new());
             let slot = Rc::new(AdapterSlot::new(Adapters::make(&adapters)));
             UnderTest::set(&slot, &adapters);
+            let weak_shared = Arc::downgrade(&shared);
             shared.set_activation_listener(Arc::new(move |active| {
                 if active {
                     return;
                 }
+                let Some(shared) = weak_shared.upgrade() else {
+                    return;
+                };
                 UnderTest::with(|slot, _| {
                     if let Some(number) = slot.with(|adapter| adapter.number) {
                         REACHED.with_borrow_mut(|reached| reached.push(number));
                     }
                     if closes {
-                        slot.detach();
+                        slot.detach(&shared, drop);
                     }
                 });
             }));
             ask(&shared);
-            let end =
-                slot.listeners_changed(&shared, NamedListeners::NONE, || Adapters::make(&adapters));
+            let end = slot
+                .listeners_changed(&shared, NamedListeners::NONE, |_| Adapters::make(&adapters));
             assert_eq!(end, TreeEnd::Ended, "closes: {closes}");
             assert_eq!(REACHED.take(), [2], "closes: {closes}");
             let expected: &[&str] = if closes {
@@ -583,7 +763,7 @@ mod tests {
             }));
             ask(&shared);
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                slot.listeners_changed(&shared, NamedListeners::NONE, || {
+                slot.listeners_changed(&shared, NamedListeners::NONE, |_| {
                     assert!(!case.factory_panics, "the view refused a subclass");
                     Adapters::make(&adapters)
                 })
@@ -614,7 +794,7 @@ mod tests {
             let (shared, slot, _) = bridge(&adapters);
             ask(&shared);
             let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                slot.listeners_changed(&shared, NamedListeners::NONE, || -> Recorded {
+                slot.listeners_changed(&shared, NamedListeners::NONE, |_| -> Recorded {
                     panic!("the view refused a subclass")
                 })
             }));
@@ -624,7 +804,7 @@ mod tests {
                 "{next:?}: no adapter answers a client"
             );
 
-            let end = slot.listeners_changed(&shared, next, || Adapters::make(&adapters));
+            let end = slot.listeners_changed(&shared, next, |_| Adapters::make(&adapters));
             assert_ne!(end, TreeEnd::Ended, "{next:?}: nothing runs to end");
             assert_eq!(slot.with(|adapter| adapter.number), Some(2), "{next:?}");
         }
