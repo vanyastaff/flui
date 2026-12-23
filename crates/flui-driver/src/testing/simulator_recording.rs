@@ -39,17 +39,14 @@ pub trait RecordSource {
     /// One element.
     type Element;
 
-    /// `element`'s attributes, as the lane's reader asks them, its children left out: a call that
-    /// fails is kept among its `failures` as `attribute: kind`, and the recording goes on.
+    /// `element`'s attributes, as the lane's reader asks them, its children and its depth left
+    /// for [`record_tree`] to fill: a call that fails is kept among its `failures` as
+    /// `attribute: kind`, and the recording goes on.
     ///
     /// # Errors
     ///
     /// The permission to read taken back, which ends the recording.
-    fn read(
-        &mut self,
-        element: &Self::Element,
-        depth: usize,
-    ) -> crate::error::Result<RecordedElement>;
+    fn read(&mut self, element: &Self::Element) -> crate::error::Result<RecordedElement>;
 
     /// The child of `parent` at `index`; `None` past the last.
     ///
@@ -92,7 +89,7 @@ fn record_node<S: RecordSource>(
     depth: usize,
     left: &mut usize,
 ) -> crate::error::Result<RecordedElement> {
-    let mut recorded = source.read(element, depth)?;
+    let mut recorded = source.read(element)?;
     recorded.depth = depth;
     loop {
         let index = recorded.child_count;

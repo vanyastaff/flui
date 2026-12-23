@@ -15,17 +15,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flui_driver::lane::ios_simulator::accessibility::{
-    self, HostScreen, PointFrame, ScreenElement, ScreenRequest, WindowIdentity,
+    self, HostScreen, PointFrame, ScreenElement, ScreenRequest, ScreenSource, WindowIdentity,
 };
 use flui_driver::lane::ios_simulator::roles::{self, ROLES, SCREEN_SUBROLE};
 use flui_driver::lane::ios_simulator::tree::{self, Placing, WindowTree};
 use flui_driver::lane::walk::ProviderError;
 use flui_driver::projection::{Projection, ProjectionDifference};
+use flui_driver::protocol::error::{ErrorCode, ErrorObject};
 use flui_driver::protocol::method::{self, Method as _};
 use flui_driver::protocol::tree::{OUTLINE_TEXT_LIMIT, Rect, Tree};
 use flui_driver::testing::{
     RECORD_MAX_DEPTH, RecordSource, RecordedDevice, RecordedElement, RecordedWindows, Reply,
-    ScriptedAgent, SimulatorRecording, record_tree, wait_for_committed_window_on,
+    ScriptedAgent, SimulatorRecording, record_tree, wait_for_committed_window,
+    wait_for_committed_window_on,
 };
 use flui_driver::{Driver, Error};
 use flui_foundation::sync::CrossThreadMutex;
@@ -707,24 +709,55 @@ fn the_wait_for_a_committed_window_keeps_to_its_deadline() {
 }
 
 /// A chain of `levels` elements below the root, each read with a frame and a failure, the
-/// deepest a recording holds; or a root with `levels` children, none below them.
+/// deepest a recording holds; or a root with `levels` children, none below them. `fails` makes
+/// the root's list fail at that index; `refuses` answers the permission taken back there;
+/// `read_fails` refuses the read of the element of that number.
 struct Synthetic {
     levels: usize,
     flat: bool,
+    fails: Option<(usize, ProviderError)>,
+    refuses: bool,
+    read_fails: Option<usize>,
+}
+
+impl Synthetic {
+    fn new(levels: usize, flat: bool) -> Self {
+        Self {
+            levels,
+            flat,
+            fails: None,
+            refuses: false,
+            read_fails: None,
+        }
+    }
+}
+
+/// The refusal a [`Synthetic`] source answers.
+fn refused() -> Error {
+    accessibility::untrusted()
 }
 
 impl RecordSource for Synthetic {
     type Element = usize;
 
-    fn read(&mut self, _element: &usize, _depth: usize) -> flui_driver::Result<RecordedElement> {
-        let mut element = RecordedElement::default();
-        "AXGroup".clone_into(&mut element.role);
-        element.frame = Some([0.0, 0.0, 10.0, 10.0]);
-        element.failures = vec!["AXHelp: Timeout".to_owned()];
-        Ok(element)
+    fn read(&mut self, element: &usize) -> flui_driver::Result<RecordedElement> {
+        if self.read_fails == Some(*element) {
+            return Err(refused());
+        }
+        let mut read = RecordedElement::default();
+        "AXGroup".clone_into(&mut read.role);
+        read.frame = Some([0.0, 0.0, 10.0, 10.0]);
+        read.failures = vec!["AXHelp: Timeout".to_owned()];
+        Ok(read)
     }
 
     fn child_at(&mut self, parent: &usize, index: usize) -> Result<Option<usize>, ProviderError> {
+        if let Some((at, error)) = &self.fails
+            && *parent == 0
+            && index == *at
+        {
+            return Err(error.clone());
+        }
         Ok(if self.flat {
             (*parent == 0 && index < self.levels).then_some(index + 1)
         } else {
@@ -733,24 +766,60 @@ impl RecordSource for Synthetic {
     }
 
     fn refusal(&mut self) -> Option<Error> {
-        None
+        self.refuses.then(refused)
     }
 }
 
 /// The recorder charges the root against its budget too: a window of thirty children recorded
-/// within ten elements holds ten, the root among them, its list marked unread.
+/// within ten elements holds ten, the root among them at depth 0, its list marked unread where
+/// the budget stopped it, after the child it could not take.
 #[test]
 fn a_recording_keeps_to_its_node_budget_root_included() {
-    let mut source = Synthetic {
-        levels: 30,
-        flat: true,
-    };
+    let mut source = Synthetic::new(30, true);
     let window = record_tree(&mut source, &0, 10).expect("recorded");
+    assert_eq!(window.depth, 0);
     assert_eq!(window.descendants().count(), 10);
     assert!(window.children_unread);
+    assert_eq!(
+        window.child_count, 10,
+        "listed to the child it could not take"
+    );
+    assert!(window.children.iter().all(|child| child.depth == 1));
     let whole = record_tree(&mut source, &0, 31).expect("recorded");
     assert_eq!(whole.descendants().count(), 31);
+    assert_eq!(whole.child_count, 30);
     assert!(!whole.children_unread);
+}
+
+/// A child list that fails is cut there, its failure kept with its kind and index, so a replay
+/// cuts it the same way; the children read before it are kept.
+#[test]
+fn a_child_list_that_fails_is_recorded_cut_with_its_failure() {
+    let mut source = Synthetic::new(5, true);
+    source.fails = Some((2, ProviderError::Timeout));
+    let window = record_tree(&mut source, &0, usize::MAX).expect("recorded");
+    assert_eq!(window.children.len(), 2);
+    assert_eq!(window.child_count, 2);
+    assert!(window.children_unread);
+    assert_eq!(
+        window.failures,
+        ["AXHelp: Timeout", "AXChildren[2]: Timeout"]
+    );
+    assert_eq!(window.child_at(2), Err(ProviderError::Timeout));
+}
+
+/// The permission taken back ends the recording, whether a list or an element's read meets it.
+#[test]
+fn a_refusal_ends_the_recording() {
+    let mut source = Synthetic::new(5, true);
+    source.fails = Some((2, ProviderError::Failed("-25211".to_owned())));
+    source.refuses = true;
+    let refusal = record_tree(&mut source, &0, usize::MAX).expect_err("refused at the list");
+    assert!(matches!(refusal, Error::NotSupported { .. }), "{refusal:?}");
+    let mut source = Synthetic::new(5, false);
+    source.read_fails = Some(3);
+    let refusal = record_tree(&mut source, &0, usize::MAX).expect_err("refused at a read");
+    assert!(matches!(refusal, Error::NotSupported { .. }), "{refusal:?}");
 }
 
 /// The recorder reads to `RECORD_MAX_DEPTH` and no deeper, and a recording of an element at
@@ -758,16 +827,14 @@ fn a_recording_keeps_to_its_node_budget_root_included() {
 /// containers.
 #[test]
 fn a_recording_to_the_depth_bound_reads_back() {
-    let mut source = Synthetic {
-        levels: RECORD_MAX_DEPTH + 10,
-        flat: false,
-    };
+    let mut source = Synthetic::new(RECORD_MAX_DEPTH + 10, false);
     let window = record_tree(&mut source, &0, usize::MAX).expect("recorded");
+    let depths: Vec<usize> = window.descendants().map(|element| element.depth).collect();
+    assert_eq!(depths, (0..=RECORD_MAX_DEPTH).collect::<Vec<usize>>());
     let deepest = window
         .descendants()
         .max_by_key(|element| element.depth)
         .expect("the chain");
-    assert_eq!(deepest.depth, RECORD_MAX_DEPTH);
     assert!(deepest.children_unread);
     let recording = SimulatorRecording {
         host: "DeviceHub".to_owned(),
@@ -787,4 +854,160 @@ fn a_recording_to_the_depth_bound_reads_back() {
     let written = serde_json::to_string_pretty(&recording).expect("written");
     let read_back: SimulatorRecording = serde_json::from_str(&written).expect("read back");
     assert_eq!(read_back, recording);
+}
+
+/// A driver attached to an app that answers `window.list` with each of `lists` in turn (its last
+/// one from then on) and a read of the window with each of `reads` in turn.
+fn app_answering(lists: Vec<Reply>, reads: Vec<Reply>) -> (ScriptedAgent, Driver) {
+    let mut lists = lists.into_iter();
+    let mut last_list = Reply::Result(json!({ "windows": [] }));
+    let mut reads = reads.into_iter();
+    let agent = ScriptedAgent::start(
+        &[method::WindowList::NAME, method::WindowSnapshot::NAME],
+        Box::new(move |name, _| {
+            if name == method::WindowList::NAME {
+                if let Some(next) = lists.next() {
+                    last_list = next;
+                }
+                last_list.clone()
+            } else {
+                reads
+                    .next()
+                    .unwrap_or_else(|| Reply::Error(ErrorObject::new(ErrorCode::Busy, "busy")))
+            }
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
+        .expect("the driver attaches");
+    (agent, driver)
+}
+
+/// The wait on the OS clock gives up once its deadline has passed, a deadline of none at once.
+#[test]
+fn the_wait_on_the_os_clock_gives_up_at_its_deadline() {
+    let (_agent, mut driver) = app_answering(Vec::new(), Vec::new());
+    let waited = wait_for_committed_window(&mut driver, Duration::ZERO);
+    assert!(matches!(waited, Err(Error::Timeout { .. })), "{waited:?}");
+}
+
+/// What the wait answers for each answer of the app: a list that fails, a list that fails when
+/// the window is asked for, and a read that fails otherwise than busy each fail the wait as the
+/// app answered; a read busy at first and then answered ends the wait with the window.
+#[test]
+fn the_wait_answers_as_the_app_does() {
+    let platform = || Reply::Error(ErrorObject::new(ErrorCode::Platform, "the list failed"));
+    let window = || Reply::Result(json!({ "windows": ["w1"] }));
+    let no_pause = |_: Duration| {};
+    let clock = ManualClock::new();
+    for (lists, reads) in [
+        (vec![platform()], Vec::new()),
+        (vec![window(), platform()], Vec::new()),
+        (vec![window()], vec![platform()]),
+    ] {
+        let (_agent, mut driver) = app_answering(lists, reads);
+        let waited =
+            wait_for_committed_window_on(&mut driver, Duration::from_secs(1), &clock, no_pause);
+        assert!(matches!(waited, Err(Error::Platform { .. })), "{waited:?}");
+    }
+    let tree = Reply::Result(
+        serde_json::to_value(Tree::new(Vec::new(), false)).expect("a tree serializes"),
+    );
+    let (_agent, mut driver) = app_answering(
+        vec![window()],
+        vec![
+            Reply::Error(ErrorObject::new(ErrorCode::Busy, "busy")),
+            tree,
+        ],
+    );
+    let ticking = ManualClock::new();
+    let waited = wait_for_committed_window_on(
+        &mut driver,
+        Duration::from_secs(1),
+        &ticking,
+        |pause: Duration| ticking.advance(pause),
+    );
+    assert!(waited.is_ok(), "{waited:?}");
+}
+
+/// The recorded device reads as `simctl` lists one, and a recorded UDID that is none is refused,
+/// never a panic.
+#[test]
+fn a_recorded_device_reads_back_through_the_lanes_listing() {
+    let recording = read(&CONTROLS_UPRIGHT);
+    let simulator = recording.device.simulator().expect("the recorded device");
+    assert_eq!(simulator.udid.as_str(), recording.device.udid);
+    let none = RecordedDevice::new(
+        "not a udid",
+        "iPhone Duo",
+        "com.apple.CoreSimulator.SimRuntime.iOS-27-1",
+        "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo",
+        "Booted",
+    );
+    assert!(none.simulator().is_err());
+}
+
+/// The replay serves each attribute the walk reads, the windows a recording holds, and each
+/// failure under the attribute the Mac's reader names it by, in the order it asks.
+#[test]
+fn a_replay_serves_each_attribute_and_failure_as_recorded() {
+    let mut element = RecordedElement::default();
+    "AXButton".clone_into(&mut element.role);
+    element.title = Some("Title".to_owned());
+    element.enabled = Some(false);
+    element.focused = true;
+    element.selected = Some(true);
+    let served = element.screen_element();
+    assert_eq!(served.title.as_deref(), Some("Title"));
+    assert_eq!(
+        (served.enabled, served.focused, served.selected),
+        (Some(false), true, Some(true))
+    );
+
+    let mut recording = read(&CONTROLS_UPRIGHT);
+    let second = recording.windows[0].clone();
+    recording.windows.push(second);
+    let window_size = recording.windows[0].descendants().count();
+    {
+        let windows = RecordedWindows::new(&recording);
+        assert_eq!(windows.windows(), vec![0, window_size]);
+    }
+
+    let window = &mut recording.windows[0];
+    window.identifier = Some("identifier".to_owned());
+    window.document = Some("document".to_owned());
+    {
+        let mut windows = RecordedWindows::new(&recording);
+        assert_eq!(
+            WindowTree::identity(&mut windows, &0).expect("the identity texts"),
+            vec![Some("identifier".to_owned()), Some("document".to_owned())]
+        );
+    }
+    recording.windows[0].failures = vec![
+        "AXDocument: Gone".to_owned(),
+        "AXIdentifier: Timeout".to_owned(),
+    ];
+    {
+        let mut windows = RecordedWindows::new(&recording);
+        let failed = WindowTree::identity(&mut windows, &0).expect_err("the identity failed");
+        assert!(
+            matches!(failed, Error::Timeout { .. }),
+            "the identifier is asked first: {failed:?}"
+        );
+    }
+    recording.windows[0].failures = vec!["AXRole: Timeout".to_owned()];
+    recording.windows[0].children.clear();
+    recording.windows[0]
+        .children
+        .push(RecordedElement::default());
+    recording.windows[0].children[0].failures = vec!["AXHelp: Gone".to_owned()];
+    let mut windows = RecordedWindows::new(&recording);
+    assert_eq!(
+        WindowTree::facts(&mut windows, &0),
+        Err(ProviderError::Timeout)
+    );
+    assert_eq!(
+        ScreenSource::element(&mut windows, &1),
+        Err(ProviderError::Gone)
+    );
 }

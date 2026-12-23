@@ -358,12 +358,8 @@ pub(crate) fn record_windows(title: &str) -> Result<Vec<crate::testing::Recorded
 impl crate::testing::RecordSource for ScreenRead {
     type Element = TimedElement;
 
-    fn read(
-        &mut self,
-        element: &TimedElement,
-        depth: usize,
-    ) -> Result<crate::testing::RecordedElement> {
-        record_element(self, element, depth)
+    fn read(&mut self, element: &TimedElement) -> Result<crate::testing::RecordedElement> {
+        record_element(self, element)
     }
 
     fn child_at(
@@ -379,12 +375,11 @@ impl crate::testing::RecordSource for ScreenRead {
     }
 }
 
-/// `element`'s attributes, `depth` levels down, its children left out.
+/// `element`'s attributes, its children and its depth left out.
 #[cfg(feature = "testing")]
 fn record_element(
     read: &mut ScreenRead,
     element: &TimedElement,
-    depth: usize,
 ) -> Result<crate::testing::RecordedElement> {
     let mut failures: Vec<String> = Vec::new();
     let mut fail = |name: &str, error: ProviderError| {
@@ -427,7 +422,7 @@ fn record_element(
         Err(error) => fail("AXPosition/AXSize", error).map(|()| None)?,
     };
     let mut recorded = crate::testing::RecordedElement {
-        depth,
+        depth: 0,
         role,
         subrole,
         title,

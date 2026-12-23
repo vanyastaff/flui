@@ -1825,6 +1825,141 @@ fn a_facts_read_that_fails_fails_the_search() {
     }
 }
 
+/// The marked screen is a group: an element of another role that answers the screen's subrole
+/// is chrome the search goes into, and the screen inside it is found.
+#[test]
+fn a_marked_screen_must_be_a_group() {
+    let mut windows = Windows::new();
+    let window = windows.add(None, "AXWindow", None, Some((246.0, 185.0, 1100.0, 800.0)));
+    let drawn = (657.0, 266.0, 393.0 * 0.74, 852.0 * 0.74);
+    let area = windows.add(
+        Some(window),
+        "AXScrollArea",
+        Some(SCREEN_SUBROLE),
+        Some((466.0, 185.0, 660.0, 800.0)),
+    );
+    let screen = windows.add(Some(area), "AXGroup", Some(SCREEN_SUBROLE), Some(drawn));
+    let (found, _) =
+        tree::find_screen(&mut windows, &request(), vec![window]).expect("the screen is found");
+    assert_eq!(found, screen);
+}
+
+/// A marked screen is never gone into: a group among the app's elements that answers the
+/// screen's subrole, of the window's shape at another frame, is not read, so it neither replaces
+/// the screen nor makes the read ambiguous.
+#[test]
+fn a_marked_screen_is_not_searched_for_another() {
+    let mut windows = Windows::new();
+    let window = windows.add(None, "AXWindow", None, Some((246.0, 185.0, 1100.0, 800.0)));
+    let drawn = (657.0, 266.0, 393.0 * 0.74, 852.0 * 0.74);
+    let screen = windows.add(Some(window), "AXGroup", Some(SCREEN_SUBROLE), Some(drawn));
+    windows.add(
+        Some(screen),
+        "AXGroup",
+        Some(SCREEN_SUBROLE),
+        Some((700.0, 300.0, 393.0 * 0.5, 852.0 * 0.5)),
+    );
+    let (found, _) =
+        tree::find_screen(&mut windows, &request(), vec![window]).expect("the screen is found");
+    assert_eq!(found, screen);
+}
+
+/// The screen's scale is the larger of its scales across and down, the two agreeing within
+/// `SHAPE_TOLERANCE` of it, an agreement of exactly the tolerance included; a scale that is not
+/// finite, from a window size too small to divide by, is no shape.
+#[test]
+fn the_screens_scale_keeps_to_its_tolerance_and_its_finite_values() {
+    assert_eq!(
+        tree::screen_scale(PointFrame::new(0.0, 0.0, 786.0, 1700.0), SIZE),
+        Some(2.0),
+        "the larger scale"
+    );
+    // 50 across and 49 down: apart by 1.0, which is 0.02 of 50 exactly.
+    assert_eq!(
+        tree::screen_scale(
+            PointFrame::new(0.0, 0.0, 50.0, 49.0),
+            LogicalSize::new(1.0, 1.0)
+        ),
+        Some(50.0),
+        "an agreement at the tolerance"
+    );
+    assert_eq!(
+        tree::screen_scale(
+            PointFrame::new(0.0, 0.0, 393.0, 852.0),
+            LogicalSize::new(1e-320, 852.0)
+        ),
+        None,
+        "a scale that is not finite"
+    );
+}
+
+/// The projected root is the app's window in its own device pixels, at any scale the window
+/// draws the screen at, upright or turned; a screen without the window's shape places no root.
+#[test]
+fn the_projected_root_is_the_apps_window_at_any_drawn_scale() {
+    let mut root = app_node(1, Role::Window, "Window", None, (0, 0, 1179, 2556));
+    root.window = Some(window());
+    let app = Tree::new(vec![root], false);
+    let turned = LogicalSize::new(852.0, 393.0);
+    for (drawn, size) in [(0.74, SIZE), (2.0, SIZE), (0.74, turned), (2.0, turned)] {
+        let screen = PointFrame::new(10.0, 20.0, 393.0 * drawn, 852.0 * drawn);
+        let placing = Placing {
+            screen,
+            size,
+            scale: 3.0,
+        };
+        let projected = tree::read(&HostScreen::new(screen, Vec::new()), &app, placing)
+            .expect("the screen projects");
+        let pixels = |points: f64| (points * 3.0).round() as u32;
+        assert_eq!(
+            projected.roots[0].rect,
+            Some(Rect {
+                x: 0,
+                y: 0,
+                width: pixels(size.width),
+                height: pixels(size.height),
+            }),
+            "{drawn} {size:?}"
+        );
+    }
+    let unshaped = PointFrame::new(0.0, 0.0, 100.0, 100.0);
+    let placing = Placing {
+        screen: unshaped,
+        size: SIZE,
+        scale: 3.0,
+    };
+    let projected = tree::read(&HostScreen::new(unshaped, Vec::new()), &app, placing)
+        .expect("the screen projects");
+    assert_eq!(projected.roots[0].rect, None);
+}
+
+/// An element fits a node only with the node's checked state: a switch served on fits a node
+/// published off no more than it fits another node.
+#[test]
+fn an_element_fits_only_the_checked_state_its_node_has() {
+    let app = controls();
+    let mut screen = controls_screen(true);
+    let subscribe = screen
+        .elements
+        .iter_mut()
+        .find(|element| element.identifier.as_deref() == Some("subscribe"))
+        .expect("the switch");
+    let found = |screen: &HostScreen| {
+        tree::matched_element(screen, &app, placing(), "subscribe")
+            .expect("the read matches")
+            .is_some()
+    };
+    subscribe.value = Some("1".to_owned());
+    assert!(!found(&screen), "served on, published off");
+    let subscribe = screen
+        .elements
+        .iter_mut()
+        .find(|element| element.identifier.as_deref() == Some("subscribe"))
+        .expect("the switch");
+    subscribe.value = Some("0".to_owned());
+    assert!(found(&screen), "served off, published off");
+}
+
 /// What the search reads of an element from its role, subrole and frame as the API answered
 /// each: a failed subrole reads as none only on an element that is no group, which cannot be the
 /// screen; a group's failed subrole, a subrole that did not answer or went away, and a failed

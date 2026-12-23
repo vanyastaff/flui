@@ -201,9 +201,11 @@ pub fn read_only_role(
     accesskit_role: &str,
     toggled: bool,
 ) -> Option<(&'static str, Option<&'static str>)> {
-    if toggled || !is_text_input(accesskit_role) {
+    if toggled {
         return None;
     }
+    // A role that is no text input role is served by its trait alike either way, so the two
+    // forms differ only for a text input role.
     let plain = served_by_trait(accesskit_role);
     (plain != served_role(accesskit_role, false)).then_some(plain)
 }
