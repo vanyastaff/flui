@@ -148,7 +148,10 @@ pub struct Divergence {
 ///   parameters are sent with the replay's handle. Only the positions the method's own schema
 ///   types as a handle are read as handles (`handles`): a text, a locator's name or an input
 ///   source's id that looks like one (`e1`) is text. Locators are sent as written, so the replay
-///   resolves them again.
+///   resolves them again. An element an act is aimed at and no result named, such as one read before the
+///   trace began, is found by the locator the trace holds beside its handle (ADR-0497 §3); a read of
+///   such an element is sent with the recorded handle. The two main windows stand for each other from
+///   the start.
 /// - **Holds** (a recording, a subscription, a perf span): the number of one stands for the
 ///   replay's the same way, in the stop that names it and in what `session.holds` lists. A stop of
 ///   one that no command of the trace started ends the replay there, refused: its number may be
@@ -197,12 +200,15 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             retry: Retry::Never,
         });
     }
+    let mut handles = Handles::default();
     if let Some(window) = header.window {
         let placement = driver.main_window()?.placement()?;
         WindowSpec::new(window.width, window.height, window.scale).check(&placement)?;
+        if let Some(recorded) = window.id {
+            handles.pair(&recorded.to_string(), &placement.window.to_string());
+        }
     }
     let schema = WireSchema::of_the_protocol();
-    let mut handles = Handles::default();
     let mut report = ReplayReport {
         complete: trace.is_complete(),
         ..ReplayReport::default()
@@ -266,11 +272,14 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             });
             break;
         }
-        let mut params = command.params.clone();
-        handles.substitute(
-            &mut params,
-            &schema.handles(row.name, false, &command.params),
-        );
+        // An element no answer of the trace named has no handle of the replay's in its place: it is
+        // found by its locator, when the trace holds that whole.
+        let params = command.with_locators(|element, locator| {
+            !handles.are_paired(&element.to_string()) && !holds_redaction(locator)
+        });
+        let positions_of_handles = schema.handles(row.name, false, &params);
+        let mut params = params.into_owned();
+        handles.substitute(&mut params, &positions_of_handles);
         if let Some((hold, held)) = &stopped
             && let Some(field) = hold.number
             && let Some(Some(number)) = handles.holds.get(held)
@@ -388,6 +397,11 @@ impl Handles {
                 true
             }
         }
+    }
+
+    /// Whether `recorded` stands for a handle of the replay's.
+    fn are_paired(&self, recorded: &str) -> bool {
+        self.recorded_to_actual.contains_key(recorded)
     }
 
     /// Replace each recorded handle at `positions` (JSON pointers) in `params` with the

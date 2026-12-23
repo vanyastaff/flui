@@ -20,6 +20,7 @@ mod coordinates;
 mod device;
 #[cfg(any(unix, windows))]
 mod events;
+mod expect;
 mod failure_matrix;
 mod fixtures;
 #[path = "../examples/scenario_app/form.rs"]

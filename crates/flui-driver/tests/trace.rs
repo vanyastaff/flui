@@ -19,6 +19,7 @@ use flui_driver::{Driver, Error, Isolation, Launch, Locator, TextMatch, expect};
 use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, ViewState};
 use flui_widgets::{Column, RawButton, Text};
+use serde_json::json;
 
 use crate::apps::Notes;
 use crate::fixtures::{Counter, Probe};
@@ -203,6 +204,68 @@ fn a_headless_trace_matches_its_golden_rows() {
     let expected =
         std::fs::read_to_string(&golden).expect("the golden file; FLUI_OVERWRITE=1 writes it");
     assert_eq!(written, expected, "the rows of {}", dir.display());
+}
+
+/// A command that acts on an element by its handle is written with a locator the app derived for
+/// it, at the place of each target. A command by locator, a read, and an element the app has no
+/// longer have none; what a locator quotes from the app is redacted unless the trace keeps text.
+#[test]
+fn a_command_by_handle_is_written_with_a_locator_of_its_element() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let written = |name: &str, keep_text: bool| {
+        let dir = trace_dir(&root, name);
+        let mut driver = counter();
+        let mut find = |locator: Locator| {
+            let mut window = driver.main_window().expect("the main window");
+            let found = window.locate(locator).resolve().expect("one such element");
+            found.reference()
+        };
+        let increment = find(Locator::named("Increment"));
+        let explode = find(Locator::named("Explode"));
+        let replaced = find(Locator::named("Replace me"));
+        let options = TraceOptions::new(&dir).keep_text(keep_text);
+        let trace = record(&mut driver, &dir, options, |driver| {
+            let mut window = driver.main_window()?;
+            window.element(increment).tap()?;
+            window.locate(Locator::named("Increment")).tap()?;
+            window.element(increment).actionability()?;
+            let aimed = json!({ "target": { "element": increment }, "to": { "element": explode } });
+            driver.call_value("element.drag_to", aimed)?;
+            let mut window = driver.main_window()?;
+            window.element(replaced).tap()?;
+            let gone = window.element(replaced).tap();
+            assert!(gone.is_err(), "the button replaced itself: {gone:?}");
+            Ok(())
+        });
+        let locators = trace.rows().iter().filter_map(|row| match row {
+            Row::Command(command) if command.method != "window.list" => {
+                Some((command.method.clone(), json!(command.locators)))
+            }
+            _ => None,
+        });
+        locators.collect::<Vec<_>>()
+    };
+    let button =
+        |name: &str| json!({ "role": "button", "name": { "match": "exact", "text": name } });
+    let expected = |explode: &str, replaced: &str| {
+        [
+            (
+                "element.tap",
+                json!({ "/target": { "identifier": "increment" } }),
+            ),
+            ("element.tap", json!({})),
+            ("element.actionability", json!({})),
+            (
+                "element.drag_to",
+                json!({ "/target": { "identifier": "increment" }, "/to": button(explode) }),
+            ),
+            ("element.tap", json!({ "/target": button(replaced) })),
+            ("element.tap", json!({})),
+        ]
+        .map(|(method, locators)| (method.to_owned(), locators))
+    };
+    assert_eq!(written("kept", true), expected("Explode", "Replace me"));
+    assert_eq!(written("redacted", false), expected(REDACTED, REDACTED));
 }
 
 #[test]
@@ -1541,6 +1604,46 @@ fn an_app_launch_row_is_skipped_by_a_replay_and_written_as_no_call_by_codegen() 
         generated.contains("app.launch (seq 1): it begins or ends a session"),
         "{generated}"
     );
+}
+
+/// A trace of an app that is still starting begins once its first window is there, whose size its
+/// header holds for the replay to compare; the replay waits for the window as well.
+#[test]
+fn a_trace_and_its_replay_wait_for_the_window_of_an_app_that_starts() {
+    let starting = || {
+        let mut looked = 0;
+        let agent = ScriptedAgent::start(
+            &[method::WindowList::NAME, method::WindowPlacement::NAME],
+            Box::new(move |name, _| {
+                Reply::Result(match name {
+                    "window.list" => {
+                        looked += 1;
+                        json!({ "windows": if looked > 2 { vec!["w1"] } else { vec![] } })
+                    }
+                    _ => json!({
+                        "window": "w1", "size": { "width": 320.0, "height": 200.0 }, "scale": 2.0,
+                        "visible": true, "focused": true,
+                    }),
+                })
+            }),
+        )
+        .expect("the stand-in binds its endpoint");
+        let driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
+            .expect("the driver attaches");
+        (agent, driver)
+    };
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "starting");
+    let (_agent, mut driver) = starting();
+    let trace = record(&mut driver, &dir, TraceOptions::new(&dir), |driver| {
+        driver.main_window().map(drop)
+    });
+    let window = trace.header().window.expect("the window that opened");
+    assert_eq!((window.width, window.height), (320.0, 200.0));
+
+    let (_agent, mut driver) = starting();
+    let report = trace::replay(&trace, &mut driver).expect("the replay waits for the window");
+    assert!(report.matched(), "{report:?}");
 }
 
 /// A trace that holds captures by the app replays against the app unchanged: the driver's own are

@@ -1,8 +1,8 @@
 //! What a development agent costs the frame of a large window.
 //!
 //! The question: how long the owner of a window of 9,981 nodes spends on a parked wait after
-//! a frame that changed one of them, on the same wait when nothing changed, and on one search for
-//! an element, against the budget of a frame.
+//! a frame that changed one of them, on the same wait when nothing changed, on one search for an
+//! element and on naming one by a locator, against the budget of a frame.
 //!
 //! The tree is a scrolling page's: sections of rows, each row a container the outline lifts over a
 //! named button and a text, so depth and lifting are in the numbers.
@@ -120,6 +120,16 @@ fn agent_read(c: &mut Criterion) {
             let found = owner.locate_wire(&one, placement).expect("a tree");
             assert_eq!(found.matches.len(), 1, "one button is called so");
             black_box(found)
+        });
+    });
+    let handle = owner.locate_wire(&one, placement).expect("a tree").matches[0].element;
+    group.bench_function("derive_locator", |b| {
+        b.iter(|| {
+            let derived = owner
+                .derive_locator_wire(handle, placement)
+                .expect("a button");
+            assert_eq!(derived.locator, one.locator, "its identifier names it");
+            black_box(derived)
         });
     });
     group.finish();

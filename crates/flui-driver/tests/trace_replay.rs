@@ -5,11 +5,13 @@ use flui_driver::protocol::input_recording::REDACTED;
 use flui_driver::protocol::method::{Method as _, WindowRenderedScreenshot, WindowScreenshot};
 use flui_driver::testing::ScriptedLane;
 use flui_driver::trace::{self, Trace, TraceOptions};
-use flui_driver::{Driver, InputPolicy, Isolation, Launch, Locator};
-use flui_widgets::{Column, RawButton, Text};
+use flui_driver::{Driver, InputPolicy, Isolation, Launch, Locator, expect};
+use flui_view::prelude::*;
+use flui_view::{Signal, StatefulView, ViewState};
+use flui_widgets::{Column, RawButton, Row, Text};
 use serde_json::json;
 
-use crate::trace::{record, rewrite, stepper, tap_once, trace_dir};
+use crate::trace::{count, record, rewrite, stepper, tap_once, trace_dir};
 
 /// A replay matches a whole trace only: one cut short, one with a command it holds no answer to
 /// and one that holds no command show nothing of what the app did.
@@ -717,6 +719,81 @@ fn a_replay_compares_a_hold_from_before_the_trace_only_when_it_changes_the_app()
     assert_eq!(divergence.method, "session.holds");
     assert_eq!(divergence.at, "/windows/0/clock_rate");
     assert_eq!(divergence.expected, json!(0.0));
+}
+
+/// A counter whose button may have an identifier, and which may show a notice before it, so that
+/// the button has another handle than in a run without one.
+#[derive(Clone, StatefulView)]
+struct Noticed {
+    notice: bool,
+    identified: bool,
+}
+
+struct NoticedState(Signal<u32>);
+
+impl StatefulView for Noticed {
+    type State = NoticedState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        NoticedState(ctx.signal(0))
+    }
+}
+
+impl ViewState<Noticed> for NoticedState {
+    fn build(&self, view: &Noticed, ctx: &dyn BuildContext) -> impl IntoView {
+        let count = self.0;
+        let button = RawButton::new(Text::new("Increment"))
+            .on_pressed(move |ctx| count.update(ctx, |n| *n += 1));
+        let button = if view.identified {
+            button.identifier("increment")
+        } else {
+            button
+        };
+        let notices: Vec<Text> = view
+            .notice
+            .then(|| Text::new("A notice"))
+            .into_iter()
+            .collect();
+        let count = Text::new(format!("Count: {}", count.get(ctx)));
+        Column::new((count, Row::new((Row::new(notices), button))))
+    }
+}
+
+/// An element the trace names before any answer does, as one found before the recording began, is
+/// found in the replay by the locator beside its handle, for the app may give it another handle by
+/// then. One whose locator the trace holds redacted keeps the handle, and the replay says that the
+/// app did something else.
+#[test]
+fn a_replay_finds_an_element_no_answer_named_by_its_locator() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let replayed = |name: &str, identified: bool, keep_text: bool| {
+        let app = |notice: bool| {
+            let launch = Launch::headless(move || Noticed { notice, identified });
+            let mut driver = Driver::launch(launch).expect("the headless app starts");
+            let mut window = driver.main_window().expect("the main window");
+            let button = window.locate(Locator::named("Increment")).resolve();
+            let button = button.expect("one button").reference();
+            (driver, button)
+        };
+        let dir = trace_dir(&root, name);
+        let (mut driver, recorded) = app(false);
+        let options = TraceOptions::new(&dir).keep_text(keep_text);
+        let trace = record(&mut driver, &dir, options, |driver| {
+            driver.main_window()?.element(recorded).tap()?;
+            expect(driver.main_window()?.locate(count())).to_have_name("Count: 1")
+        });
+        let (mut driver, now) = app(true);
+        assert_ne!(recorded.element, now.element, "the button's handles");
+        trace::replay(&trace, &mut driver).expect("the replay runs")
+    };
+    for (name, identified, keep_text) in [("identified", true, false), ("named", false, true)] {
+        let report = replayed(name, identified, keep_text);
+        assert!(report.matched(), "{name}: {report:?}");
+    }
+    let report = replayed("redacted", false, false);
+    let divergence = report.divergence.as_ref();
+    let divergence = divergence.unwrap_or_else(|| panic!("no count: {report:?}"));
+    assert_eq!(divergence.method, "wait.until", "{divergence:?}");
 }
 
 /// A hold the trace's app had in a window the replay's has not is reported, for it changes what

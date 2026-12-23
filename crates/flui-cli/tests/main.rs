@@ -35,6 +35,7 @@ mod cli_doctor;
 #[path = "cli_drive.rs"]
 mod cli_drive;
 mod cli_drive_session;
+mod cli_drive_trace;
 #[path = "cli_errors.rs"]
 mod cli_errors;
 #[path = "cli_live_agent.rs"]

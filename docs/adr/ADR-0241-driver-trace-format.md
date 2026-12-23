@@ -3,12 +3,15 @@
 - **Status:** Accepted (2026-10-20)
 - **Date:** 2026-10-17
 - **Superseded-by:** [ADR-0403](ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)
-  for the name `record.start` in the Consequences only: the method is `recording.start`.
+  for the name `record.start` in the Consequences only: the method is `recording.start`;
+  [ADR-0497](ADR-0497-the-app-writes-a-locator-for-an-element-and-a-trace-holds-one-beside-the-handle-an-act-is-aimed-at.md)
+  for the clause of §7 on an element named by a handle of the recorded run only: the test finds it by the locator the trace holds beside the handle.
 - **Related:** [ADR-0215](ADR-0215-input-recording-and-backend-conformance.md) (the input
   recording it embeds; its privacy rule and completeness rule are reused),
   [ADR-0238](ADR-0238-flui-driver-protocol.md),
   [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md) (§11: the recording a
   trace holds, its input layer and its native streams)
+- **Revised:** 2026-12-23 (§2: the header names the main window, and a command's row holds the locators of what it is aimed at by handle)
 - **Spec:** [flui-driver](../plans/specs/flui-driver/design.md), "Trace"
 
 ## Context
@@ -32,9 +35,11 @@ versioned header (ADR-0215 §3).
 
    `flui drive trace pack` zips it for transport; readers accept both.
 2. `trace.jsonl` opens with a header:
-   `{"flui_trace": 1, "protocol", "target": {kind, backend, os, app, profile}, "window": {width, height, scale}, "isolation", "fidelity": {positions: "exact" | "order"}, "seed"?, "started_unix_ms", "privacy"}`.
+   `{"flui_trace": 1, "protocol", "target": {kind, backend, os, app, profile}, "window": {id, width, height, scale}, "isolation", "fidelity": {positions: "exact" | "order"}, "seed"?, "started_unix_ms", "privacy"}`.
    Rows are tagged objects:
-   - `command{seq, t_ms, method, params}`, with params as the caller wrote them, locators included;
+   - `command{seq, t_ms, method, params, locators?}`, with params as the caller wrote them, locators
+     included, and `locators` the ones the app wrote for the elements the params aim at by handle, by their
+     place there (ADR-0497 §3);
    - `result{seq, t_ms, ok | error, evidence[], withheld?}`, `withheld` counting the captures the
      trace left out (item 4) and `error` being `{code | failure, message}`: the wire's code, or the
      name of the driver's own failure (`interrupted_by_user`, `lane`, `expectation`);

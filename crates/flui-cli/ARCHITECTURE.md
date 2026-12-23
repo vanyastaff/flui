@@ -766,6 +766,14 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   whether it is one over its app
   (`a_session_over_the_app_of_an_earlier_run_takes_no_call_for_a_later_one`). A call that asks for
   events is refused, by the command and by the session, since nobody would read them.
+- **A session's trace.** `flui drive session start --trace` has the session's `Driver` keep a trace
+  (ADR-0241) of the calls it makes for the commands. The thread that makes the calls ends it, after
+  the last of them and before the app's connection closes, whichever way the session ends
+  (`Calls::end_trace`); an interrupted session waits two seconds for a call under way and then says
+  that the trace is cut short. `flui drive trace codegen` and `trace replay`
+  (`commands::drive::trace`) are `flui_driver::trace`'s two readers and hold no rule of their own
+  but these: a test's file is never written over, and a replay is refused while a session drives
+  the app, whose holds are not the trace's.
 - **Served endpoints.** The run endpoint and a drive session are one server (`agent::serving`) with
   two `Answers`: it owns the greeting, the token, the bound on clients and on what one leaves unread,
   the check of the run a request names, and the payload behind an answer. A call is answered at once

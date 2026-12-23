@@ -4,6 +4,7 @@
 
 use flui_foundation::sync::CrossThreadMutex;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use flui_driver::protocol::act::{
@@ -771,4 +772,30 @@ fn a_call_the_agent_answers_past_the_connection_s_budget_is_unanswered() {
         "the connection's own deadline is the agent's silence, not a host tool's"
     );
     assert_eq!(asked_of(&asked, method::InputReleaseActions::NAME), ["w1"]);
+}
+
+/// The first look for the window of an app that may still be starting asks until it is there. After
+/// that an app with no window closed it, and a look says so at once.
+#[test]
+fn only_the_first_look_for_a_window_holds_out_for_it() {
+    let looks = Arc::new(AtomicU32::new(0));
+    let agent = ScriptedAgent::start(
+        &[method::WindowList::NAME],
+        Box::new({
+            let looks = Arc::clone(&looks);
+            move |_, _| {
+                let is_open = looks.fetch_add(1, Ordering::SeqCst) == 2;
+                let windows: &[&str] = if is_open { &["w1"] } else { &[] };
+                Reply::Result(serde_json::json!({ "windows": windows }))
+            }
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(20))
+        .expect("the driver attaches");
+    let opened = driver.main_window().map(|window| window.id());
+    assert_eq!(opened.expect("the third look finds it").to_string(), "w1");
+    let closed = driver.main_window().map(|window| window.id());
+    assert!(matches!(closed, Err(Error::NotFound { .. })), "{closed:?}");
+    assert_eq!(looks.load(Ordering::SeqCst), 4, "looks at the app");
 }

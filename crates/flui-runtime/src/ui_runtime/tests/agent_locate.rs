@@ -8,7 +8,8 @@ use flui_protocol::method;
 use flui_protocol::{
     act::Actionability, act::ActionabilityParams, error::ErrorCode, error::ErrorObject,
     error::HandleKind, geometry::LogicalPoint, locator::LocateParams, locator::Locator,
-    locator::Matches, tree::ElementRef, tree::WindowId, wire::ActionName, wire::Role,
+    locator::LocatorParams, locator::Matches, tree::ElementRef, tree::WindowId, wire::ActionName,
+    wire::Role,
 };
 use flui_view::dev_agent::AgentAnswer;
 use std::sync::atomic::AtomicU32;
@@ -124,6 +125,37 @@ fn a_located_element_acts_through_the_owner_and_its_handle_goes_gone_with_it() {
         facts.first_failed(),
         Some(flui_protocol::act::ActionabilityCheck::Attached)
     );
+}
+
+#[test]
+fn an_element_has_a_locator_that_finds_it_until_it_goes() {
+    let (ui_runtime, _presses, window, mut sink) = shown(Some(1));
+    let button = locate(&ui_runtime, &window, Locator::named("Increment")).matches[0].element;
+    let locator_of = || {
+        let reply = window
+            .call::<method::ElementLocator>(LocatorParams::new(button))
+            .expect("the inbox has room");
+        answer(&ui_runtime, reply).map_err(|failed| (failed.code, failed.kind))
+    };
+
+    let derived = locator_of().expect("the tree shows the button");
+    let again = locate(&ui_runtime, &window, derived.locator);
+    let found: Vec<_> = again.matches.iter().map(|found| found.element).collect();
+    assert_eq!(found, [button]);
+    assert_eq!(derived.revision, again.matches[0].revision);
+
+    let tap = window
+        .call::<method::ElementPerformAction>(act_params(
+            &window,
+            button.element,
+            ActionName::Invoke,
+        ))
+        .expect("the inbox has room");
+    answer(&ui_runtime, tap).expect("the handler runs");
+    frame(&ui_runtime, &mut sink);
+    frame(&ui_runtime, &mut sink);
+    let failed = locator_of().expect_err("the press replaced the button");
+    assert_eq!(failed, (ErrorCode::Gone, Some(HandleKind::Element)));
 }
 
 #[test]

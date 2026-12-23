@@ -17,6 +17,8 @@ mod assistive_focus;
 mod audit;
 #[path = "delta.rs"]
 mod delta;
+#[path = "derive.rs"]
+mod derive;
 #[path = "dirty_room.rs"]
 mod dirty_room;
 #[path = "fixture.rs"]

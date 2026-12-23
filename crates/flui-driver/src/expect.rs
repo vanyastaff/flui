@@ -131,6 +131,18 @@ impl Expect<'_> {
         )
     }
 
+    /// The locator matches at least one element. [`Self::to_have_count`] asks for one alone.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Expectation`] when nothing matched it in time.
+    pub fn to_appear(self) -> Result<()> {
+        let locator = self.subject.locator().clone();
+        let outcome = self.wait(Condition::Appears(locator))?;
+        let actual = describe_matched(&outcome, outline);
+        settle(&outcome, "an element to match".into(), actual)
+    }
+
     /// The locator matches nothing.
     ///
     /// # Errors
@@ -206,6 +218,13 @@ impl SoftExpect<'_> {
             self.expect.subject.locator()
         );
         let result = self.expect.to_have_count(count);
+        self.report.push(Check::from_result(check, &result));
+    }
+
+    /// As [`Expect::to_appear`], recorded.
+    pub fn to_appear(self) {
+        let check = format!("{:?} appears", self.expect.subject.locator());
+        let result = self.expect.to_appear();
         self.report.push(Check::from_result(check, &result));
     }
 

@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use flui_protocol::input::{InputPath, InputPolicy, TypeMode};
 use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
 use flui_protocol::method::{self, Leaves, Method as _};
+use flui_protocol::tree::WindowId;
 use flui_protocol::verdict::Verdict;
 use flui_protocol::version::{PROTOCOL_VERSION, ProtocolVersion};
 use flui_protocol::wait::{Condition, Expectation, WaitEnd};
@@ -44,6 +45,8 @@ impl CodegenOptions {
 /// - A gesture on a locator becomes `driver.main_window()?.locate(…).tap()?`, the gesture's own
 ///   arguments (text, keys) as written, when the locator's criteria have builders: required
 ///   states and two of the criteria a locator starts from have none.
+/// - An element named by its handle becomes the locator the trace holds beside it (ADR-0497 §3), looked
+///   for in the main window, so what was done by handles is written as if by locators.
 /// - A wait becomes the [`expect`](crate::expect()) assertion that sends it. One no assertion sends
 ///   (`wait.settled`, `wait.frames`, another condition) and `audit.accessibility` are sent as
 ///   recorded, and the test asserts that they held.
@@ -62,9 +65,10 @@ impl CodegenOptions {
 ///
 /// - one that failed, that the trace holds no answer to, or a check that did not hold; the line
 ///   quotes the statement it would be, when that is one line;
-/// - one whose text the trace redacted, since the trace does not hold what was typed;
-/// - one that names an element by its handle, acts in a window other than the main one, or stops
-///   what the test does not start: these names are the run's, and the test's run mints its own;
+/// - one whose text the trace redacted, typed or in the name of the element it acts on;
+/// - one that names an element by a handle the trace holds no locator for, acts in a window other
+///   than the main one, or stops what the test does not start: these names are the run's, and the
+///   test's run mints its own;
 /// - one not in the protocol's method table yet (a pixel check), and a session's start or end. A
 ///   replay skips the same two and lists them.
 ///
@@ -91,10 +95,15 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
         )));
     }
     let steps = trace.steps();
+    let first_listed = || steps.iter().find_map(listed_main_window);
     let mut run = Run {
         schema: WireSchema::of_the_protocol(),
         redacted: trace.header().privacy == Privacy::Redact,
-        main: steps.iter().find_map(listed_main_window),
+        main: trace
+            .header()
+            .window
+            .and_then(|window| window.id)
+            .or_else(first_listed),
         started: BTreeMap::new(),
     };
     let mut body: Vec<String> = Vec::new();
@@ -320,8 +329,8 @@ struct Run {
     /// Its text is redacted.
     redacted: bool,
     /// The main window's handle: the first of the last list of windows the app answered, or of
-    /// the first one to come.
-    main: Option<String>,
+    /// the first one to come when neither a list nor the trace's header named one yet.
+    main: Option<WindowId>,
     /// What the test starts, by the command that did.
     started: BTreeMap<HeldAs, u64>,
 }
@@ -339,7 +348,10 @@ impl Run {
             // replay lists them as skipped for the same reason, and the test says where they were.
             return marked("not a method of the protocol's table yet, which a replay skips too");
         };
-        let repeats = crate::connection::parsed_call_repeats(row.name, &command.params);
+        // A handle is the run's: the element is named by the locator the trace holds for it, in the
+        // window of its handle, which has to be the main one (`written`).
+        let params = command.with_locators(|_, _| true);
+        let repeats = crate::connection::parsed_call_repeats(row.name, &params);
         // A check repeats, and it is what the test asserts.
         let check = Check::of(row.name);
         if repeats == Some(true) && check.is_none() {
@@ -359,7 +371,7 @@ impl Run {
         }
         // Whether `call_value` may send the recorded parameters: a row that no longer reads them
         // would refuse them at that line instead of doing what the trace did.
-        let written = self.written(row.name, &command.params, repeats.is_some(), check);
+        let written = self.written(row.name, &params, repeats.is_some(), check);
         match (shortfall(step, check), written) {
             (None, Ok(mut code)) => {
                 code.starts = started_by(row.name, step);
@@ -388,17 +400,17 @@ impl Run {
     ) -> std::result::Result<Code, &'static str> {
         if self.redacted && holds_redaction(params) {
             return Err(
-                "its text was redacted, so the trace does not hold what was typed; record with \
+                "its text was redacted, so the trace does not hold it; record with \
                  `keep_text` to generate it",
             );
         }
         let handles = self.schema.handles(method, false, params);
-        let foreign = |position: &String| {
-            params
-                .pointer(position)
-                .is_some_and(|handle| handle.as_str() != self.main.as_deref())
+        let own = |position: &String| {
+            let handle = params.pointer(position).and_then(Value::as_str);
+            let window = handle.and_then(|handle| handle.parse::<WindowId>().ok());
+            window.is_some() && window == self.main
         };
-        if handles.iter().any(foreign) {
+        if !handles.iter().all(own) {
             return Err(
                 "it names an element or a window by the recorded run's handle, which another run \
                  mints anew",
@@ -542,12 +554,12 @@ fn shortfall(step: &Step<'_>, check: Option<Check>) -> Option<Cow<'static, str>>
 }
 
 /// The main window's handle, when `step` is a list of the windows the app answered.
-fn listed_main_window(step: &Step<'_>) -> Option<String> {
+fn listed_main_window(step: &Step<'_>) -> Option<WindowId> {
     if step.command.method != method::WindowList::NAME {
         return None;
     }
     let windows = step.result?.ok.as_ref()?.get("windows")?;
-    windows.get(0)?.as_str().map(str::to_owned)
+    windows.get(0)?.as_str()?.parse().ok()
 }
 
 /// The longest list written inside a `serde_json::json!`: the macro takes a list one item at a
@@ -637,9 +649,14 @@ fn gesture(method: &str, params: &Value, uses: &mut Uses) -> Option<String> {
     let fields = params.as_object()?;
     let locator = fields.get("target")?.get("locator")?;
     let locator = locator_code(locator, uses)?;
+    // One that asks for nothing is what the test's session does anyway.
+    let via = fields.get("via").cloned().map(serde_json::from_value);
+    let asks_for_a_path =
+        via.is_some_and(|via| !via.is_ok_and(|via: InputPolicy| via == InputPolicy::default()));
     let only = |allowed: &[&str]| {
         fields
             .keys()
+            .filter(|key| asks_for_a_path || *key != "via")
             .all(|key| key == "target" || allowed.contains(&key.as_str()))
     };
     let call = match method {
@@ -687,6 +704,7 @@ fn expectation(params: &Value, uses: &mut Uses) -> Option<String> {
         .and_then(Value::as_u64)
         .map_or_default(|ms| format!(".timeout(std::time::Duration::from_millis({ms}))"));
     let (locator, assertion) = match serde_json::from_value(condition.clone()).ok()? {
+        Condition::Appears(_) => (condition.get("appears")?, "to_appear()".to_owned()),
         Condition::Gone(_) => (condition.get("gone")?, "to_be_gone()".to_owned()),
         Condition::Matches { expect, .. } => {
             let assertion = match expect {

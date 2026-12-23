@@ -8,12 +8,13 @@ use std::path::PathBuf;
 
 use clap::builder::PossibleValuesParser;
 use clap::error::ErrorKind;
-use clap::{Arg, ArgMatches, Command, FromArgMatches, Subcommand};
+use clap::{Arg, ArgMatches, Args as _, Command, FromArgMatches, Subcommand};
 use flui_protocol::method::{GROUPS, Method as _, SessionClose};
 use serde_json::{Value, json};
 
 use super::flag::Flags;
 use super::notation;
+use super::trace::{Kept, TraceTask};
 use flui_driver::rows::schema::{Shape, plain};
 use flui_driver::rows::{ROWS, Row};
 
@@ -38,7 +39,9 @@ pub(crate) enum Task {
     /// Makes one call.
     Call(Call),
     /// Keeps a connection for the commands after it, until it is closed.
-    StartSession,
+    StartSession(Kept),
+    /// Writes the trace of a session as a test, or does it again.
+    Trace(TraceTask),
 }
 
 /// One call of the protocol, as the command line wrote it.
@@ -98,6 +101,9 @@ const SESSION: &str = "session";
 /// The command of [`SESSION`] that starts one. It is no method: it runs until the session ends.
 const START: &str = "start";
 
+/// The command for the traces that sessions kept.
+const TRACE: &str = "trace";
+
 /// The argument that names the file an image goes to.
 const OUTPUT: &str = "output";
 
@@ -151,7 +157,7 @@ fn method_command(row: &'static Row) -> Command {
 
 /// The command that starts a drive session.
 fn start_command() -> Command {
-    Command::new(START)
+    let command = Command::new(START)
         .about("Keep a connection to the app, so what one command leaves is there for the next")
         .long_about(
             "Keep a connection to the app, so what one command leaves is there for the next.\n\n\
@@ -160,7 +166,8 @@ fn start_command() -> Command {
              through it, one after another, so what a command leaves stays until another lets it \
              go. It runs until `flui drive session close`, Ctrl-C or the end of the app, and holds \
              the app's driver's seat meanwhile.",
-        )
+        );
+    Kept::augment_args(command)
 }
 
 impl Subcommand for Task {
@@ -182,6 +189,12 @@ impl Subcommand for Task {
             .subcommand_required(true)
             .arg_required_else_help(true)
             .subcommands(groups)
+            .subcommand(TraceTask::augment_subcommands(
+                Command::new(TRACE)
+                    .about("Write the trace a session kept as a test, or do it again")
+                    .subcommand_required(true)
+                    .arg_required_else_help(true),
+            ))
             .subcommand(
                 Command::new(CALL)
                     .about("Call a method by its name in the protocol, its parameters as JSON")
@@ -211,7 +224,7 @@ impl Subcommand for Task {
     }
 
     fn has_subcommand(name: &str) -> bool {
-        name == CALL || GROUPS.iter().any(|(group, _)| *group == name)
+        name == CALL || name == TRACE || GROUPS.iter().any(|(group, _)| *group == name)
     }
 }
 
@@ -232,9 +245,12 @@ impl FromArgMatches for Task {
             )
             .map(Self::Call);
         }
+        if group == TRACE {
+            return TraceTask::from_arg_matches(matches).map(Self::Trace);
+        }
         let (member, matches) = matches.subcommand().ok_or_else(missing)?;
         if group == SESSION && member == START {
-            return Ok(Self::StartSession);
+            return Kept::from_arg_matches(matches).map(Self::StartSession);
         }
         let row = members(group)
             .find(|row| command_name(row) == member)
@@ -271,7 +287,7 @@ mod tests {
         let drive = Drive::try_parse_from(std::iter::once(&"drive").chain(line))?;
         match drive.args.task {
             Task::Call(call) => Ok(call),
-            Task::StartSession => panic!("{line:?} is no call"),
+            task => panic!("{line:?} is no call: {task:?}"),
         }
     }
 
@@ -299,12 +315,26 @@ mod tests {
     fn a_session_is_started_and_stopped_beside_its_methods() {
         use clap::Parser as _;
         let started = Drive::try_parse_from(["drive", "session", "start"]).expect("a command");
-        assert!(matches!(started.args.task, Task::StartSession));
+        assert!(matches!(started.args.task, Task::StartSession(_)));
         for name in ["close", "stop"] {
             assert_eq!(
                 read(&["session", name]).expect("a call").row.name,
                 "session.close"
             );
+        }
+    }
+
+    /// What a trace keeps is asked for beside the trace: alone it would keep nothing, unsaid.
+    #[test]
+    fn what_a_trace_keeps_is_said_with_the_trace() {
+        use clap::Parser as _;
+        let start = |options: &[&str]| {
+            Drive::try_parse_from(["drive", "session", "start"].iter().chain(options))
+        };
+        for option in ["--keep-text", "--keep-captures"] {
+            let alone = start(&[option]).expect_err("no trace to keep it in");
+            assert_eq!(alone.kind(), ErrorKind::MissingRequiredArgument, "{option}");
+            start(&["--trace", "a.flui-trace", option]).expect("a command");
         }
     }
 

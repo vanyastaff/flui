@@ -29,11 +29,11 @@ use flui_protocol::method::{self, Method as _};
 use flui_protocol::{
     act::ActOutcome, act::ActionRequest, act::ActionabilityCheck, act::ActionabilityParams,
     act::Effect, act::EffectKind, act::EffectUnit, error::ErrorCode, error::ErrorObject,
-    error::HandleKind, error::Retry, input::InputPath, locator::Ambiguity, locator::LocateParams,
-    locator::Locator, locator::Matches, locator::Pick, locator::STRICT_CANDIDATES,
-    locator::resolve_strict, session::ClientRole, snapshot::Snapshot, snapshot::SnapshotReading,
-    tree::ElementId, tree::ElementRef, tree::ReadQuery, tree::Tree, tree::WindowId,
-    wait::WaitOutcome, wire::ActionName,
+    error::HandleKind, error::Retry, input::InputPath, locator::Ambiguity, locator::DerivedLocator,
+    locator::LocateParams, locator::Locator, locator::Matches, locator::Pick,
+    locator::STRICT_CANDIDATES, locator::resolve_strict, session::ClientRole, snapshot::Snapshot,
+    snapshot::SnapshotReading, tree::ElementId, tree::ElementRef, tree::ReadQuery, tree::Tree,
+    tree::WindowId, wait::WaitOutcome, wire::ActionName,
 };
 use flui_semantics::{
     FocusReading, Placement, SemanticsActionError, TreeSnapshot, WireActionError, WireLocateError,
@@ -1069,6 +1069,24 @@ pub(super) fn locate(
             .ok_or(AgentError::NoTreeYet)?
             .locate_wire(params, placement)
             .map_err(AgentError::from_locate)
+    })
+}
+
+/// A locator that `element` alone matches in `state`'s committed tree; `issued` is whether an answer
+/// of this window's named it, which tells one that has gone from one that never was.
+pub(super) fn derive_locator(
+    state: &PresentationState,
+    window: WindowId,
+    element: ElementRef,
+    issued: bool,
+) -> Result<DerivedLocator, AgentError> {
+    let placement = placement_of(state, window);
+    state.pipeline().with(|pipeline| {
+        pipeline
+            .semantics_owner()
+            .ok_or(AgentError::NoTreeYet)?
+            .derive_locator_wire(element, placement)
+            .map_err(|error| AgentError::from_read(error, issued))
     })
 }
 

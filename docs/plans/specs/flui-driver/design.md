@@ -101,8 +101,8 @@ payload passes over it. A page's script takes strings, so there the frame is its
 no binary frame either.
 
 ```text
-→ {"hello":{"token":"…","protocol":"0.60","client":"flui-driver/0.1.0"}}
-← {"hello":{"protocol":"0.60","epoch":"3k7f2m9","run_tag":"1","app":{…},"capabilities":{…}}}
+→ {"hello":{"token":"…","protocol":"0.61","client":"flui-driver/0.1.0"}}
+← {"hello":{"protocol":"0.61","epoch":"3k7f2m9","run_tag":"1","app":{…},"capabilities":{…}}}
 → {"id":7,"epoch":"3k7f2m9","method":"element.locate","params":{…}}   (another run answers `stale`)
 ← {"id":7,"result":{…}}            | {"id":7,"error":{"code":…,"message":…,"retry":…,"effect":…}}
 ← {"event":"window.frame","params":{…}}   (only after events.subscribe)
@@ -157,7 +157,7 @@ placed by that record's procedure.
 | session | subject | `session.attach`, `session.capabilities`, `session.close` (D) |
 | app | subject | `app.launch` (D); `app.reload` (the supervisor, ADR-0401); `app.build`, `app.config` (A) |
 | window | subject | `window.list`, `window.placement`, `window.environment`, `window.snapshot`, `window.screenshot`, `window.rendered_screenshot`, `window.announcements` (A) |
-| element | subject | `element.locate`, `element.actionability`, `element.perform_action` (A); `element.tap`, `element.double_tap`, `element.long_press`, `element.drag_to`, `element.fling`, `element.swipe`, `element.pinch`, `element.scroll_into_view`, `element.scroll_until_visible`, `element.type_text`, `element.press_keys` (A on the synthetic and semantic paths: the agent locates, checks actionability at each frame boundary and injects in the turn the check passed (ADR-0400 §2); D on the `os` path: locate → actionability → `input.perform_actions` → observe) |
+| element | subject | `element.locate`, `element.locator`, `element.actionability`, `element.perform_action` (A); `element.tap`, `element.double_tap`, `element.long_press`, `element.drag_to`, `element.fling`, `element.swipe`, `element.pinch`, `element.scroll_into_view`, `element.scroll_until_visible`, `element.type_text`, `element.press_keys` (A on the synthetic and semantic paths: the agent locates, checks actionability at each frame boundary and injects in the turn the check passed (ADR-0400 §2); D on the `os` path: locate → actionability → `input.perform_actions` → observe) |
 | input | instrument | `input.perform_actions` (D: chooses the path); `input.inject` (A, synthetic); `input.journal`, `input.release_actions` (A) |
 | events | instrument | `events.subscribe`, `events.unsubscribe` (A) |
 | clock | instrument | `clock.set` (A; ADR-0176's operation) |
@@ -716,7 +716,8 @@ Text is redacted unless `keep_text` is set, and the captures that show it are le
   (first divergent seq, expected against actual); captures and events are not compared
   (ADR-0241 §6).
 - `trace::codegen(trace)` emits a Rust test using the API above: locators become `Locator`
-  builders, checks become assertions, and what cannot be written, a capture among it, is a marked
+  builders, an element named by handle becomes the locator the trace holds beside it (ADR-0497),
+  checks become assertions, and what cannot be written, a capture among it, is a marked
   comment (ADR-0241 §7).
 
 ### Accessibility audit

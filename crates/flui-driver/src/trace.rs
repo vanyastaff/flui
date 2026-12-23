@@ -17,6 +17,7 @@
 //! sends its commands again and reports where the results diverge, and [`codegen()`] writes a Rust
 //! test from it. Text is redacted unless the session keeps it ([`TEXT_FIELDS`]).
 
+mod aimed;
 mod codegen;
 mod format;
 mod handles;

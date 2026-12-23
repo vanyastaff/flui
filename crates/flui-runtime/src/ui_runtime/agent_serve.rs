@@ -37,12 +37,13 @@ use flui_protocol::{
     events::AnnouncementsParams, geometry::LogicalInsets, geometry::LogicalRect,
     geometry::LogicalSize, input::InputParams, input::InputPath, input::Journal,
     input::JournalParams, input::Released, inspect::InspectParams, inspect::InspectReading,
-    locator::LocateParams, locator::Locator, locator::Matches, locator::Target, log::LogJournal,
-    log::LogParams, overlay::BuildState, overlay::BuildStatusParams, overlay::DebugOverlaysParams,
-    session::ClientRole, session::Empty, session::Placement, session::WindowHolds,
-    session::WindowParams, tree::ReadParams, tree::Tree, tree::WindowId, wait::Condition,
-    wait::FramesParams, wait::SettledParams, wait::WaitOutcome, wait::WaitParams,
-    window::CaptureSource, window::Pixels, window::Screenshot, window::ScreenshotParams,
+    locator::DerivedLocator, locator::LocateParams, locator::Locator, locator::LocatorParams,
+    locator::Matches, locator::Target, log::LogJournal, log::LogParams, overlay::BuildState,
+    overlay::BuildStatusParams, overlay::DebugOverlaysParams, session::ClientRole, session::Empty,
+    session::Placement, session::WindowHolds, session::WindowParams, tree::ReadParams, tree::Tree,
+    tree::WindowId, wait::Condition, wait::FramesParams, wait::SettledParams, wait::WaitOutcome,
+    wait::WaitParams, window::CaptureSource, window::Pixels, window::Screenshot,
+    window::ScreenshotParams,
 };
 use flui_view::__runtime::{LeaseId, Reply, WindowCall};
 
@@ -828,6 +829,21 @@ impl Serve for method::ElementLocate {
 
     fn serve(ctx: &mut ServeContext<'_, Matches>, params: LocateParams) -> Answer<Matches> {
         Answer::Now(agent::locate(ctx.state, ctx.window, &params))
+    }
+}
+
+impl Serve for method::ElementLocator {
+    fn serve(
+        ctx: &mut ServeContext<'_, DerivedLocator>,
+        params: LocatorParams,
+    ) -> Answer<DerivedLocator> {
+        let issued = ctx.was_issued(params.element.element);
+        Answer::Now(agent::derive_locator(
+            ctx.state,
+            ctx.window,
+            params.element,
+            issued,
+        ))
     }
 }
 

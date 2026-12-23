@@ -209,14 +209,7 @@ impl Desktop {
                 launch.env(name, value)
             });
         let mut driver = Driver::launch(launch).expect("the scenario app starts");
-        let deadline = Instant::now() + PATIENCE;
-        while driver.windows().expect("the app answers").is_empty() {
-            assert!(
-                Instant::now() < deadline,
-                "the app showed no window with content within {PATIENCE:?}"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        driver.main_window().expect("the app shows its window");
         let pid = driver.app_pid().expect("a launched app has a process");
         driver
             .with_os_input_lock(self.lock())

@@ -974,6 +974,23 @@ reaches.
 
 **Test.** `locate.rs` and `actionability.rs` in `tests/`.
 
+### A locator is derived by the outline it is searched in
+
+**Rule.** `SemanticsOwner::derive_locator_wire` answers a locator that one element alone matches
+([ADR-0497](../../docs/adr/ADR-0497-the-app-writes-a-locator-for-an-element-and-a-trace-holds-one-beside-the-handle-an-act-is-aimed-at.md)
+§2). `agent::derive` lists the entries of `agent::outline` by each criterion a locator has, in tree
+order, and reads them through the `WireFields` a search reads. A subtree is a range of that order, so
+whether an element is the only one of its kind under an ancestor is a binary search, and the climb
+ends at the first ancestor that holds another like it. Nothing the tree shows only for the focus
+enters a locator (`needs_the_focus`).
+
+**Why.** A second walk with a filter of its own would write locators a search does not resolve. What
+enters a locator has to be there in another run, where the focus is elsewhere.
+
+**Test.** `derive.rs` in `tests/`: the rules as a table, and generated trees whose every element is
+found by its own locator and by no other. Debug builds resolve each answer before they give it. The
+`agent_read` bench times a derivation beside a search.
+
 ### Accessibility rules read the published tree and name its elements
 
 **Rule.** `SemanticsOwner::audit_unnamed` and `audit_target_size` walk the nodes an agent reads

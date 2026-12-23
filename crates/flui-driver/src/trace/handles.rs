@@ -26,6 +26,9 @@ const HANDLE_DEFINITIONS: [&str; 3] = [
     "#/$defs/ElementRef",
 ];
 
+/// The definition of what an act is aimed at.
+const TARGET_DEFINITION: &str = "#/$defs/Target";
+
 /// How deep a walk follows a value before it stops: a tree read is far shallower, and a value
 /// past it names no handle a replay pairs.
 const MAX_DEPTH: usize = 256;
@@ -110,10 +113,30 @@ impl WireSchema {
     /// The JSON pointers of the handles in `value`, `method`'s output when `output`, else its
     /// parameters; none for a method the table does not have.
     pub(crate) fn handles(&self, method: &str, output: bool, value: &Value) -> BTreeSet<String> {
+        let mut found = self.places_of(&HANDLE_DEFINITIONS, method, output, value);
+        found.retain(|place| value.pointer(place).is_some_and(Value::is_string));
+        found
+    }
+
+    /// The JSON pointers of what `params`, the parameters of `method`, are aimed at: an element, a
+    /// locator or a point; none for a method the table does not have.
+    pub(crate) fn targets(&self, method: &str, params: &Value) -> BTreeSet<String> {
+        self.places_of(&[TARGET_DEFINITION], method, false, params)
+    }
+
+    /// The JSON pointers of what one of `definitions` describes in `value`, `method`'s output when
+    /// `output`, else its parameters.
+    fn places_of(
+        &self,
+        definitions: &[&str],
+        method: &str,
+        output: bool,
+        value: &Value,
+    ) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
         if let Some((params, result)) = self.methods.get(method) {
             let schema = if output { result } else { params };
-            self.walk(value, schema, String::new(), 0, &mut found);
+            self.walk(definitions, value, schema, String::new(), 0, &mut found);
         }
         found
     }
@@ -137,6 +160,7 @@ impl WireSchema {
 
     fn walk(
         &self,
+        definitions: &[&str],
         value: &Value,
         schema: &Value,
         pointer: String,
@@ -149,18 +173,23 @@ impl WireSchema {
         if schema
             .get("$ref")
             .and_then(Value::as_str)
-            .is_some_and(|reference| HANDLE_DEFINITIONS.contains(&reference))
+            .is_some_and(|reference| definitions.contains(&reference))
         {
-            if value.is_string() {
-                found.insert(pointer);
-            }
+            found.insert(pointer);
             return;
         }
         let schema = self.resolve(schema);
         for key in ["anyOf", "oneOf", "allOf"] {
             if let Some(options) = schema.get(key).and_then(Value::as_array) {
                 for option in options {
-                    self.walk(value, option, pointer.clone(), depth + 1, found);
+                    self.walk(
+                        definitions,
+                        value,
+                        option,
+                        pointer.clone(),
+                        depth + 1,
+                        found,
+                    );
                 }
             }
         }
@@ -177,6 +206,7 @@ impl WireSchema {
                     if let Some(child_schema) = child_schema {
                         let escaped = key.replace('~', "~0").replace('/', "~1");
                         self.walk(
+                            definitions,
                             child,
                             child_schema,
                             format!("{pointer}/{escaped}"),
@@ -190,6 +220,7 @@ impl WireSchema {
                 if let Some(item_schema) = schema.get("items").filter(|items| items.is_object()) {
                     for (index, item) in items.iter().enumerate() {
                         self.walk(
+                            definitions,
                             item,
                             item_schema,
                             format!("{pointer}/{index}"),

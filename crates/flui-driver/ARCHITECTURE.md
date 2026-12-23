@@ -535,6 +535,12 @@ app's trees, frames and input, and this crate composes that with what only the O
   of the caller's dropped count; once the recording ended, no line of it is left to lose. A write that fails is the trace's first failure, nothing is written after it, and
   `finish_trace` answers it; a session that ends unfinished leaves no `end`, which readers report
   as incomplete, and so does a last line torn mid-write.
+- **A handle is written with a locator of its element** (`trace::aimed`, ADR-0497 §3). `Driver::command`
+  asks `element.locator` for each element the parameters are aimed at by handle, as the protocol's schema of
+  `Target` finds them, before it writes the row: after the command the element may be gone. The calls
+  are inside the command (`inside_a_command`), so they are no rows. The locators are the app's words,
+  and redacted as such. `CommandRow::with_locators` puts them in the handles' place, for the test
+  where the element is of the main window, and for a replay where no answer of its own named it.
 - **The app records only while a trace holds its recording.** `start_trace` makes the trace's
   files before it sends `recording.start`, and every way out after it (a recording file that cannot
   be made, a panic) sends `recording.stop` and removes what it made, never what was there: each
@@ -567,6 +573,12 @@ app's trees, frames and input, and this crate composes that with what only the O
   reaches the test only through `{:?}`, as a literal, or through `in_comment`; a handle of the
   recorded run other than the main window's is never sent, and a recording's or a subscription's
   number is the one the test's own start answered.
+- **The first look for a window holds out for it.** An app that was launched or attached to a moment ago
+  shows its window later than its endpoint. `Driver::main_window` is the one place that looks: it asks
+  again for as long as the session was given to connect, once, and a session in process, where no window
+  opens while the caller waits, not at all
+  (`only_the_first_look_for_a_window_holds_out_for_it`). A trace's start, a generated test and a
+  `Connection`'s first call go through it.
 - **A trace replays against the protocol it was recorded at.** A replay compares each result
   field by field, so `trace::replay` refuses a trace whose header names another protocol than the
   app speaks (`Error::Version`), before any command.

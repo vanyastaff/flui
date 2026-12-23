@@ -431,6 +431,35 @@ starts and when it ends. Two holds are no use to it, since their events go to
 the connection that asked: `flui record` keeps a recording's rows, and
 `flui drive wait until` waits for a change.
 
+A session writes down what was done in it, and the trace becomes a test:
+
+```bash
+flui drive session start --trace login.flui-trace --keep-text &
+flui drive window snapshot                                  # - button "Sign in" [ref=e12] …
+flui drive element tap e12
+flui drive wait until --appears "role=label,name^=Welcome"
+flui drive session stop                                     # ends the trace
+flui drive trace codegen login.flui-trace -o tests/login.rs # the same, as a Rust test
+flui drive trace replay login.flui-trace                    # the same, in the app that runs now
+```
+
+The test is written against `flui-driver` (a dev-dependency) and starts the
+package's own binary, unless `--launch` gives another expression. An element that
+was named by its handle is found by what tells it from the others in the window:
+its identifier, its role and name, or those of what it stands in, such as the
+"Delete" of the list item with "Alice" in it. A wait that held is an assertion. A
+command that cannot be written, such as one that failed, is a comment with its
+reason. The file is never written over.
+
+A replay does each command again and exits 1 at the first answer that is not the
+trace's, naming both. Start the app again before it: a replay begins where the
+trace did.
+
+Without `--keep-text` a trace holds none of the text the app shows and none that was
+typed, but it keeps the names a command itself gives, as in
+`--appears name=Saved`. An element named by its handle is then found only by its
+identifier or its role. `--keep-captures` keeps the screenshots alone.
+
 ### Recording
 
 `flui record <file>` writes what a running app's UI runtime applies (its
