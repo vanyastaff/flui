@@ -665,8 +665,9 @@ fn identity_texts_replay_as_far_as_the_identity_reads_them() {
 }
 
 /// An app that never commits a window: the wait asks it only while its deadline is ahead, and
-/// gives up at the deadline, not a poll past it. With a deadline of 210 ms and a poll of 100 ms,
-/// a wait that sleeps a whole poll past its last check would ask again at about 300 ms.
+/// gives up at the deadline, not a poll past it. With a deadline of 130 ms and a poll of 100 ms,
+/// a wait that sleeps a whole poll after its second ask, at about 110 ms, ends near 210 ms, and
+/// one that asks after its last check asks again there.
 #[test]
 fn the_wait_for_a_committed_window_keeps_to_its_deadline() {
     let asked: Arc<CrossThreadMutex<Vec<Instant>>> = Arc::default();
@@ -681,8 +682,8 @@ fn the_wait_for_a_committed_window_keeps_to_its_deadline() {
     .expect("the stand-in binds its endpoint");
     let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
         .expect("the driver attaches");
-    let within = Duration::from_millis(210);
-    let slack = Duration::from_millis(60);
+    let within = Duration::from_millis(130);
+    let slack = Duration::from_millis(50);
     let started = Instant::now();
     let waited = wait_for_committed_window(&mut driver, within);
     let ended = started.elapsed();
