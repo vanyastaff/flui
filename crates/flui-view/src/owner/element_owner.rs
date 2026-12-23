@@ -393,9 +393,10 @@ impl ElementOwner<'_> {
         self.global_key_reservations.reserve(parent, child, key);
     }
 
-    /// Drop `parent`'s reservation on `child` — the parent gave the child up
-    /// mid-frame, so it is no longer a claimant on whatever key that child
-    /// carried.
+    /// Drop `parent`'s reservation on `child`, which left the tree in the frame
+    /// it was declared in: the parent is no longer a claimant on whatever key
+    /// that child carried. The copy of the key is dropped here, and its
+    /// destructor may panic.
     pub fn forget_global_key_reservation(&mut self, parent: ElementId, child: ElementId) {
         self.global_key_reservations.forget(parent, child);
     }

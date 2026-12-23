@@ -186,18 +186,24 @@ impl GlobalKeyReservations {
 
     /// Drop `parent`'s reservation on `child`.
     ///
-    /// Called when a parent gives a child up mid-frame (the reconciler
-    /// replacing or removing it), so a child the parent no longer declares
-    /// cannot make it look like a duplicate claimant.
+    /// Called when a child leaves the tree after its parent claimed its key in
+    /// this frame (its insert or its first build failed), so that the claim
+    /// cannot make the parent look like a duplicate claimant.
+    ///
+    /// The copy of the key is dropped last, with the ledger settled: it is the
+    /// application's, and its destructor may panic.
     pub(crate) fn forget(&mut self, parent: ElementId, child: ElementId) {
         let Some(entries) = self.by_parent.get_mut(&parent) else {
             return;
         };
-        entries.retain(|entry| entry.child != child);
+        let forgotten: Vec<Reservation> = entries
+            .extract_if(.., |entry| entry.child == child)
+            .collect();
         if entries.is_empty() {
             self.by_parent.remove(&parent);
             self.parents.retain(|&id| id != parent);
         }
+        drop(forgotten);
     }
 
     /// Record that `taken_by` grafted `child` — which carries `key` — out
@@ -249,13 +255,18 @@ impl GlobalKeyReservations {
     /// linger as a competing claim. Its displacements go because rebuilding
     /// is exactly how a parent consents to having lost a child: the tree it
     /// is about to produce is the one that will be checked.
+    ///
+    /// The copies of the keys are dropped last, as in [`Self::forget`].
     pub(crate) fn note_parent_rebuild(&mut self, parent: ElementId) {
-        if self.by_parent.remove(&parent).is_some() {
+        let reserved = self.by_parent.remove(&parent);
+        if reserved.is_some() {
             self.parents.retain(|&id| id != parent);
         }
-        if self.displaced.remove(&parent).is_some() {
+        let displaced = self.displaced.remove(&parent);
+        if displaced.is_some() {
             self.displaced_parents.retain(|&id| id != parent);
         }
+        drop((reserved, displaced));
     }
 
     /// Whether anything was recorded this frame.

@@ -167,11 +167,12 @@ impl View for LinkedText {
     }
 }
 
-/// Two are equal when their texts are and they answer a link with the same handler: one allocation,
-/// since a handler runs on a tap and never in a build.
+/// Two are equal when they are copies of one: each [`Text::on_link`] allocates its handler and no
+/// setter changes the text after it, so one handler belongs to one text and the span tree is not
+/// compared.
 impl PartialEq for LinkedText {
     fn eq(&self, other: &Self) -> bool {
-        self.text == other.text && Rc::ptr_eq(&self.on_link, &other.on_link)
+        Rc::ptr_eq(&self.on_link, &other.on_link)
     }
 }
 

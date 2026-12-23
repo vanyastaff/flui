@@ -538,7 +538,8 @@ fn the_end_of_a_teardown_removes_every_member_past_the_panicking_ones() {
 }
 
 /// A teardown whose scope unwinds closes without removing anything, so the next removal of a
-/// former member leaves at once; one opened inside another runs without one.
+/// former member leaves at once and the next teardown takes out its own members alone; one opened
+/// inside another runs without one, and leaves the members of the open one to its end.
 #[test]
 fn a_teardown_that_unwinds_closes_and_one_inside_another_does_not_open() {
     let log = DropLog::default();
@@ -554,6 +555,14 @@ fn a_teardown_that_unwinds_closes_and_one_inside_another_does_not_open() {
     assert!(unwound.is_err());
     cell.with(|owner| assert!(owner.render_tree().contains(leaf), "nothing removed"));
     assert_eq!(cell.with_mut(|owner| owner.remove_render_object(leaf)), 1);
+    let [other, other_inner, _] = row_of_three(&cell, top, &log);
+    cell.with_teardown(&[other_inner], || {});
+    cell.with(|owner| {
+        let tree = owner.render_tree();
+        assert_eq!(tree.children(top), [row, other]);
+        assert_eq!(tree.children(row), [inner], "a member of the first");
+        assert_eq!(tree.children(other), [], "the member of the second");
+    });
 
     cell.with_teardown(&[row, inner], || {
         cell.with_teardown(&[inner], || {
@@ -563,6 +572,7 @@ fn a_teardown_that_unwinds_closes_and_one_inside_another_does_not_open() {
                 "the outer teardown is the open one"
             );
         });
+        cell.with(|owner| assert!(owner.render_tree().contains(inner), "it is still open"));
     });
     cell.with(|owner| assert!(!owner.render_tree().contains(inner)));
 }

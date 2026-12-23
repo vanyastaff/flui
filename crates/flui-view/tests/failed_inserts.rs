@@ -963,6 +963,31 @@ fn a_state_that_failed_to_start_leaves_none_of_its_reads_to_the_next() {
     assert_eq!((follows.started.get(), follows.told.get()), (1, 0));
 }
 
+/// A value that changes while a state that failed to start waits to be tried again tells nobody:
+/// the state that then starts reads it as it is.
+#[test]
+fn a_change_before_a_state_starts_again_is_not_told_to_it() {
+    let follows = FollowsShade::new(Start::FailsOver);
+    let placed = follows.clone().boxed();
+    let shaded = |value| {
+        let child = placed.clone();
+        vec![Shade { value, child }.boxed()]
+    };
+    let mut trees = Trees::new();
+    trees.owner.capabilities_mut().error_view_builder = Some(no_error_view);
+    trees.declare(shaded(1));
+    assert_eq!(failure(&mut trees), "the error view cannot be made");
+    follows.start.set(Start::Reads);
+
+    trees.declare(shaded(2));
+    trees.build();
+    assert_eq!((follows.started.get(), follows.told.get()), (1, 0));
+
+    trees.declare(shaded(3));
+    trees.build();
+    assert_eq!((follows.started.get(), follows.told.get()), (1, 1));
+}
+
 /// Fails to give `child` its parent data twice, and gives it the third time. `held` is how many
 /// render objects of the child stand.
 #[track_caller]

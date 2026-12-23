@@ -162,11 +162,13 @@ impl BuildOwner {
         // removed their host — must be cleaned up here. Without this, those
         // elements and their render nodes are leaked until the next
         // `service_child_requests` call that has pending layout requests.
+        let mut failure = FirstPanic::new();
         if !self.inactive_elements.is_empty() {
-            finalize(self, tree);
+            failure.contain(|| finalize(self, tree));
         }
 
         if pending_requests.is_empty() && retain_bands.is_empty() {
+            failure.resume();
             return false;
         }
 
@@ -210,6 +212,14 @@ impl BuildOwner {
                 .collect()
         };
 
+        // The requests are taken and a destructor of the finalize panicked: the
+        // lists are laid out again, which asks for the same.
+        if failure.is_held() {
+            mark_slivers_for_layout(pipeline, &manager_rcs, &mut failure);
+            failure.resume();
+            return false;
+        }
+
         if manager_rcs.is_empty() {
             tracing::debug!("service_child_requests: no registered managers for affected slivers");
             return false;
@@ -225,7 +235,6 @@ impl BuildOwner {
         //    no new requests in-band) we skip `mark_needs_layout` so the sliver
         //    stays clean and the frame quiesces rather than looping forever.
         let mut any_service_did_work = false;
-        let mut failure = FirstPanic::new();
         let mut failed_host = None;
         for (sliver_id, manager_rc) in &manager_rcs {
             let requested = requests_by_sliver

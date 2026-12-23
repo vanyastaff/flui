@@ -27,7 +27,7 @@ use crate::storage::RenderNode;
 use crate::traits::RenderObject;
 
 use super::removed_nodes::RemovedNodes;
-use super::{LeaderWatch, LeaderWatches, PipelineOwner};
+use super::{InsertedRenderObject, LeaderWatch, LeaderWatches, PipelineOwner};
 
 /// Owner-local shared handle to one presentation's [`PipelineOwner`].
 ///
@@ -367,10 +367,15 @@ impl PipelineCell {
         Some(impact)
     }
 
-    /// [`PipelineOwner::insert`] on this owner. The node of an insertion that
-    /// panics is dropped outside this cell's borrow, as a removed one is.
-    #[must_use = "the id is the only way back to a parentless node"]
-    pub fn insert<P>(&self, render_object: Box<dyn RenderObject<P>>) -> RenderId
+    /// [`PipelineOwner::insert`] on this owner, which answers a panic of the
+    /// visual-update callback beside the id.
+    ///
+    /// # Panics
+    ///
+    /// Resumes a panic of the render object's `attach`. The node has left the
+    /// tree by then, and is dropped outside this cell's borrow, as a removed
+    /// one is.
+    pub fn insert<P>(&self, render_object: Box<dyn RenderObject<P>>) -> InsertedRenderObject
     where
         P: Protocol,
         RenderNode: From<Box<dyn RenderObject<P>>>,
@@ -379,15 +384,18 @@ impl PipelineCell {
             .unwrap_or_else(|removed| removed.refuse())
     }
 
-    /// [`PipelineOwner::insert_child_render_object`] on this owner. The node
-    /// of an insertion that panics is dropped outside this cell's borrow, as
-    /// a removed one is.
+    /// [`PipelineOwner::insert_child_render_object`] on this owner, which
+    /// answers a panic of the visual-update callback beside the id.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::insert`].
     #[must_use = "`None` means the parent is gone and the render object was dropped"]
     pub fn insert_child_render_object<P>(
         &self,
         parent: RenderId,
         render_object: Box<dyn RenderObject<P>>,
-    ) -> Option<RenderId>
+    ) -> Option<InsertedRenderObject>
     where
         P: Protocol,
         RenderNode: From<Box<dyn RenderObject<P>>>,

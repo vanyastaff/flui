@@ -308,7 +308,7 @@ impl ElementTree {
             "BUG: a replacement child's reverse edge must match its containing parent and slot",
         );
 
-        owner.forget_global_key_reservation(parent, old_child);
+        contain_cleanup(|| owner.forget_global_key_reservation(parent, old_child));
         contain_cleanup(|| self.remove_subtree(old_child, owner, SubtreeRemoval::Finalize));
         let replacement = contain_window(|| self.insert(view, parent, slot, owner))
             .unwrap_or_else(|payload| self.abandon_replacement(parent, old_child, payload, owner));
@@ -624,7 +624,7 @@ impl ElementTree {
         inserted: InsertedChild,
         owner: &mut crate::ElementOwner<'_>,
     ) {
-        owner.forget_global_key_reservation(parent, inserted.id());
+        contain_cleanup(|| owner.forget_global_key_reservation(parent, inserted.id()));
         contain_cleanup(|| match inserted {
             InsertedChild::Minted(id) => drop(self.discard_unannounced(id, owner)),
             InsertedChild::Retaken(id) => self.remove_subtree(id, owner, SubtreeRemoval::Finalize),

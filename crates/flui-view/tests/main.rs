@@ -43,6 +43,7 @@ mod derive_hygiene;
 mod derived_equality;
 #[path = "derived_key.rs"]
 mod derived_key;
+mod failed_creations;
 mod failed_inserts;
 mod failed_removals;
 #[path = "finalize_rebuild.rs"]

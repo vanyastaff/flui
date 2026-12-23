@@ -24,10 +24,11 @@ pub(crate) use node_record::NodeRecord;
 pub use notifier::DeferredVisualUpdate;
 pub use owner::{
     AttachRenderSubtreesError, AttachRenderSubtreesFailure, DetachRenderSubtreesError,
-    DetachedRenderSubtrees, FramePass, HitQuery, LayoutPremise, LeaderGeometry, LeaderWatch,
-    PAINT_PANIC_REPORT_BOUND, PaintPanic, PaintPanicSite, ParentDataSlot, PipelineCell,
-    PipelineCounters, PipelineOwner, PresentedPlacement, ReleaseDetachedRenderSubtreesError,
-    ReleaseDetachedRenderSubtreesFailure, RenderChildrenEdit, TakenPaintPanics, WeakPipelineCell,
+    DetachedRenderSubtrees, FramePass, HitQuery, InsertedRenderObject, LayoutPremise,
+    LeaderGeometry, LeaderWatch, PAINT_PANIC_REPORT_BOUND, PaintPanic, PaintPanicSite,
+    ParentDataSlot, PipelineCell, PipelineCounters, PipelineOwner, PresentedPlacement,
+    ReleaseDetachedRenderSubtreesError, ReleaseDetachedRenderSubtreesFailure, RenderChildrenEdit,
+    TakenPaintPanics, WeakPipelineCell,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use owner::{PresentedKind, PresentedNode, SemanticsAssembly};

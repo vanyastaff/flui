@@ -17,7 +17,7 @@ use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::LifecycleHook;
 use flui_view::element::SliverList;
-use flui_view::{BoxedView, ErrorView, FrameworkError, RenderView, View, ViewExt};
+use flui_view::{BoxedView, ErrorView, FrameworkError, GlobalKey, RenderView, View, ViewExt};
 
 use crate::failed_inserts::{FailsToPush, Guarded, no_error_view};
 use crate::first_build::{Channel, FailsToMount, KeepsValue, PanicsWhenDropped, Row, Switches};
@@ -338,6 +338,42 @@ fn a_service_that_stops_leaves_no_other_list_unserved() {
             );
         }
     }
+}
+
+/// The service first unmounts what left the tree under a `GlobalKey` and was not taken back. A
+/// state that panics as it is dropped there takes no request of the layout with it: the list gets
+/// its items in the next frame.
+#[test]
+fn a_destructor_that_panics_before_the_service_leaves_the_lists_asking() {
+    let armed = Rc::new(Cell::new(false));
+    let rows = |count| list_of(count, |_| Row::default().boxed());
+    let leaving = {
+        let (armed, key) = (Rc::clone(&armed), GlobalKey::new());
+        list_of(1, move |_| {
+            Guarded {
+                key: Some(key.clone()),
+                fails: Rc::default(),
+                armed: Rc::clone(&armed),
+            }
+            .boxed()
+        })
+    };
+    let mut list = LazyList::over(&LazyViewport {
+        slivers: vec![rows(0), leaving],
+    });
+    assert_eq!(list.residents_of(1).len(), 1);
+
+    armed.set(true);
+    let alone = LazyViewport {
+        slivers: vec![rows(2)],
+    };
+    assert_eq!(failure(|| list.show(&alone)), "the view cannot be dropped");
+    assert_eq!(list.residents(), [], "the service did not start");
+
+    list.run_frame();
+
+    let indices: Vec<_> = list.residents().iter().map(|(index, ..)| *index).collect();
+    assert_eq!(indices, [0, 1]);
 }
 
 /// Gives its child the height of an item, which a list inside an item has to be told.

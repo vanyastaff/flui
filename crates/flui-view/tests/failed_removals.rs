@@ -2,7 +2,7 @@
 //! or a copy of its `GlobalKey`. Each element leaves the tree all the same, every destructor runs,
 //! and the first panic goes on once the removal is over.
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -10,12 +10,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_foundation::ViewKey;
 use flui_foundation::panic::payload_text;
+use flui_view::__runtime::BuildOwner;
 use flui_view::{
-    BoxedView, BuildContext, BuildContextExt, IntoView, LifecycleContext, Signal, StatefulView,
-    View, ViewExt, ViewState,
+    BoxedView, BuildContext, BuildContextExt, ErrorView, IntoView, LifecycleContext, Signal,
+    StatefulView, View, ViewExt, ViewState,
 };
 
 use crate::first_build::{BuildLog, Row, Trees};
+use crate::interrupted_lazy_service::viewport;
+use crate::lazy_update_containment::LazyList;
+use crate::panicking_subscriber::with_a_subscriber_that_fails_at;
 
 /// Logs its name when dropped and then panics with it, once, while `armed`.
 struct Bomb {
@@ -315,5 +319,191 @@ fn a_wake_that_panics_strands_no_keyed_child() {
             trees.owner.element_for_global_key(key),
             trees.children(first).first().copied()
         );
+    }
+}
+
+/// A component under the `GlobalKey` of a [`Holds`] whose state cannot start while `fails` is set.
+/// The copy of the key dropped first after that panics.
+#[derive(Clone)]
+struct FailsUnderAKey {
+    key: Rc<BombKey>,
+    fails: Rc<Cell<bool>>,
+}
+
+/// The state of a [`FailsUnderAKey`].
+struct Starts {
+    key: Rc<BombKey>,
+    fails: Rc<Cell<bool>>,
+}
+
+impl StatefulView for FailsUnderAKey {
+    type State = Starts;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Starts {
+        Starts {
+            key: Rc::clone(&self.key),
+            fails: Rc::clone(&self.fails),
+        }
+    }
+}
+
+impl ViewState<FailsUnderAKey> for Starts {
+    fn init_state(&mut self, _ctx: &dyn LifecycleContext) {
+        if self.fails.get() {
+            self.key.armed.set(true);
+            panic!("the state cannot start");
+        }
+    }
+
+    fn build(&self, _view: &FailsUnderAKey, _ctx: &dyn BuildContext) -> impl IntoView {
+        Row::default().boxed()
+    }
+}
+
+impl View for FailsUnderAKey {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateful(self)
+    }
+
+    fn key(&self) -> Option<&dyn ViewKey> {
+        Some(&*self.key)
+    }
+}
+
+/// The `GlobalKey` whose first copy dropped while it is armed panics with `name`.
+fn bomb_key(name: &'static str, log: &BuildLog) -> Rc<BombKey> {
+    Holds::new(HeldBy::Key, name, log, Row::default().boxed())
+        .keyed()
+        .key
+        .expect("the component is keyed")
+}
+
+/// A child whose state cannot start, and whose parent's copy of its key panics when dropped, leaves
+/// its place to the error view all the same, among the children of a parent and in a lazy list. The
+/// record is the one of the state, and the key is free for the child that comes back.
+#[test]
+fn a_copy_of_a_key_that_panics_leaves_the_place_to_the_error_view() {
+    let log = BuildLog::default();
+    let fails = Rc::new(Cell::new(true));
+    let child = FailsUnderAKey {
+        key: bomb_key("the key", &log),
+        fails: Rc::clone(&fails),
+    };
+    let assert_recovered = |owner: &mut BuildOwner| {
+        assert_eq!(*log.borrow(), ["the key"], "one copy panicked");
+        log.borrow_mut().clear();
+        let records = owner.take_recovered_panics();
+        let [record] = &records[..] else {
+            panic!("one failed child, one record: {records:?}");
+        };
+        assert_eq!(
+            record.payload_text.as_deref(),
+            Some("the state cannot start")
+        );
+        assert_eq!(owner.element_for_global_key(&*child.key), None);
+    };
+
+    let mut trees = Trees::new();
+    trees.declare(vec![child.clone().boxed()]);
+    trees.build();
+    assert_recovered(&mut trees.owner);
+    let [substitute] = trees.children(trees.root)[..] else {
+        panic!("the error view stands at the place of the child");
+    };
+    fails.set(false);
+    trees.declare(vec![child.clone().boxed()]);
+    trees.build();
+    let [healed] = trees.children(trees.root)[..] else {
+        panic!("the child came back");
+    };
+    assert_ne!(healed, substitute);
+    assert_eq!(
+        trees.owner.element_for_global_key(&*child.key),
+        Some(healed)
+    );
+
+    fails.set(true);
+    let show = || {
+        let child = child.clone();
+        viewport(1, move |_| child.clone().boxed())
+    };
+    let mut list = LazyList::over(&show());
+    assert_recovered(&mut list.owner);
+    let [(0, substitute, view)] = list.residents()[..] else {
+        panic!("the error view stands at the index of the item");
+    };
+    assert_eq!(view, TypeId::of::<ErrorView>());
+    fails.set(false);
+    list.show(&show());
+    let [(0, healed, _)] = list.residents()[..] else {
+        panic!("the item came back");
+    };
+    assert_ne!(healed, substitute);
+    assert_eq!(list.owner.element_for_global_key(&*child.key), Some(healed));
+}
+
+/// Nor does such a copy keep a child whose insert failed: nothing of it stays, its key is free, and
+/// the panic that goes on is the one that stopped the insert.
+#[test]
+fn a_copy_of_a_key_that_panics_keeps_no_child_whose_insert_failed() {
+    let log = BuildLog::default();
+    let child = FailsUnderAKey {
+        key: bomb_key("the key", &log),
+        fails: Rc::default(),
+    };
+    let mut trees = Trees::new();
+    trees.declare(vec![child.clone().boxed()]);
+
+    child.key.armed.set(true);
+    // The mount is announced once the parent has claimed the key.
+    let announces = |target: &str| target == "flui.tree.reconcile";
+    with_a_subscriber_that_fails_at(announces, || {
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
+            .expect_err("the panic goes on");
+        assert_eq!(payload_text(payload.as_ref()), Some("the subscriber fails"));
+    });
+
+    assert_eq!(*log.borrow(), ["the key"], "one copy panicked");
+    assert_eq!(trees.tree.len(), 1, "the root alone");
+    assert_eq!(trees.owner.element_for_global_key(&*child.key), None);
+    trees.build();
+    assert_eq!(trees.children(trees.root).len(), 1);
+}
+
+/// An element taken from the queue is built by the next pass where user code panics before its
+/// build starts: a copy of a key it declared earlier in the frame, or a subscriber told of the
+/// build.
+#[test]
+fn an_element_whose_build_did_not_start_stays_in_the_queue() {
+    for subscriber_fails in [false, true] {
+        let log = BuildLog::default();
+        let child = FailsUnderAKey {
+            key: bomb_key("the key", &log),
+            fails: Rc::default(),
+        };
+        let mut trees = Trees::new();
+        trees.declare(vec![child.clone().boxed()]);
+        trees.build();
+
+        trees.declare(vec![child.clone().boxed(), Row::default().boxed()]);
+        let error = if subscriber_fails {
+            "the subscriber fails"
+        } else {
+            child.key.armed.set(true);
+            "the key"
+        };
+        let starts = move |name: &str| subscriber_fails && name == "element_rebuild";
+        with_a_subscriber_that_fails_at(starts, || {
+            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
+                .expect_err("the panic goes on");
+            assert_eq!(payload_text(payload.as_ref()), Some(error));
+        });
+        assert_eq!(trees.children(trees.root).len(), 1, "nothing was built");
+        assert_eq!(trees.owner.dirty_count(), 1, "the root waits");
+
+        trees.build();
+
+        assert_eq!(trees.children(trees.root).len(), 2);
+        assert_eq!(trees.owner.dirty_count(), 0);
     }
 }

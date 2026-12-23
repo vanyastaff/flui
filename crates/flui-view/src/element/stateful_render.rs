@@ -240,8 +240,8 @@ where
         owner: &mut crate::ElementOwner<'_>,
     ) {
         let ctx_choice = make_build_ctx(core, owner);
-        // A dependency registers during a build, which created the state
-        // first; an element with no state has nothing to notify.
+        // A build whose state did not start may have read what changed; there
+        // is no state to tell.
         let Some(state) = self.state.as_mut() else {
             return;
         };

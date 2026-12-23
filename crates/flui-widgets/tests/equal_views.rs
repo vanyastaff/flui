@@ -251,6 +251,44 @@ fn a_text_given_another_link_handler_answers_a_tap_with_it() {
     t.finish();
 }
 
+/// A layout has a text with links built once more when it cuts a link or shows one again, since a
+/// cut link takes no focus, and leaves it as it is when it shows the links it showed before.
+#[test]
+fn a_text_with_links_is_built_after_a_layout_only_when_it_shows_other_links() {
+    use flui_painting::typography::TextSpan;
+    use flui_widgets::{Center, SizedBox};
+
+    let text = Text::rich(
+        TextSpan::new("")
+            .with_child(TextSpan::new("first").with_link("app://first"))
+            .with_child(TextSpan::new(" and words that fill a line "))
+            .with_child(TextSpan::new("last").with_link("app://last")),
+    )
+    .max_lines(1)
+    .on_link(|_ctx, _link| ());
+    // The window would stretch a box that is its root.
+    let page = |width: f64| Center::new().child(SizedBox::new(width, 20.0).child(text.clone()));
+
+    let mut t = Tester::mount(page(700.0));
+    t.pump();
+    assert_eq!(
+        built(&mut t),
+        0,
+        "both links show, as a new link is taken to"
+    );
+    for (width, rebuilt, after) in [
+        (690.0, false, "both still show"),
+        (100.0, true, "the last is cut"),
+        (90.0, false, "it stays cut"),
+        (700.0, true, "it shows again"),
+    ] {
+        t.replace_root(page(width));
+        t.pump();
+        assert_eq!(built(&mut t) > 0, rebuilt, "{after}");
+    }
+    t.finish();
+}
+
 /// A link answers a tap from the build that gives its text a handler, and no longer from the one
 /// that takes the handler away.
 #[test]

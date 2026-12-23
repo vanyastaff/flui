@@ -310,6 +310,12 @@ impl RouteResolution {
     }
 }
 
+/// Which targets a lane had minted at one point: those registered later are the ones
+/// [`InteractionDispatchHandle::withdraw_targets_since`] takes out.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct TargetMark(u64);
+
 /// One lane-local id domain, refusing with the lane's error once spent.
 struct MonotonicIdSource(IdMint<NonZeroU64>);
 
@@ -322,6 +328,10 @@ impl MonotonicIdSource {
         self.0
             .next()
             .map_err(|IdExhausted| InteractionDispatchError::IdentifierExhausted)
+    }
+
+    fn last(&self) -> u64 {
+        self.0.last()
     }
 }
 
@@ -1014,6 +1024,38 @@ impl LocalLaneInner {
         }
     }
 
+    /// Detach the targets `ids` from the lane, their declarations included, into a custody that
+    /// destroys their captures under `failure`.
+    ///
+    /// Every one is out of the lane before the first capture is destroyed, which may reenter it.
+    /// A cached route that still holds one of the cells keeps it.
+    fn detach_targets(
+        &self,
+        ids: &[TargetId],
+        failure: crate::close::ClosePanic,
+    ) -> DispatchCustody {
+        {
+            let mut owners = self.target_owners.borrow_mut();
+            let mut feeds = self.scroll_contact_feeds.borrow_mut();
+            for id in ids {
+                owners.remove(id);
+                feeds.remove(id);
+            }
+        }
+        DispatchCustody {
+            failure: Some(failure),
+            pointers: take_targets(&self.targets, ids),
+            mice: take_targets(&self.mouse_targets, ids),
+            scrolls: take_targets(&self.scroll_targets, ids),
+            scroll_axes: take_targets(&self.scroll_target_axes, ids),
+            pans: take_targets(&self.pan_zoom_targets, ids),
+            smart_zooms: take_targets(&self.smart_zoom_targets, ids),
+            clips: take_targets(&self.path_clip_targets, ids),
+            masks: take_targets(&self.shader_mask_targets, ids),
+            payloads: take_targets(&self.payload_targets, ids),
+        }
+    }
+
     fn unscoped_handle(
         lane_id: LaneId,
         weak: &Weak<Self>,
@@ -1465,6 +1507,7 @@ pub struct DispatchCustody {
     pointers: Vec<Rc<HandlerCell>>,
     mice: Vec<Rc<MouseRegionCell>>,
     scrolls: Vec<Rc<ScrollCell>>,
+    scroll_axes: Vec<ScrollAxisDeclaration>,
     pans: Vec<Rc<PanZoomCell>>,
     smart_zooms: Vec<Rc<SmartZoomCell>>,
     clips: Vec<Rc<PathClipCell>>,
@@ -1473,6 +1516,22 @@ pub struct DispatchCustody {
 }
 
 impl DispatchCustody {
+    /// The custody of an owner whose lane is gone, and its captures with it.
+    fn of_nothing(failure: crate::close::ClosePanic) -> Self {
+        Self {
+            failure: Some(failure),
+            pointers: Vec::new(),
+            mice: Vec::new(),
+            scrolls: Vec::new(),
+            scroll_axes: Vec::new(),
+            pans: Vec::new(),
+            smart_zooms: Vec::new(),
+            clips: Vec::new(),
+            masks: Vec::new(),
+            payloads: Vec::new(),
+        }
+    }
+
     /// Destroy the withdrawn captures, or retain them once `mode` (or a
     /// failure during retirement) is preserving. The first failure resumes.
     pub(crate) fn retire(mut self, mode: crate::close::CloseMode) {
@@ -1501,6 +1560,9 @@ impl DispatchCustody {
         }
         for cell in std::mem::take(&mut self.scrolls) {
             failure.retire(cell);
+        }
+        for declaration in std::mem::take(&mut self.scroll_axes) {
+            failure.retire(declaration);
         }
         for cell in std::mem::take(&mut self.pans) {
             failure.retire(cell);
@@ -1623,44 +1685,46 @@ impl InteractionDispatchHandle {
         // The close's reentry window stays open until the custody retires.
         let failure = crate::close::ClosePanic::for_close(mode, owner.mode.clone());
         owner.closed.set(true);
-        let mut custody = DispatchCustody {
-            failure: Some(failure),
-            pointers: Vec::new(),
-            mice: Vec::new(),
-            scrolls: Vec::new(),
-            pans: Vec::new(),
-            smart_zooms: Vec::new(),
-            clips: Vec::new(),
-            masks: Vec::new(),
-            payloads: Vec::new(),
-        };
         let Some(lane) = lane else {
-            return Some(custody);
+            return Some(DispatchCustody::of_nothing(failure));
         };
-        let ids = {
-            let mut owners = lane.target_owners.borrow_mut();
-            let mut ids: Vec<_> = owners
-                .iter()
-                .filter_map(|(id, held)| Rc::ptr_eq(held, owner).then_some(*id))
-                .collect();
-            ids.sort_unstable();
-            for id in &ids {
-                owners.remove(id);
-            }
-            ids
+        let mut ids: Vec<_> = lane
+            .target_owners
+            .borrow()
+            .iter()
+            .filter_map(|(id, held)| Rc::ptr_eq(held, owner).then_some(*id))
+            .collect();
+        ids.sort_unstable();
+        Some(lane.detach_targets(&ids, failure))
+    }
+
+    /// Which targets the lane has minted so far, for
+    /// [`Self::withdraw_targets_since`]; `None` once the lane is gone.
+    pub fn target_mark(&self) -> Option<TargetMark> {
+        let lane = self.lane.upgrade()?;
+        Some(TargetMark(lane.target_ids.last()))
+    }
+
+    /// Withdraw every target this owner registered since `mark` that is still
+    /// registered, for a creation that failed before a render object held them:
+    /// nobody has their identities to unregister them by.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the first panic of a destructor among what their handlers
+    /// captured, once every target is withdrawn and its handler destroyed.
+    pub fn withdraw_targets_since(&self, mark: TargetMark) {
+        let Some(lane) = self.lane.upgrade() else {
+            return;
         };
-        // Detach every typed target before any capture can reenter this lane.
-        // A cached route that still holds one of these cells keeps it; the
-        // route's own release follows this close's policy.
-        custody.pointers = take_targets(&lane.targets, &ids);
-        custody.mice = take_targets(&lane.mouse_targets, &ids);
-        custody.scrolls = take_targets(&lane.scroll_targets, &ids);
-        custody.pans = take_targets(&lane.pan_zoom_targets, &ids);
-        custody.smart_zooms = take_targets(&lane.smart_zoom_targets, &ids);
-        custody.clips = take_targets(&lane.path_clip_targets, &ids);
-        custody.masks = take_targets(&lane.shader_mask_targets, &ids);
-        custody.payloads = take_targets(&lane.payload_targets, &ids);
-        Some(custody)
+        let ids: Vec<_> = (mark.0..lane.target_ids.last())
+            .filter_map(|before| NonZeroU64::new(before + 1))
+            .map(TargetId)
+            .filter(|&id| self.validate_target(&lane, self.lane_id, id).is_ok())
+            .collect();
+        let mode = self.owner.rejection_mode();
+        let failure = crate::close::ClosePanic::for_rejection(mode);
+        lane.detach_targets(&ids, failure).retire(mode);
     }
 
     fn active_lane(&self) -> Result<Rc<LocalLaneInner>, InteractionDispatchError> {
@@ -2031,10 +2095,11 @@ impl InteractionDispatchHandle {
             .remove(&target.target_id)
             .ok_or(InteractionDispatchError::TargetGone)?;
         lane.target_owners.borrow_mut().remove(&target.target_id);
-        lane.scroll_target_axes
+        let declared = lane
+            .scroll_target_axes
             .borrow_mut()
             .remove(&target.target_id);
-        drop(removed);
+        drop((removed, declared));
         Ok(())
     }
 
@@ -2055,9 +2120,11 @@ impl InteractionDispatchHandle {
     ) -> Result<(), InteractionDispatchError> {
         let lane = self.active_lane()?;
         self.validate_target(&lane, target.lane_id, target.target_id)?;
-        lane.scroll_target_axes
+        let replaced = lane
+            .scroll_target_axes
             .borrow_mut()
             .insert(target.target_id, (axis, Rc::new(can_scroll)));
+        drop(replaced);
         Ok(())
     }
 
@@ -2068,9 +2135,11 @@ impl InteractionDispatchHandle {
     ) -> Result<(), InteractionDispatchError> {
         let lane = self.active_lane()?;
         self.validate_target(&lane, target.lane_id, target.target_id)?;
-        lane.scroll_target_axes
+        let declared = lane
+            .scroll_target_axes
             .borrow_mut()
             .remove(&target.target_id);
+        drop(declared);
         Ok(())
     }
 
@@ -2949,10 +3018,7 @@ impl InteractionDispatchHandle {
     }
 }
 
-fn take_targets<T: ?Sized>(
-    targets: &RefCell<FxHashMap<TargetId, Rc<T>>>,
-    ids: &[TargetId],
-) -> Vec<Rc<T>> {
+fn take_targets<T>(targets: &RefCell<FxHashMap<TargetId, T>>, ids: &[TargetId]) -> Vec<T> {
     let mut targets = targets.borrow_mut();
     ids.iter().filter_map(|id| targets.remove(id)).collect()
 }

@@ -316,7 +316,9 @@ remembers the live holders it displaced
 creates at its first build leaves the render tree again, through
 `did_unmount_render_object`, when its place cannot give it its parent data: the
 element waits and creates another
-(`a_render_object_without_its_parent_data_is_created_again`).
+(`a_render_object_without_its_parent_data_is_created_again`). A creation that
+fails leaves none of the handlers it registered in the interaction lane
+(ADR-0494, `a_creation_that_fails_leaves_no_target`).
 
 A removal always finishes: a destructor of the application's that panics stops
 nothing, and the first such panic goes on once the whole subtree has left
@@ -359,7 +361,12 @@ listed though it is gone answers for an index nothing stands at
 queued. A lazy host owes the refresh of its residents until one ran to its end,
 and each sliver the pass served is laid out again, since the pass took the
 requests of all of them
-(`a_refresh_that_stops_is_done_again_by_the_next_frame`).
+(`a_refresh_that_stops_is_done_again_by_the_next_frame`). A destructor that
+panics as that pass first unmounts what left marks the same slivers before its
+panic goes on
+(`a_destructor_that_panics_before_the_service_leaves_the_lists_asking`), and an
+element a panic stops before its build began stays in the queue
+(`an_element_whose_build_did_not_start_stays_in_the_queue`).
 
 ### A child keeps its slot when a sibling leaves
 

@@ -11,6 +11,21 @@ use crate::traits::RenderObject;
 use super::PipelineOwner;
 use super::removed_nodes::RemovedNodes;
 
+/// A render object that entered the tree of a
+/// [`PipelineCell`](super::PipelineCell).
+///
+/// It stands there whatever the visual-update callback did, which belongs to
+/// the host and not to the render object: whoever inserted it learns its id
+/// first and then goes on with the panic of the callback.
+#[derive(Debug)]
+#[must_use = "`wake` may hold a panic of the host, and the id is the only way back to the node"]
+pub struct InsertedRenderObject {
+    /// The id of its node.
+    pub id: RenderId,
+    /// The panic of the visual-update callback, if it was asked and panicked.
+    pub wake: FirstPanic,
+}
+
 impl PipelineOwner {
     /// Inserts a render object with no parent and queues it for layout, for
     /// compositing bits and for its first paint: with no parent whose layout
@@ -25,8 +40,8 @@ impl PipelineOwner {
     ///
     /// # Panics
     ///
-    /// Resumes a panic of the render object's `attach`. The node leaves the
-    /// tree first, since no caller holds its id.
+    /// Resumes a panic of the render object's `attach` or of the visual-update
+    /// callback. The node leaves the tree first, since no caller holds its id.
     pub fn insert<P>(&mut self, render_object: Box<dyn RenderObject<P>>) -> RenderId
     where
         P: Protocol,
@@ -56,8 +71,9 @@ impl PipelineOwner {
     ///
     /// # Panics
     ///
-    /// Resumes a panic of the render object's `attach`. The child leaves the
-    /// tree first, since no caller holds its id, and the parent stays marked.
+    /// Resumes a panic of the render object's `attach` or of the visual-update
+    /// callback. The child leaves the tree first, since no caller holds its id,
+    /// and the parent stays marked.
     pub fn insert_child_render_object<P>(
         &mut self,
         parent_id: RenderId,
@@ -67,8 +83,10 @@ impl PipelineOwner {
         P: Protocol,
         RenderNode: From<Box<dyn RenderObject<P>>>,
     {
-        self.try_insert_child_node(parent_id, render_object.into())
-            .unwrap_or_else(|removed| removed.refuse())
+        let inserted = self
+            .try_insert_child_node(parent_id, render_object.into())
+            .transpose()?;
+        Some(self.keep_unless_failed(inserted))
     }
 
     /// Inserts a raw `RenderNode` directly into the tree, with no parent.
@@ -80,13 +98,37 @@ impl PipelineOwner {
     ///
     /// The `RenderId` of the inserted node.
     pub fn insert_render_node(&mut self, node: RenderNode) -> RenderId {
-        self.try_insert_node(node)
-            .unwrap_or_else(|removed| removed.refuse())
+        let inserted = self.try_insert_node(node);
+        self.keep_unless_failed(inserted)
+    }
+
+    /// The id of the inserted node, for a caller that gets nothing where the
+    /// insertion unwinds: a node whose wake panicked leaves the tree again.
+    fn keep_unless_failed(
+        &mut self,
+        inserted: Result<InsertedRenderObject, RemovedNodes>,
+    ) -> RenderId {
+        let removed = match inserted {
+            Ok(InsertedRenderObject { id, wake }) => {
+                if !wake.is_held() {
+                    return id;
+                }
+                let mut removed = self.take_removed_render_object(id);
+                // A hook that panics on the way out panics second.
+                removed.failure = wake;
+                removed
+            }
+            Err(removed) => removed,
+        };
+        removed.refuse()
     }
 
     /// [`Self::insert_render_node`], which hands the node of a refused
-    /// insertion back undropped.
-    pub(super) fn try_insert_node(&mut self, node: RenderNode) -> Result<RenderId, RemovedNodes> {
+    /// insertion back undropped, and answers the wake's panic beside the id.
+    pub(super) fn try_insert_node(
+        &mut self,
+        node: RenderNode,
+    ) -> Result<InsertedRenderObject, RemovedNodes> {
         let id = self.render_tree.insert(node);
         let woke = self.queue_parentless(id);
         self.finish_insertion(id, woke)
@@ -119,12 +161,13 @@ impl PipelineOwner {
     }
 
     /// [`Self::insert_child_render_object`] for a node, which hands the node of
-    /// a refused insertion back undropped.
+    /// a refused insertion back undropped, and answers the wake's panic beside
+    /// the id.
     pub(super) fn try_insert_child_node(
         &mut self,
         parent_id: RenderId,
         node: RenderNode,
-    ) -> Result<Option<RenderId>, RemovedNodes> {
+    ) -> Result<Option<InsertedRenderObject>, RemovedNodes> {
         let Some(child_id) = self.render_tree.insert_child(parent_id, node) else {
             return Ok(None);
         };
@@ -154,25 +197,30 @@ impl PipelineOwner {
     /// mark of the insertion is committed: its `attach`, then, when `woke`,
     /// the visual-update callback.
     ///
-    /// A panic of either takes the node back out: the insertion unwinds before
-    /// returning `id`, so nobody could remove it later. The caller destroys
-    /// the node, outside the borrow of this owner where it has one, and
-    /// resumes the panic ([`RemovedNodes::refuse`]). The wake is delivered
+    /// A panic of `attach` refuses the node, which is taken back out. The
+    /// caller destroys it, outside the borrow of this owner where it has one,
+    /// and resumes the panic ([`RemovedNodes::refuse`]). The wake is delivered
     /// even then: the parent of the child stays marked, and a mark may have
-    /// resumed a layout that waited for its text, whose own wake it took.
-    fn finish_insertion(&mut self, id: RenderId, woke: bool) -> Result<RenderId, RemovedNodes> {
-        let mut first = FirstPanic::new();
-        first.contain(|| self.bootstrap_repaint_boundary_flag(id));
-        first.contain(|| self.attach_inserted_node(id));
+    /// resumed a layout that waited for its text, whose own wake it took. A
+    /// panic of the wake refuses nothing, and comes after one of `attach`.
+    fn finish_insertion(
+        &mut self,
+        id: RenderId,
+        woke: bool,
+    ) -> Result<InsertedRenderObject, RemovedNodes> {
+        let mut refused = FirstPanic::new();
+        refused.contain(|| self.bootstrap_repaint_boundary_flag(id));
+        refused.contain(|| self.attach_inserted_node(id));
+        let mut wake = FirstPanic::new();
         if woke {
-            first.contain(|| self.scheduler.notify_visual_update());
+            wake.contain(|| self.scheduler.notify_visual_update());
         }
-        if !first.is_held() {
-            return Ok(id);
+        if !refused.is_held() {
+            return Ok(InsertedRenderObject { id, wake });
         }
         let mut removed = self.take_removed_render_object(id);
         // A hook that panics on the way out panics second.
-        removed.failure = first;
+        removed.failure = refused;
         Err(removed)
     }
 
