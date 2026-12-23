@@ -233,7 +233,7 @@ carry (a rectangle, a negation, a typed field) is read (`rect`, `read`, §4) and
 which does not wait.
 
 Input is `flui_protocol::input::ActionSequence`. `Tester`'s verbs (`tap`, `long_press`, `drag`,
-`fling`, `scroll_into_view`, `scroll_until`, `enter_text`, `press_keys`) and `Gesture`, the
+`fling`, `scroll_into_view`, `scroll_until`, `type_text`, `press_keys`) and `Gesture`, the
 builder for multi-pointer, keyed and timed input, both produce it; one function,
 `flui_protocol::input::plan`, turns a sequence into timed input for the agent's injection, for a
 platform lane and for the `HostInput` rows a conformance table replays. `Gesture` builds the
@@ -261,13 +261,42 @@ is `TestError::NotActionable` with the failed check and nothing sent. The action
 its request: the conversation counts it as what the window may hold the act for (ADR-0288 §4),
 the held act's deadline is a wake of §3, and when it passes the agent drops the act, so nothing
 injects after its answer. `Tester::with(GestureOptions)` sets the protocol's options for the next
-verb (`force`, which skips every check but attached, the timeout, the path). On the `os` path the
+verb (`force`, which skips every check of a pointer's act but attached, the timeout, the path). On the `os` path the
 driver composes the gesture from those methods as ADR-0238 §5 says (the `os` half of today's
 `compose.rs` stays), and its effect is `may_have_run` unless the application's input journal saw
 the event reach the element. `scroll_until(&scrollable,
 &find)` is answered the same way: the agent scrolls the scrollable a viewport at a time at frame
 boundaries until the locator resolves or the scroll extent ends (`scrollUntilVisible`,
 `controller.dart:2416`).
+
+An act that types (`element.type_text`, `element.press_keys` with a target) goes to whatever holds
+the window's keyboard focus, so it first gives its target the focus and sends nothing until the
+committed tree says the focus is on the target, under it, or on the field the target is part of;
+else it answers `not_actionable` naming `focused`. The tree is asked only while it shows the focus
+the window has, so a move no frame has drawn yet is waited out, and the input goes out in the
+attempt that passed the check. Acts of one window move the focus one at a time, so acts asked for
+together each type into their own target, and one kept waiting until its timeout says that another
+had the focus. A text's field is focused by a tap, as a person does it. A key's target takes its own
+focus action, whatever path the call names: a tap would press the button that `Enter` is about to
+press, so an element that offers no focus is refused and never tapped. A point, which names no
+element, is tapped, and has the focus its own tap gave it: the node the focus moved to when nothing
+but the tap came to the window since the act read where the focus was (another input, a semantics
+action), or the one a pointer at the point reaches, by the same hit test as every pointer's act. The
+driver reads both from `element.locate` and asks nothing of a point where the app does not serve it.
+A target that already has the focus keeps it, and the caret with it.
+`type_text` also asks for a field that takes text (`editable`), and puts its text in place of all
+the field holds: a call made twice leaves the field as the call made once does, which is what a test
+and an agent that repeats a call after a lost answer mean by it. `mode: insert` commits at the
+caret, as an input method does. `force` skips neither `focused` nor `editable`: the input would go
+to another element, or be lost. The answer's `value` is what the field then publishes, so a field
+that formats or refuses the text says so in the same answer; a password field publishes none. An act
+that fails after it moved the focus answers with the effect `incidental`. On the `os` path the
+driver holds the act by the same facts, which `element.actionability` answers beside the checks of a
+pointer's act: `focus`, where the focus is seen from the element (`within` it, `around` it,
+`elsewhere`, or nothing while a move of it is not drawn yet), and `editable`. It taps a field the
+focus is not within, asks the element's focus action before keys, and sends the input once the
+application says the focus is there. (Playwright's `Locator.fill` replaces and its
+`pressSequentially` types on.)
 
 The input held between steps has one owner on each path: for synthetic and semantic input the
 window's driver lease in the agent (keys down, pointers down, ADR-0421) and the agent's device in that

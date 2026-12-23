@@ -12,7 +12,7 @@ use flui_protocol::geometry::LogicalRect;
 use flui_protocol::input::{
     ActionSequence, Direction, DragParams, GestureOptions, ImeAction, InputParams, InputSource,
     LongPressParams, PointerButton, PressKeysParams, ScrollIntoViewParams,
-    ScrollUntilVisibleParams, SwipeParams, TapParams, TypeTextParams,
+    ScrollUntilVisibleParams, SwipeParams, TapParams, TypeMode, TypeTextParams,
 };
 use flui_protocol::locator::{LocateParams, Locator, Match, STRICT_CANDIDATES, resolve_strict};
 use flui_protocol::method::{
@@ -841,27 +841,55 @@ impl<C: Connection> Tester<C> {
         })
     }
 
-    /// Focus the one field `find` names, then commit `text` into it as an input method does.
+    /// Focus the one field `find` names, then put `text` in place of all it holds; an empty `text`
+    /// clears it.
     ///
     /// # Panics
     ///
     /// As [`Self::try_type_text`] fails.
     #[track_caller]
     pub fn type_text(&mut self, find: &Find<One>, text: &str) {
-        if let Err(error) = self.try_type_text(find, text) {
+        self.type_text_with(find, text, TypeMode::Replace);
+    }
+
+    /// Focus the one field `find` names, then commit `text` into it as `mode` says: at the caret,
+    /// as an input method does, for [`TypeMode::Insert`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_type_text_with`] fails.
+    #[track_caller]
+    pub fn type_text_with(&mut self, find: &Find<One>, text: &str, mode: TypeMode) {
+        if let Err(error) = self.try_type_text_with(find, text, mode) {
             self.raise(error);
         }
     }
 
-    /// Focus the one field `find` names, then commit `text` into it.
+    /// Focus the one field `find` names, then put `text` in place of all it holds.
     ///
     /// # Errors
     ///
-    /// As [`Self::try_tap`].
+    /// As [`Self::try_tap`], and [`TestError::NotActionable`] naming `focused` or
+    /// `editable` when the focus never reached the field or it takes no text.
     #[track_caller]
     pub fn try_type_text(&mut self, find: &Find<One>, text: &str) -> Result<(), TestError> {
+        self.try_type_text_with(find, text, TypeMode::Replace)
+    }
+
+    /// Focus the one field `find` names, then commit `text` into it as `mode` says.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_type_text`].
+    #[track_caller]
+    pub fn try_type_text_with(
+        &mut self,
+        find: &Find<One>,
+        text: &str,
+        mode: TypeMode,
+    ) -> Result<(), TestError> {
         let step = self.step("type_text", Location::caller());
-        let mut params = TypeTextParams::new(find.locator().clone(), text);
+        let mut params = TypeTextParams::new(find.locator().clone(), text).mode(mode);
         params.options = self.take_options();
         self.act::<ElementTypeText>(&step, find.locator(), params)
             .map(|()| self.returned(&step, ()))

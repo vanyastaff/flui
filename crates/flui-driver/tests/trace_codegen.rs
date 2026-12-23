@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use flui_driver::pixels::CaptureSource;
 use flui_driver::protocol::input::{ActionSequence, InputSource};
+use flui_driver::protocol::version::PROTOCOL_VERSION;
 use flui_driver::protocol::wait::Condition;
 use flui_driver::testing::ScriptedLane;
 use flui_driver::trace::{self, CodegenOptions, Trace, TraceOptions};
@@ -12,14 +13,19 @@ use flui_driver::{Driver, Error, Isolation, Launch, Locator, Role, TextMatch, ex
 use serde_json::{Value, json};
 
 use crate::fixtures::{Counter, Probe};
-use crate::trace::{count, counter, flat_screen, record, tap_once, trace_dir};
+use crate::trace::{count, flat_screen, notes, record, tap_once, trace_dir};
 
 /// A trace written by hand: an app of the name `app`, its text kept or redacted as `privacy`
 /// says, and `rows`.
 fn written(app: &str, privacy: &str, rows: &[Value]) -> Trace {
+    written_at(&PROTOCOL_VERSION.to_string(), app, privacy, rows)
+}
+
+/// As [`written`], recorded at `protocol`.
+fn written_at(protocol: &str, app: &str, privacy: &str, rows: &[Value]) -> Trace {
     let root = tempfile::tempdir().expect("a temporary directory");
     let header = json!({
-        "flui_trace": 1, "protocol": "0.28", "isolation": "in_process", "started_unix_ms": 0,
+        "flui_trace": 1, "protocol": protocol, "isolation": "in_process", "started_unix_ms": 0,
         "target": { "kind": "headless", "os": "any", "app": app },
         "fidelity": { "positions": "exact" }, "privacy": privacy,
     });
@@ -664,16 +670,16 @@ fn a_traces_text_never_becomes_code_of_the_test() {
 fn codegen_does_not_type_what_a_trace_redacted() {
     let root = tempfile::tempdir().expect("a temporary directory");
     let dir = trace_dir(&root, "redacted");
-    let trace = record(&mut counter(), &dir, TraceOptions::new(&dir), |driver| {
+    let trace = record(&mut notes(), &dir, TraceOptions::new(&dir), |driver| {
         let mut window = driver.main_window()?;
         window
-            .locate(Locator::named("Increment"))
+            .locate(Locator::identifier("note"))
             .type_text("hunter2")?;
         window
-            .locate(Locator::named("Increment"))
+            .locate(Locator::identifier("note"))
             .press_keys(&["h", "u"])?;
         window
-            .locate(Locator::named("Increment"))
+            .locate(Locator::identifier("note"))
             .press_keys(&["Enter"])
             .map(drop)
     });
@@ -689,7 +695,7 @@ fn codegen_does_not_type_what_a_trace_redacted() {
     );
     assert_eq!(
         code(&test)[2..3],
-        ["driver.main_window()?.locate(Locator::named(\"Increment\")).press_keys(&[\"Enter\"])?;"],
+        ["driver.main_window()?.locate(Locator::identifier(\"note\")).press_keys(&[\"Enter\"])?;"],
         "{test}"
     );
 }
@@ -707,6 +713,49 @@ fn codegen_types_the_mark_a_trace_kept() {
         code(&test)[2].ends_with(&format!(".type_text({typed:?})?;")),
         "{test}"
     );
+}
+
+/// A trace names how its text went in: in place of the field's, or at the caret.
+#[test]
+fn codegen_types_text_as_the_trace_says() {
+    let typed = |mode: Option<&str>| {
+        let mut params =
+            json!({ "target": { "locator": { "identifier": "save" } }, "text": "Notes" });
+        if let Some(mode) = mode {
+            params["mode"] = mode.into();
+        }
+        once("element.type_text", params, json!({}))
+    };
+    for mode in [None, Some("replace")] {
+        let test = typed(mode);
+        assert!(
+            code(&test)[2].ends_with(".type_text(\"Notes\")?;"),
+            "{mode:?}: {test}"
+        );
+        assert!(!test.contains("TypeMode"), "{mode:?}: {test}");
+    }
+    let test = typed(Some("insert"));
+    assert!(
+        code(&test)[2].ends_with(".type_text_with(\"Notes\", TypeMode::Insert)?;"),
+        "{test}"
+    );
+    assert!(test.contains("Locator, TypeMode};"), "{test}");
+}
+
+/// A command of an older protocol can mean something else now, so the test says which one its
+/// trace was recorded at.
+#[test]
+fn a_generated_test_says_when_its_trace_is_of_an_older_protocol() {
+    let at = |protocol: &str| generated(&written_at(protocol, "counter", "keep_text", &[]));
+    for older in ["0.41", "0.28", "not a version"] {
+        let test = at(older);
+        assert!(
+            test.contains(&format!("//! The trace was recorded at protocol {older}, ")),
+            "{test}"
+        );
+    }
+    let test = at(&PROTOCOL_VERSION.to_string());
+    assert!(!test.contains("recorded at protocol"), "{test}");
 }
 
 /// A handle is the recorded run's: a command that names an element by one, or acts in a window

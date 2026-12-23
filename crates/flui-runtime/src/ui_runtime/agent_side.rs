@@ -99,7 +99,7 @@ pub(crate) trait AgentSide {
 
     /// The frame boundary, before injected input goes on: the acts agents hold are attempted
     /// against the frame just committed, and one whose target passed queues its input.
-    fn advance_held_acts(&self, ui_runtime: &UiRuntime);
+    fn advance_held_acts(&self, ui_runtime: &UiRuntime, now: Instant);
 
     /// The earliest deadline of an act an agent holds, of the input an act queued, or of the
     /// reading an act owes, on a window that is not closing.
@@ -244,8 +244,8 @@ impl AgentSide for AgentOwnerSide {
         ui_runtime.advance_agent_input(now);
     }
 
-    fn advance_held_acts(&self, ui_runtime: &UiRuntime) {
-        ui_runtime.advance_held_acts(Pass::Boundary);
+    fn advance_held_acts(&self, ui_runtime: &UiRuntime, now: Instant) {
+        ui_runtime.advance_held_acts(Pass::Boundary(now));
     }
 
     fn next_act_deadline(&self, ui_runtime: &UiRuntime) -> Option<Instant> {
