@@ -1951,4 +1951,4 @@ paths: those need the `--all-features` run, or CI.
 
 - [Getting Started](getting-started.md) — toolchain setup and first build
 - [Contributing](../CONTRIBUTING.md) — planning a change, git hygiene, bug reports
-- [`AGENTS.md`](../AGENTS.md) — current performance and testing requirements
+- [`AGENTS.md`](../AGENTS.md) and [tests.md](agents/tests.md): what a change is checked with, and the forms its tests use
