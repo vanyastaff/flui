@@ -184,7 +184,9 @@ pub(crate) fn draw_label(
             line_height: None,
             direction: TextDirection::Ltr,
             max_lines: None,
-            ellipsis: None,
+            wrap: true,
+            overflow: flui_painting::typography::TextOverflow::Visible,
+            max_height: None,
         })?
         .to_shaped(None);
     canvas.draw_paragraph(&Arc::new(paragraph), at, color);
@@ -332,7 +334,9 @@ mod tests {
                 line_height: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: flui_painting::typography::TextOverflow::Visible,
+                max_height: None,
             })
             .expect("the reference paragraph fixture has valid layout inputs")
             .to_shaped(None)

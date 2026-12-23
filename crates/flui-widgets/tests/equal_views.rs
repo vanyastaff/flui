@@ -193,7 +193,7 @@ fn built(t: &mut Tester) -> usize {
 #[test]
 fn a_text_is_built_again_only_when_a_part_of_it_changes() {
     use flui_foundation::TextDirection;
-    use flui_painting::typography::{TextAlign, TextSpan, TextStyle};
+    use flui_painting::typography::{TextAlign, TextOverflow, TextSpan, TextStyle};
 
     type Make = fn() -> Text;
     fn plain() -> Text {
@@ -202,7 +202,7 @@ fn a_text_is_built_again_only_when_a_part_of_it_changes() {
     fn rich(text: &str) -> Text {
         Text::rich(TextSpan::new(text.to_owned()).with_child(TextSpan::new("c")))
     }
-    let cases: [(&str, Make, Make); 7] = [
+    let cases: [(&str, Make, Make); 9] = [
         ("string", plain, || Text::new("b")),
         ("span tree", || rich("a"), || rich("b")),
         ("kind of content", plain, || {
@@ -214,6 +214,10 @@ fn a_text_is_built_again_only_when_a_part_of_it_changes() {
         ("alignment", plain, || plain().align(TextAlign::End)),
         ("direction", plain, || plain().direction(TextDirection::Rtl)),
         ("line cap", plain, || plain().max_lines(1)),
+        ("wrapping", plain, || plain().wrap(false)),
+        ("overflow", plain, || {
+            plain().overflow(TextOverflow::Ellipsis)
+        }),
     ];
     for (part, before, after) in cases {
         let mut t = Tester::mount(text_page(before()));

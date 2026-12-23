@@ -273,7 +273,9 @@ fn the_overlay_shapes_through_the_ui_runtime_text_context() {
                 line_height: None,
                 direction: flui_foundation::TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: flui_painting::typography::TextOverflow::Visible,
+                max_height: None,
             })
             .expect("the overlay reference uses valid text layout inputs")
             .to_shaped(None);

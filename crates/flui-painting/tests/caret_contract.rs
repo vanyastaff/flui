@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Offset;
-use flui_painting::typography::{TextAffinity, TextAlign, TextPosition, TextSpan, TextStyle};
+use flui_painting::typography::{
+    TextAffinity, TextAlign, TextOverflow, TextPosition, TextSpan, TextStyle,
+};
 use flui_painting::{Canvas, DrawOp, FontCollection, ShapedParagraph, TextContext, TextPainter};
 
 const SIZE: f64 = 32.0;
@@ -482,38 +484,6 @@ pub(crate) fn lines_answer_their_bounds_and_the_line_of_a_caret() {
     assert!((bounds.bottom - empty.height()).abs() < EPS);
 }
 
-/// Truncated text keeps its carets and hits in the kept line: an offset in
-/// the dropped text answers the caret at the kept text's end, before the
-/// ellipsis.
-pub(crate) fn truncated_carets_stay_in_kept_lines() {
-    let text = "one two three four five six seven";
-    let painter = laid_out(
-        painter(text, TextDirection::Ltr)
-            .with_max_lines(Some(1))
-            .with_ellipsis(Some("\u{2026}".to_owned())),
-        200.0,
-    );
-    assert!(painter.did_exceed_max_lines());
-    let clamped = caret(&painter, text.len());
-    assert!(clamped.dy.abs() < EPS, "{clamped:?}");
-    assert!(
-        clamped.dx < painter.width() - 1.0,
-        "before the ellipsis: {clamped:?}"
-    );
-    for offset in (text.len() - 10)..text.len() {
-        let got = caret(&painter, offset);
-        assert!(
-            got.dy.abs() < EPS && got.dx <= clamped.dx + EPS,
-            "{offset}: {got:?}"
-        );
-    }
-    let far = hit(&painter, painter.width() + 50.0, line_middle(&painter, 0));
-    assert!(
-        (caret(&painter, far).dx - clamped.dx).abs() < EPS,
-        "a hit past the line answers the kept end, got {far}"
-    );
-}
-
 /// Truncation without an ellipsis keeps carets and word boundaries in the
 /// kept line: an offset in the dropped line answers the caret at the kept
 /// line's end, and the word there is one the kept line holds.
@@ -964,7 +934,7 @@ pub(crate) fn ellipsized_lines_align_only_the_kept_text() {
         painter(text, TextDirection::Ltr)
             .with_text_align(align)
             .with_max_lines(Some(2))
-            .with_ellipsis(Some("…".to_string()))
+            .with_overflow(TextOverflow::Ellipsis)
     };
     let mut left = build(TextAlign::Left);
     left.layout(&mut context, 200.0, 200.0)
@@ -975,7 +945,10 @@ pub(crate) fn ellipsized_lines_align_only_the_kept_text() {
         .expect("valid fixture lays out");
     assert!(centered.did_exceed_max_lines());
     assert_eq!(painted(&centered).0.line_count(), 2);
-    assert!(painted(&centered).0.text().ends_with('…'));
+    assert_eq!(
+        centered.hidden_text().collect::<Vec<_>>(),
+        std::slice::from_ref(&(6..text.len()))
+    );
     compare_aligned_lines(&left, &centered, 0.5);
     let end = centered.offset_for_caret(TextPosition::upstream(text.len()));
     assert!(end.dy < centered.height());

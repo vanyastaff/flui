@@ -2049,9 +2049,10 @@ around it, and keeps bubbling.
 While the focus is visible the paragraph draws the `FocusRingStyle` bands just outside each
 line of the link's glyphs, so a wrapped link gets a ring per line and the letters stay
 uncovered. The link nodes are focusable and focused with the link, and their `Focus` action
-requests assistive focus; the stops publish no semantics of their own. A link that
-`max_lines` or an ellipsis cut takes no focus: after each layout that changes it, the
-paragraph tells a `ShownLinksListener` which links have glyphs, the `LinkedText`'s state
+requests assistive focus; the stops publish no semantics of their own. A link of which no
+glyph is shown takes no focus, whether `max_lines`, an ellipsis or the edge of a clipped
+paragraph hides it: after each layout that changes it, the
+paragraph tells a `ShownLinksListener` which links show one, the `LinkedText`'s state
 keeps the answer in each link's slot, and rebuilds the stops when one changed.
 
 **Why:** one paragraph stop roving between its links would need to re-run outer traversal

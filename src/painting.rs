@@ -26,8 +26,8 @@ pub use flui_painting::{
     PaintSource, PaintValue, Payload, PayloadId, RecordField,
 };
 pub use flui_painting::{
-    Invalidation, ShapedParagraph, TextLayoutError, TextMeasurement, TextMeasurementError,
-    TextPainter, TextPreparationPendingError, TextResolvedSize,
+    Invalidation, ShapedParagraph, TextConstraints, TextLayoutError, TextMeasurement,
+    TextMeasurementError, TextPainter, TextPreparationPendingError, TextResolvedSize,
 };
 /// Paint, style and text values: paths, shaders, colours, borders, decorations, text styles.
 pub use flui_painting::{paint, styling, typography};

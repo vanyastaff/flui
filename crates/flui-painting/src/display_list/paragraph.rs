@@ -227,7 +227,8 @@ pub(crate) const INLINE_COORDS: usize = 8;
 pub(crate) const INLINE_SPANS: usize = 1;
 
 impl ShapedParagraph {
-    /// The text the paragraph was shaped from, an ellipsis included.
+    /// The whole text the paragraph was shaped from: what an ellipsis stands for and what a line
+    /// limit leaves out are in it, and the ellipsis is not.
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
@@ -273,8 +274,7 @@ impl ShapedParagraph {
     }
 
     /// The CSS weight (100 to 900, 400 regular, 700 bold) each span was shaped
-    /// with, in the order of the text; an ellipsis is a span with the weight
-    /// of the span whose style it takes.
+    /// with, in the order of the text. An ellipsis is no span of it.
     pub fn span_weights(&self) -> impl ExactSizeIterator<Item = f32> + '_ {
         self.spans.iter().map(|span| span.weight)
     }

@@ -1348,7 +1348,7 @@ mod tests {
         MemoryPressureLevel, Registration, TextContext, read_faces,
     };
     use crate::parley_text::ParagraphSpec;
-    use crate::typography::TextStyle;
+    use crate::typography::{TextOverflow, TextStyle};
     use flui_foundation::TextDirection;
 
     fn owned(texts: &[&str]) -> Vec<(String, Option<TextStyle>)> {
@@ -1456,7 +1456,9 @@ mod tests {
                     line_height: None,
                     direction: TextDirection::Ltr,
                     max_lines: None,
-                    ellipsis: None,
+                    wrap: true,
+                    overflow: crate::typography::TextOverflow::Visible,
+                    max_height: None,
                 })
                 .expect("valid fixture shapes")
                 .metrics()
@@ -1693,7 +1695,9 @@ mod tests {
                 line_height: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: TextOverflow::Visible,
+                max_height: None,
             })
             .expect("valid fixture shapes")
             .metrics()
@@ -1903,7 +1907,9 @@ mod tests {
                     line_height: None,
                     direction: TextDirection::Ltr,
                     max_lines: None,
-                    ellipsis: None,
+                    wrap: true,
+                    overflow: TextOverflow::Visible,
+                    max_height: None,
                 })
                 .expect("valid fixture shapes");
             let emboldened: Vec<u16> = layout
@@ -2003,7 +2009,9 @@ mod tests {
                 line_height: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: TextOverflow::Visible,
+                max_height: None,
             })
             .expect("valid fixture shapes")
             .to_shaped(None);
@@ -2338,7 +2346,9 @@ mod tests {
                     line_height: None,
                     direction: TextDirection::Ltr,
                     max_lines: None,
-                    ellipsis: None,
+                    wrap: true,
+                    overflow: crate::typography::TextOverflow::Visible,
+                    max_height: None,
                 })
                 .expect("valid fixture shapes")
                 .to_shaped(None);

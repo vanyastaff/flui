@@ -19,7 +19,7 @@ use crate::display_list::{GenericFamily as Generic, ShapedFamily, SpanDescriptio
 
 use crate::styling::Color;
 use crate::text_boundaries::is_line_break;
-use crate::typography::{FontStyle, OpenTypeTag, TextAlign, TextStyle};
+use crate::typography::{FontStyle, OpenTypeTag, TextAlign, TextOverflow, TextStyle};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Rect;
 use parley::fontique::Collection;
@@ -29,15 +29,20 @@ use parley::style::{
     FontFamily, FontFamilyName, FontFeatures, FontStyle as ParleyFontStyle, FontVariations,
     FontWeight, GenericFamily, LineHeight, OverflowWrap, StyleProperty,
 };
-use parley::{Alignment, AlignmentOptions, BaseDirection, Layout};
+use parley::{Alignment, AlignmentOptions, BaseDirection, Layout, Run};
 use smallvec::SmallVec;
 
 use crate::text_layout::font_resolve::{Family, resolve_family_name};
 use crate::text_layout::{TextContext, TextLayoutError, TextLayoutResult, paint_color};
 
+mod cutting;
 mod display;
+mod shown;
 mod widths;
+use cutting::{CutLine, Cutting};
 pub(super) use display::InkBox;
+pub(super) use shown::Shows;
+use shown::{Piece, standing};
 use widths::Counted;
 pub(crate) use widths::Moved;
 
@@ -69,11 +74,55 @@ pub struct ParagraphSpec<'a> {
     /// The lines the paragraph keeps; `None` or `Some(0)` keeps every line.
     /// Lines past it are dropped, and the metrics report `truncated`.
     pub max_lines: Option<usize>,
-    /// What ends the last kept line when lines are dropped; `None` or empty
-    /// cuts the text at that line's end. The ellipsis takes the style of the
-    /// last span it follows, and text is dropped from the end of the line
-    /// until the line and the ellipsis fit `max_width`.
-    pub ellipsis: Option<&'a str>,
+    /// Whether lines break at `max_width`, and not at hard breaks alone.
+    pub wrap: bool,
+    /// What is left out where the box is too narrow for a line or too low for
+    /// one more, and what stands for it. The kept lines run past the box under
+    /// `Visible` and `Clip` alike: whoever paints the paragraph clips it.
+    pub overflow: TextOverflow,
+    /// The greatest height of the box, in logical pixels, which an ellipsis
+    /// keeps as many lines as end within, one at least; `None` or an infinite one is no limit.
+    pub max_height: Option<f32>,
+}
+
+/// What stands for the text an ellipsis leaves out, in every script.
+const ELLIPSIS: &str = "…";
+
+impl ParagraphSpec<'_> {
+    /// Whether only a hard break ends a line, whatever the box: such a line is never broken at a
+    /// width, only cut to it.
+    fn ends_lines_at_breaks_alone(&self) -> bool {
+        !self.wrap || (self.overflow.is_ellipsis() && self.max_lines == Some(1))
+    }
+
+    /// The width the lines of a new shaping are broken at: none for lines that are cut, which
+    /// what they are made of is read from first.
+    fn shaped_width(&self) -> Option<f32> {
+        self.max_width
+            .filter(|_| !self.overflow.is_ellipsis() && !self.ends_lines_at_breaks_alone())
+    }
+
+    /// Whether the height of the box says how many lines are kept.
+    fn reads_height(&self) -> bool {
+        self.overflow.is_ellipsis()
+            && self.max_lines != Some(1)
+            && (self.wrap
+                || self
+                    .spans
+                    .iter()
+                    .any(|(text, _)| text.contains(is_line_break)))
+    }
+
+    /// The same paragraph, with no height where it reads none: one cached layout answers for
+    /// every height of its box.
+    fn in_the_height_it_reads(&self) -> Self {
+        Self {
+            max_height: self
+                .max_height
+                .filter(|height| height.is_finite() && self.reads_height()),
+            ..*self
+        }
+    }
 }
 
 /// A shaped, line-broken paragraph.
@@ -91,17 +140,16 @@ pub struct ParagraphLayout {
     /// How the box's width places the lines; `None` where it places none, as in
     /// left-aligned, left-to-right text.
     alignment: Option<Alignment>,
-    /// How many lines are kept at most, whether an ellipsis is set in the place of
-    /// the ones past it, and whether there were any.
+    /// How many lines are kept at most, and whether there are any past them.
     max_lines: Option<NonZeroUsize>,
-    cuts: bool,
     dropped: bool,
-    /// Whether an ellipsis replaced dropped lines; the layout itself then
-    /// holds only the kept ones.
-    pub(super) ellipsized: bool,
-    /// Where the kept text ends: before an appended ellipsis, or at the end
-    /// of the last kept line (its hard break left out) when lines are
-    /// dropped. Caret and hit queries never reach past it.
+    /// Whether lines break at the width of the box.
+    wrap: bool,
+    /// What cuts the lines to the box; `None` where no ellipsis does.
+    pub(super) cutting: Option<Box<Cutting>>,
+    /// Where the kept text ends: at the end of the last kept line (its hard
+    /// break left out) when lines are dropped that no ellipsis stands for.
+    /// Caret and hit queries never reach past it.
     pub(super) kept_text: usize,
     /// The kept lines' clusters where they are painted, for the caret
     /// queries; built on the first one.
@@ -113,9 +161,6 @@ pub struct ParagraphLayout {
     /// shaped ones ([`Shaping::run_colors`]): a colour is not shaped, so
     /// [`recolor`](Self::recolor) gives the runs new ones beside the layout.
     recolored: Option<Box<[Option<Color>]>>,
-    /// How many spans the paragraph was shaped from: the length a
-    /// recolour's colours must have.
-    source_spans: usize,
     /// The widths that break the lines it has now.
     stable_widths: StableWidths,
     /// The lines, where they were counted and the shaping's layout has others.
@@ -142,9 +187,6 @@ pub(super) struct ShapedSpan {
     weight: f32,
     italic: bool,
     size: Option<f32>,
-    /// The paragraph span this one stands for: itself, or for an ellipsis
-    /// the span whose style it takes.
-    source: usize,
     /// The paint run it paints in; `None` for an empty span, which paints
     /// nothing.
     paint_run: Option<usize>,
@@ -186,38 +228,39 @@ pub(super) struct KeptLines {
     line_height: f32,
     alphabetic_baseline: f32,
     ideographic_baseline: f32,
+    last_baseline: f32,
 }
 
 impl KeptLines {
-    /// The first `count` lines of `layout`, which reach `reach`
-    /// ([`lines_reach`]); a paragraph without a line stands `line_height` tall.
-    fn of(layout: &Layout<SpanBrush>, count: usize, reach: f32, line_height: f32) -> Self {
-        let Some(first) = layout.get(0) else {
-            return Self {
-                count,
-                reach,
-                widest: 0.0,
-                height: line_height,
-                line_height,
-                alphabetic_baseline: line_height * 0.8,
-                ideographic_baseline: line_height,
-            };
-        };
-        let first = first.metrics();
-        Self {
+    /// The first `count` lines of `layout`, the last of them cut as `cuts` says, which reach
+    /// `reach`; a paragraph without a line stands `line_height` tall.
+    fn of(
+        layout: &Layout<SpanBrush>,
+        count: usize,
+        cuts: &[CutLine],
+        reach: f32,
+        line_height: f32,
+    ) -> Self {
+        let mut kept = Self {
             count,
             reach,
-            widest: reach,
-            height: summed_height(
-                layout
-                    .lines()
-                    .take(count)
-                    .map(|line| line.metrics().line_height),
-            ),
-            line_height: first.line_height,
-            alphabetic_baseline: first.baseline,
-            ideographic_baseline: first.block_max_coord,
+            widest: if layout.is_empty() { 0.0 } else { reach },
+            height: line_height,
+            line_height,
+            alphabetic_baseline: line_height * 0.8,
+            ideographic_baseline: line_height,
+            last_baseline: line_height * 0.8,
+        };
+        for (index, line) in standing(layout, count, cuts).enumerate() {
+            if index == 0 {
+                kept.line_height = line.height;
+                kept.alphabetic_baseline = line.baseline;
+                kept.ideographic_baseline = line.bottom;
+            }
+            kept.last_baseline = line.baseline;
+            kept.height = line.below;
         }
+        kept
     }
 
     /// `lines` of the same text, every line of which has the first one's box;
@@ -229,32 +272,33 @@ impl KeptLines {
     /// `count` lines of the same text that reach `reach`, where every line has the
     /// first one's box.
     fn of_one_box(self, count: usize, reach: f32) -> Self {
+        let tall = |count: usize| summed_height(std::iter::repeat_n(self.line_height, count));
         Self {
             count,
             reach,
             widest: reach,
-            height: summed_height(std::iter::repeat_n(self.line_height, count)),
+            height: tall(count),
+            last_baseline: tall(count.saturating_sub(1)) + self.alphabetic_baseline,
             ..self
         }
     }
 
-    /// The baselines of the first and the last kept line, where every line has the
-    /// first one's box.
+    /// The baselines of the first and the last kept line.
     fn baselines(&self) -> (f32, f32) {
-        let above = self.count.saturating_sub(1);
-        let top = summed_height(std::iter::repeat_n(self.line_height, above));
-        (self.alphabetic_baseline, top + self.alphabetic_baseline)
+        (self.alphabetic_baseline, self.last_baseline)
     }
 
     /// The lines once `layout` is justified: a line's metrics say how wide its
-    /// text is, and its clusters how wide it is set.
-    fn justified(self, layout: &Layout<SpanBrush>) -> Self {
+    /// text is, and its clusters how wide it is set. The ones cut as `cuts` says end at
+    /// hard breaks, and are not stretched.
+    fn justified(self, layout: &Layout<SpanBrush>, cuts: &[CutLine]) -> Self {
+        let set = layout
+            .lines()
+            .take(self.count - cuts.len())
+            .map(|line| ParagraphLayout::visible_line_width(&line));
+        let cut = cuts.iter().map(|cut| cut.shown);
         Self {
-            widest: layout
-                .lines()
-                .take(self.count)
-                .map(|line| ParagraphLayout::visible_line_width(&line))
-                .fold(0.0_f32, f32::max),
+            widest: set.chain(cut).fold(0.0_f32, f32::max),
             ..self
         }
     }
@@ -283,8 +327,14 @@ impl ParagraphLayout {
             max_line_width: f64::from(lines.widest),
             alphabetic_baseline: f64::from(lines.alphabetic_baseline),
             ideographic_baseline: f64::from(lines.ideographic_baseline),
-            truncated: self.dropped,
+            truncated: self.is_truncated(),
         }
+    }
+
+    /// Whether some of the text is not shown: lines past the last kept one, or what an
+    /// ellipsis stands for.
+    fn is_truncated(&self) -> bool {
+        self.dropped || self.cutting.as_ref().is_some_and(|cutting| cutting.hides())
     }
 
     /// The paragraph's width: the width of [`metrics`](Self::metrics).
@@ -322,7 +372,7 @@ impl ParagraphLayout {
         } else {
             KeptLines {
                 widest: self.lines.widest,
-                ..KeptLines::of(layout, count, self.lines.reach, self.lines.line_height)
+                ..KeptLines::of(layout, count, &[], self.lines.reach, self.lines.line_height)
             }
         };
         self.placed = OnceLock::new();
@@ -341,13 +391,9 @@ impl ParagraphLayout {
         }
     }
 
-    /// Whether the shaping holds the whole of `paragraph`'s spans, span by
-    /// span. An ellipsis takes the style of the span it follows, so a cut
-    /// layout does not even where its text and span lengths happen to be
-    /// `paragraph`'s.
+    /// Whether the shaping is of `paragraph`'s spans, span by span.
     fn holds_whole(&self, paragraph: &ParagraphSpec<'_>) -> bool {
-        !self.ellipsized
-            && self.shaping.spans.len() == paragraph.spans.len()
+        self.shaping.spans.len() == paragraph.spans.len()
             && self
                 .shaping
                 .spans
@@ -374,26 +420,20 @@ impl ParagraphLayout {
     /// The paragraph's narrowest and widest widths: `(min, max)`, where min
     /// takes every soft break (the widest unbreakable run) and max takes
     /// none (the single-line width). Independent of the width it was broken
-    /// at and of `max_lines`.
+    /// at and of `max_lines`. Where an ellipsis may stand for some of the text, the
+    /// narrowest has room for it, or for the whole text where that is narrower.
     #[must_use]
     pub fn content_widths(&self) -> (f64, f64) {
         if self.shaping.text.is_empty() {
             return (0.0, 0.0);
         }
         let (min, max) = self.shaping.content_widths;
+        let ellipsis = self
+            .cutting
+            .as_ref()
+            .map_or(0.0, |cutting| cutting.ellipsis_width);
+        let min = min.max(ellipsis.min(max));
         (f64::from(min), f64::from(max))
-    }
-
-    /// [`Self::content_widths`] of the text as its spans give it, or `None`
-    /// when the paragraph was ellipsized: its shaped text is then the kept
-    /// prefix and the ellipsis, not the spans.
-    ///
-    /// Shaping does not depend on the width the lines break at nor on
-    /// `max_lines`, so a paragraph that was not ellipsized answers what a
-    /// separate unconstrained shaping of the same spans would.
-    #[must_use]
-    pub(crate) fn authored_content_widths(&self) -> Option<(f64, f64)> {
-        (!self.ellipsized).then(|| self.content_widths())
     }
 
     /// The paragraph as the display list carries it: its kept lines' glyph
@@ -416,7 +456,8 @@ impl ParagraphLayout {
     /// colours it was shaped with is built once per root colour and handed
     /// to every layout of it.
     pub(crate) fn painted(&self, root: Option<Color>) -> Arc<ShapedParagraph> {
-        if self.recolored.is_some() || self.counted.is_some() {
+        let recut = self.cutting.as_ref().is_some_and(|cutting| cutting.recut);
+        if self.recolored.is_some() || self.counted.is_some() || recut {
             return Arc::new(self.to_shaped(root));
         }
         self.shaping.painted(root, || self.to_shaped(root))
@@ -440,59 +481,63 @@ impl ParagraphLayout {
         (!paragraph.glyphs.is_empty()).then_some(paragraph)
     }
 
-    /// The span backgrounds over the kept lines, the ellipsis included: one
+    /// The span backgrounds over the kept lines: one
     /// rectangle per stretch of adjacent clusters on one line whose
     /// paragraph span `fill` gives the same colour, as tall as the line box
-    /// (ADR-0309 §2). A hard break paints nothing.
+    /// (ADR-0309 §2). A hard break paints nothing. An ellipsis is asked for as the
+    /// span after the last ([`ellipsis_span`](Self::ellipsis_span)).
     pub(crate) fn backgrounds(
         &self,
         fill: &dyn Fn(usize) -> Option<Color>,
     ) -> Vec<(Rect<f64>, Color)> {
-        let sources = SpanSourceMap::of(&self.shaping.spans);
+        let ends = SpanEnds::of(&self.shaping.spans);
         let mut out: Vec<(Rect<f64>, Color)> = Vec::new();
-        for line in self.layout().lines().take(self.kept()) {
-            let metrics = line.metrics();
-            let (top, bottom) = (metrics.block_min_coord, metrics.block_max_coord);
-            let mut x = metrics.offset + metrics.inline_min_coord;
+        for line in self.shown_lines() {
             let mut open: Option<(f32, f32, Color)> = None;
             let mut close = |open: &mut Option<(f32, f32, Color)>| {
                 if let Some((left, right, color)) = open.take() {
                     out.push((
                         Rect::from_ltrb(
                             f64::from(left),
-                            f64::from(top),
+                            f64::from(line.top),
                             f64::from(right),
-                            f64::from(bottom),
+                            f64::from(line.bottom),
                         ),
                         color,
                     ));
                 }
             };
-            for run in line.runs() {
-                for cluster in run.visual_clusters() {
-                    let (left, right) = (x, x + cluster.advance());
-                    x = right;
-                    let color = (!cluster.is_hard_line_break())
-                        .then(|| sources.at(cluster.text_range().start))
-                        .flatten()
-                        .and_then(fill);
-                    match (&mut open, color) {
-                        (Some((_, open_right, open_color)), Some(color))
-                            if *open_color == color && (*open_right - left).abs() < 1e-3 =>
-                        {
-                            *open_right = right;
-                        }
-                        (_, Some(color)) => {
-                            close(&mut open);
-                            open = Some((left, right, color));
-                        }
-                        (_, None) => close(&mut open),
+            for Piece {
+                left, right, shows, ..
+            } in line.pieces()
+            {
+                let span = match shows {
+                    Shows::Cluster(cluster) if cluster.is_hard_line_break() => None,
+                    Shows::Cluster(cluster) => ends.at(cluster.text_range().start),
+                    Shows::Ellipsis(_) => Some(self.ellipsis_span()),
+                };
+                match (&mut open, span.and_then(fill)) {
+                    (Some((_, open_right, open_color)), Some(color))
+                        if *open_color == color && (*open_right - left).abs() < 1e-3 =>
+                    {
+                        *open_right = right;
                     }
+                    (_, Some(color)) => {
+                        close(&mut open);
+                        open = Some((left, right, color));
+                    }
+                    (_, None) => close(&mut open),
                 }
             }
             close(&mut open);
         }
         out
+    }
+
+    /// The span an ellipsis is asked for as: the one after the paragraph's last. It is
+    /// painted as the root is, whose style no span of the text need have.
+    fn ellipsis_span(&self) -> usize {
+        self.shaping.spans.len()
     }
 
     /// The stretches of the kept lines a decoration is drawn along
@@ -505,65 +550,80 @@ impl ParagraphLayout {
         &self,
         decorate: &dyn Fn(ClusterSite) -> Option<V>,
     ) -> Vec<DecoratedStretch<V>> {
-        let sources = SpanSourceMap::of(&self.shaping.spans);
+        let ends = SpanEnds::of(&self.shaping.spans);
         let mut out: Vec<DecoratedStretch<V>> = Vec::new();
-        for line in self.layout().lines().take(self.kept()) {
-            let metrics = line.metrics();
-            let baseline = f64::from(metrics.baseline);
-            let trailing = self.trailing_whitespace_start(line.text_range());
-            let mut x = metrics.offset + metrics.inline_min_coord;
+        for line in self.shown_lines() {
+            let baseline = f64::from(line.baseline);
+            let trailing = self.trailing_whitespace_start(line.line.text_range());
             let mut open: Option<(DecoratedStretch<V>, f32)> = None;
-            for run in line.runs() {
-                let size = run.font_size();
-                let run_metrics = DecorationMetrics::of(run.font_metrics(), size);
-                for cluster in run.visual_clusters() {
-                    let (left, right) = (x, x + cluster.advance());
-                    x = right;
-                    let start = cluster.text_range().start;
-                    let value = (start < trailing)
-                        .then(|| sources.shaped_span_at(start))
-                        .flatten()
-                        .and_then(|shaped| {
-                            let span = self.shaping.spans.get(shaped)?;
-                            decorate(ClusterSite {
-                                span: span.source,
-                                text_byte: (start < self.kept_text).then_some(start),
-                                glyph: span
-                                    .paint_run
-                                    .and_then(|run| self.run_colors().get(run).copied().flatten()),
-                            })
-                        });
-                    match (&mut open, value) {
-                        (Some((stretch, largest)), Some(value))
-                            if stretch.value == value
-                                && (stretch.right - f64::from(left)).abs() < 1e-3 =>
-                        {
-                            stretch.right = f64::from(right);
-                            if size > *largest {
-                                *largest = size;
-                                stretch.metrics = run_metrics;
-                            }
-                        }
-                        (_, Some(value)) => {
-                            out.extend(open.take().map(|(stretch, _)| stretch));
-                            open = Some((
-                                DecoratedStretch {
-                                    left: f64::from(left),
-                                    right: f64::from(right),
-                                    baseline,
-                                    metrics: run_metrics,
-                                    value,
-                                },
-                                size,
-                            ));
-                        }
-                        (_, None) => out.extend(open.take().map(|(stretch, _)| stretch)),
+            for Piece {
+                left, right, shows, ..
+            } in line.pieces()
+            {
+                let (site, run) = match shows {
+                    Shows::Cluster(cluster) => {
+                        let text = cluster.text_range();
+                        let span = ends.at(text.start).filter(|_| text.start < trailing);
+                        let site =
+                            span.and_then(|span| {
+                                Some(ClusterSite {
+                                    span,
+                                    text,
+                                    glyph: self.shaping.spans.get(span)?.paint_run.and_then(
+                                        |run| self.run_colors().get(run).copied().flatten(),
+                                    ),
+                                })
+                            });
+                        (site, Some(cluster.run()))
                     }
+                    Shows::Ellipsis(hidden) => {
+                        let site = ClusterSite {
+                            span: self.ellipsis_span(),
+                            text: hidden.clone(),
+                            glyph: None,
+                        };
+                        (Some(site), self.ellipsis_run())
+                    }
+                };
+                let value = site.and_then(decorate).zip(run);
+                match (&mut open, value) {
+                    (Some((stretch, largest)), Some((value, run)))
+                        if stretch.value == value
+                            && (stretch.right - f64::from(left)).abs() < 1e-3 =>
+                    {
+                        stretch.right = f64::from(right);
+                        let size = run.font_size();
+                        if size > *largest {
+                            *largest = size;
+                            stretch.metrics = DecorationMetrics::of(run.font_metrics(), size);
+                        }
+                    }
+                    (_, Some((value, run))) => {
+                        out.extend(open.take().map(|(stretch, _)| stretch));
+                        let size = run.font_size();
+                        open = Some((
+                            DecoratedStretch {
+                                left: f64::from(left),
+                                right: f64::from(right),
+                                baseline,
+                                metrics: DecorationMetrics::of(run.font_metrics(), size),
+                                value,
+                            },
+                            size,
+                        ));
+                    }
+                    (_, None) => out.extend(open.take().map(|(stretch, _)| stretch)),
                 }
             }
             out.extend(open.take().map(|(stretch, _)| stretch));
         }
         out
+    }
+
+    /// The run the ellipsis is set in.
+    fn ellipsis_run(&self) -> Option<Run<'_, SpanBrush>> {
+        let cutting = self.cutting.as_deref()?;
+        cutting.ellipsis.layout.get(0)?.runs().next()
     }
 
     /// Where the whitespace a line ends with starts, in the shaped text: a
@@ -584,20 +644,19 @@ impl ParagraphLayout {
     /// layout: a different number of spans, or two spans that share a paint
     /// run given different colours, which only a new layout can split.
     fn recolored_runs(&self, colors: &[Option<Color>]) -> Option<Box<[Option<Color>]>> {
-        if colors.len() != self.source_spans {
+        if colors.len() != self.shaping.spans.len() {
             return None;
         }
         let mut runs: Vec<Option<Option<Color>>> = vec![None; self.run_colors().len()];
-        for span in &self.shaping.spans {
+        for (span, color) in self.shaping.spans.iter().zip(colors) {
             let Some(run) = span.paint_run else {
                 continue;
             };
-            let color = *colors.get(span.source)?;
             let slot = runs.get_mut(run)?;
             match slot {
-                Some(set) if *set != color => return None,
+                Some(set) if *set != *color => return None,
                 Some(_) => {}
-                None => *slot = Some(color),
+                None => *slot = Some(*color),
             }
         }
         runs.into_iter()
@@ -629,14 +688,13 @@ impl ParagraphLayout {
             alignment_width: self.alignment_width,
             alignment: self.alignment,
             max_lines: self.max_lines,
-            cuts: self.cuts,
+            wrap: self.wrap,
+            cutting: self.cutting.clone(),
             dropped: self.dropped,
-            ellipsized: self.ellipsized,
             kept_text: self.kept_text,
             placed: OnceLock::new(),
             line_layouts: OnceLock::new(),
             recolored: self.recolored.clone(),
-            source_spans: self.source_spans,
             stable_widths: self.stable_widths,
             counted: None,
             read: OnceLock::new(),
@@ -644,54 +702,48 @@ impl ParagraphLayout {
     }
 }
 
-/// The paragraph span a byte of the shaped text belongs to: the shaped
-/// spans' ends, in order, and the paragraph span each stands for (an
-/// ellipsis stands for the span whose style it takes).
-struct SpanSourceMap {
-    ends: Vec<usize>,
-    sources: Vec<usize>,
-}
+/// Where each span of a shaped text ends.
+struct SpanEnds(Vec<usize>);
 
-impl SpanSourceMap {
+impl SpanEnds {
     fn of(spans: &[ShapedSpan]) -> Self {
         let mut end = 0_usize;
-        let ends = spans
-            .iter()
-            .map(|span| {
-                end = end.saturating_add(span.len);
-                end
-            })
-            .collect::<Vec<usize>>();
-        let sources = spans.iter().map(|span| span.source).collect::<Vec<usize>>();
-        Self { ends, sources }
+        Self(
+            spans
+                .iter()
+                .map(|span| {
+                    end = end.saturating_add(span.len);
+                    end
+                })
+                .collect::<Vec<usize>>(),
+        )
     }
 
-    /// The paragraph span byte `byte` of the shaped text belongs to.
+    /// The span byte `byte` of the text belongs to.
     fn at(&self, byte: usize) -> Option<usize> {
-        self.sources.get(self.shaped_span_at(byte)?).copied()
-    }
-
-    /// The shaped span byte `byte` of the shaped text belongs to, by its
-    /// index in the layout's spans.
-    fn shaped_span_at(&self, byte: usize) -> Option<usize> {
-        let index = self.ends.partition_point(|&end| end <= byte);
-        (index < self.ends.len()).then_some(index)
+        let index = self.0.partition_point(|&end| end <= byte);
+        (index < self.0.len()).then_some(index)
     }
 }
 
-/// A cluster a decoration may be drawn along, as
-/// [`ParagraphLayout::decorated_stretches`] asks about it.
-#[derive(Clone, Copy, Debug)]
+/// What a decoration may be drawn along, as
+/// [`ParagraphLayout::decorated_stretches`] asks about it: a cluster, or an ellipsis.
+#[derive(Clone, Debug)]
 pub(crate) struct ClusterSite {
-    /// The paragraph span the cluster belongs to; an ellipsis belongs to the
-    /// span whose style it takes.
+    /// The paragraph span the cluster belongs to; for an ellipsis the one after the last.
     pub(crate) span: usize,
-    /// The cluster's first byte in the paragraph's text; `None` for the
-    /// ellipsis, which is not in it.
-    pub(crate) text_byte: Option<usize>,
+    /// The text it is, or stands for.
+    pub(crate) text: std::ops::Range<usize>,
     /// The colour the cluster's glyphs paint in; `None` paints the
     /// paragraph's root colour.
     pub(crate) glyph: Option<Color>,
+}
+
+impl ClusterSite {
+    /// Whether `range` of the text holds some of its own.
+    pub(crate) fn is_in(&self, range: &std::ops::Range<usize>) -> bool {
+        self.text.start < range.end && range.start < self.text.end
+    }
 }
 
 /// One stretch of one line a decoration is drawn along, in the paragraph's
@@ -805,6 +857,11 @@ fn break_width(max_width: Option<f32>) -> f32 {
     max_width.unwrap_or(f32::MAX)
 }
 
+/// The lines a paragraph keeps at most; no limit where it is asked for none of them.
+fn line_limit(max_lines: Option<usize>) -> Option<NonZeroUsize> {
+    max_lines.and_then(NonZeroUsize::new)
+}
+
 /// Lines `line_heights` tall one below the other, as Parley adds them up.
 #[expect(
     clippy::cast_possible_truncation,
@@ -818,7 +875,7 @@ fn summed_height(line_heights: impl Iterator<Item = f32>) -> f32 {
 /// font of its glyphs: they set one line height, and one that holds hard breaks alone,
 /// which have no glyph, is laid out as the nearest one before it that has some or as any
 /// after it.
-fn set_one_line_box(paragraph: &ParagraphSpec<'_>, spans: &[(String, Option<TextStyle>)]) -> bool {
+fn set_one_line_box(paragraph: &ParagraphSpec<'_>) -> bool {
     let height = |style: Option<&TextStyle>| {
         let of = |style: Option<&TextStyle>| style.and_then(|style| style.height);
         of(style).or_else(|| of(paragraph.default_style))
@@ -827,7 +884,8 @@ fn set_one_line_box(paragraph: &ParagraphSpec<'_>, spans: &[(String, Option<Text
         (Some(one), Some(other)) => one.layout_affecting_eq(other),
         (one, other) => one.is_none() && other.is_none(),
     };
-    let mut spans = spans
+    let mut spans = paragraph
+        .spans
         .iter()
         .filter(|(text, _)| !text.is_empty())
         .map(|(text, style)| (text.as_str(), style.as_ref()))
@@ -873,24 +931,55 @@ fn placing_alignment(layout: &Layout<SpanBrush>, spec: &ParagraphSpec<'_>) -> Op
     (alignment != Alignment::Left || layout.is_rtl()).then_some(alignment)
 }
 
-/// Confines Parley's public line-width escape hatch to allocation alignment:
-/// aligns the lines, broken at `cap`, in a box `width` wide.
-/// The shaped clusters are reused; this repeats line breaking, not shaping.
-/// Parley aligns the lines when the breaker finishes, so the alignment is set first.
-fn align_allocated_lines(
+/// How long Parley may take a line of a layout broken at `width` but for those after the first
+/// `above`, which run to their hard breaks: it refuses a line longer than the layout.
+pub(super) fn longest_line(width: f32, above: usize) -> f32 {
+    if above == usize::MAX {
+        width
+    } else {
+        f32::INFINITY
+    }
+}
+
+/// Breaks `layout` into lines at `width`, but for those after the first `above`, which end at hard
+/// breaks alone, and places them as `aligned` says: how, and by how wide a box.
+///
+/// The shaped clusters are reused: this repeats line breaking, not shaping. Parley aligns the
+/// lines when the breaker finishes, so the alignment is set first.
+fn break_above(
     layout: &mut Layout<SpanBrush>,
-    alignment: Alignment,
-    cap: f32,
     width: f32,
+    above: usize,
+    aligned: Option<(Alignment, f32)>,
 ) {
-    layout.set_alignment(alignment, AlignmentOptions::default());
+    if let Some((alignment, _)) = aligned {
+        layout.set_alignment(alignment, AlignmentOptions::default());
+    }
     let mut breaker = layout.break_lines();
-    breaker.state_mut().set_layout_max_advance(cap);
-    breaker.state_mut().set_line_max_advance(cap);
-    while breaker.break_next().is_some() {
-        breaker.set_prior_line_width(width);
+    breaker
+        .state_mut()
+        .set_layout_max_advance(longest_line(width, above));
+    breaker.state_mut().set_line_max_advance(width);
+    for broken in 0_usize.. {
+        if broken == above {
+            breaker.state_mut().set_line_max_advance(f32::MAX);
+        }
+        if breaker.break_next().is_none() {
+            break;
+        }
+        // Confines Parley's public line-width escape hatch to allocation alignment.
+        if let Some((_, box_width)) = aligned {
+            breaker.set_prior_line_width(box_width);
+        }
     }
     breaker.finish();
+}
+
+/// How wide a paragraph is whose lines reach `reach` in a box between `min_width` and
+/// `box_width` wide: a letter wider than the box it is wrapped in makes it as wide, and a line
+/// that is not broken at the box leaves it.
+fn allocated(min_width: f32, box_width: f32, reach: f32, wraps: bool) -> f32 {
+    min_width.max(if wraps { reach } else { reach.min(box_width) })
 }
 
 /// The paint run a glyph run belongs to: an index into its layout's run
@@ -913,32 +1002,6 @@ pub(crate) fn span_paint_color(
         .or_else(|| default.and_then(paint_color))
 }
 
-/// Which paragraph span each span handed to `shape_spans` stands for.
-#[derive(Clone, Copy, Debug)]
-enum SpanSources {
-    /// The paragraph's own spans, in order.
-    Own,
-    /// The first `prefix` spans are the paragraph's own, cut at the
-    /// ellipsis; the ellipsis after them takes the style of span
-    /// `ellipsis`.
-    Ellipsized { prefix: usize, ellipsis: usize },
-}
-
-impl SpanSources {
-    fn source(self, index: usize) -> usize {
-        match self {
-            Self::Own => index,
-            Self::Ellipsized { prefix, ellipsis } => {
-                if index < prefix {
-                    index
-                } else {
-                    ellipsis
-                }
-            }
-        }
-    }
-}
-
 /// A layout and what it was shaped from.
 struct Shaped {
     layout: Layout<SpanBrush>,
@@ -950,9 +1013,73 @@ struct Shaped {
     one_line_box: bool,
     moved: OnceLock<()>,
     ends: OnceLock<Option<Arc<LineEnds>>>,
+    overhang: OnceLock<Option<InkBox>>,
+}
+
+/// The lines a shaping broken for a box keeps.
+struct Kept {
+    count: usize,
+    /// Whether there are more.
+    dropped: bool,
+    /// How far right the widest of them reaches.
+    reach: f32,
+    /// Where their text ends.
+    text: usize,
+    /// The widths that break the same ones.
+    stable_widths: StableWidths,
+}
+
+impl Kept {
+    /// The lines `paragraph` keeps of `shaped`, broken at `width`, as it is at `stable_widths`.
+    fn of(
+        paragraph: &ParagraphSpec<'_>,
+        shaped: &Shaped,
+        width: f32,
+        stable_widths: StableWidths,
+        justified: bool,
+    ) -> Self {
+        let (layout, text) = (&shaped.layout, &shaped.text);
+        let whole = layout.len();
+        let count = line_limit(paragraph.max_lines).map_or(whole, |limit| limit.get().min(whole));
+        let last = count.checked_sub(1).and_then(|last| layout.get(last));
+        let reach = lines_reach(layout, text, count, width, justified);
+        Self {
+            count,
+            dropped: count < whole,
+            reach: reach.width,
+            text: match last {
+                Some(last) if count < whole => trim_hard_breaks(text, last.text_range().end),
+                _ => text.len(),
+            },
+            stable_widths: if reach.of_box {
+                StableWidths::only(width)
+            } else {
+                stable_widths
+            },
+        }
+    }
 }
 
 impl Shaped {
+    /// `before`'s shaping, a copy where the cache shares it, and what cut its lines. The colours
+    /// its runs paint with are the ones it paints now, a recolour's included.
+    fn of(before: ParagraphLayout) -> (Self, Option<Box<Cutting>>) {
+        let shaping = before.shaping.into_copy();
+        let shaped = Self {
+            layout: shaping.layout,
+            text: shaping.text,
+            spans: shaping.spans,
+            run_colors: before.recolored.unwrap_or(shaping.run_colors).into_vec(),
+            content_widths: shaping.content_widths,
+            steps_back: shaping.steps_back,
+            one_line_box: shaping.one_line_box,
+            moved: shaping.moved,
+            ends: shaping.ends,
+            overhang: shaping.overhang,
+        };
+        (shaped, before.cutting)
+    }
+
     /// Whether a cluster moves the pen back, `paragraph` being what it was
     /// shaped from: one spaced closer than it is wide. A line edge shapes the
     /// clusters beside it on their own, so where letters are set closer than
@@ -1114,23 +1241,23 @@ impl TextContext {
     }
 
     /// [`shape`](Self::shape), given `before`: a layout of
-    /// `paragraph` on these fonts with every setting but its widths the
+    /// `paragraph` on these fonts with every setting but its box the
     /// same, which the caller no longer reads.
     ///
-    /// A width changes only where the lines break, so when `before` still
-    /// holds the whole text it shaped (no ellipsis replaced its last line),
-    /// that shaping is broken into lines at the new width instead of the
-    /// spans being shaped again, as Skia's paragraph breaks its shaped runs
+    /// A box changes only where the lines break and what an ellipsis stands
+    /// for, so that shaping is broken into lines at the new width instead of
+    /// the spans being shaped again, as Skia's paragraph breaks its shaped runs
     /// again at a new width, and keeps its lines where that width is one of
     /// their [`StableWidths`]; a shaping the shape cache still holds is copied
-    /// first, which costs far less than shaping it. Otherwise its buffers are
-    /// kept for the shaping ([`recycle`](Self::recycle)).
+    /// first, which costs far less than shaping it. The buffers of a layout of
+    /// other spans are kept for the shaping ([`recycle`](Self::recycle)).
     pub(crate) fn relayout(
         &mut self,
         paragraph: &ParagraphSpec<'_>,
         before: Option<ParagraphLayout>,
     ) -> Result<ParagraphLayout, TextLayoutError> {
         validate_request(paragraph)?;
+        let paragraph = &paragraph.in_the_height_it_reads();
         // A paragraph laid out before from the same spec, on the same fonts,
         // shares that layout (`shape_cache`).
         let generation = self.fonts().generation();
@@ -1158,7 +1285,7 @@ impl TextContext {
         before: Option<ParagraphLayout>,
     ) -> Result<ParagraphLayout, TextLayoutError> {
         validate_request(paragraph)?;
-        self.lay_out(paragraph, before)
+        self.lay_out(&paragraph.in_the_height_it_reads(), before)
     }
 
     /// Lays out `paragraph`, a valid request, from `before` as
@@ -1168,68 +1295,98 @@ impl TextContext {
         paragraph: &ParagraphSpec<'_>,
         before: Option<ParagraphLayout>,
     ) -> Result<ParagraphLayout, TextLayoutError> {
-        let max_lines = paragraph.max_lines.and_then(NonZeroUsize::new);
-        let ellipsis = paragraph.ellipsis.filter(|ellipsis| !ellipsis.is_empty());
-        let cuts = ellipsis.is_some();
-        let width = break_width(paragraph.max_width);
-        let broken = before.and_then(|before| {
-            let stable_widths = before.stable_widths;
-            // Counted lines stand in no layout: this one was broken at a width before theirs.
-            let placed = before.counted.is_none();
-            Some((self.shaped_whole(before, paragraph)?, stable_widths, placed))
-        });
-        let mut shaped_anew = broken.is_none();
+        let box_width = break_width(paragraph.max_width);
+        let mut broken = None;
+        let mut cutting = None;
+        let mut shaped = match before {
+            Some(before) if before.holds_whole(paragraph) => {
+                // Counted lines stand in no layout: this one was broken at a width before theirs.
+                broken = Some((before.stable_widths, before.counted.is_none()));
+                let (shaped, held) = Shaped::of(before);
+                cutting = held;
+                shaped
+            }
+            before => {
+                if let Some(before) = before {
+                    self.recycle(before);
+                }
+                self.shape_spans(paragraph)?
+            }
+        };
+        let shaped_anew = broken.is_none();
+        if paragraph.overflow.is_ellipsis() && cutting.is_none() {
+            cutting = Some(Box::new(self.cutting(paragraph, &shaped)?));
+        }
         // `before` was aligned as `paragraph` is, which the alignment below sets
         // again for the new lines.
-        let (mut shaped, mut stable_widths) =
-            if let Some((mut shaped, mut stable_widths, placed)) = broken {
-                if !(placed && stable_widths.move_to(width)) {
+        let alignment = placing_alignment(&shaped.layout, paragraph);
+        let justified = alignment == Some(Alignment::Justify);
+        let kept = if let Some(cutting) = &mut cutting {
+            let (max_lines, text) = (line_limit(paragraph.max_lines), &shaped.text);
+            cutting.set_height(paragraph.max_height);
+            let hard = cutting.cut_hard_lines(&shaped.layout, text, box_width, max_lines);
+            #[cfg(any(test, feature = "testing"))]
+            {
+                self.rebroken += u64::from(hard.is_none() && !shaped_anew);
+            }
+            let lines = hard.unwrap_or_else(|| {
+                let layout = &mut shaped.layout;
+                cutting.break_lines(layout, text, box_width, max_lines, justified)
+            });
+            Kept {
+                count: lines.kept,
+                dropped: lines.total > lines.kept,
+                reach: lines.reach,
+                text: cutting.kept_text(text, &lines),
+                stable_widths: lines.stable(box_width),
+            }
+        } else {
+            let width = break_width(paragraph.shaped_width());
+            let placed = broken
+                .as_mut()
+                .is_some_and(|(stable_widths, placed)| *placed && stable_widths.move_to(width));
+            let stable_widths = match broken {
+                None => StableWidths::of(&shaped.layout, width),
+                Some((stable_widths, _)) if placed => stable_widths,
+                Some((stable_widths, _)) => {
                     #[cfg(any(test, feature = "testing"))]
                     {
                         self.rebroken += 1;
                     }
                     let steps_back = shaped.steps_back(paragraph);
                     let (layout, em) = (&mut shaped.layout, paragraph.font_size);
-                    stable_widths = break_lines(layout, stable_widths, width, em, steps_back);
+                    break_lines(layout, stable_widths, width, em, steps_back)
                 }
-                (shaped, stable_widths)
-            } else {
-                let shaped = self.shape_spans(paragraph, paragraph.spans, SpanSources::Own)?;
-                let stable_widths = StableWidths::of(&shaped.layout, width);
-                (shaped, stable_widths)
             };
-        let whole = shaped.layout.len();
-        let mut kept = max_lines.map_or(whole, |limit| limit.get().min(whole));
-        let dropped = kept < whole;
-        let cut = ellipsis.filter(|_| dropped);
-        let mut kept_text = shaped.text.len();
-        if let Some(ellipsis) = cut {
-            shaped = self.ellipsize(paragraph, &shaped, kept, ellipsis)?;
-            shaped_anew = true;
-            kept = kept.min(shaped.layout.len());
-            kept_text = shaped.text.len() - ellipsis.len();
-        } else if dropped && let Some(last) = shaped.layout.get(kept - 1) {
-            kept_text = trim_hard_breaks(&shaped.text, last.text_range().end);
+            Kept::of(paragraph, &shaped, width, stable_widths, justified)
+        };
+        if let Some(cutting) = &mut cutting {
+            cutting.recut = false;
         }
-        let line_height = paragraph.line_height.unwrap_or(paragraph.font_size * 1.2);
-        let alignment = placing_alignment(&shaped.layout, paragraph);
-        let justified = alignment == Some(Alignment::Justify);
-        let reach = lines_reach(&shaped.layout, &shaped.text, kept, width, justified);
-        if reach.of_box {
-            stable_widths = StableWidths::only(width);
-        }
-        let reach = reach.width;
-        let alignment_width = paragraph.min_width.max(reach);
-        if let Some(alignment) = alignment {
-            align_allocated_lines(&mut shaped.layout, alignment, width, alignment_width);
+        let wraps = paragraph.wrap && cutting.is_none();
+        let alignment_width = allocated(paragraph.min_width, box_width, kept.reach, wraps);
+        // Lines that end at hard breaks alone are cut where they are placed by the text they
+        // show, and stay where the shaping put them.
+        if let Some(alignment) = alignment
+            && !cutting.as_ref().is_some_and(|cutting| cutting.is_hard())
+        {
+            // The last line of a cut text runs on to its hard break.
+            let (width, above) = match &cutting {
+                Some(_) => (box_width, kept.count.saturating_sub(1)),
+                None => (break_width(paragraph.shaped_width()), usize::MAX),
+            };
+            let aligned = Some((alignment, alignment_width));
+            break_above(&mut shaped.layout, width, above, aligned);
             #[cfg(any(test, feature = "testing"))]
             {
                 self.rebroken += 1;
             }
         }
-        let mut lines = KeptLines::of(&shaped.layout, kept, reach, line_height);
+        let line_height = paragraph.line_height.unwrap_or(paragraph.font_size * 1.2);
+        let cuts = cutting.as_ref().map_or(&[][..], |cutting| &cutting.lines);
+        let mut lines = KeptLines::of(&shaped.layout, kept.count, cuts, kept.reach, line_height);
         if justified {
-            lines = lines.justified(&shaped.layout);
+            lines = lines.justified(&shaped.layout, cuts);
         }
         let layout = ParagraphLayout {
             shaping: HeldShaping::Own(Shaping {
@@ -1242,21 +1399,21 @@ impl TextContext {
                 one_line_box: shaped.one_line_box,
                 moved: shaped.moved,
                 ends: shaped.ends,
+                overhang: shaped.overhang,
                 ink: OnceLock::new(),
             }),
             lines,
             alignment_width,
             alignment,
-            max_lines,
-            cuts,
-            dropped,
-            ellipsized: cut.is_some(),
-            kept_text,
+            max_lines: line_limit(paragraph.max_lines),
+            wrap: paragraph.wrap,
+            cutting,
+            dropped: kept.dropped,
+            kept_text: kept.text,
             placed: OnceLock::new(),
             line_layouts: OnceLock::new(),
             recolored: None,
-            source_spans: paragraph.spans.len(),
-            stable_widths,
+            stable_widths: kept.stable_widths,
             counted: None,
             read: OnceLock::new(),
         };
@@ -1267,158 +1424,37 @@ impl TextContext {
         Ok(layout)
     }
 
-    /// `before`'s shaping, when it holds the whole of `paragraph`'s spans,
-    /// span by span: a copy where the cache shares it. Its buffers are
-    /// recycled otherwise. The colours its runs paint with are the ones it paints
-    /// now, a recolour's included.
-    fn shaped_whole(
-        &mut self,
-        before: ParagraphLayout,
-        paragraph: &ParagraphSpec<'_>,
-    ) -> Option<Shaped> {
-        if !before.holds_whole(paragraph) {
-            self.recycle(before);
-            return None;
-        }
-        let recolored = before.recolored;
-        let shaping = before.shaping.into_copy();
-        Some(Shaped {
-            layout: shaping.layout,
-            text: shaping.text,
-            spans: shaping.spans,
-            run_colors: recolored.unwrap_or(shaping.run_colors).into_vec(),
-            content_widths: shaping.content_widths,
-            steps_back: shaping.steps_back,
-            one_line_box: shaping.one_line_box,
-            moved: shaping.moved,
-            ends: shaping.ends,
-        })
-    }
-
-    /// `shaped` cut after its `max_lines`-th line with `ellipsis` appended,
-    /// dropping text from the end of that line until the line with the
-    /// ellipsis fits the width and no line is added.
-    ///
-    /// The first cut is a guess from the line's cluster advances. When the
-    /// guess does not fit, single-span paragraphs binary-search `0..cut` in
-    /// `O(log L)` passes; multi-span paragraphs retreat one character at a time
-    /// so style switches across span boundaries stay exact.
-    fn ellipsize(
+    /// What cuts `paragraph`, shaped as `shaped` by [`shape_spans`](Self::shape_spans): its
+    /// ellipsis is a paragraph of its own, in the paragraph's own style, which every text of
+    /// that style shares through the shape cache.
+    fn cutting(
         &mut self,
         paragraph: &ParagraphSpec<'_>,
         shaped: &Shaped,
-        max_lines: usize,
-        ellipsis: &str,
-    ) -> Result<Shaped, TextLayoutError> {
-        let full = &shaped.text;
-        let Some(line) = shaped.layout.get(max_lines - 1) else {
-            return self.shape_spans(paragraph, paragraph.spans, SpanSources::Own);
-        };
-        let line_start = line.text_range().start;
-        let mut cut = line.text_range().end;
-        if let Some(max_width) = paragraph.max_width {
-            let ellipsis_width = {
-                let style = style_at(paragraph.spans, cut).cloned();
-                let spans = vec![(ellipsis.to_owned(), style)];
-                self.shape_spans(paragraph, &spans, SpanSources::Own)?
-                    .layout
-                    .width()
-            };
-            // Clusters in logical order: the advance of a logical prefix is
-            // its width whatever its visual order.
-            let mut clusters: Vec<(std::ops::Range<usize>, f32)> = Vec::new();
-            for run in line.runs() {
-                for cluster in run.clusters() {
-                    clusters.push((cluster.text_range(), cluster.advance()));
-                }
-            }
-            clusters.sort_by_key(|(range, _)| range.start);
-            let mut width = 0.0;
-            let mut fit = line_start;
-            for (range, advance) in clusters {
-                width += advance;
-                if width + ellipsis_width > max_width {
-                    break;
-                }
-                fit = range.end;
-            }
-            cut = fit.clamp(line_start, cut);
-        }
-        // The break that ended the line stays out, or the ellipsis would
-        // start a line of its own. Stop at `line_start` so an empty last line
-        // does not strip the preceding line's hard break.
-        while cut > line_start
-            && let Some(c) = full[..cut].chars().next_back()
-            && is_line_break(c)
-        {
-            cut -= c.len_utf8();
-        }
-        let shape_candidate =
-            |ctx: &mut Self, cut: usize| -> Result<(Shaped, bool), TextLayoutError> {
-                let mut spans = sliced_spans(paragraph.spans, cut);
-                // The sliced spans keep the paragraph's indices; the ellipsis
-                // takes the style, and so the source, of the last of them.
-                let sources = SpanSources::Ellipsized {
-                    prefix: spans.len(),
-                    ellipsis: spans.len().saturating_sub(1),
-                };
-                let style = spans
-                    .last()
-                    .or(paragraph.spans.first())
-                    .and_then(|(_, style)| style.clone());
-                spans.push((ellipsis.to_owned(), style));
-                let candidate = ctx.shape_spans(paragraph, &spans, sources)?;
-                let fits = candidate.layout.len() <= max_lines
-                    && paragraph.max_width.is_none_or(|max_width| {
-                        candidate.layout.lines().last().is_none_or(|line| {
-                            let metrics = line.metrics();
-                            metrics.advance - metrics.hanging_advance <= max_width + 1e-3
-                        })
-                    });
-                Ok((candidate, fits))
-            };
-        let (candidate, fits) = shape_candidate(self, cut)?;
-        if fits || cut == 0 {
-            return Ok(candidate);
-        }
-        if paragraph.spans.len() <= 1 {
-            // Single-span `fits` is monotonic in `cut`: binary-search char
-            // boundaries in `0..cut` in O(log L) passes.
-            let cuts: Vec<usize> = full[..cut].char_indices().map(|(i, _)| i).collect();
-            let mut lo = 0usize;
-            let mut hi = cuts.len();
-            let mut best: Option<Shaped> = None;
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                let (cand, ok) = shape_candidate(self, cuts[mid])?;
-                if ok {
-                    best = Some(cand);
-                    lo = mid + 1;
-                } else {
-                    hi = mid;
-                }
-            }
-            if let Some(best) = best {
-                return Ok(best);
-            }
-            return Ok(shape_candidate(self, 0)?.0);
-        }
-        // Multi-span paragraphs can change ellipsis style across span
-        // boundaries, so `fits` is not monotonic in `cut`; retreat char by char.
-        loop {
-            let Some((previous, _)) = full[..cut].char_indices().next_back() else {
-                return Ok(shape_candidate(self, 0)?.0);
-            };
-            cut = previous;
-            let (cand, ok) = shape_candidate(self, cut)?;
-            if ok || cut == 0 {
-                return Ok(cand);
-            }
-        }
+    ) -> Result<Cutting, TextLayoutError> {
+        let mut ellipsis = self.shape(&ParagraphSpec {
+            spans: &[(ELLIPSIS.to_owned(), None)],
+            max_width: None,
+            min_width: 0.0,
+            max_height: None,
+            text_align: TextAlign::Left,
+            direction: TextDirection::Ltr,
+            max_lines: None,
+            wrap: false,
+            overflow: TextOverflow::Visible,
+            ..*paragraph
+        })?;
+        let width = ellipsis.reach();
+        Ok(Cutting::new(
+            paragraph,
+            shaped,
+            ellipsis.shaping.share(),
+            width,
+        ))
     }
 
-    /// Shapes `spans` with `paragraph`'s other settings; `sources` names the
-    /// paragraph span each of them stands for.
+    /// Shapes `paragraph`'s spans. Lines that an ellipsis cuts, or that end at hard breaks
+    /// alone, are left as long as the text makes them.
     ///
     /// Adjacent non-empty spans that paint one colour share a paint run, and
     /// each run's index is the brush over its spans, so the run colours are
@@ -1431,20 +1467,15 @@ impl TextContext {
     /// the spans are shaped again with that width added to their letter
     /// spacing over each such run. Text no style asks to be SemiBold or
     /// heavier is shaped once.
-    fn shape_spans(
-        &mut self,
-        paragraph: &ParagraphSpec<'_>,
-        spans: &[(String, Option<TextStyle>)],
-        sources: SpanSources,
-    ) -> Result<Shaped, TextLayoutError> {
+    fn shape_spans(&mut self, paragraph: &ParagraphSpec<'_>) -> Result<Shaped, TextLayoutError> {
         #[cfg(any(test, feature = "testing"))]
         {
             self.shaped += 1;
         }
-        let shaped = self.shape_spans_spaced(paragraph, spans, sources, &[])?;
+        let shaped = self.shape_spans_spaced(paragraph, &[])?;
         let advances = bold_advances(
             &shaped.layout,
-            spans,
+            paragraph.spans,
             paragraph.default_style,
             paragraph.font_weight_adjustment,
         );
@@ -1452,17 +1483,16 @@ impl TextContext {
             return Ok(shaped);
         }
         self.spare_layout = Some(shaped.layout);
-        self.shape_spans_spaced(paragraph, spans, sources, &advances)
+        self.shape_spans_spaced(paragraph, &advances)
     }
 
     /// [`Self::shape_spans`] with each of `advances` set over its byte range.
     fn shape_spans_spaced(
         &mut self,
         paragraph: &ParagraphSpec<'_>,
-        spans: &[(String, Option<TextStyle>)],
-        sources: SpanSources,
         advances: &[BoldAdvance],
     ) -> Result<Shaped, TextLayoutError> {
+        let spans = paragraph.spans;
         let text = self.joined_text(spans);
         let breaks = one_break_per_crlf(&text);
 
@@ -1507,7 +1537,7 @@ impl TextContext {
         let mut shaped_spans = Vec::with_capacity(spans.len());
         // At most one run per span, so boxing the runs reallocates nothing.
         let mut run_colors: Vec<Option<Color>> = Vec::with_capacity(spans.len());
-        for (index, (span, style)) in spans.iter().enumerate() {
+        for (span, style) in spans {
             let range = start..start + span.len();
             start = range.end;
             if let Some(style) = style {
@@ -1547,7 +1577,6 @@ impl TextContext {
                 },
             };
             shaped_spans.push(ShapedSpan {
-                source: sources.source(index),
                 paint_run,
                 ..shaped
             });
@@ -1660,14 +1689,15 @@ impl TextContext {
         if !widths.min.is_finite() || !widths.max.is_finite() {
             return Err(TextLayoutError::NonFiniteGeometry);
         }
-        layout.break_all_lines(paragraph.max_width);
+        layout.break_all_lines(paragraph.shaped_width());
         Ok(Shaped {
             layout,
             content_widths: (widths.min, widths.max),
             steps_back: None,
-            one_line_box: set_one_line_box(paragraph, spans),
+            one_line_box: set_one_line_box(paragraph),
             moved: OnceLock::new(),
             ends: OnceLock::new(),
+            overhang: OnceLock::new(),
             text,
             spans: shaped_spans,
             run_colors,
@@ -1782,8 +1812,8 @@ fn span_weight(style: Option<&TextStyle>, default: Option<&TextStyle>, adjustmen
 /// `text` as Parley is handed it: a CR directly before an LF becomes a
 /// space, so CR LF breaks the line once, as a lone LF does, where Parley
 /// breaks at the CR and again at the LF. The space is the CR's one byte, so
-/// every byte offset into the layout (clusters, span lengths, the ellipsis
-/// cut) still indexes `text`; as trailing whitespace it adds nothing to the
+/// every byte offset into the layout (clusters, span lengths) still indexes
+/// `text`; as trailing whitespace it adds nothing to the
 /// line's width.
 fn one_break_per_crlf(text: &str) -> Cow<'_, str> {
     if text.contains("\r\n") {
@@ -1793,50 +1823,8 @@ fn one_break_per_crlf(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// The style of the last span covering `text[..cut]`, without cloning span text.
-fn style_at(spans: &[(String, Option<TextStyle>)], cut: usize) -> Option<&TextStyle> {
-    let mut last: Option<&TextStyle> = None;
-    let mut base = 0;
-    for (text, style) in spans {
-        if cut <= base {
-            break;
-        }
-        last = style.as_ref();
-        let end = base + text.len();
-        if cut < end {
-            break;
-        }
-        base = end;
-    }
-    last
-}
-
-/// The spans covering `text[..cut]`: whole spans before the cut, the span
-/// holding it sliced there. `cut` is a char boundary of the concatenation.
-fn sliced_spans(
-    spans: &[(String, Option<TextStyle>)],
-    cut: usize,
-) -> Vec<(String, Option<TextStyle>)> {
-    let mut out = Vec::new();
-    let mut base = 0;
-    for (text, style) in spans {
-        if cut <= base {
-            break;
-        }
-        let end = base + text.len();
-        if cut >= end {
-            out.push((text.clone(), style.clone()));
-        } else {
-            out.push((text[..cut - base].to_owned(), style.clone()));
-            break;
-        }
-        base = end;
-    }
-    out
-}
-
 /// What a span of `len` bytes styled `style` in `family` was shaped with;
-/// its source and paint run are the caller's to set.
+/// its paint run is the caller's to set.
 fn shaped_span(
     len: usize,
     family: ShapedFamily,
@@ -1863,7 +1851,6 @@ fn shaped_span(
         size: style
             .and_then(|style| style.font_size)
             .map(|size| size as f32),
-        source: 0,
         paint_run: None,
     }
 }
@@ -2130,7 +2117,7 @@ fn font_features(style: &TextStyle) -> Vec<FontFeature> {
 
 #[cfg(test)]
 mod tests {
-    use crate::typography::TextStyle;
+    use crate::typography::{TextOverflow, TextStyle};
     use flui_foundation::TextDirection;
 
     use super::{ParagraphLayout, ParagraphSpec};
@@ -2152,7 +2139,9 @@ mod tests {
                 line_height: None,
                 direction,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: TextOverflow::Visible,
+                max_height: None,
             })
             .expect("valid fixture shapes")
     }
@@ -2238,7 +2227,9 @@ mod tests {
                     line_height: None,
                     direction: TextDirection::Ltr,
                     max_lines: None,
-                    ellipsis: None,
+                    wrap: true,
+                    overflow: TextOverflow::Visible,
+                    max_height: None,
                 })
                 .expect("valid fixture shapes")
                 .metrics()
@@ -2269,7 +2260,9 @@ mod tests {
                 line_height: Some(20.0),
                 direction: TextDirection::Ltr,
                 max_lines,
-                ellipsis: None,
+                wrap: true,
+                overflow: TextOverflow::Visible,
+                max_height: None,
             })
             .expect("valid fixture shapes")
     }
@@ -2321,7 +2314,9 @@ mod tests {
                 line_height: Some(20.0),
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: TextOverflow::Visible,
+                max_height: None,
             })
             .expect("the fixture shapes");
         let whole = paragraph.metrics();
@@ -2362,7 +2357,9 @@ mod tests {
                 line_height: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: TextOverflow::Visible,
+                max_height: None,
             })
             .expect("valid fixture shapes")
             .metrics()
@@ -2460,12 +2457,12 @@ mod tests {
 
 #[cfg(test)]
 mod relayout_tests {
-    use crate::typography::{TextAlign, TextStyle};
+    use crate::typography::{TextAlign, TextOverflow, TextStyle};
     use flui_foundation::TextDirection;
 
     use parley::Layout;
 
-    use super::{ParagraphLayout, ParagraphSpec, SpanBrush, SpanSources};
+    use super::{ParagraphLayout, ParagraphSpec, SpanBrush};
     use crate::text_layout::{FontCollection, TextContext};
 
     type Spans = Vec<(String, Option<TextStyle>)>;
@@ -2489,7 +2486,9 @@ mod relayout_tests {
             line_height: None,
             direction: TextDirection::Ltr,
             max_lines: None,
-            ellipsis: None,
+            wrap: true,
+            overflow: TextOverflow::Visible,
+            max_height: None,
         }
     }
 
@@ -2521,9 +2520,7 @@ mod relayout_tests {
             let style = TextStyle::new().with_letter_spacing(letter_spacing);
             let spans: Spans = vec![(TEXT.to_owned(), Some(style))];
             let paragraph = spec(&spans, max_width);
-            let mut shaped = ctx
-                .shape_spans(&paragraph, paragraph.spans, SpanSources::Own)
-                .expect("the fixture shapes");
+            let mut shaped = ctx.shape_spans(&paragraph).expect("the fixture shapes");
             let steps_back = shaped.steps_back(&paragraph);
             shaped.layout.break_all_lines(None);
             (steps_back, shaped.steps_back(&paragraph), shaped.layout)
@@ -2584,7 +2581,9 @@ mod relayout_tests {
                         line_height: None,
                         direction: TextDirection::Ltr,
                         max_lines,
-                        ellipsis: None,
+                        wrap: true,
+                        overflow: TextOverflow::Visible,
+                        max_height: None,
                     })
                     .expect("the fixture shapes");
                 let lines = layout.line_metrics();
@@ -2628,8 +2627,8 @@ mod relayout_tests {
     }
 
     /// A `before` shaped from other spans is shaped again, never broken
-    /// again: other text, the same text split into other spans, another span
-    /// count, or text an ellipsis cut.
+    /// again: other text, the same text split into other spans, or another span
+    /// count. One an ellipsis cut holds the whole text, and is broken again as any is.
     #[test]
     fn a_layout_of_other_spans_is_shaped_again() {
         let fonts = FontCollection::new();
@@ -2654,40 +2653,19 @@ mod relayout_tests {
             assert_eq!(laid_out(&after), fresh(&fonts, &spec(wanted, 90.0)));
         }
 
-        // A cut layout whose text and spans read like `paragraph`'s: the
-        // ellipsis was shaped in the cut span's style, not in its own.
-        let mut ctx = TextContext::new(&fonts);
-        let one = spans(&["Some words that wrap here"]);
-        let mut cut = spec(&one, 60.0);
-        cut.max_lines = Some(1);
-        cut.ellipsis = Some("…");
-        let before = ctx.shape(&cut).expect("the fixture shapes");
-        let prefix = before
-            .shaping
-            .text
-            .strip_suffix('…')
-            .expect("the fixture is cut")
-            .to_owned();
-        let lookalike: Spans = vec![
-            (prefix, None),
-            ("…".to_owned(), Some(TextStyle::new().with_font_size(30.0))),
-        ];
-        let after = ctx
-            .relayout(&spec(&lookalike, 400.0), Some(before))
-            .expect("the fixture shapes");
-        assert_eq!(laid_out(&after), fresh(&fonts, &spec(&lookalike, 400.0)));
-
         let mut ctx = TextContext::new(&fonts);
         let mut cut = spec(&wanted, 60.0);
         cut.max_lines = Some(1);
-        cut.ellipsis = Some("…");
+        cut.overflow = TextOverflow::Ellipsis;
         let before = ctx.shape(&cut).expect("the fixture shapes");
-        assert!(before.ellipsized, "the fixture is cut");
+        assert!(before.is_truncated(), "the fixture is cut");
+        let shaped = ctx.shaped;
         let mut wide = cut;
         wide.max_width = Some(400.0);
         let after = ctx
             .relayout(&wide, Some(before))
             .expect("the fixture shapes");
+        assert_eq!(ctx.shaped, shaped, "a cut text is not shaped again");
         assert_eq!(laid_out(&after), fresh(&fonts, &wide));
     }
 
@@ -2737,47 +2715,12 @@ mod relayout_tests {
     }
 
     #[test]
-    fn ellipsis_combining_mark_clamps_cluster_ranges_to_kept_text() {
-        let fonts = FontCollection::new();
-        let text = spans(&["a\u{00e9}bcdefghij"]);
-        let mut s = spec(&text, 24.0);
-        s.max_lines = Some(1);
-        // Combining acute accent merges into one cluster with the preceding character.
-        s.ellipsis = Some("\u{0301}...");
-        let mut ctx = TextContext::new(&fonts);
-        let layout = ctx.shape(&s).expect("the fixture shapes");
-        let kept = layout.kept_text;
-        assert!(
-            kept > 0,
-            "fixture must keep at least one character before ellipsis"
-        );
-        for line in layout.line_layouts() {
-            for run in &line.runs {
-                for ch in &run.characters {
-                    assert!(
-                        ch.range.end <= kept,
-                        "character range {:?} exceeded kept_text {}",
-                        ch.range,
-                        kept
-                    );
-                    assert!(
-                        text[0].0.is_char_boundary(ch.range.start)
-                            && text[0].0.is_char_boundary(ch.range.end),
-                        "character range {:?} must land on UTF-8 boundaries of source text",
-                        ch.range
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn ellipsize_does_not_strip_previous_line_break_on_empty_last_line() {
+    fn an_ellipsis_on_an_empty_line_keeps_the_break_above_it() {
         let fonts = FontCollection::new();
         let text = spans(&["abc\n\nhello"]);
         let mut s = spec(&text, 300.0);
         s.max_lines = Some(2);
-        s.ellipsis = Some("...");
+        s.overflow = TextOverflow::Ellipsis;
         let mut ctx = TextContext::new(&fonts);
         let layout = ctx.shape(&s).expect("the fixture shapes");
         assert_eq!(
@@ -2817,7 +2760,7 @@ mod relayout_tests {
         let huge = vec![("x".repeat(64 * 1024), None)];
         let mut huge_spec = spec(&huge, 80.0);
         huge_spec.max_lines = Some(1);
-        huge_spec.ellipsis = Some("...");
+        huge_spec.overflow = TextOverflow::Ellipsis;
         let mut ctx = TextContext::new(&fonts);
         for _ in 0..2 {
             ctx.shape(&spec(&small, 300.0)).expect("the fixture shapes");

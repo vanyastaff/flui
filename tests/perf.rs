@@ -56,6 +56,8 @@ use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpe
 
 use crate::app::{AcceptanceApp, Faults};
 
+#[path = "perf/cut_labels.rs"]
+mod cut_labels;
 #[path = "perf/dashboard.rs"]
 mod dashboard;
 #[path = "perf/dashboard_flat.rs"]
@@ -78,6 +80,7 @@ const SCENARIOS: &[&str] = &[
     "app_start",
     "app_toggle_compact",
     "app_type_title",
+    "cut_labels",
     "dashboard_click_compare_1000",
     "dashboard_click_compare_300",
     "dashboard_click_compare_3000",

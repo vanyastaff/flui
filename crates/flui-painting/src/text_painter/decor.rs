@@ -97,17 +97,20 @@ impl PartialEq for Casting {
 
 impl SpanDecor {
     /// What `styles` (the merged styles the paragraph's spans are shaped
-    /// from, in shaping order) paint besides their glyphs, or `None` when
-    /// that is nothing.
+    /// from, in shaping order) and the `ellipsis`, styled as it says where the
+    /// paragraph may have one, paint besides their glyphs, or `None` when that is
+    /// nothing. The ellipsis is the span after the last.
     pub(super) fn of<'a>(
-        styles: impl ExactSizeIterator<Item = Option<&'a TextStyle>> + Clone,
+        styles: impl Iterator<Item = Option<&'a TextStyle>> + Clone,
+        ellipsis: impl Iterator<Item = Option<&'a TextStyle>> + Clone,
     ) -> Option<Box<Self>> {
+        let styles = styles.chain(ellipsis);
         Self::of_paints(styles.map(|style| style.map_or_default(SpanPaint::of)))
     }
 
     /// [`of`](Self::of) for spans whose paint is read already.
     pub(super) fn of_paints<'a>(
-        paints: impl ExactSizeIterator<Item = SpanPaint<'a>> + Clone,
+        paints: impl Iterator<Item = SpanPaint<'a>> + Clone,
     ) -> Option<Box<Self>> {
         // Most paragraphs paint their glyphs alone: they ask the heap for
         // nothing here.
@@ -126,10 +129,9 @@ impl SpanDecor {
         } else {
             Box::default()
         };
-        let mut backgrounds: Vec<Option<Color>> = Vec::with_capacity(paints.len());
+        let backgrounds = paints.clone().map(|paint| paint.background).collect();
         let mut shadows: Vec<Casting> = Vec::new();
         for (index, paint) in paints.enumerate() {
-            backgrounds.push(paint.background);
             let Some(list) = paint.shadows.filter(|list| !list.is_empty()) else {
                 continue;
             };
@@ -143,7 +145,7 @@ impl SpanDecor {
             }
         }
         Some(Box::new(Self {
-            backgrounds: backgrounds.into_boxed_slice(),
+            backgrounds,
             shadows: shadows.into_boxed_slice(),
             decorations,
             cache: OnceLock::new(),
@@ -185,6 +187,11 @@ impl SpanDecor {
         }))
     }
 
+    /// Whether some span has a background.
+    pub(super) fn fills(&self) -> bool {
+        self.backgrounds.iter().any(Option::is_some)
+    }
+
     /// Records the span backgrounds of a paragraph laid out as `layout` with
     /// its top-left at `offset`.
     pub(super) fn paint_backgrounds(
@@ -193,7 +200,7 @@ impl SpanDecor {
         layout: &ParagraphLayout,
         offset: Offset<f64>,
     ) {
-        if !self.backgrounds.iter().any(Option::is_some) {
+        if !self.fills() {
             return;
         }
         let cache = self.cache.get_or_init(Box::default);

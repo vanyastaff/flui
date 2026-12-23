@@ -417,7 +417,10 @@ impl RenderBox for CaptionLeaf {
         let constraints = *ctx.constraints();
         let mut text = ctx.text()?;
         text.measurement()
-            .layout(&mut self.painter, 0.0, constraints.max_width)?;
+            .layout(
+                &mut self.painter,
+                flui::painting::TextConstraints::of_width(0.0, constraints.max_width),
+            )?;
         Ok(constraints.constrain(self.painter.size()))
     }
 
@@ -429,7 +432,10 @@ impl RenderBox for CaptionLeaf {
         let mut text = ctx.text()?;
         let size = text
             .measurement()
-            .dry_size(&self.painter, 0.0, constraints.max_width)?;
+            .dry_size(
+                &self.painter,
+                flui::painting::TextConstraints::of_width(0.0, constraints.max_width),
+            )?;
         Ok(constraints.constrain(size))
     }
 
@@ -471,7 +477,10 @@ impl CustomPainter for ChartLabelPainter {
             .with_text_direction(flui::foundation::TextDirection::Ltr);
         let shaped = ctx
             .text()
-            .is_ok_and(|mut text| text.measurement().layout(&mut label, 0.0, width).is_ok());
+            .is_ok_and(|mut text| {
+                let room = flui::painting::TextConstraints::of_width(0.0, width);
+                text.measurement().layout(&mut label, room).is_ok()
+            });
         assert!(shaped, "the paint pass lends the text context");
         label.paint(ctx.canvas(), Offset::ZERO);
     }

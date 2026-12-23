@@ -13,13 +13,14 @@
 
 use std::sync::{Arc, OnceLock};
 
-use crate::typography::{InlineSpan, TextAlign, TextBaseline};
+use crate::typography::{InlineSpan, TextAlign, TextBaseline, TextOverflow, TextStyle};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
 use crate::display_list::ShapedParagraph;
 use crate::parley_text::{Moved, ParagraphLayout};
 
+mod constraints;
 mod decor;
 mod decoration;
 mod footprint;
@@ -29,6 +30,7 @@ mod measurement;
 mod paint;
 mod sizing;
 
+pub use constraints::TextConstraints;
 pub use long_text::{LineLayouts, LongTextPainter};
 pub use measurement::TextMeasurement;
 pub use sizing::{
@@ -101,8 +103,11 @@ pub struct TextPainter {
     /// Maximum number of lines before truncation.
     pub(super) max_lines: Option<u32>,
 
-    /// Ellipsis string for overflow.
-    pub(super) ellipsis: Option<String>,
+    /// Whether lines break where the box is too narrow for them.
+    pub(super) wrap: bool,
+
+    /// What is left out where the box is too small, and what stands for it.
+    pub(super) overflow: TextOverflow,
 
     /// Cached layout result, or the buffers of the one an invalidation dropped.
     pub(super) layout_cache: LayoutSlot,
@@ -207,10 +212,8 @@ pub(super) struct TextLayoutCache {
     pub(super) sizing: TextSizing,
     /// Live resolved answers remain authoritative after warm-cache eviction.
     pub(super) answers: Box<[TextResolvedSize]>,
-    /// The min width constraint used for layout.
-    pub(super) min_width: f64,
-    /// The max width constraint used for layout.
-    pub(super) max_width: f64,
+    /// The box it is laid out in.
+    pub(super) constraints: TextConstraints,
     /// Computed size after layout.
     pub(super) size: Size<f64>,
     /// The paragraph `paint` records, built from the layout that gave `size` the
@@ -226,41 +229,33 @@ pub(super) struct TextLayoutCache {
     /// for the current text: a paint-only `set_text` replaces them with the
     /// layout kept. `None` when the text paints neither.
     pub(super) decor: Option<Box<decor::SpanDecor>>,
-
-    /// Precomputed min intrinsic width (narrowest unbreakable run).
-    /// Computed once during `layout()` — O(1) access for intrinsics queries.
-    /// Parley-inspired: shape-once, query-many.
-    pub(super) min_intrinsic_width: f64,
-    /// Precomputed max intrinsic width (single-line width).
-    /// Computed once during `layout()` — O(1) access for intrinsics queries.
-    pub(super) max_intrinsic_width: f64,
 }
 
 impl TextLayoutCache {
-    /// Takes the widths `min_width` and `max_width`, `shaped` as the shaper
-    /// takes them, where the layout's own shaping tells the lines they have. What
-    /// was painted of the lines goes with them where one moves; the intrinsic
-    /// widths stay. `false` where the text is to be laid out again
-    /// ([`LayoutSlot::resize`]).
-    pub(super) fn move_to_widths(
+    /// Takes the box `constraints`, `shaped` as the shaper takes it, where the
+    /// layout's own shaping tells the lines it has there, and drops what was
+    /// painted of them where one moves. `false` where the text is to be laid
+    /// out again ([`LayoutSlot::resize`]).
+    pub(super) fn move_to_box(
         &mut self,
-        (min_width, max_width): (f64, f64),
-        shaped: (f32, Option<f32>),
+        constraints: TextConstraints,
+        shaped: constraints::ShapedBox,
     ) -> bool {
-        let moved = self.layout.move_to_widths(shaped.0, shaped.1);
+        let moved = self
+            .layout
+            .move_to_box(shaped.min_width, shaped.max_width, shaped.max_height);
         if moved == Moved::Unknown {
             return false;
         }
-        let metrics = TextPainter::metrics_from(&self.layout.metrics(), min_width);
-        self.min_width = min_width;
-        self.max_width = max_width;
+        let metrics = TextPainter::metrics_from(&self.layout.metrics(), constraints.min_width);
+        self.constraints = constraints;
         self.size = metrics.size;
         if moved == Moved::Lines {
             self.paragraph = OnceLock::new();
             if let Some(decor) = &mut self.decor {
                 decor.lines_moved();
             }
-            // Last, with everything said of the new widths: it runs Parley.
+            // Last, with everything said of the new box: it runs Parley.
             self.layout.place_read_lines();
         }
         true
@@ -304,7 +299,8 @@ impl TextPainter {
             text_sizing: None,
             font_weight_adjustment: 0,
             max_lines: None,
-            ellipsis: None,
+            wrap: true,
+            overflow: TextOverflow::Visible,
             layout_cache: LayoutSlot::Empty,
         }
     }
@@ -354,10 +350,17 @@ impl TextPainter {
         self
     }
 
-    /// Sets the ellipsis string.
+    /// Sets whether lines break where the box is too narrow for them.
     #[must_use]
-    pub fn with_ellipsis(mut self, ellipsis: Option<String>) -> Self {
-        self.set_ellipsis(ellipsis);
+    pub fn with_wrap(mut self, wrap: bool) -> Self {
+        self.set_wrap(wrap);
+        self
+    }
+
+    /// Sets what is left out where the box is too small, and what stands for it.
+    #[must_use]
+    pub fn with_overflow(mut self, overflow: TextOverflow) -> Self {
+        self.set_overflow(overflow);
         self
     }
 
@@ -416,11 +419,19 @@ impl TextPainter {
         self.max_lines
     }
 
-    /// Returns the ellipsis string.
+    /// Whether lines break where the box is too narrow for them, and not at hard
+    /// breaks alone.
     #[inline]
     #[must_use]
-    pub fn ellipsis(&self) -> Option<&str> {
-        self.ellipsis.as_deref()
+    pub fn wrap(&self) -> bool {
+        self.wrap
+    }
+
+    /// What is left out where the box is too small, and what stands for it.
+    #[inline]
+    #[must_use]
+    pub fn overflow(&self) -> TextOverflow {
+        self.overflow
     }
 
     // ===== Setters =====
@@ -456,7 +467,10 @@ impl TextPainter {
                 // paints `new` when the colours agree relative to each root.
                 let painted =
                     Self::paint_alike(&Self::span_paint_colors(old), old_root, &colors, root);
-                let decor = decor::SpanDecor::of(styles.iter().map(Option::as_ref));
+                let decor = decor::SpanDecor::of(
+                    styles.iter().map(Option::as_ref),
+                    self.ellipsis_style(new.style()),
+                );
                 Some((colors, painted, decor))
             }
             // Appearing/disappearing text, or new geometry, is a layout change.
@@ -549,12 +563,40 @@ impl TextPainter {
         }
     }
 
-    /// Sets the ellipsis string.
-    pub fn set_ellipsis(&mut self, ellipsis: Option<String>) {
-        if self.ellipsis != ellipsis {
-            self.ellipsis = ellipsis;
-            self.mark_needs_layout();
+    /// Sets whether lines break where the box is too narrow for them.
+    pub fn set_wrap(&mut self, wrap: bool) -> Invalidation {
+        if self.wrap == wrap {
+            return Invalidation::None;
         }
+        self.wrap = wrap;
+        self.mark_needs_layout();
+        Invalidation::Layout
+    }
+
+    /// Sets what is left out where the box is too small, and what stands for it.
+    ///
+    /// `Visible` and `Clip` lay a text out alike: whoever paints it clips it to its
+    /// box.
+    pub fn set_overflow(&mut self, overflow: TextOverflow) -> Invalidation {
+        if self.overflow == overflow {
+            return Invalidation::None;
+        }
+        let laid_out_alike = !self.overflow.is_ellipsis() && !overflow.is_ellipsis();
+        self.overflow = overflow;
+        if laid_out_alike {
+            return Invalidation::Paint;
+        }
+        self.mark_needs_layout();
+        Invalidation::Layout
+    }
+
+    /// The style an ellipsis paints with, `root`, the text's own, where one may stand for
+    /// some of the text; nothing where none may.
+    fn ellipsis_style<'a>(
+        &self,
+        root: Option<&'a TextStyle>,
+    ) -> impl Iterator<Item = Option<&'a TextStyle>> + Clone + use<'a> {
+        self.overflow.is_ellipsis().then_some(root).into_iter()
     }
 
     // ===== Lifecycle =====

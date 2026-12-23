@@ -22,7 +22,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Wire vocabulary | `display_list/{mod,command,command_ops,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `BlurSigma` (a text or box shadow's bounded blur), `BoxShadowSide` (outside a box or inside it) |
 | Text | `text_layout/{host,fallback_chain,fallback_tables,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs`, `text_painter/long_text.rs` | `TextPainter`; `LongTextPainter`, a long text of one style in blocks; `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
 | Per-UI runtime text context | `text_layout/context.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `TextContext` (one UI runtime's Parley font and layout contexts over it, used through `&mut`); constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
-| Parley shaping | `parley_text/{shape,shape_cache,line_ends,stable_widths,caret}.rs`, `parley_text/shape/{display,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, ellipsis) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
+| Parley shaping | `parley_text/{shape,shape_cache,line_ends,stable_widths,cut,caret}.rs`, `parley_text/shape/{cutting,display,shown,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, overflow, height) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491) and hides what an ellipsis stands for (ADR-0503), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
 | Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line |
 | Raster side | `glyphs/{mod,key,registry,rasterizer,color_glyph,colr,svg,bitmap,msdf}.rs`, `glyphs/svg/{document,convert,raster}.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances, and which glyphs draw in colour), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, `SVG ` glyphs through a bounded subset interpreter (ADR-0476), bitmap strikes, and 3-channel MSDF; `color_image`, where a key's colour image lies without drawing it), `ColorImage`, `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
 | Paint values | `paint/{style,path,shader,effects,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, and `hit_test`), shaders (`GradientColorSpace::Srgb` and `Oklab`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs), images (pixels in `ImagePixels::Rgba8`, or `Rgba16Float` for one wider than sRGB, or a `Ktx2Image` of `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` blocks with mipmaps, read through `Image::content`, parsed by `Image::decode` and decoded on the CPU only by the reader that needs pixels, `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431, ADR-0474), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
@@ -180,16 +180,15 @@ sizing authority. Standalone `layout`, intrinsics, `dry_size` and `dry_baseline`
 also accept `&mut TextContext`, using fixed sizing unless the painter has an
 override (decision 14). `layout` shapes the paragraph once on Parley
 (`TextContext::shape`: a `ParagraphSpec` with prepared numeric span sizes,
-width, `max_lines` and ellipsis) and reads size and baselines from the
+width, height, `max_lines`, wrapping and overflow) and reads size and baselines from the
 `ParagraphLayout`'s `metrics()`, which are read off the lines once a breaking.
 The `ShapedParagraph` it paints is collected from the same layout by the first
 painting (`ParagraphLayout::painted`), so a paragraph that is measured and never
-drawn collects no glyph. Intrinsic widths come from the same shaping, or from a
-second one without truncation where an ellipsis replaced the text
+drawn collects no glyph. Intrinsic widths come from the same shaping
 (`content_widths`, decision 9).
 Merged/scaled span styles and the root default are prepared once per uncached
 measurement. A committed layout reuses that owned typography for its intrinsic
-and ellipsis shapes; height and dry probes use the same preparation path.
+widths; height and dry probes use the same preparation path.
 The prepared value stays private and measurement-local, and does not replace
 the authored span tree or freeze the font collection.
 
@@ -225,8 +224,8 @@ collection's generation) and `reclaim` drop it.
 `shape_cache_contract` holds the key, the admission, the shared painting and
 both resets.
 
-A paragraph laid out at another width keeps its shaping, unless an ellipsis
-cut it. Its lines are added up (ADR-0491): Parley breaks them at the first width that moves them, the
+A paragraph laid out at another width keeps its shaping. Its lines are added up (ADR-0491): Parley breaks them
+at the first width that moves them, the
 second reads from the shaping where a line may end and by how much each cluster moves the pen
 (`parley_text/line_ends.rs`), and each width after that is an addition a cluster and a comparison a word,
 which give the number of lines, their height, the widest one and the range of
@@ -249,6 +248,17 @@ it, or wider than its box, has no such range while a line of it wraps, since the
 of its line does not tell where the line ends. Whether a letter is spaced back is walked
 once a shaping, and at each breaking where a span sets its letters or words closer than
 the font does, since a line edge shapes the letters beside it on their own.
+
+Where an ellipsis may stand for some of the text (`TextOverflow`, ADR-0503), the paragraph also holds a
+`Cutting` (`parley_text/shape/cutting.rs`): the ellipsis, shaped once for a style and shared by the
+cache, and for each kept line the range of its text that is hidden. `parley_text/cut.rs` finds a range
+from the advances of the clusters, the same for a line that is counted and for one Parley broke, so a
+width shapes nothing and the size, the range and the painting agree. The kept lines are as many as
+`max_lines` allows and as end within the height of the box. A line is set whole and what is hidden is
+taken out of it as it is read (`parley_text/shape/shown.rs`): the painting, the carets, the boxes and the
+line metrics walk the same pieces, a cluster or the ellipsis, and the ellipsis is one cluster that spans
+its range. `TextPainter::overflows` tells whether any of it leaves a box of a size, which is what a
+render object asks before it clips.
 
 At a width that moves no line, left-aligned text of a left-to-right paragraph keeps its
 lines, their heights and baselines, its intrinsic widths and its `ShapedParagraph`, the
@@ -290,12 +300,12 @@ shaper: its text, size, line count and ink bounds, a face table of
 `FontBlob`s (the font bytes and the blob id keys name them by), and runs of
 glyph ids and logical positions with each run's face, size, variation
 coordinates, synthesis and colour (decision 18). Truncation keeps the lines
-the metrics keep; an ellipsis is shaped into the last kept line, text dropped
-from its end until the line and the ellipsis fit the width.
+the metrics keep; an ellipsis is a run of its own, in the style of the root
+(ADR-0503 §4).
 
 A span's background and shadows paint around that op (ADR-0309).
 `TextPainter::paint` records a filled rectangle per line box of each span with
-a background (the ellipsis under the span whose style it takes), then, for each
+a background (the ellipsis under the root's), then, for each
 distinct shadow list in span order, one `DrawOp::ParagraphShadow` per shadow,
 then the paragraph. A shadow's paragraph is built from the measured layout
 without shaping (`ParagraphLayout::silhouette`): the glyphs whose cluster starts
@@ -313,7 +323,7 @@ style, colour and `DecorationThickness` scale are read in `SpanPaint::of`.
 `ParagraphLayout::decorated_stretches` walks the kept lines' visual clusters,
 attributed by byte offset, and merges adjacent clusters with one resolved value
 into a stretch that ends at the line's last visible glyph (trailing spaces and
-the break are not decorated, the ellipsis takes its span's). A stretch takes
+the break are not decorated, the ellipsis takes the root's). A stretch takes
 the decoration metrics of its largest run, `DecorationMetrics::of`, which
 trusts a font's offsets within an em of the baseline and a thickness up to a
 quarter em, and otherwise falls back to an eighteenth of an em: Parley fills
@@ -683,39 +693,22 @@ single-weight, non-monospaced, static face; registration, generic-binding, host-
 tests load them.
 
 
-### 9. Intrinsic width probes skip `max_lines` truncation, floor at ellipsis
+### 9. Intrinsic widths are the whole text's, with room for an ellipsis
 
-**Choice:** [`TextPainter`](src/text_painter/measure.rs) min/max intrinsic widths are measured
-with no `max_lines` truncation: `layout()` takes them from the shaping it commits, and shapes
-once more with `LineOverflow::IgnoreForWidthIntrinsic` only where an ellipsis replaced the text;
-the uncached getters always shape so, and `max_lines` truncation does not reach
-`TextContext::shape`. When `max_lines` and a non-empty ellipsis are both set, the
-probe then floors at the shaped ellipsis width (`ellipsis_width_floor`) — truncating
-layouts may commit an ellipsis-only buffer once the text prefix is exhausted. Committed
-`layout`, `dry_size`, `intrinsic_height`, and `dry_baseline` use `LineOverflow::Enforce`.
+**Choice:** [`TextPainter`](src/text_painter/measure.rs) min and max intrinsic widths are read off the
+shaping (`ParagraphLayout::content_widths`): the widest run no line may break in and the whole text on
+the lines its hard breaks give it. `max_lines` and the height of a box do not reach them. Where an
+ellipsis may stand for some of the text, the least width has room for it, or for the whole text where
+that is narrower. `layout`, `dry_size`, `intrinsic_height` and `dry_baseline` are cut as the layout is.
 
-**Why:** At `max_width = 0`, soft wrap produces many visual lines; enforcing `max_lines` then
-truncates toward an empty prefix and reports `min_intrinsic_width == 0` for non-empty text
-(#1085). Dropping the ellipsis from that probe entirely under-reports when the ellipsis is
-wider than the text's narrowest run. Intrinsics measure shaped runs / wrap opportunities,
-with the ellipsis as a lower bound when truncation can leave only that glyph string.
+**Why:** the text a width of zero keeps is nothing, so a least width measured from the cut text was 0
+for a text that is not empty (#1085). A box narrower than the ellipsis shows part of it, so a parent
+that asks for the least width gets one where the cut can be read.
 
-**Alternatives:**
-- Require exact intrinsic/`maxLines` equality with the truncated layout — rejected; the
-  contract is unresolved.
-- Derive min intrinsic from break opportunities without a zero-width layout — deferred; the
-  overflow-free probe plus ellipsis floor restores the documented contract without a second
-  shaping pipeline for the main text.
-- Keep ellipsis inside the zero-width truncating probe — rejected; that reintroduces the
-  empty-prefix collapse for ordinary `max_lines` without a wide ellipsis.
-
-**Accepted trade-off:** `max_lines` does not shrink min/max intrinsic *width* below the
-shaped content (or the ellipsis floor). Parents that need truncated size use dry layout /
-committed layout. The ellipsis floor is the width of the ellipsis-only paragraph truncation
-can keep, shaped in the first run's style as `ellipsize` shapes it; locked by
-`wide_ellipsis_floors_min_intrinsic_width` and
-`a_rich_span_ellipsis_floors_min_intrinsic_width` (`tests/text_painter_unit.rs`). For `max_lines` without an ellipsis, and for the `RenderParagraph`
-intrinsics: **Unasserted:** no test pins this.
+**Accepted trade-off:** `max_lines` does not shrink an intrinsic *width*. A parent that needs the size
+of the cut text asks for a dry layout. Locked by `a_box_without_room_shows_the_ellipsis_alone`
+(`tests/text_overflow.rs`) and `a_truncated_layout_caches_the_authored_intrinsic_widths`
+(`tests/text_painter_unit.rs`). For the `RenderParagraph` intrinsics: **Unasserted:** no test pins this.
 
 ### 10. Synthetic bold adds the weight a face lacks
 
@@ -969,10 +962,10 @@ against a clone):
   Flutter; across a bidi run boundary it picks the run. After a hard break, a
   trailing one included, the caret starts the next line whatever the
   affinity.
-- **Truncated text keeps its queries in the kept text.** An offset in dropped
-  lines or in an appended ellipsis answers the kept text's end, and a hit
-  never answers an offset past it; the line metrics list only kept lines.
-  Flutter's paragraph can place a caret in the ellipsis.
+- **What is hidden has a place, what is left out has none.** An offset an ellipsis stands for has its
+  caret in the ellipsis, a hit on the ellipsis answers the nearer end of the range, and a selection that
+  holds the range highlights it (ADR-0503 §5). An offset in the lines a limit without an ellipsis drops
+  answers the kept text's end, and no hit answers an offset past it. The line metrics list the kept lines.
 - **Line metrics** say where each kept line is painted in the paragraph's own
   box: `left` is the line's first painted x (so a short line aligned right
   starts right of 0), `hard_break` is true on a line that ends at an explicit
@@ -1016,7 +1009,6 @@ Locked by the table `caret_contract` (`tests/main.rs`, rows in
 `a_trailing_newline_puts_the_caret_on_the_empty_line`,
 `crlf_is_one_break_for_carets`, `multi_line_selection_boxes_follow_their_line`,
 `carets_sit_on_the_painted_glyphs`, `a_soft_wrap_caret_follows_its_affinity`,
-`truncated_carets_stay_in_kept_lines`,
 `truncated_text_without_an_ellipsis_stays_in_its_kept_line`,
 `line_metrics_index_each_line`, `caret_position` and
 `two_space_run_word_boundary`; by `word_boundaries_agree_with_the_layouts_clusters`
@@ -1296,9 +1288,8 @@ cosmic-text paint it replaced:
 - Snapshots print the requested weight, not the weight cosmic-text snapped
   to: a W500 or W700 run on the bundled Roboto reads `weight=500` or
   `weight=700`.
-- The ellipsis is shaped on Parley and measured: text is dropped until the
-  last kept line with the ellipsis fits the width, so the painted line no
-  longer overhangs the measured width
+- The ellipsis is shaped on Parley apart from the text and measured with the line it stands in, so the
+  painted line does not overhang the measured width
   (`truncated_paragraph_paints_what_it_measured`, `tests/text_overflow_unit.rs`).
 
 The raster side's registry is append-only and keys a face by its blob's id,

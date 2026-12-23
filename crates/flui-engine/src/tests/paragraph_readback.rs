@@ -695,7 +695,9 @@ fn colliding_font_scene(text: &str, family: &str) -> flui_layer::Scene {
             line_height: None,
             direction: TextDirection::Ltr,
             max_lines: None,
-            ellipsis: None,
+            wrap: true,
+            overflow: flui_painting::typography::TextOverflow::Visible,
+            max_height: None,
         })
         .expect("readback fixture has valid shaping inputs")
         .to_shaped(None);
@@ -838,7 +840,9 @@ fn changing_frames_register_only_the_faces_they_name(renderer: &crate::headless:
                 line_height: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: flui_painting::typography::TextOverflow::Visible,
+                max_height: None,
             })
             .expect("readback fixture has valid shaping inputs")
             .to_shaped(None),
@@ -891,7 +895,9 @@ fn off_scissor_paragraph_skips_atlas_rasterization() {
             line_height: None,
             direction: TextDirection::Ltr,
             max_lines: None,
-            ellipsis: None,
+            wrap: true,
+            overflow: flui_painting::typography::TextOverflow::Visible,
+            max_height: None,
         })
         .expect("readback fixture has valid shaping inputs")
         .to_shaped(None),

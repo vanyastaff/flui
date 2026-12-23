@@ -28,6 +28,12 @@ pub enum TextLayoutError {
         /// The requested width.
         width: f64,
     },
+    /// The greatest height of the box is negative or not a number.
+    #[error("invalid text height: {height}")]
+    InvalidHeight {
+        /// The requested height.
+        height: f64,
+    },
     /// Spacing cannot be represented by the backend.
     #[error("invalid text spacing: {spacing}")]
     InvalidSpacing {
@@ -69,5 +75,18 @@ pub(crate) fn width(width: f64) -> Result<f32, TextLayoutError> {
         Ok(narrowed)
     } else {
         Err(TextLayoutError::InvalidWidth { width })
+    }
+}
+
+/// The greatest height of a box as the lines are fitted to it; `None` where it is no limit.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a height past `f32` limits nothing, as an infinite one"
+)]
+pub(crate) fn max_height(height: f64) -> Result<Option<f32>, TextLayoutError> {
+    if height >= 0.0 {
+        Ok(Some(height as f32).filter(|height| height.is_finite()))
+    } else {
+        Err(TextLayoutError::InvalidHeight { height })
     }
 }

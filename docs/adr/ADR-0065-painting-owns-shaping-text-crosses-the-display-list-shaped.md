@@ -175,13 +175,12 @@ empty host database receives Roboto and both icon faces:
 **Unasserted:** no test pins this.
 
 Part 2: `a_truncated_paragraph_paints_exactly_the_lines_it_measured`
-(records the measured `Arc`, one line, ellipsis in the text) and
+(records the measured `Arc`, one line, the ellipsis for what is hidden) and
 `a_recolour_paints_what_a_fresh_layout_paints`
-(`crates/flui-painting/tests/text_overflow_unit.rs`);
-that `max_lines: 1` reaches the composited picture as one line through the
-`Text` widget is **Unasserted:** no test pins this (the widget wires
-`max_lines` but not `TextOverflow::Ellipsis`, a gap this ADR names and does
-not close);
+(`crates/flui-painting/tests/text_overflow_unit.rs`); a line limit and an ellipsis
+reach the lines through the `Text` widget in
+`an_ellipsis_keeps_the_lines_its_box_is_high_for`
+(`crates/flui-widgets/tests/text_overflow.rs`);
 the mechanical `the_engine_does_not_shape`
 (`crates/flui-engine/src/tests/paragraph_readback.rs`).
 Flutter's `text_painter_test.dart` maxLines/intrinsics block is

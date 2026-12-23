@@ -156,7 +156,9 @@ is a semantics boundary with explicit child nodes, and its regions publish, in
 reading order, one `Link` node per link (with a `Click` action through the
 route) and one node per stretch of text between links, each bounded by the
 union of its glyph boxes, so nothing is read twice. A stretch that `max_lines`
-or an ellipsis cut has no glyphs and publishes nothing. Link nodes are
+cut publishes nothing. One an ellipsis stands for has the ellipsis for its box, and
+a link with no glyph that is shown, behind an ellipsis or past the edge of a
+paragraph that clips, is read as text in the node it had (ADR-0503 §5). Link nodes are
 focusable, focused while their link holds the primary focus
 (`set_link_focus`), and take a `Focus` action through the route; with a
 visible focus the paragraph paints the `FocusRingStyle` bands just outside
@@ -165,8 +167,9 @@ each of the link's glyph boxes. A link's node is keyed by its route's
 assistive technology keeps its place when links before it come and go; a
 link that encloses another is cut in two by it, and the later part is counted
 in a key space of its own. After each layout that changes it, the paragraph
-tells its `ShownLinksListener` which links have glyphs, so a link `max_lines`
-or an ellipsis cut can stop taking focus; `set_text` asks for a layout when
+tells its `ShownLinksListener` which links have a glyph that is shown, so a link
+`max_lines`, an ellipsis or the edge of the box hides can stop taking focus;
+`set_text` asks for a layout when
 the links change, even where the glyphs do not, since the listener is told by
 a link's place in the text. A link whose children all set their own links covers no text
 (`TextSpan::link_covers_text`): it is no link at all, neither numbered nor
@@ -944,6 +947,28 @@ render-object updates, so reconciliation preserves child state when its anchor c
 This extends FLUI's identity proxy contract. The `harness_subtree_anchor_attach_*` and `harness_subtree_anchor_detach_*` rows of
 `family_layer_links` cover publication lifetime, and the widgets `anchored_box` regression rebuilds the
 real element tree and checks preserved render IDs and child state.
+
+---
+
+### `RenderParagraph` asks its painter at paint whether its text leaves the box
+
+A paragraph whose overflow is not `Visible` clips the selection and the text to its box where
+`TextPainter::overflows` says that some of it is laid out past the size it is painted at (ADR-0503 §1).
+Nothing is kept from the layout for it: a recolour can add a background behind the blanks a line ends
+with, and it repaints without a layout. The clip is one of the canvas, open for the text alone, so the
+focus ring of a link is drawn past the edge as it is elsewhere, and a paragraph that fits records no clip.
+The leaders of a selection's handles stand under a clip layer of the same box: a handle whose end the box
+cuts off is hidden, as one scrolled out of a viewport is. What the clip cuts is not shown to a pointer
+either: a hit, a cursor, the ring, the semantics of a link and `ShownLinksListener` read glyph boxes
+through the same `ShownGlyphs`, which holds the clip.
+
+A selection area asks the paragraph the same way, with the size it is laid out at: `shown_bounds` ranks the
+texts around a press, `shown_position` finds the byte under it, and `shown_caret` is where an end's handle
+hangs and how high its line is. That caret stands at the side of the box, not a rounding past it, while some of
+the character it is beside is shown. **Tests:** `harness/paragraph_overflow.rs`, and in `flui-widgets`
+`a_press_below_a_clipped_text_finds_the_text_there`, `a_handle_past_the_edge_of_a_clipped_text_takes_no_touch`,
+`a_handle_hangs_from_the_shown_part_of_a_clipped_line` and
+`an_area_s_toolbar_stands_over_the_shown_part_of_a_clipped_selection`.
 
 ---
 

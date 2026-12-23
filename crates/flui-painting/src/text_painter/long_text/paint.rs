@@ -151,8 +151,8 @@ impl LongTextPainter {
                     stretches
                         .to_mut()
                         .extend(layout.decorated_stretches(&|site| {
-                            site.text_byte.filter(|byte| range.contains(byte))?;
-                            Drawn::of(*decoration, site.glyph, color)
+                            let drawn = Drawn::of(*decoration, site.glyph, color);
+                            drawn.filter(|_| site.is_in(&range))
                         }));
                 }
                 stretches

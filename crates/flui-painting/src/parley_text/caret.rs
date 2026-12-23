@@ -3,8 +3,9 @@
 //! `ARCHITECTURE.md`, mapping decision 15).
 //!
 //! Every answer is in the painted box's coordinates: cluster edges use
-//! Parley's aligned line offsets and advances, just as painted glyphs do. Only the kept text is reachable: an offset past it, in dropped
-//! lines or in an appended ellipsis, answers its end.
+//! Parley's aligned line offsets and advances, just as painted glyphs do. A caret in the text an
+//! ellipsis stands for sits in the ellipsis. Only the kept text is reachable: an offset past it, in
+//! dropped lines, answers its end.
 
 use std::ops::Range;
 
@@ -12,6 +13,7 @@ use flui_foundation::geometry::{Offset, Rect};
 use parley::layout::BreakReason;
 
 use super::ParagraphLayout;
+use super::shape::Shows;
 use crate::text_boundaries::{grapheme_bounds, graphemes, is_line_break, word_at};
 use crate::typography::{
     LineMetrics, TextAffinity, TextBox, TextCharacter, TextLineBounds, TextLineLayout, TextLineRun,
@@ -84,59 +86,37 @@ impl ParagraphLayout {
             .get_or_init(|| self.place_lines().into_boxed_slice())
     }
 
-    /// Places the kept lines' clusters where paint puts their glyphs.
+    /// Places what the kept lines show where paint puts it: their clusters, and an ellipsis over
+    /// the text it stands for.
     fn place_lines(&self) -> Vec<PlacedLine> {
-        self.layout()
-            .lines()
-            .take(self.kept())
+        self.shown_lines()
             .map(|line| {
-                let metrics = line.metrics();
-                let start = metrics.offset + metrics.inline_min_coord;
-                let mut x = start;
                 let mut clusters = Vec::new();
-                for run in line.runs() {
-                    let rtl = run.is_rtl();
-                    for cluster in run.visual_clusters() {
-                        let left = x;
-                        x += cluster.advance();
-                        let mut range = cluster.text_range();
-                        if range.start < self.kept_text {
-                            let mut placed = Placed {
-                                range: range.clone(),
-                                left,
-                                right: x,
-                                rtl,
-                                hard_break: cluster.is_hard_line_break(),
-                            };
-                            // An appended ellipsis can merge with the last kept
-                            // character into one cluster (e.g., a ligature or
-                            // combining mark). Clamp the cluster to `kept_text`
-                            // so queries never expose bytes past the kept text.
-                            if range.end > self.kept_text {
-                                let edge = placed.x_at(self.kept_text);
-                                range.end = self.kept_text;
-                                if rtl {
-                                    placed.left = edge;
-                                } else {
-                                    placed.right = edge;
-                                }
-                                placed.range = range;
-                                placed.hard_break = false;
-                            }
-                            clusters.push(placed);
+                for piece in line.pieces() {
+                    let (range, hard_break) = match piece.shows {
+                        Shows::Cluster(cluster) => {
+                            (cluster.text_range(), cluster.is_hard_line_break())
                         }
+                        Shows::Ellipsis(hidden) => (hidden.clone(), false),
+                    };
+                    if range.start < self.kept_text {
+                        clusters.push(Placed {
+                            range,
+                            left: piece.left,
+                            right: piece.right,
+                            rtl: piece.rtl,
+                            hard_break,
+                        });
                     }
                 }
                 let logical_order = clusters
                     .windows(2)
                     .all(|pair| pair[0].range.end <= pair[1].range.start);
-                let range = line.text_range();
-                let end = range.end.min(self.kept_text);
-                let text = range.start.min(end)..end;
+                let text = line.text_range(self.kept_text);
                 PlacedLine {
-                    top: metrics.block_min_coord,
-                    bottom: metrics.block_max_coord,
-                    start,
+                    top: line.top,
+                    bottom: line.bottom,
+                    start: line.start,
                     text_start: text.start,
                     text_end: text.start
                         + self.shaping.text[text]
@@ -517,40 +497,39 @@ impl ParagraphLayout {
     /// which `end_including_newline` keeps. A layout with no line reports one
     /// line box of the paragraph's line height.
     pub(crate) fn line_metrics(&self) -> Vec<LineMetrics> {
+        let whole = self.shaping.text.len();
         let mut metrics: Vec<LineMetrics> = self
-            .layout()
-            .lines()
-            .take(self.kept())
+            .shown_lines()
             .enumerate()
-            .map(|(number, line)| {
-                let m = line.metrics();
+            .map(|(number, shown)| {
                 let hang = if self.shaping.layout.is_rtl() {
-                    m.hanging_advance
+                    shown.hang
                 } else {
                     0.0
                 };
-                let range = line.text_range();
-                let with_newline = range.end.min(self.kept_text);
-                let start = range.start.min(with_newline);
-                let text = &self.shaping.text[start..with_newline];
+                let (range, own_end) = (
+                    shown.text_range(self.kept_text),
+                    shown.line.text_range().end,
+                );
+                let text = &self.shaping.text[range.clone()];
                 let without_newline = text.trim_end_matches(is_line_break);
-                let end_index = start + without_newline.len();
-                let visible_end = start + without_newline.trim_end().len();
-                let ends_paragraph = !self.ellipsized && range.end >= self.shaping.text.len();
+                // An ellipsis that stands for the lines below goes on with the text.
+                let goes_on = range.end > own_end;
+                let ends = shown.line.break_reason() == BreakReason::Explicit || own_end >= whole;
                 LineMetrics::new(
-                    line.break_reason() == BreakReason::Explicit || ends_paragraph,
-                    f64::from(m.baseline - m.block_min_coord),
-                    f64::from(m.block_max_coord - m.baseline),
-                    f64::from(m.baseline - m.block_min_coord),
-                    f64::from(m.block_max_coord - m.block_min_coord),
-                    f64::from(Self::visible_line_width(&line)),
-                    f64::from(m.offset + m.inline_min_coord + hang),
-                    f64::from(m.baseline),
+                    ends && !goes_on,
+                    f64::from(shown.baseline - shown.top),
+                    f64::from(shown.bottom - shown.baseline),
+                    f64::from(shown.baseline - shown.top),
+                    f64::from(shown.bottom - shown.top),
+                    f64::from(shown.width),
+                    f64::from(shown.start + hang),
+                    f64::from(shown.baseline),
                     number,
-                    start,
-                    end_index,
-                    visible_end,
-                    with_newline,
+                    range.start,
+                    range.start + without_newline.len(),
+                    range.start + without_newline.trim_end().len(),
+                    range.end,
                 )
             })
             .collect();
@@ -589,7 +568,7 @@ mod tests {
 
     use crate::parley_text::ParagraphSpec;
     use crate::text_layout::{FontCollection, TextContext};
-    use crate::typography::TextStyle;
+    use crate::typography::{TextOverflow, TextStyle};
     use flui_foundation::TextDirection;
 
     use crate::text_boundaries::word_segments;
@@ -625,7 +604,9 @@ mod tests {
                     line_height: None,
                     direction: TextDirection::Ltr,
                     max_lines: None,
-                    ellipsis: None,
+                    wrap: true,
+                    overflow: TextOverflow::Visible,
+                    max_height: None,
                 })
                 .expect("valid fixture shapes");
             let mut marked = BTreeSet::new();

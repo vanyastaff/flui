@@ -7,7 +7,7 @@ use std::sync::Arc;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Offset;
 use flui_painting::typography::{
-    FontFeature, FontVariation, OpenTypeTag, TextPosition, TextSpan, TextStyle,
+    FontFeature, FontVariation, OpenTypeTag, TextOverflow, TextPosition, TextSpan, TextStyle,
 };
 use flui_painting::{Canvas, DrawOp, FontCollection, ShapedParagraph, TextContext, TextPainter};
 
@@ -311,7 +311,9 @@ pub(crate) fn text_weight_adjustment_shapes_once_and_restores_authored_weights()
             line_height: None,
             direction: TextDirection::Ltr,
             max_lines: None,
-            ellipsis: None,
+            wrap: true,
+            overflow: TextOverflow::Visible,
+            max_height: None,
         })
         .expect("valid fixture shapes");
     assert_eq!(
@@ -324,31 +326,27 @@ pub(crate) fn text_weight_adjustment_shapes_once_and_restores_authored_weights()
         variation_coords(vec![FontVariation::new(OpenTypeTag::new(*b"wght"), 337.0)]),
         "a color-only span resolves the default authored axis before adjustment"
     );
-    let ellipsis_style = TextStyle::default()
+    let regular = TextStyle::default()
         .with_font_family("FLUI Probe Variable")
         .with_font_weight(FontWeight::W400);
     let mut truncated = TextPainter::new()
-        .with_text(TextSpan::styled("AA\nAA", ellipsis_style.clone()))
+        .with_text(TextSpan::styled("AA\nAA", regular.clone()))
         .with_text_direction(TextDirection::Ltr)
-        .with_max_lines(Some(1))
-        .with_ellipsis(Some("A".to_owned()));
+        .with_max_lines(Some(1));
     truncated.set_font_weight_adjustment(237);
     let mut reference = TextPainter::new()
         .with_text(TextSpan::styled(
             "AA\nAA",
-            ellipsis_style
-                .with_font_variation(FontVariation::new(OpenTypeTag::new(*b"wght"), 637.0)),
+            regular.with_font_variation(FontVariation::new(OpenTypeTag::new(*b"wght"), 637.0)),
         ))
         .with_text_direction(TextDirection::Ltr)
-        .with_max_lines(Some(1))
-        .with_ellipsis(Some("A".to_owned()));
+        .with_max_lines(Some(1));
     truncated
         .layout(&mut TextContext::new(&fonts), 0.0, 100.0)
         .expect("valid fixture lays out");
     reference
         .layout(&mut TextContext::new(&fonts), 0.0, 100.0)
         .expect("valid fixture lays out");
-    assert_eq!(painted_style_paragraph(&truncated).text(), "AAA");
     assert_eq!(coords(&truncated), coords(&reference));
     assert_eq!(truncated.size(), reference.size());
     let boxes = |painter: &TextPainter| {
@@ -594,95 +592,6 @@ pub(crate) fn a_truncated_layout_caches_the_authored_intrinsic_widths() {
         "laid out at {min} under one line, the cached widths are {cached:?}, not ({min}, {max})"
     );
 }
-/// When the ellipsis is wider than the text's narrowest run, skipping
-/// truncation must not under-report min intrinsic below the ellipsis
-/// (Codex review on #1089).
-pub(crate) fn wide_ellipsis_floors_min_intrinsic_width() {
-    let ellipsis = "………";
-    let text_only = TextPainter::new()
-        .with_text(TextSpan::new("i i"))
-        .with_text_direction(TextDirection::Ltr);
-    let ellipsis_only = TextPainter::new()
-        .with_text(TextSpan::new(ellipsis))
-        .with_text_direction(TextDirection::Ltr);
-    let truncated = TextPainter::new()
-        .with_text(TextSpan::new("i i"))
-        .with_text_direction(TextDirection::Ltr)
-        .with_max_lines(Some(1))
-        .with_ellipsis(Some(ellipsis.to_string()));
-
-    let text_min = text_only
-        .min_intrinsic_width(&mut text_ctx())
-        .expect("valid fixture measures");
-    let ellipsis_width = ellipsis_only
-        .max_intrinsic_width(&mut text_ctx())
-        .expect("valid fixture measures");
-    let floored = truncated
-        .min_intrinsic_width(&mut text_ctx())
-        .expect("valid fixture measures");
-
-    assert!(
-        ellipsis_width > text_min + 0.01,
-        "precondition: ellipsis {ellipsis_width} must exceed text min {text_min}"
-    );
-    assert!(
-        floored + 0.01 >= ellipsis_width,
-        "min intrinsic {floored} must not under-report below ellipsis {ellipsis_width}"
-    );
-
-    // Cached path after layout must keep the same floor.
-    let mut laid_out = TextPainter::new()
-        .with_text(TextSpan::new("i i"))
-        .with_text_direction(TextDirection::Ltr)
-        .with_max_lines(Some(1))
-        .with_ellipsis(Some(ellipsis.to_string()));
-    laid_out
-        .layout(&mut text_ctx(), 0.0, 200.0)
-        .expect("valid fixture lays out");
-    assert!(
-        (laid_out
-            .min_intrinsic_width(&mut text_ctx())
-            .expect("valid fixture measures")
-            - floored)
-            .abs()
-            < 0.01,
-        "cached min must keep the ellipsis floor"
-    );
-}
-
-/// The ellipsis floor is shaped in the style truncation paints the ellipsis
-/// in, the first run's, not the root's: a 10 px empty root holding a 100 px
-/// `"i i"` under one line lays out, at its own min intrinsic width, no wider
-/// than that width. Fails if the floor is shaped in the root's 10 px, which
-/// leaves a 100 px ellipsis-only line overflowing it.
-pub(crate) fn a_rich_span_ellipsis_floors_min_intrinsic_width() {
-    use flui_painting::typography::TextStyle;
-
-    let size = |size: f64| TextStyle {
-        font_size: Some(size),
-        ..TextStyle::default()
-    };
-    let mut painter = TextPainter::new()
-        .with_text(
-            TextSpan::styled("", size(10.0)).with_child(TextSpan::styled("i i", size(100.0))),
-        )
-        .with_text_direction(TextDirection::Ltr)
-        .with_max_lines(Some(1))
-        .with_ellipsis(Some("…".to_owned()));
-
-    let min = painter
-        .min_intrinsic_width(&mut text_ctx())
-        .expect("valid fixture measures");
-    painter
-        .layout(&mut text_ctx(), 0.0, min)
-        .expect("valid fixture lays out");
-    let painted = painter.width();
-    assert!(
-        painted <= min + 0.01,
-        "laid out at its min intrinsic width {min}, the paragraph is {painted} wide"
-    );
-}
-
 /// An empty paragraph measures the line box and baseline a line of text in
 /// the same style measures, so an empty `Text` in a baseline-aligned row
 /// sits on its neighbours' baseline (painting mapping decision 15). Every
@@ -839,7 +748,9 @@ pub(crate) mod parley_measurement {
                 line_height: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: flui_painting::typography::TextOverflow::Visible,
+                max_height: None,
             })
             .expect("valid fixture shapes")
             .metrics();
@@ -896,7 +807,9 @@ pub(crate) mod parley_measurement {
                     line_height: None,
                     direction: TextDirection::Ltr,
                     max_lines: None,
-                    ellipsis: None,
+                    wrap: true,
+                    overflow: flui_painting::typography::TextOverflow::Visible,
+                    max_height: None,
                 })
                 .expect("valid fixture shapes")
                 .metrics();
@@ -1131,7 +1044,7 @@ fn an_exact_dry_measure_finds_its_answers_without_a_heap_list() {
     use flui_foundation::testing::heap::HeapCounts;
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest, TextSizingIntent};
     use flui_painting::typography::TextStyle;
-    use flui_painting::{TextMeasurement, TextSizing};
+    use flui_painting::{TextConstraints, TextMeasurement, TextSizing};
 
     let request = TextSizeRequest {
         size: TextSize::try_new(14.0).expect("authored size"),
@@ -1152,7 +1065,7 @@ fn an_exact_dry_measure_finds_its_answers_without_a_heap_list() {
         let mut context = TextContext::new(&fonts);
         let mut measure = || {
             TextMeasurement::new(&mut context, &sizing)
-                .dry_size(&painter, 0.0, 400.0)
+                .dry_size(&painter, TextConstraints::of_width(0.0, 400.0))
                 .expect("answered paragraph measures")
         };
         // The first measure shapes; the second keeps the shape warm.

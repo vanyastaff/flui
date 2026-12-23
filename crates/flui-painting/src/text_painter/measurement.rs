@@ -4,9 +4,12 @@ use flui_foundation::geometry::Size;
 use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest, TextSizingIntent};
 use smallvec::SmallVec;
 
-use super::measure::{LineOverflow, ResolvedText, collect_authored_spans, shaping_widths};
+use super::constraints::ShapedBox;
+use super::measure::{ResolvedText, collect_authored_spans};
 use super::sizing::{INLINE_REQUESTS, Policy};
-use super::{DEFAULT_FONT_SIZE, TextBaseline, TextMeasurementError, TextPainter, TextSizing};
+use super::{
+    DEFAULT_FONT_SIZE, TextBaseline, TextConstraints, TextMeasurementError, TextPainter, TextSizing,
+};
 use crate::{TextContext, TextLayoutError};
 
 /// One borrowed shaping context and an explicitly selected numeric authority.
@@ -31,12 +34,11 @@ impl<'a> TextMeasurement<'a> {
     pub fn layout(
         &mut self,
         painter: &mut TextPainter,
-        min_width: f64,
-        max_width: f64,
+        constraints: TextConstraints,
     ) -> Result<(), TextMeasurementError> {
         self.context.note_lent();
-        let shape_widths = match shaping_widths(min_width, max_width) {
-            Ok(widths) => widths,
+        let shaped = match constraints.shaped() {
+            Ok(shaped) => shaped,
             Err(error) => {
                 painter.mark_needs_layout();
                 return Err(error.into());
@@ -48,12 +50,9 @@ impl<'a> TextMeasurement<'a> {
             && cache.fonts.matches(&fonts)
             && cache.sizing.matches(&sizing)
         {
-            let same = |was: f64, is: f64| was == is || (was - is).abs() < f64::EPSILON;
             // Every setter that changes what is shaped drops the current
-            // layout, so only the widths can have changed here.
-            if (same(cache.min_width, min_width) && same(cache.max_width, max_width))
-                || cache.move_to_widths((min_width, max_width), shape_widths)
-            {
+            // layout, so only the box can have changed here.
+            if cache.constraints.is_same(&constraints) || cache.move_to_box(constraints, shaped) {
                 sizing.retain_resolved(&cache.answers);
                 return Ok(());
             }
@@ -67,14 +66,7 @@ impl<'a> TextMeasurement<'a> {
             .text_direction
             .ok_or(TextLayoutError::TextDirectionNotSet)?;
         let resolved = prepare(text, &sizing, self.context.spare_spans())?;
-        painter.commit_layout(
-            self.context,
-            resolved,
-            min_width,
-            max_width,
-            shape_widths,
-            sizing,
-        )?;
+        painter.commit_layout(self.context, resolved, constraints, shaped, sizing)?;
         Ok(())
     }
 
@@ -87,7 +79,7 @@ impl<'a> TextMeasurement<'a> {
             && cache.sizing.matches(&sizing)
         {
             sizing.retain_resolved(&cache.answers);
-            return Ok((cache.min_intrinsic_width, cache.max_intrinsic_width));
+            return Ok(cache.layout.content_widths());
         }
         let Some(text) = painter.text.as_ref() else {
             return Ok((0.0, 0.0));
@@ -98,7 +90,7 @@ impl<'a> TextMeasurement<'a> {
         Ok(widths)
     }
 
-    /// Widest unbreakable content, including a configured ellipsis floor.
+    /// Widest unbreakable content, or the ellipsis where one may be shown and is wider.
     pub fn min_intrinsic_width(
         &mut self,
         painter: &TextPainter,
@@ -106,7 +98,7 @@ impl<'a> TextMeasurement<'a> {
         Ok(self.widths(painter)?.0)
     }
 
-    /// Unwrapped content width, including a configured ellipsis floor.
+    /// Unwrapped content width.
     pub fn max_intrinsic_width(
         &mut self,
         painter: &TextPainter,
@@ -117,28 +109,24 @@ impl<'a> TextMeasurement<'a> {
     fn metrics(
         &mut self,
         painter: &TextPainter,
-        min_width: f64,
-        max_width: f64,
+        constraints: TextConstraints,
     ) -> Result<Option<super::LayoutMetrics>, TextMeasurementError> {
         self.context.note_lent();
         let Some(text) = painter.text.as_ref() else {
             return Ok(None);
         };
-        crate::text_layout::error::width(min_width)?;
+        let shaped = ShapedBox {
+            // The box is no wider than its lines ask for, and then as wide as it must be.
+            min_width: 0.0,
+            ..constraints.shaped()?
+        };
         let sizing = self.effective_sizing(painter);
         let resolved = prepare(text, &sizing, self.context.spare_spans())?;
-        let (shape_min, shape_max) = shaping_widths(0.0, max_width)?;
-        let layout = painter.parley_paragraph(
-            self.context,
-            &resolved,
-            shape_min,
-            shape_max,
-            LineOverflow::Enforce,
-        )?;
+        let layout = painter.parley_paragraph(self.context, &resolved, shaped)?;
         self.context.keep_spans(resolved.spans);
         Ok(Some(TextPainter::metrics_from(
             &layout.metrics(),
-            min_width,
+            constraints.min_width,
         )))
     }
 
@@ -149,7 +137,7 @@ impl<'a> TextMeasurement<'a> {
         width: f64,
     ) -> Result<f64, TextMeasurementError> {
         Ok(self
-            .metrics(painter, 0.0, width)?
+            .metrics(painter, TextConstraints::of_width(0.0, width))?
             .map_or(0.0, |m| m.size.height))
     }
 
@@ -157,11 +145,10 @@ impl<'a> TextMeasurement<'a> {
     pub fn dry_size(
         &mut self,
         painter: &TextPainter,
-        min_width: f64,
-        max_width: f64,
+        constraints: TextConstraints,
     ) -> Result<Size<f64>, TextMeasurementError> {
         Ok(self
-            .metrics(painter, min_width, max_width)?
+            .metrics(painter, constraints)?
             .map_or(Size::ZERO, |m| m.size))
     }
 
@@ -169,16 +156,13 @@ impl<'a> TextMeasurement<'a> {
     pub fn dry_baseline(
         &mut self,
         painter: &TextPainter,
-        min_width: f64,
-        max_width: f64,
+        constraints: TextConstraints,
         baseline: TextBaseline,
     ) -> Result<Option<f64>, TextMeasurementError> {
-        Ok(self
-            .metrics(painter, min_width, max_width)?
-            .map(|m| match baseline {
-                TextBaseline::Alphabetic => m.alphabetic_baseline,
-                TextBaseline::Ideographic => m.ideographic_baseline,
-            }))
+        Ok(self.metrics(painter, constraints)?.map(|m| match baseline {
+            TextBaseline::Alphabetic => m.alphabetic_baseline,
+            TextBaseline::Ideographic => m.ideographic_baseline,
+        }))
     }
 }
 

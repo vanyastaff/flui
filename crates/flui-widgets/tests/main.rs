@@ -343,6 +343,8 @@ mod text;
 mod text_field;
 #[path = "text_field_widget.rs"]
 mod text_field_widget;
+#[path = "text_overflow.rs"]
+mod text_overflow;
 #[path = "text_store_kit.rs"]
 mod text_store_kit;
 #[path = "toolbar_items.rs"]

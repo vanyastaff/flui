@@ -4,7 +4,7 @@
   (`TextStyle::background_color`) now paint. They were accepted and interpolated but never reached
   the display list. A shadow is drawn as the casting span's glyphs, offset, filled with the shadow
   colour and blurred by its radius. A colour emoji casts a silhouette. A background fills each line
-  box of its span, under an ellipsis too
+  box of its span
   ([ADR-0309](/docs/adr/ADR-0309-every-text-paint-attribute-crosses-the-display-list.md)).
 - **`flui-widgets`**: `IconThemeData::shadows` paints under the icon glyph, and
   `IconThemeData::opacity` scales the icon colour's alpha. Both were ignored before.

@@ -312,44 +312,6 @@ pub(crate) fn trailing_whitespace_and_breaks_are_not_decorated() {
     );
 }
 
-/// An ellipsis takes the decoration of the span it follows.
-pub(crate) fn an_ellipsis_takes_its_spans_decoration() {
-    let fonts = FontCollection::new();
-    let text = TextSpan::styled("", style())
-        .with_child(TextSpan::new("Plain "))
-        .with_child(TextSpan::styled(
-            "words that wrap onto more lines than one",
-            decorated(TextDecoration::UNDERLINE),
-        ));
-    let painter = laid_out(
-        &fonts,
-        TextPainter::new()
-            .with_text(text)
-            .with_max_lines(Some(1))
-            .with_ellipsis(Some("\u{2026}".to_owned())),
-        700.0,
-    );
-    assert!(painter.did_exceed_max_lines(), "the fixture is ellipsized");
-    let list = record(&painter, Offset::ZERO);
-    let ellipsis = text_paragraph(&list)
-        .runs()
-        .flat_map(|run| run.glyphs().iter().map(|glyph| f64::from(glyph.x)))
-        .fold(f64::NEG_INFINITY, f64::max);
-    let lines = bars(&list);
-    assert_eq!(lines.len(), 1, "one underline: {lines:?}");
-    assert!(
-        lines[0].right() > ellipsis + 1.0,
-        "the underline runs under the ellipsis: ends at {}, ellipsis at {ellipsis}",
-        lines[0].right()
-    );
-    let plain = extent(&painter, 0, 5);
-    assert!(
-        lines[0].left() >= plain.1 - 1e-3,
-        "the undecorated span stays bare: {:?}, \"Plain\" {plain:?}",
-        lines[0]
-    );
-}
-
 /// Adding, changing or clearing a decoration keeps the measured layout: the
 /// painter repaints without laying out, and the new paint shows.
 pub(crate) fn a_decoration_only_change_repaints_without_relayout() {

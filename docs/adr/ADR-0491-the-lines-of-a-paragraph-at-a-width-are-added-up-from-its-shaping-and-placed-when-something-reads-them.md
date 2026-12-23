@@ -5,6 +5,8 @@
 - **Supersedes:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)
   §1's clause that one Parley layout answers a paragraph's size: the size at a new width comes from sums
   over its shaping, and a layout holds its lines once something reads where they stand
+- **Superseded-by:** [ADR-0503](ADR-0503-a-text-that-does-not-fit-hides-a-range-of-its-line-and-an-ellipsis-stands-in-its-place.md)
+  for §2's clause that a paragraph an ellipsis cuts at the new width is shaped again
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md)
   (what is painted is what was measured),
   [ADR-0114](ADR-0114-paragraph-allocation-line-alignment.md) (lines align in the allocated box),

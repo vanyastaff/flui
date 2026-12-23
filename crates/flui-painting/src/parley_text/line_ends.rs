@@ -29,8 +29,6 @@
 //!
 //! Parley's breaker is asked there.
 
-use std::sync::OnceLock;
-
 use icu_segmenter::options::{LineBreakOptions, LineBreakStrictness, LineBreakWordOption};
 use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
 use parley::layout::{
@@ -39,7 +37,8 @@ use parley::layout::{
 use parley::{GlyphRun, Layout};
 use smallvec::SmallVec;
 
-use super::shape::{InkBox, SpanBrush};
+use super::cut::{Unit, units_of};
+use super::shape::{SpanBrush, longest_line};
 use super::stable_widths::{StableWidths, is_wrapped};
 use crate::text_boundaries::is_line_break;
 
@@ -72,7 +71,7 @@ fn needs_a_dictionary(c: char) -> bool {
 
 /// Whether `c` hangs past the end of a line it ends, a hard break included
 /// (`whitespace_hangs` in Parley, for whitespace that is preserved and wraps).
-fn hangs(c: char) -> bool {
+pub(super) fn hangs(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\u{3000}') || is_line_break(c)
 }
 
@@ -104,7 +103,7 @@ fn step(cluster: &Cluster<'_, SpanBrush>, bytes: usize) -> Option<f32> {
 
 /// The clusters of `line` in the order of its text: its runs come in visual order,
 /// a run's clusters in the text's.
-fn in_text_order<'l>(
+pub(super) fn in_text_order<'l>(
     line: &Line<'l, SpanBrush>,
 ) -> impl Iterator<Item = Cluster<'l, SpanBrush>> + use<'l> {
     let mut runs: SmallVec<[_; 4]> = line.runs().collect();
@@ -264,13 +263,14 @@ pub(super) struct LineEnds {
     ends: Box<[End]>,
     /// By how much each cluster moves the pen; none moves it back.
     steps: Box<[f32]>,
-    overhang: OnceLock<Option<InkBox>>,
+    /// The units an ellipsis may hide some of; empty where none may.
+    units: Box<[Unit]>,
 }
 
-/// What the lines of a paragraph at one width measure.
+/// What the lines a paragraph keeps at one width measure.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Lines {
-    /// How many lines the text breaks into.
+    /// How many lines the text breaks into, or more than are kept where some are left out.
     pub(super) total: usize,
     /// How many of them are kept.
     pub(super) kept: usize,
@@ -280,8 +280,51 @@ pub(super) struct Lines {
     pub(super) hang: f32,
     /// Where the text of the last kept one ends.
     pub(super) text_end: usize,
-    /// The widths that break the same ones.
-    pub(super) stable: StableWidths,
+    /// The narrowest box that breaks the same ones,
+    pub(super) fits: f32,
+    /// and the narrowest wider one that does not.
+    pub(super) longer: f32,
+}
+
+impl Lines {
+    /// No line yet.
+    pub(super) const NONE: Self = Self {
+        total: 0,
+        kept: 0,
+        reach: 0.0,
+        hang: 0.0,
+        text_end: 0,
+        fits: 0.0,
+        longer: f32::INFINITY,
+    };
+
+    /// Adds `line`, one of a box `width` wide.
+    fn add(&mut self, line: &CountedLine, width: f32, kept: bool) {
+        let needs = if line.ends_hard() {
+            line.whole
+        } else {
+            line.shown
+        };
+        self.fits = self.fits.max(needs);
+        self.longer = self.longer.min(line.longer);
+        self.total += 1;
+        if kept {
+            self.kept += 1;
+            self.text_end = line.end.bytes as usize;
+            self.reach = self.reach.max(needs.min(width));
+            self.hang = self.hang.max(line.whole - line.shown);
+        }
+    }
+
+    /// The widths that break the same ones as the box `width` wide they were found in.
+    pub(super) fn stable(&self, width: f32) -> StableWidths {
+        // In a narrower box the spaces that end the text would hang.
+        if self.fits <= width {
+            StableWidths::around(width, self.fits, self.longer.next_down())
+        } else {
+            StableWidths::only(width)
+        }
+    }
 }
 
 /// One line of a paragraph.
@@ -308,7 +351,8 @@ impl LineEnds {
     /// end. `None` where sums do not tell the lines: a cluster moves the pen back or
     /// by a sum of its own, a line may end inside one or where a dictionary says, the
     /// runs give lines boxes of several heights, or a word changes at a line's edge.
-    pub(super) fn read(mut layout: Layout<SpanBrush>, text: &str) -> Option<Self> {
+    /// With `cut` it holds the units an ellipsis may hide too.
+    pub(super) fn read(mut layout: Layout<SpanBrush>, text: &str, cut: bool) -> Option<Self> {
         if text.chars().any(needs_a_dictionary) {
             return None;
         }
@@ -316,7 +360,14 @@ impl LineEnds {
             // An edge inside the text has the clusters beside it shaped anew.
             layout.break_all_lines(None);
         }
-        let ends = Self::of(&layout, text)?;
+        let mut ends = Self::of(&layout, text)?;
+        if cut {
+            let mut units = Vec::with_capacity(ends.steps.len());
+            for line in layout.lines() {
+                units_of(&line, text, &mut units);
+            }
+            ends.units = units.into_boxed_slice();
+        }
         ends.stand_alone(&mut layout).then_some(ends)
     }
 
@@ -374,7 +425,7 @@ impl LineEnds {
         Some(Self {
             ends: ends.into_boxed_slice(),
             steps: steps.into_boxed_slice(),
-            overhang: OnceLock::new(),
+            units: Box::default(),
         })
     }
 
@@ -421,56 +472,49 @@ impl LineEnds {
     /// An estimate of the bytes the table of `text` holds: a step for each
     /// character, and a place for the end and for each character a line may end
     /// beside: one that is part of no word, and one from the first ideograph on
-    /// (U+2E80), between any two of which it may.
-    pub(super) fn bytes_for(text: &str) -> usize {
+    /// (U+2E80), between any two of which it may. With `cut`, a unit for each character too.
+    pub(super) fn bytes_for(text: &str, cut: bool) -> usize {
         let (characters, places) = text.chars().fold((0, 1), |(characters, places), c| {
             let place = !c.is_alphanumeric() || c >= '\u{2e80}';
             (characters + 1, places + usize::from(place))
         });
-        size_of::<Self>() + characters * size_of::<f32>() + places * size_of::<End>()
-    }
-
-    /// How far around its pen any glyph of the shaping inks, as `read` finds it the
-    /// first time; `None` when a face gives no bounds.
-    pub(super) fn overhang(&self, read: impl FnOnce() -> Option<InkBox>) -> Option<InkBox> {
-        *self.overhang.get_or_init(read)
+        let units = if cut {
+            characters * size_of::<Unit>()
+        } else {
+            0
+        };
+        size_of::<Self>() + characters * size_of::<f32>() + units + places * size_of::<End>()
     }
 
     /// The lines in a box `width` wide, or `None` where sums do not tell them;
     /// the first `limit` are kept.
     pub(super) fn lines_at(&self, width: f32, limit: usize) -> Option<Lines> {
-        let mut lines = Lines {
-            total: 0,
-            kept: 0,
-            reach: 0.0,
-            hang: 0.0,
-            text_end: 0,
-            stable: StableWidths::only(width),
-        };
-        // The widest line, and the narrowest that one word more would make.
-        let (mut fits, mut longer) = (0.0_f32, f32::INFINITY);
+        let mut lines = Lines::NONE;
         for line in self.lines(width) {
-            let line = line?;
-            let needs = if line.ends_hard() {
-                line.whole
-            } else {
-                line.shown
-            };
-            fits = fits.max(needs);
-            longer = longer.min(line.longer);
-            lines.total += 1;
-            if lines.total <= limit {
-                lines.kept += 1;
-                lines.text_end = line.end.bytes as usize;
-                lines.reach = lines.reach.max(needs.min(width));
-                lines.hang = lines.hang.max(line.whole - line.shown);
-            }
-        }
-        // In a narrower box the spaces that end the text would hang.
-        if fits <= width {
-            lines.stable = StableWidths::around(width, fits, longer.next_down());
+            lines.add(&line?, width, lines.total < limit);
         }
         Some(lines)
+    }
+
+    /// The first `above` lines in a box `width` wide, all of them kept, and the
+    /// units of the text after them; `None` in its place where they are all the
+    /// lines the text has.
+    pub(super) fn lines_above(&self, width: f32, above: usize) -> Option<(Lines, Option<&[Unit]>)> {
+        let mut lines = Lines::NONE;
+        let (mut start, mut next) = (0, 0);
+        while lines.total < above && next < self.ends.len() {
+            let (line, words) = self.line_from(start, &self.ends[next..], width)?;
+            lines.add(&line, width, true);
+            next += words;
+            start = line.end.clusters as usize;
+        }
+        let rest = (next < self.ends.len()).then(|| {
+            let after = self
+                .units
+                .partition_point(|unit| unit.start() < lines.text_end);
+            &self.units[after..]
+        });
+        Some((lines, rest))
     }
 
     /// The lines in a box `width` wide, from the first; the last is `None` where
@@ -530,10 +574,12 @@ impl LineEnds {
     }
 
     /// Breaks `layout`, a layout of the same shaping, into the lines found in a
-    /// box `width` wide, placed as `aligned` says: how, and by how wide a box.
+    /// box `width` wide, but for those after the first `above`, which end at hard breaks
+    /// alone; placed as `aligned` says: how, and by how wide a box.
     pub(super) fn place(
         &self,
         width: f32,
+        above: usize,
         layout: &mut Layout<SpanBrush>,
         aligned: Option<(Alignment, f32)>,
     ) {
@@ -542,9 +588,11 @@ impl LineEnds {
             layout.set_alignment(alignment, AlignmentOptions::default());
         }
         let mut breaker = layout.break_lines();
-        breaker.state_mut().set_layout_max_advance(width);
+        breaker
+            .state_mut()
+            .set_layout_max_advance(longest_line(width, above));
         let mut placed = 0;
-        for CountedLine { end, .. } in self.lines(width).flatten() {
+        for CountedLine { end, .. } in self.lines(width).flatten().take(above) {
             breaker.state_mut().set_line_max_advance(width);
             if end.last == Last::Break {
                 // Breaking by length does not hang the spaces before the end.
@@ -556,6 +604,14 @@ impl LineEnds {
                 breaker.set_prior_line_width(box_width);
             }
             placed = end.characters;
+        }
+        if above != usize::MAX {
+            breaker.state_mut().set_line_max_advance(f32::MAX);
+            while breaker.break_next().is_some() {
+                if let Some((_, box_width)) = aligned {
+                    breaker.set_prior_line_width(box_width);
+                }
+            }
         }
         breaker.finish();
     }

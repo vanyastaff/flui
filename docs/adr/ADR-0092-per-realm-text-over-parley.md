@@ -1014,7 +1014,8 @@ The gate 1 prototype exists on `spike/parley_atlas` (not merged). Everything bel
   `mixed_bidi_boxes_carry_their_run_direction`,
   `a_trailing_newline_puts_the_caret_on_the_empty_line`, `crlf_is_one_break_for_carets`,
   `multi_line_selection_boxes_follow_their_line`, `carets_sit_on_the_painted_glyphs`,
-  `a_soft_wrap_caret_follows_its_affinity` and `truncated_carets_stay_in_kept_lines`;
+  and `a_soft_wrap_caret_follows_its_affinity`; `the_ellipsis_is_the_place_of_the_hidden_text`
+  (`text_overflow_contract`);
   `word_boundaries_agree_with_the_layouts_clusters` (`crates/flui-painting/src/parley_text/caret.rs`);
   the readback row `selection_highlights_the_second_line` of `parley_runs_read_back`; the
   registration rows `a_registration_reaches_the_collection` and `bytes_with_no_family_are_refused` of

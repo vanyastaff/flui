@@ -1,6 +1,6 @@
 use flui::foundation::TextDirection;
 use flui::painting::typography::{
-    FontStyle, FontWeight, TextAlign, TextDecoration, TextSpan, TextStyle,
+    FontStyle, FontWeight, TextAlign, TextDecoration, TextOverflow, TextSpan, TextStyle,
 };
 use flui::prelude::*;
 
@@ -47,6 +47,16 @@ pub(super) const ALIGNS: [(&str, TextAlign); 6] = [
     ("TextAlign::Right", TextAlign::Right),
     ("TextAlign::Center", TextAlign::Center),
     ("TextAlign::Justify", TextAlign::Justify),
+];
+
+/// Every way to treat what a box cannot show; what `Visible` lets past its cell covers nothing
+/// where it comes last.
+const OVERFLOWS: [(&str, TextOverflow); 5] = [
+    ("TextOverflow::Clip", TextOverflow::Clip),
+    ("TextOverflow::Ellipsis", TextOverflow::Ellipsis),
+    ("TextOverflow::StartEllipsis", TextOverflow::StartEllipsis),
+    ("TextOverflow::MiddleEllipsis", TextOverflow::MiddleEllipsis),
+    ("TextOverflow::Visible", TextOverflow::Visible),
 ];
 
 /// A text that counts the times its link opens.
@@ -128,6 +138,31 @@ pub(super) const PAGE: Page = Page {
                     240.0,
                     &[(".max_lines(1)", 1), (".max_lines(2)", 2)],
                     |lines| Text::new(PARAGRAPH).max_lines(lines).boxed(),
+                )
+            },
+        },
+        Story {
+            name: "A line with no room, under each overflow",
+            build: || {
+                stage::cases(240.0, &OVERFLOWS, |overflow| {
+                    Text::new(PARAGRAPH).wrap(false).overflow(overflow).boxed()
+                })
+            },
+        },
+        Story {
+            name: "As many lines as a box 48 high holds",
+            build: || {
+                stage::cases(
+                    160.0,
+                    &[
+                        ("TextOverflow::Clip", TextOverflow::Clip),
+                        ("TextOverflow::Ellipsis", TextOverflow::Ellipsis),
+                    ],
+                    |overflow| {
+                        SizedBox::height(48.0)
+                            .child(Text::new(PARAGRAPH).overflow(overflow))
+                            .boxed()
+                    },
                 )
             },
         },

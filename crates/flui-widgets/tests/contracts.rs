@@ -842,6 +842,7 @@ fn selection_area_text_runs() {
             ("selection_area::an_edited_text_keeps_its_highlight_current", crate::selection_area::an_edited_text_keeps_its_highlight_current),
             ("selection_area::sort_keys_order_the_reported_text", crate::selection_area::sort_keys_order_the_reported_text),
             ("selection_area::a_line_limit_bounds_what_a_paragraph_reports", crate::selection_area::a_line_limit_bounds_what_a_paragraph_reports),
+            ("selection_area::a_cut_text_is_read_and_reported_whole", crate::selection_area::a_cut_text_is_read_and_reported_whole),
         ],
     );
 }
@@ -908,6 +909,7 @@ fn selection_area_menu() {
         "selection_area_menu",
         &[
             ("selection_area_menu::an_area_s_long_press_shows_its_toolbar", crate::selection_area_menu::an_area_s_long_press_shows_its_toolbar as fn()),
+            ("selection_area_menu::an_area_s_toolbar_stands_over_the_shown_part_of_a_clipped_selection", crate::selection_area_menu::an_area_s_toolbar_stands_over_the_shown_part_of_a_clipped_selection),
             ("selection_area_menu::an_area_s_secondary_click_opens_its_popup", crate::selection_area_menu::an_area_s_secondary_click_opens_its_popup),
             ("selection_area_menu::the_menu_key_and_assistive_technology_open_an_area_s_popup", crate::selection_area_menu::the_menu_key_and_assistive_technology_open_an_area_s_popup),
             ("selection_area_menu::an_area_s_handle_drag_hides_its_toolbar_until_it_lets_go", crate::selection_area_menu::an_area_s_handle_drag_hides_its_toolbar_until_it_lets_go),
@@ -1023,6 +1025,8 @@ fn selection_area_handles() {
             ("selection_area_handles::shown_handles_rebuild_with_new_handles", crate::selection_area_handles::shown_handles_rebuild_with_new_handles),
             ("selection_area_handles::a_panicking_listener_still_shows_the_handles", crate::selection_area_handles::a_panicking_listener_still_shows_the_handles),
             ("selection_area_handles::a_handle_scrolled_out_of_view_takes_no_touch", crate::selection_area_handles::a_handle_scrolled_out_of_view_takes_no_touch),
+            ("selection_area_handles::a_handle_past_the_edge_of_a_clipped_text_takes_no_touch", crate::selection_area_handles::a_handle_past_the_edge_of_a_clipped_text_takes_no_touch),
+            ("selection_area_handles::a_handle_hangs_from_the_shown_part_of_a_clipped_line", crate::selection_area_handles::a_handle_hangs_from_the_shown_part_of_a_clipped_line),
             ("selection_area_handles::shown_handles_follow_a_relayout_without_a_build", crate::selection_area_handles::shown_handles_follow_a_relayout_without_a_build),
             ("selection_area_handles::a_controller_selection_hides_the_handles", crate::selection_area_handles::a_controller_selection_hides_the_handles),
             ("selection_area_handles::a_listener_selecting_elsewhere_leaves_no_handles", crate::selection_area_handles::a_listener_selecting_elsewhere_leaves_no_handles),
@@ -1047,6 +1051,7 @@ fn selection_area_input() {
             ("selection_area_input::a_removed_text_hands_its_end_to_the_text_beside_it", crate::selection_area_input::a_removed_text_hands_its_end_to_the_text_beside_it),
             ("selection_area_input::a_text_that_moves_belongs_to_the_area_above_it", crate::selection_area_input::a_text_that_moves_belongs_to_the_area_above_it),
             ("selection_area_input::a_text_with_links_is_selected_with_the_pointer", crate::selection_area_input::a_text_with_links_is_selected_with_the_pointer),
+            ("selection_area_input::a_press_below_a_clipped_text_finds_the_text_there", crate::selection_area_input::a_press_below_a_clipped_text_finds_the_text_there),
             ("selection_area_input::a_drag_ends_where_it_is_released", crate::selection_area_input::a_drag_ends_where_it_is_released),
             ("selection_area_input::a_click_targets_the_keys_which_cross_at_the_shown_end", crate::selection_area_input::a_click_targets_the_keys_which_cross_at_the_shown_end),
             ("selection_area_input::a_panicking_blur_listener_keeps_the_clicked_selection", crate::selection_area_input::a_panicking_blur_listener_keeps_the_clicked_selection),

@@ -30,7 +30,9 @@ fn glyphs_of(text: &str) -> Vec<u16> {
             line_height: None,
             direction: TextDirection::Ltr,
             max_lines: None,
-            ellipsis: None,
+            wrap: true,
+            overflow: flui_painting::typography::TextOverflow::Visible,
+            max_height: None,
         })
         .expect("the text shapes")
         .to_shaped(None);

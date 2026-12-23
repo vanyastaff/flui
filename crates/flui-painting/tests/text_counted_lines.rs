@@ -5,7 +5,9 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::Offset;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_painting::styling::{Color, Shadow};
-use flui_painting::typography::{TextAlign, TextDecoration, TextPosition, TextSpan, TextStyle};
+use flui_painting::typography::{
+    TextAlign, TextDecoration, TextOverflow, TextPosition, TextSpan, TextStyle,
+};
 use flui_painting::{
     Canvas, CommandValues, DisplayList, LongTextPainter, TextContext, TextMeasurement, TextPainter,
     TextSizing,
@@ -137,7 +139,7 @@ pub(crate) fn a_width_that_drops_lines_sets_the_ellipsis() {
     let set = || {
         painter(TextSpan::new(PROSE))
             .with_max_lines(Some(3))
-            .with_ellipsis(Some("…".to_owned()))
+            .with_overflow(TextOverflow::Ellipsis)
     };
     let fonts = fonts();
     let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
@@ -164,16 +166,21 @@ pub(crate) fn a_width_that_drops_lines_sets_the_ellipsis() {
     assert_eq!(cut, [false, false, false, false, true, false, false, true]);
 }
 
-/// A box too narrow for any of its text beside the ellipsis holds the ellipsis alone, on one
-/// line, however many it may have.
-pub(crate) fn an_ellipsis_alone_in_its_box_is_one_line() {
+/// A box narrower than the ellipsis breaks the lines above the last as any box does, a letter to a
+/// line, and its last line shows the ellipsis alone.
+pub(crate) fn an_ellipsis_alone_on_a_line_is_a_line() {
     let mut ctx = TextContext::new(&fonts());
     let mut cut = painter(TextSpan::new(PROSE))
         .with_max_lines(Some(3))
-        .with_ellipsis(Some("…".to_owned()));
+        .with_overflow(TextOverflow::Ellipsis);
     cut.layout(&mut ctx, 0.0, 1.0).expect("lays out");
-    let paragraph = painted(&cut);
-    assert_eq!((paragraph.text(), paragraph.line_count()), ("…", 1));
+    assert_eq!(painted(&cut).line_count(), 3);
+    let hidden: Vec<_> = cut.hidden_text().collect();
+    assert_eq!(
+        hidden,
+        std::slice::from_ref(&(3..PROSE.len())),
+        "the third line shows none of its text"
+    );
 }
 
 /// A wrapped line whose words no sum tells is as wide as its box where a rounding decides whether
