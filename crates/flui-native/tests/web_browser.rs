@@ -2242,13 +2242,15 @@ fn an_input_is_stamped_on_the_timeline_the_owner_reads() {
     const ROUNDING: Duration = Duration::from_millis(1);
     let window = CanvasWindow::open();
     let before = EventTime::now();
+    // The key first: with no `EditContext`, the editor a tap focuses keeps the
+    // page's focus from the canvas for the tap's two frames.
+    assert!(focus_canvas(), "the canvas takes the focus");
+    key_at_focus("a", None);
     pointer_at("pointerdown", 2, "touch", 0, 1, 40.0, 30.0);
     pointer_at("pointerup", 2, "touch", 0, 0, 40.0, 30.0);
     wheel(false, 0, 0.0, 40.0, 50.0, 30.0);
     wheel(true, 0, 0.0, -10.5, 40.0, 30.0);
     gesture("gesturestart", 1.0, 0.0, 40.0, 30.0);
-    assert!(focus_canvas(), "the canvas takes the focus");
-    key_at_focus("a", None);
     let after = EventTime::now();
     let stamps: Vec<(&str, EventTime)> = window
         .seen

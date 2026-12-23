@@ -1866,8 +1866,11 @@ booted iOS Simulator and on an x86_64 Android emulator under KVM, the counter
 scenario `an_agent_presses_the_counter_on_a_live_device` (`flui-cli`'s
 `tests/cli_live_agent.rs`), which `FLUI_CLI_LIVE_DEVICE` points at a device
 and which fails as the device's `docs/gaps.md` entry where FLUI cannot drive
-it yet. A pull request runs it only when it edits the workflow, the
-scenario, the files of the image session `flui run` drives it with or the reader of code ranges, which the workflow's `pull_request.paths` list. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
+it yet. No pull request starts the workflow: its hosted Macs and Windows machines are few, and
+every open pull request waits for the same ones. A change to a platform's code runs that
+platform's lane on its branch once, before the merge:
+`gh workflow run "Nightly platforms" --ref <branch> -f lane=wayland`, where `lane` is a job of the
+workflow or `all`. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
 and a red run on main keeps the "Nightly platforms are red on main" issue
 open. A parity row these runs pass names its run in its `nightly` table
 (`crates/flui-native/platform-parity.toml`), rendered as ✅ᴺ.

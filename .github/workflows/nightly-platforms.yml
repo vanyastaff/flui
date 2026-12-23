@@ -2,10 +2,14 @@ name: Nightly platforms
 
 # The platform code that ci.yml only type-checks, and only on main, run every
 # night on GitHub's hosted runners against main (the repository is public, so
-# they are free). On a pull request ci.yml runs Linux alone, and stays that fast:
-# this workflow runs on a schedule, by hand, and on a pull request that edits
-# this file, the live scenario, the image session `flui run` drives it with, or the
-# reader of an image's code ranges, never on any other.
+# they are free). No pull request starts it: the hosted Macs and Windows machines
+# are few, and every open pull request waits for the same ones. A change to a
+# platform's code runs that platform's job on its branch once, before the merge:
+#
+#   gh workflow run "Nightly platforms" --ref <branch> -f lane=wayland
+#
+# `lane` is a job below, or `all` for the nightly run; a newer run of a lane on a
+# branch cancels the older one.
 #
 #   desktop — on windows-latest and macos-latest: flui-native's suite
 #             (Win32 on the run's own desktop, then the Win32 cases that
@@ -44,10 +48,8 @@ name: Nightly platforms
 # official package and every facade feature that links one, and reads the export count of its
 # development dylib against the budget of ADR-0096 §4.
 #
-# The reload timing, `an_image_reload_is_timed_against_the_static_build` in the same file, runs
-# only when the workflow is started by hand with `time-reloads`, which runs it alone on Windows,
-# or on a push to a pull request this workflow takes while the pull request carries the
-# `performance` label (adding the label starts nothing):
+# The reload timing, `an_image_reload_is_timed_against_the_static_build` in the same file, is
+# the lane `reload-timing`, which no nightly run holds:
 # it saves the same two edits under the static build and under images and prints each one's
 # time, the measurement ADR-0096 §2 asks of a host.
 #
@@ -82,26 +84,21 @@ on:
     - cron: "43 1 * * *"
   workflow_dispatch:
     inputs:
-      time-reloads:
-        description: "Only time an image reload against the static build on Windows (ADR-0096 §2)"
-        type: boolean
-        default: false
-  pull_request:
-    paths:
-      - ".github/workflows/nightly-platforms.yml"
-      - "crates/flui-cli/tests/cli_live_agent.rs"
-      - "packages/flui-hot-reload/src/image/code_range.rs"
-      - "crates/flui-cli/src/commands/run/image_session.rs"
-      - "crates/flui-cli/src/commands/run/dev_dylib.rs"
-      - "crates/flui-cli/src/commands/run/dev_dylib/image_compile.rs"
-      - "crates/flui-cli/src/commands/run/dep_info.rs"
-      - "crates/flui-cli/src/commands/run/staged.rs"
-      - "crates/flui-cli/src/commands/run/launch.rs"
-      - "crates/flui-cli/src/commands/perf.rs"
-      - "crates/flui-cli/src/commands/perf/**"
-      - "crates/flui-cli/src/build/util/process.rs"
-      - "crates/flui-driver/src/lane/windows/job.rs"
-      - ".github/actions/frame-trend/action.yml"
+      lane:
+        description: "The job to run; `all` is the nightly run, `reload-timing` runs by hand alone"
+        type: choice
+        default: all
+        options:
+          - all
+          - desktop
+          - gpu
+          - desktop-scenarios
+          - linux
+          - wayland
+          - ios
+          - android
+          - web
+          - reload-timing
 
 permissions:
   contents: read
@@ -113,8 +110,8 @@ defaults:
     shell: bash
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.lane || 'all' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -131,7 +128,7 @@ env:
 jobs:
   desktop:
     name: ${{ matrix.os }} (flui-native)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'desktop' }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -221,7 +218,7 @@ jobs:
   # them on the CPU for about an hour.
   gpu:
     name: ${{ matrix.os }} (GPU readback on ${{ matrix.gpu }})
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'gpu' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     strategy:
@@ -268,7 +265,7 @@ jobs:
   # minutes, most of it building.
   desktop-scenarios:
     name: ${{ matrix.os }} (counter, reload and acceptance scenarios)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'desktop-scenarios' }}
     runs-on: ${{ matrix.os }}
     # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
     permissions:
@@ -326,7 +323,7 @@ jobs:
   # broken here too and not as three platform failures.
   linux:
     name: Linux X11 (counter, reload and acceptance scenarios)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'linux' }}
     runs-on: ubuntu-26.04
     # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
     permissions:
@@ -384,7 +381,7 @@ jobs:
   # Weston and the optional ones on sway; here all four run them, and the counter.
   wayland:
     name: Wayland on ${{ matrix.compositor }} (window cases, counter scenario)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'wayland' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     strategy:
@@ -501,7 +498,7 @@ jobs:
 
   ios:
     name: iOS Simulator (counter scenario)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'ios' }}
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
@@ -541,7 +538,7 @@ jobs:
 
   android:
     name: Android emulator (counter scenario)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'android' }}
     # 24.04: the image the emulator runner's KVM and emulator dependencies are
     # documented on.
     runs-on: ubuntu-24.04
@@ -607,7 +604,7 @@ jobs:
   # browser the runner's image carries, a stable release its users have.
   web:
     name: Web in ${{ matrix.browser }} (DOM suite${{ matrix.counter && ', counter scenario' || '' }})
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'web' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -674,13 +671,11 @@ jobs:
           cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)"
 
   # ADR-0096 §2 times a host's image reload against its static build on the same edit, the
-  # evidence that images serve there. Run by hand with `time-reloads`, which runs this job
-  # alone, or on a push to a pull request this workflow takes while it carries the
-  # `performance` label (adding the label starts nothing), beside the other legs;
-  # the two sessions' times are in the step's log.
+  # evidence that images serve there. A lane of its own, run by hand; the two sessions'
+  # times are in the step's log.
   reload-timing:
     name: Windows (reload timing)
-    if: ${{ inputs.time-reloads || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'performance')) }}
+    if: ${{ inputs.lane == 'reload-timing' }}
     runs-on: windows-latest
     # Two sessions, each building the counter from cold, about 16 minutes each there.
     timeout-minutes: 120
@@ -714,7 +709,7 @@ jobs:
     needs: [desktop, desktop-scenarios, gpu, linux, wayland, ios, android, web]
     # A run someone cancelled says nothing; a job that hit its timeout is `cancelled` in a run that
     # is not, and is a failure.
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.time-reloads }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (!inputs.lane || inputs.lane == 'all') }}
     runs-on: ubuntu-26.04
     permissions:
       issues: write
