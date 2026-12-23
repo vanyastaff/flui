@@ -85,16 +85,18 @@ pub enum AccessibilityApi {
     /// The macOS Accessibility API (AX) on the iOS Simulator's window, under which the Simulator
     /// bridges the iOS app's UIKit elements: native roles are the `AX` role strings the bridge
     /// gives each element. Apple documents no part of the bridge, so it stands for VoiceOver on
-    /// iOS only as far as runs confirm it: the roles it gives each trait are inferred, not
-    /// measured, and whether it carries the app's identifier is unconfirmed (`docs/gaps.md`).
+    /// iOS only as far as runs confirm it: DeviceHub's roles and its `AXIdentifier`, which
+    /// carries the app's identifier, are recorded (Xcode 27.1), Simulator.app's are not
+    /// (`docs/gaps.md`).
     SimulatorAx,
 }
 
 impl AccessibilityApi {
     /// Whether the lane reading the API finds the app's nodes by matching the OS tree to the
     /// app's own tree ([`Lane::read_tree`]'s `app`): Android's tree names no identifier the app
-    /// sets, and the Simulator's bridge carries one no run has confirmed, so both are matched by
-    /// role, name, state and bounds.
+    /// sets, and the Simulator's bridge carries one only where a recorded host serves it
+    /// (DeviceHub), so both are matched by role, name, state and bounds, an identifier an element
+    /// carries checked against its node.
     #[must_use]
     pub fn matches_app_tree(self) -> bool {
         matches!(self, Self::UiAutomator | Self::SimulatorAx)

@@ -12,7 +12,9 @@
 //! - [`ScriptedXcrun`]: a Simulator scripted for the iOS Simulator lane; [`host_xcrun_with`], the
 //!   host's `xcrun` door in an environment a test names, and [`simulator_lock_in`], a hold on a
 //!   simulator whose lock file is in a test's own directory; [`ScriptedSimulatorScreen`], the
-//!   Simulator's window as the Mac's accessibility API shows it, for the lane's tree read.
+//!   Simulator's window as the Mac's accessibility API shows it, for the lane's tree read;
+//!   [`SimulatorRecording`], the Simulator's windows as a Mac served them, recorded, and
+//!   [`RecordedWindows`], a recording served again to the lane's screen search and walk.
 //! - `ScriptedBrowser` (with the `chrome` feature): a stand-in for a ChromeDriver's WebDriver BiDi session on
 //!   a loopback WebSocket, playing a page whose agent a [`Script`] answers, so the Chrome lane and
 //!   the page's connection run without a browser, and `chrome`, the lane's host side (the page's
@@ -27,10 +29,17 @@ pub mod chrome;
 pub use browser::{BrowserLog, BrowserReply, BrowserScript, ScriptedBrowser};
 
 mod adb;
+mod simulator_recording;
 mod simulator_screen;
 mod xcrun;
 
 pub use adb::{Responder, ScriptedAdb};
+#[cfg(target_os = "macos")]
+pub use simulator_recording::record_simulator_windows;
+pub use simulator_recording::{
+    RECORD_MAX_DEPTH, RECORD_MAX_NODES, RecordedDevice, RecordedElement, RecordedWindows,
+    SimulatorRecording,
+};
 pub use simulator_screen::ScriptedSimulatorScreen;
 pub use xcrun::{ScriptedXcrun, host_xcrun_with, simulator_lock_in};
 

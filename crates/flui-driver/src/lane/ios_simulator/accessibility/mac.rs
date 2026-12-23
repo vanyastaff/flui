@@ -242,11 +242,8 @@ impl WindowTree for ScreenRead {
                 .as_deref()
                 .and_then(ax::string))
         };
-        Ok(WindowFacts {
-            role: text("AXRole")?.unwrap_or_default(),
-            subrole: text("AXSubrole")?,
-            frame,
-        })
+        let role = text("AXRole")?;
+        tree::window_facts(Ok(role), text("AXSubrole"), Ok(frame))
     }
 
     fn identity(&mut self, window: &TimedElement) -> Result<Vec<Option<String>>> {
@@ -330,4 +327,117 @@ fn titled_windows(title: &str) -> Result<Vec<CFRetained<AXUIElement>>> {
         }
     }
     Ok(found)
+}
+
+/// Every window on screen titled `title`, recorded from the window element down, each attribute
+/// the read asks (`ScreenSource::element`'s, and `AXDocument`) asked as the read asks it, within
+/// `testing::RECORD_MAX_NODES` elements and `testing::RECORD_MAX_DEPTH` levels each. A call that
+/// fails is recorded as the element's failure, and the recording goes on.
+#[cfg(feature = "testing")]
+pub(crate) fn record_windows(title: &str) -> Result<Vec<crate::testing::RecordedElement>> {
+    if !ax::trusted() {
+        return Err(untrusted());
+    }
+    let mut read = ScreenRead::default();
+    let mut recorded = Vec::new();
+    for window in titled_windows(title)? {
+        let mut budget = crate::testing::RECORD_MAX_NODES;
+        let window = TimedElement::new(window);
+        recorded.push(record_element(&mut read, &window, 0, &mut budget)?);
+    }
+    Ok(recorded)
+}
+
+/// `element`, `depth` levels down, and its children within what is left of `budget`.
+#[cfg(feature = "testing")]
+fn record_element(
+    read: &mut ScreenRead,
+    element: &TimedElement,
+    depth: usize,
+    budget: &mut usize,
+) -> Result<crate::testing::RecordedElement> {
+    let mut failures: Vec<String> = Vec::new();
+    let mut fail = |name: &str, error: ProviderError| {
+        if !ax::trusted() {
+            return Err(untrusted());
+        }
+        failures.push(format!("{name}: {error:?}"));
+        Ok(())
+    };
+    let mut value = |name: &'static str| -> Result<Option<CFRetained<CFType>>> {
+        match ax::attribute(read.ask(element), name) {
+            Ok(value) => Ok(value),
+            Err(error) => fail(name, error).map(|()| None),
+        }
+    };
+    let text = |value: Option<CFRetained<CFType>>| value.as_deref().and_then(ax::string);
+    let flag = |value: Option<CFRetained<CFType>>| value.as_deref().and_then(ax::boolean);
+    let role = text(value("AXRole")?).unwrap_or_default();
+    let subrole = text(value("AXSubrole")?);
+    let description = text(value("AXDescription")?);
+    let title = text(value("AXTitle")?);
+    let shown = value("AXValue")?
+        .as_deref()
+        .and_then(|value| ax::string(value).or_else(|| ax::number_text(value)));
+    let help = text(value("AXHelp")?);
+    let identifier = text(value("AXIdentifier")?);
+    let document = text(value("AXDocument")?);
+    let enabled = flag(value("AXEnabled")?);
+    let focused = flag(value("AXFocused")?).unwrap_or(false);
+    let selected = flag(value("AXSelected")?);
+    let frame = match ax::frame(read.ask(element)) {
+        Ok(frame) => frame.map(|(x, y, width, height)| [x, y, width, height]),
+        Err(error) => fail("AXPosition/AXSize", error).map(|()| None)?,
+    };
+    let mut recorded = crate::testing::RecordedElement {
+        depth,
+        role,
+        subrole,
+        title,
+        description,
+        value: shown,
+        help,
+        identifier,
+        document,
+        frame,
+        enabled,
+        focused,
+        selected,
+        child_count: 0,
+        children_unread: false,
+        failures: Vec::new(),
+        children: Vec::new(),
+    };
+    recorded.failures = failures;
+    loop {
+        let index = recorded.child_count;
+        let child = match read.child(element, index) {
+            Ok(Some(child)) => child,
+            Ok(None) => break,
+            Err(ProviderError::Gone) => {
+                recorded.children_unread = true;
+                break;
+            }
+            Err(error) => {
+                if !ax::trusted() {
+                    return Err(untrusted());
+                }
+                recorded
+                    .failures
+                    .push(format!("AXChildren[{index}]: {error:?}"));
+                recorded.children_unread = true;
+                break;
+            }
+        };
+        recorded.child_count += 1;
+        if depth + 1 > crate::testing::RECORD_MAX_DEPTH || *budget == 0 {
+            recorded.children_unread = true;
+            break;
+        }
+        *budget -= 1;
+        recorded
+            .children
+            .push(record_element(read, &child, depth + 1, budget)?);
+    }
+    Ok(recorded)
 }

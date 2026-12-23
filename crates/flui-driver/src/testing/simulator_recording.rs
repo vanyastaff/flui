@@ -1,0 +1,343 @@
+//! The Simulator's windows as a Mac's accessibility API served them, recorded: a
+//! [`SimulatorRecording`] is plain data (`serde`), the form `tests/ios/` keeps, and
+//! [`RecordedWindows`] serves one again as the windows the iOS Simulator lane's screen search and
+//! walk read (`tree::find_screen`, `tree::read_screen`), on every host. On macOS,
+//! [`record_simulator_windows`] takes a recording of the windows on screen through the lane's own
+//! reader (`accessibility::MacAccessibility`'s calls), so what a recording holds is what the lane
+//! reads.
+
+use serde::{Deserialize, Serialize};
+
+use flui_protocol::session::Placement;
+use flui_protocol::tree::Tree;
+
+use crate::error::Error;
+use crate::lane::ios_simulator::accessibility::{
+    PointFrame, ScreenElement, ScreenSource, read_failure,
+};
+use crate::lane::ios_simulator::tree::{self, WindowFacts, WindowTree};
+use crate::lane::walk::ProviderError;
+
+/// The most elements [`record_simulator_windows`] reads of one window: past DeviceHub's chrome
+/// and a scenario app's elements together.
+pub const RECORD_MAX_NODES: usize = 20_000;
+
+/// The deepest [`record_simulator_windows`] reads in a window, the window at 0.
+pub const RECORD_MAX_DEPTH: usize = 64;
+
+/// The attributes the lane's walk reads of an element of the screen, as a recording names them.
+const SCREEN_ATTRIBUTES: [&str; 11] = [
+    "AXRole",
+    "AXSubrole",
+    "AXDescription",
+    "AXTitle",
+    "AXValue",
+    "AXHelp",
+    "AXIdentifier",
+    "AXEnabled",
+    "AXFocused",
+    "AXSelected",
+    "AXPosition/AXSize",
+];
+
+/// The windows of one device as a Mac's accessibility API served them while an app ran on it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SimulatorRecording {
+    /// The app that hosts the device's window: `DeviceHub` (Xcode 27 on) or `Simulator`.
+    pub host: String,
+    /// `xcodebuild -version`, its lines joined by a space: `Xcode 27.1 Build version 27A9275`.
+    pub xcode: String,
+    /// The device, as `simctl list devices --json` lists it.
+    pub device: RecordedDevice,
+    /// What the device showed, for people: the app, the scenario and the pose.
+    pub shows: String,
+    /// The app's window as the app reported it, when the recorder reached its agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<Placement>,
+    /// The app's own tree of that window, read through its agent, when the recorder reached it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<Tree>,
+    /// Every window on screen titled for the device, from the window element down.
+    pub windows: Vec<RecordedElement>,
+}
+
+/// A device as `simctl list devices --json` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RecordedDevice {
+    /// `udid`.
+    pub udid: String,
+    /// `name`.
+    pub name: String,
+    /// The runtime it is listed under: `com.apple.CoreSimulator.SimRuntime.iOS-27-1`.
+    pub runtime: String,
+    /// `deviceTypeIdentifier`.
+    pub device_type: String,
+    /// `state`.
+    pub state: String,
+}
+
+impl RecordedDevice {
+    /// The device `udid` is, named `name`, of `device_type`, in `state`, under `runtime`.
+    #[must_use]
+    pub fn new(
+        udid: impl Into<String>,
+        name: impl Into<String>,
+        runtime: impl Into<String>,
+        device_type: impl Into<String>,
+        state: impl Into<String>,
+    ) -> Self {
+        Self {
+            udid: udid.into(),
+            name: name.into(),
+            runtime: runtime.into(),
+            device_type: device_type.into(),
+            state: state.into(),
+        }
+    }
+}
+
+/// One element of a window as the API served it: the attributes the lane reads
+/// ([`ScreenElement`]'s) and `AXDocument`, its place in the window, and its children.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RecordedElement {
+    /// How deep it sits: 0 for the window.
+    pub depth: usize,
+    /// `AXRole`.
+    pub role: String,
+    /// `AXSubrole`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subrole: Option<String>,
+    /// `AXTitle`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// `AXDescription`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// `AXValue`, as text: a number as its digits, a flag as `1` or `0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// `AXHelp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
+    /// `AXIdentifier`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identifier: Option<String>,
+    /// `AXDocument`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
+    /// `AXPosition` and `AXSize` in the Mac's global points, `[x, y, width, height]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<[f64; 4]>,
+    /// `AXEnabled`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// `AXFocused`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub focused: bool,
+    /// `AXSelected`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<bool>,
+    /// How many children the API listed.
+    pub child_count: usize,
+    /// Whether the recorder stopped short of its children ([`RECORD_MAX_NODES`],
+    /// [`RECORD_MAX_DEPTH`], or the element gone while they were listed).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub children_unread: bool,
+    /// The calls of the API that failed on it, each `attribute: error`: an attribute it failed to
+    /// answer is recorded as absent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<String>,
+    /// Its children, in the API's order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<RecordedElement>,
+}
+
+impl RecordedElement {
+    /// The element as the lane's walk reads it, its children left out.
+    #[must_use]
+    pub fn screen_element(&self) -> ScreenElement {
+        let mut element = ScreenElement::new(self.role.clone());
+        element.subrole.clone_from(&self.subrole);
+        element.description.clone_from(&self.description);
+        element.title.clone_from(&self.title);
+        element.value.clone_from(&self.value);
+        element.help.clone_from(&self.help);
+        element.identifier.clone_from(&self.identifier);
+        element.enabled = self.enabled;
+        element.focused = self.focused;
+        element.selected = self.selected;
+        element.frame = self.point_frame();
+        element
+    }
+
+    /// Its frame as the lane reads one.
+    #[must_use]
+    pub fn point_frame(&self) -> Option<PointFrame> {
+        self.frame
+            .map(|[x, y, width, height]| PointFrame::new(x, y, width, height))
+    }
+
+    /// The failure the API answered when `attribute` of it was read, as the recording keeps it.
+    ///
+    /// # Errors
+    ///
+    /// [`ProviderError::Failed`] with the recorded failure, when one is recorded.
+    pub fn failed(&self, attribute: &str) -> std::result::Result<(), ProviderError> {
+        match self.failures.iter().find(|failure| {
+            failure
+                .strip_prefix(attribute)
+                .is_some_and(|rest| rest.starts_with(": "))
+        }) {
+            Some(failure) => Err(ProviderError::Failed(failure.clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// The elements under it, itself first, depth first in the API's order.
+    pub fn descendants(&self) -> impl Iterator<Item = &RecordedElement> + '_ {
+        let mut stack = vec![self];
+        std::iter::from_fn(move || {
+            let next = stack.pop()?;
+            stack.extend(next.children.iter().rev());
+            Some(next)
+        })
+    }
+}
+
+/// A [`SimulatorRecording`]'s windows served again as the Mac's API served them: the screen
+/// search's [`WindowTree`] and the walk's [`ScreenSource`], an element named by its index in
+/// the recording, depth first. A call the recording holds as failed fails again
+/// ([`RecordedElement::failed`]); nothing goes away, so a read over it meets no other cut than
+/// the lane's own bounds.
+#[derive(Debug)]
+pub struct RecordedWindows<'a> {
+    elements: Vec<&'a RecordedElement>,
+    children: Vec<Vec<usize>>,
+    windows: Vec<usize>,
+}
+
+impl<'a> RecordedWindows<'a> {
+    /// The windows `recording` holds.
+    #[must_use]
+    pub fn new(recording: &'a SimulatorRecording) -> Self {
+        let mut served = Self {
+            elements: Vec::new(),
+            children: Vec::new(),
+            windows: Vec::new(),
+        };
+        for window in &recording.windows {
+            let index = served.add(window);
+            served.windows.push(index);
+        }
+        served
+    }
+
+    fn add(&mut self, element: &'a RecordedElement) -> usize {
+        let index = self.elements.len();
+        self.elements.push(element);
+        self.children.push(Vec::new());
+        for child in &element.children {
+            let child = self.add(child);
+            self.children[index].push(child);
+        }
+        index
+    }
+
+    /// The windows, in the recording's order: what `tree::find_screen` is handed.
+    #[must_use]
+    pub fn windows(&self) -> Vec<usize> {
+        self.windows.clone()
+    }
+
+    /// The element `index` names.
+    ///
+    /// # Panics
+    ///
+    /// For an index no element of the recording has.
+    #[must_use]
+    pub fn element(&self, index: usize) -> &'a RecordedElement {
+        self.elements[index]
+    }
+
+    fn child(&self, parent: usize, index: usize) -> Option<usize> {
+        self.children
+            .get(parent)
+            .and_then(|children| children.get(index))
+            .copied()
+    }
+}
+
+impl WindowTree for RecordedWindows<'_> {
+    type Element = usize;
+
+    fn child_at(
+        &mut self,
+        element: &usize,
+        index: usize,
+    ) -> std::result::Result<Option<usize>, ProviderError> {
+        Ok(self.child(*element, index))
+    }
+
+    fn failure(&mut self, error: ProviderError) -> Error {
+        read_failure(error, true, None)
+    }
+
+    fn frame(&mut self, element: &usize) -> std::result::Result<Option<PointFrame>, ProviderError> {
+        Ok(self.elements[*element].point_frame())
+    }
+
+    fn facts(&mut self, element: &usize) -> std::result::Result<WindowFacts, ProviderError> {
+        let element = self.elements[*element];
+        tree::window_facts(
+            element
+                .failed("AXRole")
+                .map(|()| Some(element.role.clone())),
+            element
+                .failed("AXSubrole")
+                .map(|()| element.subrole.clone()),
+            element
+                .failed("AXPosition/AXSize")
+                .map(|()| element.point_frame()),
+        )
+    }
+
+    fn identity(&mut self, window: &usize) -> crate::error::Result<Vec<Option<String>>> {
+        let window = self.elements[*window];
+        Ok(vec![window.identifier.clone(), window.document.clone()])
+    }
+}
+
+impl ScreenSource for RecordedWindows<'_> {
+    type Element = usize;
+
+    fn child_at(
+        &mut self,
+        parent: &usize,
+        index: usize,
+    ) -> std::result::Result<Option<usize>, ProviderError> {
+        Ok(self.child(*parent, index))
+    }
+
+    fn element(&mut self, element: &usize) -> std::result::Result<ScreenElement, ProviderError> {
+        let element = self.elements[*element];
+        for name in SCREEN_ATTRIBUTES {
+            element.failed(name)?;
+        }
+        Ok(element.screen_element())
+    }
+}
+
+/// Every window on screen titled `title`, recorded from the window element down within
+/// [`RECORD_MAX_NODES`] elements and [`RECORD_MAX_DEPTH`] levels each, through the calls the
+/// lane's Mac reader makes.
+///
+/// # Errors
+///
+/// `NotSupported` naming `macos_permission_accessibility` when the process is no trusted
+/// accessibility client; the API's failure otherwise.
+#[cfg(target_os = "macos")]
+pub fn record_simulator_windows(title: &str) -> crate::error::Result<Vec<RecordedElement>> {
+    crate::lane::ios_simulator::accessibility::record_windows(title)
+}

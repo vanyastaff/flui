@@ -6,18 +6,16 @@
 //! back), and the lane reading and pressing through a scripted Simulator window
 //! (`ScriptedSimulatorScreen`).
 //!
-//! The screens are written out by hand as the Mac's accessibility API would serve them, from
-//! what `accesskit_ios` 0.3.0 hands UIKit (`NodeWrapper`, `PlatformNode` and
-//! `filter_for_is_accessibility_element`) and what the bridge's vocabulary names
-//! (`FBSimulatorBridgeProtocol/BridgeAXTranslatorRole.swift` in `idb`), never computed with the
-//! lane's own table: a role typed out per element, the label as `AXDescription`, a static text's
-//! as its `AXValue` (AppKit's static text carries its text there), a toggled state's "1" or "0"
-//! as the value, the hint as `AXHelp`, the author's identifier as `AXIdentifier`, a node with an
-//! action other than focus, a value or a toggled state an element whose descendants fold into its
-//! label, an editable text input as the adapter's own traits give it (the traits UIKit adds are
-//! unmeasured), a container absent, and FLUI's two announcers served last as static text with
-//! no area. Frames are in the Mac's points: the window's device pixels divided by its scale,
-//! from the screen's origin.
+//! The screens are written out by hand in the shapes DeviceHub served for the scenario apps
+//! (Xcode 27.1, iOS 27.1; the recordings in `tests/ios/`, which `ios_simulator_recorded` reads),
+//! never computed with the lane's own table: a role typed out per element, the label as
+//! `AXDescription`, a static text's too, a toggled state's "1" or "0" as the value, the hint as
+//! `AXHelp`, the author's identifier as `AXIdentifier`, a node with an action other than focus, a
+//! value or a toggled state an element whose descendants fold into its label (what
+//! `accesskit_ios` 0.3.0 hands UIKit: `NodeWrapper`, `PlatformNode` and
+//! `filter_for_is_accessibility_element`), an editable text input as a text field, a container
+//! absent, and FLUI's two announcers served last as static text with no area. Frames are in the
+//! Mac's points: the window's device pixels divided by its scale, from the screen's origin.
 
 use std::time::Duration;
 
@@ -28,7 +26,7 @@ use flui_driver::lane::ios_simulator::accessibility::{
 };
 use flui_driver::lane::ios_simulator::device::{self, Udid};
 use flui_driver::lane::ios_simulator::roles::{
-    self, ADAPTER_CHECKED_AGAINST, ROLES, RoleTrait, SCREEN_SUBROLE,
+    self, ADAPTER_CHECKED_AGAINST, ContainerType, ROLES, RoleTrait, SCREEN_SUBROLE,
 };
 use flui_driver::lane::ios_simulator::tree::{
     self, BOUNDS_TOLERANCE_POINTS, MAX_SCREEN_DEPTH, Placing, ScreenCandidate, SearchReach,
@@ -171,10 +169,10 @@ pub(crate) fn labelled(mut element: ScreenElement, label: &str) -> ScreenElement
     element
 }
 
-/// `element` with the static text `text`, as AppKit's static text carries it.
-pub(crate) fn text(mut element: ScreenElement, text: &str) -> ScreenElement {
-    element.value = Some(text.to_owned());
-    element
+/// `element` with the static text `text`, as the bridge serves an iOS static text's: its
+/// `AXDescription`, not the `AXValue` AppKit's own static text carries it in.
+pub(crate) fn text(element: ScreenElement, text: &str) -> ScreenElement {
+    labelled(element, text)
 }
 
 /// `element` carrying `identifier`.
@@ -184,7 +182,9 @@ pub(crate) fn tagged(mut element: ScreenElement, identifier: &str) -> ScreenElem
 }
 
 /// FLUI's two announcers as `accesskit_ios` serves them: static text with no label and no area,
-/// at the screen's origin `(x, y)`.
+/// at the screen's origin `(x, y)`. DeviceHub serves their identifiers too
+/// (`flui:announcer:polite`, `flui:announcer:assertive`); these leave them out, so the lane's
+/// rule for a read with no identifier, the announcers by their shape at the list's end, is held.
 pub(crate) fn announcers(x: f64, y: f64) -> [ScreenElement; 2] {
     [
         element("AXStaticText", None, (x, y, 0.0, 0.0)),
@@ -228,11 +228,9 @@ fn controls_screen(identifiers: bool) -> HostScreen {
             "likes",
         ),
         tag(subscribe, "subscribe"),
-        // The adapter gives a text field no trait of its own and the traits UIKit adds to its
-        // stand-in are unmeasured, so the bridge is taken to serve a generic element; an empty value
-        // reads as none.
+        // An editable text input is served as a text field; an empty value reads as none.
         tag(
-            element("AXGenericElement", None, (258.0, 312.0, 200.0, 30.0)),
+            element("AXTextField", None, (258.0, 312.0, 200.0, 30.0)),
             "comment",
         ),
         tag(
@@ -292,6 +290,79 @@ fn each_accesskit_role_takes_the_trait_accesskit_ios_sets() {
     }
 }
 
+/// Every arm of `accesskit_ios` 0.3.0's `NodeWrapper::container_type`, and the roles
+/// `TextInputNode::is_needed_for` serves as a text field when editable, written out from its
+/// source.
+#[test]
+fn each_accesskit_role_takes_the_container_type_and_text_field_accesskit_ios_gives() {
+    let arms: &[(&[&str], ContainerType)] = &[
+        (
+            &["Table", "Grid", "TreeGrid", "ListGrid"],
+            ContainerType::DataTable,
+        ),
+        (
+            &["List", "ListBox", "DescriptionList", "Tree"],
+            ContainerType::List,
+        ),
+        (
+            &[
+                "Article",
+                "Banner",
+                "Complementary",
+                "ContentInfo",
+                "Footer",
+                "Form",
+                "Main",
+                "Navigation",
+                "Region",
+                "Search",
+            ],
+            ContainerType::Landmark,
+        ),
+        (&["Group"], ContainerType::SemanticGroup),
+        (
+            &["Button", "ListItem", "Window", "TextInput"],
+            ContainerType::None,
+        ),
+    ];
+    for (accesskit_roles, expected) in arms {
+        for accesskit in *accesskit_roles {
+            assert_eq!(roles::container_type(accesskit), *expected, "{accesskit}");
+        }
+    }
+    for accesskit in [
+        "TextInput",
+        "MultilineTextInput",
+        "SearchInput",
+        "DateInput",
+        "DateTimeInput",
+        "WeekInput",
+        "MonthInput",
+        "TimeInput",
+        "EmailInput",
+        "NumberInput",
+        "PasswordInput",
+        "PhoneNumberInput",
+        "UrlInput",
+    ] {
+        assert!(roles::is_text_input(accesskit), "{accesskit}");
+    }
+    for accesskit in [
+        "SpinButton",
+        "ComboBox",
+        "EditableComboBox",
+        "Label",
+        "Document",
+    ] {
+        assert!(!roles::is_text_input(accesskit), "{accesskit}");
+    }
+    assert_eq!(
+        roles::served_role("Grid", true),
+        ("AXCheckBox", Some(roles::SWITCH_SUBROLE)),
+        "a toggled state reads as a switch whatever else"
+    );
+}
+
 /// Each trait reads as the role the bridge's vocabulary names for it, a toggle as a check box of
 /// the switch subrole whatever its other trait, and each folds back to the wire role it stands
 /// for.
@@ -331,6 +402,12 @@ fn each_trait_reads_as_the_bridges_role_and_folds_back() {
     );
     assert_eq!(roles::wire_role("AXCheckBox", None), Role::CheckBox);
     assert_eq!(roles::wire_role("AXGroup", None), Role::Group);
+    assert_eq!(roles::wire_role("AXGrid", None), Role::Grid);
+    assert_eq!(
+        roles::wire_role("AXTextField", Some(roles::SECURE_SUBROLE)),
+        Role::PasswordInput
+    );
+    assert_eq!(roles::wire_role("AXTextField", None), Role::TextInput);
     assert_eq!(roles::wire_role("AXWindow", None), Role::Unknown);
     assert_eq!(roles::native_role("AXGroup", Some("")), "AXGroup");
 }
@@ -2191,13 +2268,18 @@ fn the_screen_is_the_group_with_the_windows_shape() {
             "{reach:?}"
         );
     }
+    // A turned window's group turned, or kept upright as DeviceHub keeps it.
     let turned = [candidate((0.0, 0.0, 852.0, 393.0), None, 1)];
-    assert_eq!(
-        tree::choose_screen(TITLE, &turned, LogicalSize::new(852.0, 393.0), Whole),
-        Ok(0)
-    );
+    for size in [LogicalSize::new(852.0, 393.0), SIZE] {
+        assert_eq!(
+            tree::choose_screen(TITLE, &turned, size, Whole),
+            Ok(0),
+            "{size:?}"
+        );
+    }
+    let other = [candidate((0.0, 0.0, 600.0, 393.0), None, 1)];
     assert!(matches!(
-        tree::choose_screen(TITLE, &turned, SIZE, Gone),
+        tree::choose_screen(TITLE, &other, SIZE, Gone),
         Err(TreeError::NoScreen { groups, reach: Gone, .. }) if groups.len() == 1
     ));
     // A cut that repeats at every read offers no retry; one by an element gone does.
@@ -2292,10 +2374,8 @@ fn an_elements_points_land_on_the_windows_pixels() {
 /// its value.
 #[test]
 fn a_static_texts_label_is_its_value() {
-    let gallery = text(
-        element("AXStaticText", None, (258.0, 222.0, 70.0, 17.0)),
-        "Gallery",
-    );
+    let mut gallery = element("AXStaticText", None, (258.0, 222.0, 70.0, 17.0));
+    gallery.value = Some("Gallery".to_owned());
     let node = tree::describe(&gallery, id(1), placing());
     assert_eq!(node.name.as_deref(), Some("Gallery"));
     assert_eq!(node.value, None);
@@ -2305,7 +2385,7 @@ fn a_static_texts_label_is_its_value() {
     let node = tree::describe(&titled, id(1), placing());
     assert_eq!(node.name.as_deref(), Some("Title"));
     assert_eq!(node.value.as_deref(), Some("Value"));
-    let mut field = element("AXGenericElement", None, (258.0, 312.0, 200.0, 30.0));
+    let mut field = element("AXTextField", None, (258.0, 312.0, 200.0, 30.0));
     field.value = Some("hello".to_owned());
     let node = tree::describe(&field, id(1), placing());
     assert_eq!(
@@ -2916,7 +2996,7 @@ pub(crate) fn controls_page() -> HostScreen {
         tagged(subscribe, "subscribe"),
         tagged(
             labelled(
-                element("AXGenericElement", None, (100.0, 123.0, 800.0, 34.0)),
+                element("AXTextField", None, (100.0, 123.0, 800.0, 34.0)),
                 "Comment",
             ),
             "comment",
@@ -2943,11 +3023,10 @@ enum Named {
     Hint,
 }
 
-/// The roles page's rows in vocabulary order: the role's name, the `AXRole` and `AXSubrole` the
-/// bridge serves for the trait `accesskit_ios` 0.3.0 gives its AccessKit role (a button's trait
-/// for the button-like roles, none for most, which the bridge serves as a generic element; an
-/// editable text input adds the traits UIKit gives its stand-in, unmeasured), and
-/// where its label goes.
+/// The roles page's rows in vocabulary order: the role's name, the `AXRole` and `AXSubrole`
+/// DeviceHub served for it (Xcode 27.1, iOS 27.1; `ios/devicehub_roles.json`, which
+/// `ios_simulator_recorded::the_written_out_roles_page_is_the_recorded_one` holds this table to),
+/// and where its label goes.
 const ROLE_ROWS: &[(&str, &str, Option<&str>, Named)] = &[
     ("button", "AXButton", None, Named::Label),
     ("checkBox", "AXButton", None, Named::Label),
@@ -2959,22 +3038,27 @@ const ROLE_ROWS: &[(&str, &str, Option<&str>, Named)] = &[
     ("comboBox", "AXGenericElement", None, Named::Label),
     ("scrollBar", "AXGenericElement", None, Named::Label),
     ("separator", "AXGenericElement", None, Named::Label),
-    ("textInput", "AXGenericElement", None, Named::Label),
-    ("multilineTextInput", "AXGenericElement", None, Named::Label),
-    ("passwordInput", "AXGenericElement", None, Named::Label),
+    ("textInput", "AXTextField", None, Named::Label),
+    ("multilineTextInput", "AXTextField", None, Named::Label),
+    (
+        "passwordInput",
+        "AXTextField",
+        Some("AXSecureTextField"),
+        Named::Label,
+    ),
     (
         "searchInput",
         "AXTextField",
         Some("AXSearchField"),
         Named::Label,
     ),
-    ("emailInput", "AXGenericElement", None, Named::Label),
-    ("numberInput", "AXGenericElement", None, Named::Label),
-    ("phoneNumberInput", "AXGenericElement", None, Named::Label),
-    ("urlInput", "AXGenericElement", None, Named::Label),
-    ("dateInput", "AXGenericElement", None, Named::Label),
-    ("timeInput", "AXGenericElement", None, Named::Label),
-    ("listBox", "AXGenericElement", None, Named::Label),
+    ("emailInput", "AXTextField", None, Named::Label),
+    ("numberInput", "AXTextField", None, Named::Label),
+    ("phoneNumberInput", "AXTextField", None, Named::Label),
+    ("urlInput", "AXTextField", None, Named::Label),
+    ("dateInput", "AXTextField", None, Named::Label),
+    ("timeInput", "AXTextField", None, Named::Label),
+    ("listBox", "AXGroup", None, Named::Label),
     ("listBoxOption", "AXGenericElement", None, Named::Label),
     ("radioGroup", "AXGenericElement", None, Named::Label),
     ("menu", "AXGenericElement", None, Named::Label),
@@ -2985,28 +3069,28 @@ const ROLE_ROWS: &[(&str, &str, Option<&str>, Named)] = &[
     ("tab", "AXButton", None, Named::Label),
     ("tabList", "AXGenericElement", None, Named::Label),
     ("tabPanel", "AXGenericElement", None, Named::Label),
-    ("tree", "AXGenericElement", None, Named::Label),
+    ("tree", "AXGroup", None, Named::Label),
     ("treeItem", "AXGenericElement", None, Named::Label),
-    ("treeGrid", "AXGenericElement", None, Named::Label),
-    ("grid", "AXGenericElement", None, Named::Label),
+    ("treeGrid", "AXGrid", None, Named::Label),
+    ("grid", "AXGrid", None, Named::Label),
     ("gridCell", "AXGenericElement", None, Named::Label),
     ("toolbar", "AXGenericElement", None, Named::Label),
-    ("table", "AXGenericElement", None, Named::Label),
+    ("table", "AXGrid", None, Named::Label),
     ("row", "AXGenericElement", None, Named::Label),
     ("rowGroup", "AXGenericElement", None, Named::Label),
     ("cell", "AXGenericElement", None, Named::Label),
     ("columnHeader", "AXGenericElement", None, Named::Label),
     ("rowHeader", "AXGenericElement", None, Named::Label),
-    ("list", "AXGenericElement", None, Named::Label),
+    ("list", "AXGroup", None, Named::Label),
     ("listItem", "AXGenericElement", None, Named::Label),
     ("heading", "AXHeading", None, Named::Label),
     ("paragraph", "AXGenericElement", None, Named::Hint),
     ("image", "AXImage", None, Named::Label),
     ("figure", "AXGenericElement", None, Named::Label),
     ("caption", "AXGenericElement", None, Named::Hint),
-    ("article", "AXGenericElement", None, Named::Label),
+    ("article", "AXGroup", None, Named::Label),
     ("feed", "AXGenericElement", None, Named::Label),
-    ("group", "AXGenericElement", None, Named::Label),
+    ("group", "AXGroup", None, Named::Label),
     ("note", "AXGenericElement", None, Named::Label),
     ("blockquote", "AXGenericElement", None, Named::Label),
     ("code", "AXGenericElement", None, Named::Hint),
@@ -3023,14 +3107,14 @@ const ROLE_ROWS: &[(&str, &str, Option<&str>, Named)] = &[
     ("tooltip", "AXGenericElement", None, Named::Label),
     ("document", "AXGenericElement", None, Named::Label),
     ("application", "AXGenericElement", None, Named::Label),
-    ("banner", "AXGenericElement", None, Named::Label),
-    ("main", "AXGenericElement", None, Named::Label),
-    ("navigation", "AXGenericElement", None, Named::Label),
-    ("complementary", "AXGenericElement", None, Named::Label),
-    ("contentInfo", "AXGenericElement", None, Named::Label),
-    ("search", "AXGenericElement", None, Named::Label),
-    ("form", "AXGenericElement", None, Named::Label),
-    ("region", "AXGenericElement", None, Named::Label),
+    ("banner", "AXGroup", None, Named::Label),
+    ("main", "AXGroup", None, Named::Label),
+    ("navigation", "AXGroup", None, Named::Label),
+    ("complementary", "AXGroup", None, Named::Label),
+    ("contentInfo", "AXGroup", None, Named::Label),
+    ("search", "AXGroup", None, Named::Label),
+    ("form", "AXGroup", None, Named::Label),
+    ("region", "AXGroup", None, Named::Label),
     ("alert", "AXGenericElement", None, Named::Label),
     ("status", "AXGenericElement", None, Named::Label),
     ("log", "AXGenericElement", None, Named::Label),

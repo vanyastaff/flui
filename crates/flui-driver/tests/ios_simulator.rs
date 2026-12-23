@@ -42,13 +42,38 @@ fn named(name: &str) -> Result<String> {
         })
 }
 
-/// The scenario app `app` started on the named simulator, driven through the iOS Simulator lane.
+/// The scenario app `app` started on the named simulator, driven through the iOS Simulator lane,
+/// once its window shows and has committed its semantics tree: the app binds its endpoint before
+/// its scene connects, so a session attached at once finds no window yet, then a window whose
+/// read answers busy.
 fn session(app: &str) -> Result<Driver> {
     let (xcrun, udid) = ios_simulator::host_simulator()?;
     let scenario_app = SimulatorApp::try_new(named("FLUI_IOS_SCENARIO_BUNDLE")?)?
         .app_bundle(named("FLUI_IOS_SCENARIO_APP")?)
         .env("FLUI_DRIVER_SCENARIO_APP", app)?;
-    ios_simulator::launch(Box::new(xcrun), &udid, &scenario_app, START)
+    let mut driver = ios_simulator::launch(Box::new(xcrun), &udid, &scenario_app, START)?;
+    let deadline = std::time::Instant::now() + START;
+    let committed = |driver: &mut Driver| -> Result<bool> {
+        if driver.windows()?.is_empty() {
+            return Ok(false);
+        }
+        match driver.main_window()?.read() {
+            Ok(_) => Ok(true),
+            Err(Error::Busy { .. }) => Ok(false),
+            Err(error) => Err(error),
+        }
+    };
+    while !committed(&mut driver)? {
+        if std::time::Instant::now() > deadline {
+            return Err(Error::Lane {
+                lane: LANE.to_owned(),
+                unavailable: false,
+                message: format!("the scenario app showed no window with content within {START:?}"),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(driver)
 }
 
 /// The simulator's image of the window: the window's size at its scale, showing the app's

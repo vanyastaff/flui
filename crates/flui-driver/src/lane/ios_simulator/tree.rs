@@ -8,11 +8,14 @@
 //!   windows that name the UDID, or two that name no UUID when none names it, are refused
 //!   ([`choose_window`], which every host's read goes through).
 //! - **The screen.** The device's screen is a group of that window with the shape of the app's
-//!   window, which fills the screen: in Simulator.app a child of the window or of a group the
-//!   bezel adds around it, in DeviceHub (Xcode 27) a group about seven levels down whose subrole
-//!   is [`SCREEN_SUBROLE`]. No run has recorded either window's tree yet (`docs/gaps.md`), so the
-//!   search holds for both shapes a plain group can take: the screen itself, or a wrapper of a
-//!   [`SCREEN_SUBROLE`] group. It reads the window's chrome first, breadth first within
+//!   window, which fills the screen, or of that window turned a quarter ([`screen_scale`]): in
+//!   Simulator.app a child of the window or of a group the bezel adds around it (not recorded), in
+//!   DeviceHub (Xcode 27.1, the recordings in `tests/ios/`) a group of subrole [`SCREEN_SUBROLE`]
+//!   seven levels down, beside a plain group of its frame that wraps a second one, whose frame
+//!   may be another screen's; DeviceHub keeps a second such view for the device's other screen.
+//!   The search holds for both shapes a plain group can take: the screen itself, or a wrapper of
+//!   a [`SCREEN_SUBROLE`] group. A subrole the API fails to answer reads as none
+//!   ([`window_facts`]). It reads the window's chrome first, breadth first within
 //!   [`MAX_SCREEN_DEPTH`] levels, going into every element but a candidate (a group of the app
 //!   window's shape, or a [`SCREEN_SUBROLE`] group); then, with what is left of its budget, it
 //!   goes into each plain candidate to look for a [`SCREEN_SUBROLE`] group under it, never into
@@ -21,9 +24,10 @@
 //!   search's ([`SearchReach`] tells only the chrome's). [`choose_screen`] takes a
 //!   [`SCREEN_SUBROLE`] group wherever it was found, else the shallowest group of the window's
 //!   shape, unless the chrome was cut, by an element gone or by the budget, since a candidate may
-//!   sit in the part not read ([`TreeError::SearchCut`]). The window draws the screen scaled
-//!   (DeviceHub at about three quarters), so an element's frame is placed on the app's window by
-//!   the screen's scale ([`window_rect`]).
+//!   sit in the part not read ([`TreeError::SearchCut`]). An element's frame is placed on the
+//!   app's window from the screen's corner at the screen's scale ([`window_rect`]); DeviceHub
+//!   frames a closed device's screen at the app's own points, and an open device's elements from
+//!   the outer screen's corner, which the lane does not place yet (`docs/gaps.md`).
 //! - **What an element reads as** ([`describe`]): its native role (`AXRole` or
 //!   `AXRole/AXSubrole`), its label (`AXDescription`, else `AXTitle`, else a static text's
 //!   value, the rule the macOS lane shares, `lane::ax::label`), its value, hint (`AXHelp`),
@@ -87,7 +91,8 @@ pub const BOUNDS_TOLERANCE_POINTS: f64 = 1.5;
 pub const SHAPE_TOLERANCE: f64 = 0.02;
 
 /// The deepest a group may sit in the device's window and still be taken for its screen:
-/// DeviceHub's sat at depth six to eight (Xcode 27.1, as `mgcrea/cupertino` measured it).
+/// DeviceHub's sits at depth seven and eight (Xcode 27.1, `tests/ios/`), as `mgcrea/cupertino`
+/// measured six to eight.
 pub const MAX_SCREEN_DEPTH: usize = 10;
 
 /// The most candidates an ambiguity names.
@@ -260,6 +265,33 @@ pub struct WindowFacts {
     pub subrole: Option<String>,
     /// Its frame, when it has one.
     pub frame: Option<PointFrame>,
+}
+
+/// What the screen search reads of an element of the window, from its `AXRole`, `AXSubrole` and
+/// frame as the API answered each. A subrole the API fails to answer ([`ProviderError::Failed`])
+/// reads as none: DeviceHub's own toolbar buttons answer `kAXErrorFailure` for it (Xcode 27.1,
+/// the recordings in `tests/ios/`), and the subrole only marks the screen's group, which answers
+/// it. A role or frame that fails, or an element gone, answers as it failed.
+///
+/// # Errors
+///
+/// The first of `role`, `subrole` and `frame` that failed otherwise.
+pub fn window_facts(
+    role: std::result::Result<Option<String>, ProviderError>,
+    subrole: std::result::Result<Option<String>, ProviderError>,
+    frame: std::result::Result<Option<PointFrame>, ProviderError>,
+) -> std::result::Result<WindowFacts, ProviderError> {
+    let role = role?.unwrap_or_default();
+    let subrole = match subrole {
+        Ok(subrole) => subrole,
+        Err(ProviderError::Failed(_)) => None,
+        Err(error) => return Err(error),
+    };
+    Ok(WindowFacts {
+        role,
+        subrole,
+        frame: frame?,
+    })
 }
 
 /// The windows on screen as the screen search walks them: the Mac's accessibility API, or a
@@ -656,16 +688,23 @@ where
 }
 
 /// The scale the window draws a screen of `frame` at for an app window of `size`, when `frame`
-/// has the window's shape: its scale across and down agree within [`SHAPE_TOLERANCE`].
+/// has the window's shape, or the shape of the window turned a quarter: its scale across and down
+/// agree within [`SHAPE_TOLERANCE`]. DeviceHub keeps the screen's group upright when the device
+/// turns, and frames the app's elements from the group's corner in the app's turned window
+/// (Xcode 27.1, `tests/ios/devicehub_controls_turned.json`), so the scale of a turned window's
+/// upright group is the one its elements are drawn at.
 #[must_use]
 pub fn screen_scale(frame: PointFrame, size: LogicalSize) -> Option<f64> {
     if !(frame.is_addressable() && size.width > 0.0 && size.height > 0.0) {
         return None;
     }
-    let across = frame.width / size.width;
-    let down = frame.height / size.height;
-    let scale = across.max(down);
-    (scale.is_finite() && (across - down).abs() <= SHAPE_TOLERANCE * scale).then_some(scale)
+    let shaped = |width: f64, height: f64| {
+        let across = frame.width / width;
+        let down = frame.height / height;
+        let scale = across.max(down);
+        (scale.is_finite() && (across - down).abs() <= SHAPE_TOLERANCE * scale).then_some(scale)
+    };
+    shaped(size.width, size.height).or_else(|| shaped(size.height, size.width))
 }
 
 /// Which of `candidates`, the groups of the window titled `title`, is the device's screen for an
