@@ -170,11 +170,13 @@ The rule is in `Image::decode_at`, which `Image::decode` calls, so every decode 
 
 ### §2. Sampling
 
-- **One include.** Every shader that samples an `Image` passes what it read through
+- **One include.** Every shader that draws an `Image` passes what it read through
   `shaders/include/image_sample.wgsl`: the 2D texture draws, their image-filter and isolation
   variants and the image shader hand it the premultiplied colour they interpolated (`image_shown`),
   `scene3d/pbr.wgsl` (for `base_color_tex`, while metallic-roughness and normal maps stay linear
-  data) and `scene3d/projective_card.wgsl` one straight sample (`image_sample`). The
+  data) and `scene3d/projective_card.wgsl` one straight sample (`image_sample`). A slot of a
+  fragment program applies no range ([gaps](../gaps.md#image-sampling-limits-adr-0457-leaves)). The
+  shader's texture bind group carries the image's map at binding 3 and its range's parameters at
   binding 4, a 6x1 `Rgba32Float` texture: the 2D fragment stages already bind two uniform buffers,
   and the engine draws on a device that allows two per stage
   (`a_device_of_two_fragment_uniforms_draws_under_a_clip_mask`). A texture that is not an `Image` with a

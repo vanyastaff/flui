@@ -72,11 +72,7 @@ pub(crate) fn resolve_program_slots(
                 ledger,
             ) {
                 Ok(entry) => {
-                    let is_standalone = entry.uv_rect.is_none();
                     let mut flags = FragmentProgramSlot::FLAG_BOUND;
-                    if is_standalone {
-                        flags |= FragmentProgramSlot::FLAG_STANDALONE;
-                    }
                     if img_shader.filter_quality == Some(FilterQuality::High) {
                         flags |= FragmentProgramSlot::FLAG_BICUBIC;
                     }

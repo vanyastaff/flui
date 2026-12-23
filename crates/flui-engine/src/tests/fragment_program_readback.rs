@@ -273,12 +273,13 @@ fn fragment_program_renders_exact_path_mesh_under_clip_path_and_advanced_blend()
 
 /// Asymmetric 2×2 four-channel image for verifying exact texel addressing,
 /// tile modes, and channel order.
+/// Red beside green over blue beside yellow.
+const ASYMMETRIC_2X2: [u8; 16] = [
+    255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+];
+
 fn asymmetric_2x2_image() -> Image {
-    // (0,0)=Red, (1,0)=Green, (0,1)=Blue, (1,1)=Yellow
-    let pixels: Vec<u8> = vec![
-        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
-    ];
-    Image::from_rgba8(2, 2, pixels)
+    Image::from_rgba8(2, 2, ASYMMETRIC_2X2.to_vec())
 }
 
 /// ADR-0467 Confirmation bullet 1:
@@ -1075,13 +1076,10 @@ fn a_program_mask_uv_is_normalised_over_the_mask_bounds() {
     );
 }
 
-/// T9 trap #10:
 /// `flui_image` weighs the texels of its slot in the shader, where an image shader
-/// lets the sampler. An image of bytes read at level zero is the same picture under every
-/// `FilterQuality` and `TileMode`, where a pixel's centre lies on the image's edge too.
-///
-/// Red-check: let a decal's far edge in (`> 1.0` in `tiledAtlasUv`), and the second offset
-/// draws a column more.
+/// lets the sampler. An image without a range, read at level zero, is the same picture under every
+/// `FilterQuality` and `TileMode`. No pixel's centre lies on the side between two texels:
+/// adapters differ there in the texel that a mirrored axis reads.
 #[test]
 fn flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -1089,23 +1087,26 @@ fn flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode()
     };
     use flui_painting::paint::{FilterQuality, ImageSlot};
 
-    let img = asymmetric_2x2_image();
-    // Eight pixels a texel, the image `offset` pixels into a 32x32 rect. At half a pixel
-    // more the centres of the pixels at 8 and 24 lie on its edges.
-    for offset in [8.0, 8.5] {
-        let prog = FragmentProgram::try_new(
-            "match_image_shader",
-            format!(
-                "fn flui_fragment(_fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {{
-                    return flui_image(0u, uv * 2.0 - {:?});
-                }}",
-                offset / 16.0
-            ),
-            0,
-        )
-        .expect("valid image matcher program");
-        let transform = [[8.0, 0.0, offset], [0.0, 8.0, offset], [0.0, 0.0, 1.0]];
+    let prog = FragmentProgram::try_new(
+        "match_image_shader",
+        "fn flui_fragment(_fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
+            return flui_image(0u, uv * vec2<f32>(2.0, 2.0) - vec2<f32>(0.5, 0.5));
+        }",
+        0,
+    )
+    .expect("valid image matcher program");
 
+    // Same transform on ImageShader over a 32×32 rect:
+    // uv = (x / 32, y / 32), raw_uv = uv * 2 - 0.5 = (x/16 - 0.5, y/16 - 0.5)
+    // img_px = raw_uv * 2 = (x/8 - 1, y/8 - 1) => forward transform: scale(8, 8) + translate(8, 8)
+    let transform = [[8.0, 0.0, 8.0], [0.0, 8.0, 8.0], [0.0, 0.0, 1.0]];
+
+    // One from a rectangle of the atlas, and one from a texture of its own.
+    let half_floats = crate::tests::support::half_float_image(2, 2, &ASYMMETRIC_2X2);
+    for (kept, img) in [
+        ("atlas", asymmetric_2x2_image()),
+        ("own texture", half_floats),
+    ] {
         for quality in [
             FilterQuality::None,
             FilterQuality::Low,
@@ -1170,7 +1171,7 @@ fn flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode()
                 let within = if quality == FilterQuality::High { 2 } else { 1 };
                 assert!(
                     max_diff <= within,
-                    "flui_image must match Shader::Image for quality={quality:?} mode={mode:?} offset={offset}, max channel diff={max_diff}"
+                    "flui_image must match Shader::Image from its {kept} for quality={quality:?} mode={mode:?}, max channel diff={max_diff}"
                 );
             }
         }

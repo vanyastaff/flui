@@ -163,8 +163,8 @@ pixel and every picture is still the one the walk draws.
 - The range applies to the mean of the points, as in §4, with the gain map tiled by the same sampler and
   weighed over the points by the share of each inside a decal, as the colour is.
 - A fragment program's `flui_image` still weighs its texels one by one: its slots are atlas rectangles,
-  and the sampler cannot wrap a rectangle. An image of bytes read at level zero is one picture both ways
-  (`flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode`); a slot has no chain
+  and the sampler cannot wrap a rectangle. An image without a range, read at level zero, is one picture
+  both ways (`flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode`); a slot has no chain
   and applies no range ([gaps](../gaps.md#image-sampling-limits-adr-0457-leaves)).
 
 ### Consequences

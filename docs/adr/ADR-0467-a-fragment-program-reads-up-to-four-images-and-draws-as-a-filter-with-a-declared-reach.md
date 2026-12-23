@@ -84,7 +84,7 @@ A program reads a slot through `flui_image(slot: u32, uv: vec2<f32>) -> vec4<f32
 - the read uses `textureSampleLevel` with an explicit level, so it is legal in non-uniform
   control flow;
 - tile modes, `Decal` included, are applied in the shader, texel by texel, since a slot is a rectangle of
-  the atlas; an image of bytes read at level zero is the picture its image shader draws (ADR-0501 §6).
+  the atlas; an image without a range, read at level zero, is the picture its image shader draws (ADR-0501 §6).
 
 A slot that is not given reads a 1 × 1 transparent texture.
 

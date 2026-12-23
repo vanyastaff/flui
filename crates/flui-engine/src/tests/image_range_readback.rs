@@ -342,7 +342,7 @@ fn the_cubic_keeps_a_highlight() {
 /// The cubic's alpha stays within `0..=1` on a float target, which clamps no output: white
 /// that fades out over grey is nowhere brighter than white or darker than the grey.
 ///
-/// Red-check: leave `sum.a` unclamped in `clamp_to_span` of `texture_image.wgsl`.
+/// Red-check: leave `sum.a` unclamped in `clamp_to_span` of `include/cubic_fetch.wgsl`.
 #[test]
 fn the_cubic_clamps_its_alpha_on_a_float_target() {
     let Some(mut target) = Target::new() else {
@@ -1727,5 +1727,60 @@ fn a_gain_applies_to_the_interpolated_sample() {
     assert!(
         (drawn - expected).abs() <= 0.002,
         "past a decal's edge: {drawn} against {expected}"
+    );
+
+    // Four points 1.866 texels apart from -2.466 on, a tenth of each in level zero and the rest in
+    // level one, where the second lies a fifth inside.
+    let edge = image(
+        SIZE,
+        &[[90, 255]; 64],
+        &[[255; 2].as_slice(), &[0; 62]].concat(),
+    );
+    let scale = 1.0 / (4.0 * 1.866);
+    let shader = ImageShader::from_image(edge, TileMode::Decal, TileMode::Decal)
+        .with_transform([
+            [scale, 0.0, 8.5 - 0.333 * scale],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ])
+        .with_filter_quality(FilterQuality::Medium);
+    let paint = Paint::fill(Color::WHITE).with_shader(Shader::image(shader));
+    let drawn = target.frame(4.0, |painter| painter.draw_rect(whole(), &paint));
+    let drawn = drawn[(SIZE + 8) as usize][0];
+    let shares = 0.18 + 1.0 + 1.0;
+    let expected = shown(90.0 / 255.0, shares / 4.0, (0.18 + 0.88) / shares);
+    assert!(
+        (drawn - expected).abs() <= 0.003,
+        "between two levels at a decal's edge: {drawn} against {expected}"
+    );
+
+    // A level of 15 texels has three quarters of a texel more than the third it keeps: the map is
+    // read where the colour is, as an image draw reads it.
+    let odd = image(
+        15,
+        &[[90, 255]; 15],
+        &[[255; 5].as_slice(), &[0; 10]].concat(),
+    );
+    let paint = quality(FilterQuality::Medium);
+    let shader = ImageShader::from_image(odd.clone(), TileMode::Clamp, TileMode::Clamp)
+        .with_transform([[0.25, 0.0, 4.0], [0.0, 0.25, 4.0], [0.0, 0.0, 1.0]])
+        .with_filter_quality(FilterQuality::Medium);
+    let tiled = paint.clone().with_shader(Shader::image(shader));
+    let dst = Rect::from_xywh(4.0, 4.0, 3.75, 3.75);
+    let [by_shader, by_draw] = [true, false].map(|by_shader| {
+        let drawn = target.frame(4.0, |painter| {
+            if by_shader {
+                painter.draw_rect(dst, &tiled);
+            } else {
+                let src = Rect::from_xywh(0.0, 0.0, 15.0, 15.0);
+                let repeat = ImageRepeat::NoRepeat;
+                painter.draw_image_region(&odd, src, dst, None, repeat, None, Some(&paint));
+            }
+        });
+        drawn[(5 * SIZE + 4) as usize][0]
+    });
+    assert!(
+        (by_shader - by_draw).abs() <= 0.003,
+        "a side of 15: {by_shader} by a shader, {by_draw} by a draw"
     );
 }

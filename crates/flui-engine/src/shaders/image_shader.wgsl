@@ -286,21 +286,32 @@ fn averagedImage(read: Footprint) -> vec4<f32> {
     return sum / f32(read.count);
 }
 
+// The share of the colour `readPoint` read at `uv` that lies inside a decal.
+fn pointShare(uv: vec2<f32>, read: Footprint) -> f32 {
+    let size = vec2<f32>(textureDimensions(img_tex, read.level));
+    let share = decalShare(uv * size, size);
+    if (read.share == 0.0) {
+        return share;
+    }
+    let next = vec2<f32>(textureDimensions(img_tex, read.level + 1));
+    return mix(share, decalShare(uv * next, next), read.share);
+}
+
 // The premultiplied `color` as the window shows the image's range, its gain map tiled as
-// the image and averaged over the points that gave the colour: one past a decal's edge
-// gave none.
+// the image and averaged over the points that gave the colour, each by its share inside a
+// decal.
 fn rangedImage(color: vec4<f32>, read: Footprint, headroom: f32) -> vec4<f32> {
     let range = image_range();
     let weight = image_gain_weight(range, headroom);
     var map = vec4<f32>(0.0);
     if (weight > 0.0) {
-        let size = vec2<f32>(textureDimensions(img_tex, read.level));
-        let lod = image_gain_map_lod(size * exp2(-read.share));
+        let size = vec2<f32>(textureDimensions(img_tex, 0)) * exp2(-(f32(read.level) + read.share));
+        let lod = image_gain_map_lod(size);
         var shares = 0.0;
         for (var point = 0u; point < read.count; point = point + 1u) {
             let at = read.first + f32(point) * read.step;
             // Never zero: the cubic reaches further past an edge than this share does.
-            let share = decalShare(at * size, size) + 1e-4;
+            let share = pointShare(at, read) + 1e-4;
             map = map + textureSampleLevel(image_gain_map, img_sampler, at, lod) * share;
             shares = shares + share;
         }

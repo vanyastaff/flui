@@ -95,15 +95,14 @@ pub(crate) struct FragmentProgramSlot {
     pub(crate) inv_row0: [f32; 4],
     /// Inverse 2×3 affine transform row 1 (`[m10, m11, ty, 0]`) applied to slot `uv`.
     pub(crate) inv_row1: [f32; 4],
-    /// `[tile_x, tile_y, flags, 0]` (`flags`: bit 0 = bound, bit 1 = standalone, bit 2 = bicubic).
+    /// `[tile_x, tile_y, flags, 0]` (`flags`: the `FLAG_*` bits).
     pub(crate) meta: [u32; 4],
 }
 
 impl FragmentProgramSlot {
     pub(crate) const FLAG_BOUND: u32 = 1;
-    pub(crate) const FLAG_STANDALONE: u32 = 2;
-    pub(crate) const FLAG_BICUBIC: u32 = 4;
-    pub(crate) const FLAG_NEAREST: u32 = 8;
+    pub(crate) const FLAG_BICUBIC: u32 = 2;
+    pub(crate) const FLAG_NEAREST: u32 = 4;
 }
 
 /// GPU uniform block matching `FragmentProgramHost` in `fragment_program_host.wgsl` (4464 bytes).
