@@ -39,8 +39,11 @@ use flui_painting::paint::BlendMode;
 
 use crate::{
     record::budget::RecordingBudget,
-    record::command_ir::{AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, TessellatedBatch},
+    record::command_ir::{
+        AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, SealedSegment, TessellatedBatch,
+    },
     record::path_cache::PathCache,
+    record::run_order::RunOrder,
     record::state_stack::GpuStateStack,
     record::tessellator::Tessellator,
     record::vertex::Vertex,
@@ -81,6 +84,8 @@ pub(crate) struct SegmentPool {
         crate::record::budget::BudgetVec<Vertex>,
         crate::record::budget::BudgetVec<u32>,
     )>,
+    /// The scratch [`Self::seal`] orders runs with.
+    run_order: RunOrder,
 }
 
 impl SegmentPool {
@@ -88,6 +93,7 @@ impl SegmentPool {
         Self {
             segments: Vec::with_capacity(4),
             path_shadow_buffers: Vec::with_capacity(4),
+            run_order: RunOrder::default(),
         }
     }
 
@@ -96,6 +102,14 @@ impl SegmentPool {
         self.segments.shrink_to_fit();
         self.path_shadow_buffers.clear();
         self.path_shadow_buffers.shrink_to_fit();
+        self.run_order.release();
+    }
+
+    /// Seals a segment whose recording is over, its runs joined
+    /// ([`RunOrder::join`]).
+    pub(crate) fn seal(&mut self, mut segment: Box<DrawSegment>) -> SealedSegment {
+        self.run_order.join(&mut segment);
+        segment.seal_boxed()
     }
 
     pub(crate) fn park_segment(&mut self, mut segment: Box<DrawSegment>) {
@@ -228,7 +242,8 @@ impl RecordTarget<'_> {
         }
         let successor = self.pool.successor(self.segment.budget.clone());
         let completed = std::mem::replace(self.segment, successor);
-        self.order.push(DrawItem::Segment(completed.seal_boxed()));
+        let sealed = self.pool.seal(completed);
+        self.order.push(DrawItem::Segment(sealed));
     }
 }
 

@@ -554,7 +554,8 @@ impl super::GpuReplay {
         target: crate::device::RenderTarget<'_>,
         initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> crate::error::Result<bool> {
-        if segment.rect_batch.is_empty() || (segment.rect_batch.len() < 4 && segment.runs.len() < 2)
+        if !segment.early_z_has_a_batch_for_all()
+            || (segment.rect_batch.len() < 4 && segment.runs.len() < 2)
         {
             return Ok(false);
         }
@@ -573,9 +574,6 @@ impl super::GpuReplay {
         };
         let mut has_linear = false;
         for run in &segment.linear_gradient_runs {
-            if run.blend != flui_painting::paint::BlendMode::SrcOver || run.mesh.is_some() {
-                return Ok(false);
-            }
             if !agree(run.scissor) {
                 return Ok(false);
             }

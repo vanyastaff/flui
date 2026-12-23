@@ -494,17 +494,19 @@ Two IRs sit in a producer/consumer chain
 | Command IR | `record::command_ir::{DrawSegment, DrawItem}` | `DrawBatcher` (`record/batches/`) | `GpuReplay::submit` (`replay/`) |
 
 - **Order is the compositing order.** Recording appends typed `DrawRun` ranges in painter order,
-  and items replay in recorded order through one loop (`replay/items.rs`). Sealing consumes the
-  mutable segment into a `SealedSegment`; nested filters, opacity and advanced shapes carry
+  and items replay in recorded order through one loop (`replay/items.rs`). `SegmentPool::seal`
+  joins a run to the last of its kind where it meets no run between them, in a segment early-Z has
+  no batch for (`record/run_order.rs`, ADR-0488), and consumes the mutable segment into a
+  `SealedSegment`; nested filters, opacity and advanced shapes carry
   the same read-only boundary. Gradient tables and viewport uniforms are immutable per encoded
   flush, and buffer-pool slots stay distinct until the frame's encoders are submitted or
   discarded.
-- **Adjacent geometry shares a pass.** Tessellated and instanced runs replay in recorded order in
+- **Adjacent geometry shares a pass.** Tessellated and instanced runs replay in the sealed order in
   one pass on one attachment; texture runs and portable destination-reading coverage end a pass.
   A tessellated run invalidates the quad state cache, so the next quad restores its inputs,
   pipeline, bindings and scissor (`tess_merge_preserves_order_and_clip_boundaries`). Adjacent
   tessellated geometry merges only when pipeline, scissor, resolved clip and contiguous index
-  ranges match; a solid draw between two paths is a barrier.
+  ranges match; a draw between two paths that the second one meets keeps them apart.
 - **One recording budget per frame.** `RecordingBudget` bounds arena capacity and live elements.
   The segment owns it: `RecordTarget::seal` hands it to the successor from
   `SegmentPool::successor`, and an isolated segment hands its charges and first failure back to

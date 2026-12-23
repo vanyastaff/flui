@@ -10,7 +10,7 @@ use std::sync::Arc;
 use flui_engine::testing::{FrameEncoder, FramePainter, record_scene_version};
 use flui_engine::wgpu;
 use flui_foundation::GpuWork;
-use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
 use flui_layer::{
     BackdropFilterLayer, ImageFilterLayer, Layer, LayerTree, OpacityLayer, PictureLayer, Scene,
     TransformLayer,
@@ -26,7 +26,12 @@ const SIZE: u32 = 512;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Every scenario that may hold a file, kept sorted.
-const SCENARIOS: &[&str] = &["path_free_frame", "path_heavy_frame", "resident_path_mesh"];
+const SCENARIOS: &[&str] = &[
+    "mixed_list_frame",
+    "path_free_frame",
+    "path_heavy_frame",
+    "resident_path_mesh",
+];
 
 fn baselines() -> Baselines {
     Baselines::new(
@@ -405,4 +410,56 @@ fn resident_path_mesh() {
     assert_eq!(measured[1].1, 40, "256-vertex path uploads 40 bytes");
     assert_eq!(measured[2].1, 40, "1 000-vertex path uploads 40 bytes");
     assert_eq!(measured[3].1, 40, "10 000-vertex path uploads 40 bytes");
+}
+
+/// A list of twelve cards, each a rounded box, a picture, a line of text, an
+/// icon path and a divider: every row brings each kind of draw back.
+fn mixed_list_scene() -> Scene {
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, f64::from(SIZE), f64::from(SIZE)),
+        &Paint::fill(Color::WHITE),
+    );
+    let picture = Image::from_rgba8(32, 32, [90, 128, 200, 255].repeat(32 * 32));
+    let text = paragraph();
+    for row in 0..12 {
+        let y = 4.0 + f64::from(row) * 42.0;
+        canvas.draw_rrect(
+            RRect::from_rect_circular(Rect::from_xywh(4.0, y, 504.0, 38.0), 8.0),
+            &Paint::fill(Color::rgb(230, 230, 240)),
+        );
+        canvas.draw_image(
+            picture.clone(),
+            Rect::from_xywh(8.0, y + 3.0, 32.0, 32.0),
+            None,
+        );
+        canvas.draw_paragraph(&text, Offset::new(48.0, y + 8.0), Color::BLACK);
+        let mut icon = Path::new();
+        icon.move_to(Point::new(480.0, y + 8.0));
+        icon.line_to(Point::new(496.0, y + 19.0));
+        icon.line_to(Point::new(480.0, y + 30.0));
+        icon.close();
+        canvas.draw_path(&icon, &Paint::fill(Color::rgb(90, 90, 90)));
+        canvas.draw_rect(
+            Rect::from_xywh(4.0, y + 39.0, 504.0, 1.0),
+            &Paint::fill(Color::rgb(200, 200, 200)),
+        );
+    }
+    let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY)));
+    let root = tree.root();
+    tree.push_child(root, Layer::from(PictureLayer::new(canvas.finish())));
+    Scene::new(tree)
+}
+
+/// A warm frame of a list whose rows each hold every kind of draw takes a
+/// number of draw calls its rows do not set (ADR-0488).
+#[test]
+fn mixed_list_frame() {
+    let Some((device, queue)) = try_device_and_queue() else {
+        return;
+    };
+    let work = warm_frame(&device, &queue, &mixed_list_scene());
+    let _held = baselines().hold("mixed_list_frame", &counts(&work));
+    assert!(work.draws <= 8, "{} draws for twelve rows", work.draws);
+    assert_eq!(work.texture_creations, 0, "a warm frame creates no texture");
 }
