@@ -56,7 +56,7 @@ pub struct TrailEntry {
     /// How many alike it stands for; 1 when absent.
     #[cfg_attr(
         feature = "serde",
-        serde(default = "once", skip_serializing_if = "is_once")
+        serde(default = "once", skip_serializing_if = "crate::skip::is_one")
     )]
     pub times: u64,
     /// The window it ran in, when one is known: a mark names none, and an act's answer, which is
@@ -107,15 +107,6 @@ pub struct TrailEntry {
 #[cfg(feature = "serde")]
 const fn once() -> u64 {
     1
-}
-
-#[cfg(feature = "serde")]
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde calls it with a reference to the field"
-)]
-const fn is_once(times: &u64) -> bool {
-    *times == 1
 }
 
 impl TrailEntry {
