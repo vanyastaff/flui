@@ -192,7 +192,7 @@ built and why (`owner/build_owner/build_profile.rs`, ADR-0448 §4,
 
 **Rule:** the build owner's reactive graph, tree observer and scheduled-build
 callback are independent ownership envelopes, and so are the boxed keys held by
-the registry, scope, reservation, displacement and verification maps. Healthy
+the registry, scope, reservation and displacement maps. Healthy
 destruction keeps field and container order. After a destructor failure has
 propagated, or during an incoming unwind, the remaining envelopes are still
 destroyed, each under containment where it can run user code, and the first

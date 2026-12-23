@@ -53,8 +53,8 @@ use crate::{
 ///
 /// The wake of the host the insertion sends is the host's, and the parent data
 /// is an ancestor's (`Expanded`, `Positioned`). A panic there is not this
-/// element's failure: it is not staged, and the element stays queued. It is
-/// also the first one, and hides what panics after it.
+/// element's failure: it is not staged, and the element stays queued. The wake
+/// comes first, so its panic is the one that goes on, whatever panics after it.
 ///
 /// An element with no `PipelineOwner` in scope (a render-less unit test tree)
 /// creates nothing.

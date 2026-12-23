@@ -46,6 +46,7 @@ mod derived_key;
 mod failed_creations;
 mod failed_inserts;
 mod failed_removals;
+mod failing_global_keys;
 #[path = "finalize_rebuild.rs"]
 mod finalize_rebuild;
 mod first_build;

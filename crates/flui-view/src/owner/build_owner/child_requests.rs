@@ -144,7 +144,7 @@ impl BuildOwner {
     ) -> bool {
         let finalize = |owner: &mut Self, tree: &mut ElementTree| match finalize {
             ServiceFinalize::Frame => owner.finalize_tree(tree),
-            ServiceFinalize::UnmountOnly => owner.unmount_inactive_elements(tree),
+            ServiceFinalize::UnmountOnly => owner.unmount_inactive_elements(tree).resume(),
         };
         // 1. Drain pending buffers from the pipeline (a brief checkout).
         let (pending_requests, retain_bands) = pipeline.with_mut(|guard| {

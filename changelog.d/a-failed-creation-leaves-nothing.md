@@ -15,4 +15,6 @@
   a child, the start of a build, the service of a lazy list or the check for duplicate keys half way:
   the child leaves, the element stays queued, the list asks for its children again, and each
   duplicate of the frame is reported. A `tracing` subscriber that panics as a build or the service
-  starts loses nothing either. (#4325)
+  starts loses nothing either. A key that panics as it is compared, hashed or described, a subscriber
+  told of a duplicate and the destructor of an element that left the tree hide no other duplicate; a
+  report names a key that cannot describe itself `<a key that panicked>`. (#4325)
