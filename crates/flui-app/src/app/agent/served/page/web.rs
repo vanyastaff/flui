@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Poll, Waker};
 
 use flui_foundation::sync::CrossThreadMutex;
+use flui_foundation::{MonotonicClock, SystemClock};
 use flui_native::PlatformError;
 use flui_native::page_export::{
     PageConnection, PageExport, PageExportHandler, PageLine, PageTimer,
@@ -135,11 +136,10 @@ struct Accepting {
 
 impl PageExportHandler for Accepting {
     fn connect(&self, line: PageLine) -> Result<Rc<dyn PageConnection>, String> {
-        let session = self
-            .service
-            .accept(Instant::now())
+        // The page's clock, which its timer runs on.
+        let clock: Rc<dyn MonotonicClock> = Rc::new(SystemClock);
+        let conversation = Conversation::accept(&self.service, Rc::clone(&clock))
             .map_err(|refused| refused.to_string())?;
-        let conversation = Conversation::new(session);
         let woken = Rc::downgrade(&conversation);
         let timer = PageTimer::try_new(move || {
             if let Some(conversation) = woken.upgrade() {
@@ -149,7 +149,7 @@ impl PageExportHandler for Accepting {
         .map_err(|error| error.to_string())?;
         wasm_bindgen_futures::spawn_local(converse(
             Rc::clone(&conversation),
-            Script { line, timer },
+            Script { line, timer, clock },
         ));
         Ok(conversation)
     }
@@ -160,6 +160,8 @@ impl PageExportHandler for Accepting {
 struct Script {
     line: PageLine,
     timer: PageTimer,
+    /// The conversation's clock, which tells how far off a deadline is.
+    clock: Rc<dyn MonotonicClock>,
 }
 
 impl Peer for Script {
@@ -177,7 +179,7 @@ impl Peer for Script {
             return true;
         };
         self.timer
-            .arm(deadline.saturating_duration_since(Instant::now()))
+            .arm(deadline.saturating_duration_since(self.clock.now()))
             .is_ok()
     }
 }

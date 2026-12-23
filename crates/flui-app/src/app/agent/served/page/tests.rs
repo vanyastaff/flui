@@ -1,6 +1,8 @@
 //! The page transport's conversation on the test's own thread, as on a page: the test is the
 //! page's event loop, which polls a connection's task when its waker was woken and pumps the
-//! window's owner, and the script's end records what reached its `onLine`.
+//! window's owner, and the script's end records what reached its `onLine`. A conversation's
+//! clock moves only when its test advances it, so no session deadline passes while the runner
+//! stalls.
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -12,10 +14,11 @@ use std::task::{Context, Waker};
 use std::time::Duration;
 
 use flui_foundation::testing::CountingWaker;
+use flui_foundation::{ManualClock, MonotonicClock};
 use flui_protocol::framing::{BlobId, Frame, MAX_PAYLOAD};
 use flui_protocol::session::{AppDescription, Epoch, RunTag};
-use flui_protocol::version::PROTOCOL_VERSION;
-use flui_runtime::agent::{Limits, Service, ServiceConfig};
+use flui_protocol::version::{PROTOCOL_VERSION, ProtocolVersion};
+use flui_runtime::agent::{Limits, Refused, Service, ServiceConfig};
 use flui_runtime::snapshot::{WindowSnapshotFormat, WindowSnapshotPixels};
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::dev_agent::{AgentWindow, DevAgentHook};
@@ -84,31 +87,38 @@ impl Peer for Rc<Script> {
     }
 }
 
-/// A connection: its conversation, the script's end, and the task the page's executor runs.
+/// A connection: its conversation, the script's end, the task the page's executor runs, and
+/// the conversation's clock.
 struct Connection {
     conversation: Rc<Conversation>,
     script: Rc<Script>,
     task: Option<Pin<Box<dyn Future<Output = ()>>>>,
     wakes: Arc<CountingWaker>,
+    clock: ManualClock,
 }
 
 impl Connection {
+    /// A connection `service` accepts, whose task has run once, as a spawned task does.
     fn accept(service: &Service) -> Self {
-        let session = service
-            .accept(Instant::now())
+        let mut connection = Self::unpolled(service, Script::default());
+        connection.poll();
+        connection
+    }
+
+    /// A connection `service` accepts, with `script` as the script's end, before its task runs.
+    fn unpolled(service: &Service, script: Script) -> Self {
+        let clock = ManualClock::new();
+        let conversation = Conversation::accept(service, Rc::new(clock.clone()))
             .expect("the service takes a conversation");
-        let conversation = Conversation::new(session);
-        let script = Rc::new(Script::default());
+        let script = Rc::new(script);
         let task = Box::pin(converse(Rc::clone(&conversation), Rc::clone(&script)));
-        let mut connection = Self {
+        Self {
             conversation,
             script,
             task: Some(task),
             wakes: CountingWaker::new().shared(),
-        };
-        // A spawned task runs once.
-        connection.poll();
-        connection
+            clock,
+        }
     }
 
     /// Poll the task as the executor does; whether it has finished.
@@ -315,28 +325,14 @@ fn a_page_conversation_ends_when_its_script_stops_listening_or_no_timer_keeps_it
     );
     assert_eq!(gone.load(Ordering::SeqCst), 1, "the driver went with it");
 
-    let untimed = {
-        let session = service
-            .accept(Instant::now())
-            .expect("the service takes a conversation");
-        let conversation = Conversation::new(session);
-        let script = Rc::new(Script::default());
-        script.no_timer.set(true);
-        let mut connection = Connection {
-            task: Some(Box::pin(converse(
-                Rc::clone(&conversation),
-                Rc::clone(&script),
-            ))),
-            conversation,
-            script,
-            wakes: CountingWaker::new().shared(),
-        };
-        assert!(
-            connection.poll(),
-            "a deadline no timer keeps ends it at once"
-        );
-        connection
-    };
+    let mut untimed = Connection::unpolled(
+        &service,
+        Script {
+            no_timer: Cell::new(true),
+            ..Script::default()
+        },
+    );
+    assert!(untimed.poll(), "a deadline no timer keeps ends it at once");
     assert!(untimed.script.ended.get());
     assert!(
         untimed.script.lines.borrow().is_empty(),
@@ -346,25 +342,51 @@ fn a_page_conversation_ends_when_its_script_stops_listening_or_no_timer_keeps_it
 }
 
 /// The session's deadline is kept through the page's timer: a conversation that never says
-/// hello is asked to wake at its handshake's end, and closes without a word once woken there.
+/// hello is asked to wake at its handshake's end, stays open when woken before it, and closes
+/// without a word once woken there.
 #[test]
 fn a_page_conversation_keeps_its_session_deadline_through_the_timer() {
+    const HANDSHAKE: Duration = Duration::from_millis(20);
+    const EARLY: Duration = Duration::from_millis(1);
     let (service, gone) = service(Limits {
-        handshake_timeout: Duration::from_millis(20),
+        handshake_timeout: HANDSHAKE,
         ..Limits::default()
     });
     let mut connection = Connection::accept(&service);
+    // The clock has not moved since it stamped the accept.
+    let accepted = connection.clock.now();
     let deadline = connection
         .script
         .deadline
         .get()
         .expect("the handshake's deadline is kept");
+    assert_eq!(
+        deadline,
+        accepted + HANDSHAKE,
+        "the timer is asked for the handshake's end"
+    );
     assert!(!connection.poll(), "it waits for the hello");
 
-    let left = deadline.saturating_duration_since(Instant::now());
-    std::thread::sleep(left + Duration::from_millis(5));
-    // What the timer does when the deadline passes.
+    connection.clock.advance(HANDSHAKE.saturating_sub(EARLY));
     connection.conversation.wake();
+    assert!(
+        !connection.poll(),
+        "a wake before the deadline ends nothing"
+    );
+    assert_eq!(
+        connection.script.deadline.get(),
+        Some(deadline),
+        "the timer is asked for the same end again"
+    );
+
+    connection.clock.advance(EARLY);
+    // What the timer does when the deadline passes.
+    let woken = connection.wakes.count();
+    connection.conversation.wake();
+    assert!(
+        connection.wakes.count() > woken,
+        "a wake reaches the task's waker"
+    );
     assert!(connection.poll(), "the handshake timed out");
     assert!(connection.script.ended.get());
     assert!(
@@ -372,6 +394,72 @@ fn a_page_conversation_keeps_its_session_deadline_through_the_timer() {
         "closed without a word"
     );
     assert_eq!(gone.load(Ordering::SeqCst), 0, "no driver was admitted");
+}
+
+/// A refused hello lingers from the time the script sent it, on the conversation's clock: the
+/// timer is asked to wake after that time, and once woken there the conversation closes with the
+/// refusal as its one line.
+#[test]
+fn a_refused_page_conversation_lingers_from_the_line_it_refused() {
+    let (service, gone) = service(Limits::default());
+    let mut connection = Connection::accept(&service);
+    // The hello comes a second after the accept, inside the handshake.
+    connection.clock.advance(Duration::from_secs(1));
+    let sent = connection.clock.now();
+    let newer = ProtocolVersion::new(PROTOCOL_VERSION.major, PROTOCOL_VERSION.minor + 1);
+    connection.send(&json!({
+        "hello": { "token": TOKEN, "protocol": newer.to_string(), "client": "page" }
+    }));
+    assert!(!connection.poll(), "the refusal lingers");
+    {
+        let lines = connection.script.lines.borrow();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["error"]["code"], "version", "{}", lines[0]);
+    }
+    let deadline = connection
+        .script
+        .deadline
+        .get()
+        .expect("the linger's end is kept");
+    assert!(
+        deadline > sent,
+        "the linger counts from the time the hello came"
+    );
+
+    connection
+        .clock
+        .advance(deadline.saturating_duration_since(sent));
+    connection.conversation.wake();
+    assert!(connection.poll(), "the linger ended");
+    assert!(connection.script.ended.get());
+    assert_eq!(
+        connection.script.lines.borrow().len(),
+        1,
+        "the refusal is its one line"
+    );
+    assert_eq!(gone.load(Ordering::SeqCst), 0, "no driver was admitted");
+}
+
+/// A connection the service refuses gets no conversation, and the refusal is handed back for
+/// the transport to close the connection unread: when as many conversations live as the service
+/// takes, and once it has stopped.
+#[test]
+fn a_page_connection_the_service_refuses_gets_its_refusal() {
+    let (service, _gone) = service(Limits {
+        max_connections: 1,
+        ..Limits::default()
+    });
+    let _served = Connection::accept(&service);
+    let accept = || Conversation::accept(&service, Rc::new(ManualClock::new()));
+    assert!(
+        matches!(accept(), Err(Refused::Full)),
+        "the service is full"
+    );
+    service.stop();
+    assert!(
+        matches!(accept(), Err(Refused::Stopped)),
+        "the service has stopped"
+    );
 }
 
 /// A line that arrives while the session runs (sent by code the session ran, such as a trace's
