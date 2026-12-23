@@ -13,11 +13,14 @@
 //! when the target's `Drop` does. A source that implements
 //! `IDataObjectAsyncCapability` keeps it for longer: `Drop` starts an operation
 //! ([`ForeignReads::start_operation`]) that ends when the last read has let go
-//! of the object. For any other the drop waits for the reads it was asked for
-//! ([`ForeignReads::wait`]), its thread running messages meanwhile.
+//! of the object. A source that has not said so by the time the drop returns takes
+//! the data back ([`ForeignObject::drop_returns`]), so until it does the drop waits
+//! for the reads it owes ([`ForeignReads::wait`]), its thread running messages
+//! meanwhile.
 
 use std::num::NonZeroU64;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -28,24 +31,26 @@ use flui_platform::transfer::data::{
 };
 use rustc_hash::FxHashMap;
 use windows::Win32::{
-    Foundation::{E_POINTER, HANDLE, RPC_E_CALL_REJECTED, RPC_E_SERVERCALL_RETRYLATER, S_OK},
+    Foundation::{
+        E_ABORT, E_POINTER, HANDLE, RPC_E_CALL_REJECTED, RPC_E_SERVERCALL_RETRYLATER, S_OK,
+    },
     System::{
         Com::{
             CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCancelCall, CoCreateInstance,
             CoDisableCallCancellation, CoEnableCallCancellation, CoInitializeEx, CoUninitialize,
             IClientSecurity, IDataObject, IGlobalInterfaceTable,
         },
-        Ole::DROPEFFECT,
+        Ole::{DROPEFFECT, DROPEFFECT_NONE},
         Threading::{CreateEventW, GetCurrentThreadId, SetEvent},
     },
     UI::Shell::IDataObjectAsyncCapability,
 };
-use windows_core::{BOOL, GUID, Interface as _};
+use windows_core::{GUID, HRESULT, Interface as _};
 
 use super::crossing::NativeFormat;
 use super::{Medium, decoded};
 use crate::drag::reads::{self, After, ReadSource, Reads};
-use crate::host::TRANSFER_TIMEOUT;
+use crate::host::{MAX_TRANSFERS, TRANSFER_TIMEOUT};
 use crate::owner::windows::deadline_wait::wait_running_messages;
 
 #[cfg(test)]
@@ -120,9 +125,10 @@ fn interface_table() -> windows_core::Result<IGlobalInterfaceTable> {
 #[derive(Debug)]
 pub(super) struct ForeignObject {
     cookie: u32,
-    /// What its source answered as it dropped: the drop effect of the operation
-    /// it started, which ends with this value, or `None` where it serves no
-    /// longer than its drag.
+    /// What is settled of the source's serving past its drag: the drop effect of
+    /// the operation it started for that, which ends with this value, or `None`
+    /// where it takes the data back, since it said so or the drop returned before
+    /// it said anything ([`Self::drop_returns`]).
     operation: OnceLock<Option<DROPEFFECT>>,
 }
 
@@ -149,27 +155,87 @@ impl ForeignObject {
     }
 
     /// Whether the source serves the object past its drag, as it answered
-    /// [`ForeignReads::start_operation`]; `None` until it has.
+    /// [`ForeignReads::start_operation`]; `None` until that is settled.
     pub(super) fn outlives_drag(&self) -> Option<bool> {
         self.operation.get().map(Option::is_some)
     }
 
+    /// The drop returns to its source, which takes the data back now unless it has
+    /// started an operation: it is not asked for one any more.
+    pub(super) fn drop_returns(&self) {
+        let _ = self.operation.set(None);
+    }
+
     /// Ask the source to keep serving the object after its `DoDragDrop`
     /// returns, until the last holder of this value lets go of it, when the
-    /// source is told the drop had `effect`: that effect when it does. The
-    /// source answers when it likes.
-    fn started(&self, effect: DROPEFFECT) -> Option<DROPEFFECT> {
-        let capability = self
-            .object()
-            .and_then(|object| object.cast::<IDataObjectAsyncCapability>())
-            .ok()?;
-        // SAFETY: calls on a live interface of this thread's apartment; the
-        // bind context is reserved and must be absent.
-        let started = unsafe {
-            capability.GetAsyncMode().is_ok_and(BOOL::as_bool)
-                && capability.StartOperation(None).is_ok()
-        };
-        started.then_some(effect)
+    /// source is told the drop had `effect`. The source answers when it likes, and
+    /// is asked until the drop returns.
+    fn ask_to_outlive(&self, effect: DROPEFFECT) {
+        let unsettled = || self.operation.get().is_none();
+        let started = unless_busy(unsettled, || {
+            let capability = self.object()?.cast::<IDataObjectAsyncCapability>()?;
+            // SAFETY: calls on a live interface of this thread's apartment; the
+            // bind context is reserved and must be absent.
+            unsafe {
+                // The drop may return while the source answers the first call.
+                let starts = capability.GetAsyncMode()?.as_bool() && unsettled();
+                if starts {
+                    capability.StartOperation(None)?;
+                }
+                Ok(starts)
+            }
+        });
+        let started = matches!(started, Some(Ok(true)));
+        if self.operation.set(started.then_some(effect)).is_err() && started {
+            // The drop returned while the source started it: nothing is read in it.
+            end_operation(self.cookie, E_ABORT, DROPEFFECT_NONE);
+        }
+    }
+}
+
+/// Make `call` again while its source refuses it for now, as its message filter
+/// may while it runs its drag, for as long as the answer is `wanted`; `None` once
+/// it is not.
+fn unless_busy<T>(
+    wanted: impl Fn() -> bool,
+    mut call: impl FnMut() -> windows_core::Result<T>,
+) -> Option<windows_core::Result<T>> {
+    while wanted() {
+        match call() {
+            Err(error)
+                if matches!(
+                    error.code(),
+                    RPC_E_CALL_REJECTED | RPC_E_SERVERCALL_RETRYLATER
+                ) =>
+            {
+                std::thread::sleep(BUSY_RETRY);
+            }
+            answer => return Some(answer),
+        }
+    }
+    None
+}
+
+/// Tell the source of the object entered under `cookie` that the operation it
+/// started is over, with `result` and `effect`. It is asked again while it refuses
+/// the call for now, for as long as a read may take.
+fn end_operation(cookie: u32, result: HRESULT, effect: DROPEFFECT) {
+    let until = Instant::now() + TRANSFER_TIMEOUT;
+    let ended = unless_busy(
+        || Instant::now() < until,
+        || {
+            let capability = entered(cookie)?.cast::<IDataObjectAsyncCapability>()?;
+            // SAFETY: a call on a live interface of this thread's apartment; the
+            // bind context is reserved.
+            unsafe { capability.EndOperation(result, None, effect.0) }
+        },
+    );
+    match ended {
+        Some(Ok(())) => {}
+        Some(Err(error)) => {
+            tracing::debug!(%error, "a drop's source was not told its data was read");
+        }
+        None => tracing::debug!("a drop's source is too busy to be told its data was read"),
     }
 }
 
@@ -217,16 +283,7 @@ impl Drop for LastCalls {
     fn drop(&mut self) {
         let _apartment = Multithreaded::enter();
         if let Some(effect) = self.operation {
-            let ended = entered(self.cookie)
-                .and_then(|object| object.cast::<IDataObjectAsyncCapability>())
-                .and_then(|capability| {
-                    // SAFETY: a call on a live interface of this thread's
-                    // apartment; the bind context is reserved.
-                    unsafe { capability.EndOperation(S_OK, None, effect.0) }
-                });
-            if let Err(error) = ended {
-                tracing::debug!(%error, "a drop's source was not told its data was read");
-            }
+            end_operation(self.cookie, S_OK, effect);
         }
         let revoked = interface_table().and_then(|table| {
             // SAFETY: the interface is of this thread's apartment, and the
@@ -258,6 +315,8 @@ struct Shared {
     /// The threads inside a source, by the ticket of their read: whom a
     /// cancellation is for.
     calling: CrossThreadMutex<FxHashMap<NonZeroU64, u32>>,
+    /// How many threads ask a source to outlive its drag.
+    asking: AtomicUsize,
     /// Set as requests are answered and as a source answers
     /// [`ForeignReads::start_operation`], for a drop that waits for them; made by
     /// the first that does.
@@ -269,6 +328,7 @@ impl ForeignReads {
         Self(Arc::new(Shared {
             reads: CrossThreadMutex::new(Reads::default()),
             calling: CrossThreadMutex::new(FxHashMap::default()),
+            asking: AtomicUsize::new(0),
             settled: OnceLock::new(),
         }))
     }
@@ -307,25 +367,40 @@ impl ForeignReads {
     /// own asks. Any other source waits for the drop to return and answers at
     /// once: this waits [`START_GRACE`] for that, so that the question goes
     /// ahead of the reads the drop is about to ask for.
-    pub(super) fn start_operation(&self, object: &Arc<ForeignObject>, effect: DROPEFFECT) {
+    ///
+    /// A source that never answers keeps its thread, so [`MAX_TRANSFERS`] ask at a
+    /// time, and a drop past them is one whose source is not asked.
+    ///
+    /// # Errors
+    ///
+    /// The system's, when it starts no thread: the source is not asked.
+    pub(super) fn start_operation(
+        &self,
+        object: &Arc<ForeignObject>,
+        effect: DROPEFFECT,
+    ) -> std::io::Result<()> {
+        let Some(place) = AskingPlace::take(&self.0) else {
+            object.drop_returns();
+            return Ok(());
+        };
         let (reads, dropped) = (self.clone(), Arc::clone(object));
         let (told, answered) = mpsc::channel();
         let asking = std::thread::Builder::new()
             .name("flui-drop-start".to_owned())
             .spawn(move || {
                 let _apartment = Multithreaded::enter();
-                // An offer drops once, so nothing answered before.
-                let _ = dropped.operation.set(dropped.started(effect));
+                dropped.ask_to_outlive(effect);
                 // Nobody listens past the grace.
                 let _ = told.send(());
                 reads.settled();
+                drop(place);
             });
         if let Err(error) = asking {
-            let _ = object.operation.set(None);
-            tracing::warn!(%error, "a drop's source is not asked to outlive its drag: no thread");
-            return;
+            object.drop_returns();
+            return Err(error);
         }
         let _ = answered.recv_timeout(START_GRACE);
+        Ok(())
     }
 
     /// Wait until `done`, for as long as a request may take, looking again as
@@ -397,25 +472,10 @@ impl ReadSource for ForeignReads {
             .object
             .object()
             .map_err(|_| TransferError::SourceGone)?;
-        let medium = loop {
-            // Asked before each call: a cancellation reaches only one in
-            // progress.
-            if !self.wants(ticket) {
-                return Err(TransferError::SourceGone);
-            }
-            match Medium::of(&object, &read.native) {
-                Ok(medium) => break medium,
-                Err(error)
-                    if matches!(
-                        error.code(),
-                        RPC_E_CALL_REJECTED | RPC_E_SERVERCALL_RETRYLATER
-                    ) =>
-                {
-                    std::thread::sleep(BUSY_RETRY);
-                }
-                Err(_) => return Err(TransferError::SourceGone),
-            }
-        };
+        // Asked before each call: a cancellation reaches only one in progress.
+        let medium = unless_busy(|| self.wants(ticket), || Medium::of(&object, &read.native))
+            .and_then(Result::ok)
+            .ok_or(TransferError::SourceGone)?;
         let bytes = medium.bytes(read.limits)?;
         // The source's memory, which nothing below reads.
         drop(medium);
@@ -451,6 +511,28 @@ impl ReadSource for ForeignReads {
                 tracing::warn!(%error, "a drop was not told its data was read");
             }
         }
+    }
+}
+
+/// One of the [`MAX_TRANSFERS`] places of the threads that ask a source to outlive
+/// its drag, held until its thread is out of the source.
+struct AskingPlace(Arc<Shared>);
+
+impl AskingPlace {
+    fn take(shared: &Arc<Shared>) -> Option<Self> {
+        shared
+            .asking
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |asking| {
+                (asking < MAX_TRANSFERS).then_some(asking + 1)
+            })
+            .is_ok()
+            .then(|| Self(Arc::clone(shared)))
+    }
+}
+
+impl Drop for AskingPlace {
+    fn drop(&mut self) {
+        self.0.asking.fetch_sub(1, Ordering::Relaxed);
     }
 }
 

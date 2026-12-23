@@ -23,8 +23,9 @@ use windows::Win32::{
         TIMER_MODIFY_STATE,
     },
     UI::WindowsAndMessaging::{
-        DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
-        PeekMessageW, PostQuitMessage, QS_ALLINPUT, TranslateMessage, WM_QUIT,
+        DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_QS_PAINT,
+        PM_QS_POSTMESSAGE, PM_QS_SENDMESSAGE, PM_REMOVE, PeekMessageW, PostQuitMessage,
+        QS_ALLINPUT, QS_INPUT, QUEUE_STATUS_FLAGS, WM_QUIT,
     },
 };
 use windows::core::PCWSTR;
@@ -86,9 +87,11 @@ impl DeadlineWait {
             // Past already: what waits is looked at without a timer.
             .map(|remaining| (remaining, self.arm(remaining)));
         match remaining {
-            None => wait_for(&[wake], INFINITE),
-            Some((_, Some(timer))) => wait_for(&[wake, timer], INFINITE),
-            Some((remaining, None)) => wait_for(&[wake], timeout_milliseconds(remaining)),
+            None => wait_for(&[wake], INFINITE, QS_ALLINPUT),
+            Some((_, Some(timer))) => wait_for(&[wake, timer], INFINITE, QS_ALLINPUT),
+            Some((remaining, None)) => {
+                wait_for(&[wake], timeout_milliseconds(remaining), QS_ALLINPUT)
+            }
         }
     }
 
@@ -120,17 +123,16 @@ impl DeadlineWait {
 }
 
 /// Wait for one of `handles` (the wake, then the timer if it is waited on), a
-/// message or the timeout.
-fn wait_for(handles: &[HANDLE], milliseconds: u32) -> windows::core::Result<Woken> {
+/// message of the kinds `input` names or the timeout.
+fn wait_for(
+    handles: &[HANDLE],
+    milliseconds: u32,
+    input: QUEUE_STATUS_FLAGS,
+) -> windows::core::Result<Woken> {
     // SAFETY: the caller keeps every handle open for the call. The wait takes
     // no message from the queue and calls no window procedure.
     let outcome = unsafe {
-        MsgWaitForMultipleObjectsEx(
-            Some(handles),
-            milliseconds,
-            QS_ALLINPUT,
-            MWMO_INPUTAVAILABLE,
-        )
+        MsgWaitForMultipleObjectsEx(Some(handles), milliseconds, input, MWMO_INPUTAVAILABLE)
     };
     woken(outcome, handles.len())
 }
@@ -138,18 +140,25 @@ fn wait_for(handles: &[HANDLE], milliseconds: u32) -> windows::core::Result<Woke
 /// One step of a wait for `signal` inside a call the thread cannot return from
 /// yet: sleep until it is set, a message comes or `timeout` ends, and run the
 /// message as the thread's loop would, a call to one of its COM objects
-/// included. It may run any code of the application, so the caller holds no
-/// borrow, and looks at what it waits for after each step. `false` when there
-/// is nothing left to wait for: the time is up, the wait failed, or the thread
-/// was asked to quit, which is left for its loop to see.
+/// included. The user's input stays in the queue, for the loop the thread
+/// returns to: a press taken here could start a drag, a move or a menu, whose own
+/// loop keeps the call for as long as the user likes. A message may run any code
+/// of the application, so the caller holds no borrow, and looks at what it waits
+/// for after each step. `false` when there is nothing left to wait for: the time
+/// is up, the wait failed, or the thread was asked to quit, which is left for its
+/// loop to see.
 ///
-/// `CoWaitForMultipleHandles`, called without flags, runs neither posted messages
-/// nor timers.
+/// COM's own wait, `CoWaitForMultipleHandles`, leaves the choice of messages to COM.
 pub(crate) fn wait_running_messages(signal: HANDLE, timeout: Duration) -> bool {
     if timeout.is_zero() {
         return false;
     }
-    match wait_for(&[signal], timeout_milliseconds(timeout)) {
+    let ended = wait_for(
+        &[signal],
+        timeout_milliseconds(timeout),
+        QUEUE_STATUS_FLAGS(QS_ALLINPUT.0 & !QS_INPUT.0),
+    );
+    match ended {
         Ok(Woken::Owner) => return true,
         Ok(Woken::Message) => {}
         Ok(Woken::Deadline) => return false,
@@ -162,12 +171,14 @@ pub(crate) fn wait_running_messages(signal: HANDLE, timeout: Duration) -> bool {
     // SAFETY: `message` is a live local the peek fills before it is dispatched,
     // on the thread that took it; no pointer into it outlives a call.
     unsafe {
-        if PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE).as_bool() {
+        // Calls to the thread's COM objects are posted messages; so are timers
+        // here.
+        let kinds = PM_REMOVE | PM_QS_PAINT | PM_QS_POSTMESSAGE | PM_QS_SENDMESSAGE;
+        if PeekMessageW(&raw mut message, None, 0, 0, kinds).as_bool() {
             if message.message == WM_QUIT {
                 PostQuitMessage(message.wParam.0 as i32);
                 return false;
             }
-            let _ = TranslateMessage(&raw const message);
             DispatchMessageW(&raw const message);
         }
     }
@@ -219,6 +230,7 @@ mod tests {
 
     use super::super::com_apartment::ComApartment;
     use super::super::control::wake::OwnerWake;
+    use super::super::modal_loop::dispatch_posted_messages;
     use super::{DeadlineWait, Woken, timeout_milliseconds, wait_running_messages};
 
     /// The waits a host may have: with its timer, and with the timeout alone.
@@ -398,6 +410,9 @@ mod tests {
 
         // SAFETY: asks this thread's own loop to end.
         unsafe { PostQuitMessage(7) };
+        // The pacing of a modal loop, which takes posted messages in its place,
+        // leaves it there too.
+        assert!(!dispatch_posted_messages());
         assert!(!wait_running_messages(
             wake.handle(),
             Duration::from_secs(5)

@@ -26,6 +26,15 @@ pub(in crate::drag::windows) const TEXT: &str = "served elsewhere";
 /// How long a case waits for the source, or the source for the case.
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// What a drop asks its source as it starts an operation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::drag::windows) enum OperationCall {
+    /// `GetAsyncMode`: whether it outlives its drag.
+    Question,
+    /// `StartOperation`.
+    Start,
+}
+
 /// How the source of a case behaves.
 #[derive(Clone, Copy, Default)]
 pub(in crate::drag::windows) struct Conduct {
@@ -33,6 +42,11 @@ pub(in crate::drag::windows) struct Conduct {
     pub(in crate::drag::windows) outlives_drop: bool,
     /// Whether a fetch stays inside it until [`Source::release`].
     pub(in crate::drag::windows) held: bool,
+    /// How often it refuses as busy the question whether it outlives its drag.
+    pub(in crate::drag::windows) busy_questions: usize,
+    /// The call about its operation that stays inside it until
+    /// [`Source::release`].
+    pub(in crate::drag::windows) held_call: Option<OperationCall>,
     /// How many fetches it refuses as busy before it serves one.
     pub(in crate::drag::windows) refusals: u32,
     /// A window of the target's thread, by its address: a fetch closes it
@@ -100,6 +114,30 @@ impl Source {
         }
     }
 
+    /// Keep the call the source is in until [`Self::release`].
+    fn hold(&self) {
+        let _: WaitEnd = self.changed.wait_while_until(
+            &mut self.asked.lock(),
+            |asked| !asked.released,
+            Instant::now() + PATIENCE,
+        );
+    }
+
+    /// The source is asked whether it outlives its drag; `None` while it refuses
+    /// the question as busy.
+    fn outlives_drop(&self) -> Option<bool> {
+        let refused = self.log().iter().filter(|entry| *entry == "busy").count();
+        if refused < self.conduct.busy_questions {
+            self.note("busy");
+            return None;
+        }
+        if self.conduct.held_call == Some(OperationCall::Question) {
+            self.note("asked");
+            self.hold();
+        }
+        Some(self.conduct.outlives_drop)
+    }
+
     /// One fetch, on the source's thread: `true` when it is served, `false`
     /// when the source is busy.
     fn fetched(&self) -> bool {
@@ -108,13 +146,8 @@ impl Source {
         if fetches <= self.conduct.refusals as usize {
             return false;
         }
-        let until = Instant::now() + PATIENCE;
         if self.conduct.held {
-            let _: WaitEnd = self.changed.wait_while_until(
-                &mut self.asked.lock(),
-                |asked| !asked.released,
-                until,
-            );
+            self.hold();
         }
         if let Some(window) = self.conduct.closes {
             let window = HWND(window as *mut _);
@@ -237,7 +270,7 @@ mod served {
     };
     use windows_core::{BOOL, HRESULT, Ref, implement};
 
-    use super::{Source, TEXT};
+    use super::{OperationCall, Source, TEXT};
     use crate::drag::windows::crossing::encode_text;
     use crate::drag::windows::{global_format, write_global};
 
@@ -312,10 +345,16 @@ mod served {
             Err(E_NOTIMPL.into())
         }
         fn GetAsyncMode(&self) -> windows_core::Result<BOOL> {
-            Ok(self.0.conduct.outlives_drop.into())
+            self.0
+                .outlives_drop()
+                .map(BOOL::from)
+                .ok_or_else(|| RPC_E_SERVERCALL_RETRYLATER.into())
         }
         fn StartOperation(&self, _: Ref<'_, IBindCtx>) -> windows_core::Result<()> {
             self.0.note("started");
+            if self.0.conduct.held_call == Some(OperationCall::Start) {
+                self.0.hold();
+            }
             Ok(())
         }
         fn InOperation(&self) -> windows_core::Result<BOOL> {

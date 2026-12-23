@@ -55,20 +55,22 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, FindWindowExW, GUITHREADINFO, GetGUIThreadInfo, GetWindowRect,
     GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, MSG,
-    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, SMTO_NORMAL,
-    SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SendMessageW, SetWindowPos, TranslateMessage,
-    WM_DPICHANGED, WM_MOUSEMOVE, WM_NULL, WindowFromPoint,
+    MsgWaitForMultipleObjects, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT,
+    SMTO_NORMAL, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SendMessageW, SetCursorPos,
+    SetWindowPos, TranslateMessage, WM_DPICHANGED, WM_MOUSEMOVE, WM_NULL, WindowFromPoint,
 };
 use windows_core::HRESULT;
 
-use super::OleTransfer;
-use super::foreign::testing::{Conduct, SourceThread, TEXT};
+use super::foreign::testing::{Conduct, OperationCall, SourceThread, TEXT};
+use super::{OleTransfer, START_DRAG};
 use crate::WindowsPlatform;
 use crate::drag::offers::{PathStyle, TransferUri};
 use crate::host_window::HostWindow;
 use crate::hosts::windows::Windows;
 use crate::owner::windows::com_state::ComState;
 use crate::owner::windows::control::OwnerPost;
+use crate::owner::windows::control::wake::OwnerWake;
+use crate::owner::windows::deadline_wait::wait_running_messages;
 use crate::owner::windows::{HostDrag, WindowsLoop};
 use crate::platform::Platform as _;
 use crate::window::windows::WindowsWindow;
@@ -1397,6 +1399,25 @@ fn on_the_input_desktop() -> bool {
     read.is_ok() && takes_input.as_bool()
 }
 
+/// Whether the calling thread is on the desktop that takes the user's input, which
+/// `what` needs: said on the error stream where it is not, and a failure where the
+/// run requires it.
+fn takes_the_users_input(what: &str) -> bool {
+    let takes = on_the_input_desktop();
+    if !takes {
+        assert!(
+            std::env::var_os("FLUI_REQUIRE_INPUT_DESKTOP").is_none_or(|required| required != "1"),
+            "{what} needs the desktop that takes the user's input, which this test does not \
+             run on (FLUI_REQUIRE_INPUT_DESKTOP=1)"
+        );
+        eprintln!(
+            "CANNOT_VERIFY {what}: this is not the desktop that takes the user's input \
+             (FLUI_TEST_VISIBLE_DESKTOP=1 runs it there)"
+        );
+    }
+    takes
+}
+
 /// A drag dropped into a window of this process goes through OLE's own
 /// loop: the window is entered, answers, gets the drop and fetches the data,
 /// and the source hears the action.
@@ -1409,17 +1430,7 @@ fn on_the_input_desktop() -> bool {
 /// pointer; on its test desktop the loop entered only a window covering the
 /// whole screen.
 fn a_drag_into_a_window_of_this_process_drops_through_the_loop() {
-    if !on_the_input_desktop() {
-        assert!(
-            std::env::var_os("FLUI_REQUIRE_INPUT_DESKTOP").is_none_or(|required| required != "1"),
-            "a drag into a window of this process needs the desktop that takes the user's \
-             input, which this test does not run on (FLUI_REQUIRE_INPUT_DESKTOP=1)"
-        );
-        eprintln!(
-            "CANNOT_VERIFY a drag into a window of this process: where DoDragDrop looks for \
-             the window under the pointer is not the test's to set off the desktop that takes \
-             the user's input (FLUI_TEST_VISIBLE_DESKTOP=1 runs it there)"
-        );
+    if !takes_the_users_input("where DoDragDrop looks for the window under the pointer") {
         return;
     }
     let transport = OleTransfer::new();
@@ -1824,6 +1835,106 @@ fn a_drop_on_a_source_inside_a_fetch_keeps_the_windows_drawing() {
             "{asked:?}"
         );
     }
+}
+
+/// A session accepted while a drop waits for its source starts once the drop has
+/// returned: OLE's loop inside the wait would keep that source for as long as the
+/// user drags.
+/// Red-check: run the session whatever the owner waits for, and it ended before
+/// the drop returned.
+fn a_session_accepted_while_a_drop_waits_starts_after_it() {
+    let transport = OleTransfer::new();
+    let platform = platform_over(&transport);
+    let transfer: Rc<dyn DragTransport> = Rc::<OleTransfer>::clone(&transport);
+    let thread = SourceThread::start(Conduct {
+        held_call: Some(OperationCall::Question),
+        ..Conduct::default()
+    });
+    let target = open(
+        &platform,
+        "flui drop target",
+        answering(&transfer, Some(TransferActions::COPY)),
+    );
+    let dragging = open(&platform, "flui drag source", |_| {});
+    let drag = dragging.host.drag_source().expect("it starts OS drags");
+    let ended = Rc::new(Cell::new(None));
+    let app = crate::owner::app_delivery::testing::AppLog::new();
+    app.answer_deadline(Some(web_time::Instant::now()));
+    let _run = crate::owner::app_delivery::testing::bind(Rc::clone(&platform.owner().app), app);
+    let _ = pump_until(|| false, Duration::from_millis(50));
+
+    let data = thread.proxy();
+    let at = screen_point(target.hwnd);
+    assert_eq!(enter(&target.ole, &data, at, BOTH), DROPEFFECT_COPY);
+    // Frames run in the drop's wait: the first asks for the session, and the
+    // source answers a few later, once the wait had the session's start.
+    let (source, frames) = (Arc::clone(&thread.source), Cell::new(0));
+    let session = Cell::new(Some(request(&ended)));
+    dragging.handler.react_to_frame(move |_| {
+        frames.set(frames.get() + 1);
+        if let Some(session) = session.take() {
+            hold_mouse_buttons(MK_LBUTTON.0);
+            assert_eq!(drag.start(session), Ok(()));
+            hold_mouse_buttons(0);
+        }
+        if frames.get() == 5 {
+            source.release();
+        }
+    });
+    assert_eq!(drop_on(&target.ole, &data, at, BOTH), DROPEFFECT_COPY);
+    assert!(
+        transport.owner.pending.borrow().is_some(),
+        "it has not started"
+    );
+    let mut start = MSG::default();
+    // SAFETY: `start` is a live local the call fills; the message stays queued.
+    let posted = unsafe {
+        PeekMessageW(
+            &raw mut start,
+            Some(owner_window(&transport)),
+            START_DRAG,
+            START_DRAG,
+            PM_NOREMOVE,
+        )
+    };
+    assert!(posted.as_bool(), "and starts next");
+    let offer = target.offer.borrow().clone().expect("an offer");
+    transfer.conclude_drop(offer.id());
+}
+
+/// The user's input stays in the queue while a drop waits, for the loop the drop
+/// returns to: a press taken there could start a move or a menu, whose loop would
+/// keep the drop's source.
+/// Red-check: take every message in `wait_running_messages`.
+fn the_users_input_waits_for_the_drop_to_return() {
+    if !takes_the_users_input("the user's input while a drop waits") {
+        return;
+    }
+    let platform = WindowsPlatform::try_new().expect("platform");
+    let window = open(&platform, "flui input", |_| {});
+    let at = raise(window.hwnd);
+    let _ = pump_until(|| false, Duration::from_millis(100));
+    let moves = || {
+        window
+            .handler
+            .inputs()
+            .iter()
+            .filter(|input| matches!(input, PlatformInput::Pointer(_)))
+            .count()
+    };
+    let before = moves();
+    // SAFETY: a call without pointers.
+    unsafe { SetCursorPos(at.x + 9, at.y + 9) }.expect("the pointer moves");
+    let never = OwnerWake::try_new().expect("an event");
+    let until = Instant::now() + Duration::from_millis(200);
+    while Instant::now() < until {
+        let _ = wait_running_messages(never.handle(), Duration::from_millis(20));
+    }
+    assert_eq!(moves(), before, "the wait took the pointer's move");
+    assert!(
+        pump_until(|| moves() > before, Duration::from_secs(5)),
+        "the move is lost"
+    );
 }
 
 /// When a case's target asks for the data of the drag over it.
@@ -2329,6 +2440,14 @@ fn ole_drag_and_drop_on_real_windows() {
             (
                 "a_drop_on_a_source_inside_a_fetch_keeps_the_windows_drawing",
                 a_drop_on_a_source_inside_a_fetch_keeps_the_windows_drawing,
+            ),
+            (
+                "a_session_accepted_while_a_drop_waits_starts_after_it",
+                a_session_accepted_while_a_drop_waits_starts_after_it,
+            ),
+            (
+                "the_users_input_waits_for_the_drop_to_return",
+                the_users_input_waits_for_the_drop_to_return,
             ),
             (
                 "a_drop_concluded_after_its_window_closed_releases_the_data_object",

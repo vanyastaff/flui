@@ -13,9 +13,9 @@
 //! fetch takes as long as the source likes, so one from an object another
 //! thread or process serves runs on a thread of its own (`foreign`) under
 //! the places and deadlines of `drag::reads`, and only an object this thread
-//! serves itself is fetched as it is asked for. A source may withdraw its
-//! data once `Drop` returns, so `Drop` waits for the fetches asked for inside
-//! its event, pumping messages, unless the source said that it serves longer
+//! serves itself is fetched as it is asked for. A source may withdraw its data once
+//! `Drop` returns, so `Drop` waits for every read the drop still owes, running
+//! messages but the user's input, unless the source said that it serves longer
 //! (`IDataObjectAsyncCapability`).
 //!
 //! A window's `Win32DragSource` starts an OS session from the runtime's
@@ -691,7 +691,8 @@ struct OwnerDrag {
     open: RefCell<FxHashMap<DataTransferId, OpenOffer>>,
     /// A session [`OleTransfer::start`] accepted whose `DoDragDrop` has not run.
     pending: RefCell<Option<PendingStart>>,
-    /// The drop whose source the owner window is to wait for.
+    /// The drop whose source the owner window waits for, and no session starts
+    /// meanwhile: its loop would keep that source for as long as the user drags.
     dropping: Cell<Option<DataTransferId>>,
     /// Whether `DoDragDrop` is running.
     running: Cell<bool>,
@@ -729,6 +730,26 @@ fn cancel_unstarted(request: OsDragRequest) {
     } = request.into_parts();
     contain_owner_callback(|| on_end(OsDragEnd::Cancelled));
     contain_owner_callback(|| drop(provider));
+}
+
+/// The source of a drop that has not returned to it yet. As this goes, however the
+/// drop ends, the source has either said that it serves on or takes its data back
+/// ([`ForeignObject::drop_returns`]).
+#[cfg(windows)]
+struct WaitingSource {
+    /// Its object, where another thread serves it.
+    object: Option<Arc<ForeignObject>>,
+    /// Why it was not asked to serve on, logged once the target knows of the drop.
+    unasked: Option<std::io::Error>,
+}
+
+#[cfg(windows)]
+impl Drop for WaitingSource {
+    fn drop(&mut self) {
+        if let Some(object) = &self.object {
+            object.drop_returns();
+        }
+    }
 }
 
 /// The platform's OLE drag-and-drop transport (see the module doc).
@@ -835,29 +856,45 @@ impl OleTransfer {
 
     /// `id` drops with `effect`, which its target is about to be told: its
     /// source, which takes the data back once this drop returns, is asked to
-    /// keep serving until the target is done with it. Nothing to ask for an
+    /// keep serving until the target is done with it, or until
+    /// [`Self::settle_drop`] lets the drop return. Nothing to ask for an
     /// object this thread serves.
-    fn begin_drop(&self, id: DataTransferId, effect: DROPEFFECT) {
-        if let Some(object) = self.foreign_object(id) {
-            self.foreign.start_operation(&object, effect);
+    fn begin_drop(&self, id: DataTransferId, effect: DROPEFFECT) -> WaitingSource {
+        let object = self.foreign_object(id);
+        let asked = object.as_ref().map_or(Ok(()), |object| {
+            self.foreign.start_operation(object, effect)
+        });
+        WaitingSource {
+            object,
+            unasked: asked.err(),
         }
     }
 
     /// The target was told of the drop [`Self::begin_drop`] began: wait for
-    /// what the source has to serve before this drop returns. The wait runs
+    /// what `source` has to serve before this drop returns to it. The wait runs
     /// the thread's messages, so the caller holds no borrow.
-    fn settle_drop(&self, id: DataTransferId) {
+    fn settle_drop(&self, id: DataTransferId, mut source: WaitingSource) {
+        if let Some(error) = source.unasked.take() {
+            tracing::warn!(%error, "a drop's source is not asked to outlive its drag: no thread");
+        }
         if self.is_settled(id) {
             return;
         }
         // From the owner window, whose pacing keeps the application's frames
         // and deadlines running meanwhile; with it gone the platform is
         // closing and nobody reads the drop.
-        self.owner.dropping.set(Some(id));
-        if let Some(owner) = self.owner_window.get() {
-            owner.send(AWAIT_DROP);
+        let Some(owner) = self.owner_window.get() else {
+            return;
+        };
+        // A drop may come while an earlier one waits.
+        let earlier = self.owner.dropping.replace(Some(id));
+        owner.send(AWAIT_DROP);
+        self.owner.dropping.set(earlier);
+        // A session accepted meanwhile waited for this.
+        let waits = earlier.is_none() && self.owner.pending.borrow().is_some();
+        if waits && !self.post_start() {
+            self.owner.cancel_pending();
         }
-        self.owner.dropping.set(None);
     }
 
     /// Whether the drop of `id` may return to its source: the source serves
@@ -874,7 +911,7 @@ impl OleTransfer {
     /// Wait for the drop [`Self::settle_drop`] recorded, from the owner
     /// window's [`AWAIT_DROP`].
     fn await_drop(&self, owner_window: &OwnerWindow) {
-        let Some(id) = self.owner.dropping.take() else {
+        let Some(id) = self.owner.dropping.get() else {
             return;
         };
         let _paced = PacedSession::enter(owner_window.modal_pacing(), owner_window.hwnd());
@@ -922,7 +959,7 @@ impl OleTransfer {
     /// Run the accepted session's `DoDragDrop`, from the owner window's
     /// [`START_DRAG`] message, and tell the session how it ended.
     fn run_pending(&self, owner_window: &OwnerWindow) {
-        if self.owner.running.get() {
+        if self.owner.running.get() || self.owner.dropping.get().is_some() {
             return;
         }
         let Some(PendingStart {
