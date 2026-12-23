@@ -58,19 +58,27 @@ impl WindowContext {
         Ok(())
     }
 
-    /// Let go of whatever grab the window holds: the window lost the focus,
-    /// is going, or holds another one now. The clip is the desktop's, so it
-    /// must not outlive the window's focus.
+    /// Let go of whatever grab the window holds: the window is going, or holds
+    /// another one now.
     pub(crate) fn let_pointer_go(&self, hwnd: HWND) {
+        if self.release_pointer(hwnd) {
+            self.settle_deferred_covering(hwnd);
+        }
+    }
+
+    /// Give the pointer back to the desktop, whose clip must not outlive the
+    /// window's keyboard. Whether the window held it: a covering its hold kept
+    /// back is then the caller's to settle, which runs user code.
+    pub(super) fn release_pointer(&self, hwnd: HWND) -> bool {
         let Some(held) = self.pointer_hold.take() else {
-            return;
+            return false;
         };
         let locked = matches!(held, super::cursor::Held::Locked { .. });
         super::cursor::let_go(locked);
         if locked {
             self.step(hwnd, WindowStep::PointerLocked(false));
         }
-        self.settle_deferred_covering(hwnd);
+        true
     }
 
     /// The client area moved, resized or changed scale, or the displays

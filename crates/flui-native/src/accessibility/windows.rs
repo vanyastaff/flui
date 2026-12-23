@@ -464,6 +464,7 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::{Rc, Weak};
     use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
 
     use accesskit::{ActionHandler, ActionRequest, ActivationHandler, NodeId, TreeId};
 
@@ -471,9 +472,15 @@ mod tests {
     use flui_semantics::platform::PlatformAccessibility;
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::Accessibility::UiaRootObjectId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_EXITMENULOOP, WM_EXITSIZEMOVE,
+    };
 
-    use super::{Action, Activation, BridgeShared, WindowsAccessibility};
+    use super::{Action, Activation, BridgeShared, UiaWindows, WindowsAccessibility};
     use crate::host::WindowAccessibility;
+    use crate::owner::windows::{
+        WindowBridges as _, WindowIdentity, WindowMessages as _, WindowRef, WindowStep,
+    };
 
     /// AccessKit calls the handlers from its UIA vtable methods, which are
     /// `extern "system"`: a panic of the composition root's listener is
@@ -584,6 +591,47 @@ mod tests {
             [false, false, false, true],
             "the user left while it was open, and came back"
         );
+    }
+
+    /// What the class tells of a window moves the focus of that window's tree:
+    /// the keyboard, and the loops that take it without a word of it.
+    /// Red-check: leave a step or a message out of the hook.
+    #[test]
+    #[expect(
+        unsafe_code,
+        reason = "the window class's hook trait declares its message entry `unsafe`"
+    )]
+    fn a_window_that_has_the_keyboard_gives_its_tree_the_focus() {
+        let hook = UiaWindows::default();
+        let source = AtomicU64::new(1);
+        let open = |handle: usize| {
+            let (identity, ()) = WindowIdentity::admit(&source, || ());
+            let window = WindowRef::new(HWND(std::ptr::without_provenance_mut(handle)), identity);
+            let _ = hook.open(window);
+            window
+        };
+        let (window, other) = (open(0x10), open(0x20));
+        let has = |window| {
+            let bridge = hook.bridge_of(window).expect("the window's bridge");
+            bridge.content_has_keyboard()
+        };
+        assert!(!has(window), "a window that opens has not told of it");
+        hook.step(window, WindowStep::FocusGained);
+        assert!(has(window) && !has(other), "the window it is told of alone");
+        for (starts, ends) in [
+            (WM_ENTERMENULOOP, WM_EXITMENULOOP),
+            (WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE),
+        ] {
+            for (message, expected) in [(starts, false), (ends, true)] {
+                // SAFETY: the messages carry no pointer, and the hook reads no
+                // window for them.
+                let answer = unsafe { hook.message(window.hwnd(), message, WPARAM(0), LPARAM(0)) };
+                assert_eq!(answer, None, "{message:#x} is heard, not answered");
+                assert_eq!(has(window), expected, "{message:#x}");
+            }
+        }
+        hook.step(window, WindowStep::FocusLost);
+        assert!(!has(window));
     }
 
     /// The composition root's listener may close the window it is told about:

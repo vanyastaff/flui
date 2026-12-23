@@ -26,7 +26,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use flui_native::{HostWindow, Platform as _, WindowsPlatform};
-use flui_platform::{WindowCommand, WindowFocus, WindowOptions};
+use flui_platform::{CursorGrab, WindowCommand, WindowFocus, WindowOptions};
 use flui_testing::window_commands::AdmitAndApply as _;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::{
@@ -285,7 +285,8 @@ fn an_activation_takes_the_foreground_only_when_it_is_handed_over() {
 /// Windows gives a window that opens while the user works in another
 /// application its thread's focus at once, though the keys go to the other
 /// one, and tells it nothing of the focus when it comes to the front. The
-/// window has the keyboard from then on, and not before.
+/// window has the keyboard, and may hold the pointer, only from then until the
+/// other one is in front again.
 #[test]
 fn a_window_that_opens_behind_another_has_the_keyboard_once_in_front() {
     if !crate::input_desktop_for("a window behind another application's") {
@@ -321,6 +322,18 @@ fn a_window_that_opens_behind_another_has_the_keyboard_once_in_front() {
         WindowFocus::Inactive,
         "the keys go to the application in front"
     );
+    let grab = || {
+        window
+            .admit_and_apply(WindowCommand::SetCursorGrab(CursorGrab::Confined))
+            .unwrap_or_else(|refusal| panic!("a grab is supported: {refusal:?}"));
+        let _ = messages_until(Duration::from_millis(100), || false);
+        window.state().cursor_grab
+    };
+    assert_eq!(
+        grab(),
+        CursorGrab::None,
+        "the pointer is the application in front's"
+    );
 
     // SAFETY: the call reads no memory of the caller's and cannot fail.
     let pid = unsafe { GetCurrentProcessId() };
@@ -337,6 +350,26 @@ fn a_window_that_opens_behind_another_has_the_keyboard_once_in_front() {
             == WindowFocus::Focused),
         "the window in front has the keyboard: {:?}",
         window.state().focus
+    );
+    assert_eq!(
+        grab(),
+        CursorGrab::Confined,
+        "in front, it holds the pointer"
+    );
+
+    // SAFETY: as above.
+    let _ = unsafe { AllowSetForegroundWindow(peer.child.id()) };
+    assert_eq!(peer.ask("front"), "true", "the user goes back");
+    assert!(
+        messages_until(Duration::from_secs(2), || window.state().focus
+            == WindowFocus::Inactive),
+        "the window behind has no keyboard: {:?}",
+        window.state().focus
+    );
+    assert_eq!(
+        window.state().cursor_grab,
+        CursorGrab::None,
+        "the pointer goes with the keyboard"
     );
     drop(peer);
     window.close_for_cleanup();

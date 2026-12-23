@@ -2637,7 +2637,7 @@ fn a_dpi_no_screen_has_is_refused_and_the_window_keeps_its_scale() {
 }
 
 /// Activation is a fact of its own: a window whose keyboard focus went
-/// elsewhere (an owned popup, here none) is still the active one.
+/// elsewhere (a child window, here none) is still the active one.
 fn activation_is_a_fact_apart_from_focus() {
     let platform = platform();
     let window = open(&platform, options());

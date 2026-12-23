@@ -35,6 +35,13 @@ pub(crate) enum Told {
     Title,
 }
 
+/// What became of the desktop's keyboard for a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keyboard {
+    Gained,
+    Lost,
+}
+
 /// What the messages told so far.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Standing {
@@ -70,12 +77,24 @@ impl Standing {
             WindowFocus::reported(self.focus, self.active)
         }
     }
+
+    /// What became of the keyboard since the window stood at `before`: the
+    /// message that tells of it is not always the one that names the focus.
+    #[must_use]
+    pub(crate) fn keyboard_since(self, before: Self) -> Option<Keyboard> {
+        match (before.focus().is_focused(), self.focus().is_focused()) {
+            (false, true) => Some(Keyboard::Gained),
+            (true, false) => Some(Keyboard::Lost),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use flui_platform::WindowFocus::{self, Active, Focused, Inactive};
 
+    use super::Keyboard::{self, Gained, Lost};
     use super::Standing;
     use super::Told::{self, Focus, Title};
 
@@ -138,6 +157,64 @@ mod tests {
             ),
         ] {
             assert_eq!(stands(messages), expected, "{what}");
+        }
+    }
+
+    /// The hooks hear of the keyboard once per change, whichever message tells
+    /// of it: a screen reader's tree, a held pointer and a held button all end
+    /// with it. Red-check: take the loss from `WM_KILLFOCUS` alone, and a
+    /// window left with its thread's focus is never heard to lose it.
+    #[test]
+    fn a_change_of_the_keyboard_is_heard_once() {
+        let hears = |messages: &[(Told, bool)]| -> Vec<Option<Keyboard>> {
+            messages
+                .iter()
+                .scan(Standing::default(), |standing, &(told, behind)| {
+                    let before = std::mem::replace(standing, standing.after(told, behind));
+                    Some(standing.keyboard_since(before))
+                })
+                .collect()
+        };
+        for (what, messages, expected) in [
+            (
+                "a window opens behind another, comes to the front and is left with its thread's focus",
+                &[
+                    (Told::Active(true), OTHER),
+                    (Focus(true), OTHER),
+                    (Title, OURS),
+                    (Title, OTHER),
+                    (Title, OURS),
+                ] as &[_],
+                &[None, None, Some(Gained), Some(Lost), Some(Gained)] as &[_],
+            ),
+            (
+                "the user leaves for another window",
+                &[
+                    (Told::Active(true), OURS),
+                    (Focus(true), OURS),
+                    (Title, OTHER),
+                    (Told::Active(false), OTHER),
+                    (Focus(false), OTHER),
+                ],
+                &[None, Some(Gained), Some(Lost), None, None],
+            ),
+            (
+                "a child window takes the focus and gives it back",
+                &[
+                    (Told::Active(true), OURS),
+                    (Focus(true), OURS),
+                    (Focus(false), OURS),
+                    (Focus(true), OURS),
+                ],
+                &[None, Some(Gained), Some(Lost), Some(Gained)],
+            ),
+            (
+                "a window closed behind another never had it",
+                &[(Focus(true), OTHER), (Focus(false), OTHER)],
+                &[None, None],
+            ),
+        ] {
+            assert_eq!(hears(messages), expected, "{what}");
         }
     }
 

@@ -52,7 +52,7 @@ use super::geometry::{DeviceRects, sampled_geometry, window_display};
 use super::mode::NativeMode;
 use super::record::WindowRecord;
 use super::set::{WindowSet, checked_logical_to_device, restore_rectangle};
-use super::standing::{Standing, Told};
+use super::standing::{Keyboard, Standing, Told};
 use super::window::WindowsWindow;
 
 use crate::lifecycle::windows::messages::{SessionChange, SessionSight};
@@ -489,9 +489,11 @@ impl WindowContext {
     }
 
     /// Take what a message told of the thread's input, and publish where the
-    /// window now stands in the desktop's. The hooks hear of the keyboard it
-    /// gained; of the focus it lost they hear at each `WM_KILLFOCUS`, and a
-    /// grab ends with it.
+    /// window now stands in the desktop's. The hooks hear of the keyboard when
+    /// the window gains or loses it, whichever message told. A grab ends with
+    /// it: the desktop's clip before anything that can run user code. The hooks
+    /// go before the rest of that end, whose callbacks may bring the window
+    /// back to the front and tell them so.
     fn stand(&self, hwnd: HWND, told: Told) {
         // SAFETY: a plain query with no arguments.
         let front = unsafe { GetForegroundWindow() };
@@ -501,11 +503,16 @@ impl WindowContext {
         let before = self.standing.get();
         let now = before.after(told, behind);
         self.standing.set(now);
-        if told == Told::Focus(false) {
-            self.let_pointer_go(hwnd);
-            self.step(hwnd, WindowStep::FocusLost);
-        } else if now.focus().is_focused() && !before.focus().is_focused() {
-            self.step(hwnd, WindowStep::FocusGained);
+        match now.keyboard_since(before) {
+            Some(Keyboard::Lost) => {
+                self.release_pointer(hwnd);
+                self.step(hwnd, WindowStep::FocusLost);
+                if self.still_owns(hwnd) {
+                    self.settle_deferred_covering(hwnd);
+                }
+            }
+            Some(Keyboard::Gained) => self.step(hwnd, WindowStep::FocusGained),
+            None => {}
         }
         self.publish_window_state(hwnd);
     }
@@ -1602,7 +1609,7 @@ impl WindowProc {
                     DefWindowProcW(hwnd, msg, wparam, lparam)
                 }
 
-                // Activation, apart from focus: a window whose owned popup has
+                // Activation, apart from focus: a window whose child window has
                 // the keyboard stays active without the focus. The default
                 // procedure then moves the focus as Win32 does.
                 WM_ACTIVATE => {
