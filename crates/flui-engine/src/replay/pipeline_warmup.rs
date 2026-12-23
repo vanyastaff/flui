@@ -19,7 +19,13 @@
 //! takes what is ready without waiting, and waits only for a set its own
 //! frame cannot draw without. What the threads share is the device, its
 //! domain's loss flag, which the worker reads before each deferred pipeline
-//! and each save, and the storage the pipeline cache is saved to.
+//! and each save, the flag that tells the worker to stop, and the storage
+//! the pipeline cache is saved to.
+//!
+//! The worker itself builds on a few threads side by side
+//! ([`WarmupThreads`]): a first set with the worker among the builders, for
+//! nothing else can go on before it is done, and a deferred list beside the
+//! worker, which looks at the orders and hands sets over as entries end.
 //!
 //! An order names what the worker answers it with ([`WarmupStart`]), and the
 //! worker answers every order that way whatever it already holds. What to
@@ -28,13 +34,26 @@
 //! set it built, so a context that lost one orders it again and is
 //! answered with it.
 
-use std::{collections::VecDeque, sync::Arc, sync::mpsc};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+};
 
 use flui_foundation::panic::{FirstPanic, discard_payload};
 
 use crate::{
     device::{domain::DeviceDomain, pipeline_device::PipelineSource},
-    pipelines::{WarmupScope, discard_logged, registered::Programs, store::PipelineStore},
+    pipelines::{
+        WarmupScope,
+        build_pool::{BuildPool, Builders, WarmupThreads},
+        discard_logged,
+        registered::Programs,
+        store::PipelineStore,
+    },
     replay::{
         pipeline_deferred::DeferredPipeline, pipeline_library::PipelineLibrary,
         pipeline_set::PipelineSet,
@@ -108,12 +127,14 @@ const HAND_OVER_EVERY: u32 = 16;
 /// A context's pipeline worker, the orders it has been given and what it
 /// has not yet answered.
 ///
-/// Dropped (a device rebuild, the context's retirement), it closes the
-/// worker's orders and waits for it. The worker looks for the close before
-/// each order and each deferred pipeline, so the wait is for what it is
-/// building then: one entry of a deferred list, or a format's first set,
-/// which nothing interrupts. Orders it had not started are dropped unbuilt.
-/// So no build or save outlives its owner on a device the owner has let go;
+/// Dropped (a device rebuild, the context's retirement), it tells the worker
+/// to stop, closes its orders and waits for it. The worker's threads look
+/// for the stop before each build: a pipeline of a format's first set, or an
+/// entry of a deferred list, which is one or two pipelines, or some tens
+/// for the few entries that name a whole route
+/// ([`DeferredPipeline::FourSample`]). So the wait is for what each thread
+/// is building then. Orders it had not started are dropped unbuilt.
+/// No build or save outlives its owner on a device the owner has let go;
 /// what nobody took, and a panic nobody resumed, is discarded.
 ///
 /// A worker that panicked stays in its owner's field, ended: it takes no
@@ -123,6 +144,9 @@ pub(crate) struct PipelineWarmup {
     orders: Option<mpsc::Sender<Message>>,
     built: mpsc::Receiver<Warmed>,
     worker: Option<std::thread::JoinHandle<()>>,
+    /// Set once the owner lets the worker go: no thread of it starts a
+    /// pipeline of a first set, or an entry of a deferred list, after that.
+    stop: Arc<AtomicBool>,
     /// The formats whose set an order asked for (a [`WarmupStart::Set`], or
     /// the format a [`WarmupStart::Library`] is made over) and no hand-over
     /// has brought yet.
@@ -156,15 +180,38 @@ impl PipelineWarmup {
         store: Option<PipelineStore>,
         can_mipmap_wide: bool,
     ) -> Option<Self> {
+        let threads = WarmupThreads::of(domain.device());
+        Self::start_on(threads, domain, store, can_mipmap_wide)
+    }
+
+    fn start_on(
+        threads: WarmupThreads,
+        domain: Arc<DeviceDomain>,
+        store: Option<PipelineStore>,
+        can_mipmap_wide: bool,
+    ) -> Option<Self> {
         let (orders, taken) = mpsc::channel();
         let (hand_over, built) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
         std::thread::Builder::new()
             .name("flui-pipeline-warmup".to_owned())
-            .spawn(move || work(&domain, store.as_ref(), can_mipmap_wide, &taken, &hand_over))
+            .spawn(move || {
+                work(
+                    &domain,
+                    store.as_ref(),
+                    can_mipmap_wide,
+                    threads,
+                    &stopped,
+                    &taken,
+                    &hand_over,
+                );
+            })
             .ok()
             .map(|worker| Self {
                 orders: Some(orders),
                 built,
+                stop,
                 worker: Some(worker),
                 owed: Vec::new(),
                 owes_library: false,
@@ -397,8 +444,10 @@ impl PipelineWarmup {
 
 impl Drop for PipelineWarmup {
     fn drop(&mut self) {
-        // The worker finds its orders closed before the next thing it
-        // builds, and drops the orders it had not started.
+        // The worker finishes what its threads build now and starts no
+        // further entry, and drops the orders it had not started once it
+        // finds them closed.
+        self.stop.store(true, Ordering::Relaxed);
         self.orders = None;
         if let Some(worker) = self.worker.take()
             && let Err(payload) = worker.join()
@@ -412,8 +461,107 @@ impl Drop for PipelineWarmup {
 struct Growing {
     format: wgpu::TextureFormat,
     left: VecDeque<DeferredPipeline>,
+    /// The shaders of the entries built so far ([`DeferredPipeline::shaders`]).
+    compiled: Vec<DeferredPipeline>,
     /// Pipelines built since the set was last handed over.
     unsent: u32,
+}
+
+impl Growing {
+    fn new(format: wgpu::TextureFormat, left: Vec<DeferredPipeline>) -> Self {
+        Self {
+            format,
+            left: VecDeque::from(left),
+            compiled: Vec::new(),
+            unsent: 0,
+        }
+    }
+
+    /// Takes from the list the first entry whose shaders none of `under_way` compiles now.
+    ///
+    /// Direct3D 12 compiles a shader for the first pipeline that asks and hands the result to
+    /// the rest (`wgpu-hal`), so two that ask at once each compile it, up to a second each.
+    fn next_beside(&mut self, under_way: &[DeferredPipeline]) -> Option<DeferredPipeline> {
+        let index = self.left.iter().position(|next| {
+            let shaders = next.shaders();
+            self.compiled.contains(&shaders)
+                || under_way
+                    .iter()
+                    .all(|building| building.shaders() != shaders)
+        })?;
+        self.left.remove(index)
+    }
+
+    /// Builds what is left of the list into `set` side by side, a copy of the set for each
+    /// entry, until the list is done, an order waits or the device is lost. `false` once the
+    /// context has gone.
+    ///
+    /// `order_waits` answers whether an order does, `None` once the context has gone, and
+    /// `hand_over` whether the context took what it was given.
+    fn build<'scope>(
+        &mut self,
+        pool: &BuildPool<'scope, '_>,
+        domain: &'scope DeviceDomain,
+        set: &mut PipelineSet,
+        mut order_waits: impl FnMut() -> Option<bool>,
+        mut hand_over: impl FnMut(Warmed) -> bool,
+        #[cfg(test)] midway: &mut Option<Box<dyn FnOnce() + Send>>,
+    ) -> bool {
+        // An entry takes from a millisecond to a second, so each is taken as it ends: taken in
+        // the order of the list, the longest would leave the other threads idle.
+        let mut builds = pool.as_built();
+        loop {
+            while builds.under_way().len() < pool.threads() {
+                let Some(order_waits) = order_waits() else {
+                    return false;
+                };
+                // A lost device refuses every create: what is left is the next device's
+                // warm-up to build.
+                if order_waits || domain.is_lost() {
+                    break;
+                }
+                let Some(which) = self.next_beside(builds.under_way()) else {
+                    break;
+                };
+                let mut copy = set.clone();
+                builds.start(which, move || {
+                    let built = copy.build_deferred(domain.device(), which);
+                    (copy, built)
+                });
+            }
+            if builds.under_way().is_empty() {
+                break;
+            }
+            let Some((which, (copy, built))) = builds.next() else {
+                return false;
+            };
+            set.absorb(copy);
+            self.compiled.push(which.shaders());
+            self.unsent = self.unsent.saturating_add(built);
+            #[cfg(test)]
+            if let Some(midway) = midway.take() {
+                midway();
+            }
+            let done = self.left.is_empty() && builds.under_way().is_empty();
+            let completes = done && !set.is_deferred_complete();
+            if done {
+                set.mark_deferred_complete();
+            }
+            let sends = self.unsent > 0
+                && (done || which.hands_over_at_once() || self.unsent >= HAND_OVER_EVERY);
+            if (completes || sends) && !self.hand_over(set, &mut hand_over) {
+                return false;
+            }
+        }
+        // What a lost device had built goes to the context as well.
+        !domain.is_lost() || self.unsent == 0 || self.hand_over(set, &mut hand_over)
+    }
+
+    /// Hands a copy of `set` over; `false` once the context has gone.
+    fn hand_over(&mut self, set: &PipelineSet, hand_over: &mut impl FnMut(Warmed) -> bool) -> bool {
+        self.unsent = 0;
+        hand_over(Warmed::Set(self.format, Box::new(set.clone())))
+    }
 }
 
 /// Moves every message the context has sent into `waiting`. `false` once the
@@ -441,6 +589,8 @@ fn work(
     domain: &DeviceDomain,
     store: Option<&PipelineStore>,
     can_mipmap_wide: bool,
+    threads: WarmupThreads,
+    stop: &AtomicBool,
     orders: &mpsc::Receiver<Message>,
     hand_over: &mpsc::Sender<Warmed>,
 ) {
@@ -538,8 +688,12 @@ fn work(
                 (None, None) => {
                     #[cfg(test)]
                     drop(closes);
-                    sets.push((order.format, PipelineSet::new(gpu, order.format)));
-                    // The context may have gone while the set was built.
+                    let builders = Builders::with_the_caller(threads.first_set, stop);
+                    let Some(set) = PipelineSet::on_threads(gpu, order.format, builders) else {
+                        return;
+                    };
+                    sets.push((order.format, set));
+                    // The context may have gone while the last of the set was built.
                     if !take_orders(orders, &mut waiting) {
                         return;
                     }
@@ -589,11 +743,7 @@ fn work(
                     warm_mipmaps = true;
                 }
                 if growing.iter().all(|held| held.format != order.format) {
-                    growing.push_back(Growing {
-                        format: order.format,
-                        left: VecDeque::from(set.deferred(device)),
-                        unsent: 0,
-                    });
+                    growing.push_back(Growing::new(order.format, set.deferred(device)));
                 }
             }
             continue;
@@ -616,39 +766,35 @@ fn work(
             growing.pop_front();
             continue;
         };
-        // A lost device refuses every create: what is left is the next
-        // device's warm-up to build.
-        let next = (!domain.is_lost()).then(|| held.left.pop_front()).flatten();
-        if let Some(which) = next {
-            held.unsent = held
-                .unsent
-                .saturating_add(set.build_deferred(device, which));
-            #[cfg(test)]
-            if let Some(midway) = midway.take() {
-                midway();
+        let mut hands_over = |warmed| {
+            // The context goes: nobody takes the set, and a save would hold its drop.
+            if stop.load(Ordering::Relaxed) {
+                return false;
             }
-        }
-        let was_complete = set.is_deferred_complete();
-        if next.is_some() && held.left.is_empty() {
-            set.mark_deferred_complete();
-        }
-        let newly_completed = !was_complete && set.is_deferred_complete();
-        let finished = next.is_none() || held.left.is_empty();
-        let at_once = next.is_some_and(DeferredPipeline::hands_over_at_once);
-        if newly_completed
-            || (held.unsent > 0 && (finished || at_once || held.unsent >= HAND_OVER_EVERY))
-        {
-            held.unsent = 0;
-            let warmed = Warmed::Set(held.format, Box::new(set.clone()));
-            if hand_over.send(warmed).is_err() {
-                return;
+            let taken = hand_over.send(warmed).is_ok();
+            if taken {
+                // A run that ends part way through the list keeps what it
+                // compiled: the next run's list finds it in the stored cache.
+                PipelineStore::save_contained(domain, store);
+                unsaved = false;
             }
-            // A run that ends part way through the list keeps what it
-            // compiled: the next run's list finds it in the stored cache.
-            PipelineStore::save_contained(domain, store);
-            unsaved = false;
+            taken
+        };
+        let goes_on = BuildPool::scope(Builders::for_a_dispatcher(threads.list, stop), |pool| {
+            held.build(
+                pool,
+                domain,
+                set,
+                || take_orders(orders, &mut waiting).then_some(!waiting.is_empty()),
+                &mut hands_over,
+                #[cfg(test)]
+                &mut midway,
+            )
+        });
+        if !goes_on {
+            return;
         }
-        if finished {
+        if held.left.is_empty() || domain.is_lost() {
             growing.pop_front();
         }
     }
@@ -673,13 +819,22 @@ fn report_idle(orders: u64) {
 
 #[cfg(all(test, feature = "testing"))]
 mod tests {
-    use std::sync::{Arc, mpsc};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
 
-    use super::{Message, Order, PipelineWarmup, Warmed, WarmupStart};
+    use flui_painting::paint::BlendMode;
+
+    use super::{Message, Order, PipelineWarmup, Warmed, WarmupStart, WarmupThreads};
     use crate::{
-        device::domain::DeviceDomain,
+        device::{
+            domain::DeviceDomain,
+            samples::{PassDepth, Samples},
+        },
         pipelines::{WarmupScope, registered::Programs},
-        replay::pipeline_set::PipelineSet,
+        replay::{pipeline_deferred::DeferredPipeline, pipeline_set::PipelineSet},
     };
 
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -692,12 +847,29 @@ mod tests {
         DeviceDomain::new(device, queue)
     }
 
-    fn started_warmup() -> (PipelineWarmup, Arc<DeviceDomain>) {
+    /// A worker that builds a first set and the list on `threads` threads, whatever machine the
+    /// test runs on.
+    fn on(threads: usize) -> WarmupThreads {
+        WarmupThreads {
+            first_set: threads,
+            list: threads,
+        }
+    }
+
+    fn warmup_on(threads: usize) -> (PipelineWarmup, Arc<DeviceDomain>) {
         let domain = noop_domain();
-        let warmup = PipelineWarmup::start(Arc::clone(&domain), None, true)
+        let warmup = PipelineWarmup::start_on(on(threads), Arc::clone(&domain), None, true)
             .expect("the worker's thread starts");
         (warmup, domain)
     }
+
+    fn started_warmup() -> (PipelineWarmup, Arc<DeviceDomain>) {
+        warmup_on(1)
+    }
+
+    /// The numbers of threads a list is built on in these tests: one, whose hand-overs come in
+    /// the order of the list, and several, whose hand-overs come as the entries end.
+    const LISTS: [usize; 2] = [1, 4];
 
     /// How many pipelines a frame would still build after a copy of `set`
     /// drew through every cache it fills on first use.
@@ -739,39 +911,46 @@ mod tests {
     /// hand a grown set over only when its list is done and it crosses once.
     #[test]
     fn the_first_set_is_handed_over_before_the_rest_of_the_key_space() {
-        let (mut warmup, domain) = started_warmup();
-        assert!(warmup.order(FORMAT, WarmupScope::EveryKey, WarmupStart::Library));
-        assert!(warmup.owes_library());
-        let Some(Warmed::Library(mut library)) = warmup.wait() else {
-            panic!("the worker hands the library over first");
-        };
-        assert!(!warmup.owes_library(), "the library is taken");
-        let first = library.set(FORMAT).expect("the library holds the set");
-        let expected = hand_overs_of_a_key_space(first, &domain);
-        assert!(
-            left_to_build(first, &domain) > 0,
-            "the first hand-over waits for no deferred pipeline"
-        );
-        let mut grown = 0;
-        loop {
-            match warmup.wait() {
-                Some(Warmed::Set(format, set)) => {
-                    assert_eq!(format, FORMAT);
-                    library.adopt(format, *set);
-                    grown += 1;
+        for threads in LISTS {
+            let (mut warmup, domain) = warmup_on(threads);
+            assert!(warmup.order(FORMAT, WarmupScope::EveryKey, WarmupStart::Library));
+            assert!(warmup.owes_library());
+            let Some(Warmed::Library(mut library)) = warmup.wait() else {
+                panic!("the worker hands the library over first");
+            };
+            assert!(!warmup.owes_library(), "the library is taken");
+            let first = library.set(FORMAT).expect("the library holds the set");
+            let expected = hand_overs_of_a_key_space(first, &domain);
+            assert!(
+                left_to_build(first, &domain) > 0,
+                "the first hand-over waits for no deferred pipeline"
+            );
+            let mut grown = 0;
+            loop {
+                match warmup.wait() {
+                    Some(Warmed::Set(format, set)) => {
+                        assert_eq!(format, FORMAT);
+                        library.adopt(format, *set);
+                        grown += 1;
+                    }
+                    Some(Warmed::Settled(orders)) => {
+                        assert_eq!(orders, 1, "one order is built");
+                        break;
+                    }
+                    Some(Warmed::Library(_)) => panic!("one library is ordered"),
+                    None => panic!("the worker runs until it is dropped"),
                 }
-                Some(Warmed::Settled(orders)) => {
-                    assert_eq!(orders, 1, "one order is built");
-                    break;
-                }
-                Some(Warmed::Library(_)) => panic!("one library is ordered"),
-                None => panic!("the worker runs until it is dropped"),
             }
+            assert!(expected >= 2, "a key space is several hand-overs long");
+            if threads == 1 {
+                assert_eq!(grown, expected, "the set crosses back as it grows");
+            } else {
+                // Which entries end together decides how many pipelines wait for the next one.
+                assert!(grown >= 2, "the set crosses back as it grows");
+            }
+            let set = library.set(FORMAT).expect("the library holds the set");
+            assert_eq!(left_to_build(set, &domain), 0, "on {threads} threads");
         }
-        assert!(expected >= 2, "a key space is several hand-overs long");
-        assert_eq!(grown, expected, "the set crosses back as it grows");
-        let set = library.set(FORMAT).expect("the library holds the set");
-        assert_eq!(left_to_build(set, &domain), 0);
     }
 
     /// A format ordered again to a wider scope, by a context that holds its
@@ -868,7 +1047,15 @@ mod tests {
         let (hand_over, built) = mpsc::channel();
         let worker = std::thread::spawn(move || {
             flui_testing::log_capture::capture(|| {
-                super::work(&domain, None, false, &taken, &hand_over);
+                super::work(
+                    &domain,
+                    None,
+                    false,
+                    on(1),
+                    &AtomicBool::new(false),
+                    &taken,
+                    &hand_over,
+                );
             })
             .1
         });
@@ -914,8 +1101,64 @@ mod tests {
         );
     }
 
+    /// The worker builds the first set and hands the list out: with threads for the list, every
+    /// pipeline of it is created on one of them, so the worker is never inside an entry of a
+    /// second while another ends or an order comes.
+    ///
+    /// Red-check: build the list with `Builders::with_the_caller` and the worker's thread
+    /// creates entries of it.
+    #[test]
+    fn a_worker_with_threads_for_the_list_builds_none_of_it() {
+        let created = |log: &flui_testing::log_capture::CapturedLog| {
+            log.records()
+                .iter()
+                .filter(|record| record.contains("created a render pipeline"))
+                .filter(|record| !record.contains("Mipmap"))
+                .count()
+        };
+        let domain = noop_domain();
+        let (_, first_set) = flui_testing::log_capture::capture(|| {
+            PipelineSet::new(
+                crate::device::pipeline_device::PipelineSource::default().ahead(domain.device()),
+                FORMAT,
+            )
+        });
+        let threads = WarmupThreads {
+            first_set: 1,
+            list: 4,
+        };
+        let (orders, taken) = mpsc::channel();
+        let (hand_over, built) = mpsc::channel();
+        orders
+            .send(Message::Build(Order {
+                format: FORMAT,
+                scope: WarmupScope::EveryKey,
+                start: WarmupStart::Library,
+                programs: Programs::default(),
+                panics: false,
+                closes: None,
+                midway: None,
+            }))
+            .expect("the channel is open");
+        let worker = std::thread::spawn(move || {
+            flui_testing::log_capture::capture(|| {
+                let stop = AtomicBool::new(false);
+                super::work(&domain, None, false, threads, &stop, &taken, &hand_over);
+            })
+            .1
+        });
+        let settled = built
+            .iter()
+            .any(|warmed| matches!(warmed, Warmed::Settled(1)));
+        assert!(settled, "the worker builds the whole list");
+        drop(orders);
+        let log = worker.join().expect("the worker ends without a panic");
+        assert!(created(&first_set) > 0, "each create is an event");
+        assert_eq!(created(&log), created(&first_set), "{log}");
+    }
+
     /// An order that arrives while a key space is being built is answered
-    /// before the next deferred pipeline: a second format's first frame
+    /// before the next entry of the list starts: a second format's first frame
     /// waits for its own set, not for the first format's list.
     ///
     /// Red-check: look at the orders in `work`, or answer them, only when
@@ -934,50 +1177,61 @@ mod tests {
                 midway,
             })
         };
-        let domain = noop_domain();
-        let (orders, taken) = mpsc::channel();
-        let (hand_over, built) = mpsc::channel();
-        let later = orders.clone();
-        let second = build(
-            SECOND,
-            WarmupScope::FirstFrame,
-            WarmupStart::Set(None),
-            None,
-        );
-        orders
-            .send(build(
-                FORMAT,
-                WarmupScope::EveryKey,
-                WarmupStart::Library,
-                Some(Box::new(move || {
-                    later.send(second).expect("the worker takes orders");
-                })),
-            ))
-            .expect("the channel is open");
-        let worker =
-            std::thread::spawn(move || super::work(&domain, None, false, &taken, &hand_over));
-        let mut crossed = Vec::new();
-        loop {
-            match built
-                .recv()
-                .expect("the worker runs until its orders close")
-            {
-                Warmed::Library(_) => crossed.push("library"),
-                Warmed::Set(FORMAT, _) => crossed.push("grown"),
-                Warmed::Set(..) => crossed.push("second"),
-                Warmed::Settled(2) => break,
-                Warmed::Settled(_) => {}
+        for threads in LISTS {
+            let domain = noop_domain();
+            let (orders, taken) = mpsc::channel();
+            let (hand_over, built) = mpsc::channel();
+            let later = orders.clone();
+            let second = build(
+                SECOND,
+                WarmupScope::FirstFrame,
+                WarmupStart::Set(None),
+                None,
+            );
+            orders
+                .send(build(
+                    FORMAT,
+                    WarmupScope::EveryKey,
+                    WarmupStart::Library,
+                    Some(Box::new(move || {
+                        later.send(second).expect("the worker takes orders");
+                    })),
+                ))
+                .expect("the channel is open");
+            let worker = std::thread::spawn(move || {
+                super::work(
+                    &domain,
+                    None,
+                    false,
+                    on(threads),
+                    &AtomicBool::new(false),
+                    &taken,
+                    &hand_over,
+                );
+            });
+            let mut crossed = Vec::new();
+            loop {
+                match built
+                    .recv()
+                    .expect("the worker runs until its orders close")
+                {
+                    Warmed::Library(_) => crossed.push("library"),
+                    Warmed::Set(FORMAT, _) => crossed.push("grown"),
+                    Warmed::Set(..) => crossed.push("second"),
+                    Warmed::Settled(2) => break,
+                    Warmed::Settled(_) => {}
+                }
             }
+            drop(orders);
+            worker.join().expect("the worker ends without a panic");
+            assert_eq!(crossed[0], "library");
+            let second = crossed.iter().position(|what| *what == "second");
+            assert!(
+                second.is_some_and(|at| at <= 1 + threads),
+                "no more than the entries under way cross first: {crossed:?}"
+            );
+            assert!(crossed.len() > 4, "and the key space follows: {crossed:?}");
         }
-        drop(orders);
-        worker.join().expect("the worker ends without a panic");
-        assert_eq!(crossed[0], "library");
-        let second = crossed.iter().position(|what| *what == "second");
-        assert!(
-            second.is_some_and(|at| at <= 2),
-            "no more than the pipeline under way crosses first: {crossed:?}"
-        );
-        assert!(crossed.len() > 4, "and the key space follows: {crossed:?}");
     }
 
     /// A worker whose orders are closed ends before it builds the orders it
@@ -1009,7 +1263,15 @@ mod tests {
                 .expect("the channel is open");
         }
         drop(orders);
-        super::work(&domain, None, false, &taken, &hand_over);
+        super::work(
+            &domain,
+            None,
+            false,
+            on(1),
+            &AtomicBool::new(false),
+            &taken,
+            &hand_over,
+        );
         assert!(
             built.try_recv().is_err(),
             "the worker built nothing for a context that had gone"
@@ -1020,7 +1282,7 @@ mod tests {
     /// no save for it: the worker looks at its orders again once the set is
     /// built, before it hands anything over.
     ///
-    /// Red-check: drop the look at the orders that follows `PipelineSet::new`
+    /// Red-check: drop the look at the orders that follows `PipelineSet::on_threads`
     /// in `work` and the library is handed over to nobody.
     #[test]
     fn a_context_that_goes_while_a_set_is_built_is_handed_nothing() {
@@ -1041,11 +1303,89 @@ mod tests {
             }))
             .expect("the channel is open");
         drop(orders);
-        super::work(&domain, None, false, &taken, &hand_over);
+        super::work(
+            &domain,
+            None,
+            false,
+            on(1),
+            &AtomicBool::new(false),
+            &taken,
+            &hand_over,
+        );
         assert!(
             built.try_recv().is_err(),
             "the set built for a context that had gone is handed to nobody"
         );
+    }
+
+    /// A worker that is told to stop ends though its orders are open: before the first set it
+    /// was ordered, or among the entries a set leaves to first use, with those under way.
+    ///
+    /// Red-check: build the first set or the list on a pool that has no flag to look at, and the
+    /// worker goes on until its orders close.
+    #[test]
+    fn a_worker_told_to_stop_starts_no_further_build() {
+        for (stopped_at_first, list) in [(true, 1), (false, 1), (false, 4)] {
+            let domain = noop_domain();
+            let (orders, taken) = mpsc::channel();
+            let (hand_over, built) = mpsc::channel();
+            let stop = Arc::new(AtomicBool::new(stopped_at_first));
+            let stops = Arc::clone(&stop);
+            orders
+                .send(Message::Build(Order {
+                    format: FORMAT,
+                    scope: WarmupScope::EveryKey,
+                    start: WarmupStart::Library,
+                    programs: Programs::default(),
+                    panics: false,
+                    closes: None,
+                    midway: Some(Box::new(move || stops.store(true, Ordering::Relaxed))),
+                }))
+                .expect("the channel is open");
+            let worker = std::thread::spawn(move || {
+                super::work(&domain, None, false, on(list), &stop, &taken, &hand_over);
+            });
+            let crossed = std::iter::from_fn(|| {
+                match built.recv_timeout(std::time::Duration::from_secs(20)) {
+                    Ok(warmed) => Some(warmed),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                    Err(mpsc::RecvTimeoutError::Timeout) => panic!("the worker waits for orders"),
+                }
+            })
+            .count();
+            worker.join().expect("the worker ends without a panic");
+            drop(orders);
+            // The library, the entry it was stopped after and those beside it.
+            let most = if stopped_at_first { 0 } else { 1 + list };
+            assert!(crossed <= most, "{crossed} hand-overs on {list} threads");
+        }
+    }
+
+    /// An entry whose shaders another build compiles now waits for it, and the next one goes
+    /// ahead; once they are compiled it is taken in its turn.
+    ///
+    /// Red-check: take the front of the list and the second shape is built beside the first.
+    #[test]
+    fn an_entry_waits_for_the_build_that_compiles_its_shaders() {
+        let shape = |mode| DeferredPipeline::Shape(mode, Samples::One, PassDepth::None);
+        let [plus, multiply, clear] =
+            [BlendMode::Plus, BlendMode::Modulate, BlendMode::Clear].map(shape);
+        let mut growing = super::Growing::new(
+            FORMAT,
+            vec![plus, multiply, DeferredPipeline::PathShadow, clear],
+        );
+        assert_eq!(growing.next_beside(&[]), Some(plus));
+        assert_eq!(
+            growing.next_beside(&[plus]),
+            Some(DeferredPipeline::PathShadow)
+        );
+        assert_eq!(
+            growing.next_beside(&[plus, DeferredPipeline::PathShadow]),
+            None
+        );
+        growing.compiled.push(plus.shaders());
+        assert_eq!(growing.next_beside(&[multiply]), Some(multiply));
+        assert_eq!(growing.next_beside(&[multiply]), Some(clear));
     }
 
     /// A library is owed together with the set of the format it was ordered
@@ -1117,11 +1457,11 @@ mod tests {
         );
     }
 
-    /// A warm-up dropped with a key space under way stops the worker and
-    /// waits for it: the drop returns with the thread ended.
+    /// A warm-up dropped with a key space under way tells the worker to start no further
+    /// pipeline and waits for it: the drop returns with the thread ended.
     ///
-    /// Red-check: leave the join out of `Drop` and the worker still holds the
-    /// device when the drop returns.
+    /// Red-check: leave the store out of `Drop` and the flag stays down; leave the join out and
+    /// the worker still holds the device when the drop returns.
     #[test]
     fn a_dropped_warm_up_ends_its_worker() {
         let (mut warmup, domain) = started_warmup();
@@ -1132,7 +1472,9 @@ mod tests {
             2,
             "the worker holds the device while it runs"
         );
+        let stop = Arc::clone(&warmup.stop);
         drop(warmup);
+        assert!(stop.load(Ordering::Relaxed), "no further build starts");
         assert_eq!(
             Arc::strong_count(&domain),
             1,
@@ -1226,7 +1568,7 @@ mod tests {
     /// the worker still hands over the completed set once so the context's set
     /// receives `deferred_complete == true`.
     ///
-    /// Red-check: require `held.unsent > 0` for the final hand-over in `work`
+    /// Red-check: require `self.unsent > 0` for the last hand-over of `Growing::build`
     /// and no `Warmed::Set` crosses for `held`, leaving `!held.is_deferred_complete()`.
     #[test]
     fn a_held_set_whose_deferred_entries_were_built_on_frame_still_hands_over_completion() {

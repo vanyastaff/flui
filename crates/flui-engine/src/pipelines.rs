@@ -3,6 +3,7 @@
 //! they are created on, and the driver's pipeline cache that is stored between
 //! runs and warmed on a worker.
 
+pub(crate) mod build_pool;
 pub(crate) mod effects;
 pub(crate) mod external_yuv;
 pub(crate) mod fragment_program;
