@@ -59,6 +59,8 @@ const WINDOW_RETRY: Duration = Duration::from_millis(50);
 /// are synchronous.
 pub struct Driver {
     connection: Box<dyn Transport>,
+    /// What the agent introduced itself with when the session connected.
+    hello: HelloReply,
     /// The process a launch started, ended with the session.
     process: Option<AppProcess>,
     /// Whether the session launched the page it drives (a web build in a browser of its own),
@@ -106,9 +108,11 @@ impl Driver {
             #[cfg(feature = "headless")]
             crate::launch::Target::Headless(headless) => {
                 let budget = headless.reply_timeout + Duration::from_secs(1);
-                let connection = crate::connection::in_process::InProcess::start(*headless)?;
+                let (connection, hello) =
+                    crate::connection::in_process::InProcess::start(*headless)?;
                 Ok(Self::new(
                     Box::new(connection),
+                    hello,
                     None,
                     Isolation::InProcess,
                     budget,
@@ -156,10 +160,11 @@ impl Driver {
         wait: Duration,
     ) -> Result<Self> {
         let lane = crate::lane::chrome::ChromeLane::new(session.clone());
-        let connection =
+        let (connection, hello) =
             crate::connection::bidi::BidiConnection::connect(session, lines, token, wait)?;
         Self::new(
             Box::new(connection),
+            hello,
             None,
             Isolation::HeadlessBrowser,
             AGENT_REPLY + SOCKET_MARGIN,
@@ -184,8 +189,9 @@ impl Driver {
             &mut || process.is_running(),
         );
         match connected {
-            Ok(connection) => Ok(Self::new(
+            Ok((connection, hello)) => Ok(Self::new(
                 Box::new(connection),
+                hello,
                 Some(process),
                 Isolation::Shared,
                 AGENT_REPLY + SOCKET_MARGIN,
@@ -251,7 +257,7 @@ impl Driver {
         role: ClientRole,
         wait: Duration,
     ) -> Result<Self> {
-        let connection = crate::connection::socket::SocketConnection::connect(
+        let (connection, hello) = crate::connection::socket::SocketConnection::connect(
             endpoint,
             token,
             role,
@@ -260,6 +266,7 @@ impl Driver {
         )?;
         Ok(Self::new(
             Box::new(connection),
+            hello,
             None,
             Isolation::Shared,
             AGENT_REPLY + SOCKET_MARGIN,
@@ -269,12 +276,14 @@ impl Driver {
 
     fn new(
         connection: Box<dyn Transport>,
+        hello: HelloReply,
         process: Option<AppProcess>,
         target_isolation: Isolation,
         reply_budget: Duration,
     ) -> Self {
         Self {
             connection,
+            hello,
             process,
             launched_page: false,
             target_isolation,
@@ -373,7 +382,7 @@ impl Driver {
     /// What the app answered the hello with.
     #[must_use]
     pub fn hello(&self) -> &HelloReply {
-        self.connection.hello()
+        &self.hello
     }
 
     /// The app, as it introduced itself.
@@ -386,6 +395,12 @@ impl Driver {
     #[must_use]
     pub fn protocol(&self) -> ProtocolVersion {
         self.hello().protocol
+    }
+
+    /// Whether the conversation with the app still goes on, as far as is known without asking the
+    /// app: false once the app closed it or went, and a call then fails before anything is sent.
+    pub fn is_connected(&mut self) -> bool {
+        self.connection.is_open()
     }
 
     /// The process id of a launched app.
@@ -774,7 +789,7 @@ impl Driver {
     fn stop_recording(
         &mut self,
         window: flui_protocol::tree::WindowId,
-        number: u64,
+        number: flui_protocol::record::RecordingNumber,
     ) -> Option<flui_protocol::record::RecordSummary> {
         debug_assert!(
             self.trace.is_none(),

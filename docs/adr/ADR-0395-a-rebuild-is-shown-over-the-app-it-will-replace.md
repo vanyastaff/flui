@@ -128,8 +128,8 @@ generator read the same `changes_app`.
   app's widget under it, and the banner stays drawn).
 - `flui-driver`'s `a_timed_out_call_is_resent_only_when_it_repeats` (§4 in the
   driver) and `codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_own`
-  (a generated test leaves out a `build.report`, as it leaves out a read); `flui-cli`'s
-  `a_call_whose_connection_broke_goes_again_only_when_it_repeats` (§4 in `flui
+  (a generated test leaves out a `build.report`, as it leaves out a read), and
+  `a_read_goes_again_on_the_connection_that_replaces_a_broken_one` (§4 in `flui
   mcp`, over a connection the app closes).
 - `flui-cli`'s `a_report_reaches_every_window_as_an_observer`,
   `a_window_that_refuses_the_report_leaves_the_others_to_get_it`,

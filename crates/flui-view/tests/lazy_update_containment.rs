@@ -16,6 +16,7 @@ use flui_view::element::SliverList;
 use flui_view::{BoxedView, ErrorView, RenderView, View, ViewExt};
 
 use crate::dense_reconcile_containment::first_render_descendant;
+use crate::failed_inserts::NoElementError;
 
 const ITEM_COUNT: usize = 3;
 const PANICKING_INDEX: usize = 1;
@@ -174,39 +175,120 @@ fn assert_item_residents(tree: &ElementTree, host: ElementId) -> Vec<ElementId> 
     residents.into_iter().map(|(_, id, _)| id).collect()
 }
 
-pub(crate) fn lazy_render_update_panic_substitutes_at_its_logical_index() {
-    let mut scene = SceneHost::new();
-    let pipeline = PipelineCell::new(PipelineOwner::new(
-        flui_rendering::TextContextHandle::standalone(),
-    ));
-    let mut owner = BuildOwner::new();
-    let mut tree = ElementTree::new();
-    let armed = Rc::new(Cell::new(false));
-    let root = tree.mount_root_with_pipeline_owner(
-        &lazy_viewport(&armed).boxed(),
-        Some(pipeline.clone()),
-        &mut owner.element_owner_mut(),
+/// A lazy viewport, its first frame done and every item resident.
+struct LazyList {
+    scene: SceneHost,
+    pipeline: PipelineCell,
+    owner: BuildOwner,
+    tree: ElementTree,
+    armed: Rc<Cell<bool>>,
+    root: ElementId,
+    host: ElementId,
+}
+
+impl LazyList {
+    fn first_frame() -> Self {
+        let mut scene = SceneHost::new();
+        let pipeline = PipelineCell::new(PipelineOwner::new(
+            flui_rendering::TextContextHandle::standalone(),
+        ));
+        let mut owner = BuildOwner::new();
+        let mut tree = ElementTree::new();
+        let armed = Rc::new(Cell::new(false));
+        let root = tree.mount_root_with_pipeline_owner(
+            &lazy_viewport(&armed).boxed(),
+            Some(pipeline.clone()),
+            &mut owner.element_owner_mut(),
+        );
+        owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+        owner.build_scope(&mut tree);
+        let render_root = tree
+            .get(root)
+            .and_then(|node| node.element().render_id())
+            .expect("the viewport owns its render object");
+        pipeline.with_mut(|pipeline_owner| {
+            pipeline_owner.set_root_id(Some(render_root));
+            pipeline_owner
+                .set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 200.0))));
+        });
+        run_frame(&mut scene, &mut tree, &mut owner, &pipeline);
+        let host = sliver_host(&tree, root);
+        assert!(owner.take_recovered_panics().is_empty());
+        Self {
+            scene,
+            pipeline,
+            owner,
+            tree,
+            armed,
+            root,
+            host,
+        }
+    }
+
+    /// Hands the list a new delegate, which refreshes every resident.
+    fn refresh(&mut self) {
+        let view = lazy_viewport(&self.armed);
+        update_root(&mut self.tree, &mut self.owner, self.root, &view);
+    }
+
+    fn frame(&mut self) {
+        run_frame(
+            &mut self.scene,
+            &mut self.tree,
+            &mut self.owner,
+            &self.pipeline,
+        );
+    }
+}
+
+/// An error view that cannot take the place of a failed resident leaves its
+/// index vacant, and the next frame asks the delegate for the item again.
+pub(crate) fn lazy_error_view_that_fails_too_leaves_its_index_to_the_item() {
+    let mut list = LazyList::first_frame();
+    let before = assert_item_residents(&list.tree, list.host);
+    let elements = list.tree.len();
+    list.owner.capabilities_mut().error_view_builder = Some(|_| NoElementError.boxed());
+    list.armed.set(true);
+    list.refresh();
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| list.frame()))
+        .expect_err("the panic of the error view goes on");
+    assert_eq!(
+        flui_foundation::panic::payload_text(payload.as_ref()),
+        Some("the error view has no element")
     );
-    owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
-    owner.build_scope(&mut tree);
-    let render_root = tree
-        .get(root)
-        .and_then(|node| node.element().render_id())
-        .expect("the viewport owns its render object");
-    pipeline.with_mut(|pipeline_owner| {
-        pipeline_owner.set_root_id(Some(render_root));
-        pipeline_owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 200.0))));
-    });
-    run_frame(&mut scene, &mut tree, &mut owner, &pipeline);
-    let host = sliver_host(&tree, root);
-    let before = assert_item_residents(&tree, host);
-    assert!(owner.take_recovered_panics().is_empty());
+    let left: Vec<usize> = residents(&list.tree, list.host)
+        .into_iter()
+        .map(|(index, _, _)| index)
+        .collect();
+    assert_eq!(left, [0, 2], "the index is vacant");
+    assert_eq!(list.tree.len(), elements - 1);
+
+    list.armed.set(false);
+    list.frame();
+
+    let after = assert_item_residents(&list.tree, list.host);
+    assert_eq!([after[0], after[2]], [before[0], before[2]]);
+    assert!(list.owner.take_recovered_panics().is_empty());
+}
+
+pub(crate) fn lazy_render_update_panic_substitutes_at_its_logical_index() {
+    let mut list = LazyList::first_frame();
+    let before = assert_item_residents(&list.tree, list.host);
 
     // A new delegate refreshes every resident; the panicking item's configuration push runs
     // as it rebuilds, inside this frame's lazy service pass.
-    armed.set(true);
-    update_root(&mut tree, &mut owner, root, &lazy_viewport(&armed));
-    run_frame(&mut scene, &mut tree, &mut owner, &pipeline);
+    list.armed.set(true);
+    list.refresh();
+    list.frame();
+    let LazyList {
+        mut scene,
+        pipeline,
+        mut owner,
+        mut tree,
+        armed,
+        root,
+        host,
+    } = list;
 
     let after = residents(&tree, host);
     assert_eq!(

@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use flui_protocol::act::{Effect, EffectKind};
 use flui_protocol::envelope::{Greeting, Request, RequestId, ServerLine};
-use flui_protocol::error::Retry;
+use flui_protocol::error::{ErrorCode, HandleKind, Retry};
 use flui_protocol::events::Event;
 use flui_protocol::framing::Frame;
 use flui_protocol::method::Method;
@@ -62,9 +62,6 @@ pub(crate) struct Call {
 
 /// A transport of the conversation, beneath the `Driver`'s typed calls.
 pub(crate) trait Transport: Send {
-    /// What the app answered the hello with.
-    fn hello(&self) -> &HelloReply;
-
     /// Send `call` and wait for its answer within its budget.
     ///
     /// # Errors
@@ -77,6 +74,10 @@ pub(crate) trait Transport: Send {
     /// The events the app sent since the last take, oldest first, and how many were dropped
     /// because nobody took them.
     fn take_events(&mut self) -> (Vec<Event>, u64);
+
+    /// Whether the conversation still goes on, as far as is known without sending: a call on one
+    /// that ended fails before anything is sent.
+    fn is_open(&mut self) -> bool;
 
     /// How long the connection has been open on the clock its budgets are counted in: the wall
     /// clock over a socket, the app's virtual clock on the headless target.
@@ -240,6 +241,22 @@ pub(crate) fn unanswered(call: &Call) -> Error {
             call.budget.as_millis()
         ),
         retry,
+    }
+}
+
+/// What a call fails with when the conversation broke, for `why`, after it was sent and before its
+/// answer came (ADR-0421 §4): the app may have run one that does not [repeat](Method::repeats).
+pub(crate) fn broken_off(call: &Call, why: impl Into<String>) -> Error {
+    Error::Gone {
+        kind: Some(HandleKind::Process),
+        handle: None,
+        exit: None,
+        effect: (!call.repeats).then(|| {
+            Effect::new(EffectKind::MayHaveRun)
+                .detail("the conversation broke before the answer came")
+        }),
+        message: why.into(),
+        retry: ErrorCode::Gone.default_retry(),
     }
 }
 

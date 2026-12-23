@@ -551,6 +551,14 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// Returns `true` when the node is fully transparent and no children
     /// should be painted (e.g. `RenderOpacity` / `RenderSliverOpacity`
     /// at `alpha == 0` without the `always_needs_compositing` flag).
+    ///
+    /// A paint takes the subtree for one that draws nothing and does not ask
+    /// again until it is told, so whatever changes the answer marks the node
+    /// for paint ([`RenderUpdateImpact::PAINT`](crate::RenderUpdateImpact)).
+    /// A composited-layer update does not do: a content that holds no layer of
+    /// the node has nothing to patch, and the parents of the node keep what
+    /// they recorded.
+    ///
     /// Default: `false`.
     fn skip_paint(&self) -> bool {
         false

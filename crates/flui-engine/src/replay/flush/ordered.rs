@@ -9,6 +9,7 @@ use flui_foundation::MemoryHolderKind;
 use flui_layer::DamageRect;
 use smallvec::SmallVec;
 
+use super::run_clip::run_clip;
 use super::{
     DrawRun, DrawSegment, GpuResources, GradientKind, GradientMesh, OpenPass, PipelineSet,
     ScissorRect,
@@ -26,6 +27,7 @@ use crate::{
     pipelines::variants::needs_portable,
     pixel_space::{AttachmentOrigin, TexelRect},
     record::{
+        clip_chain::ClipForm,
         command_ir::{RecordedRun, spans_within},
         effects::{LinearGradientInstance, RadialGradientInstance, SweepGradientInstance},
     },
@@ -135,32 +137,43 @@ impl PreparedSegment<'_> {
 /// needs one: a partial frame may draw every run over its rect alone, at an
 /// origin of its own.
 struct RootClips {
-    /// One a run once `resolved`; none for a segment with no clip.
+    /// One a run once `resolved`; none for a segment that reads no mask.
     bindings: Vec<wgpu::BindGroup>,
-    clipped: bool,
+    /// Whether a run reads a coverage mask ([`ClipForm::Mask`]).
+    masked: bool,
     resolved: bool,
 }
 
 impl RootClips {
     /// The clips of `segment`, unresolved, in the room of `bindings`.
-    fn of(segment: &DrawSegment, mut bindings: Vec<wgpu::BindGroup>) -> Self {
+    fn of(
+        device: &wgpu::Device,
+        segment: &DrawSegment,
+        mut bindings: Vec<wgpu::BindGroup>,
+    ) -> Self {
         bindings.clear();
         Self {
             bindings,
-            clipped: segment.runs.iter().any(|run| !run.clip.is_empty()),
+            masked: reads_a_mask(device, segment, &segment.runs),
             resolved: false,
         }
     }
 
-    /// The bindings of the runs from `run` on, once resolved; `None` when
-    /// every run draws unclipped.
+    /// The bindings of the runs from `run` on, once resolved; `None` when no
+    /// run reads a mask.
     fn per_run_from(&self, run: usize) -> Option<&[wgpu::BindGroup]> {
-        self.clipped.then(|| &self.bindings[run..])
+        self.masked.then(|| &self.bindings[run..])
     }
 }
 
-/// One distinct clip of a segment: the attachment pixels its draws can write,
-/// then the binding prepared over them.
+/// Whether one of `runs` is cut by a coverage mask.
+fn reads_a_mask(device: &wgpu::Device, segment: &DrawSegment, runs: &[RecordedRun]) -> bool {
+    runs.iter()
+        .any(|run| run_clip(device, segment, run) == ClipForm::Mask)
+}
+
+/// One distinct clip a segment's runs read a mask for: the attachment pixels
+/// its draws can write, then the binding prepared over them.
 #[derive(Default)]
 pub(crate) struct ClipUse {
     footprint: Option<MaskFootprint>,
@@ -739,24 +752,6 @@ fn ensure_pass_runs(
     }
 }
 
-/// Whether `run` enforces every captured clip through its scissor regions.
-/// Only these instanced families do; composites and other routes keep their
-/// mask.
-pub(super) fn scissor_covers_clip(run: &DrawRun) -> bool {
-    matches!(
-        run,
-        DrawRun::Rect(_)
-            | DrawRun::EllipticalRect(_)
-            | DrawRun::Circle(_)
-            | DrawRun::Arc(_)
-            | DrawRun::Glyph(_)
-            | DrawRun::Shadow(_)
-            | DrawRun::LinearGradient(_)
-            | DrawRun::RadialGradient(_)
-            | DrawRun::SweepGradient(_)
-    )
-}
-
 /// Refuses `segment` before any of it draws when a run isolates its coverage
 /// and `target` or the device cannot hold the isolation.
 fn check_coverage_blends(
@@ -906,12 +901,16 @@ impl GpuReplay {
             stop_binding: stop_binding.as_ref(),
             effective_clip_table: &effective_clip_table,
         };
-        let mut root = RootClips::of(segment, std::mem::take(&mut self.clips.segment_bindings));
+        let mut root = RootClips::of(
+            ctx.device,
+            segment,
+            std::mem::take(&mut self.clips.segment_bindings),
+        );
         let flushed = self.flush_prepared_runs(&inputs, &mut root, ctx, target, initial_load);
-        let clipped = root.clipped;
+        let masked = root.masked;
         root.bindings.clear();
         self.clips.segment_bindings = root.bindings;
-        if clipped
+        if masked
             && let Ok(unclipped_bg) =
                 self.prepare_unclipped_binding(ctx.device, ctx.pipelines, ctx.resources)
         {
@@ -1160,7 +1159,7 @@ impl GpuReplay {
         run: usize,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<()> {
-        if !root.clipped {
+        if !root.masked {
             return Ok(());
         }
         if !root.resolved {
@@ -1180,10 +1179,10 @@ impl GpuReplay {
         );
     }
 
-    /// Resolves each distinct `(clip, scissor_covers_clip)` snapshot once over
-    /// `runs_range` for the current `self.attachment_origin` and
-    /// `ctx.viewport_size`, unioning each snapshot's [`MaskFootprint`] so runs
-    /// sharing a clip compile at most one coverage mask.
+    /// The clip binding of each run of `runs_range` for the current
+    /// `self.attachment_origin` and `ctx.viewport_size`. Each distinct clip
+    /// whose runs read a mask ([`run_clip`]) is resolved once, over the union
+    /// of their [`MaskFootprint`]s; every other run draws with none.
     fn compile_run_bindings(
         &mut self,
         segment: &DrawSegment,
@@ -1215,27 +1214,35 @@ impl GpuReplay {
                     })?;
             }
             for run in runs {
+                if run_clip(ctx.device, segment, run) != ClipForm::Mask {
+                    continue;
+                }
                 let footprint = MaskFootprint::from_run(
                     segment,
                     &run.kind,
                     ctx.viewport_size,
                     self.attachment_origin,
                 );
-                let used = uses
-                    .entry((run.clip.clone(), scissor_covers_clip(&run.kind)))
-                    .or_default();
+                let used = uses.entry(run.clip.clone()).or_default();
                 used.footprint = MaskFootprint::union(used.footprint, footprint);
             }
             for run in runs {
-                let covers = scissor_covers_clip(&run.kind);
+                if run_clip(ctx.device, segment, run) != ClipForm::Mask {
+                    out.push(self.prepare_unclipped_binding(
+                        ctx.device,
+                        ctx.pipelines,
+                        ctx.resources,
+                    )?);
+                    continue;
+                }
                 let used = uses
-                    .get_mut(&(run.clip.clone(), covers))
-                    .expect("BUG: the footprint pass visits every run");
+                    .get_mut(&run.clip)
+                    .expect("BUG: the footprint pass visits every run that reads a mask");
                 let binding = if let Some(binding) = &used.binding {
                     binding.clone()
                 } else {
                     let binding =
-                        self.prepare_clip_binding(segment, &run.clip, covers, used.footprint, ctx)?;
+                        self.prepare_clip_binding(segment, &run.clip, used.footprint, ctx)?;
                     used.binding = Some(binding.clone());
                     binding
                 };
@@ -1447,10 +1454,7 @@ impl GpuReplay {
     ) -> Result<()> {
         out.clear();
         self.prepare_viewport_binding(ctx.device, ctx.pipelines, ctx.resources)?;
-        if segment.runs[runs.clone()]
-            .iter()
-            .any(|run| !run.clip.is_empty())
-        {
+        if reads_a_mask(ctx.device, segment, &segment.runs[runs.clone()]) {
             self.compile_run_bindings(segment, runs, ctx, out)?;
             if let Some(first) = out.first() {
                 self.viewport_bind_group = first.clone();
@@ -1500,9 +1504,7 @@ impl GpuReplay {
             let recorded = &segment.runs[index];
             let run = &recorded.kind;
             if let Some(bindings) = bindings
-                && index != bound
-                && (recorded.clip != segment.runs[bound].clip
-                    || scissor_covers_clip(run) != scissor_covers_clip(&segment.runs[bound].kind))
+                && bindings[index - start] != bindings[bound - start]
             {
                 open.pass.set_bind_group(0, &bindings[index - start], &[]);
                 bound = index;
@@ -1565,8 +1567,8 @@ impl GpuReplay {
                     if let Some((kind, _)) = gradient_arena(run) {
                         self.replay_gradient_run(inputs, kind, run, &mut open, &mut state);
                     } else {
-                        let unclipped =
-                            recorded.clip.is_empty() && segment.clip_table.is_unclipped_only();
+                        let unclipped = segment.clip_table.is_unclipped_only()
+                            && run_clip(open.device, segment, recorded) != ClipForm::Mask;
                         self.replay_instanced_run(inputs, run, unclipped, &mut open, &mut state);
                     }
                 }

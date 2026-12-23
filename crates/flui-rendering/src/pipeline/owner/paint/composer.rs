@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Offset;
+use flui_foundation::panic::drop_contained;
 use flui_layer::{
-    BoundaryContent, ContentBuilder, ContentMark, Effect, EntryIndex, Lineage, Placement,
+    BoundaryContent, ContentBuilder, ContentMark, Effect, Entry, EntryIndex, Lineage, Placement,
     SceneNodeId, SceneOp, SceneWriter,
 };
 use flui_painting::DisplayList;
@@ -14,12 +15,13 @@ use smallvec::SmallVec;
 
 use super::super::{PipelineOwner, counters::PaintCounts};
 use super::{
-    effect_layers::EffectSlots,
+    effect_layers::{EffectSlots, scope_layer},
     kept_chunks::PreviousChunks,
     reach::Reach,
     records::{BoundaryRecord, FrameRecord, Placed, Refreshed, StagedScene},
     scratch::{ComposerScratch, EffectSlotPool},
 };
+use crate::context::{AbandonedRecording, FragmentOp, FragmentScope};
 
 /// One boundary's content while its paint is replayed into it.
 #[derive(Debug)]
@@ -40,6 +42,9 @@ pub(super) struct BoundaryBuild {
     children: SmallVec<[(RenderId, SceneNodeId); 4]>,
     /// What the boundary published before, when its chunks may be kept.
     previous: Option<PreviousChunks>,
+    /// Where this content's part of the pass's `regrown` begins: the ones before it are the
+    /// outer contents'.
+    regrown: usize,
 }
 
 impl BoundaryBuild {
@@ -49,6 +54,7 @@ impl BoundaryBuild {
         previous: Option<PreviousChunks>,
         builder: ContentBuilder,
         mut effect_slots: Vec<(RenderId, EffectSlots)>,
+        regrown: usize,
     ) -> Self {
         effect_slots.clear();
         Self {
@@ -61,6 +67,7 @@ impl BoundaryBuild {
             followers: SmallVec::new(),
             children: SmallVec::new(),
             previous,
+            regrown,
         }
     }
 
@@ -171,6 +178,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         keep_chunks: bool,
     ) -> Self {
         work.clear();
+        work.reach.begin_pass();
         let staged = StagedScene {
             records: std::mem::take(&mut work.records),
             placed: std::mem::take(&mut work.placed),
@@ -192,6 +200,75 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
 
     pub(super) fn note_painted(&mut self) {
         self.counts.nodes_painted += 1;
+    }
+
+    pub(super) fn note_measured(&mut self) {
+        self.counts.nodes_measured += 1;
+    }
+
+    /// Takes the operation at `at` of the fragment being replayed out of the pass's
+    /// buffer. One at a time: a child recorded meanwhile appends after the fragment and
+    /// leaves the buffer as long as it found it.
+    pub(super) fn take_op(&mut self, at: usize) -> Option<FragmentOp> {
+        let op = self.work.recorder.0.ops_mut().get_mut(at);
+        debug_assert!(op.is_some(), "BUG: a child shortened its parent's fragment");
+        op.map(|op| std::mem::replace(op, FragmentOp::Pop))
+    }
+
+    /// Ends the replay of the fragment that begins at `start`. Every child returned the
+    /// buffer to where the fragment ends, so what is left past `start` is replayed. A
+    /// pass that unwinds before this leaves the rest for the next pass's `clear`.
+    pub(super) fn end_fragment(&mut self, start: usize) {
+        let ops = self.work.recorder.0.ops_mut();
+        self.work.fragment_peak = self.work.fragment_peak.max(ops.len());
+        ops.truncate(start);
+    }
+
+    /// Ends the measure of the fragment of `owner` that begins at `start` where it stopped short
+    /// of the end, and lets go of what is left of it.
+    pub(super) fn abandon_fragment(&mut self, owner: RenderId, start: usize) {
+        let recorded = self.work.recorder.0.ops_mut().len();
+        self.work.fragment_peak = self.work.fragment_peak.max(recorded);
+        while self.work.recorder.0.ops_mut().len() > start
+            && let Some(op) = self.work.recorder.0.ops_mut().pop()
+        {
+            self.let_go(owner, op);
+        }
+    }
+
+    /// Lets go of what `owner` recorded before its paint panicked.
+    pub(super) fn let_go_of_all(&mut self, owner: RenderId, recording: AbandonedRecording) {
+        let AbandonedRecording { ops, run, .. } = recording;
+        for op in ops.into_iter().chain(run.map(FragmentOp::Run)) {
+            self.let_go(owner, op);
+        }
+    }
+
+    /// Lets go of `op`, which `owner` recorded and nothing keeps.
+    ///
+    /// An annotation's value and a recording that holds a caller's value are what a fragment
+    /// carries whose drop runs a caller's code: they go to the scene's owner, which drops them
+    /// with no borrow of the pipeline held, as it does one a paint left in a content.
+    pub(super) fn let_go(&mut self, owner: RenderId, op: FragmentOp) {
+        match op {
+            FragmentOp::Push(scope @ FragmentScope::AnnotatedRegion { .. }) => {
+                let mut content = BoundaryContent::builder();
+                content.push_effect(scope_layer(scope, Offset::ZERO), owner, 0);
+                content.pop_effect();
+                self.writer.discard(content.finish_shared());
+            }
+            FragmentOp::Run(mut held) => {
+                discard_run(self.writer, &mut self.exhausted, owner, &mut held);
+            }
+            FragmentOp::Push(_)
+            | FragmentOp::PushTransform(_)
+            | FragmentOp::Pop
+            | FragmentOp::Children(_)
+            | FragmentOp::ChildAt { .. }
+            | FragmentOp::Measured(_)
+            | FragmentOp::Unplaced
+            | FragmentOp::Unmeasured => {}
+        }
     }
 
     /// Whether the pass before this one committed. A pass that unwound spent
@@ -246,6 +323,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             previous,
             self.writer.content_builder(),
             effect_slots,
+            self.work.regrown.len(),
         ));
     }
 
@@ -256,10 +334,13 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     /// Ends the innermost content, its open run sealed.
     pub(super) fn end_boundary(&mut self) -> BoundaryBuild {
         self.seal_picture();
-        self.work
+        let build = self
+            .work
             .builds
             .pop()
-            .expect("BUG: a boundary's content ends after it began")
+            .expect("BUG: a boundary's content ends after it began");
+        self.work.regrown.truncate(build.regrown);
+        build
     }
 
     pub(super) fn served(&self, id: RenderId) -> bool {
@@ -286,8 +367,15 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         }
     }
 
-    /// Where the pass stands, for [`Self::take_back`] to return to.
-    pub(super) fn serve_mark(&self) -> ServeMark {
+    /// Seals the open run and answers where the pass stands, for [`Self::take_back`] to
+    /// return to.
+    ///
+    /// The slot of a boundary cuts the run its parent has open. A boundary a clip hides has
+    /// no slot, and nothing marks its parent when that changes, so the run is cut before
+    /// either: the parent's chunks do not depend on which it is, as [`Self::mark`] has it for
+    /// a child painted into the parent's content.
+    pub(super) fn serve_mark(&mut self) -> ServeMark {
+        self.seal_picture();
         ServeMark {
             publishes: self.work.publishes.len(),
             places: self.work.places.len(),
@@ -297,7 +385,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
 
     /// Takes back what the pass did for the boundaries it served since `mark`: a boundary
     /// that a clip of the content placing it hides whole, and every boundary its fresh
-    /// content slotted (ADR-0442 §1).
+    /// content slotted (ADR-0490 §6).
     ///
     /// Their publishes, placements and staged records go, and each is served no longer: a
     /// later placement in the pass, one that shows it, serves it again, and paints it again
@@ -307,7 +395,11 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     /// repaint stops slotting, and a later mark for paint inside one walks on to the boundary
     /// that can serve it.
     pub(super) fn take_back(&mut self, owner: &PipelineOwner, mark: ServeMark) {
-        self.work.publishes.truncate(mark.publishes);
+        // Before the records that share them go, so none drops here: a content holds a
+        // caller's values, and the walk has the pipeline borrowed.
+        for (_, content) in self.work.publishes.drain(mark.publishes..) {
+            self.writer.discard(content);
+        }
         self.work.places.truncate(mark.places);
         for at in mark.served..self.work.served_order.len() {
             let id = self.work.served_order[at];
@@ -425,17 +517,9 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         }
     }
 
-    /// Whether what was replayed into the innermost content since `mark` slotted no boundary
-    /// and pushed no follower: a subtree that did stays in the content whatever its reach.
-    pub(super) fn may_leave_out(&self, mark: &ComposerMark) -> bool {
-        self.work.builds.last().is_some_and(|build| {
-            build.followers.len() == mark.followers && build.children.len() == mark.children
-        })
-    }
-
     /// Drops what was replayed into the innermost content since `mark`: the
-    /// paint of a subtree that a clip hides all of (ADR-0411). The subtree
-    /// slotted no boundary and pushed no follower ([`Self::may_leave_out`]).
+    /// paint of a subtree no part of which shows through the clips around it
+    /// (ADR-0490 §3). A boundary it slotted or a follower it pushed would show.
     pub(super) fn leave_out(&mut self, mark: ComposerMark) {
         let build = self
             .work
@@ -448,8 +532,28 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         );
         // Its open run draws nothing that stays: the run is emptied unsealed
         // and its buffer serves the next one.
-        build.open_run = None;
-        build.open.clear();
+        if let Some(open) = build.open_run.take() {
+            discard_run(
+                self.writer,
+                &mut self.exhausted,
+                open.owner,
+                &mut build.open,
+            );
+        }
+        // Its owners are where they stood, so one painted again later in the
+        // content is recorded under the ordinals it has where the subtree is
+        // left out unpainted.
+        for entry in build.builder.entries_since(&mark.content) {
+            let (owner, ordinal, chunk) = match entry {
+                Entry::Effect { owner, ordinal, .. } => (*owner, *ordinal, false),
+                Entry::Chunk { chunk, .. } => (chunk.owner(), chunk.ordinal(), true),
+                Entry::Slot { .. } => continue,
+            };
+            if let Some((effects, chunks)) = self.work.ordinals.get_mut(&(build.serial, owner)) {
+                let next = if chunk { chunks } else { effects };
+                *next = (*next).min(ordinal);
+            }
+        }
         self.writer.truncate(&mut build.builder, mark.content);
         // An index a record made before the mark took since names an entry
         // the truncation dropped; a record made since goes whole below.
@@ -517,8 +621,13 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         };
         let chunk = if let Some(chunk) = kept {
             // The run just recorded is the kept chunk's commands again: its
-            // buffer goes back to the canvas.
-            list.clear();
+            // buffer goes back to the canvas. A paragraph shaped anew for it
+            // is one the chunk does not hold.
+            if list.shares_callers_values(chunk.commands()) {
+                list.clear();
+            } else {
+                discard_run(self.writer, &mut self.exhausted, open.owner, &mut list);
+            }
             self.counts.layers_reused += 1;
             chunk
         } else {
@@ -643,16 +752,13 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             "BUG: a boundary's content was left open"
         );
         let mut republished = std::mem::take(&mut self.work.republished);
-        let mut retired = std::mem::take(&mut self.work.retired);
-        let mut retired_set = std::mem::take(&mut self.work.retired_set);
-        // The children a republished content no longer slots, with every
+        // The boundaries a republished content no longer slots, with every
         // boundary recorded under them: unplaced by their parent's latest
-        // layout, or moved to a parent that did not slot them this pass.
-        let mut unslotted = std::mem::take(&mut self.work.unslotted);
+        // layout, left out for a clip, or moved to a parent that did not slot
+        // them this pass.
+        let mut retiring = std::mem::take(&mut self.work.retiring);
         republished.clear();
-        retired.clear();
-        retired_set.clear();
-        unslotted.clear();
+        retiring.clear();
         republished.extend(self.work.publishes.iter().map(|(node, _)| *node));
         let old_children = |id: &Option<RenderId>| -> &[(RenderId, SceneNodeId)] {
             match id {
@@ -676,43 +782,8 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             republished_boundaries.push(None);
         }
         for boundary in &republished_boundaries {
-            for &(child, node) in old_children(boundary) {
-                if !self.work.slotted.contains(&node) && retired_set.insert(node) {
-                    retired.push(node);
-                    unslotted.push(child);
-                }
-            }
+            retiring.boundaries(old_children(boundary).iter().copied(), &self.work.slotted);
         }
-        while let Some(id) = unslotted.pop() {
-            let below: SmallVec<[(RenderId, SceneNodeId); 4]> = match self.staged.records.get(&id) {
-                Some(Some(Refreshed::Repainted(record))) => record.children.clone(),
-                Some(None) => SmallVec::new(),
-                Some(Some(Refreshed::Patched { .. })) | None => owner
-                    .boundary_records
-                    .get(&id)
-                    .map_or_default(|record| record.children.clone()),
-            };
-            self.staged.records.insert(id, None);
-            drop_retained_layer(owner, id);
-            for (child, node) in below {
-                if !self.work.slotted.contains(&node) && retired_set.insert(node) {
-                    retired.push(node);
-                    unslotted.push(child);
-                }
-            }
-        }
-        // A boundary left out for a clip keeps no record, whether or not a
-        // content named it before, unless a later placement served it again.
-        for id in self.work.left_out.drain() {
-            if self.work.served.contains(&id) {
-                continue;
-            }
-            self.staged.records.entry(id).or_insert(None);
-            drop_retained_layer(owner, id);
-        }
-        self.work.retaken.clear();
-        self.work.served_order.clear();
-        self.work.unsettled.clear();
         // Nodes of a scene whose records the owner dropped: retired while the
         // version this patch applies to still holds them. The frame this pass
         // published replaces the one the host slotted; a pass without one
@@ -724,48 +795,64 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             &[]
         };
         for &node in abandoned {
-            if node.lineage() == lineage
-                && current.node(node).is_some()
-                && !self.work.slotted.contains(&node)
-                && retired_set.insert(node)
-            {
-                retired.push(node);
+            if node.lineage() == lineage && current.node(node).is_some() {
+                retiring.node(node, &self.work.slotted);
             }
         }
-        // Removed boundaries: retired once no unchanged parent names them.
-        self.staged.orphans_read = owner.orphaned_nodes.len();
+        // Removed boundaries: retired once no unchanged parent names them,
+        // with the boundaries that moved out of them to a parent that did not
+        // slot them this pass.
+        let parent_of = |node| current.node(node).and_then(flui_layer::SceneNode::parent);
+        self.staged.orphans_read = owner.orphans.len();
         let mut orphans = std::mem::take(&mut self.staged.orphans);
         orphans.clear();
         orphans.extend(
             owner
-                .orphaned_nodes
+                .orphans
                 .iter()
-                .copied()
-                .filter(|node| node.lineage() == lineage && current.node(*node).is_some()),
+                .filter(|orphan| {
+                    orphan.node.lineage() == lineage && current.node(orphan.node).is_some()
+                })
+                .cloned(),
         );
         loop {
+            retiring.drop_records(owner, &mut self.staged.records, &mut self.work.slotted);
             let before = orphans.len();
-            orphans.retain(|&node| {
-                if retired_set.contains(&node) {
-                    return false;
-                }
-                let parent = current.node(node).and_then(flui_layer::SceneNode::parent);
-                let free = parent.is_none_or(|parent| {
-                    republished.contains(&parent) || retired_set.contains(&parent)
+            orphans.retain(|orphan| {
+                let node = orphan.node;
+                let free = parent_of(node).is_none_or(|parent| {
+                    republished.contains(&parent) || retiring.contains(parent)
                 });
-                if free && !self.work.slotted.contains(&node) {
-                    retired_set.insert(node);
-                    retired.push(node);
-                    false
-                } else {
-                    true
+                let retired =
+                    retiring.contains(node) || free && retiring.node(node, &self.work.slotted);
+                if retired {
+                    // The list of a boundary removed after a pass that is applied since names
+                    // what it slotted before that pass.
+                    let slotted_there = orphan
+                        .children
+                        .iter()
+                        .copied()
+                        .filter(|&(_, child)| parent_of(child) == Some(node));
+                    retiring.boundaries(slotted_there, &self.work.slotted);
                 }
+                !retired
             });
             if orphans.len() == before {
                 break;
             }
         }
         self.staged.orphans = orphans;
+        // A boundary left out for a clip keeps no record, whether or not a
+        // content named it before, unless a later placement served it again.
+        for id in self.work.left_out.drain() {
+            if self.work.served.contains(&id) {
+                continue;
+            }
+            self.staged.records.entry(id).or_insert(None);
+        }
+        self.work.retaken.clear();
+        self.work.served_order.clear();
+        self.work.unsettled.clear();
 
         let mut ops = 0u64;
         for (node, content) in self.work.publishes.drain(..) {
@@ -778,7 +865,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             self.writer.push(SceneOp::Place { node, placement });
             ops += 1;
         }
-        for node in retired.drain(..) {
+        for node in retiring.nodes.drain(..) {
             self.writer.push(SceneOp::Retire { node });
             ops += 1;
         }
@@ -786,9 +873,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             tracing::warn!("paint: scene content versions exhausted; the patch will be refused");
         }
         self.work.republished = republished;
-        self.work.retired = retired;
-        self.work.retired_set = retired_set;
-        self.work.unslotted = unslotted;
+        self.work.retiring = retiring;
         self.staged.ops = ops;
         let staged = std::mem::take(&mut self.staged);
         let counts = self.counts;
@@ -796,12 +881,27 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     }
 }
 
-/// Tells the scheduler that `id` holds no retained layer once the pass's records commit: a mark
-/// for paint inside it walks on to the boundary above, whose paint reaches it again, instead
-/// of stopping at a boundary no paint serves alone. The flag is set again when the walk next
-/// paints it.
-fn drop_retained_layer(owner: &PipelineOwner, id: RenderId) {
-    if let Some(node) = owner.render_tree.get(id) {
-        node.set_was_repaint_boundary(false);
+/// Empties `run`, a recording of `owner` that nothing keeps, into room for the next one.
+///
+/// A recording that holds a caller's value goes to the scene's owner instead: dropping it runs
+/// a caller's code, which may reach the pipeline, and the walk has it borrowed (ADR-0490 §4).
+fn discard_run(
+    writer: &mut SceneWriter<'_>,
+    exhausted: &mut bool,
+    owner: RenderId,
+    run: &mut DisplayList,
+) {
+    if !run.holds_callers_value() {
+        run.clear();
+        return;
     }
+    let Ok(version) = writer.next_content_version() else {
+        // The pass is refused, as one whose chunks found the sequence spent.
+        *exhausted = true;
+        drop_contained(std::mem::take(run));
+        return;
+    };
+    let mut content = BoundaryContent::builder();
+    content.chunk(writer.chunk(owner, 0, version, run));
+    writer.discard(content.finish_shared());
 }

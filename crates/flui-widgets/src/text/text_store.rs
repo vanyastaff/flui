@@ -48,6 +48,7 @@
 //! character per source grapheme cluster.
 
 use flui_foundation::panic::catch;
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::panic::resume_unwind;
@@ -58,9 +59,7 @@ use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::{HitTestResult, PressProbe};
 use flui_interaction::text_input::TextInputHandle;
-use flui_interaction::text_input::{
-    CompositionLedger, EditGeneration, LockArbiter, committed_text,
-};
+use flui_interaction::text_input::{CompositionLedger, EditGeneration, LockArbiter};
 use flui_objects::{FieldLines, RenderEditable, SubtreeAnchor};
 use flui_painting::text_boundaries::graphemes;
 use flui_painting::typography::{TextAffinity, TextPosition};
@@ -75,6 +74,7 @@ use flui_rendering::pipeline::PipelineCell;
 
 use super::controller::{self, ComposingState, SessionWrite, TextEditingController};
 use super::editable_text::{EditObserver, FieldCommands, TextChanged, bounds_from_rect, obscure};
+use super::shared_text::SharedText;
 
 /// The committed `RenderEditable` under `inner_anchor` and its transform to
 /// the render root, handed to `f`; `None` when the field is not mounted or
@@ -109,7 +109,7 @@ pub(super) fn with_editable_global<R>(
 /// in its own UTF-8 bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Doc {
-    text: String,
+    text: SharedText,
     anchor: usize,
     caret: usize,
     composing: Option<(Range<usize>, bool)>,
@@ -147,9 +147,8 @@ impl Doc {
     }
 
     /// The text with the composing range replaced by its origin.
-    fn committed(&self) -> String {
-        committed_text(
-            &self.text,
+    fn committed(&self) -> SharedText {
+        self.text.committed(
             self.composing
                 .as_ref()
                 .map(|(range, _)| (range.clone(), self.origin.as_str())),
@@ -193,7 +192,7 @@ impl Doc {
 
     fn replace(&mut self, range: Utf16Range, text: &str) -> Result<TextChange, TextStoreError> {
         let bytes = utf16::byte_range(&self.text, range)?;
-        self.text.replace_range(bytes.clone(), text);
+        self.text.replace(bytes.clone(), text);
         let end = bytes.start + text.len();
         self.anchor = end;
         self.caret = end;
@@ -508,7 +507,7 @@ impl EditableTextStore {
         let (changed, moved, composition_changed) = {
             let old = self.reported.borrow();
             let changed = old.text != doc.text;
-            let moved = changed || old.selection() != doc.selection();
+            let moved = changed || (old.anchor, old.caret) != (doc.anchor, doc.caret);
             let composition_changed = old.composing != doc.composing || old.origin != doc.origin;
             (changed, moved, composition_changed)
         };
@@ -517,7 +516,7 @@ impl EditableTextStore {
         {
             let old = self.reported.borrow().clone();
             let change = if changed {
-                TextStoreChange::Text(text_change(&old.text, &doc.text))
+                TextStoreChange::Text(TextChange::between(&old.text, &doc.text))
             } else if composition_changed {
                 TextStoreChange::Composition
             } else {
@@ -697,11 +696,11 @@ impl EditableTextStore {
     }
 
     /// The text the render object shows for `source`.
-    fn rendered(&self, source: &str) -> String {
+    fn rendered<'a>(&self, source: &'a str) -> Cow<'a, str> {
         if self.obscure.get() {
-            obscure(source, &mut [], self.obscuring_character.get())
+            obscure(source, &mut [], self.obscuring_character.get()).into()
         } else {
-            source.to_owned()
+            source.into()
         }
     }
 
@@ -787,33 +786,7 @@ impl EditableTextStore {
 /// receives it.
 struct Owed {
     controller: TextEditingController,
-    change: Option<(String, TextChanged)>,
-}
-
-/// The smallest change turning `old` into `new`, as `TS_TEXTCHANGE` in
-/// UTF-16 units: the common prefix and suffix (whole scalars) are kept.
-fn text_change(old: &str, new: &str) -> TextChange {
-    let prefix: usize = old
-        .chars()
-        .zip(new.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum();
-    let suffix: usize = old[prefix..]
-        .chars()
-        .rev()
-        .zip(new[prefix..].chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum();
-    let units = |text: &str, byte: usize| {
-        utf16::utf16_offset(text, byte).expect("BUG: a whole-scalar prefix ends on a boundary")
-    };
-    TextChange {
-        start: units(old, prefix),
-        old_end: units(old, old.len() - suffix),
-        new_end: units(new, new.len() - suffix),
-    }
+    change: Option<(SharedText, TextChanged)>,
 }
 
 impl TextStore for EditableTextStore {

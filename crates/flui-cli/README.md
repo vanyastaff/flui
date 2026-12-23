@@ -1,7 +1,7 @@
 # flui
 
 [![crates.io](https://img.shields.io/crates/v/flui-cli.svg)](https://crates.io/crates/flui-cli)
-[![CI](https://github.com/vanyastaff/flui/actions/workflows/ci.yml/badge.svg)](https://github.com/vanyastaff/flui/actions/workflows/ci.yml)
+[![CI](https://github.com/vanyastaff/flui/actions/workflows/ci.yml/badge.svg?branch=main&event=schedule)](https://github.com/vanyastaff/flui/actions/workflows/ci.yml)
 [![MSRV](https://img.shields.io/badge/MSRV-1.100-blue.svg)](https://github.com/vanyastaff/flui/blob/main/crates/flui-cli/Cargo.toml)
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](#license)
 
@@ -209,7 +209,7 @@ Hot reload works in two modes, chosen by the project (and by
   sets the library path `cargo run` sets but not its other variables
   (`CARGO_*`, a `.cargo/config.toml` `[env]`) or a configured `runner`; the
   asset root comes from `FLUI_ASSET_ROOT`. A build of the content the app runs
-  leaves it running, so a save and a `flui_reload` of the same edit restart it
+  leaves it running, so a save and an `app_reload` of the same edit restart it
   once, and an edit that builds the same bytes (on Linux, one to a comment
   alone) does not restart it. The changes saved while a build runs are one
   rebuild.
@@ -287,33 +287,64 @@ The agent's client launches `flui mcp` in the same project; an application `flui
 made registers it in `.mcp.json`:
 
 ```json
-{ "mcpServers": { "flui": { "command": "flui", "args": ["mcp"] } } }
+{ "mcpServers": { "flui": { "command": "flui", "args": ["mcp", "--caps", "control"] } } }
 ```
 
 `flui mcp` finds the session from the nearest `target/flui-agent.json`
 (`CARGO_TARGET_DIR` is honoured), from `--session <file>`, or from
 `FLUI_AGENT_ENDPOINT` and `FLUI_AGENT_TOKEN`. It connects on the first tool
 call and again if the app restarted, so it can be registered before the app
-runs. Tools:
+runs. It serves MCP 2026-07-28 and the revisions back to 2024-11-05.
 
-| Tool | Does |
-|------|------|
-| `flui_windows` | List the windows that have content. |
-| `flui_read` | Read a window's semantics tree (`root`, `max_depth`, `max_nodes`). |
-| `flui_locate` | Find the elements a locator (`role`, `name`, `state`, …) matches. |
-| `flui_act` | Perform an action a node advertises (`invoke`, `toggle`, `set_value`, …). |
-| `flui_wait` | Hold out until an element appears, goes or matches, the window settles or frames present (`timeout_ms`). |
-| `flui_motion` | Read, pause or step the animation clock. |
-| `window_log` | Read a window's log, the failures it contained (`window.log`): panics in a view's lifecycle hook or a callback, frames dropped by a panic or a layout or paint error, each with its `kind`, `message`, `site` and element `path`; `since` reads only what is new, `max_entries` bounds the answer. |
-| `flui_reload` | Rebuild the app and apply the build (`at_least`: `reassemble`, `restart`, `process_restart`); answers the outcome (`applied` with the tier, `unchanged` when the app already runs the build, or `failed` with the compiler's errors), `elapsed_ms`, `reason`, what the reload built: `edited` with the first `file` saved, relative to the run, or `requested`, and `fallback` when the run replaced the process because the app did not apply the build (`no_outcome`, `unapplied`, `restart_failed`, `agent_gone`, `unrecognized_outcome`). |
-| `app_process` | Read the app's current or last process (`app.process`): `running`, how it ended (`code` or `signal`) and the tail of its standard error (`stderr`, `dropped`). |
+Each tool is a method of the agent protocol, named for it (`window_snapshot` is
+`window.snapshot`), with the method's parameters as its schema. With no flag it
+lists the core ones, and `--caps` adds groups:
 
-`flui_reload` is answered by the `flui run --agent` that started the app, not
-by the app: a run that rebuilds on each save serves it at a run endpoint of its
+| Group | Tools |
+|-------|-------|
+| core | `window_list`, `window_snapshot` (the accessibility tree), `window_screenshot` (an image), `window_log` (panics a view or a callback contained, dropped frames), `element_locate`, `element_tap`, `element_type_text`, `element_press_keys`, `element_scroll_into_view`, `element_perform_action`, `wait_until` |
+| `control` | `app_reload`, `app_process`, `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement` and the overlays |
+| `input` | the other gestures (a drag, a swipe, a pinch, a long press), raw input, `element_actionability` and the input journal |
+| `inspect` | the widget, render and layer trees |
+| `pixels` | `window_rendered_screenshot` |
+| `record` | `window_announcements` |
+| `perf` | `perf_start` and `perf_stop` |
+| `audit` | `audit_accessibility` |
+
+`--tools` and `--exclude-tools` choose tools by name, and `--read-only` leaves out
+all that change the app. Reads go over an observer's connection, so the driver's
+seat is taken by the first call that acts; a connection with no call for
+`--idle-timeout` (5 minutes) that left nothing in the app is closed, and the seat
+is free again. `flui mcp --help` lists the flags.
+
+An answer that holds elements is text, a line for each
+(`- button "Save" [ref=e12] [actions=invoke]`), of at most `max_tokens` (8000 when
+left out): a larger tree loses its deepest elements, and each place says how many
+and under which handle to read them. Any other answer is JSON, as structured
+content its schema describes. A pixel of a screenshot is a point of the window,
+scaled down where a model would not read the image whole
+([ADR-0486](../../docs/adr/ADR-0486-a-tool-answers-a-model-in-lines-of-elements-and-an-image-in-window-points-within-a-budget.md)).
+
+An act answers with what it changed in the tree. The first answer over a connection
+that replaced a broken one says so. When the app itself was replaced, a handle that was
+not read from the new one is refused `stale` and nothing is sent. A failure is the
+protocol's error object (`code`, `message`, `retry`,
+`effect`). `window` may be left out when the app has one. The token keeps out other
+users and remote callers, not other processes of the same user.
+
+`app_reload` rebuilds the app and applies the build (`at_least`: `reassemble`,
+`restart`, `process_restart`). It answers the outcome (`applied` with the tier,
+`unchanged` when the app already runs the build, or `failed` with the compiler's
+errors), `elapsed_ms`, `reason`, what the reload built (`edited` with the first
+`file` saved, relative to the run, or `requested`), and `fallback` when the run
+replaced the process because the app did not apply the build (`no_outcome`,
+`unapplied`, `restart_failed`, `agent_gone`, `unrecognized_outcome`). The
+`flui run --agent` that started the app answers it, not
+the app: a run that rebuilds on each save serves it at a run endpoint of its
 own, private as the app's and admitting the same token, and names it `run` in
 the session file (ADR-0401) before `run.agent.ready`. A run that does not rebuild on saves
 (`--no-hot-reload`, `--release`) names none, and
-`flui_reload` answers `not_supported` there. No mechanism restarts the app in its
+`app_reload` answers `not_supported` there. No mechanism restarts the app in its
 process yet, so `restart` is applied as `process_restart`.
 
 `app_process` is answered there too, so it still answers after the app has
@@ -334,10 +365,6 @@ it on to the terminal: byte for byte on Unix, line by line on Windows, whose
 console refuses bytes that are not UTF-8 (a line over 64 KiB is written as
 several lines there).
 
-`window` may be left out when the app has one. Failures carry the wire's
-error object (`code`, `message`, `retry`, `effect`). The token keeps out other
-users and remote callers, not other processes of the same user.
-
 ### From the command line
 
 `flui drive` makes one call of a running app and exits. Every method of the
@@ -346,7 +373,7 @@ the method's parameters:
 
 ```bash
 flui drive window snapshot                                  # the accessibility tree, as an outline
-flui drive element locate --role button                     # w1/e5 button "Increment" [ref=e5] …
+flui drive element locate --role button                     # - button "Increment" [ref=e5] …
 flui drive element tap --name Increment                     # by name, role, identifier or value
 flui drive element type-text --identifier email --text a@b.c
 flui drive wait until --appears "role=label,name^=Saved"    # exits 1 when it never does
@@ -367,7 +394,8 @@ when the app has one.
 The command finds the session as `flui mcp` does. It connects as an observer
 where the call only reads, so it works beside a `flui mcp` or a test that drives
 the app, and as the driver where the call acts. The answer goes to standard
-output, an outline or indented JSON, or with `--json` a `drive.answer` event; the
+output, elements as the lines `flui mcp` gives a model and the rest as indented
+JSON, or with `--json` as a `drive.answer` event; the
 app's refusal is a `drive.error` event with the protocol's error object. It
 exits 1 when the app refuses the call, a wait runs out, an audit finds a defect
 or a reload fails to build.
@@ -814,7 +842,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `device`, `devices.summary` | `devices` |
 | `emulator`, `emulators.summary`, `emulator.launch` | `emulators` |
 | `create.start`, `create.file`, `create.done` | `create` (also with `--dry-run`) |
-| `run.start`, `run.build.start`, `run.build.done`, `run.dylib {exports}` (on Windows, the symbols the development dylib of an image session exports), `run.image {cargo}` (an image an image session built, `false` when its recorded compile built it without cargo), `run.app.start`, `run.app.log`, `run.app.exit`, `run.watch {paths}`, `run.change`, `run.reload {outcome, elapsed_ms, reason}` (the report `flui_reload` answers with: `{"applied": {"tier": …, "behind"?: {"named": […], "omitted": n}, "kept"?: [{"file", "body"}]}}`, `"unchanged"` or `{"failed": {"diagnostics": […], "omitted": n}}`), `run.app.stop`, `run.stop` | `run` |
+| `run.start`, `run.build.start`, `run.build.done`, `run.dylib {exports}` (on Windows, the symbols the development dylib of an image session exports), `run.image {cargo}` (an image an image session built, `false` when its recorded compile built it without cargo), `run.app.start`, `run.app.log`, `run.app.exit`, `run.watch {paths}`, `run.change`, `run.reload {outcome, elapsed_ms, reason}` (the report `app_reload` answers with: `{"applied": {"tier": …, "behind"?: {"named": […], "omitted": n}, "kept"?: [{"file", "body"}]}}`, `"unchanged"` or `{"failed": {"diagnostics": […], "omitted": n}}`), `run.app.stop`, `run.stop` | `run` |
 | `run.web.serve {url, dir}`, `run.web.open {browser, url, agent?}` | `run --device browser:…` |
 | `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}` | `run --agent` (`forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |

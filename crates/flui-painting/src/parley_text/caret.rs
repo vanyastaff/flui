@@ -81,7 +81,8 @@ impl ParagraphLayout {
     /// The kept lines with their clusters, in painted coordinates, built on
     /// the first query and kept with the layout.
     fn placed_lines(&self) -> &[PlacedLine] {
-        self.placed.get_or_init(|| self.place_lines())
+        self.placed
+            .get_or_init(|| self.place_lines().into_boxed_slice())
     }
 
     /// Places the kept lines' clusters where paint puts their glyphs.
@@ -205,9 +206,12 @@ impl ParagraphLayout {
             }
         }
         match (before, after) {
-            (Some((line, cluster)), after) if cluster.hard_break => after.map_or_else(
+            (Some((_, cluster)), after) if cluster.hard_break => after.map_or_else(
                 || {
-                    let next = (line + 1).min(lines.len().saturating_sub(1));
+                    // Nothing follows the break: the caret is on the last line, or
+                    // past it on the one left out of the paragraph.
+                    let whole = self.kept() == self.shaping.layout.len();
+                    let next = lines.len() - usize::from(whole);
                     (lines.get(next).map_or(0.0, |line| line.start), next)
                 },
                 |(line, cluster)| (cluster.leading(), line),
@@ -400,7 +404,8 @@ impl ParagraphLayout {
     /// layout with no line reports one empty line box of the
     /// paragraph's line height.
     pub(crate) fn line_layouts(&self) -> &[TextLineLayout] {
-        self.line_layouts.get_or_init(|| self.lay_out_lines())
+        self.line_layouts
+            .get_or_init(|| self.lay_out_lines().into_boxed_slice())
     }
 
     fn lay_out_lines(&self) -> Vec<TextLineLayout> {

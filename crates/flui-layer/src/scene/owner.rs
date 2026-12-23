@@ -164,8 +164,8 @@ pub struct SceneOwner {
     /// The background the buffered patch gives its version, when it differs
     /// from the current version's ([`SceneWriter::set_background`]).
     background: Option<super::SceneBackground>,
-    /// Contents a painter gave up through [`SceneWriter::discard`], held
-    /// until the next patch opens.
+    /// Contents a painter gave up through [`SceneWriter::discard`], held until the
+    /// owner hands back what it releases or, with no patch applied, the next one opens.
     discarded: Vec<Arc<BoundaryContent>>,
     scratch: Scratch,
     /// The surface the last patch was applied for.
@@ -319,12 +319,11 @@ impl SceneOwner {
     }
 
     /// Opens a patch: clears the operation buffer, spends the ids minted for
-    /// a patch that was never applied, and drops what the last painter
-    /// discarded.
+    /// a patch that was never applied, and drops what its painter discarded.
     ///
-    /// The contents dropped here hold annotations, whose `Drop` is user code:
-    /// call it while holding no borrow that code may need, as a frame driver
-    /// does before it lends the writer to a pipeline.
+    /// The contents dropped here hold values whose `Drop` is user code, an
+    /// annotation's among them: call it while holding no borrow that code may
+    /// need, as a frame driver does before it lends the writer to a pipeline.
     pub fn writer(&mut self) -> SceneWriter<'_> {
         self.slots.release_unused();
         // A patch buffered and never applied drops after the ledger settles.
@@ -380,8 +379,9 @@ impl SceneOwner {
     }
 
     /// Hands back `contents` with the retiring versions no other holder reads
-    /// any more.
-    fn released(&mut self, contents: Contents) -> ReleasedContents {
+    /// any more and what painters discarded.
+    fn released(&mut self, mut contents: Contents) -> ReleasedContents {
+        contents.extend(self.discarded.drain(..));
         let mut versions = SmallVec::new();
         let mut at = 0;
         while at < self.retiring.len() {
@@ -822,9 +822,8 @@ impl SceneWriter<'_> {
     /// # Errors
     ///
     /// The first index that names no effect, or names one a second time;
-    /// nothing is published. The owner keeps the layers it was handed and
-    /// drops them when the next patch opens, as it does what
-    /// [`Self::discard`] hands it: an annotation's `Drop` is user code.
+    /// nothing is published. The owner keeps the layers it was handed, as it does
+    /// what [`Self::discard`] hands it: an annotation's `Drop` is user code.
     pub fn with_effects(
         &mut self,
         content: &BoundaryContent,
@@ -849,7 +848,7 @@ impl SceneWriter<'_> {
         match content.effects_into(target, replaced) {
             Ok(()) => Ok(fresh),
             // The layers it was handed are user values: they drop with the
-            // painter's other discarded contents, when the next patch opens.
+            // painter's other discarded contents.
             Err(index) => {
                 owner.discarded.push(fresh);
                 Err(index)
@@ -901,28 +900,39 @@ impl SceneWriter<'_> {
     }
 
     /// Drops what `builder` took since `mark` ([`ContentBuilder::truncate`]):
-    /// the paint of a subtree a clip hides all of (ADR-0411). Each chunk it
+    /// the paint of a subtree a clip hides all of (ADR-0490). Each chunk it
     /// drops that nothing else holds is emptied and kept for the next runs
     /// ([`Self::chunk`]), as a released content's are, so a paint that learns
-    /// its subtree is hidden records the next one into the same buffers.
+    /// its subtree is hidden records the next one into the same buffers. One
+    /// whose drop can run a caller's code ([`DisplayList::holds_callers_value`])
+    /// is discarded ([`Self::discard`]).
     pub fn truncate(&mut self, builder: &mut ContentBuilder, mark: ContentMark) {
-        let spare = &mut self.owner.spare_chunks;
+        let SceneOwner {
+            spare_chunks: spare,
+            discarded,
+            ..
+        } = &mut *self.owner;
         builder.truncate_handing(mark, |mut chunk| {
-            if spare.len() < SPARE_CHUNKS
-                && let Some(held) = Arc::get_mut(&mut chunk)
-                && held.room() <= KEPT_CHUNK_ROOM
-            {
+            let Some(held) = Arc::get_mut(&mut chunk) else {
+                return;
+            };
+            if held.commands().holds_callers_value() {
+                let mut content = BoundaryContent::builder();
+                content.chunk(chunk);
+                discarded.push(content.finish_shared());
+            } else if spare.len() < SPARE_CHUNKS && held.room() <= KEPT_CHUNK_ROOM {
                 held.empty();
                 spare.push(chunk);
             }
         });
     }
 
-    /// Hands the owner a content the painter recorded for a patch that was
-    /// never applied and now gives up. The owner drops it when the next
-    /// patch opens ([`SceneOwner::writer`]) or the owner renews, outside the
-    /// painter's borrows: its annotations are user values whose `Drop` is
-    /// user code.
+    /// Hands the owner a content the painter recorded and gives up: one of a
+    /// patch that was never applied, or what a walk of a hidden subtree read.
+    /// Its annotations and its recordings are user values whose `Drop` is user
+    /// code, so the owner drops it outside the painter's borrows: with what the
+    /// next apply or completion releases ([`ReleasedContents`]), and where no
+    /// patch is applied, when the next one opens ([`SceneOwner::writer`]).
     pub fn discard(&mut self, content: Arc<BoundaryContent>) {
         self.owner.discarded.push(content);
     }

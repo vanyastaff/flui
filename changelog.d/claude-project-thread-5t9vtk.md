@@ -33,7 +33,7 @@
   application's process after handing it a build it did not apply in its process
   (`ProcessFallback`: no outcome in time, settings a restart left, a failed restart, the agent's
   connection gone, an outcome the tool does not know). The terminal, the `run.reload` event of
-  `--json` and `flui mcp`'s `flui_reload` carry it.
+  `--json` and `flui mcp`'s `app_reload` carry it.
 - **`flui-testing`**: the end of a `scenario::Tester` test also counts the nodes the pipeline
   left in the window's retained scene, so `left_behind` fails with `scene nodes N` when the
   unmount leaves any.

@@ -30,7 +30,7 @@ use flui_protocol::input_recording::{self as rec, Row};
 use flui_protocol::method;
 use flui_protocol::record::{
     RecordEvent, RecordLayer, RecordNativeEvent, RecordParams, RecordStopParams, RecordSummary,
-    Recording,
+    Recording, RecordingNumber,
 };
 use flui_protocol::session::ClientRole;
 use flui_protocol::{native_recording, tree::WindowId};
@@ -75,12 +75,12 @@ struct WriterState {
 struct RecordQueue {
     lines: Arc<LeaseLines>,
     window: WindowId,
-    number: u64,
+    number: RecordingNumber,
     state: CrossThreadMutex<WriterState>,
 }
 
 impl RecordQueue {
-    fn new(lines: Arc<LeaseLines>, window: WindowId, number: u64) -> Self {
+    fn new(lines: Arc<LeaseLines>, window: WindowId, number: RecordingNumber) -> Self {
         Self {
             lines,
             window,
@@ -514,14 +514,14 @@ impl Drop for RecordingTap {
 /// One recording a lease holds. Dropping it removes its tap with no `end` row: the lease's
 /// reader went.
 pub(crate) struct RecordingHold {
-    number: u64,
+    number: RecordingNumber,
     queue: Arc<RecordQueue>,
     tap: InputTapHandle,
 }
 
 impl RecordingHold {
     /// The recording's number in its window.
-    pub(super) fn number(&self) -> u64 {
+    pub(super) fn number(&self) -> RecordingNumber {
         self.number
     }
 
@@ -666,6 +666,7 @@ impl Serve for method::RecordingStart {
             let number = leases
                 .next_number()
                 .ok_or(AgentError::NumbersSpent { kind: "recording" })?;
+            let number = RecordingNumber::new(number);
             let (_, lines) = leases
                 .observed_mut(lease)
                 .expect("BUG: the lease was found in the table above");
@@ -722,7 +723,7 @@ impl Serve for method::RecordingStop {
                 .position(|hold| hold.number == params.recording)
                 .ok_or(AgentError::UnknownHold {
                     kind: HandleKind::Recording,
-                    number: params.recording,
+                    number: params.recording.get(),
                 })?;
             Ok(holds.recordings.remove(at))
         });
@@ -746,6 +747,7 @@ mod tests {
 
     use flui_protocol::events::Event;
     use flui_protocol::native_recording;
+    use flui_protocol::record::RecordingNumber;
     use flui_protocol::tree::WindowId;
     use flui_view::__runtime::LeaseLines;
 
@@ -825,7 +827,12 @@ mod tests {
     /// A recording of window 1, writing to a lease's stream of its own.
     fn recording() -> Arc<RecordQueue> {
         let window = WindowId::from_u64(1).expect("a non-zero window id");
-        Arc::new(RecordQueue::new(Arc::new(LeaseLines::default()), window, 1))
+        let number = RecordingNumber::new(std::num::NonZeroU32::MIN);
+        Arc::new(RecordQueue::new(
+            Arc::new(LeaseLines::default()),
+            window,
+            number,
+        ))
     }
 
     /// The native lines a recording wrote to its lease's stream, in order.

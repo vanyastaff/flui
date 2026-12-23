@@ -306,10 +306,12 @@ const LENSES = [
     key: 'rules',
     model: 'sonnet',
     focus: `The rules nothing else checks. Before the first release no program holds them (ADR-0371, ADR-0375), so
-the readers of this review are their only check. Read each of these AGENTS.md sections in full,
-as the reviewed head has it, and check the change against every item in it, not a sample:
-"Rules a reader holds", "Code for the next reader", "Current forms" (a new line that uses a form
-from its "Not" column), "Review guidelines" and "Definition of Done".`,
+the readers of this review are their only check. Read, as the reviewed head has them:
+- the file under docs/agents/ of each area the changed files belong to (AGENTS.md "Rules by area"
+  maps them; rust.md goes with every change to a crate's sources, tests.md with every change to a
+  test): its "Rules a reader holds", and its "Current forms" for a new line that uses a "Not" form;
+- AGENTS.md "Code for the next reader", "Definition of Done" and "Review guidelines".
+Check the change against every item in them, not a sample.`,
   },
 ]
 
@@ -365,7 +367,7 @@ const DESIGN_LENSES = [
   floor)? At the seam, or in one host or caller? Check every host it concerns: Windows, macOS,
   Linux, Android, iOS, the web, headless and the scripted doubles.
 - A capability a host lacks: is its absence typed, or left to a default that pretends to work?
-- A layer boundary the design crosses: does it keep the tiers (AGENTS.md "Rules a reader holds")
+- A layer boundary the design crosses: does it keep the tiers (docs/agents/rust.md, docs/agents/hosts.md)
   and keep host and OS types out of the crates that must not name them?`,
   },
   {
@@ -374,7 +376,7 @@ const DESIGN_LENSES = [
     focus: `Records against records.
 - Every accepted ADR, spec and ARCHITECTURE.md the design touches: does it contradict one without
   naming it under Supersedes, and does its reversal reach every record that states the old rule?
-- AGENTS.md "Current forms", "Rules a reader holds" and docs/gaps.md: does the design use a form on
+- "Current forms" and "Rules a reader holds" in docs/agents/, and docs/gaps.md: does the design use a form on
   its way out, or leave a gap entry stating something it changes?
 - The shape docs/adr/README.md asks for: drivers, every option with pros and cons, the decision as
   a Rust shape, and how compliance is confirmed. Counts, citations and claims about the current code

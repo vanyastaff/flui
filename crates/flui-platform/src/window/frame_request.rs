@@ -129,7 +129,7 @@ impl From<EventTime> for FrameRequest {
 /// [`frame`](Self::frame) names the frame the report describes: the stamp the raster side handed
 /// the window's surface target with that frame's present
 /// ([`SurfaceTarget::pre_present_notify`](crate::SurfaceTarget::pre_present_notify)), which the
-/// host carried to the platform's answer for that present (a DXGI present number, the feedback of
+/// host carried to the platform's answer for that present (a DXGI or Present number, the feedback of
 /// a Wayland commit, a Metal drawable's handler). A report is never matched to a frame by when it
 /// arrived: with two or three presents in flight, or a present the display dropped, the frame shown
 /// is not the newest one presented, so a host that cannot tell which present was shown reports
@@ -140,7 +140,10 @@ impl From<EventTime> for FrameRequest {
 /// latched for), as the operating system measured it, rebased onto the event epoch: it compares
 /// with an input event's [`EventTime`] without conversion, so the time from an input to the frame
 /// that showed its effect is a subtraction. It is never a prediction: a platform that only names
-/// when a frame will be shown fills [`FrameRequest::target_present`] instead.
+/// when a frame will be shown fills [`FrameRequest::target_present`] instead. A window whose
+/// [`reports_presentation`](crate::WindowCapabilities::reports_presentation) is `Emulated` names the
+/// refresh its frame was handed to a compositor at, which shows it at its next pass (X11 under a
+/// compositing manager).
 ///
 /// # Examples
 ///

@@ -259,15 +259,12 @@ enum Commands {
     /// Serve a running app to an AI agent over MCP (stdio)
     ///
     /// Start the app with `flui run --agent`; the MCP client launches
-    /// `flui mcp` in the same project. Tools: flui_windows, flui_read,
-    /// flui_locate, flui_act, flui_wait, flui_motion, window_log,
-    /// flui_reload, app_process. stdout carries the protocol only.
-    Mcp {
-        /// Session file written by `flui run --agent` (default: the nearest
-        /// `target/flui-agent.json`, or FLUI_AGENT_ENDPOINT and FLUI_AGENT_TOKEN)
-        #[arg(long, value_name = "FILE")]
-        session: Option<std::path::PathBuf>,
-    },
+    /// `flui mcp` in the same project. The tools are the methods of the agent
+    /// protocol, `window_snapshot` for `window.snapshot`: with no flag those
+    /// that read a window and its log, find and act on elements, wait and
+    /// take a screenshot, and with `--caps control` the reload, the animation
+    /// clock and the app's process too. stdout carries the protocol only.
+    Mcp(commands::mcp::McpArgs),
 
     /// Call a running app once, from the command line
     ///
@@ -290,8 +287,8 @@ enum Commands {
         /// Where the recording goes; `-` writes it to stdout
         #[arg(value_name = "FILE")]
         output: std::path::PathBuf,
-        /// The window whose runtime is recorded, as flui_windows names it
-        /// (`w3`); may be left out when the app has one window
+        /// The window whose runtime is recorded, as `flui drive window list`
+        /// names it (`w3`); may be left out when the app has one window
         #[arg(long, value_name = "WINDOW")]
         window: Option<String>,
         /// Keep the text rows carry (typed text, input-method strings,
@@ -621,8 +618,8 @@ enum PerfSubcommand {
         /// The scenario measured, named as its perf baseline file is
         #[arg(long)]
         scenario: String,
-        /// The window measured, as flui_windows names it (`w3`); may be left
-        /// out when the app has one window
+        /// The window measured, as `flui drive window list` names it (`w3`);
+        /// may be left out when the app has one window
         #[arg(long, value_name = "WINDOW")]
         window: Option<String>,
         /// The run's number, which orders the history (a workflow's
@@ -999,7 +996,7 @@ fn main() {
             }
         }
 
-        Commands::Mcp { session } => commands::mcp::execute(session),
+        Commands::Mcp(args) => commands::mcp::execute(args),
 
         Commands::Drive(args) => commands::drive::execute(args),
 

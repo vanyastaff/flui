@@ -1389,7 +1389,7 @@ pub(crate) mod testing {
 /// state: the buttons whose release drops the session about to start.
 #[cfg(windows)]
 fn mouse_buttons_held() -> u32 {
-    crate::input::keys::MOUSE_BUTTONS
+    crate::input::windows::keys::MOUSE_BUTTONS
         .iter()
         .filter(|codes| {
             // SAFETY: a query of this thread's key state by a constant code.

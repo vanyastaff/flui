@@ -1,11 +1,12 @@
 //! What a platform reads and edits inside a lock: the session traits and
 //! the values they speak.
 
+use flui_foundation::TextEdit;
 use flui_foundation::geometry::{Bounds, Point};
 
 use super::input_options::{Autofill, TextInputOptions};
 use super::lock::TextStoreError;
-use super::utf16::{Utf16Offset, Utf16Range};
+use super::utf16::{Utf16Offset, Utf16Range, utf16_len};
 
 /// A selection: where it started and where its moving end is.
 ///
@@ -70,6 +71,24 @@ pub struct TextChange {
     pub old_end: Utf16Offset,
     /// Where the inserted text ends, after the edit.
     pub new_end: Utf16Offset,
+}
+
+impl TextChange {
+    /// The smallest change that turns `old` into `new`: what lies between the
+    /// characters both start with and the ones both end with. Of two equal texts
+    /// it is an empty one at their start.
+    #[must_use]
+    pub fn between(old: &str, new: &str) -> Self {
+        let edit = TextEdit::between(old, new).unwrap_or_default();
+        let start = edit.removed.start;
+        let units = |text: &str| utf16_len(text).get();
+        let before = units(&old[..start]);
+        Self {
+            start: Utf16Offset::new(before),
+            old_end: Utf16Offset::new(before + units(&old[edit.removed])),
+            new_end: Utf16Offset::new(before + units(&new[start..start + edit.inserted])),
+        }
+    }
 }
 
 /// A range's bounding rect, in window-root logical pixels (ADR-0030 §7).

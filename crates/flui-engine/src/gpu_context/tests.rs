@@ -1558,6 +1558,12 @@ fn a_window_its_adapter_cannot_present_to_is_refused_at_attach() {
 /// surfaces for any window, which no adapter presents to.
 #[cfg(feature = "testing")]
 pub(super) fn noop_context() -> (GpuContext, crate::SurfaceFactory) {
+    noop_context_with(wgpu::Features::empty())
+}
+
+/// [`noop_context`] whose device has `features`, which the no-op adapter offers all of.
+#[cfg(feature = "testing")]
+pub(super) fn noop_context_with(features: wgpu::Features) -> (GpuContext, crate::SurfaceFactory) {
     use std::sync::Arc;
 
     let display: Arc<dyn flui_platform::DisplayConnection> = Arc::new(crate::testing::FakeDisplay);
@@ -1565,12 +1571,8 @@ pub(super) fn noop_context() -> (GpuContext, crate::SurfaceFactory) {
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .expect("the no-op backend has an adapter");
-    let context = pollster::block_on(GpuContext::on_adapter(
-        instance.clone(),
-        adapter,
-        wgpu::Features::empty(),
-    ))
-    .expect("the no-op adapter gives a device");
+    let context = pollster::block_on(GpuContext::on_adapter(instance.clone(), adapter, features))
+        .expect("the no-op adapter gives a device");
     (context, crate::SurfaceFactory::new(instance, display))
 }
 
@@ -2625,6 +2627,52 @@ fn a_window_frame_refused_after_its_acquisition_announces_no_present() {
     assert_eq!(configures_refused(&refused), 0, "wgpu refused no call");
 }
 
+/// Each swap chain's presents are counted from none: a frame hands its window
+/// the presents its chain made before it, and a surface configured again, for
+/// a suboptimal texture or a resize, is a new chain. A window system that
+/// names a shown present by its place in its chain (X11's Present extension)
+/// is matched by that count. DX12 reads DXGI's own in its place.
+///
+/// Red-check: keep the count in `Acquire::reconfigure` and the second present
+/// of the first frame counts one; keep it in `WindowSlot::commit` and so
+/// does the frame after the resize; count no present and every frame says 0.
+#[cfg(all(feature = "testing", not(windows)))]
+#[test]
+fn each_swap_chain_counts_its_presents_from_none() {
+    use flui_platform::SwapChainStatistics::Presents;
+
+    use crate::testing::ScriptedAcquire;
+
+    let scene = square_and_glyph();
+    let full = || DamageRegion::Full(flui_layer::FullReason::FirstFrame);
+    let (mut context, slot, shown, _refused) =
+        noop_context_with_a_scripted_window(ScriptedAcquire::Suboptimal);
+    let mut frame = drawn_frame();
+    for _ in 0..3 {
+        window_frame(&mut context, slot, frame, &scene, full())
+            .0
+            .expect("the frame presents");
+        frame = frame_after(frame);
+    }
+    assert_eq!(
+        shown.announced_statistics(),
+        [Presents(0), Presents(0), Presents(1), Presents(2)],
+        "the suboptimal texture's chain, then the one configured after it"
+    );
+
+    context
+        .resize_slot(slot, (64, 32))
+        .expect("the size configures the surface");
+    window_frame(&mut context, slot, frame, &scene, full())
+        .0
+        .expect("the frame presents");
+    assert_eq!(
+        shown.announced_statistics().last(),
+        Some(&Presents(0)),
+        "the resized surface is a new chain"
+    );
+}
+
 /// A suboptimal texture is presented, then its surface is configured again
 /// and the same scene presented once more in full: two passes of one frame,
 /// which name it to the window twice and whose counters add. A surface that
@@ -3531,11 +3579,9 @@ fn draw_once(
 /// Red-check: drop the `warm_pipelines` call from `attach_offscreen` and
 /// no warm-up is under way after the attach.
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 fn the_first_slots_attach_builds_its_pipelines_on_a_worker_once() {
-    let Some(context) = context_or_skip() else {
-        return;
-    };
+    let (context, _factory) = noop_context();
     let (mut executor, sender) = RasterExecutor::new(
         context,
         std::rc::Rc::new(flui_foundation::SystemClock),
@@ -4724,9 +4770,7 @@ fn a_rebuilt_devices_first_report_counts_none_of_the_lost_devices_work() {
 fn a_report_carries_the_builds_of_every_formats_pipeline_set() {
     use crate::executor::{RasterBackend, SlotMint};
 
-    let Some(mut context) = context_or_skip() else {
-        return;
-    };
+    let (mut context, _factory) = noop_context();
     let mut mint = SlotMint::default();
     let rgba = mint.mint().expect("a slot id");
     let bgra = mint.mint().expect("a slot id");

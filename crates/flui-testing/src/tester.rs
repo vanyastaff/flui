@@ -56,8 +56,8 @@ use flui_protocol::{
     input::ActionSequence, input::ImeAction, input::InputParams, input::InputSource,
     input::KeyAction, input::PointerAction, input::PointerButton, input::PointerDevice,
     input::PressKeysParams, inspect::InspectParams, locator::LocateParams, session::ClientRole,
-    session::WindowParams, tree::ElementId, tree::ReadParams, tree::TreeDiagnostic, tree::outline,
-    wire::Checked,
+    session::WindowParams, tree::ElementId, tree::ReadParams, tree::TextLimit,
+    tree::TreeDiagnostic, tree::element_line, tree::outline, wire::Checked,
 };
 // The agent protocol's types that `Tester` takes and returns (see the module docs).
 pub use flui_protocol::{
@@ -1864,11 +1864,7 @@ fn render_of(node: &flui_protocol::inspect::InspectNode) -> flui_foundation::Ren
 }
 
 fn line_of(node: &Node) -> String {
-    outline(std::slice::from_ref(node))
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .to_owned()
+    element_line(node, TextLimit::WHOLE).trim_end().to_owned()
 }
 
 fn pointer(actions: Vec<PointerAction>) -> InputSource {

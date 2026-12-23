@@ -24,6 +24,8 @@ const SCENARIOS: &[&str] = &[
     "hover_3000_rows",
     "hover_300_rows",
     "idle_frame_retained_scene",
+    "key_in_a_long_field",
+    "key_in_a_short_field",
     "label_change_kept",
     "label_change_large",
     "label_change_small",

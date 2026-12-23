@@ -22,7 +22,8 @@
 - **Revised:** 2026-12-01 — the `Semantics` record is the semantics tree the pipeline assembled
   (`flui_rendering::testing::seam::semantics`), held while the window's semantics are on, not the
   agent's outline, which prints ids the process mints and no geometry; `FrameCapture::write`
-  replaces the capture a directory holds and refuses a directory that holds anything else
+  replaces the capture a directory holds and refuses a directory that holds anything else.
+  2026-12-23: the lane that runs the readbacks on GL (§5) is the full lane, not every run of main
 - **Sources:** `flutter/flutter@3.50.1` (commit `ae9b586f`) `packages/flutter`,
   `packages/flutter_test`; cited inline
 
@@ -425,7 +426,7 @@ frame's. The engine's part of a failure is then one of four rows:
 | A frame's raster counts (`FrameReport::raster`) moved and its other counts did not | the engine's work for a frame: what it entered, culled, recorded and replayed, and the context's pipelines built and recordings evicted since the previous report |
 
 The third row's adapter question is asked of a second backend. The pull-request lane runs the
-engine's readbacks on Vulkan, and the main lane runs them on GL as well
+engine's readbacks on Vulkan, and the full lane runs them on GL as well
 (`.github/workflows/ci.yml`, "GPU readbacks on GL"; `gh workflow run CI --ref <branch>` for a
 branch, `WGPU_BACKEND=gl` on a desk). Both are Mesa's software rasterizers: a frame both get wrong
 in the same pixels rules out one backend's translation of a shader, not a fault the two share,
@@ -490,7 +491,7 @@ the record of the seams the layer reads, taken from the capture of the failure. 
 behaviour an application saw was pinned by no test, a scenario of the widget is added as well, not
 instead.
 
-[`AGENTS.md`](../../AGENTS.md), "Definition of Done", states the rule, and the readers of "Before a
+[The rules for tests](../agents/tests.md#rules-a-reader-holds) state it, and the readers of "Before a
 merge" hold it (ADR-0371): the mutation run over the change's own lines shows that some test fails
 without the fix, and a reader checks that the test is the fixed crate's own.
 

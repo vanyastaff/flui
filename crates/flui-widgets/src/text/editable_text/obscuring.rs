@@ -127,8 +127,8 @@ pub(super) fn source_position_at_global(
 /// and masked/source distinction, both shared verbatim here.
 ///
 /// Delegates to [`RenderEditable::word_range_at_local_offset`]
-/// (`flui-objects`), which itself delegates to
-/// [`flui_painting::TextPainter::word_boundary`], ICU4X word
+/// (`flui-objects`), which asks its painter
+/// ([`flui_painting::LongTextPainter::word_boundary`] for many lines), ICU4X word
 /// segmentation over the laid-out text. This widget's own Ctrl/Alt+Arrow
 /// word-jump (the controller stops at
 /// [`flui_painting::text_boundaries::word_starts`]) walks the same ICU4X

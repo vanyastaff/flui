@@ -500,13 +500,14 @@ where
     }
 
     // Child management lives outside the element. It only PRODUCES its
-    // child views (`build_into_views`, on the behavior); the reconcile +
-    // recursive build runs against the slab-resident
-    // [`ElementTree`](crate::tree::ElementTree) in
-    // [`BuildOwner::build_scope`](crate::owner::BuildOwner) via
-    // [`reconcile_children_by_id`](crate::tree::id_reconcile), which
-    // schedules each child as its own drain entry. No element ever holds a
-    // `&mut` into the slab across a second slab mutation.
+    // child views (`build_into_views`, on the behavior);
+    // [`BuildOwner::build_scope`](crate::owner::BuildOwner) turns them into
+    // elements of the slab-resident [`ElementTree`](crate::tree::ElementTree):
+    // a first build mounts and builds the subtree depth first, a later one
+    // matches the views against the children it has
+    // ([`reconcile_children_by_id`](crate::tree::id_reconcile)) and queues
+    // those that need a build. No element ever holds a `&mut` into the slab
+    // across a second slab mutation.
 
     // ========================================================================
     // Pipeline Owner (eliminates propagation boilerplate ~15 lines)

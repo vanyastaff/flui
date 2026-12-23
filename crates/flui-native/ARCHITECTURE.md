@@ -1068,9 +1068,11 @@ trait depends on `flui-platform` instead.
   Win32 registry, the Web's, Android's, AppKit's, X11's and Wayland's steps. Beside it, one file per platform, each pure
   half forbidding `unsafe`: `windows/` (`mod.rs`: `InputWindows`, the
   class's input hook, which keeps each window's `InputWindow` keyed by its
-  identity, and `raw`, the messages decoded; `direct_manipulation.rs`, the
+  identity; `raw.rs`, the messages decoded; `keys.rs`, the pure key tables;
+  `direct_manipulation.rs`, the
   touchpad's DirectManipulation viewport, one OS object, with its pure
-  `manipulation` decoder), `apple.rs` (the pure `keys` and `wheel`; `macos`,
+  `manipulation` decoder), `apple/` (the pure `keys`, `force`, `tablet`,
+  `resting`, `title_bar`, `ios_keys`, `indirect`, `samples` and `wheel`; `macos`,
   `ViewInputs`, the input of one content view, and its events; `ios`,
   `TouchInputState`, the touches of one view), `android.rs`
   (the pure `keys`, `motion` and `scroll`; `AndroidInput`), `web.rs` (the
@@ -1082,7 +1084,7 @@ trait depends on `flui-platform` instead.
   (`type Input = <Os>Loop`), whose `host::Input` (the keyboard layout and its
   change) the input file implements. The modules the tables in `tests/` decode
   with are public and hidden from the documentation (`assembly`,
-  `availability`, `keys`, `apple::keys`, `android::keys`, `web::keys`,
+  `availability`, `keys`, `windows::keys`, `apple::keys`, `android::keys`, `web::keys`,
   `windows::direct_manipulation::manipulation`): the native recordings
   replay through the registry, and the allocation count of
   `pointer_assembly_allocates_nothing_per_event` needs a binary of its own,
@@ -1336,9 +1338,25 @@ trait depends on `flui-platform` instead.
     `DxgiShown::Disjoint` forgets the last refresh, and each present's frame
     is kept by its DXGI number until the statistics name it or a later one
     shown, per surface generation, since a present number is a swap chain's
-    and a replaced surface numbers from the start again). Every reporting
+    and a replaced surface numbers from the start again). The X11 window
+    selects its own Present events (`present_events::PresentEvents`): the
+    server completes each present by the number the GPU driver gave it, which
+    is its place in its swap chain, the count the renderer hands over
+    (`SwapChainStatistics::Presents`). `presented::PresentsInFlight` keeps each
+    present's frame by that number, and a completion is of the oldest one: the
+    server takes a window's presents in order, and completes one another
+    replaced as that one arrives, so a skipped present ends itself alone. A
+    completion with a number no present has had shows that the driver counts its
+    own way, and the window then hears no more of it. A present taken while the
+    window is unmapped puts nothing on the screen and is not reported. The time
+    comes on `CLOCK_MONOTONIC` and is held between the hand-over and the
+    reading; no refresh period comes with it, since the server's refresh
+    counter counts presents under Xwayland. Under a compositing manager
+    the refresh is the one the frame was copied into the window's picture at, so
+    the capability is `Emulated`. Every other reporting
     host forgets what it kept of a surface at a present of another surface
-    generation.
+    generation; the X11 window keeps those presents, which complete before the
+    new surface's, and their reports are refused by the generation they name.
     The AppKit window reports from its view's backing layer, not the target:
     `owner::apple::metal_layer::FluiMetalLayer` (from `makeBackingLayer`)
     is the `CAMetalLayer` wgpu takes as the view's root layer and gets every
@@ -1367,9 +1385,10 @@ trait depends on `flui-platform` instead.
     pass there, and no host judges a stamp's lead itself: the Win32 window
     hands on the swap chain's stamp and its counter reading as they are. The headless window reports the presents a test has its
     simulated window system show (`HeadlessHostWindow::simulate_presented`,
-    `simulate_discarded`). The web and X11 windows answer
-    `NotOnThisPlatform` (a browser names the frame's start, never its showing;
-    an X11 present completes on the GPU driver's connection),
+    `simulate_discarded`). The web's window answers
+    `NotOnThisPlatform` (a browser names the frame's start, never its showing),
+    an X11 window `NotOnThisDevice` until a window of the platform reported a
+    frame (`WindowManagerSupport::names_presents`),
     and UIKit and the Activity
     `NotYetOnThisHost` (`window::capabilities::PRESENTATION`: a UIKit view
     backed by its own `CAMetalLayer` showed nothing on the iOS Simulator, and
@@ -3440,7 +3459,7 @@ posts a window makes to itself, the surface target, the pacer of a modal loop.
   during an unwind. The owner hooks the delivery holds weakly are declared
   before the teardown guard, so they outlive it.
 
-Tests (CI only type-checks Win32, on main; the nightly `windows-latest` run executes them): the owner-affinity refusal order is pinned
+Tests (CI only type-checks Win32, in its full lane; the nightly `windows-latest` run executes them): the owner-affinity refusal order is pinned
 by `refusal_precedence_is_gone_then_foreign_thread_then_class_then_slot`
 (`owner/hwnd_affinity.rs`), and the callback panic and re-entrancy rules by
 `tests/window_callback_unwind.rs` and `tests/handler_reentry.rs`.
@@ -4341,7 +4360,7 @@ window or UI runtime frame. It is not a generic closure executor.
 A live macOS run needs a GUI session. External counters assert owner affinity, nonrecursive delivery, shutdown capture
 release and rejected work after quit. On Windows, a turn through the real
 message loop runs on the owner and is released there. **Unasserted:** no test
-pins this. CI only type-checks Win32, on main. UIKit, Android and the web register
+pins this. CI only type-checks Win32, in its full lane. UIKit, Android and the web register
 the same way over their loop's slot; proxy window creation support is separate from wake/quit support.
 
 ### Reveal without changing window mode
@@ -4950,24 +4969,36 @@ manager can offer to end it, and a long turn holds no answer back
 (`a_window_answers_the_window_managers_ping`); it names `WM_CLIENT_MACHINE`
 from `uname`, and `_NET_WM_PID` only beside it and only from the initial PID
 namespace, where the window manager's id for the process is the same
-(`protocols::ClientProcess`: inside Flatpak's or a container's namespace the
+(`client_process::ClientProcess`: inside Flatpak's or a container's namespace the
 id names another process outside it, and `NSpid` cannot tell where the
 sandbox mounts its own `/proc`). Where the server has SYNC it
 lists `_NET_WM_SYNC_REQUEST` and names two XSync counters, the basic one and
-the extended one. `protocols::ResizeSync` decides when they are set: a request
-waits for the configure after it; at the window's read a configure that asked
-no frame is answered at once, and otherwise the answer follows the next frame
-the loop delivers (`X11Window::deliver_frame`), on every exit of its handler,
-a panic included; under a window manager that lists `_NET_WM_FRAME_DRAWN` the
-extended counter is odd while each frame draws, and never rests above
-`i64::MAX - 1`. Each write is flushed at once, since the GPU driver may present
-on a connection of its own. The answer follows the frame's hand-over to the
-GPU, not its presentation: the host hears no presentation (Present's
-completion goes to the driver's connection), a FIFO swap chain presents at a
-later refresh and a raster thread may still be drawing, so a window manager
-may draw the new size once around content of the old size
-([gaps](../../docs/gaps.md#live-resize-is-unaudited-and-unscheduled);
+the extended one. `resize_sync::ResizeSync` decides when they are set: a request
+waits for the configure after it, and then for the next frame the loop delivers
+(`X11Window::deliver_frame`) to be shown; at the window's read a configure that
+asked no frame waits for the frame on its way to the screen, if one is, since an
+earlier read may have met its size. A frame handed to the GPU is presented at a
+later refresh by a FIFO swap chain, so an answer at the hand-over lets a window
+manager that composites (mutter, KWin), which shows the window as it was until
+the answer, draw the new size around content of the old one; the server's
+completion of the present (`presented`) is when the content is on the screen, or
+in the picture a compositor reads. xfwm4 and openbox resize the window without
+waiting and only take their next step at the answer, so one stale frame a step
+stays theirs. Where nothing will tell (the frame made no present, on every exit
+of its handler, a panic included, or the driver numbers its presents its own
+way) it is answered as the frame ends. A present the server does not complete
+within 100 ms holds the answer no longer, and the frames after it wait for none
+until the server completes one again, so a window manager never comes near its
+own limit (250 ms in KWin on X11, 500 in xfwm4, a second in mutter). Under a
+window manager that lists `_NET_WM_FRAME_DRAWN` the extended counter is odd while
+each frame draws, and stays below a request until its answer; one that waits on
+that counter without listing it hears the answer alone, since xfwm4 takes any
+change of the counter for it. The counter never rests above `i64::MAX - 1`. Each
+write is flushed at once, since the GPU driver may present on a connection of its
+own (`a_request_is_answered_once_its_frame_is_shown`,
+`a_resize_is_answered_once_its_frame_is_shown`,
 `a_synchronised_resize_is_answered_after_its_frame`,
+`a_window_manager_that_paces_no_frames_hears_the_answer_alone`,
 `a_window_manager_that_paces_frames_sees_each_one_drawn`,
 `openbox_paces_an_interactive_resize_by_the_windows_counter`).
 
@@ -6835,7 +6866,7 @@ The snapshot holds the last settled mode; it never names a transition. Past `MOD
 transition's end, for a wait that had not ended before it) the window publishes what it reads, so
 a change the window system refused or the user overtook is published then. Each host reads the
 window again when the wait ends with nothing heard: the X11 loop wakes for it and has the window
-read itself (`LoopWindows::mode_deadline`), the Wayland loop wakes for it (`LoopWindow::mode_due`)
+read itself (`LoopWindows::wait_deadline`), the Wayland loop wakes for it (`LoopWindow::mode_due`)
 and every turn reads its windows, and an AppKit window keeps one timer on the owner lane armed
 for the instant the wait ends now (`WaitEndRead`), armed again when a request, a read or a
 transition's end moves that instant. X11 records the rectangle a window returns to only from a

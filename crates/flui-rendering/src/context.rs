@@ -99,7 +99,7 @@ pub use layout::LayoutContext;
 pub use paint::FragmentOp;
 #[cfg(not(any(test, feature = "testing")))]
 pub(crate) use paint::FragmentOp;
-pub(crate) use paint::FragmentScope;
+pub(crate) use paint::{AbandonedRecording, FragmentScope};
 pub use paint::{FragmentRecorder, PaintAnchor, PaintContext, PaintFragment};
 
 // ============================================================================

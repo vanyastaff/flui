@@ -1950,7 +1950,7 @@ recognizer's presence next to them. `GestureDetector`'s
 contact) and its `on_double_tap_down` callback widens the caret `Listener`
 just placed into the enclosing word through
 `RenderEditable::word_range_at_local_offset`, which asks
-`TextPainter::word_boundary` (see "Word and grapheme movement use ICU4X (UAX
+its painter's `word_boundary` (see "Word and grapheme movement use ICU4X (UAX
 #29), not dictionary segmentation"). That is ICU4X word segmentation over the
 same segments Ctrl/Alt+Arrow word-jump walks, and NOT the same function: the
 keyboard path's `next_word_start`/`previous_word_start`

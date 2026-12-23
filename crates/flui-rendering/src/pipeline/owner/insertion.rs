@@ -207,7 +207,7 @@ impl PipelineOwner {
     ///
     /// **Current consumer scope:** the compositing-bits walk consults
     /// `RenderNode::is_repaint_boundary_flag()`. The paint walk
-    /// (`paint_subtree`) still reads `render_object.is_repaint_boundary()`
+    /// (`enter_node`) still reads `render_object.is_repaint_boundary()`
     /// directly — equivalent to the storage flag's answer; the bootstrap
     /// flag is the optimization target for a later sweep that swaps the
     /// paint check too.

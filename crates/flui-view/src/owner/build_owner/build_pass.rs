@@ -1,35 +1,41 @@
 //! The build pass: draining the dirty queue in depth order, absorbing the out-of-frame inbox mid-drain, and replacing an element whose lifecycle hook failed.
 
-use super::super::dirty_queue::DirtyElement;
 use super::super::external_build_inbox::{ExternalBuildInbox, PendingBuilds};
 use super::{BuildOwner, BuildScopeTarget, raise};
-use crate::owner::StagedRecoveredPanic;
+use crate::context::DependentRecord;
 use crate::tree::ElementTree;
 use crate::view::ChildViews;
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{ElementId, SlotSet};
+use flui_foundation::{ElementId, RebuildReasons, SlotSet};
 use std::sync::Arc;
 
-/// Upper bound on RE-ENTRY mid-drain absorbs per frame.
+/// Upper bound on the mid-drain absorbs a frame grants to elements that were
+/// already built twice in it.
 ///
 /// A "re-entry" is a `Vacant` landing for an id that already completed a
-/// build in this `build_scope` call — most often that same element
-/// rescheduling itself from inside its own `build`, but identically a child
-/// notifying its already-built parent, or one half of an A↔B ping-pong. The
-/// FIRST time any id lands in a frame is always free, however many
-/// independent elements do it (a page whose N unrelated parents each
-/// retarget an implicit animation in one frame performs N first-time
-/// absorbs, all legitimate) — see [`BuildOwner::built_this_frame`]. Only an
-/// id that keeps getting notified again after each of its own builds spends
-/// this budget, so 16 is already a pathological tree, not a realistic one:
-/// a downward notification (parent notifies a descendant below it) costs
-/// nothing beyond its own first-time absorb.
+/// build in this `build_scope` call: the element rescheduling itself from
+/// inside its own `build`, a child notifying its already-built parent, one
+/// half of an A↔B ping-pong, or a listener notified by an element built after
+/// it. The first landing of an id in a frame is free
+/// ([`BuildOwner::built_this_frame`]), and so is its first re-entry
+/// ([`BuildOwner::reentered_this_frame`]): both are bounded by the number of
+/// elements, however many of them one notification reaches. Only an id that
+/// keeps being notified after each of its own builds spends this budget, so
+/// 16 is already a pathological tree, not a realistic one.
 pub(super) const MAX_MID_DRAIN_ABSORBS: usize = 16;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct BuildDrainResult {
     pub(crate) any_rebuilt: bool,
     pub(crate) target_rebuilt: bool,
+}
+
+/// What the build half of one element returned.
+pub(super) struct BuiltViews {
+    pub(super) views: ChildViews,
+    /// The build panicked and the element shows the error view instead: what
+    /// it read says nothing about what it depends on.
+    pub(super) recovered: bool,
 }
 
 /// Drain-scoped accumulator for ids [`BuildOwner::absorb_mid_drain_inbox`]
@@ -175,24 +181,30 @@ impl BuildOwner {
         }
     }
 
-    /// Finish a parented lifecycle recovery once the panicking element is back in its slab slot.
+    /// Put the error view in the place of `failed`, whose build half unwound
+    /// with `caught`, once the element is back in its slab slot.
     ///
-    /// The configurable view factory is the last fallible step before the
-    /// destructive replacement transaction begins. A factory unwind retains
-    /// the original element and its dirty entry; the owned staged diagnostic
-    /// is then dropped without touching earlier committed records. Once
-    /// `replace_child_with` starts, its fatal no-rollback contract applies.
+    /// Gives the panic back, with nothing changed, when no hook staged it for
+    /// a `location` an error view can take, and gives back the panic of the
+    /// view factory when that is what fails. The factory is the last fallible
+    /// step before the destructive replacement transaction begins: until then
+    /// the original element stays, its caller keeps it queued, and the owned
+    /// staged diagnostic is dropped without touching earlier committed
+    /// records. An error view that cannot be mounted leaves the slot empty and
+    /// the parent queued (`ElementTree::replace_child_with`), and its panic
+    /// propagates.
     #[cold]
-    fn replace_failed_lifecycle_element(
+    pub(super) fn replace_failed_lifecycle_element(
         &mut self,
         tree: &mut ElementTree,
         failed: ElementId,
-        replacement_location: (ElementId, usize),
-        dirty: DirtyElement,
-        mut staged: StagedRecoveredPanic,
+        location: Option<(ElementId, usize)>,
         caught: FirstPanic,
-    ) {
-        let (parent, slot) = replacement_location;
+    ) -> Result<(), FirstPanic> {
+        let staged = self.lifecycle_panic_handoff.take().into_staged();
+        let (Some((parent, slot)), Some(mut staged)) = (location, staged) else {
+            return Err(caught);
+        };
         // The failed element is replaced below, after which the drain could not find it: read its
         // path while it is a node.
         staged.locate_in(tree);
@@ -205,14 +217,11 @@ impl BuildOwner {
         // Classified, the hook's payload is destroyed under containment
         // before the error-view factory, which is user code, runs.
         drop(caught);
-        // A factory panic must not escape recovery half-done: the element
-        // keeps its dirty entry and the factory's panic is raised.
         let mut factory = FirstPanic::new();
         let Some(recovery_view) = factory.contain(|| {
             crate::view::recovery_view_for(&error, self.capabilities.error_view_builder)
         }) else {
-            self.dirty_elements.requeue(dirty);
-            raise(factory)
+            return Err(factory);
         };
 
         self.dirty_reasons.remove(&failed);
@@ -228,6 +237,7 @@ impl BuildOwner {
         );
         staged.substituted_by(substitute, parent, slot);
         element_owner.commit_staged_lifecycle_panic(staged);
+        Ok(())
     }
 
     pub(crate) fn drain_prepared_build_target(
@@ -319,7 +329,9 @@ impl BuildOwner {
         //   1. Take a `&mut element` borrowed FROM the tree, run the
         //      behavior's build half (`build_into_views`), capture the
         //      OWNED child views, and DROP the element borrow.
-        //   2. With a FRESH `&mut tree` borrow, feed those views to the
+        //   2. With a FRESH `&mut tree` borrow, mount those views and build
+        //      everything below them (`Self::build_first_children`) where the
+        //      element has no children, and otherwise feed them to the
         //      id-reconciler, which inserts / updates / removes the
         //      slab-resident child nodes.
         //
@@ -460,155 +472,43 @@ impl BuildOwner {
             );
             let _rebuild_entered = rebuild_span.enter();
 
-            // ── Phase 1: extract BY VALUE, build against a LIVE read view.
-            // Taking the element out of its slot frees the tree for a shared
-            // `&` borrow, so the element's `build()` can resolve InheritedView
-            // / ancestor lookups against the REAL tree (via the `LiveBuildContext`
-            // the behaviour builds from `ElementOwner::build_view`) — no empty
-            // dummy: the build reads a shared reborrow of the tree the frame
-            // driver already holds, never a second borrow of its cell.
-            // Inherited dependents are buffered (the tree is read-only here)
-            // and applied below once `&mut tree` is free again.
-            let Some(mut element) = tree.take_element(id) else {
-                continue;
-            };
             let replacement_location = tree
                 .get(id)
                 .and_then(|node| node.parent().map(|parent| (parent, node.slot())));
-            let dep_sink: std::cell::RefCell<Vec<crate::context::DependentRecord>> =
-                std::cell::RefCell::new(std::mem::take(&mut dependent_records));
-
-            // Run the build half under `catch_unwind` so the extracted element
-            // is ALWAYS restored to its slot before this seam decides whether
-            // to substitute or propagate. User `build()` is already recovered
-            // one level down. The lifecycle calls reachable here (stateful hooks,
-            // `update_render_object`) catch only their literal user-hook expressions,
-            // stage only when this parented seam arms them, and rethrow into this
-            // guard. Any other unwind remains unrecorded and propagates after restoration.
-            // `AssertUnwindSafe` is sound because the sole cross-unwind
-            // invariant — the slot is whole again — is re-established by the
-            // unconditional `put_element` below.
-            // Set by `build_or_recover` if this element's build panics and is
-            // recovered (reset-on-build then keeps its masks).
-            let build_recovered = std::cell::Cell::new(false);
-            let partitioned_dirty_count = self.partitioned_dirty_count();
-            let mut caught = FirstPanic::new();
-            let build_outcome = caught.contain(|| {
-                let mut element_owner = super::super::ElementOwner {
-                    global_keys: &mut self.global_keys,
-                    global_key_reservations: &mut self.global_key_reservations,
-                    dirty_elements: &mut self.dirty_elements,
-                    partitioned_dirty_count,
-                    dirty_reasons: &mut self.dirty_reasons,
-                    inactive_elements: &mut self.inactive_elements,
-                    pending_dependency_changes: &mut self.pending_dependency_changes,
-                    inherited_dependencies: &mut self.inherited_dependencies,
-                    keep_alive: self.keep_alive.clone(),
-                    unmount_hooks: self.unmount_hooks.clone(),
-                    frame_wake: super::super::element_owner::FrameWake::AfterPass(
-                        &mut capped_leftover.owed_frame,
-                    ),
-                    external_inbox: &self.external_inbox,
-                    external_request_frame: self.on_build_scheduled.as_ref(),
-                    build_view: Some(super::super::BuildHandle {
-                        tree: &*tree,
-                        dep_sink: &dep_sink,
-                    }),
-                    child_manager_registry: &self.child_manager_registry,
-                    layout_builder_registry: &self.layout_builder_registry,
-                    focus_manager: &self.focus_manager,
-                    tap_regions: &self.tap_regions,
-                    lifecycle_handle: &self.lifecycle_handle,
-                    window_handle: &self.window_handle,
-                    async_driver: &self.async_driver,
-                    post_frame_handle: &self.post_frame_handle,
-                    capabilities: &self.capabilities,
-                    flush_registry: &self.flush_registry,
-                    interaction_dispatch: &self.interaction_dispatch,
-                    collects_semantics: self.collects_semantics,
-                    hit_test_handle: &self.hit_test_handle,
-                    global_key_scope: &mut self.global_key_scope,
-                    owner_tag: self.owner_tag,
-                    tree_observer: &mut self.tree_observer,
-                    recovered_panics: &mut self.recovered_panics,
-                    element_counts: &self.element_counts,
-                    #[cfg(any(flui_dev_reload, feature = "testing"))]
-                    kept_image: &mut self.kept_image,
-                    build_recovered: Some(&build_recovered),
-                    reactive: &self.reactive,
-                    lifecycle_panic_handoff: &self.lifecycle_panic_handoff,
-                };
-                if needs_did_change {
-                    if replacement_location.is_some() {
-                        element_owner.arm_lifecycle_panic_handoff();
-                    }
-                    element
-                        .element_mut()
-                        .notify_dependency_change(&mut element_owner);
-                    if replacement_location.is_some() {
-                        assert!(
-                            element_owner.take_staged_lifecycle_panic().is_none(),
-                            "a successful dependency hook must leave its own window unrecorded"
-                        );
-                    }
-                }
-                if replacement_location.is_some() {
-                    element_owner.arm_lifecycle_panic_handoff();
-                }
-                let views = element.element_mut().build_into_views(&mut element_owner);
-                if replacement_location.is_some() {
-                    assert!(
-                        element_owner.take_staged_lifecycle_panic().is_none(),
-                        "a successful initial-state/build call must leave its own window unrecorded"
-                    );
-                }
-                views
-            }); // `element_owner` + its `&*tree` borrow drop here.
-
-            // Restore the element BEFORE anything else — the slot must be whole
-            // whether the build returned or unwound. With `&mut tree` free
-            // again we then apply the dependents buffered during the read-only
-            // build onto their provider nodes; recording in the SAME iteration
-            // (before the next dirty pop) preserves the record-before-notify
-            // ordering.
-            tree.put_element(id, element);
-
-            let Some(new_views): Option<ChildViews> = build_outcome else {
-                let staged = self.lifecycle_panic_handoff.take().into_staged();
-                let Some((parent, slot)) = replacement_location else {
-                    self.dirty_elements.requeue(dirty);
-                    raise(caught)
-                };
-                let Some(staged) = staged else {
-                    self.dirty_elements.requeue(dirty);
-                    raise(caught)
-                };
-
-                self.replace_failed_lifecycle_element(
-                    tree,
-                    id,
-                    (parent, slot),
-                    dirty,
-                    staged,
-                    caught,
-                );
-                result.any_rebuilt = true;
-
-                if !matches!(target, BuildScopeTarget::All) {
-                    let fresh_live_scopes = self.take_live_layout_scope_ids(tree);
-                    self.repartition_dirty(tree, &fresh_live_scopes);
-                    self.activate_build_target(target);
-                    self.recycle_live_layout_scope_ids(fresh_live_scopes);
-                }
-                if let Some(memo) = scope_memo.as_mut() {
-                    memo.clear();
-                }
-                continue;
-            };
-            debug_assert!(
-                self.lifecycle_panic_handoff.take().is_disarmed(),
-                "successful lifecycle windows must disarm their handoff immediately"
+            let built = self.run_build_half(
+                tree,
+                id,
+                replacement_location,
+                needs_did_change,
+                &mut capped_leftover.owed_frame,
+                &mut dependent_records,
             );
+            let BuiltViews { views, recovered } = match built {
+                Ok(built) => built,
+                Err(caught) => {
+                    if let Err(caught) = self.replace_failed_lifecycle_element(
+                        tree,
+                        id,
+                        replacement_location,
+                        caught,
+                    ) {
+                        self.dirty_elements.requeue(dirty);
+                        raise(caught)
+                    }
+                    result.any_rebuilt = true;
+
+                    if !matches!(target, BuildScopeTarget::All) {
+                        let fresh_live_scopes = self.take_live_layout_scope_ids(tree);
+                        self.repartition_dirty(tree, &fresh_live_scopes);
+                        self.activate_build_target(target);
+                        self.recycle_live_layout_scope_ids(fresh_live_scopes);
+                    }
+                    if let Some(memo) = scope_memo.as_mut() {
+                        memo.clear();
+                    }
+                    continue;
+                }
+            };
 
             let reasons = self
                 .dirty_reasons
@@ -618,29 +518,8 @@ impl BuildOwner {
             result.target_rebuilt |=
                 matches!(target, BuildScopeTarget::LayoutBuilder(scope) if scope == id);
             self.pending_dependency_changes.remove(id);
-            // A LATER mid-drain absorb of this same id is a re-entry, not a
-            // first-time absorb, whether it comes from this element
-            // rescheduling itself, a child notifying it back, or one half of
-            // an A↔B ping-pong — see `Self::absorb_mid_drain_inbox`.
-            self.built_this_frame.insert(id);
-            self.frame_builds.record_build(reasons);
+            self.note_built(tree, id, reasons);
 
-            // ADR-0040: the build ran to completion (the resume_unwind branch
-            // can no longer take it) and the slot is restored — safe window
-            // for third-party observer code, and a parent's rebuilt event
-            // precedes the child mutations its build produced (phase 2).
-            if self.tree_observer.is_some() {
-                let view_type_id = tree.get(id).map(|node| node.element().view_type_id());
-                if let Some(view_type_id) = view_type_id {
-                    super::super::emit_observation(&mut self.tree_observer, |o| {
-                        o.element_rebuilt(&flui_foundation::observe::ElementRebuilt::new(
-                            id,
-                            view_type_id,
-                            reasons,
-                        ));
-                    });
-                }
-            }
             // Reset-on-build (ADR-0074 §5.5; dependencies do not
             // accumulate until unmount): the fields this
             // element is recorded as reading at each of its providers go back
@@ -655,7 +534,7 @@ impl BuildOwner {
             // (the sink's records are still added) and it keeps receiving the
             // notifications that let a fixed condition rebuild it.
             previous_providers.clear();
-            if !build_recovered.get() {
+            if !recovered {
                 self.inherited_dependencies
                     .copy_providers_into(id, &mut previous_providers);
             }
@@ -667,66 +546,10 @@ impl BuildOwner {
                     accessor.reset_dependent_mask(crate::context::CrateToken::new(), id);
                 }
             }
-            if !build_recovered.get() {
+            if !recovered {
                 self.inherited_dependencies.reset_build_misses(id);
             }
-            let mut recorded: Vec<crate::context::DependentRecord> = dep_sink.into_inner();
-            {
-                // The distinct (dependent, provider) edges the loop below
-                // registers, sorted so that each dependent's are adjacent: a
-                // sort of the build's reads, not a scan per read. Sixteen
-                // stay inline, so an ordinary build allocates nothing here.
-                let tree = &*tree;
-                let mut edges: smallvec::SmallVec<[(ElementId, ElementId); 16]> = recorded
-                    .iter()
-                    .filter_map(|record| {
-                        record.provider.map(|provider| (record.dependent, provider))
-                    })
-                    .filter(|&(_, provider)| {
-                        tree.get(provider)
-                            .is_some_and(|node| node.element().as_inherited().is_some())
-                    })
-                    .collect();
-                edges.sort_unstable();
-                edges.dedup();
-                for dependent_edges in edges.chunk_by(|a, b| a.0 == b.0) {
-                    self.inherited_dependencies.reserve(
-                        dependent_edges[0].0,
-                        dependent_edges.iter().map(|&(_, provider)| provider),
-                    );
-                }
-            }
-            for record in recorded.drain(..) {
-                let Some(provider) = record.provider else {
-                    self.inherited_dependencies
-                        .register_miss(record.dependent, record.lifecycle);
-                    continue;
-                };
-                let Some(node) = tree.get_mut(provider) else {
-                    continue;
-                };
-                let Some(accessor) = node.element_mut().as_inherited_mut() else {
-                    continue;
-                };
-                if record.lifecycle {
-                    accessor.record_lifecycle_dependent(
-                        crate::context::CrateToken::new(),
-                        record.dependent,
-                        record.depth,
-                        record.mask,
-                    );
-                } else {
-                    accessor.record_dependent(
-                        crate::context::CrateToken::new(),
-                        record.dependent,
-                        record.depth,
-                        record.mask,
-                    );
-                }
-                self.inherited_dependencies
-                    .register(record.dependent, provider);
-            }
-            dependent_records = recorded;
+            self.record_reads(tree, &mut dependent_records);
             for &provider in &previous_providers {
                 let pruned = tree
                     .get_mut(provider)
@@ -741,6 +564,23 @@ impl BuildOwner {
 
             self.refresh_provided_scope(tree, id);
 
+            // An element without children has nothing to reconcile: its
+            // children are mounted, and the subtree under them built, here.
+            if tree.get(id).is_some_and(|node| node.child_ids().is_empty()) {
+                self.build_first_children(
+                    tree,
+                    id,
+                    reasons,
+                    views,
+                    &mut capped_leftover.owed_frame,
+                    &mut dependent_records,
+                );
+                if let Some(memo) = scope_memo.as_mut() {
+                    memo.clear();
+                }
+                continue;
+            }
+
             // ── Phase 2: reconcile the returned views against the node's
             // slab-resident children with a fresh `&mut tree`. Newly inserted
             // children are scheduled inside the reconciler so this same drain
@@ -748,55 +588,13 @@ impl BuildOwner {
             // containment: an unbounded framework panic still propagates, but
             // the rebuilding parent regains its consumed reason and queue
             // entry before the scoped-drain guard repartitions all work.
-            let partitioned_dirty_count = self.partitioned_dirty_count();
             let mut caught = FirstPanic::new();
             let reconcile_outcome = caught.contain(|| {
-                let mut element_owner = super::super::ElementOwner {
-                    global_keys: &mut self.global_keys,
-                    global_key_reservations: &mut self.global_key_reservations,
-                    dirty_elements: &mut self.dirty_elements,
-                    partitioned_dirty_count,
-                    dirty_reasons: &mut self.dirty_reasons,
-                    inactive_elements: &mut self.inactive_elements,
-                    pending_dependency_changes: &mut self.pending_dependency_changes,
-                    inherited_dependencies: &mut self.inherited_dependencies,
-                    keep_alive: self.keep_alive.clone(),
-                    unmount_hooks: self.unmount_hooks.clone(),
-                    frame_wake: super::super::element_owner::FrameWake::AfterPass(
-                        &mut capped_leftover.owed_frame,
-                    ),
-                    external_inbox: &self.external_inbox,
-                    external_request_frame: self.on_build_scheduled.as_ref(),
-                    build_view: None,
-                    child_manager_registry: &self.child_manager_registry,
-                    layout_builder_registry: &self.layout_builder_registry,
-                    focus_manager: &self.focus_manager,
-                    tap_regions: &self.tap_regions,
-                    lifecycle_handle: &self.lifecycle_handle,
-                    window_handle: &self.window_handle,
-                    async_driver: &self.async_driver,
-                    post_frame_handle: &self.post_frame_handle,
-                    capabilities: &self.capabilities,
-                    flush_registry: &self.flush_registry,
-                    interaction_dispatch: &self.interaction_dispatch,
-                    collects_semantics: self.collects_semantics,
-                    hit_test_handle: &self.hit_test_handle,
-                    global_key_scope: &mut self.global_key_scope,
-                    owner_tag: self.owner_tag,
-                    tree_observer: &mut self.tree_observer,
-                    recovered_panics: &mut self.recovered_panics,
-                    element_counts: &self.element_counts,
-                    #[cfg(any(flui_dev_reload, feature = "testing"))]
-                    kept_image: &mut self.kept_image,
-                    build_recovered: None,
-                    reactive: &self.reactive,
-                    lifecycle_panic_handoff: &self.lifecycle_panic_handoff,
-                };
                 crate::tree::id_reconcile::reconcile_children_by_id(
                     tree,
                     id,
-                    &new_views,
-                    &mut element_owner,
+                    &views,
+                    &mut self.element_owner_in_pass(&mut capped_leftover.owed_frame),
                 );
             });
             if let Some(memo) = scope_memo.as_mut() {
@@ -843,6 +641,183 @@ impl BuildOwner {
         result
     }
 
+    /// Run the build half of `id`, its element taken out of its slot and put
+    /// back before this returns.
+    ///
+    /// Taking the element out frees the tree for a shared borrow, so its
+    /// `build()` resolves inherited and ancestor lookups against the real
+    /// tree (`ElementOwner::build_view`). The providers it reads are buffered
+    /// in `records`, which is left empty when the build unwinds.
+    ///
+    /// User `build()` is recovered one level down. The lifecycle calls
+    /// reachable here (stateful hooks, `update_render_object`) catch only
+    /// their literal user-hook expressions, stage only when the element has a
+    /// `location` an error view can take, and rethrow into the `Err` of this
+    /// call. Any other unwind comes back unstaged.
+    pub(super) fn run_build_half(
+        &mut self,
+        tree: &mut ElementTree,
+        id: ElementId,
+        location: Option<(ElementId, usize)>,
+        needs_did_change: bool,
+        owed_frame: &mut bool,
+        records: &mut Vec<DependentRecord>,
+    ) -> Result<BuiltViews, FirstPanic> {
+        let mut element = tree
+            .take_element(id)
+            .expect("BUG: an element about to build stands in its slot");
+        let dep_sink = std::cell::RefCell::new(std::mem::take(records));
+        // Set by `build_or_recover` if this element's build panics and is
+        // recovered (reset-on-build then keeps its masks).
+        let build_recovered = std::cell::Cell::new(false);
+        let mut caught = FirstPanic::new();
+        let views = caught.contain(|| {
+            let mut owner = self.element_owner_in_pass(owed_frame);
+            owner.build_view = Some(super::super::BuildHandle {
+                tree: &*tree,
+                dep_sink: &dep_sink,
+            });
+            owner.build_recovered = Some(&build_recovered);
+            if needs_did_change {
+                if location.is_some() {
+                    owner.arm_lifecycle_panic_handoff();
+                }
+                element.element_mut().notify_dependency_change(&mut owner);
+                if location.is_some() {
+                    assert!(
+                        owner.take_staged_lifecycle_panic().is_none(),
+                        "a successful dependency hook must leave its own window unrecorded"
+                    );
+                }
+            }
+            if location.is_some() {
+                owner.arm_lifecycle_panic_handoff();
+            }
+            let views = element.element_mut().build_into_views(&mut owner);
+            if location.is_some() {
+                assert!(
+                    owner.take_staged_lifecycle_panic().is_none(),
+                    "a successful initial-state/build call must leave its own window unrecorded"
+                );
+            }
+            views
+        });
+
+        // The slot is whole again before anything else runs, whether the
+        // build returned or unwound.
+        tree.put_element(id, element);
+        let Some(views) = views else {
+            // What a build that did not finish read is dropped with the sink.
+            return Err(caught);
+        };
+        *records = dep_sink.into_inner();
+        debug_assert!(
+            self.lifecycle_panic_handoff.take().is_disarmed(),
+            "successful lifecycle windows must disarm their handoff immediately"
+        );
+        Ok(BuiltViews {
+            views,
+            recovered: build_recovered.get(),
+        })
+    }
+
+    /// Count a build that ran to completion and tell the tree observer.
+    pub(super) fn note_built(
+        &mut self,
+        tree: &ElementTree,
+        id: ElementId,
+        reasons: RebuildReasons,
+    ) {
+        // A LATER mid-drain absorb of this same id is a re-entry, not a
+        // first-time absorb, whether it comes from this element
+        // rescheduling itself, a child notifying it back, or one half of
+        // an A↔B ping-pong (`Self::absorb_mid_drain_inbox`).
+        self.built_this_frame.insert(id);
+        self.frame_builds.record_build(reasons);
+
+        // ADR-0040: the build ran to completion and the slot is restored, so
+        // third-party observer code may run, and a parent's rebuilt event
+        // precedes the child mutations its build produces.
+        if self.tree_observer.is_some() {
+            let view_type_id = tree.get(id).map(|node| node.element().view_type_id());
+            if let Some(view_type_id) = view_type_id {
+                super::super::emit_observation(&mut self.tree_observer, |o| {
+                    o.element_rebuilt(&flui_foundation::observe::ElementRebuilt::new(
+                        id,
+                        view_type_id,
+                        reasons,
+                    ));
+                });
+            }
+        }
+    }
+
+    /// Record the reads of one build at the providers it read, emptying
+    /// `records`. This runs before the next element builds, so a provider
+    /// that notifies later in the drain finds the dependent.
+    pub(super) fn record_reads(
+        &mut self,
+        tree: &mut ElementTree,
+        records: &mut Vec<DependentRecord>,
+    ) {
+        if records.is_empty() {
+            return;
+        }
+        {
+            // The distinct (dependent, provider) edges the loop below
+            // registers, sorted so that each dependent's are adjacent: a
+            // sort of the build's reads, not a scan per read. Sixteen
+            // stay inline, so an ordinary build allocates nothing here.
+            let tree = &*tree;
+            let mut edges: smallvec::SmallVec<[(ElementId, ElementId); 16]> = records
+                .iter()
+                .filter_map(|record| record.provider.map(|provider| (record.dependent, provider)))
+                .filter(|&(_, provider)| {
+                    tree.get(provider)
+                        .is_some_and(|node| node.element().as_inherited().is_some())
+                })
+                .collect();
+            edges.sort_unstable();
+            edges.dedup();
+            for dependent_edges in edges.chunk_by(|a, b| a.0 == b.0) {
+                self.inherited_dependencies.reserve(
+                    dependent_edges[0].0,
+                    dependent_edges.iter().map(|&(_, provider)| provider),
+                );
+            }
+        }
+        for record in records.drain(..) {
+            let Some(provider) = record.provider else {
+                self.inherited_dependencies
+                    .register_miss(record.dependent, record.lifecycle);
+                continue;
+            };
+            let Some(node) = tree.get_mut(provider) else {
+                continue;
+            };
+            let Some(accessor) = node.element_mut().as_inherited_mut() else {
+                continue;
+            };
+            if record.lifecycle {
+                accessor.record_lifecycle_dependent(
+                    crate::context::CrateToken::new(),
+                    record.dependent,
+                    record.depth,
+                    record.mask,
+                );
+            } else {
+                accessor.record_dependent(
+                    crate::context::CrateToken::new(),
+                    record.dependent,
+                    record.depth,
+                    record.mask,
+                );
+            }
+            self.inherited_dependencies
+                .register(record.dependent, provider);
+        }
+    }
+
     /// Absorb every id currently sitting in the out-of-frame inbox onto this
     /// drain's dirty work, routed to whichever bucket `target` accepts.
     /// Returns how many ids were absorbed (merged into existing work or
@@ -886,13 +861,14 @@ impl BuildOwner {
     ///
     /// A RE-ENTRY is a Vacant landing for an id that already completed a
     /// build in this `build_scope` call — [`Self::built_this_frame`] is how
-    /// that is recognized. The common shape is an element rescheduling
-    /// itself from inside its own build, but a child notifying its
-    /// already-built parent, or one half of an A↔B ping-pong, land here
+    /// that is recognized. An element rescheduling itself from inside its own
+    /// build, a child notifying its already-built parent, one half of an A↔B
+    /// ping-pong and a listener of something a later element changed land here
     /// identically. Every other Vacant id is a first-time absorb this frame
-    /// and is free, however many independent listeners fire (each id can
-    /// only be a first-time absorb once, so the free case is finite). A
-    /// re-entry spends one [`Self::mid_drain_absorbs_left`]; at zero the id
+    /// and is free, and so is the first re-entry of each id
+    /// ([`Self::reentered_this_frame`]): each happens once an id, so the free
+    /// cases are finite however many listeners fire. Every further re-entry
+    /// spends one [`Self::mid_drain_absorbs_left`]; at zero the id
     /// is held in `capped_leftover` for the rest of this drain (the existing
     /// `has_dirty_elements` gate already schedules the next `build_scope`
     /// once it is flushed back — see `Self::drain_build_scope`) and a
@@ -902,9 +878,9 @@ impl BuildOwner {
     ///
     /// # Why `capped_leftover` is the caller's, not the inbox's
     ///
-    /// Once the budget hits zero, every further re-entry for the rest of the
-    /// drain is capped too — a self-rescheduler that keeps re-entering re-hits
-    /// this every pop. Putting each one straight back into `self.external_inbox`
+    /// Once the budget hits zero, every further charged re-entry for the rest
+    /// of the drain is capped too: a self-rescheduler that keeps re-entering
+    /// re-hits this every pop. Putting each one straight back into `self.external_inbox`
     /// would mean every LATER pop's `drain()` pulls the same already-capped
     /// ids back out, re-locks, and re-inserts them again, for no new
     /// information. Accumulating them in `capped_leftover` — the
@@ -955,7 +931,7 @@ impl BuildOwner {
                 absorbed += 1;
                 continue;
             }
-            if self.built_this_frame.contains(id) {
+            if self.built_this_frame.contains(id) && !self.reentered_this_frame.insert(id) {
                 let Some(remaining) = self.mid_drain_absorbs_left.checked_sub(1) else {
                     newly_capped_ids.push(id);
                     capped_leftover.merge(id, reasons);

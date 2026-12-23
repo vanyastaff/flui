@@ -375,7 +375,7 @@ pub(super) fn build_key_handler(
                     return KeyEventResult::Handled;
                 }
                 if let Some(callback) = callback {
-                    let text = controller.text();
+                    let text = controller.shared_text();
                     drop(controller);
                     writer.write(|ctx| callback(ctx, &text));
                 }

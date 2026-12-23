@@ -60,7 +60,7 @@ impl EditableTextState {
                 // plain_text()` (masked on an obscured field) — see
                 // `source_position_at_global`'s doc for why passing the wrong
                 // one silently corrupts every obscured-field tap.
-                let source_text = obscuring.map(|_| controller.borrow().text());
+                let source_text = obscuring.map(|_| controller.borrow().shared_text());
                 source_position_at_global(
                     owner.as_ref()?,
                     &anchor,
@@ -364,7 +364,7 @@ impl EditableTextState {
                 let Some(owner) = owner.as_ref() else {
                     return;
                 };
-                let source_text = obscuring.map(|_| controller.borrow().text());
+                let source_text = obscuring.map(|_| controller.borrow().shared_text());
                 let Some(range) = source_word_range_at_global(
                     owner,
                     &anchor,

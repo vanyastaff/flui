@@ -310,7 +310,8 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
         None
     }
 
-    /// Whether this render object should suppress all child painting.
+    /// Whether this render object should suppress all child painting. Whatever
+    /// changes the answer marks the node for paint.
     ///
     /// Default: `false`. See
     /// [`RenderObject::skip_paint`].

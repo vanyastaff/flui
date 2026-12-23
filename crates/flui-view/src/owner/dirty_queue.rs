@@ -12,8 +12,8 @@ use flui_foundation::ElementId;
 /// so a depth-only key let the build order of siblings follow whatever else
 /// happened to be queued — inherited dependents iterated from a hash map —
 /// and a fresh subtree's same-depth children (each `Focus` attaching its node
-/// in its first build) mounted in an order that changed between runs. The
-/// queue order makes a subtree build level by level in child order.
+/// in its first build) mounted in an order that changed between runs. In queue
+/// order the children a reconcile mounts build in child order.
 ///
 /// The field order is the comparison order the derived `Ord` uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

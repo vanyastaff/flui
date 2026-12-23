@@ -111,8 +111,14 @@ impl SubscribeParams {
     }
 }
 
+hold_number! {
+    /// The number of a subscription among those its window took, or among those to the app's
+    /// events.
+    pub struct SubscriptionNumber;
+}
+
 /// A live subscription, which `events.unsubscribe` ends: the window whose events it selects and
-/// its number there, or the app's events and the conversation's number for them.
+/// its number there, or the app's events and its number among the subscriptions to them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -124,15 +130,15 @@ pub struct Subscription {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub window: Option<WindowId>,
-    /// The subscription's number: the window's for a window's subscription, the connection's
-    /// for the app's events.
-    pub subscription: u64,
+    /// The subscription's number: the window's for a window's subscription, the app's for one to
+    /// the app's events.
+    pub subscription: SubscriptionNumber,
 }
 
 impl Subscription {
     /// Subscription number `subscription` of `window`, or of the app's events when `None`.
     #[must_use]
-    pub const fn new(window: Option<WindowId>, subscription: u64) -> Self {
+    pub const fn new(window: Option<WindowId>, subscription: SubscriptionNumber) -> Self {
         Self {
             window,
             subscription,

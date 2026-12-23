@@ -25,6 +25,9 @@ mod x11_input;
 // The X11 host's window against the backend conformance table, through XTest.
 #[cfg(target_os = "linux")]
 mod x11_backend_conformance;
+// When the server shows a window's frame, with a stand-in GPU driver.
+#[cfg(target_os = "linux")]
+mod x11_presented;
 // The native recordings an input session captured are held against.
 #[cfg(all(target_os = "linux", debug_assertions, feature = "native-capture"))]
 mod native_recording;
@@ -217,6 +220,10 @@ mod cases {
             a_synchronised_resize_is_answered_after_its_frame,
         ),
         (
+            "a_window_manager_that_paces_no_frames_hears_the_answer_alone",
+            a_window_manager_that_paces_no_frames_hears_the_answer_alone,
+        ),
+        (
             "a_window_manager_that_paces_frames_sees_each_one_drawn",
             a_window_manager_that_paces_frames_sees_each_one_drawn,
         ),
@@ -248,6 +255,7 @@ mod cases {
             .iter()
             .chain(crate::x11_input::CASES)
             .chain(crate::x11_backend_conformance::CASES)
+            .chain(crate::x11_presented::CASES)
             .copied()
             .chain(recording_cases())
             .collect();
@@ -798,6 +806,52 @@ mod cases {
             self.supported = Some(supported);
             self.settle();
             true
+        }
+
+        /// Two frames a stand-in driver puts into a window of its own, which
+        /// is on the screen whatever the earlier checks did to the fixture's,
+        /// then the frame request that says when the server showed the second.
+        fn present_and_request_frame(&mut self) -> Option<flui_platform::FrameRequest> {
+            let handler = RecordingWindowHandler::new();
+            let window = self
+                .platform
+                .open_window(
+                    WindowOptions::default().title("presenting"),
+                    Rc::clone(&handler) as _,
+                )
+                .expect("an X11 window opens");
+            run_for(&self.platform, Duration::from_millis(200)).expect("the loop turns");
+            let driver = crate::x11_presented::StandInDriver::new(xid_of(window.as_ref()));
+            let target = window.surface_target();
+            for made in 0..2 {
+                target.pre_present_notify(
+                    Some(flui_testing::window_conformance::fixture_frame(made + 1)),
+                    flui_platform::SwapChainStatistics::Presents(made),
+                );
+                driver.present(u32::try_from(made + 1).expect("a small number"));
+            }
+            handler.take_calls();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let mut last = None;
+            while Instant::now() < deadline
+                && last
+                    .is_none_or(|request: flui_platform::FrameRequest| request.presented.is_none())
+            {
+                window.request_redraw();
+                run_for(&self.platform, Duration::from_millis(20)).expect("the loop turns");
+                last = handler
+                    .take_calls()
+                    .into_iter()
+                    .filter_map(|call| match call {
+                        HandlerCall::FrameRequested(request) => Some(request),
+                        _ => None,
+                    })
+                    .find(|request| request.presented.is_some())
+                    .or(last);
+            }
+            window.close_for_cleanup();
+            run_for(&self.platform, Duration::from_millis(100)).expect("the loop turns");
+            last
         }
 
         /// An X11 window takes the chrome regions (ADR-0286 §10), as its input
@@ -3050,7 +3104,7 @@ mod cases {
 
     /// Send `xid` the window manager's `_NET_WM_SYNC_REQUEST` for `value`,
     /// waited for on the extended counter when `extended`.
-    fn send_sync_request(server: &RustConnection, xid: u32, value: i64, extended: bool) {
+    pub(crate) fn send_sync_request(server: &RustConnection, xid: u32, value: i64, extended: bool) {
         let bits = value.cast_unsigned();
         let low = u32::try_from(bits & 0xFFFF_FFFF).expect("a low half");
         let high = u32::try_from(bits >> 32).expect("a high half");
@@ -3073,7 +3127,7 @@ mod cases {
     }
 
     /// Turn the fixture's loop until `done` holds, bounded at 5 s.
-    fn turn_until(fixture: &X11Fixture, what: &str, mut done: impl FnMut() -> bool) {
+    pub(crate) fn turn_until(fixture: &X11Fixture, what: &str, mut done: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !done() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -3281,6 +3335,49 @@ mod cases {
             frames.borrow().len(),
             frames_before,
             "answered with no frame"
+        );
+    }
+
+    /// A window manager that waits on the extended counter and lists no
+    /// `_NET_WM_FRAME_DRAWN` may take any change of the counter for its answer
+    /// (xfwm4 does): the counter reads as it was while the frame at the new size
+    /// draws, and changes once, to an even value no lower than the request's.
+    fn a_window_manager_that_paces_no_frames_hears_the_answer_alone() {
+        let handler = RecordingWindowHandler::new();
+        let fixture = X11Fixture::open_with("unpaced", Rc::clone(&handler));
+        let [_, extended] = resize_counters(&fixture.server, fixture.xid);
+        let reader = Rc::new(counter_reader());
+        // What each frame at the new size finds.
+        let during = Rc::new(RefCell::new(Vec::new()));
+        handler.react_to_frame({
+            let (reader, during) = (Rc::clone(&reader), Rc::clone(&during));
+            let window = Rc::downgrade(&fixture.window);
+            move |_| {
+                let width = window
+                    .upgrade()
+                    .map(|window| window.state().content_size.get().width);
+                if width == Some(470.0) {
+                    during.borrow_mut().push(counter_value(&reader, extended));
+                }
+            }
+        });
+        send_sync_request(&fixture.server, fixture.xid, 41, true);
+        fixture
+            .server
+            .configure_window(
+                fixture.xid,
+                &ConfigureWindowAux::new().width(470).height(340),
+            )
+            .expect("request");
+        fixture.server.flush().expect("flush");
+        turn_until(&fixture, "the extended answer", || {
+            counter_value(&reader, extended) == 42
+        });
+        let during = during.borrow();
+        assert_eq!(during.first(), Some(&0), "told nothing yet: {during:?}");
+        assert!(
+            during.iter().all(|value| [0, 42].contains(value)),
+            "told once: {during:?}"
         );
     }
 

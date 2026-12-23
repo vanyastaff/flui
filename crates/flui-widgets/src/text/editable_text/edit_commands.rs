@@ -104,7 +104,7 @@ impl FieldCommands {
             return None;
         }
         let caret = controller.caret_byte_offset();
-        let text = controller.text();
+        let text = controller.shared_text();
         let is_word = |segment: &WordSegment| {
             !segment.whitespace
                 && text[segment.start..segment.end]

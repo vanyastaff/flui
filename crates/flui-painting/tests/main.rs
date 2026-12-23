@@ -353,6 +353,8 @@ mod image_placement;
 mod image_profile;
 #[path = "ktx2_decode.rs"]
 mod ktx2_decode;
+#[path = "long_text.rs"]
+mod long_text;
 #[path = "support/painting_warnings.rs"]
 mod painting_warnings;
 #[path = "parley_metrics_oracle.rs"]
@@ -489,6 +491,14 @@ fn text_rewrap_contract() {
             (
                 "a_recoloured_layout_broken_again_paints_its_new_colours",
                 tr::a_recoloured_layout_broken_again_paints_its_new_colours,
+            ),
+            (
+                "a_measuring_canvas_learns_the_extent_a_drawing_has",
+                tr::a_measuring_canvas_learns_the_extent_a_drawing_has,
+            ),
+            (
+                "a_measure_collects_no_glyph",
+                tr::a_measure_collects_no_glyph,
             ),
             (
                 "a_recolour_before_the_first_drawing_is_drawn",
@@ -1056,8 +1066,8 @@ fn recording_contract() {
                 recording::paint_fingerprint_distinguishes_extended_colours,
             ),
             (
-                "a_canvas_reports_that_its_placement_was_used_until_its_recording_ends",
-                recording::a_canvas_reports_that_its_placement_was_used_until_its_recording_ends,
+                "a_recording_moves_with_its_start_until_the_painter_uses_where_it_is",
+                recording::a_recording_moves_with_its_start_until_the_painter_uses_where_it_is,
             ),
             (
                 "a_list_draws_as_another_that_holds_the_same_values",
@@ -1078,6 +1088,30 @@ fn recording_contract() {
             (
                 "a_destructor_that_panics_during_reset_leaves_the_canvas_empty",
                 recording::a_destructor_that_panics_during_reset_leaves_the_canvas_empty,
+            ),
+            (
+                "a_measure_hands_back_what_a_callers_code_may_drop",
+                recording::a_measure_hands_back_what_a_callers_code_may_drop,
+            ),
+            (
+                "a_list_tells_which_paragraphs_another_holds",
+                recording::a_list_tells_which_paragraphs_another_holds,
+            ),
+            (
+                "a_painter_that_reads_or_replaces_a_measure_is_told_of",
+                recording::a_painter_that_reads_or_replaces_a_measure_is_told_of,
+            ),
+            (
+                "a_count_a_shadow_may_not_be_in_is_told_of",
+                recording::a_count_a_shadow_may_not_be_in_is_told_of,
+            ),
+            (
+                "a_buffer_handed_to_a_measure_leaves_its_extent",
+                recording::a_buffer_handed_to_a_measure_leaves_its_extent,
+            ),
+            (
+                "a_measuring_canvas_keeps_room_up_to_a_bound",
+                recording::a_measuring_canvas_keeps_room_up_to_a_bound,
             ),
             (
                 "a_destructor_that_panics_during_clear_leaves_the_list_empty",
@@ -1157,6 +1191,10 @@ fn damage_extent_contract() {
             (
                 "a_mask_filter_extent_spreads_by_its_blur",
                 damage_extent::a_mask_filter_extent_spreads_by_its_blur,
+            ),
+            (
+                "a_text_shadow_extent_spreads_by_its_blur",
+                damage_extent::a_text_shadow_extent_spreads_by_its_blur,
             ),
             (
                 "fill_style_lines_and_points_reach_their_stroke_width",
@@ -1894,6 +1932,101 @@ fn hue_lerp_takes_the_shorter_arc() {
             (
                 "overshoot_holds_a_borrowed_hue_and_clamps_every_channel",
                 hue_lerp::overshoot_holds_a_borrowed_hue_and_clamps_every_channel,
+            ),
+        ],
+    );
+}
+
+/// A text laid out in blocks answers what it answers as one paragraph (ADR-0492).
+#[test]
+fn long_text_contract() {
+    use long_text as lt;
+    run_cases(
+        "long_text",
+        &[
+            (
+                "a_long_text_answers_as_one_paragraph_does",
+                lt::a_long_text_answers_as_one_paragraph_does,
+            ),
+            (
+                "an_edited_text_is_the_text_laid_out_afresh",
+                lt::an_edited_text_is_the_text_laid_out_afresh,
+            ),
+            (
+                "an_edit_shapes_only_the_blocks_it_touches",
+                lt::an_edit_shapes_only_the_blocks_it_touches,
+            ),
+            (
+                "typing_on_and_on_stays_in_a_block_or_two",
+                lt::typing_on_and_on_stays_in_a_block_or_two,
+            ),
+            (
+                "an_edit_at_an_end_or_a_cut_is_laid_out_afresh",
+                lt::an_edit_at_an_end_or_a_cut_is_laid_out_afresh,
+            ),
+            (
+                "blocks_that_fit_in_one_become_one",
+                lt::blocks_that_fit_in_one_become_one,
+            ),
+            (
+                "a_block_is_laid_out_into_the_buffers_of_one_that_went",
+                lt::a_block_is_laid_out_into_the_buffers_of_one_that_went,
+            ),
+            (
+                "a_new_widest_line_places_every_block_once",
+                lt::a_new_widest_line_places_every_block_once,
+            ),
+            (
+                "a_setting_that_shapes_lays_every_block_out",
+                lt::a_setting_that_shapes_lays_every_block_out,
+            ),
+            (
+                "a_refused_layout_leaves_none_to_read",
+                lt::a_refused_layout_leaves_none_to_read,
+            ),
+            (
+                "an_edge_belongs_to_the_line_below_it",
+                lt::an_edge_belongs_to_the_line_below_it,
+            ),
+            (
+                "a_dry_measurement_is_what_a_layout_gives",
+                lt::a_dry_measurement_is_what_a_layout_gives,
+            ),
+            (
+                "a_dry_measurement_shapes_what_no_layout_holds",
+                lt::a_dry_measurement_shapes_what_no_layout_holds,
+            ),
+            (
+                "a_layout_that_is_kept_hands_its_sizes_to_the_attempt",
+                lt::a_layout_that_is_kept_hands_its_sizes_to_the_attempt,
+            ),
+            (
+                "a_colour_set_after_a_layout_is_the_one_painted",
+                lt::a_colour_set_after_a_layout_is_the_one_painted,
+            ),
+            (
+                "blocks_are_painted_as_one_paragraph",
+                lt::blocks_are_painted_as_one_paragraph,
+            ),
+            (
+                "a_viewport_paints_the_blocks_it_shows",
+                lt::a_viewport_paints_the_blocks_it_shows,
+            ),
+            (
+                "a_measured_view_reaches_where_it_is_drawn_and_collects_no_glyph",
+                lt::a_measured_view_reaches_where_it_is_drawn_and_collects_no_glyph,
+            ),
+            (
+                "lines_far_down_keep_their_distances_at_any_scale",
+                lt::lines_far_down_keep_their_distances_at_any_scale,
+            ),
+            (
+                "a_line_is_painted_where_it_lies_however_far_down",
+                lt::a_line_is_painted_where_it_lies_however_far_down,
+            ),
+            (
+                "ink_that_reaches_into_view_is_painted",
+                lt::ink_that_reaches_into_view_is_painted,
             ),
         ],
     );

@@ -115,15 +115,18 @@ when it can identify both the failed child and a valid local repair:
 2. **Child creation, retake, and update.** A fresh element has one literal
    catch from `view.create_element()` through the end of its `mount`. A
    stateful element's `init_state` is not in this catch: FLUI runs it later in
-   the first build-scope drain. Post-catch `GlobalKey` registration, the mount
-   event and observer notification, ancestor `ParentDataView` application, and
-   render reordering remain outside. A `GlobalKey` retake has two separately
+   the first build-scope drain. Post-catch `GlobalKey` registration, ancestor
+   `ParentDataView` application, render reordering, the mount event and
+   observer notification remain outside. A `GlobalKey` retake has two separately
    labelled literal catches: `Activate`
    wraps only `activate_subtree`, and `Update` wraps only the retaken element's
-   `update`. `InsertedChild::Retaken` is committed before activation so a
-   failure has an element to remove. Retake preflight, duplicate-key and
+   `update`. Retake preflight, duplicate-key and
    registry checks, ancestry repair, render relocation, parent-data reset, and
    every other retake framework tail stay outside or between those catches.
+   Inside a catch or outside, an insert either returns a child or leaves
+   nothing: a mint is discarded, and a retaken element finalized, with its
+   render objects, its key and its parent's claim on the key, before the panic
+   is recovered or goes on (`ElementTree::withdraw_insert`).
    Sparse and dense reconciliation use these same primitives and substitute only the
    failed final slot before continuing siblings.
 3. **Removal.** `deactivate`, `dispose`, and
@@ -373,9 +376,12 @@ benchmarks showed no statistically supported regression above 5%.
   recovery view preserves and requeues the original element. It drops this
   attempt's owned staged token and retains all earlier committed records.
 - In mount/update recovery the failed child has already been discarded or
-  finalized before the recovery-view factory runs. Replacement creation,
-  replacement mount, and any failure after destructive replacement begins
-  have no rollback.
+  finalized before the recovery-view factory runs, and nothing brings it back
+  when the replacement cannot be created or mounted. In a stateful phase-one
+  recovery the place is then left empty and asks for its child again: a dense
+  parent is queued for a build, a lazy host marked for the layout that calls
+  its delegate for the index. In mount/update recovery the reconciling parent
+  is queued with its child list as it was.
 - An `ErrorView` is a box-protocol substitute. Installing it under a
   sliver-protocol parent can itself fail the protocol adoption, as Flutter's
   `ErrorWidget` can in the equivalent mismatch.
@@ -386,7 +392,8 @@ benchmarks showed no statistically supported regression above 5%.
 - A mounted state whose initialization never completed skips `dispose`;
   what `create_state` acquires is therefore released by the state's drop, not by `dispose`.
 - `ParentDataView` validation and parent-data application straddle the bounded
-  child regions and are not yet locally recovered.
+  child regions: the child they fail for leaves the tree, and no error view
+  takes its place.
 - A deterministic update panic can oscillate between the failing view and its
   substitute on successive parent rebuilds, producing one recovery per pass.
 - Mid-segment work outside these seams is not rolled back globally. The next

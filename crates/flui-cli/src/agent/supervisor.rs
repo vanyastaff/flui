@@ -34,7 +34,7 @@ use flui_protocol::launch::same_token;
 use flui_protocol::method::{AppProcess, AppReload, Method as _};
 use flui_protocol::process::ProcessState;
 use flui_protocol::reload::{ReloadParams, ReloadReport, ReloadTier};
-use flui_protocol::session::{Capabilities, ClientRole, Empty, HelloReply};
+use flui_protocol::session::{Capabilities, ClientRole, Empty, Epoch, HelloReply, RunTag};
 use flui_protocol::version::PROTOCOL_VERSION;
 use interprocess::local_socket::traits::Listener as _;
 use interprocess::local_socket::{Listener, Stream};
@@ -118,6 +118,7 @@ impl RunEndpoint {
     ) -> CliResult<Self> {
         let (dir, address) = super::private_endpoint("run")?;
         let listener = bind(&address).context("could not bind the run endpoint")?;
+        let epoch = Epoch::try_new(getrandom::u32).context("could not name this run")?;
         let (handed, requests) = mpsc::sync_channel(MAX_CLIENTS);
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
@@ -127,6 +128,7 @@ impl RunEndpoint {
                 let mut turns = Turns {
                     admission: Admission {
                         token,
+                        epoch,
                         greeting_wait,
                         handed,
                         processes,
@@ -178,6 +180,8 @@ struct Turns {
 /// What a client is admitted by, and where its reloads go.
 struct Admission {
     token: String,
+    /// This `flui run`'s own run, not the app's: the endpoint outlives the processes it starts.
+    epoch: Epoch,
     greeting_wait: Duration,
     handed: SyncSender<ReloadRequest>,
     /// The app's processes `app.process` reads; none when the run keeps none.
@@ -390,7 +394,8 @@ impl Client {
             .map(str::to_owned)
             .collect::<Vec<String>>();
         self.send(&ServerLine::<Empty>::hello(
-            HelloReply::new(PROTOCOL_VERSION).capabilities(capabilities),
+            HelloReply::new(PROTOCOL_VERSION, admission.epoch, RunTag::FIRST)
+                .capabilities(capabilities),
         ));
         self.phase = Phase::Open { role: hello.role };
     }
@@ -401,6 +406,10 @@ impl Client {
             self.send(&ServerLine::<Empty>::malformed(unread.id));
             return;
         };
+        if let Err(stale) = request.check_run(admission.epoch) {
+            self.send(&ServerLine::<Empty>::answer(request.id, Err(stale)));
+            return;
+        }
         if request.method == AppProcess::NAME {
             let answer = process_state(request, admission.processes.as_ref());
             self.send(&answer);
@@ -948,6 +957,49 @@ mod tests {
         );
     }
 
+    /// Each `flui run` is a run of its own: a request that names another, as one a client kept
+    /// from before does, is refused before its method is looked at and reloads nothing.
+    #[test]
+    fn a_request_meant_for_another_flui_run_reaches_nothing() {
+        let (before, _) = serving();
+        let (_, earlier) = greeted(&before, "driver");
+        let (endpoint, _) = serving();
+        let (stream, hello) = greeted(&endpoint, "driver");
+        let run = |hello: &Value| {
+            assert_eq!(hello["hello"]["run_tag"], "1", "{hello}");
+            hello["hello"]["epoch"]
+                .as_str()
+                .expect("the hello names the run")
+                .to_owned()
+        };
+        let (gone, live) = (run(&earlier), run(&hello));
+        assert_ne!(gone, live, "two runs share no epoch");
+
+        let mut writer = &stream;
+        for method in ["app.reload", "no.such.method"] {
+            writeln!(
+                writer,
+                r#"{{"id":1,"epoch":"{gone}","method":"{method}","params":{{"unknown":1}}}}"#
+            )
+            .expect("a line");
+            let refused = read_line(&stream);
+            assert_eq!(refused["id"], 1, "{refused}");
+            assert_eq!(refused["error"]["code"], "stale", "{refused}");
+            assert_eq!(refused["error"]["retry"], "never", "{refused}");
+            assert_eq!(refused["error"]["handle"], gone.as_str(), "{refused}");
+        }
+        assert!(
+            endpoint.next_request().is_none(),
+            "nothing reached the loop"
+        );
+        writeln!(
+            writer,
+            r#"{{"id":2,"epoch":"{live}","method":"app.reload"}}"#
+        )
+        .expect("a line");
+        drop(taken(&endpoint));
+    }
+
     /// A line that is not a request is answered by the id it carries, so its client is not left
     /// waiting, and refused with no id when it carries none.
     #[test]
@@ -1020,6 +1072,7 @@ mod tests {
         let (handed, _requests) = mpsc::sync_channel(1);
         let admission = Admission {
             token: TOKEN.to_owned(),
+            epoch: "0000001".parse().expect("an epoch"),
             greeting_wait: WAIT,
             handed,
             processes: None,

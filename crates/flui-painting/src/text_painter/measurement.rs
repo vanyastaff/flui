@@ -13,8 +13,8 @@ use crate::{TextContext, TextLayoutError};
 /// The context's shared font resources never carry presentation preferences.
 #[derive(Debug)]
 pub struct TextMeasurement<'a> {
-    context: &'a mut TextContext,
-    sizing: &'a TextSizing,
+    pub(super) context: &'a mut TextContext,
+    pub(super) sizing: &'a TextSizing,
 }
 
 impl<'a> TextMeasurement<'a> {
@@ -184,7 +184,7 @@ impl<'a> TextMeasurement<'a> {
 
 /// Resolve `text`'s spans and sizes under `sizing`, copying the spans' texts
 /// into `spare`, the spans an earlier measurement gave back.
-fn prepare(
+pub(super) fn prepare(
     text: &crate::typography::InlineSpan,
     sizing: &TextSizing,
     spare: super::measure::AuthoredSpans,

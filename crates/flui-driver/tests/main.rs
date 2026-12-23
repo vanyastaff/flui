@@ -35,6 +35,8 @@ mod linux_desktop;
 #[cfg(target_os = "macos")]
 mod macos_desktop;
 mod macos_lane;
+#[cfg(any(unix, windows))]
+mod mcp;
 #[cfg(windows)]
 mod nvda;
 mod nvda_log;

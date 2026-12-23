@@ -14,8 +14,8 @@ use crate::{
 
 const SIZE: u32 = 64;
 
-/// An opacity layer, a blurred layer and a rounded clip over two segments,
-/// which resolves a clip mask.
+/// An opacity layer, a blurred layer and two nested rounded clips over two segments,
+/// which resolve a clip mask.
 fn layer_filter_and_clip_mask(painter: &mut FramePainter) {
     painter.save_layer(
         Some(Rect::from_xywh(4.0, 4.0, 24.0, 24.0)),
@@ -41,10 +41,12 @@ fn layer_filter_and_clip_mask(painter: &mut FramePainter) {
     );
     painter.restore_layer();
     painter.save();
-    painter.clip_rrect(
-        RRect::from_rect_circular(Rect::from_xywh(4.0, 32.0, 56.0, 28.0), 10.0),
-        Clip::AntiAlias,
-    );
+    for inset in [4.0, 6.0] {
+        painter.clip_rrect(
+            RRect::from_rect_circular(Rect::from_xywh(inset, 32.0, 64.0 - 2.0 * inset, 28.0), 10.0),
+            Clip::AntiAlias,
+        );
+    }
     for _ in 0..2 {
         painter.draw_rect(
             Rect::from_xywh(0.0, 32.0, 64.0, 32.0),
@@ -94,7 +96,7 @@ fn a_frames_passes_nest_in_debug_groups_named_for_what_they_draw() {
     let work = encoder.work();
     assert!(
         work.clip_masks >= 1,
-        "the rounded clip resolves a mask: {work:?}"
+        "the nested rounded clips resolve a mask: {work:?}"
     );
 
     let paths = group_paths(encoder.debug_group_trace())
@@ -149,10 +151,15 @@ fn a_replay_that_fails_inside_its_groups_leaves_none_open() {
     let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (SIZE, SIZE));
     let mut encoder = FrameEncoder::new(&device, None);
     painter.begin_frame().expect("debug group frame begins");
-    painter.clip_rrect(
-        RRect::from_rect_circular(Rect::from_xywh(4.0, 4.0, 56.0, 56.0), 12.0),
-        Clip::AntiAlias,
-    );
+    for inset in [4.0, 8.0] {
+        painter.clip_rrect(
+            RRect::from_rect_circular(
+                Rect::from_xywh(inset, inset, 64.0 - 2.0 * inset, 64.0 - 2.0 * inset),
+                12.0,
+            ),
+            Clip::AntiAlias,
+        );
+    }
     for _ in 0..2 {
         painter.draw_rect(
             Rect::from_xywh(0.0, 0.0, 64.0, 64.0),

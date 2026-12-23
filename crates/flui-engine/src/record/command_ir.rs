@@ -25,6 +25,7 @@ use crate::{
     shaders::keys::PipelineKey,
 };
 
+mod clip_slots;
 mod filter;
 
 pub(crate) use filter::{

@@ -9,7 +9,7 @@ use flui_protocol::events::ReloadEvent;
 use flui_protocol::reload::{
     CodeVersion as WireVersion, ProcessOutcome, RestartFailureKind, UnappliedSetting, ViewsBehind,
 };
-use flui_protocol::session::AppDescription;
+use flui_protocol::session::{AppDescription, Epoch};
 use flui_view::dev_agent::{AgentWindow, DevAgentHook};
 use flui_view::dev_reload::{ReloadOutcome, RestartFailure};
 
@@ -27,6 +27,8 @@ pub(crate) struct DriverAgent {
     disconnect: Option<Arc<Disconnect>>,
     /// Whether the loop journals its backend: the hello lists the `native` layer then.
     records_native: bool,
+    /// Where each serving draws its epoch: the system's random source, the page's in a browser.
+    random: fn() -> Result<u32, getrandom::Error>,
     /// Between a successful bind at `attach` and `detach`.
     running: Option<Running>,
 }
@@ -47,8 +49,16 @@ impl DriverAgent {
             app,
             disconnect,
             records_native,
+            random: getrandom::u32,
             running: None,
         }
+    }
+
+    /// The same agent with its epochs drawn from `random`.
+    #[cfg(test)]
+    pub(super) fn drawing_from(mut self, random: fn() -> Result<u32, getrandom::Error>) -> Self {
+        self.random = random;
+        self
     }
 
     fn stop(&mut self) {
@@ -61,8 +71,20 @@ impl DriverAgent {
 impl DevAgentHook for DriverAgent {
     fn attach(&mut self) -> bool {
         self.stop();
+        let epoch = match Epoch::try_new(self.random) {
+            Ok(epoch) => epoch,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "the driver agent could not tell this run from another; the app runs without \
+                     it"
+                );
+                return false;
+            }
+        };
         match transport::listen(
             &self.launch,
+            epoch,
             self.app.clone(),
             self.disconnect.clone(),
             self.records_native,

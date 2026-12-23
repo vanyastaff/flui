@@ -16,6 +16,7 @@ mod method_table;
 mod native_recording_bounds;
 mod process_state;
 mod row_leaves;
+mod run_identity;
 mod screenshot;
 mod text_match;
 mod tree_revision;

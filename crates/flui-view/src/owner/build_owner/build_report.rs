@@ -266,5 +266,6 @@ impl BuildOwner {
         self.frame_builds
             .clear(&self.element_counts, self.built_this_frame.len());
         self.built_this_frame.clear();
+        self.reentered_this_frame.clear();
     }
 }

@@ -45,7 +45,7 @@ caller's behalf.
   decisions, friction log.
 - `CONTRIBUTING.md` — build, test, debug, and the invariant list for this
   crate.
-- `AGENTS.md` — the crate's hard constraints.
+- [`docs/agents/render.md`](../../docs/agents/render.md): the rules of the render pipeline crates.
 
 ## License
 
