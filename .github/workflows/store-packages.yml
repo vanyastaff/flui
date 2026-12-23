@@ -217,12 +217,11 @@ jobs:
         env:
           FLUI_CLI_LIVE_LINUX: "1"
           WAYLAND_DISPLAY: ""
-          SCENARIO: test(=cli_live_package::a_linux_release_runs_as_an_appimage_and_as_a_flatpak)
         run: >-
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
           dbus-run-session --
-          bash -c 'openbox & exec cargo nextest run -p flui-cli --locked --no-capture
-          --test cli_it -E "$SCENARIO"'
+          bash -c 'openbox & exec cargo nextest run -p flui-cli --locked --no-capture --test cli_it
+          -E "test(=cli_live_package::a_linux_release_runs_as_an_appimage_and_as_a_flatpak)"'
 
   report:
     name: report
