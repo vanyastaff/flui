@@ -1,7 +1,9 @@
 //! The trace a drive session keeps, end to end against a stand-in app: what was done by handles from
 //! the command line, written as a test that finds the elements again, and done again in another run.
 
-use std::process::Output;
+use std::io::Write as _;
+use std::path::Path;
+use std::process::{Child, Command, Output, Stdio};
 use std::thread::{self, JoinHandle};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
@@ -297,6 +299,72 @@ fn an_interrupted_session_ends_its_trace() {
     let test = said(&written.stdout);
     let unanswered = "// not generated: wait.until (seq 3): the trace holds no answer to it";
     assert!(test.contains(unanswered), "{test}");
+}
+
+/// `flui mcp` with `args`, over `project`'s app.
+fn serve(project: &Project, args: &[&str]) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_flui"))
+        .current_dir(project.dir.path())
+        .env_remove("FLUI_AGENT_ENDPOINT")
+        .env_remove("FLUI_AGENT_TOKEN")
+        .env_remove("CARGO_TARGET_DIR")
+        .arg("mcp")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn flui mcp")
+}
+
+/// What a model does through `flui mcp` becomes a test the same way. The server says where the trace is
+/// where a person reads it, since its output is the protocol's.
+#[test]
+fn what_a_model_did_through_the_server_becomes_a_test() {
+    let project = Project::new();
+    let mut server = serve(&project, &["--traces", "kept", "--keep-text"]);
+    let tap = json!({ "target": { "element": "w1/e4" } });
+    let saved = json!({ "name": { "match": "exact", "text": "Saved" } });
+    let wait = json!({ "condition": { "appears": saved } });
+    let mut client = server.stdin.take().expect("its input");
+    for (id, (tool, arguments)) in [("element_tap", tap), ("wait_until", wait)]
+        .into_iter()
+        .enumerate()
+    {
+        let call = json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments },
+        });
+        writeln!(client, "{call}").expect("the server reads");
+    }
+    let shop = SHOP.open(&project);
+    drop(client);
+    let ended = server.wait_with_output().expect("it ends with its input");
+    assert!(ended.status.success(), "{}", said(&ended.stdout));
+    assert_eq!(shop.taps(), [json!({ "element": "w1/e4" })]);
+
+    let trace = Path::new("kept").join("mcp-1.flui-trace");
+    let trace = trace.to_str().expect("a path in Unicode");
+    let told = said(&ended.stderr);
+    assert!(
+        told.contains(trace) && told.contains("flui drive trace codegen"),
+        "{told}"
+    );
+    assert!(!told.contains("--keep-text"), "{told}");
+    let launch = ["--launch", "Launch::headless(|| Shop)"];
+    let written = project.ended(&[&["trace", "codegen", trace], &launch[..]].concat());
+    let test = said(&written.stdout);
+    let body = "    driver.main_window()?.locate(Locator::role(Role::Button).name(\"Buy\")).tap()?;
+    expect(driver.main_window()?.locate(Locator::named(\"Saved\"))).to_appear()?;
+";
+    assert!(test.contains(body), "{test}{}", said(&written.stderr));
+
+    // A trace without the text makes most of a test comments, which its person hears first.
+    let mut server = serve(&project, &["--traces", "kept"]);
+    drop(server.stdin.take());
+    let ended = server.wait_with_output().expect("it ends with its input");
+    let told = said(&ended.stderr);
+    assert!(told.contains("--keep-text"), "{told}");
 }
 
 /// A trace outlives its app, whose end is what the person most wants to see.

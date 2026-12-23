@@ -6,6 +6,7 @@ use flui_protocol::method::{Hold, Leaves, MethodRow, ServedBy, Tier};
 use flui_protocol::session::ClientRole;
 
 use crate::rows::{ROWS, Row};
+use crate::trace::TraceOptions;
 
 /// How long a connection with no call is kept when the person names no other time.
 pub const IDLE_TIMEOUT: Duration = Duration::from_mins(5);
@@ -25,8 +26,13 @@ pub struct Grant {
     pub except: Vec<String>,
     /// List only what an observer may call, and never take the driver's seat.
     pub read_only: bool,
-    /// How long a connection that had no call and holds nothing is kept; `None` keeps it.
+    /// How long a connection that had no call and holds nothing is kept; `None` keeps it, and a
+    /// trace of it does too.
     pub idle_timeout: Option<Duration>,
+    /// Keep a trace of each connection, in a directory `mcp-<n>.flui-trace` of its own in the one
+    /// the options name. Every call is then made over one connection, the driver's unless
+    /// [`Self::read_only`], so the trace has them all in their order.
+    pub traces: Option<TraceOptions>,
 }
 
 impl Default for Grant {
@@ -37,6 +43,7 @@ impl Default for Grant {
             except: Vec::new(),
             read_only: false,
             idle_timeout: Some(IDLE_TIMEOUT),
+            traces: None,
         }
     }
 }

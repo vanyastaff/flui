@@ -726,6 +726,11 @@ fn the_flags_of_mcp_say_which_tools_it_lists() {
             "[possible values: control, input",
         ),
         (&["--idle-timeout", "0s"][..], "`never`"),
+        (&["--keep-text"][..], "--traces <DIR>"),
+        (
+            &["--traces", "kept", "--idle-timeout", "5m"][..],
+            "cannot be used with",
+        ),
     ] {
         let refused = cargo_bin_cmd!("flui")
             .arg("mcp")

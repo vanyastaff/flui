@@ -435,7 +435,7 @@ mod scripted {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
-    use flui_driver::protocol::error::{ErrorCode, ErrorObject};
+    use flui_driver::protocol::error::{ErrorCode, ErrorObject, HandleKind};
     use flui_driver::protocol::events::Event;
     use flui_driver::protocol::record::RecordLayer;
     use flui_driver::protocol::session::Capabilities;
@@ -653,6 +653,51 @@ mod scripted {
         agent
             .join(Duration::from_secs(5))
             .expect("the stand-in ends");
+    }
+
+    /// A window that closes before its recording starts was the app's first, and another is now, or none.
+    #[test]
+    fn a_trace_that_starts_as_a_window_closes_takes_the_next() {
+        for (next, recorded) in [(json!(["w2"]), Some("w2")), (json!([]), None)] {
+            let mut closed = false;
+            let agent = ScriptedAgent::start_with(
+                capabilities(),
+                Box::new(move |method, params| match method {
+                    "window.list" if closed => Reply::Result(json!({ "windows": next })),
+                    "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
+                    "window.placement" => {
+                        let mut placement = placement();
+                        placement["window"] = params["window"].clone();
+                        Reply::Result(placement)
+                    }
+                    "recording.start" if params["window"] == "w1" => {
+                        closed = true;
+                        let gone = ErrorObject::new(ErrorCode::Gone, "the window has closed");
+                        Reply::Error(gone.handle(HandleKind::Window, "w1"))
+                    }
+                    "recording.start" => {
+                        let mut recording = recording();
+                        recording["window"] = params["window"].clone();
+                        Reply::Result(recording)
+                    }
+                    "recording.stop" => {
+                        Reply::Result(json!({ "rows": 0, "lost_rows": 0, "complete": true }))
+                    }
+                    _ => Reply::Close,
+                }),
+            )
+            .expect("the stand-in starts");
+            let mut driver = attach(&agent);
+            let root = tempfile::tempdir().expect("a temporary directory");
+            let dir = root.path().join("splash.flui-trace");
+            let options = TraceOptions::new(&dir);
+            driver.start_trace(options).expect("it starts");
+            driver.finish_trace(&mut Report::new()).expect("it ends");
+            let trace = Trace::open(&dir).expect("it reads");
+            let window = trace.header().window.as_ref().and_then(|window| window.id);
+            assert_eq!(window.map(|id| id.to_string()).as_deref(), recorded);
+            assert_eq!(trace.header().layers.is_empty(), recorded.is_none());
+        }
     }
 
     /// A stand-in that serves a recording and counts the starts and stops it was sent.

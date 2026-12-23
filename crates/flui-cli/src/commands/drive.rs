@@ -21,7 +21,7 @@ mod command;
 mod flag;
 mod notation;
 mod row;
-mod trace;
+pub(super) mod trace;
 
 pub(crate) use command::DriveArgs;
 
@@ -29,13 +29,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use flui_driver::pixels::{Image, encode_png};
-use flui_driver::trace::TraceSummary;
 use flui_driver::{Driver, Error};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::method::{
     AppLaunch, Change, Method as _, ServedBy, SessionAttach, SessionClose, SessionHolds, WindowList,
 };
-use flui_protocol::record::RecordSummary;
 use flui_protocol::session::{ClientRole, Empty};
 use flui_protocol::window::{Pixels, Screenshot};
 use serde::Deserialize as _;
@@ -141,11 +139,7 @@ fn keep_session(session: Option<&Path>, kept: &Kept) -> CliResult<()> {
          close` or Ctrl-C"
     ))?;
     if kept.leaves_text_out() {
-        ui::info(
-            "The trace leaves out what the app shows and what is typed, but keeps the names the \
-             commands give. A test written from it finds an element named by its handle by its \
-             identifier or its role alone; `--keep-text` keeps the rest",
-        )?;
+        trace::say_text_is_left_out()?;
     }
     let (ended, traced) = held.run(stop);
     let (why, outcome) = match ended {
@@ -180,20 +174,7 @@ fn keep_session(session: Option<&Path>, kept: &Kept) -> CliResult<()> {
     }
     ui::emit("drive.session", &event);
     match traced {
-        Some(Traced::Whole(TraceSummary {
-            dir: Some(dir),
-            commands,
-            gaps,
-            recording,
-            ..
-        })) => {
-            ui::success(format!(
-                "Kept {commands} commands in {dir}. `flui drive trace codegen {dir}` writes them as a \
-                 test",
-                dir = dir.display()
-            ))?;
-            warn_of_missing(gaps, recording.as_ref())?;
-        }
+        Some(Traced::Whole(summary)) => trace::say_kept(&summary)?,
         Some(Traced::CutShort(why)) => {
             // Why the session ended says more, when that is what cut the trace short.
             return outcome.and(Err(CliError::Refused(format!(
@@ -203,29 +184,6 @@ fn keep_session(session: Option<&Path>, kept: &Kept) -> CliResult<()> {
         _ => {}
     }
     outcome
-}
-
-/// Says what a trace lacks: `gaps` of its own rows and captures, and what the app's `recording` lost
-/// before it came.
-fn warn_of_missing(gaps: u64, recording: Option<&RecordSummary>) -> CliResult<()> {
-    if gaps > 0 {
-        ui::warning(format!(
-            "{gaps} events and captures are missing from it, marked where each was: the app sent more \
-             than was taken in time, or than a trace holds"
-        ))?;
-    }
-    let lost = recording.map_or(0, |recording| {
-        recording
-            .lost_rows
-            .saturating_add(recording.native_lost_rows)
-    });
-    if lost > 0 {
-        ui::warning(format!(
-            "The recording of its input lost {lost} rows, so the recording cannot be replayed; the \
-             commands can"
-        ))?;
-    }
-    Ok(())
 }
 
 /// The app `session`, or discovery, names.

@@ -21,6 +21,7 @@ use flui_driver::protocol::session::{AppDescription, Capabilities, ClientRole};
 use flui_driver::protocol::window::{CaptureSource, Pixels, Screenshot};
 use flui_driver::rows::{ROWS, Row};
 use flui_driver::testing::{Reply, ScriptedAgent};
+use flui_driver::trace::TraceSummary;
 use flui_foundation::sync::CrossThreadMutex;
 use serde_json::{Value, json};
 
@@ -37,6 +38,7 @@ struct Run {
     /// Whether every connection goes to the first of them.
     one_app: bool,
     asked: Shared<Vec<(String, Value)>>,
+    kept: Shared<Vec<Result<TraceSummary, String>>>,
 }
 
 impl Host for Run {
@@ -55,6 +57,11 @@ impl Host for Run {
     fn run(&mut self, method: &str, params: Value) -> Result<Value, Box<ErrorObject>> {
         self.asked.lock().push((method.to_owned(), params));
         Ok(json!({ "state": "running" }))
+    }
+
+    fn kept(&mut self, trace: flui_driver::Result<TraceSummary>) {
+        let kept = trace.map_err(|error| error.to_string());
+        self.kept.lock().push(kept);
     }
 }
 
@@ -105,18 +112,20 @@ impl Write for Answers {
 }
 
 /// A client with the server it started.
-struct Client {
+pub(super) struct Client {
     lines: Option<Sender<String>>,
     answers: Receiver<Value>,
     server: Option<JoinHandle<io::Result<()>>>,
     agents: Shared<Vec<ScriptedAgent>>,
     asked: Shared<Vec<(String, Value)>>,
+    /// What came of the traces the server kept.
+    pub(super) kept: Shared<Vec<Result<TraceSummary, String>>>,
     last_id: u64,
 }
 
 impl Client {
     /// A client of a server with `grant`, whose connections go to `agents` in turn.
-    fn start(grant: Grant, agents: Vec<ScriptedAgent>) -> Self {
+    pub(super) fn start(grant: Grant, agents: Vec<ScriptedAgent>) -> Self {
         Self::start_on(grant, agents, false)
     }
 
@@ -130,11 +139,13 @@ impl Client {
         let (answers, read) = mpsc::channel();
         let agents = Arc::new(CrossThreadMutex::new(agents));
         let asked = Shared::default();
+        let kept = Shared::default();
         let run = Run {
             agents: Arc::clone(&agents),
             dialed: 0,
             one_app,
             asked: Arc::clone(&asked),
+            kept: Arc::clone(&kept),
         };
         let input = BufReader::new(Written {
             lines: written,
@@ -151,11 +162,12 @@ impl Client {
             server: Some(server),
             agents,
             asked,
+            kept,
             last_id: 0,
         }
     }
 
-    fn write(&self, line: impl std::fmt::Display) {
+    pub(super) fn write(&self, line: impl std::fmt::Display) {
         self.lines
             .as_ref()
             .expect("the client writes until it leaves")
@@ -164,7 +176,7 @@ impl Client {
     }
 
     /// Sends a request and gives its id.
-    fn send(&mut self, method: &str, params: &Value) -> u64 {
+    pub(super) fn send(&mut self, method: &str, params: &Value) -> u64 {
         self.last_id += 1;
         self.write(json!({
             "jsonrpc": "2.0",
@@ -182,7 +194,7 @@ impl Client {
     }
 
     /// The answer to a request, matched by its id.
-    fn request(&mut self, method: &str, params: &Value) -> Value {
+    pub(super) fn request(&mut self, method: &str, params: &Value) -> Value {
         let id = self.send(method, params);
         let answer = self.answer();
         assert_eq!(answer["id"], id, "{answer}");
@@ -190,7 +202,7 @@ impl Client {
     }
 
     /// The result of a tool's call.
-    fn call(&mut self, tool: &str, arguments: Value) -> Value {
+    pub(super) fn call(&mut self, tool: &str, arguments: Value) -> Value {
         let mut answer = self.request(
             "tools/call",
             &json!({ "name": tool, "arguments": arguments }),
@@ -217,7 +229,7 @@ impl Client {
     }
 
     /// The error object of a call that is refused.
-    fn refused(&mut self, tool: &str, arguments: Value) -> Value {
+    pub(super) fn refused(&mut self, tool: &str, arguments: Value) -> Value {
         let mut result = self.call(tool, arguments);
         assert_eq!(result["isError"], true, "{result}");
         result["structuredContent"].take()
@@ -231,7 +243,7 @@ impl Client {
         }
     }
 
-    fn role(&self, agent: usize) -> Option<ClientRole> {
+    pub(super) fn role(&self, agent: usize) -> Option<ClientRole> {
         self.agents.lock()[agent].role()
     }
 }
@@ -260,7 +272,7 @@ fn text_of(result: &Value) -> &str {
 }
 
 /// An app of one window that answers a request by `script`.
-fn app(script: impl FnMut(&str, &Value) -> Reply + Send + 'static) -> ScriptedAgent {
+pub(super) fn app(script: impl FnMut(&str, &Value) -> Reply + Send + 'static) -> ScriptedAgent {
     let methods: Vec<&str> = METHODS.iter().map(|row| row.name).collect();
     let mut script = script;
     ScriptedAgent::start(
@@ -2225,6 +2237,10 @@ fn a_panic_of_the_host_ends_the_server() {
         }
         fn run(&mut self, _: &str, _: Value) -> Result<Value, Box<ErrorObject>> {
             panic!("the host broke")
+        }
+
+        fn kept(&mut self, _trace: flui_driver::Result<TraceSummary>) {
+            unreachable!("it keeps none")
         }
     }
     let (lines, written) = mpsc::channel();

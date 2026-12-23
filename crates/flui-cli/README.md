@@ -324,6 +324,15 @@ seat is taken by the first call that acts; a connection with no call for
 `--idle-timeout` (5 minutes) that left nothing in the app is closed, and the seat
 is free again. `flui mcp --help` lists the flags.
 
+`--traces <dir>` keeps what the model does as a trace, `mcp-1.flui-trace` in that
+directory for the first connection to the app, `mcp-2.flui-trace` for the one after a
+restart, and [`flui drive trace codegen`](#from-the-command-line) writes it as a Rust
+test, also while the model goes on. The model reads where its trace is in the first answer over
+each connection, and the server prints it on stderr once the connection is closed. Every call
+goes over one connection, which takes the driver's seat at the first call and stays open.
+`--keep-text` and `--keep-captures` keep in a trace what they keep in a drive session's.
+A client that leaves during a call that takes longer than five seconds cuts its trace short there.
+
 An answer that holds elements is text, a line for each
 (`- button "Save" [ref=e12] [actions=invoke]`), of at most `max_tokens` (8000 when
 left out): a larger tree loses its deepest elements, and each place says how many

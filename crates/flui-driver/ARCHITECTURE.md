@@ -610,7 +610,10 @@ app's trees, frames and input, and this crate composes that with what only the O
   same one while the server's other connection to its endpoint still stands. Both connections are to
   one process: one that reaches another
   closes the one beside it, which would go on answering for the app before. An idle connection
-  closes only when `session.holds` says it holds nothing.
+  closes only when `session.holds` says it holds nothing. A server that keeps traces (`mcp::traces`)
+  makes every call over one connection, so a trace holds them in their order, starts the trace of
+  each connection before its first call, and closes none for being idle: it takes what the app sent
+  between two calls instead, since what a person does in the app meanwhile waits in a bounded queue.
 - **A call holds up no other request** (`mcp::calls`). One thread makes the calls in the order they
   came and owns the connections; the serving loop answers the rest, keeps the calls that wait (64,
   the next is refused `busy`), and says what a lost connection held on the first result it sends,

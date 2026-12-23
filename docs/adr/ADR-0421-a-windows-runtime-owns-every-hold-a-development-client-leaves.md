@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
-- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §7, a drive session: `session.close` ends it, its file names no epoch, and it takes no recording or subscription; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation)
+- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §7, the adapter: a server that keeps traces has one connection, with a trace of each; §7, a drive session: `session.close` ends it, its file names no epoch, and it takes no recording or subscription; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation)
 - **Supersedes:** the sections §12 names, each for the clause it quotes there:
   [ADR-0238](ADR-0238-flui-driver-protocol.md) §5 and §9;
   [ADR-0239](ADR-0239-every-debug-app-hosts-the-driver-agent.md) §5's first sentence;
@@ -852,9 +852,25 @@ last epoch and tag of each connection, and the record of the epoch each tag stan
   dials. A close by this rule ended a lease that held nothing, so the next result says nothing
   of it, unless the app is a page: that names no process, so the next connection cannot tell it from a
   page loaded in its place, and says it was replaced.
+- **Traces.** Under `--traces <dir>` the adapter holds one connection, the driver's unless
+  `--read-only`, and makes every call over it, so a trace
+  ([ADR-0241](ADR-0241-driver-trace-format.md)) has a model's reads and acts in the order they were
+  made, and the test written from it finds by a locator what the model named by a handle
+  ([ADR-0497](ADR-0497-the-app-writes-a-locator-for-an-element-and-a-trace-holds-one-beside-the-handle-an-act-is-aimed-at.md)).
+  A trace is of one application from its first command on, so each connection has its own,
+  `<dir>/mcp-<n>.flui-trace`, named by a text block that opens the result of the call that made the
+  connection, or the next result where that call was cancelled. The idle rule, which would go on in
+  another, does not apply; between two calls the adapter takes what the app sends of the input it
+  records, since a connection keeps a bounded number of its rows. That recording is left out of what
+  `session_holds` says: no call of the model's left it.
+- **A trace that fails.** A call whose connection cannot start its trace is refused, saying that it
+  was not sent: the person asked for all of them. An app that goes meanwhile is dialed again, as
+  one that is not there yet. A trace that fails later, on a full disk, ends there: the person and the
+  model are told at once, and the calls go on without it.
 - **The end.** Once the client closed the input, the calls it asked for are answered for 5 seconds
   more, and the server ends then whatever is under way, a call or the question an idle connection is
-  asked, and its connections with it: a client that went without a word keeps no seat.
+  asked, and its connections with it: a client that went without a word keeps no seat. The trace of a
+  call that was under way is left without its `end`, which its readers say.
 
 A client other than the adapter keeps what it holds while it stays connected: the app cannot
 tell a silent client from an absent one, and a process that is gone closes its socket. A
@@ -958,9 +974,10 @@ pub struct Grant {
     pub only: Vec<String>,           // --tools
     pub except: Vec<String>,         // --exclude-tools
     pub authorities: Vec<Authority>, // --allow os,launch,attach
-    pub keep_text: bool,             // --keep-text
+    pub keep_text: bool,             // --keep-text, of a recording a model asks for (§8)
     pub read_only: bool,             // --read-only: no driver connection
     pub idle_timeout: Option<Duration>, // --idle-timeout, 5 minutes; `never` is None
+    pub traces: Option<TraceOptions>, // --traces; --keep-text is of them too, and --keep-captures
 }
 ```
 

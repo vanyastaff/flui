@@ -55,7 +55,8 @@ application does and survives the application restarting.
    do it with `flui drive` commands (handles are fine), end it with `flui drive session stop`, and run
    `flui drive trace codegen login.flui-trace -o tests/login.rs`. Each wait that held is an assertion,
    so wait for what the act should show. `flui drive trace replay login.flui-trace` does it again in
-   a freshly started application and says where the answers differ.
+   a freshly started application and says where the answers differ. A server started with
+   `--traces` keeps such a trace of what you do with its tools: its instructions say where.
 
 ## Rules
 

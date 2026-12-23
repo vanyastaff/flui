@@ -11,6 +11,8 @@
 //! - **Connections.** The first call dials, so the server may start before the app and outlives
 //!   it. A call that only reads goes over an observer's connection. One that broke is replaced at
 //!   the next call, and the next result says so.
+//! - **Traces.** Where the [`Grant`] asks for them, every call is made over one connection, and a
+//!   trace of each connection is kept: `flui_driver::trace::codegen` writes a test from it.
 //! - **Revisions.** A request that names 2026-07-28 in its `_meta` is served by it, and an
 //!   `initialize` selects one of the revisions before it. The tools and their results are the
 //!   same in both.
@@ -31,6 +33,7 @@ mod result;
 mod schema;
 mod session;
 mod tool;
+mod traces;
 
 pub use grant::{Grant, IDLE_TIMEOUT, groups};
 
@@ -46,11 +49,12 @@ use serde_json::{Value, json};
 use crate::Endpoint;
 use crate::rows::Row;
 use crate::rows::schema::Shape;
+use crate::trace::{TraceOptions, TraceSummary};
 use budget::Budget;
 use calls::{Call, Calls, Made, receive};
 use message::{Era, Message, Refusal, Request, code};
 use process::Given;
-use session::Lost;
+use session::News;
 
 /// How many events wait for the server before what sends them does.
 const EVENTS_WAITING: usize = 64;
@@ -93,6 +97,11 @@ pub trait Host {
     ///
     /// The run's refusal, or why it could not be asked.
     fn run(&mut self, method: &str, params: Value) -> Result<Value, Box<ErrorObject>>;
+
+    /// Hears what came of the trace of a connection, where [`Grant::traces`] asks for them: once the
+    /// connection is closed, or at the first write that fails. A server that ends before its call
+    /// does leaves the trace without its end and says nothing of it.
+    fn kept(&mut self, trace: crate::Result<TraceSummary>);
 }
 
 /// Serves MCP over `input` and `output` until `input` ends. What is still under way a while after
@@ -113,13 +122,16 @@ pub fn serve(
 ) -> io::Result<()> {
     let (sender, events) = mpsc::sync_channel(EVENTS_WAITING);
     read_messages(input, sender.clone())?;
-    let mut calls = Calls::start(host, grant.idle_timeout, sender)?;
+    let mut calls = Calls::start(host, grant, sender)?;
     let mut server = Server {
         output,
-        tools: Tools(grant.listed()),
+        tools: Tools {
+            listed: grant.listed(),
+            traces: grant.traces.clone(),
+        },
         under_way: UnderWay::Nothing,
         waiting: VecDeque::new(),
-        lost: None,
+        news: News::default(),
         given: Given::default(),
     };
     let mut ends_at = None;
@@ -195,8 +207,8 @@ struct Server<W> {
     under_way: UnderWay,
     /// The calls that wait for their turn, the next first.
     waiting: VecDeque<(Caller, Call)>,
-    /// What went with a connection, while no result that was sent has said so.
-    lost: Option<Lost>,
+    /// What happened to the connections, while no result that was sent has said so.
+    news: News,
     /// What the client was sent of the app, to tell a handle of one that was replaced.
     given: Given,
 }
@@ -257,17 +269,16 @@ impl<W: Write> Server<W> {
         let Made {
             mut result,
             read,
-            lost,
+            news,
         } = made;
-        self.lost = self.lost.max(lost);
+        self.news.add(news);
         let answered = std::mem::replace(&mut self.under_way, UnderWay::Nothing);
         self.make_next(calls);
         let UnderWay::For(Caller { id, era }) = answered else {
             return Ok(());
         };
-        if let Some(lost) = self.lost.take() {
-            result::say_lost(&mut result, lost, self.tools.lists("session.holds"));
-        }
+        let news = std::mem::take(&mut self.news);
+        result::say(&mut result, news, self.tools.lists("session.holds"));
         self.given.add(read);
         self.send(&message::answer(&id, era, Ok(result)))
     }
@@ -293,8 +304,13 @@ enum NoCall {
     Refused(Value),
 }
 
-/// The methods listed as tools.
-struct Tools(Vec<&'static Row>);
+/// The tools the client is told of.
+struct Tools {
+    /// The methods listed as tools.
+    listed: Vec<&'static Row>,
+    /// How the traces of what they do are kept.
+    traces: Option<TraceOptions>,
+}
 
 impl Tools {
     /// The answer to a `request` that calls no tool.
@@ -329,7 +345,7 @@ impl Tools {
     }
 
     fn list(&self, era: Era) -> Value {
-        let list = json!({ "tools": tool::describe(&self.0) });
+        let list = json!({ "tools": tool::describe(&self.listed) });
         match era {
             Era::PerRequest => kept(list),
             Era::Handshake => list,
@@ -344,7 +360,7 @@ impl Tools {
             .as_str()
             .ok_or_else(|| malformed("`tools/call` names no tool".to_owned()))?;
         let row = self
-            .0
+            .listed
             .iter()
             .find(|row| row.method().tool_name() == name)
             .copied()
@@ -369,7 +385,7 @@ impl Tools {
     }
 
     fn lists(&self, method: &str) -> bool {
-        self.0.iter().any(|row| row.name == method)
+        self.listed.iter().any(|row| row.name == method)
     }
 
     /// How to drive an app with the tools listed, naming no other.
@@ -434,6 +450,19 @@ impl Tools {
         for (method, sentence) in sentences {
             if self.lists(method) {
                 said.push_str(sentence);
+            }
+        }
+        if let Some(traces) = &self.traces {
+            said.push_str(
+                " What you do is kept as a trace: a result that opens with its directory starts it, \
+                 and `flui drive trace codegen <directory>` writes it as a Rust test, also while \
+                 you go on.",
+            );
+            if !traces.keep_text {
+                said.push_str(
+                    " It leaves out the text of the app and what is typed: the test finds an \
+                     element you named by its handle by its identifier or its role alone.",
+                );
             }
         }
         said.push_str(
