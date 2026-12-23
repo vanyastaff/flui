@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 55);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 56);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -348,6 +348,21 @@ pub const BREAKING: &[Break] = &[
             "/$defs/RecordStopParams/required/window",
         ],
     },
+    Break {
+        version: ProtocolVersion::new(0, 56),
+        adr: "ADR-0421",
+        // The answer to a hello names the run of the app it came from, by the epoch a request may
+        // carry and the count its supervisor gave it. An app speaking 0.56 refuses older clients,
+        // which would keep a handle across a restart with nothing to tell the two runs apart. The
+        // number of a recording or a subscription is 1 to 2^32 - 1, where it was any `u64`: one
+        // outside it is `invalid_argument` now, where it named no hold before.
+        renamed: &[],
+        removed: &[],
+        required: &[
+            "/$defs/HelloReply/required/epoch",
+            "/$defs/HelloReply/required/run_tag",
+        ],
+    },
 ];
 
 impl fmt::Display for ProtocolVersion {
@@ -431,8 +446,8 @@ mod tests {
 
     #[test]
     fn a_version_is_spelled_major_dot_minor_and_parses_back() {
-        assert_eq!(PROTOCOL_VERSION.to_string(), "0.55");
-        assert_eq!("0.55".parse(), Ok(PROTOCOL_VERSION));
+        assert_eq!(PROTOCOL_VERSION.to_string(), "0.56");
+        assert_eq!("0.56".parse(), Ok(PROTOCOL_VERSION));
         assert_eq!("0.1".parse(), Ok(ProtocolVersion::new(0, 1)));
         assert_eq!("12.30".parse(), Ok(ProtocolVersion::new(12, 30)));
         for refused in ["", "1", "0.01", "+0.1", "0.1.2", "0.x", " 0.1", "00.1"] {
@@ -454,10 +469,10 @@ mod tests {
     fn a_version_serializes_as_its_string() {
         assert_eq!(
             serde_json::to_value(PROTOCOL_VERSION).ok(),
-            Some(serde_json::json!("0.55"))
+            Some(serde_json::json!("0.56"))
         );
         assert_eq!(
-            serde_json::from_value::<ProtocolVersion>(serde_json::json!("0.55")).ok(),
+            serde_json::from_value::<ProtocolVersion>(serde_json::json!("0.56")).ok(),
             Some(PROTOCOL_VERSION)
         );
         assert!(serde_json::from_value::<ProtocolVersion>(serde_json::json!(0.1)).is_err());

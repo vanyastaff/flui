@@ -1913,6 +1913,7 @@ dependencies = [
  "flui-testing",
  "flui-view",
  "flui-widgets",
+ "getrandom 0.4.3",
  "interprocess",
  "pollster",
  "raw-window-handle",

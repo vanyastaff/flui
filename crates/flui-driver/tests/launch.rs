@@ -75,3 +75,24 @@ fn a_launched_apps_process_group_ends_with_its_session() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// An app the driver launches is the first run of that launch, whatever tag it would inherit from
+/// the `flui run` the driver itself runs in, or is given.
+#[cfg(unix)]
+#[test]
+fn a_launched_app_is_tagged_as_the_first_run() {
+    use flui_driver::Error;
+    use flui_driver::protocol::launch::RUN_TAG_ENV;
+
+    let launched = Driver::launch(
+        Launch::executable("/bin/sh")
+            .arg("-c")
+            .arg(format!("exit ${RUN_TAG_ENV}"))
+            .env(RUN_TAG_ENV, "7")
+            .connect_wait(Duration::from_secs(30)),
+    );
+    let Err(Error::Gone { exit, .. }) = launched else {
+        panic!("the script serves no agent: {launched:?}");
+    };
+    assert_eq!(exit, Some(1), "the tag the script was handed");
+}

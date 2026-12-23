@@ -471,15 +471,11 @@ fn desktop_build(
     }
 }
 
-/// Adds what the run builds to a `cargo` command: the binary and features
-/// of `build` and the agent's credentials.
-fn with_build(cmd: &mut Command, build: &DesktopBuild, agent: Option<&Session>) {
+/// Adds what the run builds to a `cargo` command: the binary and features of `build`.
+fn with_build(cmd: &mut Command, build: &DesktopBuild) {
     cmd.args(&build.selection);
     for feature in &build.features {
         cmd.args(["--features", feature]);
-    }
-    if let Some(session) = agent {
-        session.apply(cmd);
     }
 }
 
@@ -813,7 +809,10 @@ fn run_once(
     if verbose {
         cmd.arg("--verbose");
     }
-    with_build(&mut cmd, build, agent);
+    with_build(&mut cmd, build);
+    if let Some(session) = agent {
+        session.next_run()?.apply(&mut cmd);
+    }
     with_registration(&mut cmd, register_associations);
     with_asset_root(&mut cmd, &root);
 
@@ -1839,7 +1838,7 @@ impl BrowserSession {
         let (launched, mut link) =
             LaunchedBrowser::start(&executable, dialect, self.options.headless)
                 .map_err(|error| agent_start_error(&self.browser.name, error))?;
-        link.open(&browser::preload(&session.page_launch()), url)
+        link.open(&browser::preload(&session.next_run()?.values()), url)
             .context("open the app in the browser")?;
         let agent::Endpoint::Local(endpoint) = &session.credentials().endpoint else {
             return Err(CliError::Unsupported {
@@ -1847,7 +1846,6 @@ impl BrowserSession {
                 reason: "a page's session serves a local endpoint".into(),
             });
         };
-        session.clear_endpoint();
         let relay = Relay::start(link, endpoint, session.app_endpoint().to_owned())
             .context("serve the agent's endpoint")?;
         ui::info(format!(
@@ -2233,9 +2231,10 @@ impl AndroidSession {
         // A previous instance would keep the old library mapped.
         force_stop(self.adb(), &self.package, FORCE_STOP_TIMEOUT);
         let component = format!("{}/{ANDROID_ACTIVITY}", self.package);
+        let launch = self.agent.as_ref().map(Session::next_run).transpose()?;
         let mut start = vec!["shell", "am", "start", "-W", "-n", &component];
-        if let Some(session) = &self.agent {
-            start.extend(session.intent_extras());
+        if let Some(launch) = &launch {
+            start.extend(launch.intent_extras());
         }
         self.adb_ok(&start, Duration::from_secs(60))?;
         let pid = self.wait_for_pid()?;
@@ -3352,9 +3351,9 @@ mod tests {
         write("flui-native/src/lib.rs", "");
 
         let host = "x86_64-unknown-linux-gnu";
-        let args = |build: &super::DesktopBuild, agent: Option<&crate::agent::Session>| {
+        let args = |build: &super::DesktopBuild| {
             let mut cargo = std::process::Command::new("cargo");
-            super::with_build(&mut cargo, build, agent);
+            super::with_build(&mut cargo, build);
             cargo
                 .get_args()
                 .map(|arg| arg.to_string_lossy().into_owned())
@@ -3364,7 +3363,7 @@ mod tests {
         let app_id = selected.package_id().repr.clone();
         let debug = super::desktop_build(&selected, false, None);
         assert_eq!(
-            args(&debug, None),
+            args(&debug),
             ["--package", app_id.as_str(), "--bin", "app"],
             "the run names the binary the check reads"
         );
@@ -3380,7 +3379,7 @@ mod tests {
             "the application that runs is refused for its links: {plain:?}"
         );
         assert_eq!(
-            args(&super::desktop_build(&selected, true, None), None),
+            args(&super::desktop_build(&selected, true, None)),
             [
                 "--package",
                 app_id.as_str(),
@@ -3399,7 +3398,7 @@ mod tests {
         let selected = super::run_selection(&app).expect("the binary cargo runs");
         let agent = super::desktop_build(&selected, true, Some(&session));
         assert_eq!(
-            args(&agent, Some(&session)),
+            args(&agent),
             [
                 "--package",
                 app_id.as_str(),

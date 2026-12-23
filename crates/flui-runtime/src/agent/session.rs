@@ -393,7 +393,7 @@ impl Session {
                     .push(flui_protocol::record::RecordLayer::Native);
             }
         }
-        let welcome = HelloReply::new(PROTOCOL_VERSION)
+        let welcome = HelloReply::new(PROTOCOL_VERSION, self.shared.epoch, self.shared.run_tag)
             .app(self.shared.app.clone())
             .capabilities(capabilities);
         let Some(bytes) = encode(&Line::hello(welcome)) else {
@@ -432,6 +432,10 @@ impl Session {
             self.refuse(&Line::malformed(unread.id));
             return;
         };
+        if let Err(error) = request.check_run(self.shared.epoch) {
+            self.refuse(&Line::answer(request.id, Err(error)));
+            return;
+        }
         let Request {
             id,
             method: name,

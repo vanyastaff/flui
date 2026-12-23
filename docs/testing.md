@@ -726,8 +726,8 @@ than report a score for part of the change. It mutates the lines it has a mutato
 every line is pinned. It leaves out a module behind a `cfg` a build script sets, which rustc cannot
 name to it, so the script sets those the workspace has (`x11_host`, `driver_agent`) in `RUSTFLAGS`;
 a run by hand sets them too. `gamma.toml` skips the tests that run rustc or cargo themselves (the
-trybuild suites and the generated projects), which would otherwise cost a full compile for every
-mutant.
+trybuild suites, the generated projects and `flui run`'s builds of a small application), which would
+otherwise cost a full compile for every mutant.
 
 The worktree goes to the review workflow as `mutants` and the report file as `preflight`. The
 workflow uses the run only when the worktree is checked out at the reviewed head with nothing in

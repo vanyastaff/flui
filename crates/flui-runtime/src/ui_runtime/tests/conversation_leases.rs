@@ -11,7 +11,7 @@ use flui_foundation::panic::catch;
 use flui_foundation::testing::CountingWaker;
 use flui_protocol::clock::{ClockParams, ClockRequest};
 use flui_protocol::framing::MAX_LINE;
-use flui_protocol::session::{AppDescription, ClientRole};
+use flui_protocol::session::{AppDescription, ClientRole, Epoch, RunTag};
 use flui_protocol::tree::WindowId;
 use flui_protocol::version::PROTOCOL_VERSION;
 use serde_json::{Value, json};
@@ -34,6 +34,8 @@ impl Wire {
         Self {
             service: Service::new(ServiceConfig {
                 token: TOKEN.to_owned(),
+                epoch: "0000001".parse::<Epoch>().expect("an epoch"),
+                run_tag: RunTag::FIRST,
                 app: AppDescription::new("leases", "headless"),
                 limits: Limits::default(),
                 on_driver_gone: None,
@@ -417,8 +419,8 @@ fn an_app_subscription_holds_nothing_in_a_window_and_ends_with_its_conversation(
         json!({ "events": [{ "event": "app.reloaded" }] }),
     );
     assert_eq!(
-        made["result"]["subscription"], 1,
-        "the next conversation starts its own count: {made}"
+        made["result"]["subscription"], 17,
+        "a number names one subscription for the life of the service: {made}"
     );
 }
 
@@ -592,6 +594,8 @@ fn a_driver_gone_hook_finds_the_conversations_leases_ended() {
     let wire = Wire {
         service: Service::new(ServiceConfig {
             token: TOKEN.to_owned(),
+            epoch: "0000001".parse::<Epoch>().expect("an epoch"),
+            run_tag: RunTag::FIRST,
             app: AppDescription::new("leases", "headless"),
             limits: Limits::default(),
             on_driver_gone: Some(Box::new(hook)),

@@ -60,7 +60,7 @@ fn serve(stream: UnixStream, token: &str) {
     if !hello.contains(token) || !hello.contains(r#""protocol":"__PROTOCOL__""#) {
         return; // the real server closes unread on a wrong token
     }
-    writeln!(writer, r#"{{"hello":{{"protocol":"__PROTOCOL__","capabilities":{{"paths":[],"pointers":[],"captures":[],"methods":["window.list","window.snapshot","element.perform_action","clock.set"]}}}}}}"#).unwrap();
+    writeln!(writer, r#"{{"hello":{{"protocol":"__PROTOCOL__","epoch":"0000001","run_tag":"1","capabilities":{{"paths":[],"pointers":[],"captures":[],"methods":["window.list","window.snapshot","element.perform_action","clock.set"]}}}}}}"#).unwrap();
     for line in lines {
         let Ok(line) = line else { return };
         let id = field(&line, r#""id":"#).expect("id");
@@ -848,6 +848,8 @@ fn mcp_reaches_an_android_app_through_its_forwarded_port() {
         assert!(hello.contains(&token), "the hello carries the token");
         let hello = json!({ "hello": {
             "protocol": PROTOCOL_VERSION,
+            "epoch": "0000001",
+            "run_tag": "1",
             "capabilities": {
                 "paths": [], "pointers": [], "captures": [], "methods": ["window.list"],
             },
