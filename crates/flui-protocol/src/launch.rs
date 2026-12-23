@@ -27,6 +27,12 @@ pub const TOKEN_ENV: &str = "FLUI_AGENT_TOKEN";
 /// running app never sets it.
 pub const EXIT_ON_DISCONNECT_ENV: &str = "FLUI_AGENT_EXIT_ON_DISCONNECT";
 
+/// The environment variable that carries the app's [`RunTag`](crate::session::RunTag): how many
+/// times the supervisor has started it in this session. An app started with none is run `1`; one
+/// started with a value that is not a tag serves no agent, since a guessed tag could name another
+/// run's handles.
+pub const RUN_TAG_ENV: &str = "FLUI_AGENT_RUN_TAG";
+
 /// The Android intent extra that carries [`ENDPOINT_ENV`]'s value: `@name`, the abstract
 /// socket `name` (`@flui-agent-1234`), which a driver reaches through
 /// `adb forward tcp:0 localabstract:name`.
@@ -37,6 +43,9 @@ pub const TOKEN_EXTRA: &str = "flui.agent.token";
 
 /// The Android intent extra that carries [`EXIT_ON_DISCONNECT_ENV`]'s value.
 pub const EXIT_ON_DISCONNECT_EXTRA: &str = "flui.agent.exit_on_disconnect";
+
+/// The Android intent extra that carries [`RUN_TAG_ENV`]'s value.
+pub const RUN_TAG_EXTRA: &str = "flui.agent.run_tag";
 
 /// The global a web app's launch object is installed as: an object whose properties are the
 /// extras' names ([`ENDPOINT_EXTRA`], …) with their string values, installed before the app's

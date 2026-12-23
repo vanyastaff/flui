@@ -151,14 +151,8 @@ impl ProcessRestart {
         let mut outcome = Err(Diagnostics::new());
         timed_build(|| {
             outcome = project_floors().and_then(|floors| {
-                run_cargo_build(
-                    &self.build,
-                    &floors,
-                    self.profile.as_deref(),
-                    self.verbose,
-                    self.agent.as_ref(),
-                )
-                .and_then(|built| stage(staging, built, floors))
+                run_cargo_build(&self.build, &floors, self.profile.as_deref(), self.verbose)
+                    .and_then(|built| stage(staging, built, floors))
             });
             outcome.is_ok()
         });
@@ -174,9 +168,6 @@ impl ProcessRestart {
 
     /// Start the copy `built` staged into `child`.
     fn spawn(&mut self, built: &Built, child: &mut Option<AppChild>) -> CliResult<()> {
-        if let Some(session) = &self.agent {
-            session.clear_endpoint();
-        }
         let root = std::env::current_dir().context("failed to resolve application directory")?;
         let toolchain = self
             .toolchain_libraries
@@ -185,7 +176,7 @@ impl ProcessRestart {
         let mut cmd = launch::command(&built.staged.path, &built.executable, toolchain);
         cmd.envs(built.floors.iter().map(|(name, value)| (*name, value)));
         if let Some(session) = &self.agent {
-            session.apply(&mut cmd);
+            session.next_run()?.apply(&mut cmd);
         }
         with_registration(&mut cmd, self.register_associations);
         with_asset_root(&mut cmd, &root);
@@ -222,7 +213,6 @@ fn run_cargo_build(
     floors: &[(&'static str, String)],
     profile: Option<&str>,
     verbose: bool,
-    agent: Option<&Session>,
 ) -> Result<BuiltExecutable, Diagnostics> {
     let mut cmd = Command::new("cargo");
     cmd.arg("build");
@@ -236,7 +226,7 @@ fn run_cargo_build(
     }
 
     cmd.envs(floors.iter().map(|(name, value)| (*name, value)));
-    with_build(&mut cmd, build, agent);
+    with_build(&mut cmd, build);
     launch::build(cmd, &build.binary)?.ok_or_else(|| {
         let _ = ui::error("cargo build reported no executable to start");
         Diagnostics::new()

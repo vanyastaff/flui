@@ -12,7 +12,7 @@ use flui_protocol::{
     framing::{BlobId, Frame},
     geometry::LogicalRect,
     method,
-    session::{AppDescription, ClientRole},
+    session::{AppDescription, ClientRole, Epoch, RunTag},
     window::{CaptureSource, ScreenshotParams},
 };
 use flui_runtime::{
@@ -198,6 +198,8 @@ fn a_conversation_sends_the_pixels_its_answer_announces() {
         records_native: false,
         serves_window_screenshot: true,
         token: TOKEN.to_owned(),
+        epoch: "0000001".parse::<Epoch>().expect("an epoch"),
+        run_tag: RunTag::FIRST,
         app: AppDescription::new("captured", "headless"),
         limits: Limits::default(),
         on_driver_gone: None,
@@ -284,6 +286,8 @@ fn conversation(width: u32, height: u32) -> (UiRuntime, Session, Value) {
         records_native: false,
         serves_window_screenshot: true,
         token: TOKEN.to_owned(),
+        epoch: "0000001".parse::<Epoch>().expect("an epoch"),
+        run_tag: RunTag::FIRST,
         app: AppDescription::new("captured", "headless"),
         limits: Limits::default(),
         on_driver_gone: None,

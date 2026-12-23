@@ -55,7 +55,7 @@ fn main() {
         if !hello.contains(&token) || !hello.contains(r#""protocol":"__PROTOCOL__""#) {
             continue; // the real server closes unread on a wrong token
         }
-        writeln!(writer, r#"{{"hello":{{"protocol":"__PROTOCOL__"}}}}"#).unwrap();
+        writeln!(writer, r#"{{"hello":{{"protocol":"__PROTOCOL__","epoch":"0000001","run_tag":"1"}}}}"#).unwrap();
         for line in lines {
             let line = line.expect("line");
             let id = field(&line, r#""id":"#).expect("id");
@@ -777,7 +777,11 @@ fn mcp_reaches_an_android_app_through_its_forwarded_port() {
         let mut lines = BufReader::new(stream).lines();
         let hello = lines.next().unwrap().unwrap();
         assert!(hello.contains(&token), "the hello carries the token");
-        writeln!(writer, r#"{{"hello":{{"protocol":"{protocol}"}}}}"#).unwrap();
+        writeln!(
+            writer,
+            r#"{{"hello":{{"protocol":"{protocol}","epoch":"0000001","run_tag":"1"}}}}"#
+        )
+        .unwrap();
         let request: serde_json::Value =
             serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
         assert_eq!(request["method"], "window.list");

@@ -35,6 +35,7 @@ pub use simulator_screen::ScriptedSimulatorScreen;
 pub use xcrun::{ScriptedXcrun, host_xcrun_with, simulator_lock_in};
 
 use flui_foundation::sync::CrossThreadMutex;
+use std::convert::Infallible;
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -48,7 +49,7 @@ use flui_protocol::framing::{BlobId, Frame, LineReader};
 use flui_protocol::input::PointerDevice;
 use flui_protocol::method;
 use flui_protocol::session::{
-    AppDescription, Capabilities, ClientRole, HelloReply, Isolation, Placement,
+    AppDescription, Capabilities, ClientRole, Epoch, HelloReply, Isolation, Placement, RunTag,
 };
 use flui_protocol::tree::Tree;
 use flui_protocol::version::PROTOCOL_VERSION;
@@ -768,8 +769,9 @@ fn announced(shot: Screenshot, sent: &mut u64) -> io::Result<(Value, Frame)> {
 
 /// The hello a stand-in agent answers with, introducing itself with `capabilities`.
 fn scripted_hello(capabilities: Capabilities) -> ServerLine<Value> {
+    let epoch = Epoch::try_new(|| Ok::<_, Infallible>(1)).expect("BUG: one is not zero");
     ServerLine::hello(
-        HelloReply::new(PROTOCOL_VERSION)
+        HelloReply::new(PROTOCOL_VERSION, epoch, RunTag::FIRST)
             .app(AppDescription::new("scripted", "scripted").with_pid(std::process::id()))
             .capabilities(capabilities),
     )

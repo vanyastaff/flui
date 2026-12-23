@@ -68,7 +68,6 @@ pub(crate) struct InProcess {
     to_app: Option<Sender<ToApp>>,
     from_app: Receiver<FromApp>,
     thread: Option<JoinHandle<()>>,
-    hello: HelloReply,
     next_id: u64,
     events: Events,
     /// Why the app ended, once it did.
@@ -81,7 +80,7 @@ pub(crate) struct InProcess {
 
 impl InProcess {
     /// Start `launch`'s app on a thread of its own and greet its agent.
-    pub(crate) fn start(launch: HeadlessLaunch) -> Result<Self> {
+    pub(crate) fn start(launch: HeadlessLaunch) -> Result<(Self, HelloReply)> {
         let token = crate::launch::launch_token()?;
         let (to_app, inbox) = mpsc::channel();
         let (outbox, from_app) = mpsc::channel();
@@ -94,7 +93,6 @@ impl InProcess {
             to_app: Some(to_app),
             from_app,
             thread: Some(thread),
-            hello: HelloReply::new(flui_protocol::version::PROTOCOL_VERSION),
             next_id: 1,
             events: Events::default(),
             ended: None,
@@ -112,10 +110,10 @@ impl InProcess {
         if let Some(error) = refused.or_else(|| connection.gone()) {
             return Err(error);
         }
-        connection.hello = *hello.ok_or_else(|| Error::Protocol {
+        let hello = *hello.ok_or_else(|| Error::Protocol {
             message: "the headless app's agent did not answer the hello".into(),
         })?;
-        Ok(connection)
+        Ok((connection, hello))
     }
 
     fn send(&mut self, message: ToApp) -> Result<()> {
@@ -189,10 +187,6 @@ impl InProcess {
 }
 
 impl Transport for InProcess {
-    fn hello(&self) -> &HelloReply {
-        &self.hello
-    }
-
     fn call(&mut self, call: Call) -> Result<Reply> {
         let id = self.next_id;
         self.next_id += 1;

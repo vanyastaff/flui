@@ -612,7 +612,7 @@ mod tests {
                 let mut out = stream.try_clone().expect("clone");
                 let mut lines = BufReader::new(stream).lines();
                 let _hello = lines.next();
-                writeln!(out, r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}"}}}}"#).expect("hello");
+                writeln!(out, r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}","epoch":"0000001","run_tag":"1"}}}}"#).expect("hello");
                 for line in lines {
                     let Ok(line) = line else { break };
                     let request: Value = serde_json::from_str(&line).expect("json");

@@ -103,7 +103,6 @@ pub(crate) struct SocketConnection {
     /// What the thread reads of this side.
     caller: Arc<CallerState>,
     io: Option<JoinHandle<()>>,
-    hello: HelloReply,
     next_id: u64,
     events: Events,
     /// Why the connection broke, once it did.
@@ -124,7 +123,7 @@ impl SocketConnection {
         role: ClientRole,
         wait: Duration,
         alive: &mut dyn FnMut() -> bool,
-    ) -> Result<Self> {
+    ) -> Result<(Self, HelloReply)> {
         // A wait past what an `Instant` names waits for as long as the app lives.
         let deadline = Instant::now().checked_add(wait);
         let stream = loop {
@@ -156,18 +155,18 @@ impl SocketConnection {
             incoming,
             caller: state,
             io: Some(io),
-            hello: HelloReply::new(flui_protocol::version::PROTOCOL_VERSION),
             next_id: 1,
             events: Events::default(),
             broken: None,
             held: VecDeque::new(),
             opened: Instant::now(),
         };
-        connection.greet(token, role)?;
-        Ok(connection)
+        let hello = connection.greet(token, role)?;
+        Ok((connection, hello))
     }
 
-    fn greet(&mut self, token: &str, role: ClientRole) -> Result<()> {
+    /// Present `token`: what the agent introduces itself with.
+    fn greet(&mut self, token: &str, role: ClientRole) -> Result<HelloReply> {
         self.send(super::hello_line(token, role)?)?;
         let deadline = Instant::now() + HELLO_TIMEOUT;
         loop {
@@ -183,10 +182,7 @@ impl SocketConnection {
                 });
             };
             match PendingReply::default().hear(line)? {
-                Heard::Hello(hello) => {
-                    self.hello = *hello;
-                    return Ok(());
-                }
+                Heard::Hello(hello) => return Ok(*hello),
                 Heard::Answer(Err(refused)) => return Err(refused),
                 Heard::Event(event) => self.events.push(event),
                 Heard::Answer(Ok(_)) | Heard::Other => {}
@@ -266,10 +262,6 @@ impl SocketConnection {
 }
 
 impl Transport for SocketConnection {
-    fn hello(&self) -> &HelloReply {
-        &self.hello
-    }
-
     fn call(&mut self, call: Call) -> Result<Reply> {
         let id = self.next_id;
         self.next_id += 1;

@@ -593,7 +593,11 @@ mod tests {
             let mut hello = String::new();
             reader.read_line(&mut hello).expect("a hello");
             let mut out = stream;
-            writeln!(out, r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}"}}}}"#).expect("hello");
+            writeln!(
+                out,
+                r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}","epoch":"0000001","run_tag":"1"}}}}"#
+            )
+            .expect("hello");
             // The client sends nothing more: the read ends when its socket is shut down, or
             // times out when the connection's reader keeps it open.
             let mut rest = Vec::new();
@@ -643,7 +647,11 @@ mod tests {
             let mut requests = BufReader::new(stream.try_clone().expect("clone")).lines();
             let mut out = stream;
             requests.next().expect("a hello").expect("a line");
-            writeln!(out, r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}"}}}}"#).expect("hello");
+            writeln!(
+                out,
+                r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}","epoch":"0000001","run_tag":"1"}}}}"#
+            )
+            .expect("hello");
             for request in requests {
                 let request = serde_json::from_str::<serde_json::Value>(&request.expect("a line"))
                     .expect("a request");
@@ -700,7 +708,11 @@ mod tests {
                 .read_line(&mut hello)
                 .expect("a hello");
             let mut out = stream;
-            writeln!(out, r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}"}}}}"#).expect("hello");
+            writeln!(
+                out,
+                r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}","epoch":"0000001","run_tag":"1"}}}}"#
+            )
+            .expect("hello");
             // The app restarts: this conversation ends with it.
         });
         let mut connection =
