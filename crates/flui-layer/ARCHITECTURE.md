@@ -249,8 +249,12 @@ against (ADR-0304 §11).
 
 An apply's damage is the footprint of its operations (ADR-0304 §4, `src/scene/footprint.rs`),
 read under the version before and the version after. A node record keeps its subtree bounds in
-its own space: `Publish` recomputes them exactly, deepest node first, and every other change
-grows its ancestors' bounds by union, so a footprint over-reports and never under-reports. A
+its own space: its content folded over its children's bounds, whatever patches led there, so a
+boundary that drew far away once weighs on no later footprint. `BoundsRefit` (`src/scene/bounds.rs`)
+brings them up to date deepest node first. A content that changed is folded in one pass over its
+effects and slots; where the content stands, a child's change is taken from the parent's bounds, the
+child and its nearest slots, and the parent is folded only when the child alone held a side it drew
+back from. A footprint is a rect, so it can over-report and never under-reports. A
 republished content pairs its entries by key (a chunk and an effect by owner and ordinal, a slot
 by its node); a changed chunk or effect, or an unpaired entry, damages its old and new scope, and
 kept entries outside the longest increasing run of their old order damage both positions. A

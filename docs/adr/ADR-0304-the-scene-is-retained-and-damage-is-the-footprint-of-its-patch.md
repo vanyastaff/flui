@@ -325,11 +325,17 @@ part, which it reads whole, and a transform filter that is not a uniform scale h
 inside its boundary. A filter adds its own kernel to the maximum of its
 children's, so kernels sum along a chain and take the maximum across siblings; inside a boundary a
 filter moves what it takes and leaves its spread to the kernel, and a clip over a scope with a kernel
-bounds it by the clip, its kernel spent. `Publish`
-recomputes both from the children (O(children)); every other change grows the ancestors'
-bounds by union and their kernel by maximum
-up to the root (O(depth)) and never shrinks them, so a footprint can over-report and never
-under-report. A clip on the chain from the surface to a node cuts the node's footprint by the whole
+bounds it by the clip, its kernel spent. Both follow from the version alone, whatever patches led to
+it: a boundary that drew far away once, or held a motion track until it settled, weighs on no later
+footprint. A patch refits the nodes whose content, transform or children's bounds it changed,
+deepest first. Content that changed is folded over its effects and slots, O(entries). Where the
+content stands, the change of a child is taken on its own, O(depth), as long as another part of the
+parent reaches as far as the child did on each side the child gave up: the parent's bound lies
+further out there, or one of the slots next to it holds that side too, as the rows of a list do; a
+child that alone held a side and drew back from it, or one under a map that mixes the four sides,
+has the parent folded. A footprint is a rect over what may be scattered or turned, so it can
+over-report and never under-reports. A clip on the chain from the surface to a node cuts the
+node's footprint by the whole
 pixels it touches once mapped to the surface, since
 an anti-aliased clip's edge can show content in a pixel it covers in part (for a hard clip,
 which snaps, that is an over-report). A clip inside a node's own content cuts the node's stored
@@ -341,9 +347,7 @@ the footprint knows: the node's own content for its stored bound, which the cull
 footprint of a placed or slotted node read, and the whole chain for the footprint of an entry of
 the content; a follower's map counts at the scale it resolves to, and a map that moves the plane
 out of itself keeps the whole clip. A stored bound takes the chain above its node at a scale of 1
-or more ([gap](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)). A
-child's growth takes its own strip, which the fold of a parent's content can leave out where
-the parent's other content already meets the clip: an over-report, as any growth may be. The
+or more ([gap](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)). The
 engine culls with the
 same bounds. A chain, placement or
 bound that is not finite makes the frame `Full(NonFinite)`; a singular chain draws nothing and
@@ -752,7 +756,7 @@ consecutive versions. The patch damage must cover the diff damage.
   the owner and raster threads, and a table `flui-layer` has to write and test itself.
 - Bad, because the contract spans `flui-layer`, `flui-rendering`, `flui-runtime`, `flui-app` and
   `flui-engine` and changes as one.
-- Bad, because grow-only bounds and a folded log over-report, which costs pixels, and the recording
+- Bad, because bounding rects and a folded log over-report, which costs pixels, and the recording
   cache costs memory under a budget still to measure.
 - Good, because a retry after an unshown frame republishes the held version and re-records
   nothing (§7), where ADR-0068 §3 repainted the whole tree.
@@ -785,7 +789,10 @@ consecutive versions. The patch damage must cover the diff damage.
   `a_lost_completion_over_reports_and_never_under_reports`,
   `a_surface_change_in_the_log_publishes_full`); and the property test
   `patch_damage_covers_diff_damage`, which runs random trees, marks, moves and followers against the
-  §11 oracle and fails on a planted patch that drops one operation's footprint. The existing
+  §11 oracle and fails on a planted patch that drops one operation's footprint;
+  `stored_bounds_are_a_function_of_the_version`, which compares the bounds of random patched trees
+  with those of the same scene published at once; and the `scene_bounds_follow_the_scene` table (a
+  settled track and a child that drew back leave their ancestors as small as they are). The existing
   `union_table` and `bounds_round_outward_with_aa_margin` (`scene_snapshot.rs:213`, `:227`) are
   rewritten for `Region`.
 - `flui-rendering` (to be added): `a_clean_boundary_emits_no_operation`,

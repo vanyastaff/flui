@@ -252,10 +252,22 @@ impl<'a> Patch<'a> {
         }
     }
 
+    /// [`Self::changed`] where the slots may have: a composited-layer update
+    /// shares the stream that holds them, so it attaches and detaches
+    /// nothing.
+    fn reslotted(&self, key: NodeKey) -> Option<ContentChange> {
+        self.changed(key)
+            .filter(|change| match (&change.before, &change.after) {
+                (Some(before), Some(after)) => !before.shares_stream(after),
+                _ => true,
+            })
+    }
+
     /// Detaches the children a changed content no longer names, attaches the
     /// ones it names for the first time, and records every node whose parent
     /// changed. A child named before and after keeps its parent untouched, so
-    /// the cost is the change in the slots, not their number.
+    /// it writes the change in the slots and reads the slots of the
+    /// republished contents alone.
     fn relink(&mut self, order: &[NodeKey]) -> Result<(), SceneError> {
         // Release first, so a child moving between two republished parents is
         // attached once whatever order they were published in.
@@ -263,7 +275,7 @@ impl<'a> Patch<'a> {
             let Some(ContentChange {
                 before: Some(before),
                 after,
-            }) = self.changed(parent)
+            }) = self.reslotted(parent)
             else {
                 continue;
             };
@@ -295,9 +307,9 @@ impl<'a> Patch<'a> {
             let Some(ContentChange {
                 before,
                 after: Some(after),
-            }) = self.changed(parent)
+            }) = self.reslotted(parent)
             else {
-                // Unchanged, or retired.
+                // Its slots stand, or it is retired.
                 continue;
             };
             self.scratch.named.clear();
@@ -355,15 +367,15 @@ impl<'a> Patch<'a> {
         Ok(())
     }
 
-    /// A retired node must not be named by a parent whose content the patch
-    /// left as it was.
+    /// A retired node must not be named by a parent whose slots the patch
+    /// left as they were.
     fn check_retired(&self) -> Result<(), SceneError> {
         for &retired in self.scratch.retired.as_slice() {
             let parent = self.base.record(retired).and_then(NodeRecord::parent);
             let still_named = parent.is_some_and(|parent| {
                 let before = self.base.record(parent).map(NodeRecord::content);
                 let after = self.next.record(parent).map(NodeRecord::content);
-                matches!((before, after), (Some(before), Some(after)) if Arc::ptr_eq(before, after))
+                matches!((before, after), (Some(before), Some(after)) if before.shares_stream(after))
             });
             if still_named {
                 return Err(SceneError::RetiredInUse(self.public(retired)));

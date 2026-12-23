@@ -3,15 +3,15 @@
 //! (ADR-0304 §4, §6).
 
 use std::cell::Cell;
-use std::cmp::Reverse;
 use std::sync::Arc;
 
 use flui_foundation::SlotSet;
 use flui_foundation::geometry::Rect;
 use smallvec::SmallVec;
 
-use super::content::{BoundaryContent, Bounds, Entry, EntryIndex, LinkRole};
-use super::geometry::{Geometry, Link, Links, Reach, Scope, Watch};
+use super::bounds::BoundsRefit;
+use super::content::{BoundaryContent, Entry, EntryIndex, LinkRole};
+use super::geometry::{ContentLanding, Geometry, Links, Reach, Watch};
 use super::id::NodeKey;
 use super::table::TableCost;
 use super::version::{Address, VersionInner};
@@ -69,8 +69,7 @@ pub(crate) struct DamageScratch {
     rects: Vec<Rect<f64>>,
     /// The followers whose transform the patch changed.
     moved: Vec<(Address, Address)>,
-    /// The nodes whose bounds are recomputed, deepest first.
-    exact: Vec<(Reverse<u32>, NodeKey)>,
+    bounds: BoundsRefit,
     pairs: FollowerPairs,
     content: ContentScratch,
     closures: Closures,
@@ -149,13 +148,13 @@ pub(crate) fn patch_damage(
     let DamageScratch {
         rects,
         moved,
-        exact,
+        bounds,
         pairs,
         content,
         closures,
     } = scratch;
     moved_followers(base, next, facts, &mut cost, pairs, moved);
-    update_bounds(base, next, facts, moved, table, exact);
+    bounds.run(base, next, facts, moved, table);
 
     let (old, new) = (Geometry::new(base), Geometry::new(next));
     let mut footprints = Footprints::new(rects);
@@ -181,6 +180,9 @@ pub(crate) fn patch_damage(
             facts,
         );
     }
+    // The boundaries a scroll places stand in one parent, one after another:
+    // each version's chain into it is folded once for the run.
+    let (mut from, mut to) = (None, None);
     for &key in facts.placed.as_slice() {
         if Some(key) == facts.skip {
             continue;
@@ -189,8 +191,8 @@ pub(crate) fn patch_damage(
             continue;
         };
         if before.placement() != after.placement() {
-            footprints.add(old.subtree_reach(key));
-            footprints.add(new.subtree_reach(key));
+            footprints.add(placed_reach(old, &mut from, key, facts.share));
+            footprints.add(placed_reach(new, &mut to, key, facts.share));
         }
     }
     for &(before, after) in moved.iter() {
@@ -206,6 +208,30 @@ pub(crate) fn patch_damage(
         closures,
     );
     (damage, cost)
+}
+
+/// Where the subtree of the placed boundary `key` lands in one version,
+/// read through `landing`, the last placed boundary's parent, while the
+/// parent is the same; `share` off reads it through its own chain.
+fn placed_reach<'v>(
+    geometry: Geometry<'v>,
+    landing: &mut Option<ContentLanding<'v>>,
+    key: NodeKey,
+    share: bool,
+) -> Reach {
+    let Some(parent) = geometry.parent(key).filter(|_| share) else {
+        return geometry.subtree_reach(key);
+    };
+    if landing
+        .as_ref()
+        .is_none_or(|landing| landing.node() != parent)
+    {
+        *landing = Some(geometry.landing(parent, share));
+    }
+    landing
+        .as_mut()
+        .expect("BUG: the parent's landing was set above")
+        .child_reach(key)
 }
 
 /// The working vectors of [`SceneVersion::texture_damage`], kept by the
@@ -428,104 +454,6 @@ fn pair_followers(
         }
     }
     pairs[start..].sort_unstable_by_key(|(entry, _)| *entry);
-}
-
-/// Recomputes, deepest first, the subtree bounds of every node the patch
-/// published or whose follower moved, then grows each changed node's
-/// ancestors by union until one already covers it.
-fn update_bounds(
-    base: &VersionInner,
-    next: &mut VersionInner,
-    facts: &PatchFacts<'_>,
-    moved: &[(Address, Address)],
-    table: &mut TableCost,
-    exact: &mut Vec<(Reverse<u32>, NodeKey)>,
-) {
-    exact.clear();
-    for &key in facts.touched.as_slice() {
-        if let Some(after) = next.record(key)
-            && base
-                .record(key)
-                .is_none_or(|before| !std::sync::Arc::ptr_eq(before.content(), after.content()))
-        {
-            exact.push((Reverse(after.depth()), key));
-        }
-    }
-    for (_, after) in moved {
-        if let Some(record) = next.record(after.node) {
-            exact.push((Reverse(record.depth()), after.node));
-        }
-    }
-    exact.sort_unstable_by_key(|(depth, key)| (*depth, key.slot()));
-    exact.dedup();
-    for &(_, key) in exact.iter() {
-        let geometry = Geometry::new(next);
-        let scope = geometry.subtree_scope(key);
-        let (bounds, kernel) = (scope.local.bounds(), scope.kernel);
-        let unchanged = next
-            .record(key)
-            .is_some_and(|record| record.subtree() == bounds && record.kernel() == kernel);
-        if !unchanged {
-            let record = next
-                .nodes
-                .get_mut(key.table_key(), table)
-                .expect("BUG: a node whose bounds are recomputed is in the table");
-            record.set_subtree(bounds);
-            record.set_kernel(kernel);
-        }
-    }
-    let grown = exact
-        .iter()
-        .map(|(_, key)| *key)
-        .chain(facts.placed.as_slice().iter().copied());
-    for key in grown {
-        grow_ancestors(next, key, table);
-    }
-}
-
-/// Grows the bounds and kernel above `key` to cover its subtree, stopping at
-/// the first ancestor that already does.
-fn grow_ancestors(next: &mut VersionInner, key: NodeKey, table: &mut TableCost) {
-    let mut child = key;
-    while let Some((parent, grown, kernel)) = growth(next, child) {
-        let record = next
-            .nodes
-            .get_mut(parent.table_key(), table)
-            .expect("BUG: a node's parent is in its version");
-        record.set_subtree(grown);
-        record.set_kernel(kernel);
-        child = parent;
-    }
-}
-
-/// `child`'s parent with the bounds and kernel that cover its subtree too,
-/// `None` when it has no parent or the parent's already do.
-fn growth(next: &VersionInner, child: NodeKey) -> Option<(NodeKey, Bounds, f64)> {
-    let record = next.record(child)?;
-    let parent = record.parent()?;
-    let parent_record = next
-        .record(parent)
-        .expect("BUG: a node's parent is in its version");
-    let slot = parent_record
-        .content()
-        .slot_entry(child)
-        .expect("BUG: a node's parent names it in a slot");
-    let mut links = Links::new();
-    Geometry::new(next).content_links(parent, slot, &mut links, 0);
-    let offset = record.placement().offset();
-    links.push(Link::Translate(offset));
-    // The effects over the slot carry the child's scope as they do in the
-    // parent's own content.
-    let scope = Scope {
-        local: Reach::of(record.subtree()),
-        kernel: record.kernel(),
-    }
-    .through(&links, 1.0);
-    let reach = scope.local;
-    let current = Reach::of(parent_record.subtree());
-    let kernel = scope.kernel.max(parent_record.kernel());
-    (!current.contains(reach) || kernel > parent_record.kernel())
-        .then(|| (parent, current.union(reach).bounds(), kernel))
 }
 
 /// An entry's pairing key: its kind, then its owner or node, then its ordinal.
