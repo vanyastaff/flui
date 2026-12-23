@@ -131,6 +131,9 @@ where it does not fit the box so, the white space that ends it aside, and the la
 below it. Where only white space follows there is nothing to tell the reader: it is left out as a `max_lines`
 without an ellipsis leaves it.
 
+A text that wraps to fewer lines than are allowed is shown whole. Its box may still be narrower than one
+character: each line then holds one and runs past it, the last no more than those above, and the box clips them.
+
 Cutting a line hides one range of its text. The range starts and ends between grapheme clusters, never inside a
 ligature, and holds the white space next to the ellipsis. What is kept is the longest that fits beside the
 ellipsis, or nothing where not even one cluster fits: the ellipsis stands alone (34346).
@@ -149,7 +152,8 @@ ellipsis: a line that is cut at its end stands alike before either break.
 The clusters that are kept have the form and the order the whole line gives them. A letter that joins one that
 is hidden keeps its joined form, as in a word that is broken without a hyphen. A cut word is filled up to the
 ellipsis, so a long word after a short line leaves no gap (18761). The line has the height and the baseline of
-what it shows, not of a larger span in the text it hides.
+what it shows, not of a larger span in the text it hides. As every line it is no lower than the paragraph's own
+line box, which is that of the text the paragraph starts with, shown or not.
 
 ### §4 The ellipsis
 

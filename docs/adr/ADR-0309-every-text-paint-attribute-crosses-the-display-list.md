@@ -77,8 +77,8 @@ does not compile until both classify it.
 §2. **What a paragraph paints, in order.** `TextPainter::paint` records, for the current span tree
 over the measured layout:
 
-1. a filled rectangle per line box of each span with a background, the ellipsis under the root's
-   (ADR-0503 §4);
+1. a filled rectangle per line box of each span with a background, the ellipsis included under the
+   span whose style it takes;
 2. for each distinct shadow list, in span order, one `ParagraphShadow` op per shadow in list order,
    carrying the glyphs of exactly the spans that cast that list;
 3. the `Paragraph` op, as before.

@@ -88,7 +88,7 @@ largest, so one decoration draws one straight line.
 in visual order and resolves each one's decoration by the byte offset its cluster starts at.
 Adjacent clusters with an equal resolved value form one stretch, from the first glyph's left edge
 to the last visible glyph's right edge: a line's trailing whitespace and its break are not
-decorated (no-break spaces are), and the ellipsis takes the decoration of the root (ADR-0503 §4). The
+decorated (no-break spaces are), and the ellipsis takes the decoration of the span it follows. The
 colour resolves as the decoration's own, else its glyphs', else the paragraph's; a transparent
 colour or no line draws nothing.
 

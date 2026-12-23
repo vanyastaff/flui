@@ -9,7 +9,7 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::{HitTestResult, InteractionLane};
-use flui_layer::{Layer, LayerLink};
+use flui_layer::{Layer, LayerLink, LayerNode};
 use flui_objects::{
     FocusRingStyle, RenderConstrainedBox, RenderParagraph, SemanticsActionRoute,
     ShownLinksListener, TextLinkFocus, TextLinkKey, TextLinkRoute,
@@ -46,6 +46,27 @@ fn shown(paragraph: RenderParagraph, most: Size) -> FrameRun {
     RenderTester::mount(box_node(paragraph).label("text"))
         .with_constraints(BoxConstraints::new(0.0, most.width, 0.0, most.height))
         .run_frame()
+}
+
+/// Whether two lengths are one, but for how an `f32` line rounds.
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.01
+}
+
+/// Where the leader of `link` stands in the paragraph of `run`, and how large it is.
+fn leader_of(run: &FrameRun, link: LayerLink) -> Rect {
+    let tree = run.layer_tree().expect("the paragraph is painted");
+    let found = tree.iter().find_map(|(id, node)| match node.layer() {
+        Layer::Leader(leader) if leader.link() == link => Some((id, leader.size())),
+        _ => None,
+    });
+    let (id, size) = found.expect("the leader is painted");
+    let above = tree.parent(id).and_then(|above| tree.get(above));
+    let Some(Layer::Transform(place)) = above.map(LayerNode::layer) else {
+        panic!("a leader is placed by a transform");
+    };
+    let (x, y) = place.transform().transform_point(0.0, 0.0);
+    Rect::from_ltwh(x, y, size.width, size.height)
 }
 
 /// How large `text` is where nothing bounds it.
@@ -163,7 +184,8 @@ pub(super) fn harness_paragraph_clips_only_what_leaves_its_box() {
 }
 
 /// The blanks a line ends with stand past the box it is wrapped in. They show where a span has a
-/// background or the text is selected, and a paragraph that clips keeps both in its box.
+/// background or the text is selected, and a paragraph that clips keeps both in its box. The caret
+/// and the handle behind such blanks stand where the highlight ends.
 pub(super) fn harness_paragraph_clips_the_blanks_that_show() {
     let word = natural(&TextSpan::new("word"));
     let most = Size::new(word.width + 1.0, 200.0);
@@ -180,6 +202,8 @@ pub(super) fn harness_paragraph_clips_the_blanks_that_show() {
                 RenderParagraph::new(text(fill), TextDirection::Ltr).with_overflow(overflow);
             let _ = paragraph.set_selection_color(Color::BLUE);
             let _ = paragraph.set_selection(Some(0..10));
+            let link = LayerLink::new();
+            let _ = paragraph.set_selection_handles(None, Some(link));
             let run = shown(paragraph, most);
             let clipped = overflow == TextOverflow::Clip;
             assert_eq!(
@@ -202,6 +226,15 @@ pub(super) fn harness_paragraph_clips_the_blanks_that_show() {
                 highlight > width + 1.0,
                 !clipped,
                 "{overflow:?}, a background {fill:?}: the highlight ends at {highlight}, the box at {width}"
+            );
+            let size = run.box_geometry(run.id("text"));
+            let behind = TextPosition::upstream(10);
+            let caret = of_paragraph(&run, |paragraph| paragraph.shown_caret(behind, size));
+            assert!(near(caret.left(), highlight), "{overflow:?}: {caret:?}");
+            let handle = leader_of(&run, link).left();
+            assert!(
+                near(handle, highlight),
+                "{overflow:?}: the handle at {handle}"
             );
         }
     }
@@ -540,12 +573,9 @@ pub(super) fn harness_paragraph_shows_its_carets_in_its_box() {
             near(caret.height(), height),
             "behind {end} bytes: {caret:?}"
         );
-        let tree = run.layer_tree().expect("the paragraph is painted");
-        let leader = tree.iter().find_map(|(_, node)| match node.layer() {
-            Layer::Leader(leader) if leader.link() == links[1] => Some(leader.size()),
-            _ => None,
-        });
-        assert_eq!(leader, Some(caret.size()), "behind {end} bytes");
+        let leader = leader_of(&run, links[1]);
+        assert_eq!((leader.left(), leader.top()), (caret.left(), caret.top()));
+        assert_eq!(leader.size(), caret.size(), "behind {end} bytes");
     }
     let run = run("alpha beta".len(), line);
     let size = run.box_geometry(run.id("text"));

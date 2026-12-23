@@ -396,15 +396,19 @@ impl SelectionModel {
             let model = Rc::downgrade(self);
             // The handles follow a move by themselves; only a new line
             // height or run direction changes how they look. The toolbar is
-            // placed against the overlay, so a move of the end (its
-            // transform) places it again; a change of the clips alone, a
-            // window resize among them, does not.
+            // placed against the overlay and what the text shows of the
+            // selection, so a move of the end (its transform) and one of
+            // that part place it again; a change of the clips around the
+            // text alone, a window resize among them, does not.
             let geometry = watch.geometry();
             let built = Cell::new((
                 geometry.map(|geometry| geometry.size),
                 self.end_run_direction(side),
             ));
-            let stands = Cell::new(geometry.and_then(|geometry| geometry.transform));
+            let stands = Cell::new((
+                geometry.and_then(|geometry| geometry.transform),
+                self.shown_end_line(side),
+            ));
             let listening = watch.listen(Rc::new(move || {
                 let Some(model) = Weak::upgrade(&model) else {
                     return;
@@ -420,7 +424,10 @@ impl SelectionModel {
                     model.end_run_direction(side),
                 );
                 let changed = built.replace(now) != now;
-                let at = geometry.and_then(|geometry| geometry.transform);
+                let at = (
+                    geometry.and_then(|geometry| geometry.transform),
+                    model.shown_end_line(side),
+                );
                 let moved = stands.replace(at) != at;
                 if model.handles.shown.get()
                     && (changed || (moved && model.handles.menu.toolbar_shown()))

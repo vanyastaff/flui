@@ -24,8 +24,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::Offset;
+use flui_foundation::{RenderId, ValueNotifier};
 use flui_interaction::focus::FocusNode;
 use flui_painting::typography::TextStyle;
 use flui_platform::EventTime;
@@ -45,8 +45,9 @@ use flui_testing::scenario::{Find, TestWindow, Tester, WindowSpec, find};
 use flui_view::prelude::{Signal, SignalWriteExt};
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
-    Actions, CallbackAction, Column, ContextMenuArea, DefaultSelectionControls, Focus,
-    GestureCommand, Intent, Row, SelectionArea, ShowContextMenuIntent, SizedBox, Text, WidgetsApp,
+    Actions, CallbackAction, Column, ContextMenuArea, DefaultSelectionControls, Expanded, Focus,
+    GestureCommand, Intent, Row, SelectionArea, ShowContextMenuIntent, SizedBox, Text,
+    ValueListenableBuilder, WidgetsApp,
 };
 
 use crate::common::paragraphs::{Shown, paragraphs};
@@ -484,27 +485,42 @@ pub(crate) fn an_area_s_long_press_shows_its_toolbar() {
 }
 
 /// The toolbar of a selection that runs past the box which clips its text is centred over what the
-/// box shows of it.
+/// box shows of it, and stays so when a neighbour gives the text a wider box.
 pub(crate) fn an_area_s_toolbar_stands_over_the_shown_part_of_a_clipped_selection() {
     use flui_painting::typography::TextOverflow;
 
-    let word = "alphabetagammadeltaepsilon";
+    let word = "alphabetagammadeltaepsilonzetaeta";
     assert!(
-        width_of(word) > 180.0,
+        width_of(word) > 220.0,
         "premise: the word runs far past the box"
     );
+    let (taken, rebuild) = (
+        Rc::new(Cell::new(150.0)),
+        Rc::new(ValueNotifier::new(0_u32)),
+    );
+    let (width, changed) = (Rc::clone(&taken), Rc::clone(&rebuild));
     let mut scene = Scene::with(|_words| {
         let text = Text::new(word)
             .style(style())
             .wrap(false)
             .overflow(TextOverflow::Clip);
-        let clipped = SizedBox::new(100.0, 20.0).child(text);
-        SelectionArea::new(Row::new((SizedBox::new(150.0, 20.0), clipped)))
+        let neighbour = ValueListenableBuilder::new(changed, move |_ctx, _count, _child| {
+            SizedBox::new(width.get(), 20.0).boxed()
+        });
+        let row = (SizedBox::new(150.0, 20.0), Expanded::new(text), neighbour);
+        SelectionArea::new(Row::new(row))
     });
     let at = scene.along(20.0);
     scene.long_press(at);
-    let middle = scene.t.rect(&find::role(WireRole::Toolbar)).center().x;
-    assert!((middle - 200.0).abs() < 1.0, "centred at {middle}");
+    let stands_at = |scene: &mut Scene, expected: f64| {
+        let middle = scene.t.rect(&find::role(WireRole::Toolbar)).center().x;
+        assert!((middle - expected).abs() < 1.0, "centred at {middle}");
+    };
+    stands_at(&mut scene, 200.0);
+    taken.set(50.0);
+    rebuild.notify();
+    scene.settle();
+    stands_at(&mut scene, 250.0);
     scene.t.finish();
 }
 

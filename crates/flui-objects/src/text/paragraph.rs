@@ -275,9 +275,9 @@ impl RenderParagraph {
     /// sits on the line after it (downstream) and the end on the line it
     /// ends (upstream), so an end at a soft wrap stays with its glyphs.
     ///
-    /// Under a `clip` each stands where [`shown_caret`](Self::shown_caret) has it; the
-    /// clip around the leaders hides the handle of one the box does not show.
-    fn paint_handle_leaders(&self, ctx: &mut PaintContext<'_, Leaf>, clip: Option<Rect>) {
+    /// Each stands where [`shown_caret`](Self::shown_caret) has it; the clip around the leaders of a
+    /// paragraph that clips its text hides the handle of one the box does not show.
+    fn paint_handle_leaders(&self, ctx: &mut PaintContext<'_, Leaf>) {
         let Some(range) = self.selection.as_ref() else {
             return;
         };
@@ -293,11 +293,12 @@ impl RenderParagraph {
             (self.end_handle, TextPosition::upstream(floor(range.end))),
         ];
         let lines = self.painter.line_metrics();
+        let within = self.keeps_within(ctx.size());
         for (link, position) in ends {
             let Some(link) = link else {
                 continue;
             };
-            let caret = self.caret_on(&lines, position, clip);
+            let caret = self.caret_on(&lines, position, within);
             ctx.with_transform(
                 PaintTransform::at_rest(Matrix4::translation(caret.left(), caret.top(), 0.0)),
                 |ctx| {
@@ -327,9 +328,8 @@ impl RenderParagraph {
         }
         let paint = Paint::fill(self.selection_color);
         let mut drawn: smallvec::SmallVec<[Rect; 8]> = smallvec::SmallVec::new();
-        // The blanks a line ends with stand past the box of a text that is clipped to it.
-        let within = (self.painter.overflow() != TextOverflow::Visible)
-            .then(|| Rect::from_origin_size(Point::ZERO, ctx.size()));
+        // The blanks a line ends with stand past it.
+        let within = self.keeps_within(ctx.size());
         for text_box in self.painter.boxes_for_selection(start, end) {
             let rect = within.map_or(Some(text_box.rect), |within| {
                 text_box.rect.intersect(&within)
@@ -688,7 +688,7 @@ impl RenderParagraph {
     /// The caret of `position` as a paragraph laid out at `size` shows it, in its own
     /// coordinates: a rectangle of no width, as high as its line.
     ///
-    /// Where the paragraph clips its text the caret is as high as what the box shows of the line.
+    /// With an overflow other than `Visible` the caret is as high as what the box shows of the line.
     /// Past a side of the box it stands at that side while the box shows some of the character it
     /// is beside: the one before it where it is upstream, the one after it where it is downstream
     /// or starts the line. Behind white space that ends the line that is the last character before
@@ -701,11 +701,15 @@ impl RenderParagraph {
     /// Before layout, as [`TextPainter::offset_for_caret`].
     #[must_use]
     pub fn shown_caret(&self, position: TextPosition, size: Size) -> Rect {
-        self.caret_on(&self.painter.line_metrics(), position, self.clip(size))
+        self.caret_on(
+            &self.painter.line_metrics(),
+            position,
+            self.keeps_within(size),
+        )
     }
 
     /// The caret of `position`, on one of `lines`, as [`shown_caret`](Self::shown_caret) answers
-    /// it under `clip`.
+    /// it in a paragraph that keeps `within` a box.
     fn caret_on(&self, lines: &[LineMetrics], position: TextPosition, clip: Option<Rect>) -> Rect {
         let caret = self.painter.offset_for_caret(position);
         let Some(line) = line_of(lines, position) else {
@@ -789,12 +793,18 @@ impl RenderParagraph {
         self.painter.position_for_offset(at)
     }
 
+    /// The box of `size` this paragraph is laid out in, where it is to show nothing past it: the
+    /// marks of a selection stay inside, and what overflows it is clipped ([`clip`](Self::clip)).
+    fn keeps_within(&self, size: Size) -> Option<Rect> {
+        (self.painter.overflow() != TextOverflow::Visible)
+            .then(|| Rect::from_origin_size(Point::ZERO, size))
+    }
+
     /// The box of `size` this paragraph is laid out in, where it clips the text:
     /// some of it stands outside and is not to be seen there.
     fn clip(&self, size: Size) -> Option<Rect> {
-        let clips =
-            self.painter.overflow() != TextOverflow::Visible && self.painter.overflows(size);
-        clips.then(|| Rect::from_origin_size(Point::ZERO, size))
+        self.keeps_within(size)
+            .filter(|_| self.painter.overflows(size))
     }
 
     /// The glyphs a paragraph laid out at `size` shows.
@@ -1083,9 +1093,9 @@ impl RenderBox for RenderParagraph {
         }
         match clip.filter(|_| self.publishes_handles()) {
             Some(rect) => ctx.with_clip_rect(rect, Clip::HardEdge, |ctx| {
-                self.paint_handle_leaders(ctx, clip);
+                self.paint_handle_leaders(ctx);
             }),
-            None => self.paint_handle_leaders(ctx, clip),
+            None => self.paint_handle_leaders(ctx),
         }
         // The ring follows each line of the focused link, just outside its
         // glyphs, so it covers none of them.
