@@ -127,6 +127,28 @@ fn window_screenshot_answers_through_the_runtime() {
     let err = reply.try_take().expect("answered").expect_err("zero area");
     assert_eq!(err.code, ErrorCode::InvalidArgument);
 
+    // A region past the window's edge is captured as far as the window goes, and the answer says
+    // which part that is; one outside the window has no part.
+    let ask = |region: LogicalRect| {
+        let mut params = ScreenshotParams::new(agent.id());
+        params.region = Some(region);
+        let mut reply = lease
+            .call::<method::WindowScreenshot>(params)
+            .expect("call queued");
+        let _ = runtime.drain_commands();
+        reply.try_take().expect("answered").map_err(Box::new)
+    };
+    let shot = ask(LogicalRect::new(-5.0, -5.0, 15.0, 10.0)).expect("part of the window");
+    assert_eq!(shot.region, Some(LogicalRect::new(0.0, 0.0, 10.0, 5.0)));
+    for outside in [
+        LogicalRect::new(1.0e6, 0.0, 10.0, 10.0),
+        LogicalRect::new(0.0, -20.0, 10.0, 20.0),
+    ] {
+        let err = ask(outside).expect_err("no part of the window");
+        assert_eq!(err.code, ErrorCode::InvalidArgument, "{outside:?}");
+        assert!(err.message.contains("outside the window"), "{err:?}");
+    }
+
     // Refusal mapping: NoImage/DeviceLost -> Gone, TimedOut -> Timeout, Busy -> Busy.
     for (refusal, expected_code) in [
         (WindowSnapshotRefusal::NoImage, ErrorCode::Gone),

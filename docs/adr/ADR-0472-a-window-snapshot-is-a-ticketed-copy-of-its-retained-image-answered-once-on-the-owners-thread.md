@@ -140,9 +140,10 @@ device without waiting.
 
 ### §4. The protocol
 
-`window.screenshot` sends a request with its region converted from logical to device pixels at
-the window's scale, rounded out; a region of zero area after that answers `invalid_argument`
-before anything is sent. The runtime encodes the pixels as 8-bit sRGB, clipping each
+`window.screenshot` sends a request with the part of its region inside the window, converted from
+logical to device pixels at the window's scale and rounded out, and the answer names that part. A
+region of zero area, or with no part in the window, answers `invalid_argument` before anything
+is sent. The runtime encodes the pixels as 8-bit sRGB, clipping each
 extended channel as ADR-0470 does for a narrow target, and answers with
 `CaptureSource::Presented`, whose doc becomes "the working image of the last presented frame".
 A connection sends the pixels as they are, `width` times `height` times 4 bytes in the frame

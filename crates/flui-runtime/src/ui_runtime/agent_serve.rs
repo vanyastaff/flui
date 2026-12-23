@@ -26,21 +26,22 @@ use flui_foundation::panic::catch;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use flui_foundation::geometry::{DeviceRect, Size};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{DebugOverlays, PresentationId};
 use flui_protocol::method::{self, Method, MethodEffect, WindowMethod};
 use flui_protocol::{
     act::ActOutcome, act::ActParams, act::ActionRequest, act::ActionabilityParams,
     clock::ClockParams, clock::ClockState, error::ErrorObject, events::AnnouncementJournal,
-    events::AnnouncementsParams, geometry::LogicalInsets, geometry::LogicalSize,
-    input::InputParams, input::InputPath, input::Journal, input::JournalParams, input::Released,
-    inspect::InspectParams, inspect::InspectReading, locator::LocateParams, locator::Locator,
-    locator::Matches, locator::Target, log::LogJournal, log::LogParams, overlay::BuildState,
-    overlay::BuildStatusParams, overlay::DebugOverlaysParams, session::ClientRole, session::Empty,
-    session::Placement, session::WindowHolds, session::WindowParams, tree::ReadParams, tree::Tree,
-    tree::WindowId, wait::Condition, wait::FramesParams, wait::SettledParams, wait::WaitOutcome,
-    wait::WaitParams, window::CaptureSource, window::Pixels, window::Screenshot,
-    window::ScreenshotParams,
+    events::AnnouncementsParams, geometry::LogicalInsets, geometry::LogicalRect,
+    geometry::LogicalSize, input::InputParams, input::InputPath, input::Journal,
+    input::JournalParams, input::Released, inspect::InspectParams, inspect::InspectReading,
+    locator::LocateParams, locator::Locator, locator::Matches, locator::Target, log::LogJournal,
+    log::LogParams, overlay::BuildState, overlay::BuildStatusParams, overlay::DebugOverlaysParams,
+    session::ClientRole, session::Empty, session::Placement, session::WindowHolds,
+    session::WindowParams, tree::ReadParams, tree::Tree, tree::WindowId, wait::Condition,
+    wait::FramesParams, wait::SettledParams, wait::WaitOutcome, wait::WaitParams,
+    window::CaptureSource, window::Pixels, window::Screenshot, window::ScreenshotParams,
 };
 use flui_view::__runtime::{LeaseId, Reply, WindowCall};
 
@@ -579,23 +580,19 @@ impl Serve for method::WindowScreenshot {
         };
         let media = ctx.state.media_query.snapshot();
         let scale = media.device_pixel_ratio;
-        let device_region = match params.region {
-            Some(logical) => match logical_to_device_region(logical, scale) {
-                Some(rect) => Some(rect),
-                None => {
-                    return Answer::Now(Err(AgentError::InvalidArgument {
-                        reason: "screenshot region has zero area or non-finite bounds",
-                    }));
-                }
-            },
-            None => None,
+        let captured = params
+            .region
+            .map(|asked| captured_region(asked, media.size, scale))
+            .transpose();
+        let (region, device_region) = match captured {
+            Ok(captured) => captured.unzip(),
+            Err(refused) => return Answer::Now(Err(refused)),
         };
         let address = flui_foundation::PresentationAddress {
             ui_runtime_id: ctx.runtime.id(),
             presentation_id: ctx.state.id(),
         };
         let reply = ctx.park();
-        let requested_region = params.region;
         handler(
             address,
             device_region,
@@ -612,7 +609,7 @@ impl Serve for method::WindowScreenshot {
                                     Pixels::rgba8(srgb_bytes),
                                 )
                                 .frame(Some(pixels.frame_epoch))
-                                .region(requested_region);
+                                .region(region);
                                 Ok(screenshot)
                             }
                             None => Err(AgentError::SnapshotGone {
@@ -654,6 +651,32 @@ impl Serve for method::WindowScreenshot {
     }
 }
 
+/// The part of `asked` inside a window of `size` logical pixels, and the device pixels it covers
+/// at `scale`: a capture says which region it holds, so a pixel of one that reached past the
+/// window's edge is still found in the window.
+fn captured_region(
+    asked: LogicalRect,
+    size: Size,
+    scale: f64,
+) -> Result<(LogicalRect, DeviceRect), AgentError> {
+    if logical_to_device_region(asked, scale).is_none() {
+        return Err(AgentError::InvalidArgument {
+            reason: "screenshot region has zero area or non-finite bounds",
+        });
+    }
+    let (left, top) = (asked.x.max(0.0), asked.y.max(0.0));
+    let part = LogicalRect::new(
+        left,
+        top,
+        (asked.x + asked.width).min(size.width) - left,
+        (asked.y + asked.height).min(size.height) - top,
+    );
+    let device = logical_to_device_region(part, scale).ok_or(AgentError::InvalidArgument {
+        reason: "screenshot region lies outside the window",
+    })?;
+    Ok((part, device))
+}
+
 /// Converts a logical screenshot region to device pixels at `scale`, rounded
 /// out (`floor` for origin, `ceil` for far edge), returning `None` for
 /// non-finite or zero-area regions (ADR-0472 §4).
@@ -661,10 +684,7 @@ impl Serve for method::WindowScreenshot {
     clippy::cast_possible_truncation,
     reason = "finite device coordinates clamped into i32 range"
 )]
-fn logical_to_device_region(
-    logical: flui_protocol::geometry::LogicalRect,
-    scale: f64,
-) -> Option<flui_foundation::geometry::DeviceRect> {
+fn logical_to_device_region(logical: LogicalRect, scale: f64) -> Option<DeviceRect> {
     if !scale.is_finite()
         || scale <= 0.0
         || !logical.x.is_finite()
@@ -697,7 +717,7 @@ fn logical_to_device_region(
     if width <= 0 || height <= 0 {
         return None;
     }
-    Some(flui_foundation::geometry::DeviceRect::from_min_max(
+    Some(DeviceRect::from_min_max(
         flui_foundation::geometry::Point::new(min_x, min_y),
         flui_foundation::geometry::Point::new(max_x, max_y),
     ))

@@ -135,7 +135,8 @@ pub struct Screenshot {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub frame: Option<u64>,
-    /// The region captured, when not the whole surface.
+    /// The region captured, when not the whole surface: the part of the one asked for that is
+    /// inside the window.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")

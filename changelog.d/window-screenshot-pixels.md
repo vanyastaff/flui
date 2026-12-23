@@ -17,6 +17,8 @@
 - **`flui-runtime`**: the agent's answer to `window.screenshot` announced its pixels and never sent
   them. They now follow the answer on a pipe, a socket and a web page alike, as rows of RGBA
   (`image/x-rgba8`): the app writes no image format, so no app carries an encoder.
+- **`flui-runtime`**: `window.screenshot` of a region that reaches past the window names the part it
+  captured, and one with no part in the window is refused as `invalid_argument`.
 - **`flui-app`**: on Windows an app wrote at most 512 bytes to its driver each millisecond. It now
   writes while the driver reads.
 
