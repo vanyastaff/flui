@@ -1,6 +1,8 @@
 //! The page transport's conversation on the test's own thread, as on a page: the test is the
 //! page's event loop, which polls a connection's task when its waker was woken and pumps the
-//! window's owner, and the script's end records what reached its `onLine`.
+//! window's owner, and the script's end records what reached its `onLine`. A conversation's
+//! clock moves only when its test advances it, so no session deadline passes while the runner
+//! stalls.
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -12,6 +14,7 @@ use std::task::{Context, Waker};
 use std::time::Duration;
 
 use flui_foundation::testing::CountingWaker;
+use flui_foundation::{ManualClock, MonotonicClock};
 use flui_protocol::framing::{BlobId, Frame, MAX_PAYLOAD};
 use flui_protocol::session::{AppDescription, Epoch, RunTag};
 use flui_protocol::version::PROTOCOL_VERSION;
@@ -84,31 +87,38 @@ impl Peer for Rc<Script> {
     }
 }
 
-/// A connection: its conversation, the script's end, and the task the page's executor runs.
+/// A connection: its conversation, the script's end, the task the page's executor runs, and
+/// the conversation's clock.
 struct Connection {
     conversation: Rc<Conversation>,
     script: Rc<Script>,
     task: Option<Pin<Box<dyn Future<Output = ()>>>>,
     wakes: Arc<CountingWaker>,
+    clock: ManualClock,
 }
 
 impl Connection {
+    /// A connection `service` accepts, whose task has run once, as a spawned task does.
     fn accept(service: &Service) -> Self {
-        let session = service
-            .accept(Instant::now())
+        let mut connection = Self::unpolled(service, Script::default());
+        connection.poll();
+        connection
+    }
+
+    /// A connection `service` accepts, with `script` as the script's end, before its task runs.
+    fn unpolled(service: &Service, script: Script) -> Self {
+        let clock = ManualClock::new();
+        let conversation = Conversation::accept(service, Rc::new(clock.clone()))
             .expect("the service takes a conversation");
-        let conversation = Conversation::new(session);
-        let script = Rc::new(Script::default());
+        let script = Rc::new(script);
         let task = Box::pin(converse(Rc::clone(&conversation), Rc::clone(&script)));
-        let mut connection = Self {
+        Self {
             conversation,
             script,
             task: Some(task),
             wakes: CountingWaker::new().shared(),
-        };
-        // A spawned task runs once.
-        connection.poll();
-        connection
+            clock,
+        }
     }
 
     /// Poll the task as the executor does; whether it has finished.
@@ -315,28 +325,14 @@ fn a_page_conversation_ends_when_its_script_stops_listening_or_no_timer_keeps_it
     );
     assert_eq!(gone.load(Ordering::SeqCst), 1, "the driver went with it");
 
-    let untimed = {
-        let session = service
-            .accept(Instant::now())
-            .expect("the service takes a conversation");
-        let conversation = Conversation::new(session);
-        let script = Rc::new(Script::default());
-        script.no_timer.set(true);
-        let mut connection = Connection {
-            task: Some(Box::pin(converse(
-                Rc::clone(&conversation),
-                Rc::clone(&script),
-            ))),
-            conversation,
-            script,
-            wakes: CountingWaker::new().shared(),
-        };
-        assert!(
-            connection.poll(),
-            "a deadline no timer keeps ends it at once"
-        );
-        connection
-    };
+    let mut untimed = Connection::unpolled(
+        &service,
+        Script {
+            no_timer: Cell::new(true),
+            ..Script::default()
+        },
+    );
+    assert!(untimed.poll(), "a deadline no timer keeps ends it at once");
     assert!(untimed.script.ended.get());
     assert!(
         untimed.script.lines.borrow().is_empty(),
@@ -346,25 +342,52 @@ fn a_page_conversation_ends_when_its_script_stops_listening_or_no_timer_keeps_it
 }
 
 /// The session's deadline is kept through the page's timer: a conversation that never says
-/// hello is asked to wake at its handshake's end, and closes without a word once woken there.
+/// hello is asked to wake at its handshake's end, stays open when woken before it, and closes
+/// without a word once woken there.
 #[test]
 fn a_page_conversation_keeps_its_session_deadline_through_the_timer() {
+    const HANDSHAKE: Duration = Duration::from_millis(20);
     let (service, gone) = service(Limits {
-        handshake_timeout: Duration::from_millis(20),
+        handshake_timeout: HANDSHAKE,
         ..Limits::default()
     });
     let mut connection = Connection::accept(&service);
+    // The clock has not moved since it stamped the accept.
+    let accepted = connection.clock.now();
     let deadline = connection
         .script
         .deadline
         .get()
         .expect("the handshake's deadline is kept");
+    assert_eq!(
+        deadline,
+        accepted + HANDSHAKE,
+        "the timer is asked for the handshake's end"
+    );
     assert!(!connection.poll(), "it waits for the hello");
 
-    let left = deadline.saturating_duration_since(Instant::now());
-    std::thread::sleep(left + Duration::from_millis(5));
-    // What the timer does when the deadline passes.
+    connection
+        .clock
+        .advance(HANDSHAKE - Duration::from_millis(1));
     connection.conversation.wake();
+    assert!(
+        !connection.poll(),
+        "a wake before the deadline ends nothing"
+    );
+    assert_eq!(
+        connection.script.deadline.get(),
+        Some(deadline),
+        "the timer is asked for the same end again"
+    );
+
+    connection.clock.advance(Duration::from_millis(1));
+    // What the timer does when the deadline passes.
+    let woken = connection.wakes.count();
+    connection.conversation.wake();
+    assert!(
+        connection.wakes.count() > woken,
+        "the timer's wake reaches the task"
+    );
     assert!(connection.poll(), "the handshake timed out");
     assert!(connection.script.ended.get());
     assert!(

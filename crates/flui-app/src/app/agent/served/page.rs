@@ -16,8 +16,9 @@ use std::future::poll_fn;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
 
+use flui_foundation::MonotonicClock;
 use flui_protocol::framing::Frame;
-use flui_runtime::agent::{Session, Status};
+use flui_runtime::agent::{Refused, Service, Session, Status};
 use web_time::Instant;
 
 /// The script's end of a connection, as the conversation writes to it: the page line and the
@@ -30,15 +31,20 @@ pub(super) trait Peer {
     /// End the connection from the application's side.
     fn close(&self);
 
-    /// Poll the conversation again once `deadline` passes, in place of an earlier one; `None`
-    /// drops the earlier one. `false` when no timer could be set.
+    /// Poll the conversation again once `deadline`, on the conversation's clock, passes, in
+    /// place of an earlier one; `None` drops the earlier one. `false` when no timer could be
+    /// set.
     fn wake_at(&self, deadline: Option<Instant>) -> bool;
 }
 
-/// One connection's conversation: its session, and the waker of the task that drives it.
+/// One connection's conversation: its session, the clock it reads, and the waker of the task
+/// that drives it.
 pub(super) struct Conversation {
     /// `None` once the conversation ended.
     session: RefCell<Option<Session>>,
+    /// The clock the session's accept was stamped on: every instant handed to the session, and
+    /// so every deadline it asks for, is on its timeline.
+    clock: Rc<dyn MonotonicClock>,
     /// The driving task's waker, as of its last poll.
     waker: RefCell<Option<Waker>>,
     /// A line arrived while the session was running code that sent it: the conversation is
@@ -47,17 +53,27 @@ pub(super) struct Conversation {
 }
 
 impl Conversation {
-    pub(super) fn new(session: Session) -> Rc<Self> {
-        Rc::new(Self {
+    /// The conversation of a connection `service` accepts now, as `clock` tells the time.
+    ///
+    /// # Errors
+    ///
+    /// What [`Service::accept`] refuses; the transport closes the connection unread.
+    pub(super) fn accept(
+        service: &Service,
+        clock: Rc<dyn MonotonicClock>,
+    ) -> Result<Rc<Self>, Refused> {
+        let session = service.accept(clock.now())?;
+        Ok(Rc::new(Self {
             session: RefCell::new(Some(session)),
+            clock,
             waker: RefCell::new(None),
             broken: Cell::new(false),
-        })
+        }))
     }
 
     /// The script sent `line`.
     pub(super) fn receive(&self, line: &str) {
-        let now = Instant::now();
+        let now = self.clock.now();
         match self.session.try_borrow_mut() {
             Ok(mut session) => {
                 if let Some(session) = session.as_mut() {
@@ -100,6 +116,7 @@ impl Conversation {
         // dropped with nothing borrowed.
         let replaced = self.waker.replace(Some(waker.clone()));
         drop(replaced);
+        let now = self.clock.now();
         let mut slot = self.session.borrow_mut();
         let Some(session) = slot.as_mut() else {
             return Turn::Ended;
@@ -107,7 +124,7 @@ impl Conversation {
         if self.broken.replace(false) {
             session.peer_closed();
         }
-        session.poll(Instant::now(), waker);
+        session.poll(now, waker);
         let frames: Vec<Frame> = std::iter::from_fn(|| session.transmit()).collect();
         if session.status() == Status::Closed {
             Turn::Closing { frames }
