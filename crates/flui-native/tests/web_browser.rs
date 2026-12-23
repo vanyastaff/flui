@@ -48,6 +48,9 @@ mod http;
 #[path = "web_browser/accessibility.rs"]
 mod accessibility;
 
+#[path = "web_browser/text_scale.rs"]
+mod text_scale;
+
 #[wasm_bindgen(inline_js = r#"
 function canvas() { return document.getElementById('flui-canvas'); }
 // A canvas the window makes is in a root of the window's own, which goes with

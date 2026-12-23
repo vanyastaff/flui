@@ -2,7 +2,7 @@
 //! platform layer's one doubling schedule ([`flui_platform::Backoff`]),
 //! counted, so a failure that never heals costs a bounded number of attempts
 //! and never a poll. The Windows source, the Linux settings watch and the
-//! AppKit and Android sources (`read`) retry on it.
+//! AppKit, Android and Web sources (`read`) take it.
 
 use std::time::Duration;
 
