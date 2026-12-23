@@ -962,8 +962,7 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   `perf_observers_under_a_spinner_report_nothing_while_nothing_moves`: a few hundred leaders
   leave a frame's scene work as it is over plain rows, and each live watch is read after
   every applied scene, so the frame's instructions grow with the observers
-  ([gaps.md](../../../gaps.md), "A composited-layer update reads every observer's leader
-  again").
+  ([gaps.md](../../../gaps.md), "Every applied scene reads every observer's leader again").
 - **Layout after build for a roster edit (W9).** The tree's snapshot is replaced in
   `update`, in the build that follows an edit. That no layout of the sliver can run between
   the edit and that build with rows built from the newer roster was argued from the frame

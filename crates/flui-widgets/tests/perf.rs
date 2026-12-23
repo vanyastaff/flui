@@ -2123,8 +2123,8 @@ const OBSERVED_ROWS: [usize; 2] = [100, 300];
 /// after each applied scene, whether or not a layer above the leader changed: a
 /// steady frame asks the heap for nothing, as over plain rows, but its
 /// instructions grow with the observers. Each count is held in its file, and the
-/// entry "A composited-layer update reads every observer's leader again" of
-/// `docs/gaps.md` records it. Once that update costs nothing per leader, both
+/// entry "Every applied scene reads every observer's leader again" of
+/// `docs/gaps.md` records it. Once that scene costs nothing per leader, both
 /// windows are held by `hold_scaling`.
 #[test]
 fn perf_observers_under_a_spinner_report_nothing_while_nothing_moves() {
