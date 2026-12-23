@@ -38,8 +38,8 @@ pub use adb::{Responder, ScriptedAdb};
 #[cfg(target_os = "macos")]
 pub use simulator_recording::record_simulator_windows;
 pub use simulator_recording::{
-    RECORD_MAX_DEPTH, RECORD_MAX_NODES, RecordedDevice, RecordedElement, RecordedWindows,
-    SimulatorRecording, wait_for_committed_window,
+    RECORD_MAX_DEPTH, RECORD_MAX_NODES, RecordSource, RecordedDevice, RecordedElement,
+    RecordedWindows, SimulatorRecording, record_tree, wait_for_committed_window,
 };
 pub use simulator_screen::ScriptedSimulatorScreen;
 pub use xcrun::{ScriptedXcrun, host_xcrun_with, simulator_lock_in};

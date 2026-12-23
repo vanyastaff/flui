@@ -331,10 +331,11 @@ fn titled_windows(title: &str) -> Result<Vec<CFRetained<AXUIElement>>> {
     Ok(found)
 }
 
-/// Every window on screen titled `title`, recorded from the window element down, each attribute
-/// the read asks (`ScreenSource::element`'s, and `AXDocument`) asked as the read asks it, within
-/// `testing::RECORD_MAX_NODES` elements and `testing::RECORD_MAX_DEPTH` levels each. A call that
-/// fails is recorded as the element's failure, and the recording goes on.
+/// Every window on screen titled `title`, recorded from the window element down by
+/// `testing::record_tree`, within `testing::RECORD_MAX_NODES` elements and
+/// `testing::RECORD_MAX_DEPTH` levels each, each attribute the read asks
+/// (`ScreenSource::element`'s, and `AXDocument`) asked as the read asks it. A call that fails is
+/// recorded as the element's failure, and the recording goes on.
 #[cfg(feature = "testing")]
 pub(crate) fn record_windows(title: &str) -> Result<Vec<crate::testing::RecordedElement>> {
     if !ax::trusted() {
@@ -343,20 +344,47 @@ pub(crate) fn record_windows(title: &str) -> Result<Vec<crate::testing::Recorded
     let mut read = ScreenRead::default();
     let mut recorded = Vec::new();
     for window in titled_windows(title)? {
-        let mut budget = crate::testing::RECORD_MAX_NODES;
         let window = TimedElement::new(window);
-        recorded.push(record_element(&mut read, &window, 0, &mut budget)?);
+        recorded.push(crate::testing::record_tree(
+            &mut read,
+            &window,
+            crate::testing::RECORD_MAX_NODES,
+        )?);
     }
     Ok(recorded)
 }
 
-/// `element`, `depth` levels down, and its children within what is left of `budget`.
+#[cfg(feature = "testing")]
+impl crate::testing::RecordSource for ScreenRead {
+    type Element = TimedElement;
+
+    fn read(
+        &mut self,
+        element: &TimedElement,
+        depth: usize,
+    ) -> Result<crate::testing::RecordedElement> {
+        record_element(self, element, depth)
+    }
+
+    fn child_at(
+        &mut self,
+        parent: &TimedElement,
+        index: usize,
+    ) -> std::result::Result<Option<TimedElement>, ProviderError> {
+        self.child(parent, index)
+    }
+
+    fn refusal(&mut self) -> Option<Error> {
+        (!ax::trusted()).then(untrusted)
+    }
+}
+
+/// `element`'s attributes, `depth` levels down, its children left out.
 #[cfg(feature = "testing")]
 fn record_element(
     read: &mut ScreenRead,
     element: &TimedElement,
     depth: usize,
-    budget: &mut usize,
 ) -> Result<crate::testing::RecordedElement> {
     let mut failures: Vec<String> = Vec::new();
     let mut fail = |name: &str, error: ProviderError| {
@@ -418,33 +446,5 @@ fn record_element(
         children: Vec::new(),
     };
     recorded.failures = failures;
-    loop {
-        let index = recorded.child_count;
-        let child = match read.child(element, index) {
-            Ok(Some(child)) => child,
-            Ok(None) => break,
-            // Recorded with its kind, a list gone included, so a replay cuts it the same way.
-            Err(error) => {
-                if !ax::trusted() {
-                    return Err(untrusted());
-                }
-                recorded
-                    .failures
-                    .push(format!("AXChildren[{index}]: {error:?}"));
-                recorded.children_unread = true;
-                break;
-            }
-        };
-        recorded.child_count += 1;
-        // The recorder's own bound: the list is cut where it stopped, with no failure recorded.
-        if depth + 1 > crate::testing::RECORD_MAX_DEPTH || *budget == 0 {
-            recorded.children_unread = true;
-            break;
-        }
-        *budget -= 1;
-        recorded
-            .children
-            .push(record_element(read, &child, depth + 1, budget)?);
-    }
     Ok(recorded)
 }

@@ -11,7 +11,9 @@
 //! app's elements are framed outside DeviceHub's window, at the app's own points: the lane places
 //! an element only from its screen's frame. Simulator.app is not recorded here.
 
-use flui_driver::Error;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use flui_driver::lane::ios_simulator::accessibility::{
     self, HostScreen, PointFrame, ScreenElement, ScreenRequest, WindowIdentity,
 };
@@ -19,8 +21,15 @@ use flui_driver::lane::ios_simulator::roles::{self, ROLES, SCREEN_SUBROLE};
 use flui_driver::lane::ios_simulator::tree::{self, Placing, WindowTree};
 use flui_driver::lane::walk::ProviderError;
 use flui_driver::projection::{Projection, ProjectionDifference};
-use flui_driver::protocol::tree::{OUTLINE_TEXT_LIMIT, Tree};
-use flui_driver::testing::{RecordedElement, RecordedWindows, SimulatorRecording};
+use flui_driver::protocol::method::{self, Method as _};
+use flui_driver::protocol::tree::{OUTLINE_TEXT_LIMIT, Rect, Tree};
+use flui_driver::testing::{
+    RECORD_MAX_DEPTH, RecordSource, RecordedDevice, RecordedElement, RecordedWindows, Reply,
+    ScriptedAgent, SimulatorRecording, record_tree, wait_for_committed_window,
+};
+use flui_driver::{Driver, Error};
+use flui_foundation::sync::CrossThreadMutex;
+use serde_json::json;
 
 /// A recording, by its file under `tests/ios/`.
 struct Recorded {
@@ -316,6 +325,20 @@ fn each_recorded_screen_projects_to_the_apps_tree() {
             "{}: {:#?}",
             recorded.name,
             projection.differences()
+        );
+        // The outline leaves rectangles out: the root is the app's window in its own pixels,
+        // turned with the app where DeviceHub keeps the screen's group upright.
+        let device = |points: f64| (points * placing.scale).round() as u32;
+        assert_eq!(
+            projected.roots[0].rect,
+            Some(Rect {
+                x: 0,
+                y: 0,
+                width: device(placing.size.width),
+                height: device(placing.size.height),
+            }),
+            "{}",
+            recorded.name
         );
     }
 }
@@ -639,4 +662,122 @@ fn identity_texts_replay_as_far_as_the_identity_reads_them() {
             .map(|identifier| identifier.chars().count()),
         Some(OUTLINE_TEXT_LIMIT)
     );
+}
+
+/// An app that never commits a window: the wait asks it only while its deadline is ahead, and
+/// gives up at the deadline, not a poll past it. With a deadline of 210 ms and a poll of 100 ms,
+/// a wait that sleeps a whole poll past its last check would ask again at about 300 ms.
+#[test]
+fn the_wait_for_a_committed_window_keeps_to_its_deadline() {
+    let asked: Arc<CrossThreadMutex<Vec<Instant>>> = Arc::default();
+    let log = Arc::clone(&asked);
+    let agent = ScriptedAgent::start(
+        &[method::WindowList::NAME],
+        Box::new(move |_, _| {
+            log.lock().push(Instant::now());
+            Reply::Result(json!({ "windows": [] }))
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
+        .expect("the driver attaches");
+    let within = Duration::from_millis(210);
+    let slack = Duration::from_millis(60);
+    let started = Instant::now();
+    let waited = wait_for_committed_window(&mut driver, within);
+    let ended = started.elapsed();
+    assert!(matches!(waited, Err(Error::Timeout { .. })), "{waited:?}");
+    assert!(ended < within + slack, "gave up after {ended:?}");
+    let asked = asked.lock().clone();
+    assert_ne!(asked.len(), 0, "the app was asked at least once");
+    for at in asked {
+        assert!(
+            at.duration_since(started) < within,
+            "asked {:?} after it started",
+            at.duration_since(started)
+        );
+    }
+}
+
+/// A chain of `levels` elements below the root, each read with a frame and a failure, the
+/// deepest a recording holds; or a root with `levels` children, none below them.
+struct Synthetic {
+    levels: usize,
+    flat: bool,
+}
+
+impl RecordSource for Synthetic {
+    type Element = usize;
+
+    fn read(&mut self, _element: &usize, _depth: usize) -> flui_driver::Result<RecordedElement> {
+        let mut element = RecordedElement::default();
+        "AXGroup".clone_into(&mut element.role);
+        element.frame = Some([0.0, 0.0, 10.0, 10.0]);
+        element.failures = vec!["AXHelp: Timeout".to_owned()];
+        Ok(element)
+    }
+
+    fn child_at(&mut self, parent: &usize, index: usize) -> Result<Option<usize>, ProviderError> {
+        Ok(if self.flat {
+            (*parent == 0 && index < self.levels).then_some(index + 1)
+        } else {
+            (index == 0 && *parent < self.levels).then_some(parent + 1)
+        })
+    }
+
+    fn refusal(&mut self) -> Option<Error> {
+        None
+    }
+}
+
+/// The recorder charges the root against its budget too: a window of thirty children recorded
+/// within ten elements holds ten, the root among them, its list marked unread.
+#[test]
+fn a_recording_keeps_to_its_node_budget_root_included() {
+    let mut source = Synthetic {
+        levels: 30,
+        flat: true,
+    };
+    let window = record_tree(&mut source, &0, 10).expect("recorded");
+    assert_eq!(window.descendants().count(), 10);
+    assert!(window.children_unread);
+    let whole = record_tree(&mut source, &0, 31).expect("recorded");
+    assert_eq!(whole.descendants().count(), 31);
+    assert!(!whole.children_unread);
+}
+
+/// The recorder reads to `RECORD_MAX_DEPTH` and no deeper, and a recording of an element at
+/// that depth, with a frame and a failure, reads back: `serde_json` reads at most 128 nested
+/// containers.
+#[test]
+fn a_recording_to_the_depth_bound_reads_back() {
+    let mut source = Synthetic {
+        levels: RECORD_MAX_DEPTH + 10,
+        flat: false,
+    };
+    let window = record_tree(&mut source, &0, usize::MAX).expect("recorded");
+    let deepest = window
+        .descendants()
+        .max_by_key(|element| element.depth)
+        .expect("the chain");
+    assert_eq!(deepest.depth, RECORD_MAX_DEPTH);
+    assert!(deepest.children_unread);
+    let recording = SimulatorRecording {
+        host: "DeviceHub".to_owned(),
+        xcode: "Xcode 27.1".to_owned(),
+        device: RecordedDevice::new(
+            "E88EB9B1-F85B-461B-AFB8-96B6DBDA227D",
+            "iPhone Duo",
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-1",
+            "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo",
+            "Booted",
+        ),
+        shows: "a chain to the depth bound".to_owned(),
+        placement: None,
+        app: None,
+        windows: vec![window],
+    };
+    let written = serde_json::to_string_pretty(&recording).expect("written");
+    let read_back: SimulatorRecording = serde_json::from_str(&written).expect("read back");
+    assert_eq!(read_back, recording);
 }

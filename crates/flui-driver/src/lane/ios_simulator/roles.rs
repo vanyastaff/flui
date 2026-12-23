@@ -131,13 +131,13 @@ pub fn container_type(accesskit_role: &str) -> ContainerType {
     }
 }
 
-/// Whether a node of the AccessKit role `accesskit_role` is taken for one `accesskit_ios` serves
-/// as a text input (`AccessKitTextInputNode`, standing in for a UIKit text field): AccessKit's
-/// text input roles (`Node::is_text_input`) but a spin button, which is one only with text to
-/// edit, and an editable combo box, which FLUI does not publish. The adapter serves only an
-/// editable one so (`TextInputNode::is_needed_for`), but the wire's node carries no read-only
-/// flag, so a read-only node of these roles is taken for a text field too, where the adapter
-/// serves a plain element: its element fits no node (`docs/gaps.md`).
+/// Whether a node of the AccessKit role `accesskit_role` is one `accesskit_ios` serves as a text
+/// input (`AccessKitTextInputNode`, standing in for a UIKit text field) when it is editable:
+/// AccessKit's text input roles (`Node::is_text_input`) but a spin button, which is one only with
+/// text to edit, and an editable combo box, which FLUI does not publish
+/// (`TextInputNode::is_needed_for`). A read-only one is served by its trait or container type
+/// instead ([`read_only_role`]); the wire's node carries no read-only flag, so the match takes
+/// either form for a node of these roles.
 #[must_use]
 pub fn is_text_input(accesskit_role: &str) -> bool {
     matches!(
@@ -160,11 +160,11 @@ pub fn is_text_input(accesskit_role: &str) -> bool {
 
 /// The `AXRole` and `AXSubrole` the bridge serves for a node of the AccessKit role
 /// `accesskit_role`, `toggled` when it has a toggled state, as DeviceHub served each row of
-/// [`ROLES`] (Xcode 27.1, iOS 27.1, `tests/ios/`): a toggle as [`ax_role`] gives it; a text
-/// input role ([`is_text_input`], read-only or not, which the wire's node does not say) as a text
-/// field, of the secure subrole for a password and the search subrole for a search; a role trait
-/// as [`ax_role`] gives it; with none, a data table as a grid, any other container type as a
-/// group, and the rest as a generic element.
+/// [`ROLES`] (Xcode 27.1, iOS 27.1, `tests/ios/`): a toggle as [`ax_role`] gives it; an editable
+/// text input ([`is_text_input`]) as a text field, of the secure subrole for a password and the
+/// search subrole for a search; a role trait as [`ax_role`] gives it; with none, a data table as a
+/// grid, any other container type as a group, and the rest as a generic element. A read-only
+/// text input is served as [`read_only_role`] says.
 #[must_use]
 pub fn served_role(accesskit_role: &str, toggled: bool) -> (&'static str, Option<&'static str>) {
     if toggled {
@@ -177,6 +177,12 @@ pub fn served_role(accesskit_role: &str, toggled: bool) -> (&'static str, Option
             _ => ("AXTextField", None),
         };
     }
+    served_by_trait(accesskit_role)
+}
+
+/// The role an element of `accesskit_role` is served as by its trait or container type alone:
+/// [`served_role`]'s rule for a node the adapter serves as no text field.
+fn served_by_trait(accesskit_role: &str) -> (&'static str, Option<&'static str>) {
     match (role_trait(accesskit_role), container_type(accesskit_role)) {
         (RoleTrait::None, ContainerType::DataTable) => ("AXGrid", None),
         (RoleTrait::None, ContainerType::None) => ("AXGenericElement", None),
@@ -185,12 +191,36 @@ pub fn served_role(accesskit_role: &str, toggled: bool) -> (&'static str, Option
     }
 }
 
+/// The `AXRole` and `AXSubrole` the bridge serves for a read-only node of the text input role
+/// `accesskit_role`, where it differs from an editable one's: the adapter serves no text field
+/// for it (`TextInputNode::is_needed_for`), so its trait or container type decides, a generic
+/// element for most. `None` for a role that is no text input role ([`is_text_input`]), a
+/// toggled node, and a search field, whose trait serves it alike either way.
+#[must_use]
+pub fn read_only_role(
+    accesskit_role: &str,
+    toggled: bool,
+) -> Option<(&'static str, Option<&'static str>)> {
+    if toggled || !is_text_input(accesskit_role) {
+        return None;
+    }
+    let plain = served_by_trait(accesskit_role);
+    (plain != served_role(accesskit_role, false)).then_some(plain)
+}
+
 /// The native role, `AXRole` or `AXRole/AXSubrole`, an element of a node of the AccessKit role
 /// `accesskit_role` reads as, `toggled` when the node has a toggled state ([`served_role`]).
 #[must_use]
 pub fn native_for(accesskit_role: &str, toggled: bool) -> String {
     let (role, subrole) = served_role(accesskit_role, toggled);
     native_role(role, subrole)
+}
+
+/// The native role an element of a read-only node of `accesskit_role` reads as, where it differs
+/// from [`native_for`]'s ([`read_only_role`]).
+#[must_use]
+pub fn native_read_only(accesskit_role: &str, toggled: bool) -> Option<String> {
+    read_only_role(accesskit_role, toggled).map(|(role, subrole)| native_role(role, subrole))
 }
 
 /// An element's role and subrole as a read reports them: the role alone, or `role/subrole`, the

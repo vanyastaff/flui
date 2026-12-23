@@ -23,12 +23,104 @@ use crate::lane::ios_simulator::device::{self, Simulator, Udid};
 use crate::lane::ios_simulator::tree::{self, WindowFacts, WindowTree};
 use crate::lane::walk::ProviderError;
 
-/// The most elements `record_simulator_windows` (macOS) reads of one window: past DeviceHub's
-/// chrome and a scenario app's elements together.
+/// The most elements `record_simulator_windows` (macOS) reads of one window, the window among
+/// them ([`record_tree`]): past DeviceHub's chrome and a scenario app's elements together.
 pub const RECORD_MAX_NODES: usize = 20_000;
 
-/// The deepest `record_simulator_windows` (macOS) reads in a window, the window at 0.
-pub const RECORD_MAX_DEPTH: usize = 64;
+/// The deepest [`record_tree`] reads in a window, the window at 0: an element at depth `d` sits
+/// about `2d + 4` JSON containers deep in a recording, and `serde_json` reads 128 at most, so a
+/// recording of every depth to this one reads back.
+pub const RECORD_MAX_DEPTH: usize = 60;
+
+/// The windows a recording is taken from, as [`record_tree`] walks them: the Mac's accessibility
+/// API through the lane's reader (`record_simulator_windows`, macOS), or a test's tree.
+pub trait RecordSource {
+    /// One element.
+    type Element;
+
+    /// `element`'s attributes, as the lane's reader asks them, its children left out: a call that
+    /// fails is kept among its `failures` as `attribute: kind`, and the recording goes on.
+    ///
+    /// # Errors
+    ///
+    /// The permission to read taken back, which ends the recording.
+    fn read(
+        &mut self,
+        element: &Self::Element,
+        depth: usize,
+    ) -> crate::error::Result<RecordedElement>;
+
+    /// The child of `parent` at `index`; `None` past the last.
+    ///
+    /// # Errors
+    ///
+    /// As the API answered, which the recording keeps as the list's failure.
+    fn child_at(
+        &mut self,
+        parent: &Self::Element,
+        index: usize,
+    ) -> std::result::Result<Option<Self::Element>, ProviderError>;
+
+    /// Asked when a child's listing failed: the refusal that ends the recording, when the
+    /// permission to read was taken back.
+    fn refusal(&mut self) -> Option<Error>;
+}
+
+/// `root` and its descendants as `source` serves them, `max_nodes` elements at most, the root
+/// among them (always read), within [`RECORD_MAX_DEPTH`] levels. A child list that fails is cut
+/// there, its failure kept as `AXChildren[index]: kind` so a replay cuts it the same way; one
+/// the recorder's own bound cuts is marked unread with no failure.
+///
+/// # Errors
+///
+/// The refusal `source` answers when the permission to read was taken back.
+pub fn record_tree<S: RecordSource>(
+    source: &mut S,
+    root: &S::Element,
+    max_nodes: usize,
+) -> crate::error::Result<RecordedElement> {
+    // The root is charged too.
+    let mut left = max_nodes.saturating_sub(1);
+    record_node(source, root, 0, &mut left)
+}
+
+/// `element`, `depth` levels down, and its children within what is left of `left`.
+fn record_node<S: RecordSource>(
+    source: &mut S,
+    element: &S::Element,
+    depth: usize,
+    left: &mut usize,
+) -> crate::error::Result<RecordedElement> {
+    let mut recorded = source.read(element, depth)?;
+    recorded.depth = depth;
+    loop {
+        let index = recorded.child_count;
+        let child = match source.child_at(element, index) {
+            Ok(Some(child)) => child,
+            Ok(None) => break,
+            Err(error) => {
+                if let Some(refused) = source.refusal() {
+                    return Err(refused);
+                }
+                recorded
+                    .failures
+                    .push(format!("AXChildren[{index}]: {error:?}"));
+                recorded.children_unread = true;
+                break;
+            }
+        };
+        recorded.child_count += 1;
+        if depth + 1 > RECORD_MAX_DEPTH || *left == 0 {
+            recorded.children_unread = true;
+            break;
+        }
+        *left -= 1;
+        recorded
+            .children
+            .push(record_node(source, &child, depth + 1, left)?);
+    }
+    Ok(recorded)
+}
 
 /// The attributes the lane's walk reads of an element of the screen, as a recording names them.
 const SCREEN_ATTRIBUTES: [&str; 11] = [
@@ -149,6 +241,9 @@ pub fn wait_for_committed_window(
                 Err(error) => return Err(error),
             }
         }
+        // The pause ends at the deadline at the latest, and nothing is asked once it has passed.
+        let left = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(left.min(COMMIT_POLL));
         if Instant::now() >= deadline {
             return Err(Error::Timeout {
                 awaited: Awaited::Agent,
@@ -159,9 +254,11 @@ pub fn wait_for_committed_window(
                 retry: ErrorCode::Timeout.default_retry(),
             });
         }
-        std::thread::sleep(Duration::from_millis(100));
     }
 }
+
+/// How often [`wait_for_committed_window`] asks the app again.
+const COMMIT_POLL: Duration = Duration::from_millis(100);
 
 /// One element of a window as the API served it: the attributes the lane reads
 /// ([`ScreenElement`]'s) and `AXDocument`, its place in the window, and its children.

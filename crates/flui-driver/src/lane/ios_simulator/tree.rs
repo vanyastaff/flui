@@ -47,7 +47,9 @@
 //!   announcers, which the app's read leaves out, are left out of the projection when that root
 //!   list was read whole ([`ANNOUNCERS`]).
 //! - **What fits.** An element fits an app node when its native role is the one
-//!   [`roles::native_for`] gives the app node's AccessKit role and toggled state, its label is the
+//!   [`roles::native_for`] gives the app node's AccessKit role and toggled state, or for a text
+//!   input the one a read-only node reads as ([`roles::native_read_only`]), since the app node does
+//!   not say whether it is read-only; its label is the
 //!   app node's name, its enabled and checked states are the app node's, an identifier it carries
 //!   is the app node's, and its frame on the window is the app node's surface rectangle within
 //!   [`BOUNDS_TOLERANCE_POINTS`] on each edge. An element with no frame fits only an app node with
@@ -808,6 +810,21 @@ pub fn choose_screen(
     }
 }
 
+/// The app's window itself on its own device pixels, as `placing` places it: its own extent from
+/// the screen's corner, drawn at the screen's scale, so a turned window keeps its turned shape
+/// where DeviceHub keeps the screen's group upright. `None` for a screen without the window's
+/// shape.
+fn window_bounds(placing: Placing) -> Option<Rect> {
+    let drawn = screen_scale(placing.screen, placing.size)?;
+    let extent = PointFrame::new(
+        placing.screen.x,
+        placing.screen.y,
+        placing.size.width * drawn,
+        placing.size.height * drawn,
+    );
+    window_rect(extent, placing.screen, placing.size, placing.scale)
+}
+
 /// `frame`, an element's frame in the Mac's points, placed on the app's window of `size` at
 /// `scale` whose screen the window draws at `screen`: in the window's device pixels, from its
 /// top-left corner. `None` for a frame that is not addressable, or a screen without the window's
@@ -1076,7 +1093,7 @@ fn project(
     };
     let (elements, mut path, list_cut) = lifted(screen);
     let mut root = Node::new(walk.next(), app_root.role, "AXGroup".to_owned());
-    root.rect = window_rect(placing.screen, placing.screen, placing.size, placing.scale);
+    root.rect = window_bounds(placing);
     root.identifier.clone_from(&app_root.identifier);
     root.window = app_root.window;
     let scope = walk.scope(app_root);
@@ -1145,7 +1162,8 @@ fn lifted(screen: &HostScreen) -> (&[ScreenElement], Vec<usize>, Option<Cut>) {
 /// Whether the element `os` fits the app node of `candidate`: see the [module docs](self).
 fn fits(candidate: &Candidate<'_>, os: &Node, tolerance: i64) -> bool {
     let app = candidate.node;
-    os.native_role == candidate.native
+    (os.native_role == candidate.native
+        || candidate.read_only.as_deref() == Some(os.native_role.as_str()))
         && os.name.as_deref().unwrap_or_default() == app.name.as_deref().unwrap_or_default()
         && os.disabled == app.disabled
         && checked_agrees(app.checked, os.checked)
@@ -1218,10 +1236,13 @@ fn describe_app(node: &Node) -> String {
 }
 
 /// An app node an element may be matched to, with the native role it would read as, computed
-/// once for the scope.
+/// once for the scope, and the one it would read as read-only where that differs: the wire's
+/// node does not say whether a text input is read-only, so either form fits
+/// ([`roles::read_only_role`]).
 struct Candidate<'n> {
     node: &'n Node,
     native: String,
+    read_only: Option<String>,
 }
 
 /// The projection's walk: where it places elements, the bounds tolerance in device pixels, the
@@ -1254,9 +1275,11 @@ impl Walk {
                 self.truncated = true;
                 break;
             }
+            let toggled = next.checked.is_some();
             found.push(Candidate {
                 node: next,
-                native: roles::native_for(&next.native_role, next.checked.is_some()),
+                native: roles::native_for(&next.native_role, toggled),
+                read_only: roles::native_read_only(&next.native_role, toggled),
             });
             pending.extend(next.children.iter().rev());
         }

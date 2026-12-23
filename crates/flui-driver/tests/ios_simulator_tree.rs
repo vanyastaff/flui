@@ -1879,12 +1879,25 @@ fn an_elements_facts_fail_but_a_non_groups_failed_subrole() {
     }
 }
 
-/// A read-only text input is a known mismatch: the wire's node carries no read-only flag, so the
-/// lane takes a node of a text input role for a text field, while `accesskit_ios` serves a
-/// read-only one as a plain element (`TextInputNode::is_needed_for`), which then fits no node.
+/// A text input matches as either element the adapter serves for it: a text field when it is
+/// editable, and the element its trait or container type gives when it is read-only
+/// (`TextInputNode::is_needed_for`), since the wire's node does not say which. Two elements, one
+/// of each form, that fit the one node are still refused.
 #[test]
-fn a_read_only_text_input_is_taken_for_a_text_field_and_left_unmatched() {
+fn a_text_input_matches_as_the_element_it_is_served_as_editable_or_read_only() {
     assert_eq!(roles::native_for("TextInput", false), "AXTextField");
+    assert_eq!(
+        roles::native_read_only("TextInput", false).as_deref(),
+        Some("AXGenericElement")
+    );
+    assert_eq!(
+        roles::native_read_only("PasswordInput", false).as_deref(),
+        Some("AXGenericElement")
+    );
+    // A search field's trait serves it alike either way; a toggled node is a switch.
+    assert_eq!(roles::native_read_only("SearchInput", false), None);
+    assert_eq!(roles::native_read_only("TextInput", true), None);
+    assert_eq!(roles::native_read_only("Button", false), None);
     let mut root = app_node(1, Role::Window, "Window", None, (0, 0, 1179, 2556));
     root.window = Some(window());
     root.children = vec![identified(
@@ -1898,16 +1911,27 @@ fn a_read_only_text_input_is_taken_for_a_text_field_and_left_unmatched() {
         "shown",
     )];
     let app = Tree::new(vec![root], false);
-    let plain = tagged(
-        labelled(
-            element("AXGenericElement", None, (258.0, 222.0, 200.0, 30.0)),
-            "Shown",
-        ),
-        "shown",
+    let served = |role: &str| {
+        tagged(
+            labelled(element(role, None, (258.0, 222.0, 200.0, 30.0)), "Shown"),
+            "shown",
+        )
+    };
+    for role in ["AXTextField", "AXGenericElement"] {
+        let screen = HostScreen::new(SCREEN, vec![served(role)]);
+        let found = tree::matched_element(&screen, &app, placing(), "shown")
+            .expect("the read matches")
+            .map(|element| element.role.clone());
+        assert_eq!(found.as_deref(), Some(role));
+    }
+    let both = HostScreen::new(
+        SCREEN,
+        vec![served("AXTextField"), served("AXGenericElement")],
     );
-    let screen = HostScreen::new(SCREEN, vec![plain]);
-    let found = tree::matched_element(&screen, &app, placing(), "shown").expect("the read matches");
-    assert_eq!(found, None);
+    assert!(matches!(
+        tree::read(&both, &app, placing()),
+        Err(TreeError::Ambiguous { .. })
+    ));
 }
 
 /// The read is the search, the walk of the screen's elements and the screen's frame read again
