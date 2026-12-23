@@ -1,10 +1,9 @@
-//! The names of a run of the app (ADR-0421 §5): each epoch and tag has one spelling, which
-//! parses back, and a count of runs ends instead of starting over.
+//! The names of a run of the app (ADR-0421 §5, ADR-0502): each epoch has one spelling, which parses
+//! back, and a handle that a front end shows says which run it is of, or is no such handle.
 
-use std::collections::BTreeSet;
 use std::convert::Infallible;
 
-use flui_protocol::session::{Epoch, EpochUnavailable, RunTag, RunTagExhausted};
+use flui_protocol::session::{Epoch, EpochUnavailable, Qualified, ReadQualifiedError};
 
 fn epoch(drawn: u32) -> Epoch {
     Epoch::try_new(|| Ok::<_, Infallible>(drawn)).expect("a drawn epoch is not zero")
@@ -40,42 +39,6 @@ fn an_epoch_is_seven_characters_and_parses_back() {
 }
 
 #[test]
-fn a_tag_counts_every_run_once_and_then_refuses() {
-    assert_eq!(RunTag::FIRST.to_string(), "1");
-    let mut tag = RunTag::FIRST;
-    let mut seen = BTreeSet::from([tag.to_string()]);
-    while let Ok(next) = tag.next() {
-        assert!(tag < next, "{tag} comes before {next}");
-        assert_eq!(next.to_string().parse(), Ok(next));
-        assert!(seen.insert(next.to_string()), "{next} was given before");
-        tag = next;
-    }
-    assert_eq!(tag.to_string(), "zzz");
-    assert_eq!(tag.next(), Err(RunTagExhausted));
-    assert_eq!(seen.len(), 46_655, "every spelling of three characters");
-    for spelling in ["9", "a", "z", "10", "zz", "100"] {
-        assert!(seen.contains(spelling), "{spelling}");
-    }
-}
-
-#[test]
-fn a_text_that_is_not_a_tag_is_refused() {
-    let refused = [
-        ("", "nothing"),
-        ("0", "zero"),
-        ("01", "a leading zero, a second spelling"),
-        ("A", "upper case, a second spelling"),
-        ("1000", "four characters"),
-        ("1/w", "a separator"),
-        ("+1", "a sign"),
-        ("é", "a letter of another alphabet"),
-    ];
-    for (text, why) in refused {
-        assert!(text.parse::<RunTag>().is_err(), "`{text}`: {why}");
-    }
-}
-
-#[test]
 fn a_zero_is_drawn_again_and_a_source_that_gives_no_run_gives_no_epoch() {
     let mut drawn = [0, 0, 32, 7].into_iter();
     let first = Epoch::try_new(|| drawn.next().ok_or("ran dry"));
@@ -96,4 +59,47 @@ fn a_zero_is_drawn_again_and_a_source_that_gives_no_run_gives_no_epoch() {
     let mut dry = [0].into_iter();
     let failed = Epoch::try_new(|| dry.next().ok_or("ran dry"));
     assert_eq!(failed, Err(EpochUnavailable::Source("ran dry")));
+}
+
+#[test]
+fn a_handle_names_its_run_in_five_characters_and_reads_back() {
+    let table = [
+        ("w1", 1, "w1@0001"),
+        ("e12", 0x8000_0000, "e12@0000"),
+        ("w1/e12", u32::MAX, "w1/e12@zzzz"),
+        ("e12", 32 * 32 * 32 * 32 + 5, "e12@0005"),
+    ];
+    for (handle, drawn, text) in table {
+        let run = epoch(drawn);
+        let qualified = Qualified::new(handle, run.mark());
+        assert_eq!(qualified.to_string(), text);
+        assert_eq!(Qualified::read(text), Ok(qualified), "{text}");
+        assert!(
+            run.to_string().ends_with(&run.mark().to_string()),
+            "a reader of the hello finds the mark in it: {run}"
+        );
+    }
+    let refused = [
+        ("e12", ReadQualifiedError::Unmarked, "no run"),
+        ("", ReadQualifiedError::Unmarked, "nothing"),
+        ("e12@", ReadQualifiedError::NoMark, "an empty mark"),
+        ("e12@7f2", ReadQualifiedError::NoMark, "a character short"),
+        ("e12@07f2m", ReadQualifiedError::NoMark, "a character long"),
+        ("e12@7F2M", ReadQualifiedError::NoMark, "upper case"),
+        ("e12@7f2l", ReadQualifiedError::NoMark, "no such letter"),
+        (
+            "e12@7fé",
+            ReadQualifiedError::NoMark,
+            "bytes, not characters",
+        ),
+        (
+            "w1@7f2m/e1@7f2m",
+            ReadQualifiedError::MarkedTwice,
+            "each part",
+        ),
+        ("e12@7f2m@7f2m", ReadQualifiedError::MarkedTwice, "again"),
+    ];
+    for (text, refusal, why) in refused {
+        assert_eq!(Qualified::read(text), Err(refusal), "`{text}`: {why}");
+    }
 }

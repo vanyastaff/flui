@@ -110,7 +110,10 @@ fn wait_for_lines(path: &Path, lines: usize) {
 fn a_recording_the_app_ends_is_written_whole_and_counted() {
     let tmp = TempDir::new().unwrap();
     let listener = UnixListener::bind(tmp.path().join("agent.sock")).unwrap();
-    let child = flui_record(tmp.path(), &["out.jsonl", "--window", "w1", "--keep-text"]);
+    let child = flui_record(
+        tmp.path(),
+        &["out.jsonl", "--window", "w1@0001", "--keep-text"],
+    );
 
     let mut peer = Peer::serving(&listener, SERVED);
     // An observer: it records beside a driver.
@@ -148,6 +151,51 @@ fn a_recording_the_app_ends_is_written_whole_and_counted() {
     assert!(said.contains("Recorded 2 rows"), "{said}");
     assert!(said.contains("the window closed"), "{said}");
     assert!(said.contains("2 rows were lost"), "{said}");
+}
+
+/// A window is named with the run of the app it is of: a recording of another run's is refused, and
+/// a name that says no run is refused before the app is asked for.
+#[test]
+fn a_window_of_another_run_is_not_recorded() {
+    let tmp = TempDir::new().unwrap();
+    let listener = UnixListener::bind(tmp.path().join("agent.sock")).unwrap();
+    let child = flui_record(tmp.path(), &["out.jsonl", "--window", "w1@0001"]);
+    let mut peer = Peer::run(&listener, 2, &[]);
+    assert!(peer.is_gone(), "nothing is asked of a run it does not name");
+    let output = child.wait_with_output().unwrap();
+    let said = stderr(&output);
+    assert!(!output.status.success(), "{said}");
+    assert!(said.contains("`w1@0001` is of another run"), "{said}");
+
+    for (name, why) in [
+        ("w1", "it does not say which run of the app it is of"),
+        ("e1@0001", "is not a window handle"),
+    ] {
+        let child = flui_record(tmp.path(), &["out.jsonl", "--window", name]);
+        let output = child.wait_with_output().unwrap();
+        let said = stderr(&output);
+        assert_eq!(output.status.code(), Some(2), "{name}: {said}");
+        assert!(said.contains(why), "{name}: {said}");
+    }
+    assert!(!tmp.path().join("out.jsonl").exists());
+}
+
+/// A window that closed is named as the person did, with its run.
+#[test]
+fn a_refused_recording_names_its_window_with_the_run() {
+    let tmp = TempDir::new().unwrap();
+    let listener = UnixListener::bind(tmp.path().join("agent.sock")).unwrap();
+    let child = flui_record(tmp.path(), &["out.jsonl", "--window", "w9@0001"]);
+    let mut peer = Peer::serving(&listener, SERVED);
+    let (id, _, params) = peer.request();
+    assert_eq!(params["window"], "w9");
+    let closed = json!({
+        "code": "unknown_handle", "message": "it closed", "retry": "never",
+        "kind": "window", "handle": "w9",
+    });
+    peer.refuse_with(&id, &closed);
+    let said = stderr(&child.wait_with_output().unwrap());
+    assert!(said.contains("w9@0001"), "{said}");
 }
 
 #[test]

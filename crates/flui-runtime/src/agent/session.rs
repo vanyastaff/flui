@@ -393,7 +393,7 @@ impl Session {
                     .push(flui_protocol::record::RecordLayer::Native);
             }
         }
-        let welcome = HelloReply::new(PROTOCOL_VERSION, self.shared.epoch, self.shared.run_tag)
+        let welcome = HelloReply::new(PROTOCOL_VERSION, self.shared.epoch)
             .app(self.shared.app.clone())
             .capabilities(capabilities);
         let Some(bytes) = encode(&Line::hello(welcome)) else {

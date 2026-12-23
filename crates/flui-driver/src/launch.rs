@@ -17,10 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use flui_protocol::launch::{
-    ENDPOINT_ENV, EXIT_ON_DISCONNECT_ENV, MIN_TOKEN_LEN, RUN_TAG_ENV, TOKEN_ENV,
-};
-use flui_protocol::session::RunTag;
+use flui_protocol::launch::{ENDPOINT_ENV, EXIT_ON_DISCONNECT_ENV, MIN_TOKEN_LEN, TOKEN_ENV};
 
 use crate::error::{Error, Result};
 use crate::lane::tool;
@@ -213,8 +210,6 @@ impl Launch {
             .envs(self.env.iter().map(|(key, value)| (key, value)))
             .env(ENDPOINT_ENV, &place.address)
             .env(TOKEN_ENV, &token)
-            // The app is the first run of this launch, whatever run of `flui run` the driver is in.
-            .env(RUN_TAG_ENV, RunTag::FIRST.to_string())
             .env(EXIT_ON_DISCONNECT_ENV, "1")
             .stdin(Stdio::null());
         let endpoint = place.address.clone();

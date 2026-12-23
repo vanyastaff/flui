@@ -8,15 +8,18 @@ use flui_protocol::method::{
     self, AppTrail, EventsSubscribe, Method as _, PerfStart, PerfStop, RecordingStart,
     RecordingStop, SessionHolds,
 };
+use flui_protocol::session::{Qualified, RunMark};
+use flui_protocol::tree::line_of_run;
 use flui_protocol::version::ProtocolVersion;
 use serde_json::Value;
 
 use super::format::{Positions, Privacy, TraceError, leave_out_trail};
-use super::handles::{HeldAs, Hold, WireSchema};
+use super::handles::{HeldAs, Hold, WireSchema, kind_of};
 use super::reader::Trace;
 use super::redact::{self, holds_redaction};
 use crate::driver::Driver;
 use crate::error::{Error, Result};
+use crate::rows::COVERED_BY;
 use crate::scenario::WindowSpec;
 
 /// Whether the field `name` of an answer is a time or a count of frames, which are the run's own and
@@ -137,6 +140,28 @@ pub struct Divergence {
     pub expected: Value,
     /// What the replay answered there.
     pub actual: Value,
+    /// Where `actual` holds handles, as JSON pointers into it.
+    named: BTreeSet<String>,
+    /// Where `actual` quotes the line of the element that covers another.
+    covered_by: Option<String>,
+}
+
+impl Divergence {
+    /// Writes `run`, of the app the trace was replayed in, behind each handle in what that app
+    /// answered. What the trace holds is of a run that is gone, and a trace does not say which.
+    pub fn qualify(&mut self, run: RunMark) {
+        for place in &self.named {
+            if let Some(Value::String(handle)) = self.actual.pointer_mut(place) {
+                *handle = Qualified::new(&*handle, run).to_string();
+            }
+        }
+        if let Some(place) = &self.covered_by
+            && let Some(Value::String(line)) = self.actual.pointer_mut(place)
+            && let Some(of_run) = line_of_run(line, run)
+        {
+            *line = of_run;
+        }
+    }
 }
 
 /// Replay `trace` against `driver`'s target (ADR-0241 §6): each command is sent again, through
@@ -333,9 +358,9 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             own: of_the_run(row.name),
             redacted_texts: 0,
         };
-        let divergence = match (&expected, &recorded.error, answered) {
-            (Some(expected), _, Ok(actual)) => compare.values(expected, &actual),
-            (_, Some(expected), Err(actual)) => (!expected.same_cause(&actual)).then(|| Mismatch {
+        let divergence = match (&expected, &recorded.error, &answered) {
+            (Some(expected), _, Ok(actual)) => compare.values(expected, actual),
+            (_, Some(expected), Err(actual)) => (!expected.same_cause(actual)).then(|| Mismatch {
                 at: "/error".into(),
                 expected: expected.cause(),
                 actual: actual.cause(),
@@ -348,7 +373,7 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             (_, Some(expected), Ok(actual)) => Some(Mismatch {
                 at: String::new(),
                 expected: serde_json::json!({ "error": expected }),
-                actual,
+                actual: actual.clone(),
             }),
             (None, None, _) => None,
         };
@@ -357,7 +382,17 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             report.redacted_texts = report.redacted_texts.saturating_add(compare.redacted_texts);
         }
         if let Some(mismatch) = divergence {
+            let named = answered
+                .as_ref()
+                .map_or_else(|_| BTreeSet::new(), |ok| schema.handles(row.name, true, ok));
+            // A place under the one that differs, and no other whose name begins as that does.
+            let under = |place: &str| {
+                let rest = place.strip_prefix(mismatch.at.as_str())?;
+                (rest.is_empty() || rest.starts_with('/')).then(|| rest.to_owned())
+            };
             report.divergence = Some(Divergence {
+                named: named.iter().filter_map(|place| under(place)).collect(),
+                covered_by: under(&format!("/{COVERED_BY}")),
                 seq: command.seq,
                 method: command.method.clone(),
                 at: mismatch.at,
@@ -411,7 +446,7 @@ impl Handles {
             let Some(Value::String(text)) = params.pointer_mut(position) else {
                 continue;
             };
-            if !is_handle(text) {
+            if kind_of(text).is_none() {
                 continue;
             }
             if let Some(actual) = self.recorded_to_actual.get(text.as_str()) {
@@ -520,19 +555,10 @@ fn holds_nothing(entry: &Value) -> bool {
     })
 }
 
-/// Whether `text` is a handle the app minted: `w3`, `e12` or `w3/e12`.
-fn is_handle(text: &str) -> bool {
-    let numbered = |part: &str, prefix: char| {
-        part.strip_prefix(prefix).is_some_and(|digits| {
-            !digits.is_empty()
-                && !digits.starts_with('0')
-                && digits.bytes().all(|byte| byte.is_ascii_digit())
-        })
-    };
-    match text.split_once('/') {
-        Some((window, element)) => numbered(window, 'w') && numbered(element, 'e'),
-        None => numbered(text, 'w') || numbered(text, 'e'),
-    }
+/// Whether `left` and `right` name things of one kind, so that one can stand for the other: two
+/// windows, two elements named with their window or both without, two entries of one trail.
+fn are_of_one_kind(left: &str, right: &str) -> bool {
+    left.contains('/') == right.contains('/') && left.chars().next() == right.chars().next()
 }
 
 struct Mismatch {
@@ -609,11 +635,12 @@ impl Compare<'_> {
                     })
             }
             (Value::String(left), Value::String(right))
-                if self.handle_positions.contains(&at) && is_handle(left) && is_handle(right) =>
+                if self.handle_positions.contains(&at)
+                    && kind_of(left).is_some()
+                    && kind_of(right).is_some() =>
             {
-                let same_kind = left.contains('/') == right.contains('/')
-                    && left.chars().next() == right.chars().next();
-                (!same_kind || !self.handles.pair(left, right)).then(|| differ(at))
+                let agrees = are_of_one_kind(left, right) && self.handles.pair(left, right);
+                (!agrees).then(|| differ(at))
             }
             (Value::String(left), Value::String(right))
                 if left == REDACTED && right == REDACTED =>

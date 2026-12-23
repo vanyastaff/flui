@@ -14,8 +14,9 @@ use std::collections::BTreeSet;
 use serde_json::{Map, Value, json};
 
 use super::budget;
-use crate::rows::Row;
-use crate::rows::schema::{Shape, plain};
+use crate::rows::schema::plain;
+use crate::rows::{PLACES, Row};
+use crate::trace::HANDLES;
 
 /// The longest definition each tool that uses it writes whole, in bytes: a target fits, so what an
 /// act is aimed at is said where the act is.
@@ -27,8 +28,8 @@ pub(super) struct Written(Vec<(String, String)>);
 
 impl Written {
     /// The schema of the method's parameters as a model writes them: a window may be left out,
-    /// since the server names the app's only one, and the `os` input path is not offered, since
-    /// the server has no lane to take it.
+    /// since the server names the app's only one, but not of a point, which is a place in one run
+    /// of it; and the `os` input path is not offered, since the server has no lane to take it.
     pub(super) fn params(&mut self, row: &Row) -> Value {
         let mut schema = row.params_schema();
         // A pointer adds no key where the schema has none.
@@ -44,7 +45,8 @@ impl Written {
         };
         at("/required", &without_window);
         at("/properties/window", &|window| {
-            window["description"] = json!("The window (`w1`); the app's only one when left out.");
+            window["description"] =
+                json!("The window (`w1@7f2m`); the app's only one when left out.");
         });
         at("/properties/snapshot", &|snapshot| {
             snapshot["description"] =
@@ -53,22 +55,34 @@ impl Written {
                 snapshot.remove("default");
             }
         });
-        at("/$defs/ElementRef", &|element| {
-            element["pattern"] = json!("^(w[1-9][0-9]*/)?e[1-9][0-9]*$");
-            element["description"] = json!("`w1/e12`, or `e12` in the app's only window.");
+        // A place in one run of the app, which only a handle beside it says; one that no window stands
+        // beside is a handle itself.
+        for place in PLACES.iter().filter(|_| row.takes("window")) {
+            at(&format!("/properties/{place}"), &|place| {
+                let said = place["description"].as_str().unwrap_or_default();
+                place["description"] =
+                    json!(format!("{}; needs `window`.", said.trim_end_matches('.')));
+            });
+        }
+        // The one of a target, and each that raw input goes to.
+        at("/$defs/LogicalPoint", &|point| {
+            point["description"] = json!(
+                "A point of the window; needs `window`, unless an element's handle is named."
+            );
         });
-        at("/$defs/Target/oneOf", &|targets| {
-            for target in targets.as_array_mut().into_iter().flatten() {
-                if let Some(required) = target.pointer_mut("/properties/point/required") {
-                    without_window(required);
-                }
-            }
+        at("/$defs/ElementRef", &|element| {
+            element["description"] =
+                json!("`w1/e12@7f2m`, or `e12@7f2m` in the app's only window.");
+        });
+        at("/$defs/TrailEntryId", &|entry| {
+            entry["description"] = json!("`t47@7f2m`, as a trail names an entry.");
         });
         at("/$defs/InputPath/oneOf", &|paths| {
             if let Some(paths) = paths.as_array_mut() {
                 paths.retain(|path| path["const"] != "os");
             }
         });
+        let_marks(&mut schema);
         rewrite(&mut schema, Of::Params);
         self.refer(&mut schema, &row.method().tool_name());
         // The type's own description says what the tool's does.
@@ -122,16 +136,26 @@ pub(super) fn of_answer(row: &Row) -> Option<Value> {
         return None;
     }
     let mut schema = row.answer_schema();
+    let_marks(&mut schema);
     rewrite(&mut schema, Of::Answer);
     Some(schema)
+}
+
+/// Lets a handle carry the run it is of (`w1/e12@7f2m`), which the protocol's own pattern does not: a
+/// client may hold an answer, or a call, to the schema.
+fn let_marks(schema: &mut Value) {
+    for handle in HANDLES {
+        let place = schema.pointer_mut(&format!("/$defs/{handle}"));
+        if let Some(handle) = place.and_then(Value::as_object_mut) {
+            handle.remove("pattern");
+        }
+    }
 }
 
 /// Whether the method's answer can carry a reading of the tree after it: a model that names none
 /// gets what changed.
 pub(super) fn reads_back(row: &Row) -> bool {
-    Shape::root(&row.params_schema())
-        .properties()
-        .any(|property| property.name == "snapshot")
+    row.takes("snapshot")
 }
 
 /// `definition` by what it is for, the names of its properties, and the `tool` that has the rest.

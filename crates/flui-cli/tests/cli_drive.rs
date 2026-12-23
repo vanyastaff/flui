@@ -95,7 +95,7 @@ fn a_command_reads_as_an_observer_and_acts_as_the_driver() {
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
-        "- button \"Increment\" [ref=e5] [actions=invoke]\n"
+        "- button \"Increment\" [ref=e5@0001] [actions=invoke]\n"
     );
 
     let act = flui_drive(
@@ -104,7 +104,7 @@ fn a_command_reads_as_an_observer_and_acts_as_the_driver() {
             "element",
             "perform-action",
             "--element",
-            "e5",
+            "e5@0001",
             "--action",
             "invoke",
         ],
@@ -129,6 +129,46 @@ fn a_command_reads_as_an_observer_and_acts_as_the_driver() {
     assert!(output.status.success(), "{}", text(&output.stderr));
 }
 
+/// With `--json` a handle is written with its run as the text writes it: a script gives it back as
+/// a person does.
+#[test]
+fn json_names_the_run_of_each_handle() {
+    let (project, listener) = app();
+    let table: [(&[&str], Value, Value); 3] = [
+        (
+            &["--json", "window", "list"],
+            json!({ "windows": ["w1", "w2"] }),
+            json!({ "windows": ["w1@0001", "w2@0001"] }),
+        ),
+        (
+            &["--json", "window", "snapshot", "--window", "w1@0001"],
+            json!({ "roots": [button(5, "Save")], "count": 1, "truncated": false }),
+            json!({ "roots": [{ "id": "e5@0001" }] }),
+        ),
+        (
+            &["--json", "app", "trail", "--since", "t4@0001"],
+            json!({ "entries": [{ "id": "t5", "kind": "key", "taken": true }] }),
+            json!({ "entries": [{ "id": "t5@0001" }] }),
+        ),
+    ];
+    for (line, answer, written) in table {
+        let read = flui_drive(project.path(), line);
+        let methods = ["window.list", "window.snapshot", "app.trail"];
+        let mut peer = Peer::serving(&listener, &methods);
+        let (id, _, params) = peer.request();
+        peer.answer(&id, &answer);
+        let since = line.contains(&"--since").then_some("t4");
+        assert_eq!(params["since"].as_str(), since, "{line:?}");
+        let output = read.wait_with_output().expect("the command ends");
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let said = &events(&output)[0]["result"];
+        assert_eq!(said["windows"], written["windows"], "{line:?}: {said}");
+        assert_eq!(said["roots"][0]["id"], written["roots"][0]["id"], "{said}");
+        let entry = |answer: &Value| answer["entries"][0]["id"].clone();
+        assert_eq!(entry(said), entry(&written), "{line:?}: {said}");
+    }
+}
+
 /// A refusal of the app exits 1, and `--json` carries the app's own error object, whose code a
 /// script branches on.
 #[test]
@@ -136,7 +176,7 @@ fn a_refused_call_exits_1_with_the_apps_error() {
     let (project, listener) = app();
     let call = flui_drive(
         project.path(),
-        &["--json", "window", "snapshot", "--window", "w1"],
+        &["--json", "window", "snapshot", "--window", "w1@0001"],
     );
     let mut peer = Peer::serving(&listener, &["window.snapshot"]);
     let (id, _, _) = peer.request();
@@ -152,6 +192,124 @@ fn a_refused_call_exits_1_with_the_apps_error() {
     assert_eq!(events[1]["code"], 1);
 }
 
+/// Each run of an app numbers its elements from the start, and a command keeps nothing of the one
+/// before, so the handle itself says which run it is of (ADR-0502): one of an earlier run is refused
+/// before anything is sent.
+#[test]
+fn a_handle_one_command_printed_is_refused_once_the_app_is_replaced() {
+    let (project, listener) = app();
+    let printed_by = |nth| {
+        let read = flui_drive(project.path(), &["window", "snapshot"]);
+        let mut peer = Peer::run(&listener, nth, &["window.list", "window.snapshot"]);
+        let (id, _, _) = peer.request();
+        peer.answer(&id, &json!({ "windows": ["w1"] }));
+        let (id, _, _) = peer.request();
+        let answer = json!({ "roots": [button(5, "Save")], "count": 1, "truncated": false });
+        peer.answer(&id, &answer);
+        let output = read.wait_with_output().expect("the command ends");
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let line = text(&output.stdout);
+        let (_, handle) = line.split_once("[ref=").expect("a handle");
+        handle.split(']').next().expect("its end").to_owned()
+    };
+    let first = printed_by(1);
+    let second = printed_by(2);
+    assert_eq!((first.as_str(), second.as_str()), ("e5@0001", "e5@0002"));
+
+    let in_window = |handle: &str| format!("w1/{handle}");
+    let tap = |handle: &str| {
+        flui_drive(
+            project.path(),
+            &["--json", "element", "tap", "--element", handle],
+        )
+    };
+    // What the run refuses names its elements as the command takes them.
+    let refusals = [
+        (
+            json!({ "code": "gone", "message": "it went", "retry": "never",
+                    "kind": "element", "handle": "w1/e5" }),
+            ("handle", "w1/e5@0002"),
+        ),
+        (
+            json!({ "code": "not_actionable", "message": "another is over it", "retry": "soon",
+                    "failed": "receives", "covered_by": "- dialog [ref=e9]" }),
+            ("covered_by", "- dialog [ref=e9@0002]"),
+        ),
+    ];
+    for (refusal, (field, named)) in refusals {
+        let act = tap(&in_window(&second));
+        let mut peer = Peer::run(&listener, 2, &["element.tap"]);
+        let (id, method, params) = peer.request();
+        assert_eq!(
+            (method.as_str(), params),
+            (
+                "element.tap",
+                json!({ "target": { "element": "w1/e5" }, "via": {} })
+            )
+        );
+        peer.refuse_with(&id, &refusal);
+        let output = act.wait_with_output().expect("the command ends");
+        assert_eq!(events(&output)[0]["error"][field], named);
+    }
+
+    for (handle, now) in [(in_window(&first), 2), (in_window(&second), 3)] {
+        let act = tap(&handle);
+        let mut peer = Peer::run(&listener, now, &["element.tap"]);
+        assert!(peer.is_gone(), "run {now} was asked to tap {handle}");
+        let output = act.wait_with_output().expect("the command ends");
+        assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+        let events = events(&output);
+        assert_eq!(events[0]["event"], "drive.error");
+        assert_eq!(events[0]["error"]["code"], "stale", "{}", events[0]);
+        assert_eq!(events[0]["error"]["handle"], *handle);
+    }
+}
+
+/// A handle that does not say which run it is of names nothing, and neither does a place in a
+/// journal without its window: each is refused before the command connects, so here there is no app.
+#[test]
+fn a_call_that_does_not_say_which_run_it_is_of_is_refused_unsent() {
+    let project = TempDir::new().expect("a directory");
+    let table: [(&[&str], &str); 9] = [
+        (
+            &["element", "tap", "--target", "w1/e5"],
+            "`w1/e5`: it does not say which run of the app it is of",
+        ),
+        (
+            &["window", "snapshot", "--window", "w1"],
+            "`w1`: it does not say",
+        ),
+        (
+            &["element", "tap", "--target", "w1@0001/e5@0001"],
+            "more than once",
+        ),
+        (&["window", "log", "--since", "4"], "name its `window` too"),
+        (&["app", "trail", "--since", "t4"], "`t4`: it does not say"),
+        (&["app", "trail", "--since", "4"], "names them (`t47@7f2m`)"),
+        (&["element", "tap", "--at", "4,5"], "name its `window` too"),
+        (
+            &["inspect", "widget-tree", "--root", "v3.2"],
+            "name its `window` too",
+        ),
+        (
+            &[
+                "window", "snapshot", "--window", "w1@0001", "--root", "e4@0002",
+            ],
+            "are of two runs of the app",
+        ),
+    ];
+    for (line, says) in table {
+        let output = flui_drive(project.path(), line)
+            .wait_with_output()
+            .expect("the command ends");
+        let said = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{line:?}: {said}");
+        // A long line is wrapped for a terminal.
+        let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(said.contains(says), "{line:?}: {said}");
+    }
+}
+
 /// A wait that ran out is an answer, and the command still fails: a script goes on only when
 /// what it waited for happened.
 #[test]
@@ -164,7 +322,7 @@ fn a_wait_that_ran_out_is_printed_and_exits_1() {
             "wait",
             "until",
             "--window",
-            "w1",
+            "w1@0001",
             "--appears",
             "name=Saved",
         ],
@@ -207,7 +365,7 @@ fn a_hold_is_refused_with_the_capability_that_would_keep_it() {
             "call",
             "perf.start",
             "--params",
-            r#"{"window":"w1"}"#,
+            r#"{"window":"w1@0001"}"#,
         ],
     )
     .wait_with_output()
@@ -462,7 +620,7 @@ fn a_call_that_names_no_window_is_refused_unless_there_is_one() {
             json!(["w1", "w4"]),
             2,
             "invalid_argument",
-            "2 windows (w1, w4)",
+            "2 windows (w1@0001, w4@0001): name one with --window, or in the element (`w1/e12@0001`)",
         ),
         (json!([]), 1, "not_found", "no window with content yet"),
     ];

@@ -23,7 +23,7 @@ use flui_protocol::error::{ErrorCode, HandleKind, Retry};
 use flui_protocol::events::Event;
 use flui_protocol::framing::Frame;
 use flui_protocol::method::Method;
-use flui_protocol::session::{ClientRole, Hello, HelloReply};
+use flui_protocol::session::{ClientRole, Epoch, Hello, HelloReply};
 use flui_protocol::version::PROTOCOL_VERSION;
 use flui_protocol::window::BlobRef;
 use serde::Deserialize as _;
@@ -101,13 +101,36 @@ pub(crate) fn line(value: &impl serde::Serialize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Request `id`'s line.
-pub(crate) fn request_line(id: u64, call: &Call) -> Result<Vec<u8>> {
-    line(&Request::new(
-        RequestId::Number(id),
-        call.method,
-        &call.params,
-    ))
+/// The requests of a conversation, numbered from one and each meant for the run its hello named: a
+/// conversation is with one run of the app, and the app is what checks it (ADR-0421 §5).
+#[derive(Debug, Default)]
+pub(crate) struct Requests {
+    sent: u64,
+    /// `None` until the hello.
+    run: Option<Epoch>,
+}
+
+impl Requests {
+    /// Takes note of the run that `hello` names.
+    pub(crate) fn greeted(&mut self, hello: &HelloReply) {
+        self.run = Some(hello.epoch);
+    }
+
+    /// The line that asks for `call`, and the number its answer names.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Protocol`] before the hello, when no run is known to ask.
+    pub(crate) fn line(&mut self, call: &Call) -> Result<(u64, Vec<u8>)> {
+        let run = self.run.ok_or_else(|| Error::Protocol {
+            message: "nothing is asked of an app before its hello".into(),
+        })?;
+        self.sent += 1;
+        let id = RequestId::Number(self.sent);
+        let mut request = Request::new(id, call.method, &call.params);
+        request.epoch = Some(run);
+        Ok((self.sent, line(&request)?))
+    }
 }
 
 /// An answer, and the payload it announced.

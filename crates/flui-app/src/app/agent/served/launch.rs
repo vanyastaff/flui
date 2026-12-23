@@ -9,10 +9,8 @@ use flui_runtime::agent::Limits;
 use std::fmt;
 
 use flui_protocol::launch::{
-    ENDPOINT_EXTRA, EXIT_ON_DISCONNECT_EXTRA, MIN_TOKEN_LEN, RUN_TAG_EXTRA, TOKEN_EXTRA,
-    exit_on_disconnect,
+    ENDPOINT_EXTRA, EXIT_ON_DISCONNECT_EXTRA, MIN_TOKEN_LEN, TOKEN_EXTRA, exit_on_disconnect,
 };
-use flui_protocol::session::RunTag;
 
 /// The key the agent's endpoint is launched under.
 pub(crate) const ENDPOINT: LaunchKey = launch_key(ENDPOINT_EXTRA);
@@ -20,8 +18,6 @@ pub(crate) const ENDPOINT: LaunchKey = launch_key(ENDPOINT_EXTRA);
 pub(crate) const TOKEN: LaunchKey = launch_key(TOKEN_EXTRA);
 /// The key that, `1`, makes the driver's going end the app.
 pub(crate) const EXIT_ON_DISCONNECT: LaunchKey = launch_key(EXIT_ON_DISCONNECT_EXTRA);
-/// The key the app's count under its supervisor is launched under.
-pub(crate) const RUN_TAG: LaunchKey = launch_key(RUN_TAG_EXTRA);
 
 const fn launch_key(key: &'static str) -> LaunchKey {
     LaunchKey::try_new(key).expect("BUG: a protocol launch key keeps LaunchKey's rules")
@@ -37,8 +33,6 @@ pub(crate) struct Launch {
     pub(super) address: String,
     pub(super) token: String,
     exit_on_disconnect: bool,
-    /// How many times the supervisor started the app, this run included.
-    pub(super) run_tag: RunTag,
     pub(super) limits: Limits,
     /// `Some` for an abstract socket, which any process of the system reaches: only the peers
     /// it admits hold a connection. `None` where the system keeps the endpoint the current
@@ -51,26 +45,14 @@ impl Launch {
     /// [`launch_value`](flui_native::Platform::launch_value) in production.
     /// `None`, and nothing created, when it names no endpoint; `None` with one
     /// warning when the token is missing or shorter than [`MIN_TOKEN_LEN`]
-    /// bytes, or the run's tag is not one: a guess could name another run's handles.
+    /// bytes.
     pub(crate) fn read(value: impl Fn(LaunchKey) -> Option<String>) -> Option<Self> {
         let address = value(ENDPOINT)?;
         let exit = value(EXIT_ON_DISCONNECT).is_some_and(|value| exit_on_disconnect(&value));
-        let run_tag = match value(RUN_TAG).map(|tag| tag.parse::<RunTag>()) {
-            None => RunTag::FIRST,
-            Some(Ok(tag)) => tag,
-            Some(Err(error)) => {
-                tracing::warn!(
-                    %error,
-                    "the driver agent's run tag does not read; the app runs without it"
-                );
-                return None;
-            }
-        };
-        let launch = Self::try_new(address, value(TOKEN).unwrap_or_default(), exit)?;
-        Some(Self { run_tag, ..launch })
+        Self::try_new(address, value(TOKEN).unwrap_or_default(), exit)
     }
 
-    /// A launch at `address` admitting `token`, the app's first run; `None`, with one warning,
+    /// A launch at `address` admitting `token`; `None`, with one warning,
     /// when the token is shorter than [`MIN_TOKEN_LEN`] bytes.
     ///
     /// On Linux and Android an address `@name` names the abstract socket `name`; elsewhere,
@@ -92,7 +74,6 @@ impl Launch {
             address,
             token,
             exit_on_disconnect,
-            run_tag: RunTag::FIRST,
             limits: Limits::default(),
             peers,
         })
@@ -127,7 +108,6 @@ impl fmt::Debug for Launch {
             .field("address", &self.address)
             .field("token", &"<redacted>")
             .field("exit_on_disconnect", &self.exit_on_disconnect)
-            .field("run_tag", &self.run_tag)
             .field("limits", &self.limits)
             .field("abstract", &self.peers.is_some())
             .finish()

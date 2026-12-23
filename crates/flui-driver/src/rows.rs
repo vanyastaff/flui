@@ -10,12 +10,17 @@ use std::any::TypeId;
 
 use flui_protocol::error::ErrorObject;
 use flui_protocol::method::{self, Change, Method, MethodRow};
+use flui_protocol::session::RunMark;
 use flui_protocol::window::Screenshot;
 use serde_json::{Value, json};
 
+mod arguments;
 pub mod schema;
 mod text;
 
+pub use arguments::{Arguments, qualify_refusal};
+#[cfg(feature = "mcp")]
+pub(crate) use arguments::{COVERED_BY, PLACES};
 use schema::Shape;
 
 /// One method of the table.
@@ -27,7 +32,7 @@ pub struct Row {
     pub about: &'static str,
     params_schema: fn() -> Value,
     answer_schema: fn() -> Value,
-    change: fn(&Value) -> Result<Change, String>,
+    change: fn(&Value) -> Result<(Change, Value), String>,
     is_image: fn() -> bool,
     text: fn() -> Option<text::Written>,
 }
@@ -64,12 +69,12 @@ impl Row {
     }
 
     /// What a call with `params` does to the hold the row names, when the caller's lease holds
-    /// nothing (ADR-0421 §3).
+    /// nothing (ADR-0421 §3), and `params` as the protocol writes what it read of them.
     ///
     /// # Errors
     ///
     /// Why `params` are not the method's.
-    pub fn change(&self, params: &Value) -> Result<Change, String> {
+    fn change(&self, params: &Value) -> Result<(Change, Value), String> {
         (self.change)(params)
     }
 
@@ -86,12 +91,24 @@ impl Row {
         (self.text)().is_some()
     }
 
-    /// `answer` as text, an element or an entry a line and in at most `budget` bytes, an element that
-    /// was cut followed by how much is inside it. `None` when it holds neither, or does not
-    /// read as the method's answer.
+    /// `answer`, which `run` of the app gave, as text: an element or an entry a line and in at most
+    /// `budget` bytes, an element that was cut followed by how much is inside it. `None` when it
+    /// holds neither, does not read as the method's answer, or no run of the app gave it.
     #[must_use]
-    pub fn text(&self, answer: &Value, budget: usize) -> Option<String> {
-        (self.text)()?(answer, budget).ok()
+    pub fn text(&self, answer: &Value, run: Option<RunMark>, budget: usize) -> Option<String> {
+        let page = text::Page {
+            run: run?,
+            row: self,
+            budget,
+        };
+        (self.text)()?(answer, page).ok()
+    }
+
+    /// Whether the method has the parameter `name`.
+    pub(crate) fn takes(&self, name: &str) -> bool {
+        Shape::root(&self.params_schema())
+            .properties()
+            .any(|property| property.name == name)
     }
 
     /// Writes `window` where `params` need one and name none, and says whether there is such a
@@ -173,9 +190,10 @@ macro_rules! rows {
                 params_schema: || schemars::schema_for!($params).to_value(),
                 answer_schema: answer_schema::<$output>,
                 change: |params| {
-                    serde_json::from_value::<$params>(params.clone())
-                        .map(|params| <method::$ty as Method>::change(&params, None))
-                        .map_err(|error| error.to_string())
+                    let params = serde_json::from_value::<$params>(params.clone())
+                        .map_err(|error| error.to_string())?;
+                    let as_read = serde_json::to_value(&params).map_err(|error| error.to_string())?;
+                    Ok((<method::$ty as Method>::change(&params, None), as_read))
                 },
                 is_image: || TypeId::of::<$output>() == TypeId::of::<Screenshot>(),
                 text: text::of::<$output>,

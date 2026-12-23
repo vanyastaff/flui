@@ -873,7 +873,7 @@ impl Leases {
 mod tests {
     use flui_protocol::error::{ErrorCode, Retry};
     use flui_protocol::method::{METHODS, MethodEffect};
-    use flui_protocol::session::{AppDescription, ClientRole, Epoch, RunTag};
+    use flui_protocol::session::{AppDescription, ClientRole, Epoch};
 
     use super::{AppSubscriptions, may_call};
     use crate::agent::service::{Limits, Service, ServiceConfig};
@@ -912,7 +912,6 @@ mod tests {
         let service = Service::new(ServiceConfig {
             token: "0123456789abcdef0123456789abcdef".to_owned(),
             epoch: "0000001".parse::<Epoch>().expect("an epoch"),
-            run_tag: RunTag::FIRST,
             app: AppDescription::new("numbers", "headless"),
             limits: Limits::default(),
             on_driver_gone: None,

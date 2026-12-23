@@ -49,7 +49,7 @@ use flui_protocol::framing::{BlobId, Frame, LineReader};
 use flui_protocol::input::PointerDevice;
 use flui_protocol::method;
 use flui_protocol::session::{
-    AppDescription, Capabilities, ClientRole, Epoch, HelloReply, Isolation, Placement, RunTag,
+    AppDescription, Capabilities, ClientRole, Epoch, HelloReply, Isolation, Placement,
 };
 use flui_protocol::tree::Tree;
 use flui_protocol::version::PROTOCOL_VERSION;
@@ -560,21 +560,7 @@ impl ScriptedAgent {
     ///
     /// When the endpoint cannot be bound.
     pub fn start_with(capabilities: Capabilities, script: Script) -> Result<Self> {
-        Self::start_as(scripted_app(), capabilities, script)
-    }
-
-    /// As [`Self::start_with`], introducing itself as `app`: another process id is an app that
-    /// replaced the one before.
-    ///
-    /// # Errors
-    ///
-    /// When the endpoint cannot be bound.
-    pub fn start_as(
-        app: AppDescription,
-        capabilities: Capabilities,
-        script: Script,
-    ) -> Result<Self> {
-        Self::start_for(1, app, capabilities, script)
+        Self::start_run(only_run(), 1, capabilities, script)
     }
 
     /// Serve one connection whose hello is answered with `refusal`: an app whose driver's seat
@@ -591,19 +577,21 @@ impl ScriptedAgent {
         )
     }
 
-    /// As [`Self::start_as`], serving this many connections beside one another, as an app does
+    /// As [`Self::start_with`], introducing itself as run `epoch` of the app and serving this many
+    /// connections beside one another, as an app does
     /// for a client that reads on one and acts on another. One script answers them all.
     ///
     /// # Errors
     ///
     /// When the endpoint cannot be bound.
-    pub fn start_for(
+    pub fn start_run(
+        epoch: Epoch,
         connections: usize,
-        app: AppDescription,
         capabilities: Capabilities,
         script: Script,
     ) -> Result<Self> {
-        Self::start_greeting(connections, scripted_hello(app, capabilities), script)
+        let hello = scripted_hello(epoch, capabilities);
+        Self::start_greeting(connections, hello, script)
     }
 
     /// Answers the hello of each connection with `hello`.
@@ -753,6 +741,10 @@ fn serve(
     let mut lines = LineReader::new(crate::connection::MAX_REPLY);
     let mut chunk = vec![0_u8; 8192];
     let mut admitted: Option<ClientRole> = None;
+    let greeted = match hello {
+        ServerLine::Hello { hello } => Some(hello.epoch),
+        _ => None,
+    };
     let mut payloads = 0;
     loop {
         let line = loop {
@@ -789,9 +781,13 @@ fn serve(
             let Ok(request) = serde_json::from_slice::<Request<Value>>(&line) else {
                 return Ok(());
             };
-            let refused = method::find(&request.method)
-                .is_some_and(|row| !role.may_call(row.effect))
-                .then(|| ErrorObject::new(ErrorCode::NotDriver, "an observer only reads"));
+            let refused = greeted
+                .and_then(|epoch| not_meant_for(epoch, &request))
+                .or_else(|| {
+                    method::find(&request.method)
+                        .is_some_and(|row| !role.may_call(row.effect))
+                        .then(|| ErrorObject::new(ErrorCode::NotDriver, "an observer only reads"))
+                });
             let reply = match refused {
                 Some(refused) => Reply::Error(refused),
                 None => script.lock()(&request.method, &request.params),
@@ -873,17 +869,29 @@ fn announced(shot: Screenshot, sent: &mut u64) -> io::Result<(Value, Frame)> {
     Ok((answer, Frame::Payload { id, bytes }))
 }
 
-/// The hello a stand-in agent answers with, introducing itself as `app` with `capabilities`.
-fn scripted_hello(app: AppDescription, capabilities: Capabilities) -> ServerLine<Value> {
-    let epoch = Epoch::try_new(|| Ok::<_, Infallible>(1)).expect("BUG: one is not zero");
+/// The hello a stand-in agent answers with, introducing itself as run `epoch` of the app this
+/// process is, with `capabilities`.
+fn scripted_hello(epoch: Epoch, capabilities: Capabilities) -> ServerLine<Value> {
+    let app = AppDescription::new("scripted", "scripted").with_pid(std::process::id());
     ServerLine::hello(
-        HelloReply::new(PROTOCOL_VERSION, epoch, RunTag::FIRST)
+        HelloReply::new(PROTOCOL_VERSION, epoch)
             .app(app)
             .capabilities(capabilities),
     )
 }
 
-/// The app a stand-in introduces itself as: this process.
-fn scripted_app() -> AppDescription {
-    AppDescription::new("scripted", "scripted").with_pid(std::process::id())
+/// The run of a stand-in that nothing replaces.
+fn only_run() -> Epoch {
+    Epoch::try_new(|| Ok::<_, Infallible>(1)).expect("BUG: one is not zero")
+}
+
+/// Why a stand-in that is run `epoch` does not answer `request`: the driver means each of its
+/// requests for the run it greeted.
+fn not_meant_for(epoch: Epoch, request: &Request<Value>) -> Option<ErrorObject> {
+    let unmeant = || ErrorObject::new(ErrorCode::Stale, "the request names no run");
+    request
+        .check_run(epoch)
+        .err()
+        .map(|refusal| *refusal)
+        .or_else(|| request.epoch.is_none().then(unmeant))
 }

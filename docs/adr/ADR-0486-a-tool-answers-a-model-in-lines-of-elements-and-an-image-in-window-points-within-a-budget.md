@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-23)
 - **Date:** 2026-12-23
+- **Revised:** 2026-12-23 (§1: an element's line and `Row::text` take the run its handle is of, ADR-0502)
 - **Supersedes:** [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
   §10 only for the output schema and the structured content of an answer that holds elements, the
   size of a screenshot's image, and the rows `destructiveHint` and `openWorldHint` of its table
@@ -74,7 +75,8 @@ Chosen options: 3, 7 and 9.
 
 An answer of the types `Tree`, `Matches`, `ActOutcome` and `WaitOutcome` is one text block. An
 element is the line the outline gives it, `- button "Save" [ref=e12] [actions=invoke]`, in every
-answer alike, and the handle in it is what the next call takes. What an action or a wait says
+answer alike, and the handle in it is what the next call takes: `e12@7f2m`, with the mark of
+its run (ADR-0502). What an action or a wait says
 beside its elements is one line of JSON above them. Such a tool has no output schema and its result
 no `structuredContent`, except a refusal, which is the protocol's error object in both.
 
@@ -82,10 +84,10 @@ no `structuredContent`, except a refusal, which is the protocol's error object i
 // flui_driver::rows
 impl Row {
     /// The answer as text, its elements within so many bytes; `None` where it holds none.
-    pub fn text(&self, answer: &Value, budget: usize) -> Option<String>;
+    pub fn text(&self, answer: &Value, run: Option<RunMark>, budget: usize) -> Option<String>;
 }
 // flui_protocol::tree
-pub fn outline_within(roots: &[Node], max_bytes: usize) -> Outline; // text, left_out, cut_texts
+pub fn outline_within(roots: &[Node], run: Option<RunMark>, max_bytes: usize) -> Outline; // text, left_out, cut_texts
 ```
 
 `window_snapshot` takes `max_tokens`, 8000 when left out; the answers of the other tools are held

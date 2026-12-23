@@ -882,7 +882,7 @@ fn run_once(
     }
     with_build(&mut cmd, build);
     if let Some(session) = agent {
-        session.next_run()?.apply(&mut cmd);
+        session.next_run().apply(&mut cmd);
     }
     asks.hand_to(&mut cmd);
     with_asset_root(&mut cmd, &root);
@@ -1871,7 +1871,7 @@ impl BrowserSession {
             reason: "the agent knows its page by an http or https origin".into(),
         })?;
         link.open(
-            &browser::preload(&origin, &session.next_run()?.values()),
+            &browser::preload(&origin, &session.next_run().values()),
             url,
         )
         .context("open the app in the browser")?;
@@ -2266,7 +2266,7 @@ impl AndroidSession {
         // A previous instance would keep the old library mapped.
         force_stop(self.adb(), &self.package, FORCE_STOP_TIMEOUT);
         let component = format!("{}/{ANDROID_ACTIVITY}", self.package);
-        let launch = self.agent.as_ref().map(Session::next_run).transpose()?;
+        let launch = self.agent.as_ref().map(Session::next_run);
         let mut start = vec!["shell", "am", "start", "-W", "-n", &component];
         if let Some(launch) = &launch {
             start.extend(launch.intent_extras());

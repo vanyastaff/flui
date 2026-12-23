@@ -27,8 +27,8 @@ pub(crate) struct ViewsArgs {
 ///
 /// # Errors
 ///
-/// The window handle does not parse; the app cannot be reached or refuses the span; the table
-/// cannot be written.
+/// The window handle does not parse or is of another run of the app; the app cannot be reached or
+/// refuses the span; the table cannot be written.
 pub(crate) fn execute_views(args: ViewsArgs) -> CliResult<()> {
     let report = measure(&args.target, "what each view builds", args.top)?;
     ui::emit(

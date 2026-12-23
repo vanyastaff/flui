@@ -1864,7 +1864,9 @@ fn render_of(node: &flui_protocol::inspect::InspectNode) -> flui_foundation::Ren
 }
 
 fn line_of(node: &Node) -> String {
-    element_line(node, TextLimit::WHOLE).trim_end().to_owned()
+    element_line(node, None, TextLimit::WHOLE)
+        .trim_end()
+        .to_owned()
 }
 
 fn pointer(actions: Vec<PointerAction>) -> InputSource {

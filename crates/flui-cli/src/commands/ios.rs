@@ -353,7 +353,7 @@ fn build_and_launch(
     go_on(interrupted)?;
     if let Some(session) = agent {
         return follow(
-            attached_launch(&simulator.udid, identifier, &session.next_run()?),
+            attached_launch(&simulator.udid, identifier, &session.next_run()),
             interrupted,
             || end_app(&simulator.udid, identifier),
         );
@@ -624,7 +624,7 @@ mod tests {
     #[test]
     fn the_simulators_app_is_launched_afresh_with_its_runs_endpoint_token_and_tag() {
         let session = Session::create_unlisted().expect("a session opens");
-        let run = session.next_run().expect("a first run");
+        let run = session.next_run();
         let command = attached_launch("UDID", "com.example.app", &run);
 
         assert_eq!(command.get_program(), "xcrun");
@@ -652,10 +652,6 @@ mod tests {
         assert_eq!(
             given("SIMCTL_CHILD_FLUI_AGENT_TOKEN"),
             Some(OsStr::new(&session.credentials().token))
-        );
-        assert_eq!(
-            given("SIMCTL_CHILD_FLUI_AGENT_RUN_TAG"),
-            Some(OsStr::new("1"))
         );
     }
 }

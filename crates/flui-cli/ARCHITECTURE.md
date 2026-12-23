@@ -638,8 +638,9 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   unless a newer run replaced it. Every cargo command of the run gets the same
   feature, or cargo would build twice. The token is in the app's
   environment and the file, never in the `--json` stream. Each process the run
-  starts is counted (`Session::next_run`) and handed its tag beside them, `1`
-  for the first (ADR-0421 §5). On Unix a client takes the file only where its own
+  starts finds the endpoint clear (`Session::next_run`) and draws an epoch of its
+  own, by which the handles of one are told from the next's (ADR-0502). On Unix a client takes the
+  file only where its own
   user or the superuser owns it (`agent::read_own`), since whoever wrote it names
   the endpoint a client tells its token to, and tells the token only to an endpoint
   its own user serves (`flui-driver`'s `connect_local`, by the peer the kernel names):
@@ -651,8 +652,8 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   §6), which only the device reaches, so the session holds an
   `adb forward tcp:0 localabstract:<name>` and the file names that loopback
   port (`Endpoint::Forwarded`) where a desktop session names the app's own
-  endpoint (`Endpoint::Local`). `am start` hands the app the endpoint, the token
-  and the run's tag as the intent's string extras; `adb`'s connections arrive as the
+  endpoint (`Endpoint::Local`). `am start` hands the app the endpoint and the token
+  as the intent's string extras; `adb`'s connections arrive as the
   shell's user, which the app admits. The forward is removed with the session,
   after the app is stopped. A release build gets the `driver` feature through
   `cargo ndk`. The token stays out of every rendered `adb` command.

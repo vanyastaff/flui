@@ -7,23 +7,32 @@
 //! read it.
 
 use std::fmt;
-use std::num::NonZeroU64;
 use std::str::FromStr;
 
 mod element_line;
 mod outline;
 
-pub use element_line::{TextLimit, element_line, handle_of_line};
+pub use element_line::{TextLimit, element_line, line_of_run};
 pub use outline::{Outline, outline, outline_within};
 
-use crate::version::{PROTOCOL_VERSION, ProtocolVersion, canonical_decimal};
+use crate::version::{PROTOCOL_VERSION, ProtocolVersion};
 use crate::wire::{ActionName, Checked, Role};
 
 /// Why a string is not a handle of the kind asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseHandleError {
     text: String,
-    prefix: char,
+    prefix: &'static str,
+}
+
+impl ParseHandleError {
+    /// `text` is not a handle that `prefix` begins.
+    pub(crate) fn new(text: &str, prefix: &'static str) -> Self {
+        Self {
+            text: text.to_owned(),
+            prefix,
+        }
+    }
 }
 
 impl fmt::Display for ParseHandleError {
@@ -42,19 +51,19 @@ macro_rules! handle {
     ($(#[$meta:meta])* $name:ident, $prefix:literal, $pattern:literal) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub struct $name(NonZeroU64);
+        pub struct $name(std::num::NonZeroU64);
 
         impl $name {
             /// The handle numbered `n`.
             #[must_use]
-            pub const fn new(n: NonZeroU64) -> Self {
+            pub const fn new(n: std::num::NonZeroU64) -> Self {
                 Self(n)
             }
 
             /// The handle numbered `n`, or `None` for zero, which no handle is.
             #[must_use]
             pub const fn from_u64(n: u64) -> Option<Self> {
-                match NonZeroU64::new(n) {
+                match std::num::NonZeroU64::new(n) {
                     Some(n) => Some(Self(n)),
                     None => None,
                 }
@@ -67,26 +76,23 @@ macro_rules! handle {
             }
         }
 
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 write!(f, concat!($prefix, "{}"), self.0)
             }
         }
 
-        impl FromStr for $name {
-            type Err = ParseHandleError;
+        impl std::str::FromStr for $name {
+            type Err = $crate::tree::ParseHandleError;
 
-            /// Only the spelling [`Display`](fmt::Display) writes: the
+            /// Only the spelling [`Display`](std::fmt::Display) writes: the
             /// prefix, then a decimal number from 1 with no sign and no
             /// leading zero.
             fn from_str(text: &str) -> Result<Self, Self::Err> {
                 text.strip_prefix($prefix)
-                    .and_then(canonical_decimal::<u64>)
+                    .and_then($crate::version::canonical_decimal::<u64>)
                     .and_then(Self::from_u64)
-                    .ok_or_else(|| ParseHandleError {
-                        text: text.to_owned(),
-                        prefix: $prefix.chars().next().expect("BUG: a handle prefix is one char"),
-                    })
+                    .ok_or_else(|| $crate::tree::ParseHandleError::new(text, $prefix))
             }
         }
 
@@ -120,6 +126,8 @@ macro_rules! handle {
         }
     };
 }
+
+pub(crate) use handle;
 
 handle! {
     /// An element's handle, `e12` on the wire.
@@ -168,10 +176,9 @@ impl FromStr for ElementRef {
 
     /// Only `w<n>/e<n>`, each part in its handle's one spelling.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let (window, element) = text.split_once('/').ok_or_else(|| ParseHandleError {
-            text: text.to_owned(),
-            prefix: 'w',
-        })?;
+        let (window, element) = text
+            .split_once('/')
+            .ok_or_else(|| ParseHandleError::new(text, "w"))?;
         Ok(Self {
             window: window.parse()?,
             element: element.parse()?,

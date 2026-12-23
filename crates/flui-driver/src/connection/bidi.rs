@@ -23,7 +23,7 @@ use flui_protocol::launch::PAGE_EXPORT_VERSION;
 use flui_protocol::session::{ClientRole, HelloReply};
 use serde_json::{Value, json};
 
-use super::{Call, Events, Heard, PendingReply, Reply, Transport};
+use super::{Call, Events, Heard, PendingReply, Reply, Requests, Transport};
 use crate::error::{Error, Result};
 use crate::lane::chrome::bidi::{COMMAND_TIMEOUT, PageEvent, PageLines, Session};
 
@@ -64,7 +64,7 @@ pub(crate) struct BidiConnection {
     lines: PageLines,
     /// The page's connection object, by the browser's handle.
     remote: String,
-    next_id: u64,
+    requests: Requests,
     events: Events,
     /// Why the conversation broke, once it did.
     broken: Option<String>,
@@ -111,12 +111,13 @@ impl BidiConnection {
             session,
             lines,
             remote,
-            next_id: 1,
+            requests: Requests::default(),
             events: Events::default(),
             broken: None,
             opened: Instant::now(),
         };
         let hello = connection.greet(token)?;
+        connection.requests.greeted(&hello);
         Ok((connection, hello))
     }
 
@@ -205,10 +206,9 @@ impl BidiConnection {
 
 impl Transport for BidiConnection {
     fn call(&mut self, call: Call) -> Result<Reply> {
-        let id = self.next_id;
-        self.next_id += 1;
+        let (id, line) = self.requests.line(&call)?;
         let mut awaited = PendingReply::answer_to(id);
-        match self.send(&super::request_line(id, &call)?) {
+        match self.send(&line) {
             Ok(()) => {}
             Err(Error::Timeout { .. }) => return Err(super::unanswered(&call)),
             Err(error) => return Err(error),

@@ -175,7 +175,7 @@ mod tests {
             lines.next().expect("a hello").expect("a line");
             let hello = json!({ "hello": {
                 "protocol": flui_protocol::version::PROTOCOL_VERSION,
-                "epoch": "0000001", "run_tag": "1",
+                "epoch": "0000001",
             } });
             writeln!(stream, "{hello}").expect("the hello's answer");
             lines.next().expect("a request").expect("a line")

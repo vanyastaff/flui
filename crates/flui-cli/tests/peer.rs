@@ -84,16 +84,23 @@ pub(crate) struct Peer<S = TcpStream> {
     out: S,
     /// The client's hello.
     pub(crate) hello: String,
+    /// The run of the app this is a conversation with; empty until the hello is answered.
+    epoch: String,
 }
 
 impl<S: Wire> Peer<S> {
-    /// A conversation whose app says that its agent serves `methods`.
+    /// A conversation with the first run of an app, which says that its agent serves `methods`.
     pub(crate) fn serving(listener: &impl Listens<Stream = S>, methods: &[&str]) -> Self {
+        Self::run(listener, 1, methods)
+    }
+
+    /// A conversation with the run of the app whose epoch ends in `nth`, below ten.
+    pub(crate) fn run(listener: &impl Listens<Stream = S>, nth: u8, methods: &[&str]) -> Self {
         let mut peer = Self::greeted(listener);
+        peer.epoch = format!("000000{nth}");
         let hello = json!({ "hello": {
             "protocol": PROTOCOL_VERSION,
-            "epoch": "0000001",
-            "run_tag": "1",
+            "epoch": peer.epoch,
             "capabilities": {
                 "paths": [], "pointers": [], "captures": [], "methods": methods,
             },
@@ -118,7 +125,13 @@ impl<S: Wire> Peer<S> {
         let mut lines = BufReader::new(stream).lines();
         let hello = lines.next().expect("a hello").expect("a line");
         assert!(hello.contains(TOKEN), "{hello}");
-        Self { lines, out, hello }
+        let epoch = String::new();
+        Self {
+            lines,
+            out,
+            hello,
+            epoch,
+        }
     }
 
     pub(crate) fn send(&mut self, line: &str) {
@@ -132,7 +145,7 @@ impl<S: Wire> Peer<S> {
             .expect("send");
     }
 
-    /// The next request: its id, its method and its parameters.
+    /// The next request, which is meant for this run of the app: its id, method and parameters.
     pub(crate) fn request(&mut self) -> (Value, String, Value) {
         self.next_request().expect("a request")
     }
@@ -141,6 +154,7 @@ impl<S: Wire> Peer<S> {
     pub(crate) fn next_request(&mut self) -> Option<(Value, String, Value)> {
         let line = self.lines.next()?.ok()?;
         let request: Value = serde_json::from_str(&line).expect("json");
+        assert_eq!(request["epoch"], self.epoch.as_str(), "{line}");
         Some((
             request["id"].clone(),
             request["method"].as_str().expect("a method").to_owned(),
@@ -175,9 +189,12 @@ impl<S: Wire> Peer<S> {
 
     /// Refuses request `id` with `message`, as the agent answers a request it cannot serve.
     pub(crate) fn refuse(&mut self, id: &Value, message: &str) {
-        self.send(
-            &json!({ "id": id, "error": { "code": "busy", "message": message, "retry": "soon" } })
-                .to_string(),
-        );
+        let busy = json!({ "code": "busy", "message": message, "retry": "soon" });
+        self.refuse_with(id, &busy);
+    }
+
+    /// Refuses request `id` with `error`.
+    pub(crate) fn refuse_with(&mut self, id: &Value, error: &Value) {
+        self.send(&json!({ "id": id, "error": error }).to_string());
     }
 }

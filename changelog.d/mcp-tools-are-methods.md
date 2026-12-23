@@ -13,8 +13,7 @@
   whether the conversation still stands.
 - **`flui-protocol`**: `tree::outline_within` is the outline of a tree in at most so many bytes: it cuts
   the longest texts first, then the deepest elements, and says what it left out. `tree::element_line`
-  is the line of one element, `tree::TextLimit` how much of a text a line holds and
-  `tree::handle_of_line` the handle a line names.
+  is the line of one element and `tree::TextLimit` how much of a text a line holds.
 
 ### Changed
 
@@ -25,7 +24,7 @@
   by `flui create` registers the server with `--caps control`; an older `.mcp.json` needs
   `"args": ["mcp", "--caps", "control"]` to keep the reload.
 - **`flui-cli`**: a tool of `flui mcp` that answers with elements writes each as a line
-  (`- button "Save" [ref=e12] [actions=invoke]`) in place of JSON: a window of 88 elements takes
+  (`- button "Save" [ref=e12@7f2m] [actions=invoke]`) in place of JSON: a window of 88 elements takes
   6.9 KB where its JSON takes 15.3 (ADR-0486). `max_tokens` bounds the answer. `flui drive` prints
   the same lines for `element locate`, an act and a wait; `--json` keeps the JSON.
 - **`flui-cli`**: a pixel of the image `window_screenshot` answers with is a point of the window at

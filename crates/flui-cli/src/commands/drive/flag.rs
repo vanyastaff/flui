@@ -33,6 +33,8 @@ enum Notation {
     Element,
     /// An element of the window the call names beside it.
     ElementId,
+    /// An entry of the application's trail.
+    TrailEntry,
     Locator,
     Target,
     TextMatch,
@@ -50,6 +52,7 @@ impl Notation {
             "WindowId" => Self::Window,
             "ElementId" => Self::ElementId,
             "ElementRef" => Self::Element,
+            "TrailEntryId" => Self::TrailEntry,
             "Locator" => Self::Locator,
             "Target" => Self::Target,
             "TextMatch" => Self::TextMatch,
@@ -99,6 +102,7 @@ impl Notation {
             Self::Text | Self::TextMatch => "TEXT",
             Self::Window => "WINDOW",
             Self::Element | Self::ElementId => "ELEMENT",
+            Self::TrailEntry => "ENTRY",
             Self::Locator => "LOCATOR",
             Self::Target => "TARGET",
             Self::Point => "X,Y",
@@ -141,6 +145,7 @@ impl Notation {
             Self::Window => ValueParser::new(notation::window),
             Self::Element => ValueParser::new(notation::element),
             Self::ElementId => ValueParser::new(notation::element_id),
+            Self::TrailEntry => ValueParser::new(notation::trail_entry),
             Self::Locator => ValueParser::new(notation::locator),
             Self::Target => ValueParser::new(notation::target),
             Self::TextMatch => ValueParser::new(notation::text_match),
@@ -329,7 +334,7 @@ impl Subject {
     fn args(&self, command: Command) -> Command {
         let whole = self.whole();
         let help = if self.property == "target" {
-            "What to act on: an element (`w3/e12`), a locator (`role=button,name=Save`) or JSON; \
+            "What to act on: an element (`w3/e12@7f2m`), a locator (`role=button,name=Save`) or JSON; \
              or say it by the flags below"
         } else {
             "What to look for: `role=button,name*=Save`, or JSON; or say it by the flags below"

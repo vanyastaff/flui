@@ -122,7 +122,7 @@ impl TraceOptions {
 pub struct TraceSummary {
     /// Its directory; none when [`TraceMode::RetainOnFailure`] removed it.
     pub dir: Option<PathBuf>,
-    /// The commands it holds.
+    /// How many [steps](super::Trace::steps) it holds.
     pub commands: u64,
     /// The rows and evidence files its `gap` rows stand for.
     pub gaps: u64,
@@ -409,7 +409,13 @@ impl TraceWriter {
                 }
                 (Some(value), None)
             }
-            Err(error) => (None, Some(TraceError::of(error, self.keeps_text()))),
+            Err(error) => {
+                if error.is_of_another_run() {
+                    // No step of this trace: see `Trace::steps`.
+                    self.commands -= 1;
+                }
+                (None, Some(TraceError::of(error, self.keeps_text())))
+            }
         };
         let row = Row::Result(ResultRow {
             seq,

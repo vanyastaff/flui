@@ -266,7 +266,8 @@ impl Trace {
         self.complete
     }
 
-    /// Each command with its result, in the order they were sent.
+    /// Each command with its result, in the order they were sent, but for one that another run of the
+    /// app refused: it had taken the place of the run the trace is of, and did not look at the command.
     #[must_use]
     pub fn steps(&self) -> Vec<Step<'_>> {
         let results: BTreeMap<u64, &ResultRow> = self
@@ -277,6 +278,8 @@ impl Trace {
                 _ => None,
             })
             .collect();
+        let was_refused_by_another_run =
+            |result: &ResultRow| result.error.as_ref().is_some_and(|error| error.another_run);
         self.rows
             .iter()
             .filter_map(|row| match row {
@@ -286,6 +289,7 @@ impl Trace {
                 }),
                 _ => None,
             })
+            .filter(|step| !step.result.is_some_and(was_refused_by_another_run))
             .collect()
     }
 

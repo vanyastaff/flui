@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 62);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 63);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -384,6 +384,21 @@ pub const BREAKING: &[Break] = &[
         renamed: &[],
         removed: &[],
         required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 63),
+        adr: "ADR-0502",
+        // A run of the app has one name, its epoch: the count its supervisor gave it told apart only
+        // what one supervisor started. An app speaking 0.63 refuses older clients, which cannot read a
+        // hello without the count and read an entry of the trail by its number. An entry is a handle
+        // now, `t47`: the trail is the one journal no window stands beside to say the run.
+        renamed: &[],
+        removed: &[
+            "/$defs/HelloReply/properties/run_tag",
+            "/$defs/RunTag",
+            "/$defs/TrailEntry/properties/seq",
+        ],
+        required: &["/$defs/TrailEntry/required/id"],
     },
 ];
 

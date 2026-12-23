@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! → {"hello":{"token":"…","protocol":"0.28","client":"flui-driver/0.1.0"}}   Greeting
-//! ← {"hello":{"protocol":"0.28","epoch":"3k7f2m9","run_tag":"1","app":{…},…}}  ServerLine::Hello
+//! ← {"hello":{"protocol":"0.28","epoch":"3k7f2m9","app":{…},…}}  ServerLine::Hello
 //! → {"id":7,"epoch":"3k7f2m9","method":"element.locate","params":{…}}        Request
 //! ← {"id":7,"result":{…}}                                                    ServerLine::Answered
 //! ← {"id":7,"error":{"code":…,"message":…,"retry":…}}                        ServerLine::Failed
@@ -140,8 +140,8 @@ impl<P> Request<P> {
         match self.epoch {
             Some(meant) if meant != run => {
                 let message = format!(
-                    "the request is meant for run {meant}, whose handles name nothing here: this \
-                     is run {run}"
+                    "the request is meant for run {meant} of the app, which is gone: this one's \
+                     handles are its own"
                 );
                 let refusal = ErrorObject::new(ErrorCode::Stale, message);
                 Err(Box::new(

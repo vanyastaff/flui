@@ -13,23 +13,33 @@
 
 use flui_protocol::framing::MAX_LINE;
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
-use flui_protocol::locator::{Locator, Pick, StateFilter, Target, TextMatch};
+use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
+use flui_protocol::session::{Qualified, ReadQualifiedError};
+use flui_protocol::trail::TrailEntryId;
 use flui_protocol::tree::{ElementId, ElementRef, WindowId};
 use flui_protocol::wire::{Checked, Role};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::io::Read as _;
+use std::str::FromStr;
 
 /// The criteria a locator's short form has, for its errors.
 const CRITERIA: &str = "role, name, value, description, identifier, window, checked, disabled, \
                         focused, expanded, selected, root, first, last or nth";
 
-/// `text` as `T`'s JSON, when it opens as an object does.
-fn object<T: DeserializeOwned + serde::Serialize>(text: &str) -> Option<Result<Value, String>> {
-    text.trim_start().starts_with('{').then(|| {
-        serde_json::from_str::<T>(text)
-            .map(|value| written(&value))
-            .map_err(|error| error.to_string())
+/// `text` as JSON, when it opens as an object does.
+fn object(text: &str) -> Option<Result<Value, String>> {
+    text.trim_start()
+        .starts_with('{')
+        .then(|| serde_json::from_str(text).map_err(|error| error.to_string()))
+}
+
+/// `text` as the JSON of a `T`, which holds no handle, when it opens as an object does.
+fn object_of<T: DeserializeOwned>(text: &str) -> Option<Result<Value, String>> {
+    object(text).map(|read| {
+        let value = read?;
+        T::deserialize(&value).map_err(|error| error.to_string())?;
+        Ok(value)
     })
 }
 
@@ -39,18 +49,18 @@ fn written(value: &impl serde::Serialize) -> Value {
 
 /// A text criterion: the whole text, or the protocol's JSON.
 pub(super) fn text_match(text: &str) -> Result<Value, String> {
-    object::<TextMatch>(text).unwrap_or_else(|| Ok(written(&TextMatch::exact(text))))
+    object_of::<TextMatch>(text).unwrap_or_else(|| Ok(written(&TextMatch::exact(text))))
 }
 
 /// A locator in its short form or as JSON.
 pub(super) fn locator(text: &str) -> Result<Value, String> {
-    object::<Locator>(text).unwrap_or_else(|| criteria(text).map(|locator| written(&locator)))
+    object(text).unwrap_or_else(|| criteria(text))
 }
 
 /// What an action is aimed at: an element (`w3/e12`, or `e12` in the app's only window), a
 /// locator in its short form, or JSON.
 pub(super) fn target(text: &str) -> Result<Value, String> {
-    if let Some(read) = object::<Target>(text) {
+    if let Some(read) = object(text) {
         return read;
     }
     if let Ok(element) = element(text) {
@@ -62,39 +72,53 @@ pub(super) fn target(text: &str) -> Result<Value, String> {
 /// An element's handle: `w3/e12`, or `e12`, whose window the call fills in once it knows the
 /// app has one.
 pub(super) fn element(text: &str) -> Result<Value, String> {
-    if text.parse::<ElementRef>().is_ok() || text.parse::<ElementId>().is_ok() {
-        return Ok(Value::from(text));
-    }
-    Err(format!(
-        "`{text}` is not an element; `flui drive window snapshot` names them (`w3/e12`, or `e12` \
-         when the app has one window)"
-    ))
-}
-
-/// An element's handle in a window named beside it: `e12`.
-pub(super) fn element_id(text: &str) -> Result<Value, String> {
-    text.parse::<ElementId>()
-        .map(|element| written(&element))
-        .map_err(|_| {
+    handle::<ElementRef>(text)
+        .or_else(|| handle::<ElementId>(text))
+        .ok_or_else(|| {
             format!(
-                "`{text}` is not an element of the window; `flui drive window snapshot` names \
-                 them (`e12`)"
+                "`{text}` is not an element; `flui drive window snapshot` names them \
+                 (`w3/e12@7f2m`, or `e12@7f2m` when the app has one window)"
             )
         })
 }
 
+/// An element's handle in a window named beside it: `e12`.
+pub(super) fn element_id(text: &str) -> Result<Value, String> {
+    handle::<ElementId>(text).ok_or_else(|| {
+        format!(
+            "`{text}` is not an element of the window; `flui drive window snapshot` names them \
+             (`e12@7f2m`)"
+        )
+    })
+}
+
 /// A window's handle.
 pub(super) fn window(text: &str) -> Result<Value, String> {
-    text.parse::<WindowId>()
-        .map(|window| written(&window))
-        .map_err(|_| {
-            format!("`{text}` is not a window; `flui drive window list` names them (`w3`)")
-        })
+    handle::<WindowId>(text).ok_or_else(|| {
+        format!("`{text}` is not a window; `flui drive window list` names them (`w3@7f2m`)")
+    })
+}
+
+/// An entry of the application's trail.
+pub(super) fn trail_entry(text: &str) -> Result<Value, String> {
+    handle::<TrailEntryId>(text).ok_or_else(|| {
+        format!(
+            "`{text}` is not an entry of the trail; `flui drive app trail` names them (`t47@7f2m`)"
+        )
+    })
+}
+
+/// `text` when it is the handle of an `H`, whatever run of the app it says it is of: the call reads
+/// that, and refuses a handle that does not say, or says it of each part.
+fn handle<H: FromStr>(text: &str) -> Option<Value> {
+    let is_handle = Qualified::unmarked(text).parse::<H>().is_ok()
+        || Qualified::read(text) == Err(ReadQualifiedError::MarkedTwice);
+    is_handle.then(|| Value::from(text))
 }
 
 /// `X,Y` in a window's logical coordinates.
 pub(super) fn point(text: &str) -> Result<Value, String> {
-    if let Some(read) = object::<LogicalPoint>(text) {
+    if let Some(read) = object_of::<LogicalPoint>(text) {
         return read;
     }
     let [x, y] = numbers(text).ok_or_else(|| format!("`{text}` is not a point `X,Y`"))?;
@@ -103,7 +127,7 @@ pub(super) fn point(text: &str) -> Result<Value, String> {
 
 /// `X,Y,WIDTH,HEIGHT` in a window's logical coordinates.
 pub(super) fn rect(text: &str) -> Result<Value, String> {
-    if let Some(read) = object::<LogicalRect>(text) {
+    if let Some(read) = object_of::<LogicalRect>(text) {
         return read;
     }
     let [x, y, width, height] =
@@ -148,10 +172,11 @@ fn bounded(source: impl std::io::Read) -> std::io::Result<String> {
 }
 
 /// The locator `text` spells in the short form.
-fn criteria(text: &str) -> Result<Locator, String> {
+fn criteria(text: &str) -> Result<Value, String> {
     let mut locator = Locator::default();
     let mut state = StateFilter::default();
     let mut picked = None;
+    let mut in_window = None;
     for Criterion { key, compare, text } in split(text)? {
         let whole = matches!(compare, Compare::Is);
         if !whole && !matches!(key, "name" | "value" | "description") {
@@ -171,12 +196,7 @@ fn criteria(text: &str) -> Result<Locator, String> {
             "value" => locator.value = Some(compare.text(needed()?)),
             "description" => locator.description = Some(compare.text(needed()?)),
             "identifier" => locator.identifier = Some(needed()?),
-            "window" => {
-                let named = needed()?;
-                locator.window = Some(named.parse().map_err(|_| {
-                    format!("`{named}` is not a window; `flui drive window list` names them")
-                })?);
-            }
+            "window" => in_window = Some(window(&needed()?)?),
             "checked" => state.checked = Some(checked(text.as_deref())?),
             "disabled" => state.disabled = Some(holds(key, text.as_deref())?),
             "focused" => state.focused = Some(holds(key, text.as_deref())?),
@@ -201,7 +221,11 @@ fn criteria(text: &str) -> Result<Locator, String> {
             _ => return Err(format!("`{key}` is not a locator's criterion: {CRITERIA}")),
         }
     }
-    Ok(locator.state(state).pick(picked.unwrap_or_default()))
+    let mut locator = written(&locator.state(state).pick(picked.unwrap_or_default()));
+    if let Some(window) = in_window {
+        locator["window"] = window;
+    }
+    Ok(locator)
 }
 
 /// The role spelled `text`, or an error that names the roles nearest it.
@@ -419,8 +443,12 @@ mod tests {
         for (text, says) in table {
             match locator(text) {
                 Err(why) => assert!(why.contains(says), "{text}: {why}"),
-                // The protocol passes over a field it does not know, in a locator too.
-                Ok(read) => assert_eq!((text, read), (r#"{"rol":"button"}"#, json!({}))),
+                // The protocol passes over a field it does not know; the command that takes the
+                // locator refuses it.
+                Ok(read) => assert_eq!(
+                    (text, read),
+                    (r#"{"rol":"button"}"#, json!({ "rol": "button" }))
+                ),
             }
         }
     }
@@ -430,6 +458,16 @@ mod tests {
         let table = [
             ("w3/e12", json!({ "element": "w3/e12" })),
             ("e12", json!({ "element": "e12" })),
+            ("w3/e12@7f2m", json!({ "element": "w3/e12@7f2m" })),
+            ("w3@7f2m/e12@7f2m", json!({ "element": "w3@7f2m/e12@7f2m" })),
+            (
+                r#"{"element":"e12@7f2m"}"#,
+                json!({ "element": "e12@7f2m" }),
+            ),
+            (
+                "role=button,window=w3@7f2m",
+                json!({ "locator": { "role": "button", "window": "w3@7f2m" } }),
+            ),
             ("role=button", json!({ "locator": { "role": "button" } })),
             (
                 r#"{"point":{"window":"w1","at":{"x":4.0,"y":2.5}}}"#,

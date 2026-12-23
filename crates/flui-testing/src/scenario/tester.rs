@@ -1593,7 +1593,9 @@ impl<C: Connection> Settled<'_, C> {
 
 /// `node` as one outline line.
 fn line_of(node: &Node) -> String {
-    element_line(node, TextLimit::WHOLE).trim_end().to_owned()
+    element_line(node, None, TextLimit::WHOLE)
+        .trim_end()
+        .to_owned()
 }
 
 /// The window's outline, cut to its first lines.

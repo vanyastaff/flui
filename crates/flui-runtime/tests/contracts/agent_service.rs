@@ -19,8 +19,7 @@ use flui_protocol::{
     input::PointerDevice, locator::Locator, locator::Target, overlay::BuildState,
     overlay::BuildStatusParams, overlay::Diagnostic, overlay::Diagnostics,
     overlay::MAX_DIAGNOSTICS, overlay::SourceLocation, reload::CodeVersion, reload::ProcessOutcome,
-    reload::ViewsBehind, session::AppDescription, session::Epoch, session::RunTag, tree::WindowId,
-    wire::ActionName,
+    reload::ViewsBehind, session::AppDescription, session::Epoch, tree::WindowId, wire::ActionName,
 };
 use flui_runtime::agent::{Limits, Refused, Service, ServiceConfig, Session, Status};
 use flui_runtime::ui_runtime::{NativeForms, NativeLines};
@@ -1177,7 +1176,6 @@ fn native_service() -> Service {
         serves_window_screenshot: false,
         token: TOKEN.to_owned(),
         epoch: "0000001".parse::<Epoch>().expect("an epoch"),
-        run_tag: RunTag::FIRST,
         app: AppDescription::new("counter", "headless"),
         limits: Limits::default(),
         on_driver_gone: None,
@@ -2033,7 +2031,6 @@ fn a_request_meant_for_another_run_is_refused_before_its_method_is_looked_up() {
     let now = Instant::now();
     let (mut session, hello) = greeted_as(&service, now, &waker, None);
     assert_eq!(hello["hello"]["epoch"], "0000001", "{hello}");
-    assert_eq!(hello["hello"]["run_tag"], "1", "{hello}");
 
     let press = serde_json::from_slice::<Value>(&press_go(7)).expect("a request");
     let meant_for = |epoch: &str, mut request: Value| {
@@ -2206,7 +2203,7 @@ fn the_apps_trail_is_read_without_a_turn_of_the_owner() {
     assert_eq!(handler["window"], window, "{read}");
     assert_eq!(read["marks_unseen"], "no_layer", "{read}");
     let last = read["entries"].as_array().and_then(|all| all.last());
-    let last = &last.expect("entries")["seq"];
+    let last = &last.expect("entries")["id"];
     let after = trail(&mut session, 4, json!({ "since": last }));
     assert_eq!(after["entries"], json!([]), "{after}");
     let one = trail(&mut session, 5, json!({ "max_entries": 0 }));

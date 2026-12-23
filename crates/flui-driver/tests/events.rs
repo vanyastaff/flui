@@ -23,7 +23,7 @@ const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 /// The hello of an app that names nothing of itself.
 fn greeting() -> Value {
-    json!({ "hello": { "protocol": PROTOCOL_VERSION, "epoch": "0000001", "run_tag": "1" } })
+    json!({ "hello": { "protocol": PROTOCOL_VERSION, "epoch": "0000001" } })
 }
 
 /// A frame event numbered `number`, padded by `padding` bytes.

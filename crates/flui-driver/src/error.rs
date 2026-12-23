@@ -205,9 +205,12 @@ pub enum Error {
         /// Whether the same call can succeed later.
         retry: Retry,
     },
-    /// A handle from an earlier generation that is still unknown after re-reading.
+    /// A handle from an earlier generation that is still unknown after re-reading, or a request meant
+    /// for an earlier run of the app, which the present one did not look at.
     #[error("stale handle {}: {message}", handle.as_deref().unwrap_or("?"))]
     Stale {
+        /// What is stale: an element's or a window's handle, or the process a request was meant for.
+        kind: Option<HandleKind>,
         /// The handle as it was sent.
         handle: Option<String>,
         /// For people.
@@ -429,6 +432,7 @@ impl Error {
                 retry,
             },
             ErrorCode::Stale => Self::Stale {
+                kind,
                 handle,
                 message,
                 retry,
@@ -542,7 +546,7 @@ impl Error {
             Self::NotFound { candidates, .. } | Self::Ambiguous { candidates, .. } => {
                 object.candidates.clone_from(candidates);
             }
-            Self::UnknownHandle { kind, handle, .. } => {
+            Self::UnknownHandle { kind, handle, .. } | Self::Stale { kind, handle, .. } => {
                 object.kind = *kind;
                 object.handle.clone_from(handle);
             }
@@ -553,7 +557,6 @@ impl Error {
                 object.handle.clone_from(handle);
                 object.exit = *exit;
             }
-            Self::Stale { handle, .. } => object.handle.clone_from(handle),
             Self::NotActionable {
                 failed, covered_by, ..
             } => {
@@ -654,6 +657,18 @@ impl Error {
     /// The app's process went: `exit` is its exit code when the OS reported one.
     pub(crate) fn process_gone(message: impl Into<String>, exit: Option<i32>) -> Self {
         Self::gone(HandleKind::Process, None, exit, message)
+    }
+
+    /// Whether the app refused a request unlooked at, since it is another run than the connection was
+    /// made to: a relay between them stayed while the app behind it was replaced.
+    pub(crate) const fn is_of_another_run(&self) -> bool {
+        matches!(
+            self,
+            Self::Stale {
+                kind: Some(HandleKind::Process),
+                ..
+            }
+        )
     }
 
     /// The wire code this error answers to; `None` for the driver's own failures.

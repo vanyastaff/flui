@@ -251,7 +251,11 @@ impl<'s> Facts<'s> {
                 out.covered_by = reached.and_then(|reached| {
                     let id = element_id(&reached)?;
                     let wire = wire_node(&reached, id, false);
-                    Some(element_line(&wire, TextLimit::LEAST).trim_end().to_owned())
+                    Some(
+                        element_line(&wire, None, TextLimit::LEAST)
+                            .trim_end()
+                            .to_owned(),
+                    )
                 });
             }
         }

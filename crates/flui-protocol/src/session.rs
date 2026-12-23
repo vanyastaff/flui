@@ -12,9 +12,7 @@ use crate::window::CaptureSource;
 
 mod run;
 
-pub use run::{
-    Epoch, EpochUnavailable, ParseEpochError, ParseRunTagError, RunTag, RunTagExhausted,
-};
+pub use run::{Epoch, EpochUnavailable, ParseEpochError, Qualified, ReadQualifiedError, RunMark};
 
 /// Parameters of a method that takes none: `{}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -182,8 +180,6 @@ pub struct HelloReply {
     /// The run of the app this connection reached: a request that carries another is refused
     /// `stale`.
     pub epoch: Epoch,
-    /// The run's count under the supervisor that started the app; `1` when none counts.
-    pub run_tag: RunTag,
     /// The app.
     #[cfg_attr(
         feature = "serde",
@@ -199,14 +195,13 @@ pub struct HelloReply {
 }
 
 impl HelloReply {
-    /// A reply in `protocol` from run `epoch` of the app, the `run_tag`th its supervisor started,
-    /// naming neither the app nor what it can do.
+    /// A reply in `protocol` from run `epoch` of the app, naming neither the app nor what it can
+    /// do.
     #[must_use]
-    pub const fn new(protocol: ProtocolVersion, epoch: Epoch, run_tag: RunTag) -> Self {
+    pub const fn new(protocol: ProtocolVersion, epoch: Epoch) -> Self {
         Self {
             protocol,
             epoch,
-            run_tag,
             app: None,
             capabilities: None,
         }

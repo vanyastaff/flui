@@ -11,45 +11,74 @@ use std::fmt::Write as _;
 
 use flui_protocol::act::ActOutcome;
 use flui_protocol::locator::Matches;
+use flui_protocol::method::{Method as _, WindowSnapshot};
 use flui_protocol::overlay::SourceLocation;
+use flui_protocol::session::{Qualified, RunMark};
 use flui_protocol::snapshot::{NodeChange, SnapshotDelta, SnapshotReading};
-use flui_protocol::trail::{MarksUnseen, Trail, TrailEntry};
+use flui_protocol::trail::{MarksUnseen, Trail, TrailEntry, TrailEntryId};
 use flui_protocol::tree::{Node, TextLimit, Tree, element_line, outline_within};
 use flui_protocol::wait::WaitOutcome;
 use serde::Deserialize as _;
-use serde_json::Value;
+use serde_json::{Value, json};
+
+use super::Row;
 
 /// Writes an answer as text, its lines within so many bytes; an error when it does not read
 /// as the method's answer.
-pub(super) type Written = fn(&Value, usize) -> serde_json::Result<String>;
+pub(super) type Written = fn(&Value, Page<'_>) -> serde_json::Result<String>;
+
+/// What an answer is written for.
+#[derive(Clone, Copy)]
+pub(super) struct Page<'a> {
+    /// The method it is the answer of.
+    pub(super) row: &'a Row,
+    /// The run of the app that gave it, which its handles are of.
+    pub(super) run: RunMark,
+    /// How many bytes its elements may take.
+    pub(super) budget: usize,
+}
+
+impl Page<'_> {
+    /// The page with `budget` bytes for its elements.
+    fn within(self, budget: usize) -> Self {
+        Self { budget, ..self }
+    }
+}
 
 /// How an answer of type `T` is written, for the types that are read as lines.
 pub(super) fn of<T: 'static>() -> Option<Written> {
     let types: [(TypeId, Written); 5] = [
-        (TypeId::of::<Tree>(), |answer, budget| {
-            Ok(tree(&Tree::deserialize(answer)?, budget))
+        (TypeId::of::<Tree>(), |answer, page| {
+            Ok(tree(&Tree::deserialize(answer)?, page))
         }),
-        (TypeId::of::<Matches>(), |answer, budget| {
-            Ok(matches(&Matches::deserialize(answer)?, budget))
+        (TypeId::of::<Matches>(), |answer, page| {
+            Ok(matches(&Matches::deserialize(answer)?, page))
         }),
         (TypeId::of::<ActOutcome>(), act),
         (TypeId::of::<WaitOutcome>(), wait),
-        (TypeId::of::<Trail>(), |answer, budget| {
-            Ok(trail(&Trail::deserialize(answer)?, budget))
+        (TypeId::of::<Trail>(), |answer, page| {
+            Ok(trail(&Trail::deserialize(answer)?, page))
         }),
     ];
     let (_, written) = types.into_iter().find(|(id, _)| *id == TypeId::of::<T>())?;
     Some(written)
 }
 
-fn tree(tree: &Tree, budget: usize) -> String {
+fn tree(tree: &Tree, page: Page<'_>) -> String {
     // What is wrong with the tree is said beside its elements, not in their place.
-    let mut wrong = Lines::within(budget / 8, TextLimit::WHOLE);
-    wrong.all(tree.diagnostics.iter().map(|diagnostic| {
-        let read = serde_json::to_string(diagnostic).expect("BUG: a diagnostic serializes");
-        Line::from(format!("(the published tree is wrong: {read})\n"))
-    }));
-    let outline = outline_within(&tree.roots, budget.saturating_sub(wrong.text.len()));
+    let mut lines = Lines::within(page.run, page.budget / 8, TextLimit::WHOLE);
+    let defects = defects(tree, page.run);
+    lines.all(
+        defects
+            .iter()
+            .map(|defect| Line::from(format!("(the published tree is wrong: {defect})\n"))),
+    );
+    let wrong = lines.text;
+    let outline = outline_within(
+        &tree.roots,
+        Some(page.run),
+        page.budget.saturating_sub(wrong.len()),
+    );
     let mut text = outline.text;
     if tree.truncated || outline.left_out > 0 {
         text.push_str(
@@ -60,79 +89,101 @@ fn tree(tree: &Tree, budget: usize) -> String {
     if outline.cut_texts > 0 {
         text.push_str(CUT_TEXTS);
     }
-    text.push_str(&wrong.text);
+    text.push_str(&wrong);
     text
+}
+
+/// What is wrong with `tree` as published, each defect as the protocol's JSON.
+fn defects(tree: &Tree, run: RunMark) -> Vec<Value> {
+    let mut reading = json!({ "diagnostics": tree.diagnostics });
+    let snapshot = Row::find(WindowSnapshot::NAME).expect("BUG: the table has `window.snapshot`");
+    snapshot.qualify(&mut reading, Some(run));
+    match reading["diagnostics"].take() {
+        Value::Array(defects) => defects,
+        _ => Vec::new(),
+    }
 }
 
 /// How a text that was cut is read whole.
 const CUT_TEXTS: &str = "(a text with `… more characters` after it was cut: read the window with \
      its element as the root to see more of it)\n";
 
-fn matches(found: &Matches, budget: usize) -> String {
+fn matches(found: &Matches, page: Page<'_>) -> String {
     if found.matches.is_empty() && found.omitted == 0 {
         return "(no element matches)\n".to_owned();
     }
     let nodes = found.matches.iter().map(|one| &one.node);
-    let mut lines = Lines::of(nodes.clone(), budget);
+    let mut lines = Lines::of(nodes.clone(), page);
     lines.elements(nodes);
     lines.omitted(found.omitted);
     lines.end()
 }
 
 /// What an action came to, the application's code that ran for it, then what it changed.
-fn act(answer: &Value, budget: usize) -> serde_json::Result<String> {
+fn act(answer: &Value, page: Page<'_>) -> serde_json::Result<String> {
     let outcome = ActOutcome::deserialize(answer)?;
-    let mut text = without(answer, &["snapshot", "trail"]);
+    let mut text = without(answer, &["snapshot", "trail"], page);
     let ran = outcome.trail.as_ref();
-    let ran = ran.map_or_default(|trail| act_trail(trail, budget / 4));
+    let part = page.within(page.budget / 4);
+    let ran = ran.map_or_default(|trail| act_trail(trail, part));
     text.push_str(&ran);
-    let budget = budget.saturating_sub(ran.len());
+    let page = page.within(page.budget.saturating_sub(ran.len()));
     match &outcome.snapshot {
-        Some(SnapshotReading::Delta(changes)) => text.push_str(&delta(changes, budget)),
-        Some(SnapshotReading::Full(whole)) => text.push_str(&tree(whole, budget)),
+        Some(SnapshotReading::Delta(changes)) => text.push_str(&delta(changes, page)),
+        Some(SnapshotReading::Full(whole)) => text.push_str(&tree(whole, page)),
         _ => {}
     }
     Ok(text)
 }
 
 /// Where the rest of a trail is read: a tool no group but `control` lists.
-const APP_TRAIL: &str = "`app.trail`, a `control` tool,";
+const APP_TRAIL: &str = "`app.trail`, a `control` tool";
+
+/// `, since t47@7f2m`, as a call names the entry a trail is read on from; nothing for its start.
+fn since(entry: Option<TrailEntryId>, page: Page<'_>) -> String {
+    entry.map_or_default(|entry| format!(", since {}", Qualified::new(entry, page.run)))
+}
 
 /// The part of the application's trail `app.trail` answers.
-fn trail(trail: &Trail, budget: usize) -> String {
-    let (mut text, last) = ran(trail, budget);
+fn trail(trail: &Trail, page: Page<'_>) -> String {
+    let (mut text, last) = ran(trail, page);
     if trail.entries.is_empty() && trail.dropped == 0 && trail.omitted == 0 {
-        let _ = writeln!(text, "(nothing of the app ran since entry {last})");
+        let since = last.map_or_default(|entry| {
+            let entry = Qualified::new(entry, page.run);
+            format!(" since entry {entry}")
+        });
+        let _ = writeln!(text, "(nothing of the app ran{since})");
     }
-    text.push_str(&untold(trail, last));
+    text.push_str(&untold(trail, last, page));
     text
 }
 
 /// What an act's trail says: the code that ran, or that none was seen to take the act's input.
-fn act_trail(trail: &Trail, budget: usize) -> String {
-    let (mut text, last) = ran(trail, budget);
+fn act_trail(trail: &Trail, page: Page<'_>) -> String {
+    let (mut text, last) = ran(trail, page);
     if trail.is_unhandled() {
-        let reached = trail.entries.last().map_or(trail.since, |entry| entry.seq);
-        let _ = writeln!(
-            text,
-            "(no handler of the app was seen to run, up to entry {reached})"
-        );
+        let reached = trail.entries.last().map(|entry| entry.id).or(trail.since);
+        let up_to = reached.map_or_default(|entry| {
+            let entry = Qualified::new(entry, page.run);
+            format!(", up to entry {entry}")
+        });
+        let _ = writeln!(text, "(no handler of the app was seen to run{up_to})");
     }
-    text.push_str(&untold(trail, last));
+    text.push_str(&untold(trail, last, page));
     text
 }
 
-/// The entries, a line for each, `- write at src/lib.rs:47:19, 1 reader`, and the number to read on
+/// The entries, a line for each, `- write at src/lib.rs:47:19, 1 reader`, and the one to read on
 /// from.
 ///
 /// Those alike are one line where they last ran, so one the budget cut may have run before one that is
 /// written: a part that was cut is read again from its start, in shorter answers.
-fn ran(trail: &Trail, budget: usize) -> (String, u64) {
+fn ran(trail: &Trail, page: Page<'_>) -> (String, Option<TrailEntryId>) {
     let entries = &trail.entries;
     let Some(last) = entries.last() else {
         return (String::new(), trail.since);
     };
-    let mut lines = Lines::within(budget, TextLimit::WHOLE);
+    let mut lines = Lines::within(page.run, page.budget, TextLimit::WHOLE);
     let written = lines.all(entries.iter().map(|entry| Line::from(entry_line(entry))));
     let text = lines.end();
     let left_out = match trail.framework {
@@ -140,16 +191,21 @@ fn ran(trail: &Trail, budget: usize) -> (String, u64) {
         framework => format!(", {framework} of the framework's own left out"),
     };
     if written == entries.len() {
-        let last = last.seq;
-        return (format!("ran, up to entry {last}{left_out}:\n{text}"), last);
+        let reached = Qualified::new(last.id, page.run);
+        let text = format!("ran, up to entry {reached}{left_out}:\n{text}");
+        return (text, Some(last.id));
     }
-    let since = trail.since;
+    let after = trail.since.map_or_default(|entry| {
+        let entry = Qualified::new(entry, page.run);
+        format!(" after entry {entry}")
+    });
+    let since = since(trail.since, page);
     let shorter = written.max(1);
     let text = format!(
-        "ran after entry {since}{left_out}:\n{text}(read it in parts: {APP_TRAIL} since {since} with \
-         `max_entries` {shorter})\n"
+        "ran{after}{left_out}:\n{text}(read it in parts: {APP_TRAIL}{since} with `max_entries` \
+         {shorter})\n"
     );
-    (text, since)
+    (text, trail.since)
 }
 
 fn entry_line(entry: &TrailEntry) -> String {
@@ -200,14 +256,15 @@ fn entry_line(entry: &TrailEntry) -> String {
     line
 }
 
-/// What `trail` leaves out after entry `last`, and how to read it.
-fn untold(trail: &Trail, last: u64) -> String {
+/// What `trail` leaves out after `last`, and how to read it.
+fn untold(trail: &Trail, last: Option<TrailEntryId>, page: Page<'_>) -> String {
+    let since = since(last, page);
     let mut text = String::new();
     if trail.entries.is_empty() && trail.framework > 0 {
         let framework = trail.framework;
         let _ = writeln!(
             text,
-            "({framework} of the framework's own ran: {APP_TRAIL} with `include_framework`)"
+            "({framework} of the framework's own ran: {APP_TRAIL}, with `include_framework`)"
         );
     }
     if trail.dropped > 0 {
@@ -215,13 +272,13 @@ fn untold(trail: &Trail, last: u64) -> String {
     }
     if trail.omitted > 0 {
         let omitted = trail.omitted;
-        let _ = writeln!(text, "({omitted} more: {APP_TRAIL} since {last})");
+        let _ = writeln!(text, "({omitted} more: {APP_TRAIL}{since})");
     }
     if trail.input_waits {
         let _ = writeln!(
             text,
             "(some input still waits, as a tap does for a double tap's second and a wheel for its \
-             end: what it runs is in {APP_TRAIL} since {last})"
+             end: what it runs is in {APP_TRAIL}{since})"
         );
     }
     match trail.marks_unseen {
@@ -236,20 +293,22 @@ fn untold(trail: &Trail, last: u64) -> String {
     text
 }
 
-fn delta(changes: &SnapshotDelta, budget: usize) -> String {
+fn delta(changes: &SnapshotDelta, page: Page<'_>) -> String {
     if changes.is_empty() && !changes.truncated {
         return "(no element appeared, went or changed)\n".to_owned();
     }
     let changed: Vec<String> = changes.changed.iter().map(what_changed).collect();
     // As the line it was read by named it.
     let gone = changes.gone.iter();
-    let gone: Vec<String> = gone.map(|gone| format!("- {}\n", gone.element)).collect();
+    let gone: Vec<String> = gone
+        .map(|gone| format!("- {}\n", Qualified::new(gone.element, page.run)))
+        .collect();
     // The texts are cut for what stands beside them too.
     let beside: usize = changed.iter().chain(&gone).map(String::len).sum();
     let nodes = changes.appeared.iter();
     let nodes = nodes.chain(changes.changed.iter().map(|change| &change.node));
-    let texts = TextLimit::within(nodes, budget.saturating_sub(beside));
-    let mut lines = Lines::within(budget, texts);
+    let texts = TextLimit::within(nodes, Some(page.run), page.budget.saturating_sub(beside));
+    let mut lines = Lines::within(page.run, page.budget, texts);
     if !changes.appeared.is_empty() {
         lines.text.push_str("appeared:\n");
         lines.elements(changes.appeared.iter());
@@ -258,7 +317,10 @@ fn delta(changes: &SnapshotDelta, budget: usize) -> String {
         lines.text.push_str("changed:\n");
         let elements = changes.changed.iter().map(|change| &change.node);
         lines.all(elements.zip(changed).map(|(node, changed)| Line {
-            text: format!("{}{changed}", element_line(node, texts).trim_end()),
+            text: format!(
+                "{}{changed}",
+                element_line(node, Some(page.run), texts).trim_end()
+            ),
             is_cut: texts.cuts(node),
         }));
     }
@@ -281,31 +343,34 @@ fn what_changed(change: &NodeChange) -> String {
 }
 
 /// How a wait ended, then the elements it found.
-fn wait(answer: &Value, budget: usize) -> serde_json::Result<String> {
+fn wait(answer: &Value, page: Page<'_>) -> serde_json::Result<String> {
     let outcome = WaitOutcome::deserialize(answer)?;
     let found = &outcome.observation;
-    let mut lines = Lines::of(&found.matched, budget);
-    lines.text = without(answer, &["observation"]);
+    let mut lines = Lines::of(&found.matched, page);
+    lines.text = without(answer, &["observation"], page);
     lines.elements(found.matched.iter());
     let said = u32::try_from(found.matched.len()).unwrap_or(u32::MAX);
     lines.omitted(found.count.saturating_sub(said));
     Ok(lines.end())
 }
 
-/// `answer` as a line of JSON without its `keys`, which are written another way.
-fn without(answer: &Value, keys: &[&str]) -> String {
+/// `answer`, the page's, as a line of JSON without its `keys`, which are written another way.
+fn without(answer: &Value, keys: &[&str], page: Page<'_>) -> String {
     let mut rest = answer.clone();
     if let Some(rest) = rest.as_object_mut() {
         for key in keys {
             rest.remove(*key);
         }
     }
+    page.row.qualify(&mut rest, Some(page.run));
     format!("{rest}\n")
 }
 
 /// Lines within a budget, which several lists share.
 struct Lines {
     text: String,
+    /// The run their handles are of.
+    run: RunMark,
     /// The bytes left.
     left: usize,
     /// How long a text of an element is written.
@@ -328,9 +393,10 @@ impl From<String> for Line {
 }
 
 impl Lines {
-    fn within(budget: usize, texts: TextLimit) -> Self {
+    fn within(run: RunMark, budget: usize, texts: TextLimit) -> Self {
         Self {
             text: String::new(),
+            run,
             left: budget,
             texts,
             are_cut: false,
@@ -338,15 +404,16 @@ impl Lines {
     }
 
     /// For lists that hold `nodes`, whose longest texts are cut where the lines do not fit.
-    fn of<'a>(nodes: impl IntoIterator<Item = &'a Node>, budget: usize) -> Self {
-        Self::within(budget, TextLimit::within(nodes, budget))
+    fn of<'a>(nodes: impl IntoIterator<Item = &'a Node>, page: Page<'_>) -> Self {
+        let texts = TextLimit::within(nodes, Some(page.run), page.budget);
+        Self::within(page.run, page.budget, texts)
     }
 
     /// Writes the line of each of `nodes`, those inside it aside, until one does not fit.
     fn elements<'a>(&mut self, nodes: impl ExactSizeIterator<Item = &'a Node>) {
-        let texts = self.texts;
+        let (run, texts) = (self.run, self.texts);
         self.all(nodes.map(|node| Line {
-            text: element_line(node, texts),
+            text: element_line(node, Some(run), texts),
             is_cut: texts.cuts(node),
         }));
     }

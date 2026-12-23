@@ -39,6 +39,7 @@
   (a restart composes the application again);
   [ADR-0402](ADR-0402-a-binary-links-the-development-agent-only-where-a-hook-is-installed.md)
   (how a new read reaches the runtime)
+- **Revised:** 2026-12-23 (§4, journals: an entry of `app.trail` is named by a handle)
 - **Sources:** `w3c/webdriver-bidi@cce53ea8cf` `index.bs`;
   `ChromeDevTools/devtools-protocol@856c4ed751` `json/browser_protocol.json`;
   `modelcontextprotocol/modelcontextprotocol@2bbace557b` `docs/specification/2026-07-28/`;
@@ -472,7 +473,9 @@ Each `try_` twin follows.
   no cursor. The audits answer one finding for each offending node and have no bound today;
   giving them one is a change to their wire shape, tracked with the driver spec.
 - **Journals.** A bounded journal is read with `since` and `max_entries` and answers `entries`,
-  oldest first, each with its `seq`, and `dropped`. The last `seq` is the next `since`.
+  oldest first, each with its `seq`, and `dropped`. The last `seq` is the next `since`. The journal of
+  no window, `app.trail`, names its entries by a handle (`id`, `t47`) in place of the number, since no
+  window stands beside it to say the run ([ADR-0502](ADR-0502-a-handle-a-front-end-shows-carries-a-mark-of-its-run.md)).
 - **Errors.** `ErrorCode` and the error object stay as they are. A code names the state that
   refused, never the method. A new method uses a code the list has before it adds one; a new
   code is added by the record that needs it. `not_supported` names the missing `capability`.

@@ -7,7 +7,7 @@ use std::time::Duration;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::error::Retry;
 use flui_protocol::method::{self, Method as _};
-use flui_protocol::session::{Capabilities, Epoch, HelloReply, Isolation, RunTag};
+use flui_protocol::session::{Capabilities, Epoch, HelloReply, Isolation};
 use flui_protocol::version::PROTOCOL_VERSION;
 use serde_json::json;
 
@@ -49,7 +49,7 @@ fn silent(methods: &[&str]) -> (Driver, Sent) {
     capabilities.methods = methods.iter().map(|method| (*method).to_owned()).collect();
     let sent = Sent::default();
     let epoch = "0000001".parse::<Epoch>().expect("an epoch");
-    let hello = HelloReply::new(PROTOCOL_VERSION, epoch, RunTag::FIRST).capabilities(capabilities);
+    let hello = HelloReply::new(PROTOCOL_VERSION, epoch).capabilities(capabilities);
     let transport = Silent {
         sent: Arc::clone(&sent),
     };

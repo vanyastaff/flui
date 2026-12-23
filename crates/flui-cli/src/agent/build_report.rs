@@ -161,7 +161,7 @@ mod conversation_tests {
         let hello: Value =
             serde_json::from_str(&lines.next().expect("a hello").expect("a line")).expect("json");
         let answer = json!({ "hello": {
-            "protocol": PROTOCOL_VERSION, "epoch": "0000001", "run_tag": "1",
+            "protocol": PROTOCOL_VERSION, "epoch": "0000001",
             "capabilities": {
                 "paths": [], "pointers": [], "captures": [],
                 "methods": ["window.list", "overlay.show_build_status"],

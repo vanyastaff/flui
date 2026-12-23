@@ -216,12 +216,12 @@ fn a_press_answers_with_the_lines_that_ran_for_it() {
 fn an_input_nobody_takes_says_so() {
     let mut shown = Shown::new();
     let pressed = shown.tap("Add");
-    let last = pressed.entries.last().expect("a press runs code").seq;
+    let last = pressed.entries.last().expect("a press runs code").id;
 
     let inert = shown.tap("Nothing");
     assert!(inert.is_unhandled(), "{inert:?}");
     assert_eq!(lines(&inert), []);
-    assert_eq!(inert.since, last);
+    assert_eq!(inert.since, Some(last));
 
     let window = shown.window.id();
     let key = shown
@@ -297,11 +297,11 @@ fn a_gesture_that_still_waits_is_not_called_unhandled() {
 #[test]
 fn a_scroll_answers_its_trail() {
     let mut shown = Shown::new();
-    let last = shown.tap("Add").entries.last().expect("a press runs").seq;
+    let last = shown.tap("Add").entries.last().expect("a press runs").id;
     for (name, waits) in [("Item 0", false), ("Item 12", true)] {
         let search = ScrollUntilVisibleParams::new(named("Items"), Locator::named(name));
         let trail = shown.act::<method::ElementScrollUntilVisible>(search);
-        assert_eq!(trail.since, last, "{name}: {trail:?}");
+        assert_eq!(trail.since, Some(last), "{name}: {trail:?}");
         assert_eq!(lines(&trail), [], "{name}");
         assert_eq!(trail.input_waits, waits, "{name}: {trail:?}");
         assert_eq!(trail.is_unhandled(), !waits, "{name}: {trail:?}");

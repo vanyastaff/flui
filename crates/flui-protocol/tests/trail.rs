@@ -4,7 +4,7 @@
 #![cfg(feature = "serde")]
 
 use flui_protocol::act::ActOutcome;
-use flui_protocol::trail::{MarksUnseen, Trail, TrailEntry, TrailKind, TrailParams};
+use flui_protocol::trail::{MarksUnseen, Trail, TrailEntry, TrailEntryId, TrailKind, TrailParams};
 use serde_json::{Value, json};
 
 fn read<T: serde::de::DeserializeOwned>(line: Value) -> T {
@@ -18,14 +18,14 @@ fn an_acts_answer_carries_the_entries_and_says_what_it_left_out() {
         "effect": { "kind": "ran" },
         "trail": {
             "entries": [
-                { "seq": 4, "kind": "handler", "window": "w1",
+                { "id": "t4", "kind": "handler", "window": "w1",
                   "at": { "file": "src/lib.rs", "line": 46, "column": 26 },
                   "name": "app::Counter::build::{{closure}}" },
-                { "seq": 5, "kind": "write", "times": 2, "readers": 1 },
-                { "seq": 6, "kind": "key", "taken": false },
-                { "seq": 7, "kind": "mark", "text": "count = 4" }
+                { "id": "t5", "kind": "write", "times": 2, "readers": 1 },
+                { "id": "t6", "kind": "key", "taken": false },
+                { "id": "t7", "kind": "mark", "text": "count = 4" }
             ],
-            "since": 3, "dropped": 1, "omitted": 2, "framework": 3,
+            "since": "t3", "dropped": 1, "omitted": 2, "framework": 3,
             "input_waits": true, "marks_unseen": "no_layer"
         }
     });
@@ -41,7 +41,7 @@ fn an_acts_answer_carries_the_entries_and_says_what_it_left_out() {
         serde_json::to_value(Trail::default()).expect("json"),
         json!({ "entries": [] })
     );
-    let newer: Trail = read(json!({ "entries": [{ "seq": 1, "kind": "later" }] }));
+    let newer: Trail = read(json!({ "entries": [{ "id": "t1", "kind": "later" }] }));
     assert_eq!(newer.entries[0].kind, TrailKind::Unknown);
     assert_eq!(read::<TrailParams>(json!({})), TrailParams::new());
 }
@@ -49,7 +49,7 @@ fn an_acts_answer_carries_the_entries_and_says_what_it_left_out() {
 #[test]
 fn an_input_is_unhandled_only_when_the_trail_shows_all_of_it_and_nobody_took_it() {
     let with = |kind, taken| {
-        let mut entry = TrailEntry::new(1, kind);
+        let mut entry = TrailEntry::new(TrailEntryId::from_u64(1).expect("not zero"), kind);
         entry.taken = taken;
         Trail::new(vec![entry])
     };
