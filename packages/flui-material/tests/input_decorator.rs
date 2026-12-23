@@ -68,7 +68,7 @@ pub fn a_standalone_decorator_keeps_its_label_and_hint_readable() {
         assert!(
             found.is_ok(),
             "{text:?} must stay in the tree:\n{}",
-            outline(&t.snapshot().roots)
+            outline(&t.snapshot().nodes)
         );
     }
     t.finish();

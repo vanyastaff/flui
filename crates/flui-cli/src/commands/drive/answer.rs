@@ -200,11 +200,14 @@ mod tests {
     /// no element is its JSON. Either names the run its handles are of, where a run gave it.
     #[test]
     fn elements_are_printed_as_lines_and_anything_else_as_json() {
-        let button =
-            |id: u32| json!({ "id": format!("e{id}"), "role": "button", "native_role": "button" });
+        let button = |id: u32| {
+            json!({
+                "depth": 0, "id": format!("e{id}"), "role": "button", "native_role": "button",
+            })
+        };
         let row = |name| Row::find(name).expect("a method of the table");
         let tree = json!({
-            "count": 5000, "truncated": false, "roots": (1..=5000).map(button).collect::<Vec<_>>(),
+            "truncated": false, "nodes": (1..=5000).map(button).collect::<Vec<_>>(),
         });
         let run = "3k77f2m".parse::<Epoch>().expect("an epoch").mark();
         let said = text(row("window.snapshot"), tree, Some(run));

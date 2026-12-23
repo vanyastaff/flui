@@ -547,7 +547,7 @@ impl Lane for IosSimulatorLane {
         let (_, screen, placing) = self.screen(placement, "os_accessibility_tree")?;
         let mut projected =
             tree::read(&screen, app, placing).map_err(tree::TreeError::into_error)?;
-        for root in &mut projected.roots {
+        if let Some(root) = projected.nodes.iter_mut().next() {
             root.window = Some(placement.window);
         }
         Ok(projected)
@@ -555,7 +555,7 @@ impl Lane for IosSimulatorLane {
 
     fn invoke(&mut self, placement: &Placement, identifier: &str, app: &Tree) -> Result<()> {
         self.host_accessibility("os_invoke")?;
-        if tree::element_of(&app.roots, identifier).is_none() {
+        if tree::element_of(&app.nodes, identifier).is_none() {
             return Err(Error::not_found(format!(
                 "the app publishes no element whose identifier is {identifier:?}"
             )));

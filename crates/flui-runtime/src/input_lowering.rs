@@ -722,6 +722,16 @@ impl AgentDevice {
         })
     }
 
+    /// Whether the gesture under way is one a contact of `held` for one of `sources` began.
+    pub(crate) fn gesture_is_from(&self, held: &Held, sources: &[Source]) -> bool {
+        self.under_way.as_ref().is_some_and(|under_way| {
+            held.pointers.iter().any(|contact| {
+                contact.id == under_way.pointer.id
+                    && sources.iter().any(|source| source.name == contact.source)
+            })
+        })
+    }
+
     /// Refuses a scroll or a trackpad step of the source whose pointer is `pointer` (`None`
     /// before its first use) while another source's gesture is under way: a second source's
     /// would replace the first's in the window with nothing said.

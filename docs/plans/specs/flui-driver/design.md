@@ -101,8 +101,8 @@ payload passes over it. A page's script takes strings, so there the frame is its
 no binary frame either.
 
 ```text
-→ {"hello":{"token":"…","protocol":"0.65","client":"flui-driver/0.1.0"}}
-← {"hello":{"protocol":"0.65","epoch":"3k7f2m9","app":{…},"capabilities":{…}}}
+→ {"hello":{"token":"…","protocol":"0.66","client":"flui-driver/0.1.0"}}
+← {"hello":{"protocol":"0.66","epoch":"3k7f2m9","app":{…},"capabilities":{…}}}
 → {"id":7,"epoch":"3k7f2m9","method":"element.locate","params":{…}}   (another run answers `stale`)
 ← {"id":7,"result":{…}}            | {"id":7,"error":{"code":…,"message":…,"retry":…,"effect":…}}
 → {"cancel":7}                             (nobody waits for request 7: it does not run if it had not begun)
@@ -233,9 +233,9 @@ pub enum Condition {
 pub enum Expectation { Name(TextMatch), Value(TextMatch), State(StateFilter), Count(u32), Focused }
 pub struct WaitOutcome { pub end: WaitEnd, pub frames: u64, pub observation: Observation,
                          pub unsettled: Vec<UnsettledCause> }   // pending frame, transient callbacks, timers, images
-pub struct InspectNode { pub id: InspectId, pub type_name: String, pub properties: Vec<Property>,
-                         pub rect: Option<Rect>, pub links: Links, pub children: Vec<InspectNode>,
-                         pub omitted_children: u32 }
+pub struct InspectNode { pub id: InspectHandle, pub kind: String, pub fields: Vec<InspectField>,
+                         pub rect: Option<LogicalRect>, pub links: Vec<InspectHandle>,
+                         pub omitted_children: u32 }   // in a `Preorder`: one list, each node with its depth
 pub struct Screenshot { pub source: CaptureSource, pub width: u32, pub height: u32,
                         pub scale: f64, pub frame: Option<u64>,
                         pub region: Option<LogicalRect>, pub blob: BlobRef,

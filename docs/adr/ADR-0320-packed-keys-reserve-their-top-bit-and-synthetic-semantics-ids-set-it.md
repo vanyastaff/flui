@@ -26,7 +26,7 @@ value: a released id was spent, ordinary region and text-run churn consumed a fi
 exhaustion was permanent. Three counters minted generations outside the ledger, each up to
 `u32::MAX` (the UI runtime's incarnation, the native data-transfer offer table, the render slab
 header), and the raw decoders (`from_u64`, `ElementId`'s `Deserialize`, the recording wire, the
-drag-session key, the inspector's `NodeRef` parser) admitted any. How do synthetic ids recycle slots without
+drag-session key, the inspector's `Link` parser) admitted any. How do synthetic ids recycle slots without
 aliasing a render id, and where is a generation's range checked?
 
 ## Decision drivers
@@ -81,7 +81,7 @@ impl<T: Marker> GenId<T> {
   wraps: the refusal is the typed outcome of the one raw entry, `Generation::try_from`, which
   answers `ReservedGenerationBit` above `LAST`.
 - Every raw decoder goes through it: `from_u64`, `ElementId`'s `Deserialize`, the recording
-  wire's `DataTransferId`, the drag-session wire key and the inspector's `NodeRef` parser.
+  wire's `DataTransferId`, the drag-session wire key and the inspector's `Link` parser.
 - A counter that mints a generation outside a `GenSlots` (the UI runtime's incarnation, the native
   offer table) steps through `Generation::next` and stops at `LAST`.
 

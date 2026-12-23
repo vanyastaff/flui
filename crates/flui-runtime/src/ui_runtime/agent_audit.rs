@@ -47,7 +47,7 @@
 use flui_interaction::events::PointerKind;
 use flui_protocol::audit::{AuditFinding, AuditParams, AuditReport, AuditRule};
 use flui_protocol::method;
-use flui_protocol::tree::{ElementId, ElementRef, Node, ReadQuery, WindowId};
+use flui_protocol::tree::{ElementId, ElementRef, ReadQuery, WindowId};
 use flui_rendering::audit::{ContrastOutcome, ContrastReading, TextContrast};
 use flui_semantics::{MinimumTarget, SemanticsOwner, WireReadError};
 use rustc_hash::FxHashMap;
@@ -314,18 +314,19 @@ enum Active<'a> {
 impl Activity {
     /// `state`'s committed tree read for activity, at most `max_nodes` nodes of it.
     fn read(state: &PresentationState, window: WindowId, max_nodes: usize) -> Self {
-        fn walk(nodes: &[Node], under_disabled: bool, read: &mut FxHashMap<ElementId, bool>) {
-            for node in nodes {
-                let inactive = under_disabled || node.disabled;
-                read.insert(node.id, inactive);
-                walk(&node.children, inactive, read);
-            }
-        }
         let mut read = FxHashMap::default();
         let query = ReadQuery::new().max_nodes(max_nodes);
         let partial = match read_tree(state, window, &query, true) {
             Ok(tree) => {
-                walk(&tree.roots, false, &mut read);
+                // The depth of the topmost disabled node the walk is under: what is deeper, until
+                // one that is not, is below it.
+                let mut disabled: Option<usize> = None;
+                for node in &tree.nodes {
+                    if disabled.is_none_or(|depth| node.depth() <= depth) {
+                        disabled = node.disabled.then_some(node.depth());
+                    }
+                    read.insert(node.id, disabled.is_some());
+                }
                 tree.truncated.then(|| {
                     format!(
                         "the semantics tree has more than the {max_nodes} nodes the audit reads"

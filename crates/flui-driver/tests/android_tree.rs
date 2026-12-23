@@ -29,12 +29,13 @@ use flui_driver::projection::{Projection, ProjectionDifference};
 use flui_driver::protocol::geometry::LogicalSize;
 use flui_driver::protocol::semantics::SemanticsRole;
 use flui_driver::protocol::session::Placement;
-use flui_driver::protocol::tree::{ElementId, Node, Rect, Tree, WindowId};
+use flui_driver::protocol::tree::{ElementId, Node, Place, Preorder, Rect, Tree, WindowId};
 use flui_driver::protocol::wire::{ActionName, Checked, Role};
 
 use flui_driver::testing::ScriptedAdb;
 
 use crate::android_lane::{PACKAGE, scripted, scripted_showing, windows_edge_to_edge};
+use crate::trees::{find, named, rearrange, root, top, window_of, window_of_leaves};
 
 /// The scenario app's window as `accesskit_android` serves it, edge to edge on a 1080 by 2400
 /// display.
@@ -94,7 +95,6 @@ fn window_root() -> Node {
 /// The scenario app's tree as its read publishes it, the window [`CONTROLS`] shows: its content
 /// below the 60-pixel status bar it draws under.
 fn controls() -> Tree {
-    let mut root = window_root();
     let mut subscribe = identified(
         app_node(
             5,
@@ -111,7 +111,7 @@ fn controls() -> Tree {
         "comment",
     );
     comment.value = Some(String::new());
-    root.children = vec![
+    let below = [
         app_node(2, Role::Label, "Label", Some("Gallery"), (0, 60, 140, 34)),
         identified(
             app_node(3, Role::Button, "Button", Some("Like"), (0, 94, 120, 80)),
@@ -128,7 +128,7 @@ fn controls() -> Tree {
             "pad",
         ),
     ];
-    Tree::new(vec![root], false)
+    window_of_leaves(window_root(), below)
 }
 
 /// The app's tree of the window [`EDGE_CASES`] shows, as its read publishes it: two radio buttons
@@ -137,7 +137,6 @@ fn controls() -> Tree {
 /// list of four unnamed rows, two on the display and two it keeps past the list's viewport,
 /// below the display.
 fn edge_cases() -> Tree {
-    let mut root = window_root();
     let mut small = identified(
         app_node(
             2,
@@ -173,11 +172,11 @@ fn edge_cases() -> Tree {
         "volume",
     );
     volume.value = Some("50".to_owned());
-    let mut items = identified(
+    let items = identified(
         app_node(5, Role::List, "List", Some("Items"), (0, 1400, 1080, 1000)),
         "items",
     );
-    items.children = (0..4)
+    let rows = (0..4)
         .map(|row| {
             identified(
                 app_node(
@@ -195,7 +194,7 @@ fn edge_cases() -> Tree {
                 &format!("row-{row}"),
             )
         })
-        .collect();
+        .map(Preorder::leaf);
     // A grid cell, which the read always reports as a selection, and a row of a multi-select
     // list that publishes a selection: the toggled state each has, which the adapter publishes as
     // checkable and checked, the read does not report.
@@ -239,25 +238,15 @@ fn edge_cases() -> Tree {
     let folder = selection(13, Role::TreeItem, "TreeItem", "Folder", 270, false);
     let red = selection(14, Role::ListItem, "ListBoxOption", "Red", 540, false);
     let medium = selection(15, Role::ListItem, "MenuListOption", "Medium", 810, true);
-    root.children = vec![
-        small, large, volume, items, cell, apples, home, folder, red, medium,
-    ];
-    Tree::new(vec![root], false)
+    let leaves = |nodes: Vec<Node>| nodes.into_iter().map(Preorder::leaf);
+    let below = leaves(vec![small, large, volume])
+        .chain([Preorder::under(items, rows)])
+        .chain(leaves(vec![cell, apples, home, folder, red, medium]));
+    window_of(window_root(), below)
 }
 
 fn dump(xml: &str) -> UiDump {
     UiDump::parse(xml).expect("the fixture is a dump")
-}
-
-/// The node `identifier` names in `nodes`.
-fn find<'a>(nodes: &'a [Node], identifier: &str) -> Option<&'a Node> {
-    nodes.iter().find_map(|node| {
-        if node.identifier.as_deref() == Some(identifier) {
-            Some(node)
-        } else {
-            find(&node.children, identifier)
-        }
-    })
 }
 
 /// Every arm of `accesskit_android` 0.10.0's `NodeWrapper::class_name`, written out from its
@@ -442,7 +431,7 @@ fn a_class_folds_to_the_role_a_screen_reader_tells_from_it() {
 fn a_dump_is_matched_to_the_apps_tree_and_projects_to_what_it_published() {
     let app = controls();
     let os = tree::read(&dump(CONTROLS), PACKAGE, &app, MAPPING).expect("the dump matches");
-    let like = find(&os.roots, "like").expect("the button is matched");
+    let like = find(&os, "like").expect("the button is matched");
     assert_eq!(like.role, Role::Button);
     assert_eq!(like.native_role, "android.widget.Button");
     assert_eq!(like.name.as_deref(), Some("Like"));
@@ -456,17 +445,17 @@ fn a_dump_is_matched_to_the_apps_tree_and_projects_to_what_it_published() {
         }),
         "the rectangle is the dump's, on the display"
     );
-    let subscribe = find(&os.roots, "subscribe").expect("the switch is matched");
+    let subscribe = find(&os, "subscribe").expect("the switch is matched");
     assert_eq!(
         (subscribe.role, subscribe.checked),
         (Role::Switch, Some(Checked::False))
     );
     assert_eq!(
-        find(&os.roots, "comment").and_then(|node| node.value.as_deref()),
+        find(&os, "comment").and_then(|node| node.node().value.as_deref()),
         Some(""),
         "an empty text reads as the app's empty value"
     );
-    assert_eq!(os.roots[0].window, app.roots[0].window);
+    assert_eq!(root(&os).window, root(&app).window);
     let projection = Projection::of(&app, &os);
     assert!(projection.is_equal(), "{:?}", projection.differences());
     assert!(!os.truncated);
@@ -480,10 +469,10 @@ fn a_node_off_by_more_than_the_tolerance_or_of_another_class_is_not_matched() {
     // Two pixels off on an edge is the adapter's rounding; three is another place.
     let near = CONTROLS.replace("bounds=\"[0,94][119,173]\"", "bounds=\"[0,94][122,173]\"");
     let os = tree::read(&dump(&near), PACKAGE, &app, MAPPING).expect("the dump matches");
-    assert!(find(&os.roots, "like").is_some());
+    assert!(find(&os, "like").is_some());
     let far = CONTROLS.replace("bounds=\"[0,94][119,173]\"", "bounds=\"[0,94][123,173]\"");
     let os = tree::read(&dump(&far), PACKAGE, &app, MAPPING).expect("the rest matches");
-    assert_eq!(find(&os.roots, "like"), None);
+    assert!(find(&os, "like").is_none());
     assert!(!Projection::of(&app, &os).is_equal());
     // A switch served as a plain button, a name changed, a state flipped: no match either.
     for changed in [
@@ -495,15 +484,14 @@ fn a_node_off_by_more_than_the_tolerance_or_of_another_class_is_not_matched() {
         ),
     ] {
         let os = tree::read(&dump(&changed), PACKAGE, &app, MAPPING).expect("the rest matches");
-        let unmatched = os.roots[0]
-            .children
-            .iter()
+        let unmatched = top(&os)
+            .into_iter()
             .find(|node| node.native_role.contains("Button") && node.identifier.is_none());
         assert!(
             unmatched.is_some_and(|node| node.role == Role::Button),
             "{changed}"
         );
-        assert_eq!(find(&os.roots, "subscribe"), None);
+        assert!(find(&os, "subscribe").is_none());
     }
 }
 
@@ -521,10 +509,10 @@ fn a_child_is_matched_among_its_matched_parents_children_only() {
         &format!("bounds=\"[0,350][480,590]\">{button}</node>"),
     );
     let os = tree::read(&dump(&moved), PACKAGE, &app, MAPPING).expect("the rest matches");
-    assert_eq!(find(&os.roots, "like"), None);
-    let pad = find(&os.roots, "pad").expect("the pad is matched");
+    assert!(find(&os, "like").is_none());
+    let pad = find(&os, "pad").expect("the pad is matched");
     assert_eq!(
-        pad.children.len(),
+        pad.children().count(),
         1,
         "the moved button is projected where it is"
     );
@@ -534,7 +522,7 @@ fn a_child_is_matched_among_its_matched_parents_children_only() {
         "package=\"com.other\" content-desc=\"Gallery\"",
     );
     let os = tree::read(&dump(&foreign), PACKAGE, &app, MAPPING).expect("the rest matches");
-    assert_eq!(os.roots[0].children.len(), 5);
+    assert_eq!(top(&os).len(), 5);
 }
 
 /// Two candidates of the same role, name, state and bounds are refused, never guessed between:
@@ -554,10 +542,17 @@ fn two_candidates_alike_are_an_ambiguity_never_a_guess() {
     // A twin of the button beside it in the app's tree: one node of the dump for two app nodes
     // the order does not tell apart.
     let mut doubled = controls();
-    let mut twin = doubled.roots[0].children[1].clone();
+    let mut twin = root(&doubled)
+        .children()
+        .nth(1)
+        .map(Place::node)
+        .expect("the button")
+        .clone();
     twin.id = id(8);
     twin.identifier = Some("like-twin".to_owned());
-    doubled.roots[0].children.insert(2, twin.clone());
+    rearrange(&mut doubled, |below| {
+        below.insert(2, Preorder::leaf(twin.clone()));
+    });
     match tree::read(&dump(CONTROLS), PACKAGE, &doubled, MAPPING) {
         Err(TreeError::Ambiguous { candidates, .. }) => assert_eq!(candidates.len(), 2),
         other => panic!("two app nodes for one node: {other:?}"),
@@ -566,10 +561,10 @@ fn two_candidates_alike_are_an_ambiguity_never_a_guess() {
     // of the dump, before the label the app lists after the button, is the first, and the twin
     // the adapter would have added last is not in the dump.
     let mut last = controls();
-    last.roots[0].children.push(twin);
+    rearrange(&mut last, |below| below.push(Preorder::leaf(twin)));
     let os = tree::read(&dump(CONTROLS), PACKAGE, &last, MAPPING).expect("the order settles it");
-    assert!(find(&os.roots, "like").is_some());
-    assert_eq!(find(&os.roots, "like-twin"), None);
+    assert!(find(&os, "like").is_some());
+    assert!(find(&os, "like-twin").is_none());
     // Two windows of the app side by side that both fit its root.
     let view = "<node index=\"0\" text=\"\" resource-id=\"\" class=\"android.view.View\" package=\"dev.flui.scenario\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"true\" focused=\"true\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1080,2400]\" />";
     let two_roots = CONTROLS.replace(
@@ -599,9 +594,8 @@ fn bounds_off_the_display_place_a_node_nowhere() {
     ] {
         let lying = CONTROLS.replace("[0,94][119,173]", off);
         let os = tree::read(&dump(&lying), PACKAGE, &app, MAPPING).expect("the rest matches");
-        let button = os.roots[0]
-            .children
-            .iter()
+        let button = top(&os)
+            .into_iter()
             .find(|node| node.name.as_deref() == Some("Like"))
             .expect("the button is projected");
         assert_eq!(
@@ -613,7 +607,7 @@ fn bounds_off_the_display_place_a_node_nowhere() {
     // An app node scrolled out of view, and its node of the dump with bounds past the display:
     // matched on role, name and state.
     let mut scrolled = controls();
-    scrolled.roots[0].children[1].surface_rect = Some(Rect {
+    named(&mut scrolled, "like").surface_rect = Some(Rect {
         x: 0,
         y: 2400,
         width: 120,
@@ -622,7 +616,7 @@ fn bounds_off_the_display_place_a_node_nowhere() {
     let below = CONTROLS.replace("[0,94][119,173]", "[0,2460][120,2540]");
     let os = tree::read(&dump(&below), PACKAGE, &scrolled, MAPPING).expect("the dump matches");
     assert_eq!(
-        find(&os.roots, "like").map(|node| node.rect),
+        find(&os, "like").map(|node| node.rect),
         Some(None),
         "matched, with no rectangle"
     );
@@ -744,7 +738,7 @@ fn the_lane_reads_the_tree_from_a_dump_once_no_service_runs() {
     let os = lane
         .read_tree(&placement(), &controls())
         .expect("the lane reads the tree");
-    assert!(find(&os.roots, "like").is_some(), "{os:?}");
+    assert!(find(&os, "like").is_some(), "{os:?}");
     let log = adb.log();
     let settings = log
         .iter()
@@ -802,7 +796,7 @@ fn an_emulator_running_a_service_refuses_the_tree_too() {
     let os = lane
         .read_tree(&placement(), &controls())
         .expect("with no service on, the emulator's tree is read");
-    assert!(find(&os.roots, "like").is_some());
+    assert!(find(&os, "like").is_some());
 }
 
 /// The window is located before and after the dump: a window that moved while the device dumped
@@ -924,9 +918,9 @@ fn an_activation_through_the_accessibility_api_is_refused_naming_os_invoke() {
 fn the_root_is_the_decor_views_child_not_nativeactivitys_content_view() {
     let app = controls();
     let os = tree::read(&dump(CONTROLS), PACKAGE, &app, MAPPING).expect("one root fits");
-    assert_eq!(os.roots.len(), 1);
+    assert_eq!(os.nodes.roots().count(), 1);
     assert_eq!(
-        os.roots[0].children.len(),
+        top(&os).len(),
         6,
         "the root read is the app's view, with its six nodes"
     );
@@ -950,7 +944,7 @@ fn edge_cases_read() -> Tree {
 fn a_radio_buttons_selection_is_the_checked_state_the_adapter_publishes() {
     let os = edge_cases_read();
     for (identifier, selected) in [("small", true), ("large", false)] {
-        let radio = find(&os.roots, identifier).expect("the radio button is matched");
+        let radio = find(&os, identifier).expect("the radio button is matched");
         assert_eq!(radio.native_role, "android.widget.RadioButton");
         assert_eq!(
             (radio.selected, radio.checked),
@@ -966,7 +960,7 @@ fn a_radio_buttons_selection_is_the_checked_state_the_adapter_publishes() {
     assert_ne!(flipped, EDGE_CASES);
     let os =
         tree::read(&dump(&flipped), PACKAGE, &edge_cases(), MAPPING).expect("the rest matches");
-    assert_eq!(find(&os.roots, "small"), None);
+    assert!(find(&os, "small").is_none());
 }
 
 /// A grid cell, which the app's read always reports as a selection, and a multi-select list row
@@ -986,8 +980,8 @@ fn a_selection_roles_toggled_state_the_read_does_not_report_is_no_mismatch() {
         ("red", None),
         ("medium", Some(true)),
     ] {
-        let node = find(&os.roots, identifier)
-            .unwrap_or_else(|| panic!("{identifier} is matched: {os:?}"));
+        let node =
+            find(&os, identifier).unwrap_or_else(|| panic!("{identifier} is matched: {os:?}"));
         assert_eq!(
             (node.checked, node.selected),
             (None, selected),
@@ -1004,25 +998,24 @@ fn a_selection_roles_toggled_state_the_read_does_not_report_is_no_mismatch() {
     );
     let os =
         tree::read(&dump(&checkable), PACKAGE, &edge_cases(), MAPPING).expect("the dump matches");
-    assert!(find(&os.roots, "folder").is_some(), "{os:?}");
+    assert!(find(&os, "folder").is_some(), "{os:?}");
     // A node of a selection role that publishes no selection lists no `select` and reads no
     // `selected`, and its toggled state is read as `checked`: none, so the checkable node of the
     // dump is not it.
     let mut app = edge_cases();
-    let red = &mut app.roots[0].children[8];
-    assert_eq!(red.identifier.as_deref(), Some("red"));
+    let red = named(&mut app, "red");
     red.selected = None;
     red.actions.clear();
     let os = tree::read(&dump(EDGE_CASES), PACKAGE, &app, MAPPING).expect("the rest matches");
-    assert_eq!(find(&os.roots, "red"), None);
+    assert!(find(&os, "red").is_none());
     // A node that reads `selected` but lists no `select`, as a node of no selection role with a
     // selected state does, is matched by its toggled state too: none, so not the checkable node.
     let mut app = edge_cases();
-    let red = &mut app.roots[0].children[8];
+    let red = named(&mut app, "red");
     red.selected = Some(true);
     red.actions.clear();
     let os = tree::read(&dump(EDGE_CASES), PACKAGE, &app, MAPPING).expect("the rest matches");
-    assert_eq!(find(&os.roots, "red"), None);
+    assert!(find(&os, "red").is_none());
 }
 
 /// A list hands Android one row past its viewport, the rest of the rows the app keeps past it to
@@ -1031,15 +1024,15 @@ fn a_selection_roles_toggled_state_the_read_does_not_report_is_no_mismatch() {
 #[test]
 fn rows_past_the_viewport_are_matched_as_the_adapter_publishes_them() {
     let os = edge_cases_read();
-    let items = find(&os.roots, "items").expect("the list is matched");
+    let items = find(&os, "items").expect("the list is matched");
     let rows: Vec<Option<&str>> = items
-        .children
-        .iter()
-        .map(|row| row.identifier.as_deref())
+        .children()
+        .map(|row| row.node().identifier.as_deref())
         .collect();
     assert_eq!(rows, vec![Some("row-0"), Some("row-1"), Some("row-2")]);
     assert_eq!(
-        items.children[2].rect, None,
+        items.children().nth(2).expect("the third row").rect,
+        None,
         "the row past the display has no rectangle"
     );
     // Both rows past the viewport in the dump, as a list that does not clip them hands Android:
@@ -1048,11 +1041,10 @@ fn rows_past_the_viewport_are_matched_as_the_adapter_publishes_them() {
     assert!(EDGE_CASES.contains(row));
     let both = EDGE_CASES.replace(row, &format!("{row}{row}"));
     let os = tree::read(&dump(&both), PACKAGE, &edge_cases(), MAPPING).expect("the dump matches");
-    let items = find(&os.roots, "items").expect("the list is matched");
+    let items = find(&os, "items").expect("the list is matched");
     let rows: Vec<Option<&str>> = items
-        .children
-        .iter()
-        .map(|row| row.identifier.as_deref())
+        .children()
+        .map(|row| row.node().identifier.as_deref())
         .collect();
     assert_eq!(
         rows,
@@ -1076,14 +1068,10 @@ fn what_a_dump_cannot_show_is_no_difference() {
     let app = edge_cases();
     let os = edge_cases_read();
     assert_eq!(
-        find(&os.roots, "volume").and_then(|node| node.value.as_deref()),
+        find(&os, "volume").and_then(|node| node.node().value.as_deref()),
         Some("50")
     );
-    assert_eq!(
-        os.roots[0].children.len(),
-        10,
-        "the two announcers are left out"
-    );
+    assert_eq!(top(&os).len(), 10, "the two announcers are left out");
     let differences = Projection::of(&app, &os).differences();
     assert_eq!(
         differences,
@@ -1094,12 +1082,13 @@ fn what_a_dump_cannot_show_is_no_difference() {
     );
     // A text field's empty text is no range: its numeric value is the dump's to show.
     let mut text = edge_cases();
-    text.roots[0].children[2].native_role = "TextInput".to_owned();
-    text.roots[0].children[2].role = Role::TextInput;
+    let volume = named(&mut text, "volume");
+    volume.native_role = "TextInput".to_owned();
+    volume.role = Role::TextInput;
     let reread = EDGE_CASES.replace("android.widget.SeekBar", "android.widget.EditText");
     let os = tree::read(&dump(&reread), PACKAGE, &text, MAPPING).expect("the dump matches");
     assert_eq!(
-        find(&os.roots, "volume").and_then(|node| node.value.as_deref()),
+        find(&os, "volume").and_then(|node| node.node().value.as_deref()),
         None
     );
 }
@@ -1134,15 +1123,10 @@ fn a_dump_past_the_walk_budgets_projects_cut_and_says_so() {
         let os = tree::read(&dump(&xml), PACKAGE, &controls(), MAPPING).expect("the dump matches");
         assert!(os.truncated, "{shape}: the projection says it was cut");
         assert!(
-            find(&os.roots, "like").is_some(),
+            find(&os, "like").is_some(),
             "{shape}: the window still reads"
         );
-        let mut nodes = Vec::new();
-        let mut stack: Vec<&Node> = os.roots.iter().collect();
-        while let Some(node) = stack.pop() {
-            nodes.push(node);
-            stack.extend(node.children.iter());
-        }
+        let nodes: Vec<_> = os.nodes.iter().collect();
         assert!(
             nodes.iter().any(|node| node.children_unread),
             "{shape}: the node it was cut at says its children went unread"
@@ -1252,12 +1236,21 @@ fn children_past_the_node_budget_are_cut_before_they_are_matched() {
         let mut app = controls();
         let mut pad_row = app_node(8, Role::Label, "Label", Some("Row"), (0, 400, 100, 20));
         pad_row.identifier = Some("row".to_owned());
-        app.roots[0].children[5].children = vec![pad_row];
+        rearrange(&mut app, |below| {
+            below[5] = below[5]
+                .roots()
+                .map(|pad| Preorder::under(pad.node().clone(), [Preorder::leaf(pad_row.clone())]))
+                .collect();
+        });
         let os =
             tree::read(&dump(&wide), PACKAGE, &app, MAPPING).expect("the budget cuts the rows");
         assert!(os.truncated);
-        let pad = find(&os.roots, "pad").expect("the pad is read");
-        assert_eq!(pad.children.len(), rows_kept, "{fillers} fillers: {pad:?}");
+        let pad = find(&os, "pad").expect("the pad is read");
+        assert_eq!(
+            pad.children().count(),
+            rows_kept,
+            "{fillers} fillers: {pad:?}"
+        );
         assert!(pad.children_unread, "{fillers} fillers");
     }
 }
@@ -1295,8 +1288,8 @@ fn a_root_cut_by_the_budget_keeps_its_last_kept_child() {
         1,
     );
     let os = tree::read(&dump(&wide), PACKAGE, &controls(), MAPPING).expect("the dump matches");
-    assert!(os.truncated && os.roots[0].children_unread);
-    let children = &os.roots[0].children;
+    assert!(os.truncated && root(&os).children_unread);
+    let children = top(&os);
     assert_eq!(children.len(), room);
     assert_eq!(
         children.last().map(|node| node.native_role.as_str()),
@@ -1377,7 +1370,7 @@ fn a_tree_that_moves_while_the_os_tree_is_read_is_read_again() {
         .main_window()
         .and_then(|mut window| window.os_tree())
         .expect("the second reading matches");
-    assert!(find(&os.roots, "like").is_some());
+    assert!(find(&os, "like").is_some());
     assert_eq!(adb.commands("exec-out uiautomator dump").len(), 2);
 
     // An ambiguity met while the tree moved (two buttons alike in a dump of a tree the app no
@@ -1393,7 +1386,7 @@ fn a_tree_that_moves_while_the_os_tree_is_read_is_read_again() {
         .main_window()
         .and_then(|mut window| window.os_tree())
         .expect("the second reading matches");
-    assert!(find(&os.roots, "like").is_some());
+    assert!(find(&os, "like").is_some());
     assert_eq!(adb.commands("exec-out uiautomator dump").len(), 2);
 
     // The same failed match on a tree that held still is the answer.
@@ -1442,7 +1435,7 @@ fn a_tree_that_moves_while_the_os_tree_is_read_is_read_again() {
         .main_window()
         .and_then(|mut window| window.os_tree())
         .expect("the second reading holds though the first outlasted the bound");
-    assert!(find(&os.roots, "like").is_some());
+    assert!(find(&os, "like").is_some());
     assert_eq!(adb.commands("exec-out uiautomator dump").len(), 2);
 
     // And a tree that keeps moving on such a device is read at least three times before it is

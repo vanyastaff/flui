@@ -45,7 +45,7 @@
 //! node lists no actions.
 
 use flui_protocol::error::ErrorCode;
-use flui_protocol::tree::{ElementId, Node, Rect, Tree};
+use flui_protocol::tree::{ElementId, Node, Place, PreorderWriter, Rect, Tree};
 use flui_protocol::wire::{ActionName, Checked};
 
 use super::roles;
@@ -158,20 +158,21 @@ pub fn read(dump: &UiDump, package: &str, app: &Tree, mapping: Mapping) -> Resul
     let mut walk = Walk {
         package,
         mapping,
+        tree: PreorderWriter::new(),
         next_id: 1,
         truncated: false,
     };
-    let mut roots = Vec::new();
-    for app_root in &app.roots {
-        let root = find_root(dump, package, app_root, mapping)?;
-        roots.push(walk.project(root, Some(app_root), 0)?);
+    for app_root in app.nodes.roots() {
+        let root = find_root(dump, package, &app_root, mapping)?;
+        walk.project(root, Some(app_root), 0)?;
     }
-    if roots.is_empty() {
+    let nodes = walk.tree.finish();
+    if nodes.is_empty() {
         return Err(TreeError::NoWindow {
             package: package.to_owned(),
         });
     }
-    Ok(Tree::new(roots, walk.truncated))
+    Ok(Tree::new(nodes, walk.truncated))
 }
 
 /// The child of a window's top node, of `package`, that fits `app`, the app's root: where
@@ -371,27 +372,25 @@ fn bounds_agree(surface: Option<Rect>, bounds: Option<Bounds>, mapping: Mapping)
 /// say; the rule is applied under every parent, since a child laid out wholly outside its parent
 /// is a row a scroll view keeps past its viewport, which clips it. A child with no box, or under
 /// a parent with none, is kept.
-fn published(parent: &Node) -> Vec<&Node> {
+fn published(parent: Place<'_, Node>) -> Vec<Place<'_, Node>> {
     let Some(parent_box) = parent.surface_rect.map(Edges::of) else {
-        return parent.children.iter().collect();
+        return parent.children().collect();
     };
     let meets = |node: &Node| {
         node.surface_rect
             .is_none_or(|rect| Edges::of(rect).meets(parent_box))
     };
-    let children = &parent.children;
-    children
-        .iter()
-        .enumerate()
-        .filter(|(index, child)| {
-            meets(child)
+    let children: Vec<_> = parent.children().collect();
+    (0..children.len())
+        .filter(|&index| {
+            meets(&children[index])
                 || index
                     .checked_sub(1)
                     .and_then(|before| children.get(before))
-                    .is_some_and(meets)
-                || children.get(index + 1).is_some_and(meets)
+                    .is_some_and(|beside| meets(beside))
+                || children.get(index + 1).is_some_and(|beside| meets(beside))
         })
-        .map(|(_, child)| child)
+        .map(|index| children[index])
         .collect()
 }
 
@@ -435,22 +434,43 @@ fn announcer_shaped(os: &UiNode) -> bool {
 struct Walk<'a> {
     package: &'a str,
     mapping: Mapping,
+    tree: PreorderWriter<Node>,
     next_id: u32,
     truncated: bool,
 }
 
 impl Walk<'_> {
-    /// `os` and its nodes of the app's package, projected, `app` the app node it matched.
+    /// Writes `os` and its nodes of the app's package, projected, `app` the app node it matched.
     fn project(
         &mut self,
         os: &UiNode,
-        app: Option<&Node>,
+        app: Option<Place<'_, Node>>,
         depth: usize,
-    ) -> Result<Node, TreeError> {
+    ) -> Result<(), TreeError> {
         let id = ElementId::nth(self.next_id)
             .expect("BUG: node numbers start at one and stay under the node budget");
         self.next_id += 1;
-        let mut node = self.node(os, app, id);
+        let node = self.node(os, app.map(Place::node), id);
+        self.tree.open(node);
+        self.project_children(os, app, depth)?;
+        self.tree.close();
+        Ok(())
+    }
+
+    /// Marks the node being written as read short of its children.
+    fn cut(&mut self) {
+        self.truncated = true;
+        if let Some(node) = self.tree.innermost() {
+            node.children_unread = true;
+        }
+    }
+
+    fn project_children(
+        &mut self,
+        os: &UiNode,
+        app: Option<Place<'_, Node>>,
+        depth: usize,
+    ) -> Result<(), TreeError> {
         let package = self.package;
         let mut children: Vec<&UiNode> = os
             .children
@@ -459,12 +479,11 @@ impl Walk<'_> {
             .take(MAX_NODES + 1)
             .collect();
         if children.is_empty() {
-            return Ok(node);
+            return Ok(());
         }
         if depth >= MAX_DEPTH {
-            node.children_unread = true;
-            self.truncated = true;
-            return Ok(node);
+            self.cut();
+            return Ok(());
         }
         // The children the node budget leaves room for, cut before they are aligned: a dump wider
         // than the budget costs no more than the budget.
@@ -473,8 +492,7 @@ impl Walk<'_> {
         let cut = children.len() > room;
         if cut {
             children.truncate(room);
-            node.children_unread = true;
-            self.truncated = true;
+            self.cut();
         }
         let mut matched = match app {
             Some(app) => self.match_children(app, &children)?,
@@ -495,14 +513,12 @@ impl Walk<'_> {
         }
         for (child, app_child) in children.into_iter().zip(matched) {
             if usize::try_from(self.next_id).unwrap_or(usize::MAX) > MAX_NODES {
-                node.children_unread = true;
-                self.truncated = true;
+                self.cut();
                 break;
             }
-            let projected = self.project(child, app_child, depth + 1)?;
-            node.children.push(projected);
+            self.project(child, app_child, depth + 1)?;
         }
-        Ok(node)
+        Ok(())
     }
 
     /// The app node each of `children` fits among the children of `parent`, in their order. The
@@ -516,15 +532,15 @@ impl Walk<'_> {
     /// [`TreeError::Ambiguous`] when neither alignment holds, the first's ambiguity.
     fn match_children<'n>(
         &self,
-        parent: &'n Node,
+        parent: Place<'n, Node>,
         children: &[&UiNode],
-    ) -> Result<Vec<Option<&'n Node>>, TreeError> {
+    ) -> Result<Vec<Option<Place<'n, Node>>>, TreeError> {
         let clipped = published(parent);
         let first = self.align(&clipped, children);
-        if clipped.len() == parent.children.len() {
+        let every: Vec<_> = parent.children().collect();
+        if clipped.len() == every.len() {
             return first;
         }
-        let every: Vec<&'n Node> = parent.children.iter().collect();
         match (first, self.align(&every, children)) {
             (Ok(first), Ok(second))
                 if second.iter().flatten().count() > first.iter().flatten().count() =>
@@ -547,10 +563,10 @@ impl Walk<'_> {
     /// node of the dump between them that fits the same app node.
     fn align<'n>(
         &self,
-        apps: &[&'n Node],
+        apps: &[Place<'n, Node>],
         children: &[&UiNode],
-    ) -> Result<Vec<Option<&'n Node>>, TreeError> {
-        let fit = |app: usize, os: usize| fits(apps[app], children[os], self.mapping);
+    ) -> Result<Vec<Option<Place<'n, Node>>>, TreeError> {
+        let fit = |app: usize, os: usize| fits(&apps[app], children[os], self.mapping);
         let mut pairs: Vec<(usize, usize)> = Vec::new();
         let mut next_app = 0;
         for os in 0..children.len() {
@@ -573,7 +589,7 @@ impl Walk<'_> {
                     candidates: std::iter::once(app)
                         .chain(rival_apps)
                         .take(MAX_CANDIDATES)
-                        .map(|candidate| describe_app(apps[candidate]))
+                        .map(|candidate| describe_app(&apps[candidate]))
                         .collect(),
                 });
             }
@@ -584,7 +600,7 @@ impl Walk<'_> {
                 .collect();
             if !rival_nodes.is_empty() {
                 return Err(TreeError::Ambiguous {
-                    node: describe_app(apps[app]),
+                    node: describe_app(&apps[app]),
                     candidates: std::iter::once(os)
                         .chain(rival_nodes)
                         .take(MAX_CANDIDATES)
@@ -593,7 +609,7 @@ impl Walk<'_> {
                 });
             }
         }
-        let mut matched: Vec<Option<&'n Node>> = vec![None; children.len()];
+        let mut matched: Vec<Option<Place<'n, Node>>> = vec![None; children.len()];
         for (os, app) in pairs {
             matched[os] = Some(apps[app]);
         }

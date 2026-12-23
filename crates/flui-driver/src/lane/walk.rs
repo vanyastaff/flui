@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use flui_protocol::act::{Effect, EffectKind};
 use flui_protocol::error::{ErrorCode, HandleKind, Retry};
-use flui_protocol::tree::{ElementId, Node, Tree};
+use flui_protocol::tree::{ElementId, Node, PreorderWriter, Tree};
 
 use crate::error::{Error, Result};
 
@@ -276,17 +276,20 @@ fn provider_error(error: ProviderError, timeout: Duration) -> Error {
 /// itself could not be read.
 pub fn read<P: Provider>(provider: &mut P, root: &P::Element, timeout: Duration) -> Result<Tree> {
     let mut walk = Walk {
+        tree: PreorderWriter::new(),
         next_id: 1,
         cut: None,
         timeout,
     };
-    match walk.visit(provider, root, 0)? {
-        Some(node) => Ok(Tree::new(vec![node], walk.cut.is_some())),
-        None => Err(failed("the window's element went away")),
+    if !walk.visit(provider, root, 0)? {
+        return Err(failed("the window's element went away"));
     }
+    Ok(Tree::new(walk.tree.finish(), walk.cut.is_some()))
 }
 
 struct Walk {
+    /// What was read, the elements the walk is inside still open.
+    tree: PreorderWriter<Node>,
     next_id: u32,
     /// The most lasting cut the walk met, which `Tree::truncated` reads.
     cut: Option<Cut>,
@@ -294,63 +297,73 @@ struct Walk {
 }
 
 impl Walk {
-    /// Record that `parent`'s list was read short by `cause`: the one write that marks the level
-    /// and the walk together.
-    fn cut(&mut self, parent: &mut Node, cause: Cut) {
-        parent.children_unread = true;
+    /// Record that the list of the element the walk is inside was read short by `cause`: the one
+    /// write that marks the level and the walk together.
+    fn cut(&mut self, cause: Cut) {
+        if let Some(parent) = self.tree.innermost() {
+            parent.children_unread = true;
+        }
         self.cut = Cut::with(self.cut, cause);
     }
 
+    /// Read `element` and what is below it, and answer whether it was still there.
     fn visit<P: Provider>(
         &mut self,
         provider: &mut P,
         element: &P::Element,
         depth: usize,
-    ) -> Result<Option<Node>> {
+    ) -> Result<bool> {
         let id = ElementId::nth(self.next_id)
             .expect("BUG: element numbers start at one and stay under the node budget");
         self.next_id += 1;
-        let mut node = match provider.node(element, id) {
+        let node = match provider.node(element, id) {
             Ok(node) => node,
-            Err(ProviderError::Gone) => return Ok(None),
+            Err(ProviderError::Gone) => return Ok(false),
             Err(error) => return Err(provider_error(error, self.timeout)),
         };
-        let first = self.step(provider.first_child(element), &mut node)?;
+        self.tree.open(node);
+        self.children(provider, element, depth)?;
+        self.tree.close();
+        Ok(true)
+    }
+
+    fn children<P: Provider>(
+        &mut self,
+        provider: &mut P,
+        element: &P::Element,
+        depth: usize,
+    ) -> Result<()> {
+        let first = self.step(provider.first_child(element))?;
         if depth >= MAX_DEPTH {
             if first.is_some() {
-                self.cut(&mut node, Cut::Bound);
+                self.cut(Cut::Bound);
             }
-            return Ok(Some(node));
+            return Ok(());
         }
         let mut child = first;
         while let Some(current) = child {
             if usize::try_from(self.next_id).unwrap_or(usize::MAX) > MAX_NODES {
-                self.cut(&mut node, Cut::Bound);
+                self.cut(Cut::Bound);
                 break;
             }
-            match self.visit(provider, &current, depth + 1)? {
-                Some(read) => node.children.push(read),
+            if !self.visit(provider, &current, depth + 1)? {
                 // Gone while its properties were read: left out, and its level read short, since
                 // it could have been the twin of one read.
-                None => self.cut(&mut node, Cut::ElementGone),
+                self.cut(Cut::ElementGone);
             }
-            child = self.step(provider.next_sibling(&current), &mut node)?;
+            child = self.step(provider.next_sibling(&current))?;
         }
-        Ok(Some(node))
+        Ok(())
     }
 
-    /// A step to `parent`'s next child: an element gone (`parent` itself, or the sibling the step
-    /// was asked from) ends the level cut ([`Cut::ListGone`]), since no provider can say what
-    /// followed; a timeout or a failure ends the walk.
-    fn step<E>(
-        &mut self,
-        step: Result<Option<E>, ProviderError>,
-        parent: &mut Node,
-    ) -> Result<Option<E>> {
+    /// A step to the next child of the element the walk is inside: an element gone (that one, or the
+    /// sibling the step was asked from) ends the level cut ([`Cut::ListGone`]), since no provider
+    /// can say what followed; a timeout or a failure ends the walk.
+    fn step<E>(&mut self, step: Result<Option<E>, ProviderError>) -> Result<Option<E>> {
         match step {
             Ok(next) => Ok(next),
             Err(ProviderError::Gone) => {
-                self.cut(parent, Cut::ListGone);
+                self.cut(Cut::ListGone);
                 Ok(None)
             }
             Err(error) => Err(provider_error(error, self.timeout)),

@@ -626,7 +626,7 @@ mod lane {
             let _units = DeviceUnits::enter();
             let (window, _) = self.find(placement)?;
             let mut tree = uia::read(window)?;
-            if let Some(root) = tree.roots.first_mut() {
+            if let Some(root) = tree.nodes.iter_mut().next() {
                 root.window = Some(placement.window);
             }
             Ok(tree)

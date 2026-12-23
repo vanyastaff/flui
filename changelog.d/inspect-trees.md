@@ -22,7 +22,7 @@
 - `flui_foundation::inspect::Link::Layer` and `Links::layer` carry a `SceneLayer`: a retained
   scene's node by its slot, generation and lineage, and an entry of its content by position. A
   boundary keeps its id across frames; an id of a retired node, of another lineage or of an entry
-  the content no longer holds answers `Gone`. It reads as `l4.2:3@7`, entry 3 of node `l4.2@7`.
+  the content no longer holds answers `Gone`. It reads as `l7:4.2:3`, entry 3 of node `l7:4.2`.
 - `flui_foundation::inspect::SnapshotNode` keeps the tree's facts (`facts`, read with `fact` and
   `get_fact`) apart from the object's own fields (`fields`, read with `field` and `get`), so a
   view's or render object's field named like a fact (`lifecycle`, `dirty`, `size`) reads as its

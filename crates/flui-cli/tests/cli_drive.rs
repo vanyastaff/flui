@@ -69,6 +69,12 @@ fn button(element: u64, name: &str) -> Value {
         "actions": ["invoke"],
     })
 }
+/// [`button`] as the root of a tree.
+fn root(element: u64, name: &str) -> Value {
+    let mut node = button(element, name);
+    node["depth"] = json!(0);
+    node
+}
 
 /// A read is made as an observer, so it never takes the seat of whoever drives the app, and an
 /// action as the driver. Neither names the window: the command finds the app's one.
@@ -91,7 +97,7 @@ fn a_command_reads_as_an_observer_and_acts_as_the_driver() {
     );
     peer.answer(
         &id,
-        &json!({ "roots": [button(5, "Increment")], "count": 1, "truncated": false }),
+        &json!({ "nodes": [root(5, "Increment")], "truncated": false }),
     );
     let output = read.wait_with_output().expect("the command ends");
     assert!(output.status.success(), "{}", text(&output.stderr));
@@ -144,8 +150,8 @@ fn json_names_the_run_of_each_handle() {
         ),
         (
             &["--json", "window", "snapshot", "--window", "w1@0001"],
-            json!({ "roots": [button(5, "Save")], "count": 1, "truncated": false }),
-            json!({ "roots": [{ "id": "e5@0001" }] }),
+            json!({ "nodes": [root(5, "Save")], "truncated": false }),
+            json!({ "nodes": [{ "id": "e5@0001" }] }),
         ),
         (
             &["--json", "app", "trail", "--since", "t4@0001"],
@@ -165,7 +171,7 @@ fn json_names_the_run_of_each_handle() {
         assert!(output.status.success(), "{}", text(&output.stderr));
         let said = &events(&output)[0]["result"];
         assert_eq!(said["windows"], written["windows"], "{line:?}: {said}");
-        assert_eq!(said["roots"][0]["id"], written["roots"][0]["id"], "{said}");
+        assert_eq!(said["nodes"][0]["id"], written["nodes"][0]["id"], "{said}");
         let entry = |answer: &Value| answer["entries"][0]["id"].clone();
         assert_eq!(entry(said), entry(&written), "{line:?}: {said}");
     }
@@ -206,7 +212,7 @@ fn a_handle_one_command_printed_is_refused_once_the_app_is_replaced() {
         let (id, _, _) = peer.request();
         peer.answer(&id, &json!({ "windows": ["w1"] }));
         let (id, _, _) = peer.request();
-        let answer = json!({ "roots": [button(5, "Save")], "count": 1, "truncated": false });
+        let answer = json!({ "nodes": [root(5, "Save")], "truncated": false });
         peer.answer(&id, &answer);
         let output = read.wait_with_output().expect("the command ends");
         assert!(output.status.success(), "{}", text(&output.stderr));
@@ -272,7 +278,7 @@ fn a_handle_one_command_printed_is_refused_once_the_app_is_replaced() {
 #[test]
 fn a_call_that_does_not_say_which_run_it_is_of_is_refused_unsent() {
     let project = TempDir::new().expect("a directory");
-    let table: [(&[&str], &str); 9] = [
+    let table: [(&[&str], &str); 10] = [
         (
             &["element", "tap", "--target", "w1/e5"],
             "`w1/e5`: it does not say which run of the app it is of",
@@ -288,10 +294,14 @@ fn a_call_that_does_not_say_which_run_it_is_of_is_refused_unsent() {
         (&["window", "log", "--since", "4"], "name its `window` too"),
         (&["app", "trail", "--since", "t4"], "`t4`: it does not say"),
         (&["app", "trail", "--since", "4"], "names them (`t47@7f2m`)"),
+        (
+            &["inspect", "layer-tree", "--root", "l7.4"],
+            "names them (`v3.2@7f2m`)",
+        ),
         (&["element", "tap", "--at", "4,5"], "name its `window` too"),
         (
             &["inspect", "widget-tree", "--root", "v3.2"],
-            "name its `window` too",
+            "it does not say which run of the app it is of",
         ),
         (
             &[

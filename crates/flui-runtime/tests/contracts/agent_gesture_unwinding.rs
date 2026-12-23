@@ -247,7 +247,7 @@ fn a_wake_that_panics_as_a_scroll_step_is_queued_answers_the_search_and_plays_no
         .call::<method::ElementScrollUntilVisible>(until)
         .expect("the inbox has room");
     // Served, held, and its first step queued and played while the wake holds.
-    for _ in 0..3 {
+    for _ in 0..4 {
         rig.frame();
     }
     assert!(until.try_take().is_none(), "the search holds");

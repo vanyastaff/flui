@@ -2,7 +2,10 @@
 
 use flui_driver::protocol::input::InputPath;
 use flui_driver::protocol::input_recording::REDACTED;
-use flui_driver::protocol::method::{Method as _, WindowRenderedScreenshot, WindowScreenshot};
+use flui_driver::protocol::inspect::{InspectHandle, InspectParams};
+use flui_driver::protocol::method::{
+    InspectRenderTree, Method as _, WindowRenderedScreenshot, WindowScreenshot,
+};
 use flui_driver::testing::ScriptedLane;
 use flui_driver::trace::{self, Trace, TraceOptions};
 use flui_driver::{Driver, InputPolicy, Isolation, Launch, Locator, expect};
@@ -12,6 +15,64 @@ use flui_widgets::{Column, RawButton, Row, Text};
 use serde_json::json;
 
 use crate::trace::{count, record, rewrite, stepper, tap_once, trace_dir};
+
+/// `value` with each node of a render tree it names numbered as another run numbered them.
+fn of_another_run(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => {
+            if let Ok(node) = text.parse::<InspectHandle>()
+                && let Some(number) = node.to_string().strip_prefix('r')
+            {
+                *text = format!("r9{number}");
+            }
+        }
+        serde_json::Value::Array(values) => values.iter_mut().for_each(of_another_run),
+        serde_json::Value::Object(fields) => fields.values_mut().for_each(of_another_run),
+        _ => {}
+    }
+}
+
+/// The nodes of an inspected tree are numbered anew in each run: a replay takes one for the other
+/// where a tree is read, sends its own where the trace names one, and still sees one answer name a node
+/// by the name another gave a different one.
+#[test]
+fn a_replay_reads_the_nodes_of_an_inspected_tree_as_its_own() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "inspected");
+    record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
+        let mut params = InspectParams::new(driver.main_window()?.id());
+        let whole = driver.call::<InspectRenderTree>(params.clone())?;
+        let last = whole.nodes.iter().last().expect("a node").id.clone();
+        params.root = Some(last.clone());
+        let part = driver.call::<InspectRenderTree>(params)?;
+        assert_eq!(part.nodes.first().map(|node| node.id.clone()), Some(last));
+        Ok(())
+    });
+    rewrite(&dir, of_another_run);
+    let replayed = || {
+        let trace = Trace::open(&dir).expect("it reads");
+        trace::replay(&trace, &mut stepper(1)).expect("the replay runs")
+    };
+    let report = replayed();
+    assert!(report.matched(), "{report:?}");
+
+    // The second tree starts at a node the first held somewhere else.
+    let mut root = None;
+    let mut trees = 0;
+    rewrite(&dir, |row| {
+        let Some(starts_at) = row.pointer_mut("/result/ok/nodes/0/id") else {
+            return;
+        };
+        trees += 1;
+        match root.take() {
+            None => root = Some(starts_at.clone()),
+            Some(root) => *starts_at = root,
+        }
+    });
+    assert_eq!(trees, 2);
+    let divergence = replayed().divergence.expect("it starts at the last node");
+    assert_eq!(divergence.at, "/nodes/0/id");
+}
 
 /// A replay matches a whole trace only: one cut short, one with a command it holds no answer to
 /// and one that holds no command show nothing of what the app did.
@@ -292,7 +353,7 @@ fn a_replay_of_a_redacted_trace_reports_no_text() {
         driver.main_window()?.read().map(drop)
     });
     rewrite(&dir, |row| {
-        if row.pointer("/result/ok/roots").is_some() {
+        if row.pointer("/result/ok/nodes").is_some() {
             let result = row["result"].as_object_mut().expect("a result");
             result.remove("ok");
             result.insert(
@@ -307,7 +368,7 @@ fn a_replay_of_a_redacted_trace_reports_no_text() {
     assert_eq!(divergence.expected["error"]["code"], "busy");
     let actual = divergence.actual.to_string();
     assert!(
-        actual.contains("roots") && !actual.contains("Count"),
+        actual.contains("nodes") && !actual.contains("Count"),
         "{actual}"
     );
     // A refusal's message can quote the app too.
@@ -436,9 +497,9 @@ fn a_replay_sees_a_hold_the_app_did_not_let_go() {
             .unwrap_or_else(|| panic!("{start} is still held"))
     };
     let divergence = kept("subscription", "events.subscribe", "events.unsubscribe");
-    assert_eq!(divergence.at, "/windows/0/subscriptions");
-    assert_eq!(divergence.expected, json!([]));
-    assert_eq!(divergence.actual.as_array().map(Vec::len), Some(1));
+    assert_eq!(divergence.at, "/windows/0/subscriptions/0");
+    assert!(divergence.expected.is_null(), "{divergence:?}");
+    assert!(divergence.actual.is_u64(), "{divergence:?}");
     let divergence = kept("span", "perf.start", "perf.stop");
     assert_eq!(divergence.at, "/windows/0/span");
     assert_eq!(
@@ -507,7 +568,7 @@ fn a_replay_reads_a_trace_of_an_older_driver() {
             let fields = error.as_object_mut().expect("an error");
             fields.remove("failure").expect("the failure's name");
         }
-        if let Some(name) = row.pointer_mut("/result/ok/roots/0/children/0/name") {
+        if let Some(name) = row.pointer_mut("/result/ok/nodes/1/name") {
             *name = "Count: 0".into();
             texts += 1;
         }
@@ -837,6 +898,6 @@ fn a_replay_misses_what_a_window_it_has_not_held() {
     let divergence = report.divergence.expect("the key held");
     assert_eq!(
         (&*divergence.method, &*divergence.at),
-        ("session.holds", "/windows")
+        ("session.holds", "/windows/1")
     );
 }

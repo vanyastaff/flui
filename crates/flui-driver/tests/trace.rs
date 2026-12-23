@@ -1043,7 +1043,7 @@ fn no_alternative_types_a_field_two_ways() {
             else {
                 break;
             };
-            if ["WindowId", "ElementId", "ElementRef", "TrailEntryId"].contains(&name) {
+            if HANDLES.contains(&name) {
                 break;
             }
             match definitions.get(name) {
@@ -1104,20 +1104,23 @@ fn collect_choices(schema: &serde_json::Value, found: &mut Vec<Vec<serde_json::V
     }
 }
 
+/// The definitions of a handle's schema.
+const HANDLES: [&str; 5] = [
+    "WindowId",
+    "ElementId",
+    "ElementRef",
+    "TrailEntryId",
+    "InspectHandle",
+];
+
 /// Whether a property's schema is a handle, alone, optional or in a list.
 fn is_handle_schema(schema: &serde_json::Value) -> bool {
     let reference = |schema: &serde_json::Value| {
         schema
             .get("$ref")
             .and_then(serde_json::Value::as_str)
-            .is_some_and(|reference| {
-                [
-                    "#/$defs/WindowId",
-                    "#/$defs/ElementId",
-                    "#/$defs/ElementRef",
-                ]
-                .contains(&reference)
-            })
+            .and_then(|reference| reference.strip_prefix("#/$defs/"))
+            .is_some_and(|name| HANDLES.contains(&name))
     };
     reference(schema)
         || schema.get("items").is_some_and(reference)
@@ -1161,34 +1164,11 @@ fn no_field_the_trace_redacts_holds_a_handle() {
 /// The names of the properties anywhere in `schema` whose value is a handle, alone, optional or
 /// in a list.
 fn handle_properties(schema: &serde_json::Value, found: &mut std::collections::BTreeSet<String>) {
-    fn is_handle(schema: &serde_json::Value) -> bool {
-        let reference = |schema: &serde_json::Value| {
-            schema
-                .get("$ref")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|reference| {
-                    [
-                        "#/$defs/WindowId",
-                        "#/$defs/ElementId",
-                        "#/$defs/ElementRef",
-                    ]
-                    .contains(&reference)
-                })
-        };
-        reference(schema)
-            || schema.get("items").is_some_and(reference)
-            || ["anyOf", "oneOf"].iter().any(|key| {
-                schema
-                    .get(*key)
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|options| options.iter().any(&reference))
-            })
-    }
     match schema {
         serde_json::Value::Object(fields) => {
             if let Some(serde_json::Value::Object(properties)) = fields.get("properties") {
                 for (name, property) in properties {
-                    if is_handle(property) {
+                    if is_handle_schema(property) {
                         found.insert(name.clone());
                     }
                 }

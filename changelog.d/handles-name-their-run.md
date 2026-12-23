@@ -25,8 +25,7 @@
   write.
 - **`flui-cli`**: a call that names a place in one run of the app and no handle is refused by `flui mcp`
   and `flui drive`: a place in a journal (`since`, of `window.log`, `input.journal` and
-  `window.announcements`), a node of an inspected tree (`root`) or a point (`--at`, a target's `point`)
-  names its `window` too.
+  `window.announcements`) or a point (`--at`, a target's `point`) names its `window` too.
 - **`flui-cli`**: `flui record --window` and `flui perf record --window` take the window with its run,
   `w3@7f2m`, as `flui drive window list` prints it, and refuse one of another run.
 

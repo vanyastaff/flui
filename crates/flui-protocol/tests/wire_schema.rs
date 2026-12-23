@@ -811,8 +811,9 @@ fn the_additivity_check_refuses_a_removed_field_a_respelled_name_and_a_new_requi
 #[test]
 fn an_inspect_snapshot_keeps_its_wire_spelling() {
     use flui_protocol::{
-        geometry::LogicalRect, inspect::InspectField, inspect::InspectLevel, inspect::InspectNode,
-        inspect::InspectUnit, inspect::InspectValue,
+        geometry::LogicalRect, inspect::InspectField, inspect::InspectHandle,
+        inspect::InspectLevel, inspect::InspectNode, inspect::InspectReading, inspect::InspectUnit,
+        inspect::InspectValue, tree::Preorder,
     };
 
     let mut padding = InspectField::new(
@@ -827,11 +828,12 @@ fn an_inspect_snapshot_keeps_its_wire_spelling() {
     padding.unit = Some(InspectUnit::LogicalPx);
     let mut attached = InspectField::new("attached", InspectValue::Bool(true));
     attached.level = InspectLevel::Debug;
-    let mut text = InspectNode::new("r19", "RenderParagraph");
+    let handle = |name: &str| name.parse::<InspectHandle>().expect("a node of a tree");
+    let mut text = InspectNode::new(handle("r19"), "RenderParagraph");
     text.fields
         .push(InspectField::new("text", InspectValue::Str("Save".into())));
-    text.links.push("s4".into());
-    let mut root = InspectNode::new("r12", "RenderPadding");
+    text.links.push(handle("s4"));
+    let mut root = InspectNode::new(handle("r12"), "RenderPadding");
     root.fields = vec![attached, padding];
     root.rect = Some(LogicalRect {
         x: 8.0,
@@ -839,39 +841,46 @@ fn an_inspect_snapshot_keeps_its_wire_spelling() {
         width: 344.0,
         height: 32.0,
     });
-    root.children.push(text);
     root.omitted_children = 2;
 
-    let json = serde_json::to_value(&root).expect("a snapshot serializes");
+    let mut reading = InspectReading::default();
+    reading.nodes = Preorder::under(root, [Preorder::leaf(text)]);
+    reading.truncated = true;
+
+    let json = serde_json::to_value(&reading).expect("a snapshot serializes");
     assert_eq!(
         json,
         serde_json::json!({
-            "id": "r12",
-            "kind": "RenderPadding",
-            "fields": [
-                {"name": "attached", "value": {"type": "bool", "value": true}, "level": "debug"},
-                {
-                    "name": "padding",
-                    "value": {
-                        "type": "edge_insets",
-                        "value": {"top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0}
-                    },
-                    "unit": "logical_px"
-                }
-            ],
-            "rect": {"x": 8.0, "y": 8.0, "width": 344.0, "height": 32.0},
-            "children": [{
+            "nodes": [{
+                "id": "r12",
+                "depth": 0,
+                "kind": "RenderPadding",
+                "fields": [
+                    {"name": "attached", "value": {"type": "bool", "value": true}, "level": "debug"},
+                    {
+                        "name": "padding",
+                        "value": {
+                            "type": "edge_insets",
+                            "value": {"top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0}
+                        },
+                        "unit": "logical_px"
+                    }
+                ],
+                "rect": {"x": 8.0, "y": 8.0, "width": 344.0, "height": 32.0},
+                "omitted_children": 2
+            }, {
                 "id": "r19",
+                "depth": 1,
                 "kind": "RenderParagraph",
                 "fields": [{"name": "text", "value": {"type": "str", "value": "Save"}}],
                 "links": ["s4"]
             }],
-            "omitted_children": 2
+            "truncated": true
         })
     );
     assert_eq!(
-        serde_json::from_value::<InspectNode>(json).expect("the spelling reads back"),
-        root
+        serde_json::from_value::<InspectReading>(json).expect("the spelling reads back"),
+        reading
     );
     let schema = serde_json::to_value(schemars::schema_for!(InspectNode))
         .expect("the snapshot has a JSON schema");

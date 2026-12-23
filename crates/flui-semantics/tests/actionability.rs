@@ -757,7 +757,7 @@ fn a_handle_from_before_a_replacement_is_not_attached() {
 #[test]
 fn a_reader_stops_past_a_scroll_views_edge_and_an_agent_reads_every_row() {
     use accesskit_consumer::common_filter;
-    use flui_protocol::{locator::LocateParams, locator::Locator, tree::ReadQuery};
+    use flui_protocol::{locator::LocateParams, locator::Locator, tree::Place, tree::ReadQuery};
 
     let f = window();
     let update = f
@@ -781,9 +781,9 @@ fn a_reader_stops_past_a_scroll_views_edge_and_an_agent_reads_every_row() {
         .owner
         .read_wire(&ReadQuery::new().root(element(13).element), placement())
         .expect("the tree reads")
-        .roots[0]
-        .children
-        .iter()
+        .nodes
+        .roots()
+        .flat_map(Place::children)
         .map(|row| row.name.clone())
         .collect();
     assert_eq!(

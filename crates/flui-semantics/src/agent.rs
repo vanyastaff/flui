@@ -43,17 +43,32 @@ use std::collections::hash_map::Entry;
 
 use accesskit::{Action, NodeId, Toggled, TreeId};
 use accesskit_consumer::{FilterResult, NodeRef};
-use flui_foundation::geometry::{DevicePixelRatio, Rect as LogicalRect, device_rect_covering};
-
+use flui_foundation::geometry::{
+    AxisDirection, DevicePixelRatio, Rect as LogicalRect, device_rect_covering,
+};
 use flui_protocol::{
-    act::ActionRequest, tree::ElementId, tree::Node, tree::ReadQuery, tree::Rect, tree::Tree,
-    tree::TreeDiagnostic, tree::WindowId, wire::ActionName, wire::Checked, wire::Role,
+    act::ActionRequest, tree::ElementId, tree::Node, tree::Preorder, tree::PreorderWriter,
+    tree::ReadQuery, tree::Rect, tree::Tree, tree::TreeDiagnostic, tree::WindowId,
+    wire::ActionName, wire::Checked, wire::Role,
 };
 use rustc_hash::FxHashMap;
 
 use crate::action::{ActionCall, SemanticsAction, SemanticsActionRequest};
 use crate::identity::AccessibilityNodeId;
 use crate::owner::SemanticsOwner;
+use crate::role::SemanticsRole;
+
+/// How far a scrollable's content reaches past what it shows, in its own space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct ScrollRange {
+    /// The way its content goes on: down for a list, up for a reversed one.
+    pub goes: AxisDirection,
+    /// The pixels of content that scrolling back brings out.
+    pub behind: f64,
+    /// The pixels of content that scrolling on brings out.
+    pub ahead: f64,
+}
 
 /// Where a presentation's tree sits: the window it is the root of, and the
 /// scale from its logical pixels to the surface's physical ones.
@@ -598,13 +613,61 @@ impl Walk<'_> {
         Some(surface_rect(logical, self.placement))
     }
 
-    /// `node` as a wire node, its filtered children below it within the
-    /// depth and node budget.
-    fn node(&mut self, node: &NodeRef<'_>, id: ElementId, depth: usize) -> Node {
+    /// `start` and its filtered descendants within the depth and node budget, `window` on the first
+    /// of them where it is a window's root. The walk keeps its own stack, so a deep tree does not
+    /// grow the thread's.
+    fn tree(
+        mut self,
+        start: &NodeRef<'_>,
+        id: ElementId,
+        window: Option<WindowId>,
+    ) -> (Preorder<Node>, bool, Vec<TreeDiagnostic>) {
+        let mut tree = PreorderWriter::new();
+        if self.remaining == 0 {
+            return (tree.finish(), true, self.diagnostics);
+        }
+        self.remaining -= 1;
+        let (mut root, children) = self.node(start, id, 0);
+        root.window = window;
+        tree.open(root);
+        // What is left of the children of each open node: a child is as deep as there are of them.
+        let mut path = vec![children];
+        while let Some(siblings) = path.last_mut() {
+            let Some(child) = siblings.next() else {
+                path.pop();
+                tree.close();
+                continue;
+            };
+            if self.remaining == 0 {
+                self.truncated = true;
+                if let Some(parent) = tree.innermost() {
+                    parent.omitted_children = Some(1 + siblings.len());
+                }
+                *siblings = Vec::new().into_iter();
+                continue;
+            }
+            let Some(child_id) = element_id(&child) else {
+                continue;
+            };
+            self.remaining -= 1;
+            let (node, children) = self.node(&child, child_id, path.len());
+            tree.open(node);
+            path.push(children);
+        }
+        (tree.finish(), self.truncated, self.diagnostics)
+    }
+
+    /// `node` as a wire node, and those of its filtered children the depth lets the read go on to.
+    fn node<'s>(
+        &mut self,
+        node: &NodeRef<'s>,
+        id: ElementId,
+        depth: usize,
+    ) -> (Node, std::vec::IntoIter<NodeRef<'s>>) {
         let mut out = wire_node(node, id, self.root_claims_focus);
         out.surface_rect = self.rect(node);
         let filter = self.filter;
-        let children: Vec<NodeRef<'_>> = node
+        let children: Vec<NodeRef<'s>> = node
             .filtered_children(|child| filter.apply(child))
             .collect();
         // An identifier on a node the read lifts into this one selects
@@ -638,9 +701,6 @@ impl Walk<'_> {
                     parent: id,
                 });
         });
-        if children.is_empty() {
-            return out;
-        }
         // Every child of a node the read reaches is checked, even one the
         // budget then leaves out: the clash is the parent's, and its ids
         // read on with `root`.
@@ -654,25 +714,12 @@ impl Walk<'_> {
                 elements,
             });
         }
-        if self.query.max_depth.is_some_and(|max| depth >= max) {
+        if self.query.max_depth.is_some_and(|max| depth >= max) && !children.is_empty() {
             out.omitted_children = Some(children.len());
             self.truncated = true;
-            return out;
+            return (out, Vec::new().into_iter());
         }
-        for (index, child) in children.iter().enumerate() {
-            if self.remaining == 0 {
-                out.omitted_children = Some(children.len() - index);
-                self.truncated = true;
-                break;
-            }
-            let Some(child_id) = element_id(child) else {
-                continue;
-            };
-            self.remaining -= 1;
-            let child = self.node(child, child_id, depth + 1);
-            out.children.push(child);
-        }
-        out
+        (out, children.into_iter())
     }
 }
 
@@ -773,6 +820,48 @@ pub fn element_id_of(render: flui_foundation::RenderId) -> ElementId {
 /// The wire handle of the node with accessibility id `id`; `None` for the zero id no node has.
 fn wire_element_id(id: AccessibilityNodeId) -> Option<ElementId> {
     ElementId::from_u64(id.as_u64())
+}
+
+impl SemanticsOwner {
+    /// The render object that contributes `element` to the published tree: its own, or for a region
+    /// (a link of a paragraph) the one that authored it. `None` when the tree does not hold it.
+    #[must_use]
+    pub fn render_object_of(&self, element: ElementId) -> Option<flui_foundation::RenderId> {
+        let node = self.tree().get(self.node_of(element)?)?;
+        node.source_render_id()
+            .or_else(|| node.hosted_region().map(|(host, _)| host))
+    }
+
+    /// Which way the content goes on of the scrollable whose node `render` contributes, and how much of it
+    /// lies either way of what shows. `None` where the node says of no scrolling, or there is none, and for
+    /// the slider in a scroll view that stands for its position: the scroll view says the same.
+    #[must_use]
+    pub fn scroll_range_of(&self, render: flui_foundation::RenderId) -> Option<ScrollRange> {
+        let id = AccessibilityNodeId::from(render);
+        let config = self
+            .tree()
+            .get(self.tree().find_by_accessibility_id(id)?)?
+            .config();
+        if config.role() == SemanticsRole::Slider {
+            return None;
+        }
+        let at = config.scroll_position().unwrap_or(0.0);
+        // An extent the node does not name has no end that is known.
+        Some(ScrollRange {
+            goes: config.scroll_axis_direction()?,
+            behind: config
+                .scroll_extent_min()
+                .map_or(f64::INFINITY, |min| at - min),
+            ahead: config
+                .scroll_extent_max()
+                .map_or(f64::INFINITY, |max| max - at),
+        })
+    }
+
+    fn node_of(&self, element: ElementId) -> Option<flui_foundation::SemanticsId> {
+        let id = AccessibilityNodeId::from_u64(element.as_u64())?;
+        self.tree().find_by_accessibility_id(id)
+    }
 }
 
 /// Whether UI Automation exposes `node` through the `Value` pattern, which
@@ -984,7 +1073,7 @@ impl SemanticsOwner {
                     (node, id, node.is_root())
                 }
             };
-            let mut walk = Walk {
+            let walk = Walk {
                 query,
                 placement,
                 published_ratio: self.device_pixel_ratio(),
@@ -996,15 +1085,9 @@ impl SemanticsOwner {
                 lifted_reported: 0,
                 filter: AgentFilter::of(self),
             };
-            if walk.remaining == 0 {
-                return Ok(Tree::new(Vec::new(), true));
-            }
-            walk.remaining -= 1;
-            let mut root = walk.node(&start, id, 0);
-            if is_window_root {
-                root.window = Some(placement.window);
-            }
-            Ok(Tree::new(vec![root], walk.truncated).diagnostics(walk.diagnostics))
+            let window = is_window_root.then_some(placement.window);
+            let (nodes, truncated, diagnostics) = walk.tree(&start, id, window);
+            Ok(Tree::new(nodes, truncated).diagnostics(diagnostics))
         });
         match read {
             Ok(result) => result,

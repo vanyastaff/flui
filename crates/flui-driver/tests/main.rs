@@ -17,6 +17,7 @@ mod chrome_host;
 mod chrome_lane;
 mod connection;
 mod coordinates;
+mod deep_trees;
 mod device;
 #[cfg(any(unix, windows))]
 mod events;
@@ -79,6 +80,7 @@ mod trace_codegen;
 mod trace_generated;
 mod trace_privacy;
 mod trace_replay;
+mod trees;
 mod wayland_lane;
 #[cfg(windows)]
 mod windows_desktop;

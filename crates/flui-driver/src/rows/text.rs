@@ -75,7 +75,7 @@ fn tree(tree: &Tree, page: Page<'_>) -> String {
     );
     let wrong = lines.text;
     let outline = outline_within(
-        &tree.roots,
+        &tree.nodes,
         Some(page.run),
         page.budget.saturating_sub(wrong.len()),
     );

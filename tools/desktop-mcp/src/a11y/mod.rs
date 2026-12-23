@@ -13,6 +13,7 @@ mod uia;
 
 use std::time::Instant;
 
+use flui_protocol::tree::{Preorder, PreorderWriter};
 pub use flui_protocol::{wire::ActionName, wire::Checked, wire::Role};
 #[cfg(target_os = "windows")]
 pub(crate) use role::role_from_aria;
@@ -75,15 +76,15 @@ pub struct Node {
     /// The window (`"w3"`) this element is a root of; on roots only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<String>,
-    /// Child elements, in tree order.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// Child elements, in tree order. A reply holds them behind this one ([`listed`]).
+    #[serde(skip)]
     pub children: Vec<Node>,
     /// Children left out because `max_depth` or the read's budget was
     /// reached (a lower bound past a few hundred).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omitted_children: Option<usize>,
     /// The read stopped before it had seen all of this element's children
-    /// (its budget or time ran out): there may be more than `children` and
+    /// (its budget or time ran out): there may be more than the tree and
     /// `omitted_children` show. Read it with `root` for the rest.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub children_unread: bool,
@@ -478,6 +479,24 @@ pub fn outline(roots: &[Node]) -> String {
     out
 }
 
+/// The trees of `roots` as a reply holds them: one list, each node saying how deep it stands, as the
+/// protocol of a FLUI app has it.
+pub fn listed(roots: Vec<Node>) -> Preorder<Node> {
+    fn write(mut node: Node, into: &mut PreorderWriter<Node>) {
+        let below = std::mem::take(&mut node.children);
+        into.open(node);
+        for child in below {
+            write(child, into);
+        }
+        into.close();
+    }
+    let mut listed = PreorderWriter::new();
+    for root in roots {
+        write(root, &mut listed);
+    }
+    listed.finish()
+}
+
 /// How many elements `roots` hold.
 pub fn count(roots: &[Node]) -> usize {
     roots.iter().map(|n| 1 + count(&n.children)).sum()
@@ -725,15 +744,15 @@ mod tests {
         root.native_window = Some(9);
         let roots = vec![root];
 
-        let wire = serde_json::to_value(&roots).expect("desktop nodes serialize");
-        let protocol: Vec<flui_protocol::tree::Node> =
+        let text = outline(&roots);
+        let wire = serde_json::to_value(listed(roots)).expect("desktop nodes serialize");
+        let protocol: Preorder<flui_protocol::tree::Node> =
             serde_json::from_value(wire.clone()).expect("a desktop node reads as a protocol node");
         assert_eq!(
             serde_json::to_value(&protocol).ok(),
             Some(wire),
             "the protocol node writes the same JSON back"
         );
-        let text = outline(&roots);
         assert_eq!(
             text.lines().count(),
             6,

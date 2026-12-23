@@ -209,35 +209,28 @@ fn assert_running(run: &mpsc::Receiver<Value>, what: &str) {
     }
 }
 
-/// Every node of `tree`, depth first.
-pub(crate) fn nodes(tree: &Value) -> Vec<&Value> {
-    fn walk<'a>(node: &'a Value, into: &mut Vec<&'a Value>) {
-        into.push(node);
-        for child in node["children"].as_array().into_iter().flatten() {
-            walk(child, into);
-        }
-    }
-    let mut all = Vec::new();
-    for root in tree["roots"].as_array().into_iter().flatten() {
-        walk(root, &mut all);
-    }
-    all
+/// Every node of `tree`, a node before what is below it.
+pub(crate) fn nodes(tree: &Value) -> &[Value] {
+    tree["nodes"].as_array().map_or(&[], Vec::as_slice)
 }
 
-/// Whether `node` or a node under it is named `name`.
-fn names(node: &Value, name: &str) -> bool {
-    node["name"] == name
-        || node["value"] == name
-        || node["children"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|child| names(child, name))
+/// Whether the first of `nodes`, or a node under it, is named `name`: what is under it follows it,
+/// each deeper than it is.
+fn names(nodes: &[Value], name: &str) -> bool {
+    let Some((first, rest)) = nodes.split_first() else {
+        return false;
+    };
+    let below = rest
+        .iter()
+        .take_while(|node| node["depth"].as_u64() > first["depth"].as_u64());
+    std::iter::once(first)
+        .chain(below)
+        .any(|node| node["name"] == name || node["value"] == name)
 }
 
 /// The count the counter shows: the one node named with a number alone.
 pub(crate) fn count(tree: &Value) -> Option<u64> {
-    nodes(tree).into_iter().find_map(|node| {
+    nodes(tree).iter().find_map(|node| {
         let label = node["name"].as_str().or(node["value"].as_str())?;
         label.parse::<u64>().ok()
     })
@@ -340,16 +333,15 @@ pub(crate) fn connect(
 
 /// The handle of the button named `name` that accepts `invoke`.
 pub(crate) fn button(tree: &Value, name: &str) -> Option<String> {
-    nodes(tree)
-        .into_iter()
-        .find(|node| {
-            node["role"] == "button"
-                && node["actions"]
-                    .as_array()
-                    .is_some_and(|actions| actions.iter().any(|action| action == "invoke"))
-                && names(node, name)
-        })
-        .and_then(|node| node["id"].as_str().map(str::to_owned))
+    let nodes = nodes(tree);
+    let place = nodes.iter().enumerate().position(|(place, node)| {
+        node["role"] == "button"
+            && node["actions"]
+                .as_array()
+                .is_some_and(|actions| actions.iter().any(|action| action == "invoke"))
+            && names(&nodes[place..], name)
+    })?;
+    nodes[place]["id"].as_str().map(str::to_owned)
 }
 
 #[test]
@@ -419,7 +411,7 @@ fn next_reload_after(run: &mpsc::Receiver<Value>, what: &str) -> (Vec<Value>, Va
 /// Whether some node of `tree` is named `label`.
 fn shows(tree: &Value, label: &str) -> bool {
     nodes(tree)
-        .into_iter()
+        .iter()
         .any(|node| node["name"] == label || node["value"] == label)
 }
 
@@ -531,10 +523,7 @@ pub fn padded() -> BoxedView {
 
 /// The width of the node named `Swatch`, in the surface's pixels.
 fn swatch_width(tree: &Value) -> Option<f64> {
-    nodes(tree)
-        .into_iter()
-        .find(|node| node["name"] == "Swatch")?["surface_rect"]["width"]
-        .as_f64()
+    nodes(tree).iter().find(|node| node["name"] == "Swatch")?["surface_rect"]["width"].as_f64()
 }
 
 /// A `flui create` counter keeps its count across two edits on the desktops: each saved edit

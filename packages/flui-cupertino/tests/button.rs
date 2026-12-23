@@ -227,7 +227,7 @@ fn assert_button_announcement(button: CupertinoButton, expected: Announced) {
     );
     let node = t.read(&find::text("Tap"));
     let tree = t.snapshot();
-    let shown = outline(&tree.roots);
+    let shown = outline(&tree.nodes);
 
     assert_eq!(node.role, Role::Button, "{shown}");
     assert_eq!(
@@ -243,7 +243,7 @@ fn assert_button_announcement(button: CupertinoButton, expected: Announced) {
         "the node offers the click and the context menu its callbacks give. Tree was:\n{shown}"
     );
     assert!(
-        children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
+        children_of(&tree, node.id).is_some_and(|below| below.is_empty()),
         "the child paragraph's label must merge into the button's own node, not form a \
          separate child node. Tree was:\n{shown}"
     );

@@ -11,8 +11,9 @@
 //! app's elements are framed outside DeviceHub's window, at the app's own points: the lane places
 //! an element only from its screen's frame. Simulator.app is not recorded here.
 //!
-//! The recorded apps spoke protocol 0.60. Their handles are restated here as protocol 0.65 writes
-//! them, `e5` for `e4294967300`; everything else is as it was served.
+//! The recorded apps spoke protocol 0.60. Their trees are restated here as protocol 0.66 writes them,
+//! one list of nodes with the depth of each and `e5` for `e4294967300`; everything else is as it was
+//! served.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,7 +27,7 @@ use flui_driver::lane::walk::ProviderError;
 use flui_driver::projection::{Projection, ProjectionDifference};
 use flui_driver::protocol::error::{ErrorCode, ErrorObject};
 use flui_driver::protocol::method::{self, Method as _};
-use flui_driver::protocol::tree::{OUTLINE_TEXT_LIMIT, Rect, Tree};
+use flui_driver::protocol::tree::{OUTLINE_TEXT_LIMIT, Preorder, Rect, Tree};
 use flui_driver::testing::{
     RECORD_MAX_DEPTH, RecordSource, RecordedDevice, RecordedElement, RecordedWindows, Reply,
     ScriptedAgent, SimulatorRecording, record_tree, wait_for_committed_window,
@@ -211,7 +212,7 @@ fn the_recorded_windows_show_where_devicehub_puts_the_screen() {
                 element
                     .identifier
                     .as_deref()
-                    .is_some_and(|identifier| tree::element_of(&app.roots, identifier).is_some())
+                    .is_some_and(|identifier| tree::element_of(&app.nodes, identifier).is_some())
             })
             .count();
         assert!(
@@ -281,7 +282,7 @@ fn an_open_devices_elements_are_framed_from_the_outer_screens_corner() {
                 && element.point_frame() == Some(outer))
     );
     let app = app(&recording);
-    let node = tree::element_of(&app.roots, "comment").expect("the app's comment field");
+    let node = tree::element_of(&app.nodes, "comment").expect("the app's comment field");
     let surface = node.surface_rect.expect("placed on the surface");
     let comment = screen
         .elements
@@ -335,8 +336,9 @@ fn each_recorded_screen_projects_to_the_apps_tree() {
         // The outline leaves rectangles out: the root is the app's window in its own pixels,
         // turned with the app where DeviceHub keeps the screen's group upright.
         let device = |points: f64| (points * placing.scale).round() as u32;
+        let root = projected.nodes.first().expect("the screen");
         assert_eq!(
-            projected.roots[0].rect,
+            root.rect,
             Some(Rect {
                 x: 0,
                 y: 0,
@@ -360,14 +362,13 @@ fn the_soft_keyboards_keys_are_the_screens_elements_after_the_apps() {
     let app = app(&recording);
     let projected = tree::read(&screen, app, placing).expect("the screen matches");
     for identifier in ["like", "subscribe", "comment", "pad"] {
-        let node = tree::element_of(&projected.roots, identifier)
+        let node = tree::element_of(&projected.nodes, identifier)
             .unwrap_or_else(|| panic!("{identifier} matched"));
         assert_eq!(node.automation_id.as_deref(), Some(identifier));
     }
-    let root = &projected.roots[0];
+    let root = projected.nodes.first().expect("the screen");
     let keys = root
-        .children
-        .iter()
+        .children()
         .filter(|node| node.identifier.is_none() && node.native_role == "AXButton")
         .count();
     assert!(keys >= 26, "the keyboard's keys stand unmatched: {keys}");
@@ -914,7 +915,7 @@ fn the_wait_answers_as_the_app_does() {
         assert!(matches!(waited, Err(Error::Platform { .. })), "{waited:?}");
     }
     let tree = Reply::Result(
-        serde_json::to_value(Tree::new(Vec::new(), false)).expect("a tree serializes"),
+        serde_json::to_value(Tree::new(Preorder::default(), false)).expect("a tree serializes"),
     );
     let (_agent, mut driver) = app_answering(
         vec![window()],

@@ -164,9 +164,7 @@ pub(super) fn read(pid: i32, frame: PointRect, scale: f64) -> Result<Tree> {
         describe(element, id, scale, reads)
     });
     let mut tree = walk::read(&mut walker, &root, timeout())?;
-    if let Some(window) = tree.roots.pop() {
-        tree.roots.push(frame::project(window));
-    }
+    tree.nodes = frame::project(&tree.nodes);
     Ok(tree)
 }
 

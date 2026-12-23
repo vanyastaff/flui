@@ -3,16 +3,36 @@
 //! boundaries, until the locator resolves to an element under it that shows, or the content stops
 //! moving.
 //!
-//! Each step turns the wheel at the scrollable's visible centre by its extent along the
-//! direction, as synthetic input through the call's lease, and the next attempt waits for that
+//! Each step turns the wheel at the scrollable's visible centre by as much as shows at a time of what
+//! scrolls there, as synthetic input through the call's lease, and the next attempt waits for that
 //! injection's answer, which comes once a frame has shown what it did. The content is the
-//! scrollable's descendants and their bounds: a step after which it is unchanged means the scroll
-//! extent ended, or the scrollable does not scroll, and ends the search, so a scrollable that
-//! does not move never spins. A call that names no direction scrolls down; a scrollable whose
-//! content does not move on its first step down is tried rightwards.
+//! scrollable's descendants and their bounds from its corner. A step that leaves it as it was, and what
+//! took the wheel where it stood, ends the way it went, so a scrollable that does not move never spins.
+//!
+//! A call that names no direction tries the ways that bring out more of what is in the scrollable
+//! ([`agent::ways_to_scroll`]): every way in which something the wheel meets hid something when the
+//! search first met it ([`Ways`]), while it still meets it. So it goes down a list, up a reversed
+//! one, sideways a list on its side, and both ways from the middle of one. What lies across the way, a
+//! row in a page, is gone along only where the search ends over it: a call that seeks something in the
+//! row aims at the row. Once no way is left the search ends. Where all of the scrollable shows it makes
+//! no step, and what is around it is turned no further than it cuts the scrollable off.
+//!
+//! A direction the call names is taken at its word where nothing in the scrollable says that it
+//! scrolls: a guess, since only a step tells whether the application moves the scrollable's content
+//! itself. Where it does not, that one step goes to what is around the scrollable, and is the last.
+//!
+//! While none of the scrollable shows, the search turns nothing and waits. While something lies over its
+//! centre it turns only what holds both, and then waits: what lies there may go.
+//!
+//! An element that shows under something that lies over the scrollable (a pinned header, a
+//! floating bar) cannot be tapped. So one more step brings it to the scrollable's middle along an
+//! axis where nothing lies over that place, turning the wheel there, and the act answers with the
+//! element wherever that step left it: at an end of the content it may not have moved. An element
+//! nothing lies over takes no such step, nor does one whose place in the middle is covered too (by
+//! a dialog over the window): the wheel would turn there what lies over it.
 //!
 //! The act's deadline wakes the owner whether or not the window draws, and the pass at it is the
-//! last: a step not played yet is withdrawn and one under way has sent its one wheel input, the
+//! last: a step not played yet is withdrawn and one under way has turned the wheel already, the
 //! window as it is then is looked at once more, and the act answers. No scroll goes out after
 //! the answer.
 //!
@@ -20,22 +40,25 @@
 //! most [`MAX_MATCHES`] of the locator's matches in the window; a read that leaves some out is
 //! refused rather than taken for the whole.
 
+use flui_foundation::RenderId;
+use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::input::gestures;
 use flui_protocol::method::{self, Method};
 use flui_protocol::snapshot::TreeSnapshot;
 use flui_protocol::{
-    act::ActOutcome, act::ActionabilityParams, act::Effect, act::EffectKind, act::JournalSpan,
-    input::Direction, input::InputPath, input::ScrollUntilVisibleParams, locator::LocateParams,
-    locator::Locator, locator::Match, locator::Pick, locator::Target, locator::resolve_strict,
-    snapshot::Snapshot, tree::ElementId, tree::ElementRef, tree::Node, tree::ReadQuery, tree::Rect,
+    act::ActOutcome, act::ActionabilityCheck, act::ActionabilityParams, act::Effect,
+    act::EffectKind, act::JournalSpan, input::Direction, input::InputPath,
+    input::ScrollUntilVisibleParams, locator::LocateParams, locator::Locator, locator::Match,
+    locator::Pick, locator::Target, locator::resolve_strict, snapshot::Snapshot, tree::ElementId,
+    tree::ElementRef, tree::ReadQuery, tree::Rect,
 };
 use rustc_hash::FxHashSet;
 
 use super::agent::{
-    self, AgentError, IssuedHandles, ReadingOwed, ReplySender, record_issued_outcome,
+    self, AgentError, IssuedHandles, ReadingOwed, ReplySender, Room, Way, record_issued_outcome,
 };
 use super::agent_gesture::{
-    Aimed, Checks, Forms, Readiness, answer, deadline_of, readiness, takes_semantic_path,
+    Aimed, Checks, Forms, Readiness, answer, deadline_of, no_point, readiness, takes_semantic_path,
 };
 use super::agent_held::{Attempt, AttemptContext, HeldAct, Holding};
 use super::agent_input::{self, widen};
@@ -51,20 +74,26 @@ const CONTENT_NODES: usize = 4096;
 /// scrollable.
 const MAX_MATCHES: u32 = 4096;
 
-/// A scrollable's content at one attempt: each descendant and its bounds, in tree order, and the
-/// descendants as a set to look a match up in.
+/// A scrollable's content at one attempt: each descendant and its bounds from the scrollable's corner, in
+/// tree order, and the descendants as a set to look a match up in.
 struct Content {
+    /// The part of the scrollable that shows.
+    stands: Option<Rect>,
     shown: Vec<(ElementId, Option<Rect>)>,
     elements: FxHashSet<ElementId>,
 }
 
 impl Content {
-    fn new(shown: Vec<(ElementId, Option<Rect>)>) -> Self {
+    fn new(stands: Option<Rect>, shown: Vec<(ElementId, Option<Rect>)>) -> Self {
         let elements = shown
             .iter()
             .map(|(element, _)| *element)
             .collect::<FxHashSet<ElementId>>();
-        Self { shown, elements }
+        Self {
+            stands,
+            shown,
+            elements,
+        }
     }
 
     fn holds(&self, element: ElementId) -> bool {
@@ -81,23 +110,124 @@ impl Content {
 pub(super) struct ScrollSearch {
     scrollable: Aimed,
     until: Locator,
-    /// The way it scrolls now.
-    direction: Direction,
-    /// The call named no direction: a first step down that moves nothing turns it rightwards.
-    may_turn: bool,
-    /// The content has moved at least once.
-    moved: bool,
+    /// The one way it goes, for a call that names it.
+    named: Option<Direction>,
+    /// The ways it goes otherwise.
+    ways: Ways,
+    /// A step was sent that brings the element out from under what lies over it.
+    uncovered: bool,
     snapshot: Snapshot,
     /// The tree before the first step, for a delta reading.
     before: Option<TreeSnapshot>,
     /// The step under way.
     stepping: Option<Step>,
-    /// The content when the last step was sent.
+    /// Why no step is sent now.
+    kept: Option<AgentError>,
+    /// What took the last step, as it stood then.
+    went: Option<Room>,
+    /// The content then.
     sent_over: Option<Content>,
     /// Where the first step began in the application's trail.
     trail: Option<ActTrail>,
     /// The window's journal entries the steps made.
     observed: Option<JournalSpan>,
+}
+
+/// The ways of a search whose call names none. It goes each to the end: the ways that brought out more
+/// when what scrolls was first met. What going one way hides again was looked at on the way.
+#[derive(Default)]
+struct Ways {
+    /// What scrolls that it has met.
+    met: FxHashSet<Option<RenderId>>,
+    /// The ways it still has to go, the one it goes now among them.
+    owed: Vec<Way>,
+    going: Option<Way>,
+}
+
+impl Ways {
+    /// The way to go next, of those with room now, the first to try first: the one it goes, unless the last
+    /// step that way moved nothing (`is_stopped`). `None` once none it owes has room.
+    fn next(&mut self, open: &[Room], is_stopped: bool) -> Option<Way> {
+        let open = open.iter().map(|room| room.way);
+        let first_met = open
+            .clone()
+            .filter(|way| !self.met.contains(&way.scrollable));
+        self.owed.extend(first_met);
+        self.met.extend(open.clone().map(|way| way.scrollable));
+        if let Some(going) = self.going {
+            if !is_stopped && open.clone().any(|way| way == going) {
+                return Some(going);
+            }
+            self.owed.retain(|&way| way != going);
+        }
+        self.going = open.clone().find(|way| self.owed.contains(way));
+        self.going
+    }
+}
+
+/// A turn of the wheel: where, which way and how far.
+struct Turn {
+    at: LogicalPoint,
+    direction: Direction,
+    extent: f64,
+}
+
+/// What the locator names under the scrollable, showing.
+struct Shown {
+    element: ElementRef,
+    /// The middle of its bounds.
+    middle: LogicalPoint,
+    /// Something lies over it where a pointer aimed at it lands.
+    is_covered: bool,
+}
+
+/// What a search does next.
+enum Next {
+    Turn(Turn),
+    /// Nothing: no way is left.
+    Ended,
+    /// It waits: no wheel reaches the scrollable, for this reason.
+    Kept(AgentError),
+}
+
+/// The turn along the axis of `along` that brings `at` to the middle of `bounds`, over the place it is
+/// brought to.
+fn to_the_middle(along: Direction, at: LogicalPoint, bounds: LogicalRect) -> Turn {
+    let (middle, past, on, back) = if agent::is_sideways(along) {
+        let x = bounds.x + bounds.width / 2.0;
+        let middle = LogicalPoint::new(x, at.y);
+        (middle, at.x - x, Direction::Right, Direction::Left)
+    } else {
+        let y = bounds.y + bounds.height / 2.0;
+        let middle = LogicalPoint::new(at.x, y);
+        (middle, at.y - y, Direction::Down, Direction::Up)
+    };
+    Turn {
+        at: middle,
+        direction: if past < 0.0 { back } else { on },
+        extent: past.abs(),
+    }
+}
+
+/// What a pointer at `point` of `scrollable` meets.
+fn read_at(
+    ctx: &mut AttemptContext<'_>,
+    scrollable: ElementRef,
+    point: LogicalPoint,
+) -> Result<agent::ActionabilityRead, AgentError> {
+    let mut params = ActionabilityParams::new(scrollable);
+    params.point = Some(point);
+    agent::actionability(ctx.state, ctx.window, &params, ctx.caught)
+}
+
+/// Whether a wheel turned at `point` reaches `scrollable`: nothing lies over it there.
+fn reaches(
+    ctx: &mut AttemptContext<'_>,
+    scrollable: ElementRef,
+    point: LogicalPoint,
+) -> Result<bool, AgentError> {
+    let read = read_at(ctx, scrollable, point)?;
+    Ok(!agent::is_covered(ctx.state, scrollable.element, &read))
 }
 
 impl ScrollSearch {
@@ -134,39 +264,45 @@ impl ScrollSearch {
             Ok(content) => content,
             Err(error) => return answer(reply, Err(error)),
         };
-        match self.shown_under(ctx, &content) {
-            Ok(Some(found)) => return self.found(ctx, reply, found),
-            Ok(None) => {}
+        let shown = match self.shown_under(ctx, &content) {
+            Ok(shown) => shown,
             Err(error) => return answer(reply, Err(error)),
+        };
+        if let Some(shown) = &shown
+            && (!shown.is_covered || self.uncovered || ctx.last)
+        {
+            return self.found(ctx, reply, shown.element);
         }
         if ctx.last {
-            return answer(reply, Err(AgentError::NoMatch));
+            let why = self.kept.take().unwrap_or(AgentError::NoMatch);
+            return answer(reply, Err(why));
         }
-        if let Some(sent_over) = &self.sent_over {
-            if content.unmoved_since(sent_over) {
-                if self.may_turn && !self.moved {
-                    self.direction = Direction::Right;
-                    self.may_turn = false;
-                } else {
-                    return answer(reply, Err(AgentError::ScrollEnded));
-                }
-            } else {
-                self.moved = true;
-            }
-        }
-        let Some(aim) = aim else {
-            // Attached with no visible part: nothing to turn the wheel over yet.
+        let Some((point, bounds)) = aim.and_then(|aim| Some((aim.point, aim.bounds?))) else {
             return Attempt::Hold;
         };
-        let extent = aim.bounds.map_or(0.0, |bounds| match self.direction {
-            Direction::Up | Direction::Down => bounds.height,
-            _ => bounds.width,
-        });
-        if !(extent.is_finite() && extent > 0.0) {
+        self.kept = None;
+        let turn = if let Some(shown) = &shown {
+            match self.uncovering(ctx, scrollable, shown, bounds) {
+                Ok(Some(turn)) => turn,
+                Ok(None) => return self.found(ctx, reply, shown.element),
+                Err(error) => return answer(reply, Err(error)),
+            }
+        } else {
+            match self.next_turn(ctx, scrollable, point, &content) {
+                Ok(Next::Turn(turn)) => turn,
+                Ok(Next::Kept(why)) => {
+                    self.kept = Some(why);
+                    return Attempt::Hold;
+                }
+                Ok(Next::Ended) => return answer(reply, Err(AgentError::ScrollEnded)),
+                Err(error) => return answer(reply, Err(error)),
+            }
+        };
+        if !(turn.extent.is_finite() && turn.extent > 0.0) {
             return Attempt::Hold;
         }
-        let script = match agent_input::lower(&gestures::scroll(aim.point, self.direction, extent))
-        {
+        let actions = gestures::scroll(turn.at, turn.direction, turn.extent);
+        let script = match agent_input::lower(&actions) {
             Ok(script) => script,
             Err(error) => return answer(reply, Err(error)),
         };
@@ -175,15 +311,102 @@ impl ScrollSearch {
         }
         self.stepping = Some(Step::queue(ctx, script, Some(scrollable)));
         self.sent_over = Some(content);
+        self.uncovered |= shown.is_some();
         Attempt::Hold
     }
 
-    /// The element the locator names under the scrollable, if it shows; `None` while it does not.
+    /// The next step at `point`: as far as passes over nothing unseen and takes nothing around the
+    /// scrollable on past its end.
+    fn next_turn(
+        &mut self,
+        ctx: &mut AttemptContext<'_>,
+        scrollable: ElementRef,
+        point: LogicalPoint,
+        content: &Content,
+    ) -> Result<Next, AgentError> {
+        let read = read_at(ctx, scrollable, point)?;
+        let Some(part) = read.reading.shown else {
+            return Ok(Next::Kept(no_point()));
+        };
+        let (element, named) = (scrollable.element, self.named);
+        let mut rooms = agent::ways_to_scroll(ctx.state, element, &read, point, part, named);
+        if self.went.is_some_and(|went| went.way.scrollable.is_some()) {
+            // What is in the scrollable takes a wheel before what is around it, so nothing in it scrolls
+            // that does not say so: it guesses no more.
+            rooms.retain(|room| room.way.scrollable.is_some());
+        }
+        let towards = |direction| rooms.iter().find(|room| room.way.direction == direction);
+        let sent_over = self.sent_over.as_ref();
+        // A guessed step that moved the scrollable went to what is around it, so nothing in it took it.
+        let is_stopped = self.went.zip(sent_over).is_some_and(|(went, earlier)| {
+            let is_still = content.unmoved_since(earlier);
+            if went.way.scrollable.is_none() {
+                is_still || content.stands != earlier.stands
+            } else {
+                is_still && towards(went.way.direction) == Some(&went)
+            }
+        });
+        let direction = if named.is_some() {
+            named.filter(|_| !is_stopped)
+        } else {
+            let way = self.ways.next(&rooms, is_stopped);
+            way.map(|way| way.direction)
+        };
+        let Some(&room) = direction.and_then(towards) else {
+            return Ok(if agent::is_covered(ctx.state, element, &read) {
+                Next::Kept(AgentError::NotActionable {
+                    failed: ActionabilityCheck::Receives,
+                    covered_by: read.reading.facts.covered_by,
+                })
+            } else {
+                Next::Ended
+            });
+        };
+        self.went = Some(room);
+        Ok(Next::Turn(Turn {
+            at: point,
+            direction: room.way.direction,
+            extent: room.step,
+        }))
+    }
+
+    /// The step that brings the element `shown` out from under what lies over it: to the middle of
+    /// `bounds`, along the first way something around it has left to go (of the axis the call names, if
+    /// any) where nothing lies over that place. `None` where there is none.
+    fn uncovering(
+        &self,
+        ctx: &mut AttemptContext<'_>,
+        scrollable: ElementRef,
+        shown: &Shown,
+        bounds: LogicalRect,
+    ) -> Result<Option<Turn>, AgentError> {
+        let going = self.named.or(self.ways.going.map(|way| way.direction));
+        let mut ways = agent::ways_around(ctx.state, shown.element.element, shown.middle);
+        if ways.is_empty() {
+            // Nothing says that it scrolls: the way that brought it out is one.
+            let turn = going.map(|going| to_the_middle(going, shown.middle, bounds));
+            ways.extend(turn.map(|turn| turn.direction));
+        }
+        for way in ways {
+            let is_across = |named| agent::is_sideways(named) != agent::is_sideways(way);
+            let turn = to_the_middle(way, shown.middle, bounds);
+            if turn.direction == way
+                && turn.extent >= 1.0
+                && !self.named.is_some_and(is_across)
+                && reaches(ctx, scrollable, turn.at)?
+            {
+                return Ok(Some(turn));
+            }
+        }
+        Ok(None)
+    }
+
+    /// What the locator names under the scrollable, if it shows; `None` while it does not.
     fn shown_under(
         &self,
         ctx: &mut AttemptContext<'_>,
         content: &Content,
-    ) -> Result<Option<ElementRef>, AgentError> {
+    ) -> Result<Option<Shown>, AgentError> {
         let mut every = self.until.clone();
         every.pick = Pick::Strict;
         let mut params = LocateParams::new(every);
@@ -219,7 +442,16 @@ impl ScrollSearch {
             &ActionabilityParams::new(element),
             ctx.caught,
         )?;
-        Ok(read.reading.facts.visible.then_some(element))
+        let is_covered = agent::is_covered(ctx.state, element.element, &read);
+        let facts = read.reading.facts;
+        let Some(rect) = facts.rect.filter(|_| facts.visible) else {
+            return Ok(None);
+        };
+        Ok(Some(Shown {
+            element,
+            middle: LogicalPoint::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0),
+            is_covered,
+        }))
     }
 
     /// The search ended at `found`: answer with it, and the reading asked for once a frame has
@@ -254,12 +486,6 @@ impl ScrollSearch {
 
 /// The scrollable's descendants and their bounds in `ctx`'s committed tree.
 fn content_of(ctx: &AttemptContext<'_>, scrollable: ElementRef) -> Result<Content, AgentError> {
-    fn walk(nodes: &[Node], content: &mut Vec<(ElementId, Option<Rect>)>) {
-        for node in nodes {
-            content.push((node.id, node.surface_rect));
-            walk(&node.children, content);
-        }
-    }
     let query = ReadQuery::new()
         .root(scrollable.element)
         .max_nodes(CONTENT_NODES);
@@ -271,11 +497,17 @@ fn content_of(ctx: &AttemptContext<'_>, scrollable: ElementRef) -> Result<Conten
             reason: "the scrollable holds more descendants than a scroll reads (4096)",
         });
     }
-    let mut content = Vec::new();
-    for root in &tree.roots {
-        walk(&root.children, &mut content);
-    }
-    Ok(Content::new(content))
+    // What moves the scrollable whole moves nothing in it.
+    let mut nodes = tree.nodes.iter();
+    let stands = nodes.next().and_then(|root| root.surface_rect);
+    let (left, top) = stands.map_or((0, 0), |stands| (stands.x, stands.y));
+    let in_it = |mut rect: Rect| {
+        rect.x = rect.x.saturating_sub(left);
+        rect.y = rect.y.saturating_sub(top);
+        rect
+    };
+    let below = nodes.map(|node| (node.id, node.surface_rect.map(in_it)));
+    Ok(Content::new(stands, below.collect()))
 }
 
 fn names_no_scrollable() -> AgentError {
@@ -312,18 +544,25 @@ impl Serve for method::ElementScrollUntilVisible {
         let search = ScrollSearch {
             scrollable,
             until: params.until,
-            direction: params.direction.unwrap_or(Direction::Down),
-            may_turn: params.direction.is_none(),
-            moved: false,
+            named: params.direction,
+            ways: Ways::default(),
+            uncovered: false,
             snapshot,
             before,
             stepping: None,
+            kept: None,
+            went: None,
             sent_over: None,
             trail: None,
             observed: None,
         };
         let deadline = deadline_of(ctx.state.clock().now(), &params.options);
-        let held = HeldAct::new(deadline, lease, Holding::Scroll(search), ctx.park());
+        let held = HeldAct::new(
+            deadline,
+            lease,
+            Holding::Scroll(Box::new(search)),
+            ctx.park(),
+        );
         ctx.runtime
             .hold_act(ctx.state, held, &ctx.if_panics, &mut ctx.caught);
         Answer::Later

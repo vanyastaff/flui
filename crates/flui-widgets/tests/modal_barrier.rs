@@ -94,20 +94,10 @@ fn show(t: &mut Tester, page: &PageHandle, route: PopupRoute<u32>) -> RouteResul
     result
 }
 
-/// Every node of the published tree, depth first: the reading order.
+/// Every node of the published tree, in reading order.
 fn reading_order(t: &mut Tester) -> Vec<Node> {
-    fn walk(node: &Node, into: &mut Vec<Node>) {
-        into.push(node.clone());
-        for child in &node.children {
-            walk(child, into);
-        }
-    }
     let tree = t.snapshot();
-    let mut nodes = Vec::new();
-    for root in &tree.roots {
-        walk(root, &mut nodes);
-    }
-    nodes
+    tree.nodes.iter().map(|node| node.node().clone()).collect()
 }
 
 /// The nodes that offer `invoke`, by name.

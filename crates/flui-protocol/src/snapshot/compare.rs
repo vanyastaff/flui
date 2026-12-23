@@ -19,7 +19,7 @@ pub const DELTA_NODES: usize = 256;
 pub struct TreeSnapshot {
     window: WindowId,
     revision: TreeRevision,
-    /// The nodes without children, in tree order.
+    /// The nodes in tree order.
     nodes: Vec<Node>,
     /// Where each id stands in `nodes`, by id.
     places: Vec<(ElementId, usize)>,
@@ -31,18 +31,15 @@ impl TreeSnapshot {
     /// The reading `tree` of `window`: one read with [`SNAPSHOT_NODES`] at most.
     #[must_use]
     pub fn new(window: WindowId, tree: Tree) -> Self {
-        fn flatten(nodes: Vec<Node>, out: &mut Vec<Node>) {
-            for mut node in nodes {
-                let children = std::mem::take(&mut node.children);
+        let nodes: Vec<Node> = tree
+            .nodes
+            .into_nodes()
+            .map(|mut node| {
                 node.omitted_children = None;
                 node.children_unread = false;
-                out.push(node);
-                flatten(children, out);
-            }
-        }
-        // `count` is what the sender said, so it reserves no more than a read may hold.
-        let mut nodes = Vec::with_capacity(tree.count.min(SNAPSHOT_NODES));
-        flatten(tree.roots, &mut nodes);
+                node
+            })
+            .collect();
         let mut places: Vec<_> = nodes
             .iter()
             .enumerate()

@@ -23,6 +23,7 @@ use flui_driver::{Driver, Error, InputPath, InputPolicy, Locator, expect};
 
 use crate::linux_desktop::{Desktop, app_window, foreign_motion_on, give_keyboard, pointer_to};
 use crate::scenarios::{self, certify};
+use crate::trees::find;
 
 /// Waits for the app's window to show its controls.
 fn shown(driver: &mut Driver) {
@@ -31,19 +32,6 @@ fn shown(driver: &mut Driver) {
         .timeout(Duration::from_secs(30))
         .to_have_count(1)
         .expect("the gallery shows its like button");
-}
-
-fn find<'a>(
-    nodes: &'a [flui_driver::protocol::tree::Node],
-    automation_id: &str,
-) -> Option<&'a flui_driver::protocol::tree::Node> {
-    nodes.iter().find_map(|node| {
-        if node.automation_id.as_deref() == Some(automation_id) {
-            Some(node)
-        } else {
-            find(&node.children, automation_id)
-        }
-    })
 }
 
 fn failed(report: &Report) -> Vec<&flui_driver::protocol::report::Check> {
@@ -79,7 +67,7 @@ fn at_spi_reads_and_invokes_the_app_as_a_screen_reader_does() {
     shown(&mut driver);
     let mut window = driver.main_window().expect("a window");
     let tree = window.os_tree().expect("AT-SPI reads the window");
-    let like = find(&tree.roots, "like").expect("AT-SPI shows like");
+    let like = find(&tree, "like").expect("AT-SPI shows like");
     assert_eq!(like.role, Role::Button, "{like:?}");
     assert_eq!(like.native_role, "button");
     assert_eq!(like.name.as_deref(), Some("Like"));
