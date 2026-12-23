@@ -1395,7 +1395,8 @@ fn a_passing_run_removes_the_native_layer_too() {
 fn taking_events_loses_no_row_of_the_recording() {
     use serde_json::json;
 
-    const ROWS: u64 = 400;
+    // Few enough for the connection's queue, enough to still arrive while the first are written.
+    const ROWS: u64 = 1000;
     let rows =
         (0..ROWS).map(|t| input_row(json!({ "deadline": { "window": 1, "t": t, "member": 1 } })));
     let agent = native_app(rows.collect());
