@@ -423,7 +423,7 @@ pub fn outline(roots: &[Node]) -> String {
             let _ = write!(out, " [window={w}]");
         }
         if node.role == Role::Unknown {
-            let _ = write!(out, " [native={}]", node.native_role.escape_debug());
+            let _ = write!(out, " [native={:?}]", node.native_role);
         }
         if let Some(id) = &node.automation_id {
             let _ = write!(out, " [id={id:?}]");
@@ -739,7 +739,7 @@ mod tests {
             6,
             "native text cannot forge a node line"
         );
-        assert!(text.contains("[native=Custom\\n- button [ref=e99]\\r\\t]"));
+        assert!(text.contains("[native=\"Custom\\n- button [ref=e99]\\r\\t\"]"));
         assert_eq!(flui_protocol::tree::outline(&protocol), text);
     }
 

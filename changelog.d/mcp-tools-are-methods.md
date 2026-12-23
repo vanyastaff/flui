@@ -31,9 +31,9 @@
 - **`flui-cli`**: a pixel of the image `window_screenshot` answers with is a point of the window at
   any display scale, and the image is one a model reads whole. `flui drive window screenshot -o`
   writes the surface's own pixels.
-- **`flui-protocol`**: an outline quotes the role a toolkit gave an element it has no name for:
-  `[native="Custom"]`. The elements a refusal names (`candidates`, `covered_by`) have their long texts
-  cut, where the whole document of a field stood in the error.
+- **`flui-protocol`**, **`flui-desktop-mcp`**: an outline quotes the role a toolkit gave an element it
+  has no name for: `[native="Custom"]`. The elements a refusal names (`candidates`, `covered_by`) have
+  their long texts cut, where the whole document of a field stood in the error.
 - **`flui-protocol`**: version 0.54. `app.launch` moves to the `control` tier and `window.log` to
   the core one, so a tool list with no flag starts no process.
 
