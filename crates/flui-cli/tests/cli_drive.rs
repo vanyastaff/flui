@@ -1,0 +1,348 @@
+//! `flui drive`, end to end against a stand-in agent.
+//!
+//! The stand-in binds the endpoint in the environment the command reads and answers what the
+//! command asks. The real agent's half is pinned by `flui-runtime`'s tests and the driver's by
+//! `flui-driver`'s; what is pinned here is the command's: the role it connects in, what it
+//! sends, what it prints and how it ends.
+#![cfg(unix)]
+
+use std::os::unix::net::UnixListener;
+use std::path::Path;
+use std::process::{Child, Command, Output, Stdio};
+
+use flui_protocol::envelope::Greeting;
+use flui_protocol::session::ClientRole;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::cli_record::{Peer, TOKEN};
+
+/// A project directory with an app's endpoint bound in it.
+fn app() -> (TempDir, UnixListener) {
+    let project = TempDir::new().expect("a directory");
+    let listener = UnixListener::bind(project.path().join("agent.sock")).expect("bind");
+    (project, listener)
+}
+
+fn flui_drive(dir: &Path, args: &[&str]) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_flui"))
+        .current_dir(dir)
+        .env("FLUI_AGENT_ENDPOINT", dir.join("agent.sock"))
+        .env("FLUI_AGENT_TOKEN", TOKEN)
+        .arg("drive")
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn flui drive")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Each line of the command's standard output, as `--json` writes it.
+fn events(output: &Output) -> Vec<Value> {
+    text(&output.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a line of JSON"))
+        .collect()
+}
+
+/// The role the client asked for in its hello.
+fn role(peer: &Peer) -> ClientRole {
+    let Greeting { hello, .. } = serde_json::from_str(&peer.hello).expect("a hello");
+    hello.role
+}
+
+/// A button named `name`, as a snapshot reports it.
+fn button(element: u64, name: &str) -> Value {
+    json!({
+        "id": format!("e{element}"),
+        "role": "button",
+        "native_role": "button",
+        "name": name,
+        "actions": ["invoke"],
+    })
+}
+
+/// A read is made as an observer, so it never takes the seat of whoever drives the app, and an
+/// action as the driver. Neither names the window: the command finds the app's one.
+#[test]
+fn a_command_reads_as_an_observer_and_acts_as_the_driver() {
+    let (project, listener) = app();
+    let read = flui_drive(project.path(), &["window", "snapshot", "--max-depth", "2"]);
+    let mut peer = Peer::serving(&listener, &["window.list", "window.snapshot"]);
+    assert_eq!(role(&peer), ClientRole::Observer);
+    let (id, method, _) = peer.request();
+    assert_eq!(method, "window.list");
+    peer.answer(&id, &json!({ "windows": ["w3"] }));
+    let (id, method, params) = peer.request();
+    assert_eq!(
+        (method.as_str(), params),
+        (
+            "window.snapshot",
+            json!({ "window": "w3", "query": { "max_depth": 2 } })
+        )
+    );
+    peer.answer(
+        &id,
+        &json!({ "roots": [button(5, "Increment")], "count": 1, "truncated": false }),
+    );
+    let output = read.wait_with_output().expect("the command ends");
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "- button \"Increment\" [ref=e5] [actions=invoke]\n"
+    );
+
+    let act = flui_drive(
+        project.path(),
+        &[
+            "element",
+            "perform-action",
+            "--element",
+            "e5",
+            "--action",
+            "invoke",
+        ],
+    );
+    let mut peer = Peer::serving(&listener, &["window.list", "element.perform_action"]);
+    assert_eq!(role(&peer), ClientRole::Driver);
+    let (id, _, _) = peer.request();
+    peer.answer(&id, &json!({ "windows": ["w3"] }));
+    let (id, method, params) = peer.request();
+    assert_eq!(
+        (method.as_str(), params),
+        (
+            "element.perform_action",
+            json!({ "target": { "element": "w3/e5" }, "action": "invoke" })
+        )
+    );
+    peer.answer(
+        &id,
+        &json!({ "via": "semantic", "effect": { "kind": "ran" } }),
+    );
+    let output = act.wait_with_output().expect("the command ends");
+    assert!(output.status.success(), "{}", text(&output.stderr));
+}
+
+/// A refusal of the app exits 1, and `--json` carries the app's own error object, whose code a
+/// script branches on.
+#[test]
+fn a_refused_call_exits_1_with_the_apps_error() {
+    let (project, listener) = app();
+    let call = flui_drive(
+        project.path(),
+        &["--json", "window", "snapshot", "--window", "w1"],
+    );
+    let mut peer = Peer::serving(&listener, &["window.snapshot"]);
+    let (id, _, _) = peer.request();
+    peer.refuse(&id, "the window is closing");
+    let output = call.wait_with_output().expect("the command ends");
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let events = events(&output);
+    assert_eq!(events[0]["event"], "drive.error");
+    assert_eq!(events[0]["method"], "window.snapshot");
+    assert_eq!(events[0]["error"]["code"], "busy");
+    assert_eq!(events[0]["error"]["message"], "the window is closing");
+    assert_eq!(events[1]["event"], "error");
+    assert_eq!(events[1]["code"], 1);
+}
+
+/// A wait that ran out is an answer, and the command still fails: a script goes on only when
+/// what it waited for happened.
+#[test]
+fn a_wait_that_ran_out_is_printed_and_exits_1() {
+    let (project, listener) = app();
+    let wait = flui_drive(
+        project.path(),
+        &[
+            "--json",
+            "wait",
+            "until",
+            "--window",
+            "w1",
+            "--appears",
+            "name=Saved",
+        ],
+    );
+    let mut peer = Peer::serving(&listener, &["wait.until"]);
+    let (id, method, params) = peer.request();
+    assert_eq!(method, "wait.until");
+    assert_eq!(
+        params["condition"],
+        json!({ "appears": { "name": { "match": "exact", "text": "Saved" } } })
+    );
+    let answer = json!({
+        "end": "unsatisfied",
+        "frames": 12,
+        "observation": { "revision": 4, "count": 0 },
+    });
+    peer.answer(&id, &answer);
+    let output = wait.wait_with_output().expect("the command ends");
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let events = events(&output);
+    assert_eq!(
+        events[0],
+        json!({ "event": "drive.answer", "method": "wait.until", "result": answer })
+    );
+    assert_eq!(
+        events[1]["message"],
+        "the wait ended unsatisfied after 12 frames"
+    );
+}
+
+/// With several windows a call that names none is not guessed at.
+#[test]
+fn a_call_that_names_none_of_several_windows_says_which_there_are() {
+    let (project, listener) = app();
+    let call = flui_drive(project.path(), &["wait", "settled"]);
+    let mut peer = Peer::serving(&listener, &["window.list", "wait.settled"]);
+    let (id, _, _) = peer.request();
+    peer.answer(&id, &json!({ "windows": ["w1", "w4"] }));
+    let output = call.wait_with_output().expect("the command ends");
+    assert_eq!(output.status.code(), Some(2));
+    let said = text(&output.stderr);
+    assert!(said.contains("2 windows (w1, w4)"), "{said}");
+}
+
+/// A hold ends with the command that made it, so the command is refused before it connects:
+/// here there is no app to connect to.
+#[test]
+fn a_hold_is_refused_with_the_capability_that_would_keep_it() {
+    let project = TempDir::new().expect("a directory");
+    let output = flui_drive(
+        project.path(),
+        &[
+            "--json",
+            "call",
+            "perf.start",
+            "--params",
+            r#"{"window":"w1"}"#,
+        ],
+    )
+    .wait_with_output()
+    .expect("the command ends");
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+    let events = events(&output);
+    assert_eq!(events[0]["event"], "drive.error");
+    assert_eq!(events[0]["error"]["code"], "not_supported");
+    assert_eq!(events[0]["error"]["capability"], "drive_session");
+}
+
+/// With no app running the command says how to start one.
+#[test]
+fn without_an_app_the_command_says_how_to_start_one() {
+    let project = TempDir::new().expect("a directory");
+    let output = Command::new(env!("CARGO_BIN_EXE_flui"))
+        .current_dir(project.path())
+        .env_remove("FLUI_AGENT_ENDPOINT")
+        .env_remove("FLUI_AGENT_TOKEN")
+        .args(["drive", "window", "list"])
+        .output()
+        .expect("run flui drive");
+    assert_eq!(output.status.code(), Some(1));
+    let said = text(&output.stderr);
+    assert!(said.contains("flui run --agent"), "{said}");
+}
+
+/// What the run serves is asked of the run, at the endpoint its session file names, and never of
+/// the app. A build that failed is an answer and still exits 1; a refusal carries the run's error.
+#[test]
+fn a_reload_is_asked_of_the_run_that_builds_the_app() {
+    let project = TempDir::new().expect("a directory");
+    let socket = |name: &str| project.path().join(name);
+    let app = UnixListener::bind(socket("agent.sock")).expect("bind");
+    let run = UnixListener::bind(socket("run.sock")).expect("bind");
+    let session = json!({
+        "endpoint": { "local": socket("agent.sock") },
+        "token": TOKEN,
+        "pid": 1,
+        "run": socket("run.sock"),
+    });
+    std::fs::write(socket("session.json"), session.to_string()).expect("the session file");
+    let reload = || {
+        let session = socket("session.json");
+        let session = session.to_str().expect("a UTF-8 path");
+        flui_drive(
+            project.path(),
+            &["--json", "app", "reload", "--session", session],
+        )
+    };
+
+    let failed = reload();
+    let mut peer = Peer::serving(&run, &["app.reload"]);
+    let (id, method, params) = peer.request();
+    assert_eq!((method.as_str(), params), ("app.reload", json!({})));
+    peer.answer(
+        &id,
+        &json!({ "outcome": { "failed": { "diagnostics": [], "omitted": 0 } }, "elapsed_ms": 4 }),
+    );
+    let output = failed.wait_with_output().expect("the command ends");
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let said = events(&output);
+    assert_eq!(said[0]["event"], "drive.answer");
+    assert_eq!(said[1]["message"], "the build failed; the errors are above");
+
+    let refused = reload();
+    let mut peer = Peer::serving(&run, &["app.reload"]);
+    let (id, _, _) = peer.request();
+    peer.refuse(&id, "a build is under way");
+    let output = refused.wait_with_output().expect("the command ends");
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let said = events(&output);
+    assert_eq!(said[0]["event"], "drive.error");
+    assert_eq!(said[0]["method"], "app.reload");
+    assert_eq!(said[0]["error"]["message"], "a build is under way");
+    assert_eq!(said[1]["message"], "a build is under way");
+
+    app.set_nonblocking(true).expect("a listener asked once");
+    assert!(app.accept().is_err(), "the app is not asked");
+}
+
+/// Before the app shows its first window there is none to name.
+#[test]
+fn a_call_of_an_app_with_no_window_yet_is_refused() {
+    let (project, listener) = app();
+    let call = flui_drive(project.path(), &["wait", "settled"]);
+    let mut peer = Peer::serving(&listener, &["window.list", "wait.settled"]);
+    let (id, _, _) = peer.request();
+    peer.answer(&id, &json!({ "windows": [] }));
+    let output = call.wait_with_output().expect("the command ends");
+    assert_eq!(output.status.code(), Some(1));
+    let said = text(&output.stderr);
+    assert!(said.contains("no window with content yet"), "{said}");
+}
+
+/// A reader that has what it wanted (`flui drive … | head`) is no failure; an output that cannot
+/// take the answer is one.
+#[test]
+fn an_answer_nobody_reads_to_its_end_is_no_failure() {
+    let answered = |stdout: Stdio, is_read: bool| {
+        let (project, listener) = app();
+        let mut call = Command::new(env!("CARGO_BIN_EXE_flui"))
+            .current_dir(project.path())
+            .env("FLUI_AGENT_ENDPOINT", project.path().join("agent.sock"))
+            .env("FLUI_AGENT_TOKEN", TOKEN)
+            .args(["drive", "window", "list"])
+            .stdout(stdout)
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn flui drive");
+        let mut peer = Peer::serving(&listener, &["window.list"]);
+        let (id, _, _) = peer.request();
+        if !is_read {
+            drop(call.stdout.take());
+        }
+        peer.answer(&id, &json!({ "windows": ["w1"] }));
+        call.wait_with_output().expect("the command ends").status
+    };
+    assert_eq!(answered(Stdio::piped(), false).code(), Some(0));
+    #[cfg(target_os = "linux")]
+    {
+        let full = std::fs::File::options().write(true).open("/dev/full");
+        let full = full.expect("a device that is always full");
+        assert_eq!(answered(Stdio::from(full), true).code(), Some(1));
+    }
+}

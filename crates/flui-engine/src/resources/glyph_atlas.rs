@@ -1246,7 +1246,7 @@ mod rasterizer_tests {
         rasterizer: R,
     ) -> GlyphAtlas<R> {
         let pipelines = crate::replay::pipeline_set::PipelineSet::new(
-            crate::device::pipeline_device::PipelineDevice::uncached(&device),
+            crate::device::pipeline_device::PipelineSource::default().ahead(&device),
             wgpu::TextureFormat::Rgba8Unorm,
         );
         GlyphAtlas::new(

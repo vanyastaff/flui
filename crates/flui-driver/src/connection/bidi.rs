@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use flui_protocol::events::Event;
 use flui_protocol::launch::PAGE_EXPORT_VERSION;
-use flui_protocol::session::HelloReply;
+use flui_protocol::session::{ClientRole, HelloReply};
 use serde_json::{Value, json};
 
 use super::{Call, Events, Heard, Transport};
@@ -121,7 +121,7 @@ impl BidiConnection {
     }
 
     fn greet(&mut self, token: &str) -> Result<()> {
-        self.send(&super::hello_line(token)?)?;
+        self.send(&super::hello_line(token, ClientRole::Driver)?)?;
         let deadline = Instant::now() + HELLO_TIMEOUT;
         loop {
             let Some(line) = self.receive(deadline).map_err(|why| Error::Protocol {

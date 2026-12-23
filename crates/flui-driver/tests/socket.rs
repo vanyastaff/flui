@@ -97,6 +97,44 @@ fn attach(agent: &ScriptedAgent) -> Driver {
         .expect("the driver attaches")
 }
 
+/// An observer reads beside whoever drives the app, and what would act is refused to it: the
+/// role reaches the app in the hello, and `attach` keeps asking for the driver's.
+#[test]
+fn an_observer_reads_and_is_refused_what_acts() {
+    let methods = [method::WindowList::NAME, method::ElementTap::NAME];
+    let agent = || {
+        ScriptedAgent::start(
+            &methods,
+            Box::new(|name, _| match name {
+                "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
+                _ => Reply::Result(json!({ "via": "semantic", "effect": { "kind": "ran" } })),
+            }),
+        )
+        .expect("the stand-in binds its endpoint")
+    };
+    let tap = json!({ "target": { "point": { "window": "w1", "at": { "x": 1.0, "y": 1.0 } } } });
+
+    let watched = agent();
+    let mut observer = Driver::observe(
+        &watched.endpoint(),
+        watched.token(),
+        Duration::from_secs(10),
+    )
+    .expect("the observer attaches");
+    assert_eq!(observer.windows().expect("the windows").len(), 1);
+    let refused = observer.call_value(method::ElementTap::NAME, tap.clone());
+    assert!(
+        matches!(refused, Err(Error::NotDriver { .. })),
+        "{refused:?}"
+    );
+
+    let driven = agent();
+    let mut driver = attach(&driven);
+    driver
+        .call_value(method::ElementTap::NAME, tap)
+        .expect("the driver acts");
+}
+
 #[test]
 fn a_driver_that_goes_closes_its_connection_on_every_exit() {
     let dropped = one_window_agent();

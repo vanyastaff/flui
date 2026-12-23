@@ -151,22 +151,9 @@ impl SurfaceBlitter {
                         immediate_size: 0,
                     });
 
-            let shader_module = self
-                .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Blit Shader"),
-                    source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(
-                        crate::shaders::BLIT,
-                    )),
-                });
-
-            let pipeline = super::creator(
-                &self.device,
-                self.driver_cache.as_ref(),
-                &self.demanded,
-                asked,
-            )
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            let gpu = super::creator(&self.device, &self.source, &self.demanded, asked);
+            let shader_module = gpu.shader_module("Blit Shader", crate::shaders::BLIT);
+            let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("Intermediate Blit Pipeline"),
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {

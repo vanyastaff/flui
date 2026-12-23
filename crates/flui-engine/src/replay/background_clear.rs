@@ -48,12 +48,7 @@ impl BackgroundClearPipeline {
                 count: None,
             }],
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Background Clear Shader"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(
-                crate::shaders::BACKGROUND_CLEAR,
-            )),
-        });
+        let shader = gpu.shader_module("Background Clear Shader", crate::shaders::BACKGROUND_CLEAR);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Background Clear Pipeline Layout"),
             bind_group_layouts: &[Some(&layout)],

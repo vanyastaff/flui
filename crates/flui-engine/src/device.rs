@@ -22,6 +22,7 @@ pub(crate) mod render_target;
 pub(crate) mod report;
 pub(crate) mod request;
 pub(crate) mod samples;
+pub(crate) mod shader_modules;
 pub(crate) mod slot;
 pub(crate) mod timestamps;
 #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]

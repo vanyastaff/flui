@@ -6,7 +6,8 @@
 //!   the user-activity rule runs without a desktop.
 //! - [`ScriptedAgent`]: a stand-in for an app's agent on a real local socket, answering each
 //!   request by a script, so the socket transport's cases (an app that closes mid-call or answers
-//!   slowly, a driver that leaves) run without a FLUI app.
+//!   slowly, a driver that leaves) run without a FLUI app. It refuses an observer the calls an app
+//!   refuses one, before the script sees them.
 //! - [`ScriptedAdb`]: a device scripted for the Android lane.
 //! - [`ScriptedXcrun`]: a Simulator scripted for the iOS Simulator lane; [`host_xcrun_with`], the
 //!   host's `xcrun` door in an environment a test names, and [`simulator_lock_in`], a hold on a
@@ -42,10 +43,13 @@ use std::time::{Duration, Instant};
 
 use flui_protocol::act::{Effect, EffectKind};
 use flui_protocol::envelope::{Greeting, Request, ServerLine};
-use flui_protocol::error::{ErrorObject, Retry};
+use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
 use flui_protocol::framing::LineReader;
 use flui_protocol::input::PointerDevice;
-use flui_protocol::session::{AppDescription, Capabilities, HelloReply, Isolation, Placement};
+use flui_protocol::method;
+use flui_protocol::session::{
+    AppDescription, Capabilities, ClientRole, HelloReply, Isolation, Placement,
+};
 use flui_protocol::tree::Tree;
 use flui_protocol::version::PROTOCOL_VERSION;
 use serde_json::Value;
@@ -638,7 +642,7 @@ fn serve_one(
     let (mut reading, mut writing) = (&stream, &stream);
     let mut lines = LineReader::new(crate::connection::MAX_REPLY);
     let mut chunk = vec![0_u8; 8192];
-    let mut greeted = false;
+    let mut admitted: Option<ClientRole> = None;
     loop {
         let line = loop {
             match lines.next_line() {
@@ -670,11 +674,18 @@ fn serve_one(
         let mut before: Vec<Value> = Vec::new();
         let mut then: Vec<Value> = Vec::new();
         let mut raw: Vec<u8> = Vec::new();
-        let answer = if greeted {
+        let answer = if let Some(role) = admitted {
             let Ok(request) = serde_json::from_slice::<Request<Value>>(&line) else {
                 return Ok(());
             };
-            match script(&request.method, &request.params) {
+            let refused = method::find(&request.method)
+                .is_some_and(|row| !role.may_call(row.effect))
+                .then(|| ErrorObject::new(ErrorCode::NotDriver, "an observer only reads"));
+            let reply = match refused {
+                Some(refused) => Reply::Error(refused),
+                None => script(&request.method, &request.params),
+            };
+            match reply {
                 Reply::Result(result) => ServerLine::answer(request.id, Ok(result)),
                 Reply::Error(error) => ServerLine::answer(request.id, Err(error)),
                 Reply::ResultThenClose(result) => {
@@ -703,11 +714,12 @@ fn serve_one(
             }
         } else {
             let presented = serde_json::from_slice::<Greeting>(&line)
-                .is_ok_and(|greeting| greeting.hello.token == token);
-            if !presented {
+                .ok()
+                .filter(|greeting| greeting.hello.token == token);
+            let Some(greeting) = presented else {
                 return Ok(());
-            }
-            greeted = true;
+            };
+            admitted = Some(greeting.hello.role);
             scripted_hello(capabilities.clone())
         };
         let answer = serde_json::to_value(&answer).map_err(io::Error::other)?;

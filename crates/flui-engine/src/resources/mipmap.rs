@@ -15,7 +15,7 @@ use std::{
 };
 
 use super::texture_cache::{IMAGE_TEXTURE_FORMAT, WIDE_IMAGE_TEXTURE_FORMAT};
-use crate::device::pipeline_device::PipelineDevice;
+use crate::device::pipeline_device::{PipelineDevice, PipelineSource};
 
 /// Whether `adapter` can render mip levels of [`WIDE_IMAGE_TEXTURE_FORMAT`] and
 /// sample them through a filtering hardware sampler.
@@ -32,13 +32,12 @@ pub(crate) fn can_mipmap_wide_images(adapter: &wgpu::Adapter) -> bool {
 pub(crate) struct GpuMipmapGenerator {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
-    shader: wgpu::ShaderModule,
     /// The downsample pipeline of [`IMAGE_TEXTURE_FORMAT`].
     narrow: wgpu::RenderPipeline,
     /// The downsample pipeline of [`WIDE_IMAGE_TEXTURE_FORMAT`], shared by every clone
     /// and built by deferred warm-up or by the first wide image with a mip chain.
     wide: Arc<OnceLock<wgpu::RenderPipeline>>,
-    driver_cache: Option<wgpu::PipelineCache>,
+    source: PipelineSource,
     mid_frame_builds: Cell<u32>,
     /// The downsample pipeline of `R8Unorm`, built by the first single-channel gain map
     /// drawn with a mip chain.
@@ -50,10 +49,9 @@ impl Clone for GpuMipmapGenerator {
         Self {
             layout: self.layout.clone(),
             pipeline_layout: self.pipeline_layout.clone(),
-            shader: self.shader.clone(),
             narrow: self.narrow.clone(),
             wide: Arc::clone(&self.wide),
-            driver_cache: self.driver_cache.clone(),
+            source: self.source.clone(),
             mid_frame_builds: Cell::new(0),
             single: Arc::clone(&self.single),
         }
@@ -67,12 +65,6 @@ impl GpuMipmapGenerator {
 
     pub(crate) fn new(gpu: PipelineDevice<'_>) -> Self {
         let device = gpu.device();
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("FLUI Mipmap Downsample Shader"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(
-                crate::shaders::MIPMAP_DOWNSAMPLE,
-            )),
-        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("FLUI Mipmap BindGroupLayout"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -91,14 +83,13 @@ impl GpuMipmapGenerator {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let narrow = Self::pipeline(gpu, &pipeline_layout, &shader, IMAGE_TEXTURE_FORMAT);
+        let narrow = Self::pipeline(gpu, &pipeline_layout, IMAGE_TEXTURE_FORMAT);
         Self {
             layout,
             pipeline_layout,
-            shader,
             narrow,
             wide: Arc::new(OnceLock::new()),
-            driver_cache: gpu.owned_cache(),
+            source: gpu.owned_source(),
             mid_frame_builds: Cell::new(0),
             single: Arc::new(OnceLock::new()),
         }
@@ -108,20 +99,23 @@ impl GpuMipmapGenerator {
     fn pipeline(
         gpu: PipelineDevice<'_>,
         layout: &wgpu::PipelineLayout,
-        shader: &wgpu::ShaderModule,
         format: wgpu::TextureFormat,
     ) -> wgpu::RenderPipeline {
+        let shader = gpu.shader_module(
+            "FLUI Mipmap Downsample Shader",
+            crate::shaders::MIPMAP_DOWNSAMPLE,
+        );
         gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("FLUI Mipmap Downsample Pipeline"),
             layout: Some(layout),
             vertex: wgpu::VertexState {
-                module: shader,
+                module: &shader,
                 entry_point: Some("vs_main"),
                 buffers: &[],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
-                module: shader,
+                module: &shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
@@ -154,9 +148,8 @@ impl GpuMipmapGenerator {
         let _ = self.wide.get_or_init(|| {
             built = true;
             Self::pipeline(
-                PipelineDevice::ahead(device, self.driver_cache.as_ref()),
+                self.source.ahead(device),
                 &self.pipeline_layout,
-                &self.shader,
                 WIDE_IMAGE_TEXTURE_FORMAT,
             )
         });
@@ -184,21 +177,15 @@ impl GpuMipmapGenerator {
             IMAGE_TEXTURE_FORMAT => &self.narrow,
             WIDE_IMAGE_TEXTURE_FORMAT => self.wide.get_or_init(|| {
                 Self::pipeline(
-                    PipelineDevice::on_frame(
-                        device,
-                        self.driver_cache.as_ref(),
-                        &self.mid_frame_builds,
-                    ),
+                    self.source.on_frame(device, &self.mid_frame_builds),
                     &self.pipeline_layout,
-                    &self.shader,
                     WIDE_IMAGE_TEXTURE_FORMAT,
                 )
             }),
             wgpu::TextureFormat::R8Unorm => self.single.get_or_init(|| {
                 Self::pipeline(
-                    PipelineDevice::ahead(device, self.driver_cache.as_ref()),
+                    self.source.ahead(device),
                     &self.pipeline_layout,
-                    &self.shader,
                     wgpu::TextureFormat::R8Unorm,
                 )
             }),

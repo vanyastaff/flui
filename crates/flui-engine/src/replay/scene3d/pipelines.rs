@@ -120,10 +120,10 @@ impl Scene3dPipelines {
         };
 
         // 1. Directional Shadow Depth Pipeline (`1x Depth32Float`)
-        let shadow_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("FLUI Scene3d Shadow Shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::shaders::SCENE3D_SHADOW_DEPTH.into()),
-        });
+        let shadow_mod = gpu.shader_module(
+            "FLUI Scene3d Shadow Shader",
+            crate::shaders::SCENE3D_SHADOW_DEPTH,
+        );
         let shadow_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("FLUI Scene3d Shadow BGL"),
             entries: &[dynamic_uniform_bgl_entry(0, wgpu::ShaderStages::VERTEX)],
@@ -203,10 +203,7 @@ impl Scene3dPipelines {
         ];
 
         // 2. Cook-Torrance PBR Pipelines (`1x` and optional `MSAA 4x`)
-        let pbr_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("FLUI Scene3d PBR Shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::shaders::SCENE3D_PBR.into()),
-        });
+        let pbr_mod = gpu.shader_module("FLUI Scene3d PBR Shader", crate::shaders::SCENE3D_PBR);
         let pbr_scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("FLUI Scene3d Scene BGL"),
             entries: &[
@@ -328,10 +325,10 @@ impl Scene3dPipelines {
         let pbr_1x = build_pbr_set(1, true);
 
         // 3. Projective 2D-in-3D Card Pipelines (Opaque Depth + WBOIT MRT)
-        let card_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("FLUI Scene3d Projective Card Shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::shaders::SCENE3D_PROJECTIVE_CARD.into()),
-        });
+        let card_mod = gpu.shader_module(
+            "FLUI Scene3d Projective Card Shader",
+            crate::shaders::SCENE3D_PROJECTIVE_CARD,
+        );
         let card_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("FLUI Scene3d Card BGL"),
             entries: &[
@@ -433,10 +430,10 @@ impl Scene3dPipelines {
         let card_wboit_twosided = build_card_wboit(None);
 
         // 4. WBOIT Fullscreen Resolve Pipeline
-        let wboit_res_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("FLUI Scene3d WBOIT Resolve Shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::shaders::SCENE3D_WBOIT_RESOLVE.into()),
-        });
+        let wboit_res_mod = gpu.shader_module(
+            "FLUI Scene3d WBOIT Resolve Shader",
+            crate::shaders::SCENE3D_WBOIT_RESOLVE,
+        );
         let wboit_resolve_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("FLUI WBOIT Resolve BGL"),
             entries: &[tex2d_bgl_entry(0, false), tex2d_bgl_entry(1, false)],

@@ -7,8 +7,10 @@
 use std::cell::Cell;
 
 use crate::{
-    device::pipeline_device::PipelineDevice, pipelines::registered::Programs,
-    replay::pipeline_set::PipelineSet, resources::mipmap::GpuMipmapGenerator,
+    device::pipeline_device::{PipelineDevice, PipelineSource},
+    pipelines::registered::Programs,
+    replay::pipeline_set::PipelineSet,
+    resources::mipmap::GpuMipmapGenerator,
 };
 
 /// The pipeline sets of one painter, one per target format it has drawn to
@@ -84,16 +86,12 @@ impl PipelineLibrary {
     /// draws with it: every pipeline of it counts as that frame's build.
     pub(crate) fn on_frame(
         device: &wgpu::Device,
-        cache: Option<&wgpu::PipelineCache>,
+        source: &PipelineSource,
         format: wgpu::TextureFormat,
     ) -> Self {
-        let set = PipelineSet::on_frame(device, cache, format);
+        let set = PipelineSet::on_frame(device, source, format);
         let mipmaps = Cell::new(0);
-        let library = Self::over(
-            PipelineDevice::on_frame(device, cache, &mipmaps),
-            format,
-            set,
-        );
+        let library = Self::over(source.on_frame(device, &mipmaps), format, set);
         let builds = &library.sets[0].1.mid_frame_builds;
         builds.set(builds.get().saturating_add(mipmaps.get()));
         library
@@ -140,7 +138,7 @@ impl PipelineLibrary {
             self.current = index;
             return;
         }
-        let mut set = PipelineSet::on_frame(device, self.sets[0].1.driver_cache.as_ref(), format);
+        let mut set = PipelineSet::on_frame(device, &self.sets[0].1.source, format);
         set.adopt_programs(&self.sets[0].1.programs);
         self.sets.push((format, set));
         self.current = self.sets.len() - 1;
@@ -259,6 +257,7 @@ mod tests {
     use flui_foundation::panic::{FirstPanic, discard_payload};
 
     use super::RestoreBuilds;
+    use crate::device::pipeline_device::PipelineSource;
     use crate::replay::pipeline_set::PipelineSet;
 
     /// An off-frame build that unwinds restores `mid_frame_builds` to the
@@ -273,7 +272,11 @@ mod tests {
         else {
             return;
         };
-        let mut set = PipelineSet::on_frame(&device, None, wgpu::TextureFormat::Rgba8Unorm);
+        let mut set = PipelineSet::on_frame(
+            &device,
+            &PipelineSource::default(),
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
         let initial = set.take_pipeline_builds();
         assert!(initial > 0);
         set.mid_frame_builds.set(3);
@@ -301,8 +304,11 @@ mod tests {
         else {
             return;
         };
-        let mut library =
-            super::PipelineLibrary::on_frame(&device, None, wgpu::TextureFormat::Rgba8Unorm);
+        let mut library = super::PipelineLibrary::on_frame(
+            &device,
+            &PipelineSource::default(),
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
         let program = flui_painting::paint::FragmentProgram::try_new(
             "stale",
             "fn flui_fragment(_c: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
@@ -314,7 +320,11 @@ mod tests {
         let stale = crate::pipelines::registered::Programs::default()
             .with(crate::ProgramDraws::new(program))
             .expect("list takes program");
-        let mut bgra = PipelineSet::on_frame(&device, None, wgpu::TextureFormat::Bgra8Unorm);
+        let mut bgra = PipelineSet::on_frame(
+            &device,
+            &PipelineSource::default(),
+            wgpu::TextureFormat::Bgra8Unorm,
+        );
         bgra.adopt_programs(&stale);
         bgra.build_programs(&device).expect("program builds");
         assert_eq!(

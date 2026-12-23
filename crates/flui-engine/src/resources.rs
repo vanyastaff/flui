@@ -136,7 +136,8 @@ impl GpuResources {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn new(domain: Arc<crate::device::domain::DeviceDomain>) -> Self {
         let mipmaps = mipmap::GpuMipmapGenerator::new(
-            crate::device::pipeline_device::PipelineDevice::uncached(domain.device()),
+            crate::device::pipeline_device::PipelineSource::new(None, domain.shader_modules())
+                .ahead(domain.device()),
         );
         Self::with_mipmaps(domain, mipmaps)
     }
