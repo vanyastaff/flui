@@ -948,11 +948,11 @@ impl UiRuntime {
     /// through [`SubmitVerdict`](crate::sink::SubmitVerdict), so the
     /// retry/telemetry semantics cannot drift between them.
     ///
-    /// Returns whether the frame reached `present()` — needed for the
-    /// runner's no-present fallback throttle: `Fifo` present blocks every
-    /// PRESENTED frame at display cadence, but a frame that never presents
-    /// (nothing dirty, no damage, occluded surface, surface lost) carries no
-    /// such pacing signal.
+    /// Returns whether the frame reached `present()`, which the runner's
+    /// no-present fallback throttle needs: the display paces a presented frame,
+    /// whose successor waits for room in the swap chain, in the host (ADR-0495)
+    /// or in the present, but a frame that never presents (nothing dirty, no
+    /// damage, occluded surface, surface lost) carries no such pacing signal.
     ///
     /// Step by step: settle any lone arena member queued by an earlier event
     /// whose owner boundary could not finish (e.g. after a panic); flush

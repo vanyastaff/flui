@@ -8,10 +8,12 @@
 //! callback never comes: after its grace the window stops waiting for it.
 //! A window the compositor does not draw, without saying so, sends no `done`
 //! either, so its callbacks go unanswered one after another: each one the
-//! window gives up doubles the grace of the next, from [`CALLBACK_GRACE`]
-//! up to [`MAX_CALLBACK_GRACE`], so an unpaced window is asked for a frame
-//! less and less often, down to once per ceiling, and never polled. The
-//! first `done` the compositor sends ends the backoff: the window is paced
+//! window gives up doubles the grace of the next, from
+//! [`HOLD_GRACE`](crate::owner::frame_hold::HOLD_GRACE) up to
+//! [`MAX_HOLD_GRACE`](crate::owner::frame_hold::MAX_HOLD_GRACE), so an
+//! unpaced window is asked for a frame less and less often, down to once
+//! per ceiling, and never polled. The first `done` the compositor sends
+//! ends the backoff: the window is paced
 //! again. Each callback carries a ticket, so a `done` of an older one ends
 //! the backoff but never releases the callback that is out now: the
 //! compositor showed an earlier commit, not the one the window waits on.
@@ -27,28 +29,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use crate::owner::linux::wayland::wait::FrameHold;
-
-/// How long a window waits for a frame callback before it gives it up,
-/// while the compositor answered the last one.
-pub(crate) const CALLBACK_GRACE: Duration = Duration::from_secs(1);
-
-/// The longest a window waits for a frame callback: the grace after enough
-/// callbacks in a row went unanswered.
-pub(crate) const MAX_CALLBACK_GRACE: Duration = Duration::from_secs(8);
-
-/// The schedule a window's callback graces follow: the one every surface that
-/// shows nothing backs off on, from [`CALLBACK_GRACE`] to
-/// [`MAX_CALLBACK_GRACE`].
-const GRACES: flui_platform::Backoff =
-    flui_platform::Backoff::new(CALLBACK_GRACE, MAX_CALLBACK_GRACE);
-
-/// The grace of a callback armed after `unanswered` callbacks in a row were
-/// given up: [`CALLBACK_GRACE`] doubled once per callback given up, at most
-/// [`MAX_CALLBACK_GRACE`].
-pub(crate) fn grace(unanswered: u32) -> Duration {
-    GRACES.delay(unanswered)
-}
+use crate::owner::frame_hold::{FrameHold, grace};
 
 /// A frame callback that is out: when it was armed, its ticket, and the
 /// grace it gets.
@@ -366,6 +347,7 @@ impl Sight {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::owner::frame_hold::{HOLD_GRACE, MAX_HOLD_GRACE};
 
     /// A configured window is occluded once the compositor suspends it,
     /// or once it showed the window and the window is on no output; a
@@ -416,7 +398,7 @@ mod tests {
         assert_eq!(callbacks.gives_up_at(), None, "nothing armed");
         assert_eq!(callbacks.arm(now), Some(1), "armed with the first ticket");
         assert_eq!(callbacks.arm(now + ms(900)), None, "still waiting on it");
-        assert_eq!(callbacks.gives_up_at(), Some(now + CALLBACK_GRACE));
+        assert_eq!(callbacks.gives_up_at(), Some(now + HOLD_GRACE));
         let pacing = |asked, callback_until| Pacing {
             asked,
             configured: true,
@@ -434,7 +416,7 @@ mod tests {
         assert!(pacing(true, None).due(now));
         assert!(!pacing(true, until).due(now), "the callback holds it");
         assert!(
-            pacing(true, until).due(now + CALLBACK_GRACE),
+            pacing(true, until).due(now + HOLD_GRACE),
             "given up at the grace"
         );
         assert!(!pacing(false, None).due(now), "nothing asked for");
@@ -448,7 +430,7 @@ mod tests {
         assert_eq!(pacing(false, None).hold(), FrameHold::Free);
         assert_eq!(
             pacing(false, until).hold(),
-            FrameHold::Until(now + CALLBACK_GRACE)
+            FrameHold::Until(now + HOLD_GRACE)
         );
         assert_eq!(unconfigured.hold(), FrameHold::Compositor);
     }
@@ -605,12 +587,12 @@ mod tests {
     #[test]
     fn an_occluded_window_holds_its_frame_until_it_is_shown() {
         let now = Instant::now();
-        let long_ago = now.checked_sub(CALLBACK_GRACE * 5);
+        let long_ago = now.checked_sub(HOLD_GRACE * 5);
         let occluded = Pacing {
             asked: true,
             configured: true,
             suspended: true,
-            callback_until: long_ago.map(|armed| armed + CALLBACK_GRACE),
+            callback_until: long_ago.map(|armed| armed + HOLD_GRACE),
         };
         assert!(!occluded.due(now), "past the grace, still occluded");
         assert_eq!(occluded.gives_up_at(), None, "no wake for a grace");
@@ -646,11 +628,11 @@ mod tests {
         let mut now = start;
         // (callback, the grace it gets)
         let schedule = [
-            (1, CALLBACK_GRACE),
-            (2, CALLBACK_GRACE * 2),
-            (3, CALLBACK_GRACE * 4),
-            (4, MAX_CALLBACK_GRACE),
-            (5, MAX_CALLBACK_GRACE),
+            (1, HOLD_GRACE),
+            (2, HOLD_GRACE * 2),
+            (3, HOLD_GRACE * 4),
+            (4, MAX_HOLD_GRACE),
+            (5, MAX_HOLD_GRACE),
         ];
         for (ticket, wait) in schedule {
             assert_eq!(callbacks.arm(now), Some(ticket), "callback {ticket}");
@@ -668,19 +650,19 @@ mod tests {
         let elapsed = now.saturating_duration_since(start);
         assert_eq!(
             elapsed,
-            CALLBACK_GRACE * 7 + MAX_CALLBACK_GRACE * 2,
+            HOLD_GRACE * 7 + MAX_HOLD_GRACE * 2,
             "five frames in twenty-three seconds, not one a second"
         );
 
         // Two callbacks out in turn: the older one's `done` comes late.
         let older = callbacks.arm(now).expect("nothing out");
-        now += MAX_CALLBACK_GRACE;
+        now += MAX_HOLD_GRACE;
         callbacks.deliver(now);
         let current = callbacks.arm(now).expect("the older one was given up");
         callbacks.answered(older);
         assert_eq!(
             callbacks.gives_up_at(),
-            Some(now + CALLBACK_GRACE),
+            Some(now + HOLD_GRACE),
             "an older `done` leaves the callback out, at the first grace: the compositor paces \
              the window again"
         );
@@ -689,10 +671,10 @@ mod tests {
         callbacks.arm(now);
         assert_eq!(
             callbacks.gives_up_at(),
-            Some(now + CALLBACK_GRACE),
+            Some(now + HOLD_GRACE),
             "an answered window is paced again"
         );
-        assert_eq!(grace(u32::MAX), MAX_CALLBACK_GRACE, "no overflow");
+        assert_eq!(grace(u32::MAX), MAX_HOLD_GRACE, "no overflow");
     }
 
     /// A surface is on the first output it entered that still exists.

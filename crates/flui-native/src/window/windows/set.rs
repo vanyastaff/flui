@@ -5,6 +5,7 @@
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size};
+use web_time::Instant;
 use windows::Win32::{
     Foundation::{HWND, RECT},
     Graphics::Gdi::UpdateWindow,
@@ -24,7 +25,9 @@ use crate::host::WindowPositions;
 use crate::host_window::HostWindow;
 use crate::owner::OpenWindowError;
 use crate::owner::OpenWindows;
+use crate::owner::frame_hold::FrameHold;
 use crate::owner::window_roster::WindowRoster;
+use crate::owner::windows::room::HeldPaint;
 use crate::owner::windows::{ClassWindows, WindowsLoop};
 use crate::version::gate::Since;
 use crate::version::gate::windows::WindowsBuild;
@@ -177,6 +180,26 @@ impl ClassWindows for WindowSet {
             // earlier paint fails the call harmlessly. Nothing is borrowed.
             let _ = unsafe { UpdateWindow(window.hwnd()) };
         }
+    }
+
+    fn paint_without_room(&self, hwnd: HWND) -> Option<HeldPaint> {
+        let window = self.open.find(|window| window.hwnd() == hwnd)?;
+        WindowRef::new(hwnd, window.identity)
+            .with_context("paint without room", |context| {
+                context.paint_without_room(hwnd, Instant::now())
+            })
+            .flatten()
+    }
+
+    fn first_frame_hold(&self, held: &[HeldPaint]) -> Option<FrameHold> {
+        self.open
+            .walk()
+            .map(|window| {
+                held.iter()
+                    .find(|paint| paint.window() == window.hwnd())
+                    .map_or(FrameHold::Free, |paint| FrameHold::Until(paint.until()))
+            })
+            .min()
     }
 
     #[cfg(feature = "single-instance")]

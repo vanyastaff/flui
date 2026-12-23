@@ -167,11 +167,11 @@ mod toplevel {
     use crate::host::{self, ScreenBounds, WindowFacets, WindowPositions};
     use crate::host_window::{CoreHostWindow, HostWindow, OwnerThreadToken};
     use crate::owner::OpenWindowError;
+    use crate::owner::frame_hold::FrameHold;
     use crate::owner::frame_timing::{PresentationReports, rebased};
     use crate::owner::linux::PortalSlot;
     use crate::owner::linux::wayland::SUSPENSION_VERSION;
     use crate::owner::linux::wayland::activation::ActivationToken;
-    use crate::owner::linux::wayland::wait::FrameHold;
     use crate::owner::linux::wayland::{
         DragWindow, LastInput, LiveOutputs, LoopWaker, LoopWindow, OutputFacts, OutputName,
         PointerOffer, PresentationTime, SeatWindow, ToplevelIcons, WaylandDisplays, WaylandDrag,
@@ -284,16 +284,16 @@ mod toplevel {
     mod record_tests {
         use std::time::Duration;
 
-        use super::super::frame::{CALLBACK_GRACE, grace};
         use super::{Instant, ToplevelRecord};
+        use crate::owner::frame_hold::{HOLD_GRACE, grace};
 
         #[test]
         fn the_record_backs_off_unanswered_callbacks_and_matches_answers_by_ticket() {
             let record = ToplevelRecord::new();
             let start = Instant::now();
             let first = record.arm_callback(start).expect("nothing out");
-            record.deliver_frame(start + CALLBACK_GRACE);
-            let second_at = start + CALLBACK_GRACE;
+            record.deliver_frame(start + HOLD_GRACE);
+            let second_at = start + HOLD_GRACE;
             let second = record
                 .arm_callback(second_at)
                 .expect("the first was given up");
@@ -316,7 +316,7 @@ mod toplevel {
             );
             assert_eq!(
                 record.callbacks.lock().gives_up_at(),
-                Some(second_at + CALLBACK_GRACE),
+                Some(second_at + HOLD_GRACE),
                 "an answered window is paced again from the first grace"
             );
         }
@@ -1874,7 +1874,7 @@ mod toplevel {
     impl flui_platform::SurfaceTarget for WaylandSurface {
         /// The compositor: the window asks for its next frame only once the
         /// frame callback [`pre_present_notify`](flui_platform::SurfaceTarget::pre_present_notify)
-        /// arms is answered, or its grace runs out (`frame::CALLBACK_GRACE`),
+        /// arms is answered, or its grace runs out (`frame_hold::HOLD_GRACE`),
         /// whether the window is open or retired.
         fn frame_pacing(&self) -> flui_platform::FramePacing {
             flui_platform::FramePacing::Compositor
@@ -1883,7 +1883,7 @@ mod toplevel {
         /// Arms the surface's frame callback with the commit the present
         /// makes: the next frame the window delivers waits until the
         /// compositor has shown this one, or the grace after which a present
-        /// that never committed is given up (`frame::CALLBACK_GRACE`). Returns
+        /// that never committed is given up (`frame_hold::HOLD_GRACE`). Returns
         /// at once; one callback is out at a time. Where the compositor offers
         /// `wp_presentation`, every present of a frame also asks when its
         /// commit is shown ([`presented`]), with the frame the report will

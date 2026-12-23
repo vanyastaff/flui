@@ -831,6 +831,16 @@ impl WindowStateCell {
             .map_or(1.0, |metrics| metrics.scale().get())
     }
 
+    /// Whether the window's frames wait for room in its swap chain, by the last
+    /// published snapshot, without reading the OS or copying it: the runtime, told
+    /// the same snapshot, draws nothing for a window that is not
+    /// [seen](WindowState::is_seen), but for the frame a second a covered one owes
+    /// (ADR-0389), which starts when it is due.
+    #[cfg(any(windows, x11_host))]
+    pub(crate) fn presents_frames(&self) -> bool {
+        self.last.lock().state.is_seen()
+    }
+
     /// The last published snapshot, without reading the OS.
     #[cfg(any(windows, x11_host, wayland_host))]
     pub(crate) fn published(&self) -> WindowState {
