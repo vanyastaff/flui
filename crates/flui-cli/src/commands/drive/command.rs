@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use clap::builder::PossibleValuesParser;
 use clap::error::ErrorKind;
 use clap::{Arg, ArgMatches, Command, FromArgMatches, Subcommand};
-use flui_protocol::method::GROUPS;
+use flui_protocol::method::{GROUPS, Method as _, SessionClose};
 use serde_json::{Value, json};
 
 use super::flag::Flags;
@@ -29,7 +29,16 @@ pub(crate) struct DriveArgs {
     #[arg(long, value_name = "FILE", global = true)]
     pub(super) session: Option<PathBuf>,
     #[command(subcommand)]
-    pub(super) call: Call,
+    pub(super) task: Task,
+}
+
+/// What one command does.
+#[derive(Debug)]
+pub(crate) enum Task {
+    /// Makes one call.
+    Call(Call),
+    /// Keeps a connection for the commands after it, until it is closed.
+    StartSession,
 }
 
 /// One call of the protocol, as the command line wrote it.
@@ -83,6 +92,12 @@ impl Call {
     }
 }
 
+/// The group whose commands a drive session is started and closed by.
+const SESSION: &str = "session";
+
+/// The command of [`SESSION`] that starts one. It is no method: it runs until the session ends.
+const START: &str = "start";
+
 /// The argument that names the file an image goes to.
 const OUTPUT: &str = "output";
 
@@ -121,19 +136,47 @@ fn members(group: &str) -> impl Iterator<Item = &'static Row> {
     ROWS.iter().filter(move |row| row.method().group() == group)
 }
 
-impl Subcommand for Call {
+/// The command that calls `row`'s method.
+fn method_command(row: &'static Row) -> Command {
+    let command = Command::new(command_name(row))
+        .about(plain(row.about))
+        .defer(super::row::deferred_flags(row.name));
+    if row.name == SessionClose::NAME {
+        // What a session that was started is stopped by.
+        command.visible_alias("stop")
+    } else {
+        command
+    }
+}
+
+/// The command that starts a drive session.
+fn start_command() -> Command {
+    Command::new(START)
+        .about("Keep a connection to the app, so what one command leaves is there for the next")
+        .long_about(
+            "Keep a connection to the app, so what one command leaves is there for the next.\n\n\
+             A clock's rate, a perf span or a key held down ends with the connection that made it, \
+             which is one command long. While a session runs, every `flui drive` command goes \
+             through it, one after another, so what a command leaves stays until another lets it \
+             go. It runs until `flui drive session close`, Ctrl-C or the end of the app, and holds \
+             the app's driver's seat meanwhile.",
+        )
+}
+
+impl Subcommand for Task {
     fn augment_subcommands(command: Command) -> Command {
         let groups = GROUPS.iter().map(|(group, _)| {
-            let names: Vec<String> = members(group).map(command_name).collect();
+            let mut names: Vec<String> = members(group).map(command_name).collect();
+            let mut commands: Vec<Command> = members(group).map(method_command).collect();
+            if *group == SESSION {
+                names.insert(0, START.to_owned());
+                commands.insert(0, start_command());
+            }
             Command::new(*group)
                 .about(names.join(", "))
                 .subcommand_required(true)
                 .arg_required_else_help(true)
-                .subcommands(members(group).map(|row| {
-                    Command::new(command_name(row))
-                        .about(plain(row.about))
-                        .defer(super::row::deferred_flags(row.name))
-                }))
+                .subcommands(commands)
         });
         command
             .subcommand_required(true)
@@ -172,7 +215,7 @@ impl Subcommand for Call {
     }
 }
 
-impl FromArgMatches for Call {
+impl FromArgMatches for Task {
     fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
         let missing = || clap::Error::new(ErrorKind::MissingSubcommand);
         let (group, matches) = matches.subcommand().ok_or_else(missing)?;
@@ -182,13 +225,17 @@ impl FromArgMatches for Call {
                 .expect("BUG: clap requires the method");
             let row = Row::find(method).expect("BUG: clap admits the table's names alone");
             let params = matches.get_one::<Value>("params").cloned();
-            return Self::new(
+            return Call::new(
                 row,
                 params.unwrap_or_else(|| json!({})),
                 written_to(matches),
-            );
+            )
+            .map(Self::Call);
         }
         let (member, matches) = matches.subcommand().ok_or_else(missing)?;
+        if group == SESSION && member == START {
+            return Ok(Self::StartSession);
+        }
         let row = members(group)
             .find(|row| command_name(row) == member)
             .expect("BUG: clap admits the group's commands alone");
@@ -197,7 +244,7 @@ impl FromArgMatches for Call {
         } else {
             None
         };
-        Self::new(row, Flags::of(&row.params_schema()).params(matches), output)
+        Call::new(row, Flags::of(&row.params_schema()).params(matches), output).map(Self::Call)
     }
 
     fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
@@ -221,7 +268,11 @@ mod tests {
 
     fn read(line: &[&str]) -> Result<Call, clap::Error> {
         use clap::Parser as _;
-        Drive::try_parse_from(std::iter::once(&"drive").chain(line)).map(|drive| drive.args.call)
+        let drive = Drive::try_parse_from(std::iter::once(&"drive").chain(line))?;
+        match drive.args.task {
+            Task::Call(call) => Ok(call),
+            Task::StartSession => panic!("{line:?} is no call"),
+        }
     }
 
     /// Each method of the protocol is a command, and clap finds nothing wrong with any of its
@@ -240,6 +291,21 @@ mod tests {
         }
         Drive::command().debug_assert();
         assert_eq!(ROWS.len(), flui_protocol::method::METHODS.len());
+    }
+
+    /// A session is started by a command that is no method, and stopped by the method that closes
+    /// one, whichever of its two names is written.
+    #[test]
+    fn a_session_is_started_and_stopped_beside_its_methods() {
+        use clap::Parser as _;
+        let started = Drive::try_parse_from(["drive", "session", "start"]).expect("a command");
+        assert!(matches!(started.args.task, Task::StartSession));
+        for name in ["close", "stop"] {
+            assert_eq!(
+                read(&["session", name]).expect("a call").row.name,
+                "session.close"
+            );
+        }
     }
 
     /// A parameter no flag writes would be one only `flui drive call` reaches.

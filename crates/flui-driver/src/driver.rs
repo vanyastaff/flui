@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use flui_protocol::error::HandleKind;
 use flui_protocol::events::Event;
-use flui_protocol::input::{InputPath, InputPolicy, PointerDevice};
+use flui_protocol::input::{InputParams, InputPath, InputPolicy, PointerDevice};
 use flui_protocol::method::{self, Method, ServedBy};
 use flui_protocol::session::{
     AppDescription, Capabilities, ClientRole, Closed, Empty, HelloReply, Isolation,
@@ -379,6 +379,13 @@ impl Driver {
         self.timeout = timeout;
     }
 
+    /// How long an answer may take past what its call holds before the app is called
+    /// unresponsive: 15 s over a socket when not set. The other end of `flui drive session` makes
+    /// its calls one at a time, so an answer there waits for the calls before it too.
+    pub fn set_reply_budget(&mut self, budget: Duration) {
+        self.reply_budget = budget;
+    }
+
     /// Deliver OS input through `lane`, moved onto a worker thread of its own.
     ///
     /// # Errors
@@ -588,6 +595,13 @@ impl Driver {
                         format!("the app's agent does not serve `{}`", row.name),
                     ));
                 }
+                let holds = holds_for(row.name, &params);
+                let repeats = crate::connection::call_repeats(row.name, &params);
+                self.agent_reply(row.name, repeats, params, holds)
+            }
+            // A drive session introduces what its own driver composes with the app: a session of it is
+            // closed there, and a call made of several is made there in one turn.
+            ServedBy::Driver if self.serves(row.name) => {
                 let holds = holds_for(row.name, &params);
                 let repeats = crate::connection::call_repeats(row.name, &params);
                 self.agent_reply(row.name, repeats, params, holds)
@@ -1184,6 +1198,7 @@ fn holds_for(method: &str, params: &Value) -> Duration {
             return serde_json::from_value::<SettledParams>(params.clone())
                 .map_or(Duration::ZERO, |p| timeout(p.timeout_ms));
         }
+        method::InputPerformActions::NAME => return held::<InputParams>(params),
         _ => {}
     }
     macro_rules! window_methods {
