@@ -197,10 +197,10 @@ impl Client {
         );
         assert_eq!(answer["error"], Value::Null, "{answer}");
         let result = answer["result"].take();
-        let holds_elements = ROWS
+        let is_lines = ROWS
             .iter()
-            .any(|row| row.method().tool_name() == tool && row.holds_elements());
-        if holds_elements && result["isError"] == false {
+            .any(|row| row.method().tool_name() == tool && row.is_lines());
+        if is_lines && result["isError"] == false {
             assert_eq!(
                 result["structuredContent"],
                 Value::Null,
@@ -369,9 +369,9 @@ fn every_tool_is_described_by_its_method() {
         assert_eq!(input["type"], "object", "{name}");
         assert_eq!(input["additionalProperties"], false, "{name}");
         assert!(input["properties"].is_object(), "{name}");
-        let holds_elements = Row::find(name).expect("its row").holds_elements();
+        let is_lines = Row::find(name).expect("its row").is_lines();
         let output = &tool["outputSchema"];
-        if holds_elements {
+        if is_lines {
             assert_eq!(output, &Value::Null, "{name} answers with text");
         } else {
             assert_eq!(output["type"], "object", "{name}");
@@ -904,8 +904,8 @@ fn elements_are_read_as_lines() {
                 },
             }),
             "{\"effect\":{\"kind\":\"ran\"},\"via\":\"synthetic\"}\n\
-             (some input still waits, as a tap does for a double tap's second: what it runs is in \
-             `app.trail`, a `control` tool, since 50)\n\
+             (some input still waits, as a tap does for a double tap's second and a wheel for its \
+             end: what it runs is in `app.trail`, a `control` tool, since 50)\n\
              (no `mark!` is kept: the app's log is set up without `flui_log::marks::layer`)\n",
         ),
         (
@@ -938,20 +938,6 @@ fn elements_are_read_as_lines() {
              - handler flui_material::button::press (the framework's own)\n\
              (9 earlier are gone)\n",
         ),
-        // Two lines of the three fit the budget: the number is of the last one written.
-        (
-            "app_trail",
-            json!({ "max_tokens": 20 }),
-            json!({ "entries": [
-                { "seq": 1, "kind": "mark", "text": "the first of three" },
-                { "seq": 2, "kind": "mark", "text": "the second of three" },
-                { "seq": 3, "kind": "mark", "text": "the third of three" },
-            ] }),
-            "ran, up to entry 2:\n\
-             - mark the first of three\n\
-             - mark the second of three\n\
-             - … 1 more\n",
-        ),
     ];
     for (tool, arguments, answer, said) in answers {
         let mut client = Client::start(
@@ -960,6 +946,23 @@ fn elements_are_read_as_lines() {
         );
         assert_eq!(text_of(&client.call(tool, arguments)), said, "{tool}");
     }
+}
+
+/// What does not fit leaves whole lines out, and the number is of the last one written, so the rest is
+/// read from it.
+#[test]
+fn a_trail_is_numbered_by_the_last_line_that_fits() {
+    let row = Row::find("app.trail").expect("its row");
+    let trail = json!({ "entries": [
+        { "seq": 1, "kind": "mark", "text": "the first of three" },
+        { "seq": 2, "kind": "mark", "text": "the second of three" },
+        { "seq": 3, "kind": "mark", "text": "the third of three" },
+    ] });
+    let two = "ran, up to entry 2:\n\
+               - mark the first of three\n\
+               - mark the second of three\n\
+               - … 1 more\n";
+    assert_eq!(row.text(&trail, 60).as_deref(), Some(two));
 }
 
 /// A window of any size is read within the tokens the call allows, whole levels of it first, and
@@ -1163,13 +1166,16 @@ fn an_answer_of_an_unknown_form_is_passed_on_within_the_budget() {
     assert_eq!(more, format!("{left_out} more characters"));
 }
 
-/// Every method whose answer names a node of the tree writes it as lines, so none is added whose
-/// tool answers a model with the tree's JSON.
+/// Every method whose answer names a node of the tree or an entry of the trail writes it as lines, so
+/// none is added whose tool answers a model with their JSON.
 #[test]
 fn every_answer_that_holds_elements_is_written_as_lines() {
     for row in ROWS {
-        let holds = row.answer_schema()["$defs"]["Node"].is_object();
-        assert_eq!(row.holds_elements(), holds, "{}", row.name);
+        let schema = row.answer_schema();
+        let holds = ["Node", "TrailEntry"]
+            .iter()
+            .any(|part| schema["$defs"][part].is_object());
+        assert_eq!(row.is_lines(), holds, "{}", row.name);
         assert_eq!(row.text(&Value::Null, 100), None, "{}", row.name);
     }
 }

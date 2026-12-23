@@ -11,7 +11,8 @@ use flui_protocol::method::{self, Method, WindowMethod};
 use flui_protocol::{
     act::ActOutcome, act::ActParams, input::InputPath, input::InputPolicy, input::PressKeysParams,
     input::ScrollUntilVisibleParams, input::TapParams, locator::Locator, locator::Target,
-    session::ClientRole, trail::Trail, trail::TrailEntry, trail::TrailKind, wire::ActionName,
+    session::ClientRole, snapshot::Snapshot, trail::Trail, trail::TrailEntry, trail::TrailKind,
+    wire::ActionName,
 };
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::Signal;
@@ -19,7 +20,7 @@ use flui_view::dev_agent::{AgentWindow, DevAgentHook, WindowLease};
 use flui_view::prelude::*;
 use flui_widgets::{
     ActivateIntent, Alternative, Column, Focus, GestureAlternatives, GestureCommand,
-    GestureDetector, ListView, MenuSpec, RawButton, Semantics, SizedBox, Text,
+    GestureDetector, ListView, MenuSpec, RawButton, SizedBox, Text,
 };
 
 /// Buttons, a label and a field whose handlers' lines the tests look up by the comments on them.
@@ -185,7 +186,9 @@ fn a_press_answers_with_the_lines_that_ran_for_it() {
     let mut shown = Shown::new();
     for trail in [
         shown.tap("Add"),
-        shown.act::<method::ElementPerformAction>(ActParams::new(named("Add"), ActionName::Invoke)),
+        shown.act::<method::ElementPerformAction>(
+            ActParams::new(named("Add"), ActionName::Invoke).snapshot(Snapshot::Delta),
+        ),
     ] {
         let ran = lines(&trail);
         assert_eq!(ran[..3], adding(), "{trail:?}");
@@ -201,8 +204,7 @@ fn a_press_answers_with_the_lines_that_ran_for_it() {
         assert!(!trail.is_unhandled());
     }
 
-    let mut asked = ActParams::new(named("Add"), ActionName::Invoke);
-    asked.snapshot = flui_protocol::snapshot::Snapshot::None;
+    let asked = ActParams::new(named("Add"), ActionName::Invoke);
     let trail = shown.act::<method::ElementPerformAction>(asked);
     assert_eq!(lines(&trail), adding());
 }
@@ -265,16 +267,19 @@ fn a_gesture_that_still_waits_is_not_called_unhandled() {
     assert!(!twice.input_waits, "{twice:?}");
 }
 
-/// A search that shows its element at once, and one that scrolls to it, answer their trail too.
+/// A search that shows its element at once, and one that scrolls to it, answer their trail too. The
+/// second's wheel has not ended yet, and what listens for the end runs then.
 #[test]
 fn a_scroll_answers_its_trail() {
     let mut shown = Shown::new();
     let last = shown.tap("Add").entries.last().expect("a press runs").seq;
-    for name in ["Item 0", "Item 12"] {
+    for (name, waits) in [("Item 0", false), ("Item 12", true)] {
         let search = ScrollUntilVisibleParams::new(named("Items"), Locator::named(name));
         let trail = shown.act::<method::ElementScrollUntilVisible>(search);
         assert_eq!(trail.since, last, "{name}: {trail:?}");
-        assert!(trail.is_unhandled(), "{name}: {trail:?}");
+        assert_eq!(lines(&trail), [], "{name}");
+        assert_eq!(trail.input_waits, waits, "{name}: {trail:?}");
+        assert_eq!(trail.is_unhandled(), !waits, "{name}: {trail:?}");
     }
 }
 
@@ -289,12 +294,7 @@ fn a_context_menus_presenter_is_named() {
     let row = GestureAlternatives::try_new(Alternative::ContextMenu(menu))
         .expect("one labelled command")
         .target("Alice")
-        .child(
-            Semantics::new()
-                .container(true)
-                .label("Alice")
-                .child(SizedBox::new(100.0, 50.0)),
-        );
+        .child(SizedBox::new(100.0, 50.0).child(Text::new("Alice")));
     let mut shown = Shown::of(&row);
     let asked = ActParams::new(named("Alice"), ActionName::ShowContextMenu);
     let trail = shown.act::<method::ElementPerformAction>(asked);

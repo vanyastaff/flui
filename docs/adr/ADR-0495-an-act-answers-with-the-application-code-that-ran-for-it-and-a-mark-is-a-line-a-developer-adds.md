@@ -105,7 +105,8 @@ at most 32 of them and says how many it left out.
 
 An act with no handler and no key taken is called unhandled (`Trail::is_unhandled`) only when that is
 known: not when entries were dropped or left out, nor while input of the window still waits, a gesture
-for its time or for a double tap's second tap, a pointer's event for the frame it is for. What the
+for its time or for a double tap's second tap, a wheel for its end, a pointer's event for the frame it
+is for. What the
 trail does not see is a callback the framework calls without an `EventContext` (a recognizer used
 without a widget, a timer, a future): one shows by the write it opens, or by a mark. The text of an
 answer (ADR-0486) therefore says that no handler of the application *was seen to run*:
@@ -117,6 +118,9 @@ ran, up to entry 47, 6 of the framework's own left out:
 - mark count = 4 at src/lib.rs:48:9
 - build notes::Home at src/lib.rs:30:5
 ```
+
+A trace of a run (ADR-0241) keeps an act's answer without its `trail`: the lines are one build's, which a
+replay on the next would call a divergence, and a mark says whatever its author wrote.
 
 ### §3. `mark!`
 

@@ -9,6 +9,7 @@ use flui_foundation::trail::{Query, Ran, TRAIL_TARGET, Trail, WindowTrail, is_fr
 use flui_testing::log_capture::{capture, disarm_interest_cache};
 use flui_view::__runtime::BuildOwner;
 use flui_view::handler::Handler;
+use tracing::subscriber::Interest;
 use tracing::{Level, Metadata, span};
 
 /// A window's owner whose graph adds to the trail beside it.
@@ -96,6 +97,12 @@ fn the_log_says_the_applications_code_at_debug_and_the_frameworks_at_trace() {
 struct PanicsWhenAsked;
 
 impl tracing::Subscriber for PanicsWhenAsked {
+    /// Asked at each event, not once as the callsite is registered: `tracing` registers it under a
+    /// lock of the process, which a panic there would poison for every other test.
+    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
+        Interest::sometimes()
+    }
+
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
         assert_ne!(metadata.target(), TRAIL_TARGET, "a filter that panics");
         false

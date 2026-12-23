@@ -1,4 +1,4 @@
-//! An answer that holds elements as text: what a model reads of it, and what `flui drive` prints.
+//! An answer as lines of text: what a model reads of it, and what `flui drive` prints.
 //!
 //! An element is a line, `- role "name" [ref=e12] [state] [actions=…]`, a tree its
 //! [outline](flui_protocol::tree::outline()), and what an action or a wait says beside its
@@ -19,11 +19,11 @@ use flui_protocol::wait::WaitOutcome;
 use serde::Deserialize as _;
 use serde_json::Value;
 
-/// Writes an answer as text, its elements within so many bytes; an error when it does not read
+/// Writes an answer as text, its lines within so many bytes; an error when it does not read
 /// as the method's answer.
 pub(super) type Written = fn(&Value, usize) -> serde_json::Result<String>;
 
-/// How an answer of type `T` is written, for the types that hold elements.
+/// How an answer of type `T` is written, for the types that are read as lines.
 pub(super) fn of<T: 'static>() -> Option<Written> {
     let types: [(TypeId, Written); 5] = [
         (TypeId::of::<Tree>(), |answer, budget| {
@@ -208,8 +208,8 @@ fn untold(trail: &Trail, last: u64) -> String {
     if trail.input_waits {
         let _ = writeln!(
             text,
-            "(some input still waits, as a tap does for a double tap's second: what it runs is in \
-             {APP_TRAIL} since {last})"
+            "(some input still waits, as a tap does for a double tap's second and a wheel for its \
+             end: what it runs is in {APP_TRAIL} since {last})"
         );
     }
     match trail.marks_unseen {

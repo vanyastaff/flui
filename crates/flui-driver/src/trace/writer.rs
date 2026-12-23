@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 
 use super::format::{
     CommandRow, EndRow, EventRow, GapReason, GapRow, Header, Privacy, ResultRow, Row, TraceError,
+    leave_out_trail,
 };
 use super::handles::WireSchema;
 use super::native::{INDEX_FILE, NativeFiles, WrittenStream, at};
@@ -367,6 +368,7 @@ impl TraceWriter {
         self.withheld = self.withheld.saturating_add(withheld);
         let (ok, error) = match outcome {
             Ok(mut value) => {
+                leave_out_trail(&mut value);
                 if let Some(schema) = &self.schema {
                     redact::output(schema, method, &mut value);
                 }

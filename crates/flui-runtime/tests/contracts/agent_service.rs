@@ -2195,6 +2195,7 @@ fn the_apps_trail_is_read_without_a_turn_of_the_owner() {
     );
 
     let (mut host, _agent, _presses) = shown(&service);
+    let window = listed_window(&mut session, &mut host, now, &waker);
     leased(&mut session, &mut host, now, &waker);
     session.receive(&press_go(2), now);
     exchange(&mut session, &mut host, now, &waker);
@@ -2202,7 +2203,7 @@ fn the_apps_trail_is_read_without_a_turn_of_the_owner() {
     let read = trail(&mut session, 3, json!({}));
     let handler = &read["entries"][0];
     assert_eq!(handler["kind"], "handler", "{read}");
-    assert_eq!(handler["window"], "w1", "{read}");
+    assert_eq!(handler["window"], window, "{read}");
     assert_eq!(read["marks_unseen"], "no_layer", "{read}");
     let last = read["entries"].as_array().and_then(|all| all.last());
     let last = &last.expect("entries")["seq"];

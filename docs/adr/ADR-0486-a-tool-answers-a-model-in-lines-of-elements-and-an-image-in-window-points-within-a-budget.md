@@ -152,7 +152,9 @@ tool of it (ADR-0421 §9).
 ### Confirmation
 
 - `every_answer_that_holds_elements_is_written_as_lines` goes over the method table: a method whose
-  output is one of the four types has no output schema and has a text, and every other has a schema.
+  output is one of the four types, or the `Trail` of
+  [ADR-0495](ADR-0495-an-act-answers-with-the-application-code-that-ran-for-it-and-a-mark-is-a-line-a-developer-adds.md),
+  has no output schema and has a text, and every other has a schema.
 - `elements_are_read_as_lines` holds each form, `elements_are_read_within_a_budget` the bound, what
   a cut says and that the whole is reached from it, `a_long_text_leaves_room_for_the_other_elements`
   that texts give way before elements, `an_answer_of_an_unknown_form_is_passed_on_within_the_budget`

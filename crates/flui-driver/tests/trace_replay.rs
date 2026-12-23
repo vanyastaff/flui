@@ -617,6 +617,33 @@ fn a_replay_compares_no_measure_of_a_perf_span() {
     assert!(report.matched(), "{report:?}");
 }
 
+/// Which lines of the application ran is its build's: a trace keeps no act's trail, and what
+/// `app.trail` answered is not compared, so a replay on the next build matches.
+#[test]
+fn a_replay_compares_no_line_of_the_application_that_ran() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "trail");
+    record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
+        tap_once(driver)?;
+        let ran = driver.call_value("app.trail", json!({ "include_framework": true }))?;
+        let ran = ran["entries"].as_array().map_or(0, Vec::len);
+        assert!(ran > 0, "the tap ran the app's code");
+        Ok(())
+    });
+    let mut readings = 0;
+    rewrite(&dir, |row| {
+        assert_eq!(row.pointer("/result/ok/trail"), None, "{row}");
+        if let Some(entries) = row.pointer_mut("/result/ok/entries") {
+            *entries = json!([{ "seq": 900, "kind": "mark", "text": "of another build" }]);
+            readings += 1;
+        }
+    });
+    assert_eq!(readings, 1, "the reading is in the trace");
+    let trace = Trace::open(&dir).expect("it reads");
+    let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+    assert!(report.matched(), "{report:?}");
+}
+
 /// A span the trace did not start is no span of the replay's: its stop is not sent, and one the
 /// app refused in the trace, having none, is.
 #[test]

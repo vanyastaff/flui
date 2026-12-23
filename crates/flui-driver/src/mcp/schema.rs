@@ -115,10 +115,10 @@ impl Written {
 }
 
 /// The schema of what the method answers with, or the error object: what a client checks a result
-/// by, without prose, since a model reads the result itself. `None` for an answer that holds elements,
+/// by, without prose, since a model reads the result itself. `None` for an answer in lines,
 /// which is text.
 pub(super) fn of_answer(row: &Row) -> Option<Value> {
-    if row.holds_elements() {
+    if row.is_lines() {
         return None;
     }
     let mut schema = row.answer_schema();
