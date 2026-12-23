@@ -2,110 +2,29 @@
 //! answers, when an agent goes back to the pool, and what each `ureq` error
 //! means to the caller.
 
-use flui_foundation::sync::CrossThreadMutex;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
-use flui_platform::http::{HeaderName, HeaderValue, HttpError, HttpRequest, Method};
+use flui_platform::http::{HeaderName, HeaderValue, HttpError, HttpRequest, HttpUrl, Method};
 
-use super::super::blocking::{Connection, Stack};
-use super::{Agents, Stage, failure};
+use ureq::config::Config;
+use ureq::http::Uri;
+use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::NextTimeout;
 
-/// A request as the loopback server read it.
-#[derive(Debug)]
-struct Seen {
-    head: String,
-    body: Vec<u8>,
-}
+use super::super::blocking::{Connection, Stack, Upload};
+use super::{Agents, NAME_KEPT, Names, failure};
+use crate::testing::http_server::{Seen, Server, response};
 
-/// A keep-alive loopback server: answers each request on a connection with
-/// `respond(path)`, until the client closes it.
-struct Server {
-    address: SocketAddr,
-    accepted: Arc<AtomicUsize>,
-    seen: Arc<CrossThreadMutex<Vec<Seen>>>,
-}
-
-impl Server {
-    fn start(respond: fn(&str) -> Vec<u8>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port binds");
-        let address = listener
-            .local_addr()
-            .expect("a bound listener has an address");
-        let accepted = Arc::new(AtomicUsize::new(0));
-        let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
-        let (count, log) = (Arc::clone(&accepted), Arc::clone(&seen));
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { return };
-                count.fetch_add(1, Ordering::SeqCst);
-                let log = Arc::clone(&log);
-                std::thread::spawn(move || serve(stream, respond, &log));
-            }
-        });
-        Self {
-            address,
-            accepted,
-            seen,
-        }
-    }
-
-    fn url(&self, path: &str) -> String {
-        format!("http://{}{path}", self.address)
-    }
-
-    fn accepted(&self) -> usize {
-        self.accepted.load(Ordering::SeqCst)
-    }
-}
-
-fn serve(stream: TcpStream, respond: fn(&str) -> Vec<u8>, log: &CrossThreadMutex<Vec<Seen>>) {
-    let Ok(mut writer) = stream.try_clone() else {
-        return;
-    };
-    let mut reader = BufReader::new(stream);
-    loop {
-        let mut head = String::new();
-        loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => return,
-                Ok(_) => {}
-            }
-            let end = line == "\r\n";
-            head.push_str(&line);
-            if end {
-                break;
-            }
-        }
-        let length = head
-            .lines()
-            .find_map(|line| line.strip_prefix("content-length: "))
-            .and_then(|length| length.trim().parse::<usize>().ok())
-            .unwrap_or(0);
-        let mut body = vec![0; length];
-        if reader.read_exact(&mut body).is_err() {
-            return;
-        }
-        let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
-        log.lock().push(Seen { head, body });
-        if writer.write_all(&respond(&path)).is_err() {
-            return;
-        }
-    }
-}
-
-fn answer(path: &str) -> Vec<u8> {
-    match path {
+fn answer(seen: &Seen) -> Vec<u8> {
+    match seen.target() {
         // Headers, then a body that never ends.
         "/stream" => b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\npartial".to_vec(),
-        "/missing" => {
-            b"HTTP/1.1 404 Not Found\r\nX-Reply: none here\r\nContent-Length: 4\r\n\r\ngone"
-                .to_vec()
-        }
-        _ => b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc".to_vec(),
+        "/missing" => response("404 Not Found", &["X-Reply: none here"], b"gone"),
+        "/moved" => response("302 Found", &["Location: /a"], b""),
+        _ => response("200 OK", &[], b"abc"),
     }
 }
 
@@ -134,14 +53,14 @@ fn an_agent_goes_back_to_the_pool_only_when_its_body_ended_unaborted() {
 
     let mut first = stack.open(&get("/a")).expect("the request opens");
     let late = first.aborter();
-    assert_eq!(first.send().expect("the head").status.as_u16(), 200);
+    assert_eq!(first.send(&|_| ()).expect("the head").status.as_u16(), 200);
     assert_eq!(drain(first.as_mut()).expect("the body"), b"abc");
     drop(first);
     late.abort();
 
     let mut second = stack.open(&get("/a")).expect("the request opens");
     assert_eq!(
-        second.send().map(|head| head.status.as_u16()),
+        second.send(&|_| ()).map(|head| head.status.as_u16()),
         Ok(200),
         "an abort after the body ended reaches no later request"
     );
@@ -150,14 +69,17 @@ fn an_agent_goes_back_to_the_pool_only_when_its_body_ended_unaborted() {
     assert_eq!(server.accepted(), 1, "the connection served both requests");
 
     let mut cut = stack.open(&get("/stream")).expect("the request opens");
-    cut.send().expect("the head");
+    cut.send(&|_| ()).expect("the head");
     assert_eq!(cut.read().expect("a chunk"), Some(b"partial".to_vec()));
     cut.aborter().abort();
     assert!(cut.read().is_err(), "the abort ends the blocked read");
     drop(cut);
 
     let mut after = stack.open(&get("/a")).expect("the request opens");
-    assert_eq!(after.send().map(|head| head.status.as_u16()), Ok(200));
+    assert_eq!(
+        after.send(&|_| ()).map(|head| head.status.as_u16()),
+        Ok(200)
+    );
     assert_eq!(drain(after.as_mut()).expect("the body"), b"abc");
     assert_eq!(
         server.accepted(),
@@ -167,8 +89,8 @@ fn an_agent_goes_back_to_the_pool_only_when_its_body_ended_unaborted() {
 }
 
 /// A request carries its method, headers and body; any status is an answer,
-/// with its headers; a URL that is not HTTP fails to open, and a server that
-/// does not speak TLS fails the handshake.
+/// with its headers, a redirect too; and a server that does not speak TLS fails
+/// the handshake.
 ///
 /// Red-check: leave `http_status_as_error` on (the 404 is an error); drop the
 /// request's body.
@@ -183,7 +105,11 @@ fn a_request_carries_its_parts_and_any_status_answers() {
         )
         .body(b"ping".to_vec());
     let mut connection = stack.open(&request).expect("the request opens");
-    let head = connection.send().expect("a 404 is an answer");
+    let told = std::cell::RefCell::new(Vec::new());
+    let head = connection
+        .send(&|upload| told.borrow_mut().push(upload))
+        .expect("a 404 is an answer");
+    assert_eq!(told.take(), [Upload::Started, Upload::Finished]);
     assert_eq!(head.status.as_u16(), 404);
     assert_eq!(
         head.headers.get("x-reply").and_then(|value| value.to_str()),
@@ -191,7 +117,7 @@ fn a_request_carries_its_parts_and_any_status_answers() {
     );
     assert_eq!(drain(connection.as_mut()).expect("the body"), b"gone");
     {
-        let seen = server.seen.lock();
+        let seen = server.seen();
         let [seen] = seen.as_slice() else {
             panic!("one request reached the server: {seen:?}");
         };
@@ -201,17 +127,26 @@ fn a_request_carries_its_parts_and_any_status_answers() {
         );
         assert!(seen.head.contains("x-name: value\r\n"), "{seen:?}");
         assert_eq!(seen.body, b"ping");
+        assert!(seen.head.contains("content-length: 4\r\n"), "{seen:?}");
     }
+    let empty = HttpRequest::new(Method::Post, server.url("/a"));
+    let mut empty = stack.open(&empty).expect("the request opens");
+    empty.send(&|_| ()).expect("the head");
+    let seen = server.seen().pop().expect("the request arrived");
+    assert_eq!(seen.header("content-length"), Some("0"), "{seen:?}");
 
-    assert!(matches!(
-        stack
-            .open(&HttpRequest::get("ftp://example.test/file"))
-            .map(|_| ()),
-        Err(HttpError::InvalidUrl { .. })
-    ));
+    let mut moved = stack
+        .open(&HttpRequest::get(server.url("/moved")))
+        .expect("the request opens");
+    assert_eq!(
+        moved.send(&|_| ()).map(|head| head.status.as_u16()),
+        Ok(302),
+        "a redirect is the client's to follow"
+    );
+
     // A server that answers in plain HTTP as soon as it accepts.
     let plain = TcpListener::bind("127.0.0.1:0").expect("a loopback port binds");
-    let address = plain.local_addr().expect("a bound listener has an address");
+    let plain_address = plain.local_addr().expect("a bound listener has an address");
     std::thread::spawn(move || {
         for stream in plain.incoming() {
             let Ok(mut stream) = stream else { return };
@@ -221,20 +156,92 @@ fn a_request_carries_its_parts_and_any_status_answers() {
         }
     });
     let mut secure = stack
-        .open(&HttpRequest::get(format!("https://{address}/a")))
+        .open(&HttpRequest::get(
+            HttpUrl::try_new(&format!("https://{plain_address}/a")).expect("an address"),
+        ))
         .expect("the request opens");
-    let handshake = secure.send().map(|_| ());
+    let handshake = secure.send(&|_| ()).map(|_| ());
     assert!(
         matches!(handshake, Err(HttpError::Tls { .. })),
         "a server that does not speak TLS fails the handshake: {handshake:?}"
     );
 }
 
-/// Each `ureq` error at each stage maps to the error the caller can act on,
-/// a TLS failure inside an I/O error included.
+/// A system that answers every name with one address, and counts the
+/// questions.
+#[derive(Debug, Default)]
+struct Asked {
+    times: AtomicUsize,
+    /// The name server is gone.
+    unanswered: AtomicBool,
+}
+
+impl Resolver for Asked {
+    fn resolve(
+        &self,
+        _uri: &Uri,
+        _config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        assert!(
+            timeout.after.is_not_happening(),
+            "a limit starts a thread for the lookup"
+        );
+        self.times.fetch_add(1, Ordering::SeqCst);
+        if self.unanswered.load(Ordering::SeqCst) {
+            return Err(ureq::Error::HostNotFound);
+        }
+        let mut addresses = self.empty();
+        addresses.push(SocketAddr::from(([192, 0, 2, 1], 80)));
+        Ok(addresses)
+    }
+}
+
+/// An agent goes by the addresses it was told for a minute, for the server
+/// they are of alone, and asks for them on the request's own thread. Where the
+/// system then answers nothing it goes on with those it has.
 ///
-/// Red-check: map every error by its stage alone (a timeout reads as a failed
-/// connection, a certificate error as one too).
+/// Red-check: ask the system each time; keep the addresses for ever, or for
+/// whatever server is asked for; pass the limit of a proxy's connect on; fail
+/// with the system.
+#[test]
+fn an_agent_asks_for_a_name_once_a_minute() {
+    let names = Names::<Asked>::default();
+    let limited = NextTimeout {
+        after: Duration::from_secs(5).into(),
+        ..NextTimeout::default()
+    };
+    let asked = |uri: &str| {
+        let uri = uri.parse().expect("an address");
+        let answer = names.resolve(&uri, &Config::default(), limited);
+        let found = answer.is_ok_and(|addresses| addresses.len() == 1);
+        (names.system.times.load(Ordering::SeqCst), found)
+    };
+    let a_minute_passes = || {
+        let old = Instant::now().checked_sub(NAME_KEPT);
+        names.last.lock().as_mut().expect("the last answer").since =
+            old.expect("the clock is past a minute");
+    };
+    assert_eq!(asked("http://one.test/a"), (1, true));
+    assert_eq!(asked("http://one.test/b"), (1, true));
+    assert_eq!(asked("https://one.test/a"), (2, true), "another port");
+    assert_eq!(asked("https://two.test/a"), (3, true));
+    assert_eq!(asked("https://two.test/b"), (3, true));
+    a_minute_passes();
+    assert_eq!(asked("https://two.test/c"), (4, true));
+
+    names.system.unanswered.store(true, Ordering::SeqCst);
+    assert_eq!(asked("https://three.test/a"), (5, false), "never known");
+    a_minute_passes();
+    assert_eq!(asked("https://two.test/d"), (6, true), "known before");
+    assert_eq!(asked("https://two.test/e"), (6, true), "for a minute more");
+}
+
+/// Each `ureq` error maps to the error the caller can act on, a TLS failure
+/// inside an I/O error included.
+///
+/// Red-check: read an I/O error by its kind alone (a certificate error reads
+/// as a failed connection).
 #[test]
 fn ureq_errors_map_to_what_the_caller_can_act_on() {
     use std::io::{Error as Io, ErrorKind};
@@ -244,53 +251,42 @@ fn ureq_errors_map_to_what_the_caller_can_act_on() {
 
     type Expected = fn(&HttpError) -> bool;
 
-    let url = "https://example.test/";
     let expired = || Tls::InvalidCertificate(CertificateError::Expired);
-    let cases: [(Error, Stage, Expected); 10] = [
-        (Error::Timeout(Timeout::Global), Stage::Read, |error| {
+    let cases: [(Error, Expected); 10] = [
+        (Error::Timeout(Timeout::Connect), |error| {
             *error == HttpError::Timeout
         }),
-        (Error::HostNotFound, Stage::Send, |error| {
+        (Error::HostNotFound, |error| {
             matches!(error, HttpError::Connect { .. })
         }),
-        (Error::Rustls(expired()), Stage::Send, |error| {
+        (Error::Rustls(expired()), |error| {
             matches!(error, HttpError::Tls { .. })
         }),
-        (Error::Io(Io::other(expired())), Stage::Send, |error| {
+        (Error::Io(Io::other(expired())), |error| {
             matches!(error, HttpError::Tls { .. })
         }),
         (
             Error::Io(Io::new(ErrorKind::ConnectionRefused, "refused")),
-            Stage::Send,
             |error| matches!(error, HttpError::Connect { .. }),
         ),
-        (
-            Error::Io(Io::new(ErrorKind::UnexpectedEof, "cut")),
-            Stage::Read,
-            |error| matches!(error, HttpError::Protocol { .. }),
-        ),
-        (
-            Error::Io(Io::new(ErrorKind::TimedOut, "slow")),
-            Stage::Read,
-            |error| *error == HttpError::Timeout,
-        ),
-        (Error::TooManyRedirects, Stage::Send, |error| {
+        (Error::Io(Io::new(ErrorKind::TimedOut, "slow")), |error| {
+            *error == HttpError::Timeout
+        }),
+        (Error::BodyStalled, |error| {
             matches!(error, HttpError::Protocol { .. })
         }),
-        (
-            Error::BadUri("no".to_owned()),
-            Stage::Send,
-            |error| matches!(error, HttpError::InvalidUrl { url } if url == "https://example.test/"),
-        ),
-        (Error::ConnectionFailed, Stage::Send, |error| {
+        (Error::TooManyRedirects, |error| {
+            matches!(error, HttpError::Protocol { .. })
+        }),
+        (Error::BadUri("no".to_owned()), |error| {
+            matches!(error, HttpError::Host { .. })
+        }),
+        (Error::ConnectionFailed, |error| {
             matches!(error, HttpError::Connect { .. })
         }),
     ];
-    for (error, stage, expected) in cases {
-        let mapped = failure(&error, stage, url);
-        assert!(
-            expected(&mapped),
-            "{error:?} at {stage:?} became {mapped:?}"
-        );
+    for (error, expected) in cases {
+        let mapped = failure(&error);
+        assert!(expected(&mapped), "{error:?} became {mapped:?}");
     }
 }

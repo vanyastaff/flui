@@ -72,11 +72,19 @@ fn run_table(table: &str, cases: &[(&str, fn())]) {
 #[path = "capability.rs"]
 mod capability;
 
+// Its requests go to the scripted client, compiled only with the feature.
+#[cfg(feature = "testing")]
 #[path = "http_admission.rs"]
 mod http_admission;
 
 #[path = "http_authority.rs"]
 mod http_authority;
+
+#[path = "http_redirect.rs"]
+mod http_redirect;
+
+#[path = "http_url.rs"]
+mod http_url;
 
 #[path = "app_data_dir.rs"]
 mod app_data_dir;

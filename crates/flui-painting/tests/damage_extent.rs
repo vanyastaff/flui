@@ -961,3 +961,60 @@ pub(crate) fn transparent_black_predicates() {
         assert!(!filter.modifies_transparent_black(), "{filter:?}");
     }
 }
+
+/// A box's outer shadow changes the pixels of its silhouette at its offset and,
+/// past them, three sigma of its blur and one pixel in every direction of the
+/// target; a sharp one changes nothing past the silhouette, and an inner one
+/// nothing outside its box. `bounds()` holds the same reach.
+///
+/// Red-check: drop the offset, or answer with the elevation's 3.5 times the
+/// blur radius, and the outer rows differ.
+pub(crate) fn a_box_shadow_extent_is_its_moved_silhouette_and_its_blur() {
+    use flui_foundation::geometry::{Offset, RRect};
+    use flui_painting::{BlurSigma, BoxShadowSide};
+
+    let rect = Rect::from_xywh(10.0, 20.0, 40.0, 60.0);
+    let offset = Offset::new(-6.0, 8.0);
+    let moved = Rect::from_xywh(4.0, 28.0, 40.0, 60.0);
+    let blurred = BlurSigma::try_new(4.0).expect("a sigma in range");
+    let shadow = |side: BoxShadowSide, sigma: BlurSigma, scale: (f64, f64)| {
+        flui_painting::testing::record(|canvas| {
+            canvas.scale(scale.0, scale.1);
+            canvas.draw_box_shadow(
+                RRect::from_rect_circular(rect, 6.0),
+                side,
+                offset,
+                sigma,
+                Color::BLACK,
+            );
+        })
+    };
+    let inset = BoxShadowSide::Inset { spread: 3.0 };
+    for (what, side, sigma, covered) in [
+        (
+            "blurred outside",
+            BoxShadowSide::Outer,
+            blurred,
+            moved.expand(13.0),
+        ),
+        (
+            "sharp outside",
+            BoxShadowSide::Outer,
+            BlurSigma::ZERO,
+            moved,
+        ),
+        ("blurred inside", inset, blurred, rect),
+        ("sharp inside", inset, BlurSigma::ZERO, rect),
+    ] {
+        let list = shadow(side, sigma, (1.0, 1.0));
+        assert_eq!(bounded(&list), covered, "{what}");
+        assert_eq!(list.bounds(), Some(covered), "{what}: the layout box");
+    }
+    // The renderer blurs with one sigma of the largest scale on both axes.
+    let stretched = shadow(BoxShadowSide::Outer, blurred, (4.0, 0.25));
+    assert_eq!(
+        bounded(&stretched),
+        Rect::from_ltrb(16.0, 7.0, 176.0, 22.0).expand(52.0),
+        "under scale(4, 0.25)"
+    );
+}

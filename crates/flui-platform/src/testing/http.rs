@@ -18,7 +18,7 @@ use crate::capability::scripted::{FailureReport, ScenarioFailure};
 use crate::capability::{CapabilityRegistrar, ProviderContext};
 use crate::http::{
     Headers, Http, HttpAuthority, HttpCapability, HttpClient, HttpError, HttpFuture, HttpRequest,
-    HttpResponse, ResponseBody, StatusCode,
+    HttpResponse, HttpUrl, ResponseBody, StatusCode,
 };
 
 /// What a scripted URL answers.
@@ -60,13 +60,13 @@ struct State {
         clippy::disallowed_types,
         reason = "keyed by the URLs the test scripts and the application requests"
     )]
-    scripts: std::collections::HashMap<String, ScriptedResponse>,
+    scripts: std::collections::HashMap<HttpUrl, ScriptedResponse>,
     /// The waker of each held request that was polled, by the number this
     /// client minted for it.
-    held: FxHashMap<u64, (String, Waker)>,
+    held: FxHashMap<u64, (HttpUrl, Waker)>,
     /// The last request's number.
     next_request: u64,
-    holding: Vec<String>,
+    holding: Vec<HttpUrl>,
     requests: Vec<HttpRequest>,
     abandoned: usize,
     /// Where a request nobody scripted is reported, when the client is
@@ -76,6 +76,13 @@ struct State {
 
 fn lock_state(state: &CrossThreadMutex<State>) -> CrossThreadMutexGuard<'_, State> {
     state.lock()
+}
+
+/// The address a request for `url` names: one a request never does is a
+/// script nothing reaches, so it fails the test here.
+#[track_caller]
+fn address(url: &str) -> HttpUrl {
+    HttpUrl::try_new(url).unwrap_or_else(|error| panic!("a script for no request: {error}"))
 }
 
 impl ScriptedHttp {
@@ -88,16 +95,18 @@ impl ScriptedHttp {
 
     /// Answer every later request for `url` with `response`, and the held
     /// ones once released.
-    pub fn respond(&self, url: impl Into<String>, response: ScriptedResponse) {
+    #[track_caller]
+    pub fn respond(&self, url: impl AsRef<str>, response: ScriptedResponse) {
         // Converted before the lock: the conversion is the caller's code.
-        let url: String = url.into();
+        let url = address(url.as_ref());
         lock_state(&self.state).scripts.insert(url, response);
     }
 
     /// Keep the requests for `url` unanswered until
     /// [`release`](Self::release).
-    pub fn hold(&self, url: impl Into<String>) {
-        let url: String = url.into();
+    #[track_caller]
+    pub fn hold(&self, url: impl AsRef<str>) {
+        let url = address(url.as_ref());
         lock_state(&self.state).holding.push(url);
     }
 
@@ -105,13 +114,15 @@ impl ScriptedHttp {
     ///
     /// Every held request is woken even when a waker panics; the first
     /// panic is resumed once all of them are.
+    #[track_caller]
     pub fn release(&self, url: &str) {
+        let url = address(url);
         let wakers: Vec<Waker> = {
             let mut state = lock_state(&self.state);
-            state.holding.retain(|held| held != url);
+            state.holding.retain(|held| *held != url);
             state
                 .held
-                .extract_if(|_, (held, _)| held == url)
+                .extract_if(|_, (held, _)| *held == url)
                 .map(|(_, (_, waker))| waker)
                 .collect()
         };
@@ -133,7 +144,9 @@ impl ScriptedHttp {
 
     /// How many requests sent so far were for `url`.
     #[must_use]
+    #[track_caller]
     pub fn requests_to(&self, url: &str) -> usize {
+        let url = address(url);
         lock_state(&self.state)
             .requests
             .iter()
@@ -219,7 +232,7 @@ impl HttpClient for ScriptedHttp {
                     if let Some(report) = report {
                         report.report(ScenarioFailure::Unexpected {
                             script: "http",
-                            request: url.clone(),
+                            request: url.to_string(),
                         });
                     }
                     Err(HttpError::Connect {

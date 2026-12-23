@@ -28,7 +28,7 @@ use crate::display_list::{
     BlendMode, ColorFilter, DrawOp, FilterQuality, ImageRegionPlacement, ImageRepeat, NestedRRects,
     Paint, PointMode, TextureId,
 };
-use crate::display_list::{BlurSigma, ShapedParagraph};
+use crate::display_list::{BlurSigma, BoxShadowSide, ShapedParagraph};
 
 impl Canvas {
     // ===== Drawing Primitives =====
@@ -257,7 +257,9 @@ impl Canvas {
         );
     }
 
-    /// Draws a shadow.
+    /// Draws the shadow of a path lifted by `elevation`: its silhouette blurred by a
+    /// Gaussian of one elevation, half an elevation down, at 32% of the alpha of `color`
+    /// (ADR-0428). A box decoration's shadow is [`Self::draw_box_shadow`].
     ///
     /// # Panics
     ///
@@ -276,21 +278,25 @@ impl Canvas {
         });
     }
 
-    /// Draws an inner shadow clipped to `silhouette`, displaced by `offset`,
-    /// contracted inward by `spread` logical pixels before blurring with `sigma`.
-    pub fn draw_inset_shadow(
+    /// Draws the shadow of a box on `side` of its edge, `offset` from it,
+    /// blurred by `sigma`, in `color` as authored ([`DrawOp::BoxShadow`]).
+    ///
+    /// Outside, `silhouette` is the shape the shadow is of, its spread already
+    /// applied, and all of it is drawn, the part under the box included.
+    /// Inside, `silhouette` is the box that cuts the shadow: a padding box.
+    pub fn draw_box_shadow(
         &mut self,
         silhouette: RRect,
+        side: BoxShadowSide,
         offset: Offset<f64>,
         sigma: BlurSigma,
-        spread: f64,
         color: Color,
     ) {
-        self.record_with(silhouette, |silhouette| DrawOp::InsetShadow {
+        self.record_with(silhouette, |silhouette| DrawOp::BoxShadow {
             silhouette,
+            side,
             offset,
             sigma,
-            spread,
             color,
         });
     }

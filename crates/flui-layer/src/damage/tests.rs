@@ -159,6 +159,33 @@ fn a_new_token_damages_that_boundary_in_physical_pixels() {
     assert_eq!(partial(region), covering(100.0, 120.0, 140.0, 140.0));
 }
 
+/// Two turns of 45° about Y, one inside the other, show a square at half its
+/// width: each drops the depth its matrix gives (ADR-0437), where the product of
+/// the two would leave none of it.
+#[test]
+fn a_boundary_under_nested_turns_is_damaged_where_it_is_drawn() {
+    let turned = || TransformLayer::at_rest(Matrix4::rotation_y(std::f64::consts::FRAC_PI_4));
+    let root = ContentToken::mint();
+    let build = |child: &ContentToken| {
+        let mut frame = Frame::new(1.0, &root);
+        let parent = frame.root();
+        let outer = frame.push(parent, turned());
+        let inner = frame.push(outer, turned());
+        frame.boundary(
+            inner,
+            2,
+            child,
+            Offset::new(0.5, 60.0),
+            Size::new(98.0, 10.0),
+        );
+        frame.scene()
+    };
+    let mut differ = LayerDiffer::default();
+    differ.diff(&build(&ContentToken::mint()), SURFACE);
+    let region = differ.diff(&build(&ContentToken::mint()), SURFACE);
+    assert_eq!(partial(region), covering(0.25, 60.0, 49.25, 70.0));
+}
+
 /// A differ that damaged only the new bounds would leave the old position
 /// showing the boundary's last frame.
 #[test]

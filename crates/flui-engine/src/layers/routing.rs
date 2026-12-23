@@ -108,18 +108,18 @@ fn dispatch_command(command: DrawCommand<'_>, dispatcher: &mut LayerDispatcher<'
         } => {
             dispatcher.render_shadow(command.payload(*path), *color, *elevation as f32, transform);
         }
-        DrawOp::InsetShadow {
+        DrawOp::BoxShadow {
             silhouette,
+            side,
             offset,
             sigma,
-            spread,
             color,
         } => {
-            dispatcher.render_inset_shadow(
+            dispatcher.render_box_shadow(
                 *command.payload(*silhouette),
+                *side,
                 *offset,
                 *sigma,
-                *spread,
                 *color,
                 transform,
             );

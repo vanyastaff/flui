@@ -1059,29 +1059,31 @@ fn a_sequence_refused_late_sends_nothing_at_all() {
 }
 
 #[test]
-fn a_pause_is_waited_out_and_cut_short_by_the_persons_input() {
-    let adb = scripted(true, true);
-    let mut lane = connected(&adb);
-    let started = Instant::now();
-    lane.send(&OsEvent::Pause(Duration::from_millis(120)))
-        .expect("a pause");
-    assert!(started.elapsed() >= Duration::from_millis(120));
+fn a_pause_is_cut_short_by_a_touch_of_the_persons() {
     let device = scripted(false, true);
     let mut lane = connected(&device);
-    lane.guard().expect("guarded").arm().expect("armed");
-    device.push(
-        "shell -tt getevent",
-        "/dev/input/event5: EV_ABS       ABS_MT_TRACKING_ID   00000045",
-    );
     let started = Instant::now();
-    let interrupted = lane
-        .send(&OsEvent::Pause(Duration::from_secs(5)))
-        .expect_err("someone touched it");
+    let mut events = tap(PointerDevice::Touch, AT);
+    events.push(OsEvent::Pause(Duration::from_mins(1)));
+    let interrupted = std::thread::scope(|threads| {
+        threads.spawn(|| {
+            // The guard forgets what came before the run. The tap is out: the pause is left.
+            while inputs(&device).len() < 2 && started.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            device.push(
+                "shell -tt getevent",
+                "/dev/input/event5: EV_ABS       ABS_MT_TRACKING_ID   00000045",
+            );
+        });
+        lane::send_guarded(&mut lane, &events).expect_err("someone touched it")
+    });
     assert!(
-        matches!(interrupted, Error::InterruptedByUser { .. }),
+        matches!(&interrupted, Error::PartlySent { first, .. }
+            if matches!(**first, Error::InterruptedByUser { .. })),
         "{interrupted}"
     );
-    assert!(started.elapsed() < Duration::from_secs(4), "cut short");
+    assert!(started.elapsed() < Duration::from_secs(50), "cut short");
 }
 
 #[test]

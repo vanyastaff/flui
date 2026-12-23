@@ -4,7 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use flui_painting::styling::Color;
 use glam::Vec2;
 
-/// Bit 0 of `ShadowInstance::flags_and_depth[0]`: inner inset shadow (`DrawOp::InsetShadow`).
+/// Bit 0 of `ShadowInstance::flags_and_depth[0]`: a `DrawOp::BoxShadow` cast inside its box.
 pub(crate) const SHADOW_FLAG_INSET: u32 = 1;
 
 /// Bit 1 of `ShadowInstance::flags_and_depth[0]`: `n = 4` rounded superellipse silhouette.

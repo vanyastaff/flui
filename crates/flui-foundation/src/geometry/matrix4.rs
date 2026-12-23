@@ -582,6 +582,39 @@ impl Matrix4 {
         m.iter().all(|value| value.is_finite()) && !(m[3] == 0.0 && m[7] == 0.0 && m[15] > 0.0)
     }
 
+    /// This matrix as it maps the `z = 0` plane to its parent's: the z column
+    /// and the z row, which move points off the plane, are the identity's, and
+    /// a positive constant other than 1 in the `w` row, with no perspective
+    /// beside it, is divided out (ADR-0437).
+    ///
+    /// A chain of layers is drawn through the product of its flattened
+    /// matrices, as CSS's flat `transform-style` does. Flattening the product
+    /// gives another map: two turns of 45° about Y, one inside the other, halve
+    /// a width, where their product, a turn of 90°, leaves none of it.
+    ///
+    /// Every point of the plane lands where [`Self::project_plane_point`] puts
+    /// it. A matrix with a value that is not finite is answered as it is.
+    #[must_use]
+    pub fn flattened(&self) -> Self {
+        let mut m = self.m;
+        if m.iter().any(|value| !value.is_finite()) {
+            return *self;
+        }
+        // Column-major: the z row and the z column, but for the entry they share.
+        for entry in [2, 6, 14, 8, 9, 11] {
+            m[entry] = 0.0;
+        }
+        m[10] = 1.0;
+        let w = m[15];
+        if m[3] == 0.0 && m[7] == 0.0 && w > 0.0 && w != 1.0 {
+            for entry in [0, 1, 4, 5, 12, 13] {
+                m[entry] /= w;
+            }
+            m[15] = 1.0;
+        }
+        Self { m }
+    }
+
     /// This matrix as a pure 2D translation `(dx, dy)`, or `None` if it is
     /// anything else.
     ///

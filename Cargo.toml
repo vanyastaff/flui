@@ -439,9 +439,7 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 # starting an image load. No time-based eviction.
 lru = "0.19.0"
 # IMAGE PROCESSING - Used by flui-painting (the one decoder) and flui-engine
-
-# IMAGE PROCESSING - Used by flui-assets and flui-engine
-# TODO: Re-enable "webp" feature when image-rs/image-webp#102 is fixed upstream
+# No "webp": docs/gaps.md, "No HDR, wide gamut or colour management".
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 # A decode reduced to the size its layout draws (`flui_painting::Image::decode_at`,
 # ADR-0422 §7): fixed-point SIMD convolution over u8 with premultiplied alpha.
@@ -526,11 +524,16 @@ zip = { version = "9.0.4", default-features = false }
 # The blocking HTTP stack of the native hosts without a system one (Linux and
 # the BSDs, flui-native's `http` feature). The TLS backend is rustls with the
 # provider flui-native names and the platform's verifier, so the system's
-# trust store decides; no gzip, which would hide a body's declared length.
-ureq = { version = "3.5", default-features = false, features = [
+# trust store decides. It decodes nothing: flui-native does, on every host that
+# has no system decoder. Its resolver trait may change with a minor version,
+# not with a patch.
+ureq = { version = "~3.5", default-features = false, features = [
     "rustls-no-provider",
     "platform-verifier",
 ] }
+# The gzip decoder of the hosts whose HTTP stack hands a body as it was sent
+# (ADR-0498): in Rust, so it adds no C to a build.
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 # The TLS stack ureq runs, to recognise its handshake errors; the crate that
 # hands it to ureq names the provider.
 rustls = { version = "0.23", default-features = false }

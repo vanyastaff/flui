@@ -5,6 +5,7 @@
 use super::image::Image;
 use super::image_gain_map::{attach as attach_gain_map, is_jpeg};
 use super::image_hdr::{Cicp, HdrConversion};
+use super::image_orientation::Turn;
 use super::image_png::{DecodedPng, is_png};
 use super::image_profile::{
     SourcePixels, WorkingConversion, cicp_profile, parse_profile, profile_cicp, refuse_profile,
@@ -25,8 +26,9 @@ use super::ktx2::{KTX2_MAGIC, Ktx2Image};
 /// pixel, before that copy is allocated; a JPEG's gain map is decoded only into
 /// what its base leaves of the limit. The limit bounds
 /// each block a decode asks for, not their sum: a decode near the limit holds
-/// several at once (a decoder's working planes, its buffer, the RGBA8 copy,
-/// and for a reduced decode its premultiplied copy and one filter pass).
+/// several at once (a decoder's working planes, its buffer, the RGBA8 copy, for a
+/// photo stored on its side the copy it is turned into, and for a reduced decode its
+/// premultiplied copy and one filter pass).
 #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
 pub const MAX_DECODED_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 /// The largest image a decode produces, in bytes at its stored depth: 256 MiB (a
@@ -42,8 +44,9 @@ pub const MAX_DECODED_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 /// pixel, before that copy is allocated; a JPEG's gain map is decoded only into
 /// what its base leaves of the limit. The limit bounds
 /// each block a decode asks for, not their sum: a decode near the limit holds
-/// several at once (a decoder's working planes, its buffer, the RGBA8 copy,
-/// and for a reduced decode its premultiplied copy and one filter pass).
+/// several at once (a decoder's working planes, its buffer, the RGBA8 copy, for a
+/// photo stored on its side the copy it is turned into, and for a reduced decode its
+/// premultiplied copy and one filter pass).
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 pub const MAX_DECODED_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -113,6 +116,12 @@ impl Image {
     /// [`ImageRange::GainMapped`](super::ImageRange::GainMapped); a map the decode
     /// refuses leaves the base SDR and logs `image_gain_map_refused`.
     ///
+    /// An Exif orientation, of a JPEG or of a PNG's `eXIf` chunk before its pixels, turns
+    /// the image the way it is to be shown: the source's size is the shown one, for
+    /// `size_for` and in [`DecodedImage::source_size`], and a gain map turns with its base.
+    /// An Exif without a readable orientation leaves the pixels as they are stored, and of
+    /// several Exif segments of a JPEG the last is read.
+    ///
     /// `size_for` runs once, on this thread, after the source has decoded;
     /// bytes that do not decode fail before it runs.
     ///
@@ -138,6 +147,24 @@ impl Image {
         bytes: &[u8],
         size_for: impl FnOnce((u32, u32)) -> (u32, u32),
     ) -> Result<DecodedImage, ImageDecodeError> {
+        Self::decode_turned(bytes, |turn| turn, size_for)
+    }
+
+    /// Decodes `bytes` as [`decode`](Self::decode) does, but for the turn their Exif
+    /// asks for: the pixels stand where the file stores them, which is where the
+    /// texture coordinates of a model address them.
+    pub(crate) fn decode_as_stored(bytes: &[u8]) -> Result<Self, ImageDecodeError> {
+        Self::decode_turned(bytes, |_| Turn::default(), |stored| stored)
+            .map(|decoded| decoded.pixels)
+    }
+
+    /// [`decode_at`](Self::decode_at) of an image shown turned as `turn_of` answers for
+    /// the turn its Exif asks for.
+    fn decode_turned(
+        bytes: &[u8],
+        turn_of: impl FnOnce(Turn) -> Turn,
+        size_for: impl FnOnce((u32, u32)) -> (u32, u32),
+    ) -> Result<DecodedImage, ImageDecodeError> {
         // The formats this build decodes are PNG through `png`, which gives its
         // `cICP` and `iCCP`; JPEG and GIF through `image`, which gives a JPEG's APP2
         // ICC profile, a JPEG's gain map read beside it (`image_gain_map`); and
@@ -159,14 +186,19 @@ impl Image {
             image,
             profile,
             cicp,
+            turn,
         } = decode_full(bytes)?;
-        let source_size = (image.width(), image.height());
+        let turn = turn_of(turn);
+        // Every size a caller sees is the shown one; the pixels reduce as they are
+        // stored, so a turn moves no more of them than the image keeps.
+        let stored = (image.width(), image.height());
+        let source_size = turn.size(stored);
         let (width, height) = size_for(source_size);
-        let target = (
+        let target = turn.size((
             width.clamp(1, source_size.0.max(1)),
             height.clamp(1, source_size.1.max(1)),
-        );
-        let reduced = target != source_size;
+        ));
+        let reduced = target != stored;
         // A 16-bit source converts from its own depth, reduced at that depth, when its
         // RGBA copy fits the limit, so a PQ or HLG curve keeps its 16 bits.
         let source = |image: image::DynamicImage| -> Result<SourcePixels, ImageDecodeError> {
@@ -184,13 +216,13 @@ impl Image {
             Ok(if sixteen_bit && rgba16_bytes <= MAX_DECODED_IMAGE_BYTES {
                 let translucent = image.color().has_alpha();
                 let rgba = image.into_rgba16();
-                SourcePixels::Rgba16(if reduced {
+                SourcePixels::Rgba16(turn.image(if reduced {
                     super::image_downscale::downscale16(rgba, translucent, target)?
                 } else {
                     rgba
-                })
+                }))
             } else {
-                SourcePixels::Rgba8(rgba8_at(image, target, reduced)?)
+                SourcePixels::Rgba8(turn.image(rgba8_at(image, target, reduced)?))
             })
         };
         let pixels = match SourceColour::of(cicp, profile.as_deref()) {
@@ -201,14 +233,14 @@ impl Image {
                 conversion.convert(&source(image)?, MAX_DECODED_IMAGE_BYTES)?
             }
             SourceColour::Srgb => {
-                let rgba = rgba8_at(image, target, reduced)?;
+                let rgba = turn.image(rgba8_at(image, target, reduced)?);
                 let (width, height) = rgba.dimensions();
                 Self::try_from_rgba8(width, height, rgba.into_raw())
                     .map_err(|error| ImageDecodeError::Malformed(error.to_string()))?
             }
         };
         let pixels = if is_jpeg(bytes) {
-            attach_gain_map(pixels, bytes, source_size, MAX_DECODED_IMAGE_BYTES)
+            attach_gain_map(pixels, bytes, stored, turn, MAX_DECODED_IMAGE_BYTES)
         } else {
             pixels
         };
@@ -233,12 +265,14 @@ fn rgba8_at(
     }
 }
 
-/// A source decoded at its own size and depth, and what names its colour: the ICC
-/// profile it carries and a PNG's `cICP` code points.
+/// A source decoded at its own size and depth, as it is stored, what names its
+/// colour (the ICC profile it carries and a PNG's `cICP` code points), and the turn
+/// its Exif asks for.
 struct Decoded {
     image: image::DynamicImage,
     profile: Option<Vec<u8>>,
     cicp: Option<Cicp>,
+    turn: Turn,
 }
 
 /// How a decoded source reaches the working encoding.
@@ -299,11 +333,13 @@ fn decode_full(bytes: &[u8]) -> Result<Decoded, ImageDecodeError> {
             image,
             profile,
             cicp,
+            turn,
         } = super::image_png::decode(bytes, limit)?;
         return Ok(Decoded {
             image,
             profile,
             cicp,
+            turn,
         });
     }
     let malformed = |error: image::ImageError| match error {
@@ -336,11 +372,14 @@ fn decode_full(bytes: &[u8]) -> Result<Decoded, ImageDecodeError> {
     }
     // A profile the decoder fails to read is no profile: the pixels still decode.
     let profile = decoder.icc_profile().ok().flatten();
+    // An Exif the decoder fails to read asks for no turn, for the same reason.
+    let turn = decoder.orientation().map_or_default(Turn::from);
     let image = image::DynamicImage::from_decoder(decoder).map_err(malformed)?;
     Ok(Decoded {
         image,
         profile,
         cicp: None,
+        turn,
     })
 }
 

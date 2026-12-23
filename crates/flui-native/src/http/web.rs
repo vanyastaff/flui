@@ -4,15 +4,18 @@ use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use flui_platform::http::{
-    BodySource, HeaderName, HeaderValue, Headers, HttpAuthority, HttpClient, HttpError, HttpFuture,
-    HttpRequest, HttpResponse, ResponseBody, StatusCode,
+    BodySource, Headers, HttpAuthority, HttpClient, HttpError, HttpFuture, HttpRequest,
+    HttpResponse, ResponseBody, StatusCode,
 };
 use js_sys::{Array, Promise, Uint8Array};
 use tokio::sync::{mpsc, oneshot};
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
+
+use super::{decoded::describe_by_system, header_text};
 
 /// Body chunks a response holds unread before the page waits for the reader.
 const BODY_CHUNKS_IN_FLIGHT: usize = 4;
@@ -23,27 +26,19 @@ const LONGEST_TIMER_MS: f64 = 2_147_483_647.0;
 
 // One request through the page's `fetch`, looked up on `globalThis` when the
 // request is sent, so a worker sends too. A failure rejects with a tag:
-// 'url', 'timeout', 'aborted', or 'connect:' or 'protocol:' followed by the
-// browser's message.
+// 'timeout', 'aborted', or 'connect:' or 'protocol:' followed by the browser's
+// message.
 #[wasm_bindgen(inline_js = r"
 export class FetchExchange {
-    constructor(method, url, names, values, body, deadlineMs) {
+    constructor(method, url, names, values, body, deadlineMs, idleMs) {
         this.controller = new AbortController();
+        this.idleMs = idleMs;
         this.timedOut = false;
         this.reader = undefined;
         this.left = false;
-        this.timer = undefined;
+        this.deadline = undefined;
+        this.silence = undefined;
         this.passed = new Promise(resolve => { this.pass = resolve; });
-        let parsed;
-        try { parsed = new URL(url); } catch { parsed = undefined; }
-        if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
-            this.answer = Promise.reject('url');
-            return;
-        }
-        if (body !== undefined && (method === 'GET' || method === 'HEAD')) {
-            this.answer = Promise.reject('protocol:a GET or HEAD request carries no body in a browser');
-            return;
-        }
         let headers;
         try {
             headers = new Headers();
@@ -53,11 +48,7 @@ export class FetchExchange {
             return;
         }
         if (deadlineMs !== undefined) {
-            this.timer = setTimeout(() => {
-                this.timedOut = true;
-                this.stop();
-                this.pass();
-            }, deadlineMs);
+            this.deadline = setTimeout(() => this.expire(), deadlineMs);
         }
         let sent;
         try {
@@ -66,13 +57,28 @@ export class FetchExchange {
             sent = Promise.reject(error);
         }
         const answered = Promise.resolve(sent).then(response => {
+            this.heard();
             this.reader = response.body ? response.body.getReader() : undefined;
             // Stopped while the head was on its way: let go of the body.
             if (this.left) this.stop();
-            return [response.status, Array.from(response.headers)];
+            return [response.status, Array.from(response.headers), response.type];
         }, error => { throw this.failure(error, 'connect:'); });
-        // The deadline ends the wait even where `fetch` ignores the abort.
+        // A limit ends the wait even where `fetch` ignores the abort.
         this.answer = Promise.race([answered, this.passed.then(() => Promise.reject('timeout'))]);
+    }
+    // The server owes the next bytes, or no longer does. From its head on: a
+    // page is not told when a request leaves the browser's queue for a server
+    // that has six already, nor when its body is out.
+    listen() {
+        if (this.idleMs !== undefined) {
+            this.silence = setTimeout(() => this.expire(), this.idleMs);
+        }
+    }
+    heard() { clearTimeout(this.silence); }
+    expire() {
+        this.timedOut = true;
+        this.stop();
+        this.pass();
     }
     failure(error, kind) {
         if (this.timedOut) return 'timeout';
@@ -83,20 +89,26 @@ export class FetchExchange {
     next() {
         if (this.left) return Promise.reject(this.timedOut ? 'timeout' : 'aborted');
         if (!this.reader) return Promise.resolve(undefined);
+        this.listen();
         // A stopped reader ends its pending read as if the body ended.
         return this.reader.read().then(({ done, value }) => {
+            this.heard();
             if (this.left) throw this.timedOut ? 'timeout' : 'aborted';
             return done ? undefined : value;
-        }, error => { throw this.failure(error, 'protocol:'); });
+        }, error => {
+            this.heard();
+            throw this.failure(error, 'protocol:');
+        });
     }
     stop() {
         this.left = true;
+        this.heard();
         this.controller.abort();
         if (this.reader) this.reader.cancel().catch(() => {});
         this.reader = undefined;
     }
     abort() {
-        clearTimeout(this.timer);
+        clearTimeout(this.deadline);
         this.stop();
     }
 }
@@ -106,7 +118,8 @@ extern "C" {
     type FetchExchange;
 
     /// Send a `method` request for `url` with the headers `names[i]:
-    /// values[i]` and `body`, aborted after `deadline_ms` when it is given.
+    /// values[i]` and `body`, aborted after `deadline_ms`, and once the body is
+    /// silent for `idle_ms`, where they are given.
     #[wasm_bindgen(constructor)]
     fn new(
         method: &str,
@@ -115,9 +128,11 @@ extern "C" {
         values: &Array,
         body: Option<Uint8Array>,
         deadline_ms: Option<f64>,
+        idle_ms: Option<f64>,
     ) -> FetchExchange;
 
-    /// Resolves to `[status, [[name, value], …]]` when the head arrives.
+    /// Resolves to `[status, [[name, value], …], type]` when the head
+    /// arrives, `type` as the Fetch standard names it.
     #[wasm_bindgen(method)]
     fn head(this: &FetchExchange) -> Promise;
 
@@ -138,7 +153,10 @@ extern "C" {
 /// aborts the request. The browser's own rules apply: a cross-origin request
 /// needs the server's CORS consent, forbidden headers are dropped, and a
 /// failed connection, TLS handshake or CORS check are one
-/// [`HttpError::Connect`], which the page cannot tell apart.
+/// [`HttpError::Connect`], which the page cannot tell apart. The browser does
+/// not say when a request leaves its own queue or when its body is out, so the
+/// idle limit starts at the response's head: a server that never answers ends
+/// the request at its deadline.
 ///
 /// Every clone answers with one [`HttpAuthority`].
 #[derive(Clone, Debug, Default)]
@@ -191,23 +209,31 @@ async fn exchange(
     let Some(head) = unless_closed(head, poll_fn(|ctx| head_tx.poll_closed(ctx))).await else {
         return;
     };
-    let head = head.map_err(|reason| match failure(reason) {
-        Rejection::Url => HttpError::InvalidUrl {
-            url: request.url.clone(),
-        },
-        Rejection::Other(error) => error,
-    });
-    let (status, headers) = match head.and_then(|head| read_head(&head)) {
+    let head = head.map_err(failure).and_then(|head| read_head(&head));
+    let AnsweredHead {
+        status,
+        mut headers,
+        shared,
+    } = match head {
         Ok(head) => head,
         Err(error) => {
             let _ = head_tx.send(Err(error));
             return;
         }
     };
+    if request.has_body(status) {
+        if shared && request.headers.get("range").is_none() {
+            // Another origin's answer shows its length and hides its coding,
+            // so the length may be a coded body's.
+            headers.remove("content-length");
+        }
+        describe_by_system(&mut headers);
+    }
     if let Err(error) = request.admit_head(status, &headers) {
         let _ = head_tx.send(Err(error));
         return;
     }
+    drop(request);
     let (body_tx, body_rx) = mpsc::channel(BODY_CHUNKS_IN_FLIGHT);
     let chunks = Chunks {
         receiver: body_rx,
@@ -229,10 +255,7 @@ async fn exchange(
                 Ok(bytes) => Chunk::Bytes(bytes.to_vec()),
                 Err(_) => Chunk::Failed(protocol("a body chunk is not bytes")),
             },
-            Some(Err(reason)) => Chunk::Failed(match failure(reason) {
-                Rejection::Url => protocol("the body failed"),
-                Rejection::Other(error) => error,
-            }),
+            Some(Err(reason)) => Chunk::Failed(failure(reason)),
         };
         let last = !matches!(chunk, Chunk::Bytes(_));
         match body_tx.send(chunk).await {
@@ -248,30 +271,37 @@ fn start(request: &HttpRequest) -> FetchExchange {
     let values = Array::new();
     for (name, value) in request.headers.iter() {
         names.push(&JsValue::from_str(name.as_str()));
-        values.push(&JsValue::from_str(&byte_string(value.as_bytes())));
+        values.push(&JsValue::from_str(&header_text::of_value(value)));
     }
-    let body = (!request.body.is_empty()).then(|| Uint8Array::from(request.body.as_slice()));
-    // A deadline past what the timer can hold is no deadline.
-    let deadline_ms = Some(request.deadline.as_secs_f64() * 1000.0)
-        .filter(|ms| *ms <= LONGEST_TIMER_MS)
-        .map(f64::ceil);
+    let body = (!request.body.is_empty()).then(|| Uint8Array::from(request.body.as_bytes()));
+    // A limit past what the timer can hold is no limit.
+    let timer = |limit: Duration| {
+        Some(limit.as_secs_f64() * 1000.0)
+            .filter(|ms| *ms <= LONGEST_TIMER_MS)
+            .map(f64::ceil)
+    };
     FetchExchange::new(
         request.method.as_str(),
         request.url.as_str(),
         &names,
         &values,
         body,
-        deadline_ms,
+        timer(request.deadline),
+        timer(request.idle_limit),
     )
 }
 
-/// `bytes` as the browser's `ByteString`: one character per byte.
-fn byte_string(bytes: &[u8]) -> String {
-    bytes.iter().copied().map(char::from).collect()
+/// A head the page answered.
+struct AnsweredHead {
+    status: StatusCode,
+    headers: Headers,
+    /// Another origin's server shares the answer with the page: it shows the
+    /// headers the server names and a few beside them.
+    shared: bool,
 }
 
-/// The status and headers of a head the page answered.
-fn read_head(head: &JsValue) -> Result<(StatusCode, Headers), HttpError> {
+/// Reads `[status, [[name, value], …], type]`.
+fn read_head(head: &JsValue) -> Result<AnsweredHead, HttpError> {
     let head = head
         .dyn_ref::<Array>()
         .ok_or_else(|| protocol("the head is not an array"))?;
@@ -293,17 +323,13 @@ fn read_head(head: &JsValue) -> Result<(StatusCode, Headers), HttpError> {
         let (Some(name), Some(value)) = (entry.get(0).as_string(), entry.get(1).as_string()) else {
             return Err(protocol("a header is not a pair of strings"));
         };
-        // A `ByteString` holds one byte per character.
-        let value = value
-            .chars()
-            .map(|c| u8::try_from(u32::from(c)))
-            .collect::<Result<Vec<u8>, _>>()
-            .map_err(|_| protocol("a header value is not a byte string"))?;
-        let name = HeaderName::try_new(&name).map_err(protocol)?;
-        let value = HeaderValue::try_new(value).map_err(protocol)?;
-        headers.append(name, value);
+        header_text::append(&mut headers, &name, &value)?;
     }
-    Ok((status, headers))
+    Ok(AnsweredHead {
+        status,
+        headers,
+        shared: head.get(2).as_string().as_deref() == Some("cors"),
+    })
 }
 
 fn protocol(error: impl std::fmt::Display) -> HttpError {
@@ -312,18 +338,10 @@ fn protocol(error: impl std::fmt::Display) -> HttpError {
     }
 }
 
-/// A rejection of the page's exchange.
-enum Rejection {
-    /// The URL is not an HTTP one; the request names it.
-    Url,
-    Other(HttpError),
-}
-
 /// What a rejection of the page's exchange means to the caller.
-fn failure(reason: JsValue) -> Rejection {
+fn failure(reason: JsValue) -> HttpError {
     let reason = reason.as_string().unwrap_or_default();
-    Rejection::Other(match reason.as_str() {
-        "url" => return Rejection::Url,
+    match reason.as_str() {
         "timeout" => HttpError::Timeout,
         "aborted" => HttpError::Cancelled,
         _ => match reason.strip_prefix("connect:") {
@@ -332,7 +350,7 @@ fn failure(reason: JsValue) -> Rejection {
             },
             None => protocol(reason.trim_prefix("protocol:")),
         },
-    })
+    }
 }
 
 /// `work`'s output, or `None` once `closed` resolves first.

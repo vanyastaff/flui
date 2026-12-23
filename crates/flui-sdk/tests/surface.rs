@@ -3,7 +3,8 @@
 //! The list pins the package imports, plus `painting::DrawOp`,
 //! which the design systems' paint tests read, `painting::Shadow` and
 //! `painting::BlurSigma`, which a text style's shadows and the op a
-//! paragraph's shadow records name (ADR-0309), `painting::scene3d`, the 3D scene a
+//! paragraph's shadow records name (ADR-0309), `painting::BoxShadowSide`, which the op a box's
+//! shadow records names, `painting::scene3d`, the 3D scene a
 //! `Scene3dView` paints (ADR-0436 §4), the four decoration types
 //! `TextStyle::decoration` names (ADR-0310), `view::dev_reload`, the
 //! hook `flui-hot-reload`'s host drivers implement (ADR-0311 §1), and
@@ -117,6 +118,7 @@ mod measured {
     };
     // A text style's shadows and the op a paragraph's shadow records (ADR-0309).
     use flui_sdk::painting::BlurSigma as _;
+    use flui_sdk::painting::BoxShadowSide as _;
     use flui_sdk::painting::styling::Shadow as _;
     // A text style's decoration (ADR-0310).
     use flui_sdk::foundation::TextDirection as _;
@@ -434,6 +436,7 @@ fn the_re_exports_are_the_facades_types() {
     let _: fn(flui::painting::scene3d::Scene3d) -> flui_sdk::painting::scene3d::Scene3d = |x| x;
     let _: fn(flui::painting::scene3d::SceneHit) -> flui_sdk::painting::scene3d::SceneHit = |x| x;
     let _: fn(flui::painting::BlurSigma) -> flui_sdk::painting::BlurSigma = |x| x;
+    let _: fn(flui::painting::BoxShadowSide) -> flui_sdk::painting::BoxShadowSide = |x| x;
     let _: fn(flui::painting::styling::Shadow) -> flui_sdk::painting::styling::Shadow = |x| x;
     let _: fn(
         flui::painting::typography::TextDecoration,
@@ -676,6 +679,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_painting::Alignment;",
         "pub use flui_painting::AlignmentDirectional;",
         "pub use flui_painting::BlurSigma;",
+        "pub use flui_painting::BoxShadowSide;",
         "pub use flui_painting::Canvas;",
         "pub use flui_painting::DrawOp;",
         "pub use flui_painting::LiveValue;",

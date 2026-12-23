@@ -6,6 +6,7 @@ use std::io::Cursor;
 
 use super::ImageDecodeError;
 use super::image_hdr::Cicp;
+use super::image_orientation::Turn;
 use super::image_profile::inflate_profile;
 
 /// The eight bytes every PNG opens with.
@@ -18,6 +19,8 @@ pub(super) struct DecodedPng {
     pub(super) profile: Option<Vec<u8>>,
     /// The `cICP` code points.
     pub(super) cicp: Option<Cicp>,
+    /// The turn the `eXIf` chunk before the pixels asks for.
+    pub(super) turn: Turn,
 }
 
 /// Whether `bytes` open as a PNG.
@@ -59,6 +62,11 @@ pub(super) fn decode(bytes: &[u8], limit: u64) -> Result<DecodedPng, ImageDecode
             matrix: points.matrix_coefficients,
             full_range: points.is_video_full_range_image,
         });
+    let turn = reader
+        .info()
+        .exif_metadata
+        .as_deref()
+        .map_or_default(Turn::of_exif);
     // `u32::MAX² × 4` does not fit in a u64: it saturates.
     let rgba8 = u64::from(width)
         .checked_mul(u64::from(height))
@@ -94,6 +102,7 @@ pub(super) fn decode(bytes: &[u8], limit: u64) -> Result<DecodedPng, ImageDecode
         image,
         profile,
         cicp,
+        turn,
     })
 }
 

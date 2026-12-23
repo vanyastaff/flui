@@ -73,7 +73,6 @@ use crate::coordinates::{DevicePoint, WindowGeometry};
 use crate::error::{Error, Result};
 use crate::lane::{
     AccessibilityApi, ActivityGuard, Delivered, Lane, LaneCapabilities, PositionFidelity,
-    uninterrupted,
 };
 use crate::pixels::Image;
 use crate::steps::OsEvent;
@@ -765,17 +764,6 @@ impl AndroidLane {
             first: None,
         })
     }
-
-    /// Wait out `pause` whole, looking at the guard between slices.
-    fn pause(&mut self, pause: Duration) -> Result<()> {
-        for slice in crate::lane::pacing::slices(pause) {
-            if let Some(guard) = &mut self.guard {
-                uninterrupted(LANE, guard)?;
-            }
-            std::thread::sleep(slice);
-        }
-        Ok(())
-    }
 }
 
 impl PenDevice {
@@ -956,9 +944,6 @@ impl Lane for AndroidLane {
     /// reached the device is counted, one whose answer was lost included, as the lane's own record
     /// keeps it.
     fn send_counted(&mut self, event: &OsEvent, delivered: &mut Delivered) -> Result<()> {
-        if let OsEvent::Pause(duration) = event {
-            return self.pause(*duration);
-        }
         let abilities = self.abilities();
         let commands = self
             .held

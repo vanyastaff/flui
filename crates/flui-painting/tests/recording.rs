@@ -11,8 +11,8 @@ use flui_painting::paint::Path;
 use flui_painting::styling::{Color, Shadow};
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{
-    BlurSigma, Canvas, DamageExtent, DisplayList, DrawCommand, DrawOp, MeasuringCanvas, PayloadId,
-    RecordingCanvas, RefusedOps, paint::Paint,
+    BlurSigma, BoxShadowSide, Canvas, DamageExtent, DisplayList, DrawCommand, DrawOp,
+    MeasuringCanvas, PayloadId, RecordingCanvas, RefusedOps, paint::Paint,
 };
 
 pub(crate) fn save_restore_tracks_the_save_count() {
@@ -482,56 +482,12 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
         (
             "inset_shadow",
             Box::new(move |c| {
-                c.draw_inset_shadow(
+                c.draw_box_shadow(
                     RRect::from_rect_circular(rect, 4.0),
+                    BoxShadowSide::Inset { spread: 1.0 },
                     Offset::new(NAN, 2.0),
                     BlurSigma::ZERO,
-                    1.0,
                     Color::BLACK,
-                );
-            }),
-            Refusal::Omitted,
-        ),
-        (
-            "decoration_inset_shadow_blur",
-            Box::new(move |c| {
-                let dec = flui_painting::styling::BoxDecoration::new().set_box_shadow(Some(vec![
-                    flui_painting::styling::BoxShadow {
-                        color: Color::BLACK,
-                        offset: Offset::ZERO,
-                        blur_radius: NAN,
-                        spread_radius: 0.0,
-                        inset: true,
-                    },
-                ]));
-                dec.paint(
-                    c,
-                    rect,
-                    flui_foundation::geometry::DevicePixelRatio::ONE,
-                    flui_painting::styling::DecorationPaintOptions::default(),
-                );
-            }),
-            Refusal::Omitted,
-        ),
-        (
-            "decoration_inset_shadow_nan_border_radius",
-            Box::new(move |c| {
-                let dec = flui_painting::styling::BoxDecoration::new()
-                    .set_border_radius(Some(flui_painting::styling::BorderRadius::all(
-                        flui_foundation::geometry::Radius::circular(NAN),
-                    )))
-                    .set_box_shadow(Some(vec![flui_painting::styling::BoxShadow {
-                        color: Color::BLACK,
-                        offset: Offset::ZERO,
-                        blur_radius: 4.0,
-                        spread_radius: 0.0,
-                        inset: true,
-                    }]));
-                dec.paint(
-                    c,
-                    rect,
-                    flui_foundation::geometry::DevicePixelRatio::ONE,
-                    flui_painting::styling::DecorationPaintOptions::default(),
                 );
             }),
             Refusal::Omitted,
@@ -696,7 +652,123 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
             Refusal::Unbounded,
         ),
     ];
+    let mut rows = rows;
+    rows.extend(non_finite_box_shadow_rows());
+    rows.extend(non_finite_border_rows());
     rows
+}
+
+/// A box decoration's shadow with one value that is not a number: the canvas counts it as
+/// refused on either side of the box, even where the box has no area to cast one from.
+fn non_finite_box_shadow_rows() -> Vec<(&'static str, Record, Refusal)> {
+    use flui_foundation::geometry::{DevicePixelRatio, Offset, Radius};
+    use flui_painting::styling::{BorderRadius, BoxDecoration, BoxShadow, DecorationPaintOptions};
+
+    const NAN: f64 = f64::NAN;
+    let rect = Rect::from_xywh(0.0, 0.0, 10.0, 10.0);
+    let outer = BoxShadow::new(Color::BLACK, Offset::ZERO, 4.0, 1.0);
+    let inset = outer.with_inset(true);
+    let row = |name, rect: Rect<f64>, radius: f64, shadow: BoxShadow| {
+        let decoration = BoxDecoration::new()
+            .set_border_radius(Some(BorderRadius::all(Radius::circular(radius))))
+            .set_box_shadow(Some(vec![shadow]));
+        let record: Record = Box::new(move |c| {
+            decoration.paint(
+                c,
+                rect,
+                DevicePixelRatio::ONE,
+                DecorationPaintOptions::default(),
+            );
+        });
+        (name, record, Refusal::Omitted)
+    };
+    let blur = |shadow: BoxShadow| BoxShadow {
+        blur_radius: NAN,
+        ..shadow
+    };
+    let spread = |shadow: BoxShadow| BoxShadow {
+        spread_radius: NAN,
+        ..shadow
+    };
+    let offset = |shadow: BoxShadow| BoxShadow {
+        offset: Offset::new(NAN, 0.0),
+        ..shadow
+    };
+    // A spread would give the shadow of an empty box an area.
+    let spreadless = BoxShadow {
+        spread_radius: 0.0,
+        ..offset(outer)
+    };
+    vec![
+        row("outer shadow (blur)", rect, 0.0, blur(outer)),
+        row("inset shadow (blur)", rect, 0.0, blur(inset)),
+        row("outer shadow (border radius)", rect, NAN, outer),
+        row("inset shadow (border radius)", rect, NAN, inset),
+        row("outer shadow (spread)", rect, 2.0, spread(outer)),
+        row("inset shadow (spread)", rect, 2.0, spread(inset)),
+        row("outer shadow (offset)", rect, 2.0, offset(outer)),
+        row("inset shadow (offset)", rect, 2.0, offset(inset)),
+        row("outer shadow of no area", Rect::ZERO, 0.0, spreadless),
+        row("inset shadow of no area", Rect::ZERO, 0.0, offset(inset)),
+    ]
+}
+
+/// A decoration's border with a solid side whose width is not a number or infinite, on a
+/// circle, a rectangle and a rounded rectangle: refused and counted, whether all its sides are
+/// so or one among sides that would paint.
+fn non_finite_border_rows() -> Vec<(&'static str, Record, Refusal)> {
+    use flui_foundation::geometry::DevicePixelRatio;
+    use flui_painting::BoxShape;
+    use flui_painting::styling::{
+        Border, BorderRadius, BorderRadiusExt, BorderSide, BorderStyle, BoxDecoration,
+        DecorationPaintOptions,
+    };
+
+    let side = |width| BorderSide::new(Color::BLACK, width, BorderStyle::Solid);
+    let one_of = |width| Border {
+        left: Some(side(width)),
+        ..Border::all(side(2.0))
+    };
+    let circle = BoxDecoration::new().set_shape(BoxShape::Circle);
+    let square = BoxDecoration::new();
+    let round = BoxDecoration::new().set_border_radius(Some(BorderRadius::circular(3.0)));
+    let every_width = |width| Border::all(side(width));
+    [
+        ("circle border (NaN)", &circle, every_width(f64::NAN)),
+        (
+            "circle border (infinite)",
+            &circle,
+            every_width(f64::INFINITY),
+        ),
+        ("circle border (one side NaN)", &circle, one_of(f64::NAN)),
+        (
+            "circle border (one side infinite)",
+            &circle,
+            one_of(f64::INFINITY),
+        ),
+        ("border (NaN)", &square, every_width(f64::NAN)),
+        ("border (one side infinite)", &square, one_of(f64::INFINITY)),
+        ("rounded border (NaN)", &round, every_width(f64::NAN)),
+        (
+            "rounded border (one side infinite)",
+            &round,
+            one_of(f64::INFINITY),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, shape, border)| {
+        let decoration = shape.clone().set_border(Some(border));
+        let record: Record = Box::new(move |c| {
+            decoration.paint(
+                c,
+                Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+                DevicePixelRatio::ONE,
+                DecorationPaintOptions::default(),
+            );
+        });
+        (name, record, Refusal::Omitted)
+    })
+    .collect()
 }
 
 /// A painter of "Ag", laid out from the bundled faces.
@@ -1956,6 +2028,48 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
         assert_eq!(list.len(), base.len());
         assert!(!same(&base, &list), "a change of {what} reads apart");
         assert!(!same(&list, &base), "a change of {what} reads apart");
+    }
+
+    let shadow = |side: BoxShadowSide, radius: f64, dy: f64, sigma: f64, color: Color| {
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_box_shadow(
+                RRect::from_rect_circular(Rect::from_ltrb(0.0, 0.0, 30.0, 20.0), radius),
+                side,
+                Offset::new(0.0, dy),
+                flui_painting::BlurSigma::try_new(sigma).expect("a sigma in range"),
+                color,
+            );
+        })
+    };
+    let (outer, inset) = (BoxShadowSide::Outer, BoxShadowSide::Inset { spread: 0.0 });
+    let base = shadow(inset, 4.0, 1.0, 3.0, Color::BLACK);
+    assert!(
+        same(&base, &shadow(inset, 4.0, 1.0, 3.0, Color::BLACK)),
+        "the same box shadow"
+    );
+    for (what, list) in [
+        ("side", shadow(outer, 4.0, 1.0, 3.0, Color::BLACK)),
+        (
+            "spread",
+            shadow(
+                BoxShadowSide::Inset { spread: 2.0 },
+                4.0,
+                1.0,
+                3.0,
+                Color::BLACK,
+            ),
+        ),
+        ("silhouette", shadow(inset, 5.0, 1.0, 3.0, Color::BLACK)),
+        ("offset", shadow(inset, 4.0, 2.0, 3.0, Color::BLACK)),
+        ("blur", shadow(inset, 4.0, 1.0, 4.0, Color::BLACK)),
+        ("color", shadow(inset, 4.0, 1.0, 3.0, Color::RED)),
+    ] {
+        assert!(!same(&base, &list), "a box shadow's {what} reads apart");
+        assert_ne!(
+            base.fingerprint(),
+            list.fingerprint(),
+            "a box shadow's {what} is hashed"
+        );
     }
 
     // A 2D surface a 3D card samples is read value by value, as the outer

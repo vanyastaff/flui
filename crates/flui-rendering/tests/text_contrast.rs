@@ -16,6 +16,7 @@ use flui_objects::{
     RenderCustomPaint, RenderFlex, RenderFollowerLayer, RenderLeaderLayer, RenderOpacity,
     RenderPadding, RenderRepaintBoundary, RenderShaderMask, RenderTransform,
 };
+use flui_painting::BoxShadowSide;
 use flui_painting::TextPainter;
 use flui_painting::paint::{
     BlendMode, Clip, ClipOp, Image, ImageFilter, Paint, Path, PointMode, Shader,
@@ -1512,6 +1513,28 @@ fn a_shape_painted_over_the_text_box_is_unresolved_and_one_away_from_it_is_not()
     }
 }
 
+/// The black shadow, moved `dy` down and blurred by a sigma of 2, of a box that ends 12 above
+/// `text`.
+fn box_shadow_above(
+    ctx: &mut CustomPaintContext<'_>,
+    text: Rect<f64>,
+    side: BoxShadowSide,
+    dy: f64,
+) {
+    ctx.canvas().draw_box_shadow(
+        RRect::from_rect(Rect::from_ltrb(
+            text.left(),
+            text.top() - 24.0,
+            text.right(),
+            text.top() - 12.0,
+        )),
+        side,
+        Offset::new(0.0, dy),
+        flui_painting::BlurSigma::try_new(2.0).expect("a sigma in range"),
+        Color::BLACK,
+    );
+}
+
 /// The blur radius of [`shadow_below`]'s shadow: a sigma of about 2 px.
 const SHADOW_RADIUS: f64 = 2.6;
 
@@ -1682,6 +1705,23 @@ fn a_shapes_reach_is_its_extent_plus_its_stroke_width_or_spread() {
             |ctx, text| shadow_below(ctx, text, 6.0),
             Expect::Meets(4.5),
         ),
+        (
+            "a box's shadow reaches three sigmas past where its offset puts it",
+            |ctx, text| box_shadow_above(ctx, text, BoxShadowSide::Outer, 7.0),
+            backdrop,
+        ),
+        (
+            "a box's shadow six sigmas clear of the box does not touch it",
+            |ctx, text| box_shadow_above(ctx, text, BoxShadowSide::Outer, 0.0),
+            Expect::Meets(4.5),
+        ),
+        (
+            "a shadow inside a box stays inside it",
+            |ctx, text| {
+                box_shadow_above(ctx, text, BoxShadowSide::Inset { spread: 0.0 }, 7.0);
+            },
+            Expect::Meets(4.5),
+        ),
     ];
     for (name, probe, expect) in probes {
         let texts = judged(leaf(move |ctx| {
@@ -1691,6 +1731,78 @@ fn a_shapes_reach_is_its_extent_plus_its_stroke_width_or_spread() {
             write_black(ctx);
         }));
         assert_eq!(found(name, &texts), expect, "{name}: {texts:#?}");
+    }
+}
+
+/// A shadow blurs by its transform's largest scale the same along both device axes, so under a
+/// scale of 4 by 0.25 one of sigma 2 reaches 24 pixels down, where 6 local units are 1.5. The
+/// shadow of a box, of a paragraph and of a path lifted by an elevation of 2 are each judged by
+/// the text a gap below their silhouette.
+///
+/// Red-check: grow the silhouette by the reach in its own space and no shadow touches the text.
+#[test]
+fn a_shadows_reach_grows_by_the_largest_scale_on_both_axes() {
+    type Cast = fn(&mut CustomPaintContext<'_>, f64);
+    // Each casts from a silhouette 400 local units wide that ends at the local height it is
+    // handed.
+    let casts: [(&str, Cast); 3] = [
+        ("a box's shadow", |ctx, bottom| {
+            ctx.canvas().draw_box_shadow(
+                RRect::from_rect(Rect::from_ltrb(0.0, bottom - 8.0, 400.0, bottom)),
+                BoxShadowSide::Outer,
+                Offset::ZERO,
+                flui_painting::BlurSigma::try_new(2.0).expect("a sigma in range"),
+                Color::BLACK,
+            );
+        }),
+        ("a paragraph's shadow", |ctx, bottom| {
+            let style = TextStyle::default()
+                .with_color(Color::TRANSPARENT)
+                .with_font_size(16.0)
+                .with_shadow(flui_painting::styling::Shadow::new(
+                    Color::BLACK,
+                    Offset::ZERO,
+                    SHADOW_RADIUS,
+                ));
+            let mut label = TextPainter::new()
+                .with_text(TextSpan::styled(TEXT, style))
+                .with_text_direction(TextDirection::Ltr);
+            ctx.text()
+                .expect("the paint pass lends the text context")
+                .measurement()
+                .layout(&mut label, 0.0, 400.0)
+                .expect("the label lays out");
+            let top = bottom - label.size().height;
+            label.paint(ctx.canvas(), Offset::new(0.0, top));
+        }),
+        ("a path's shadow", |ctx, bottom| {
+            ctx.canvas().draw_shadow(
+                &Path::rectangle(Rect::from_ltrb(0.0, bottom - 8.0, 400.0, bottom)),
+                Color::BLACK,
+                2.0,
+            );
+        }),
+    ];
+    for (what, cast) in casts {
+        for (gap, expect) in [
+            (
+                10.0,
+                Expect::NotChecked(ContrastUnknown::UnresolvedBackdrop),
+            ),
+            (40.0, Expect::Meets(4.5)),
+        ] {
+            let texts = judged(leaf(move |ctx| {
+                fill(ctx, Color::WHITE);
+                let text = black_text_box(ctx);
+                ctx.canvas().save();
+                ctx.canvas().scale(4.0, 0.25);
+                cast(ctx, (text.top() - gap) / 0.25);
+                ctx.canvas().restore();
+                write_black(ctx);
+            }));
+            let name = format!("{what} {gap} pixels above the text");
+            assert_eq!(found(&name, &texts), expect, "{name}: {texts:#?}");
+        }
     }
 }
 

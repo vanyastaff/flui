@@ -171,9 +171,10 @@ of and ignores, never a restore of another scope's save.
 ### §6. A full frame is culled by its surface
 
 A full frame walks with the surface as its cull, as a partial frame walks with its damage: a
-slot or a chunk nothing of which lands on the surface, under the clips above it, is not entered.
-`flui_layer::SubtreeCull` holds eight nodes inline for one-shot culls and reuses a
-`SubtreeCullScratch` path buffer kept on `FramePainter` (`SceneVersion::subtree_cull_with`) so a
+slot, an effect with its scope or a chunk nothing of which lands on the surface, under the clips
+above it, is not entered. `flui_layer::SubtreeCull` holds the spaces it stands in, a boundary's own
+or one under an effect, eight of them inline for one-shot culls, and reuses a
+`SubtreeCullScratch` kept on `FramePainter` (`SceneVersion::subtree_cull_with`) so a
 warm walk of any depth asks the heap for nothing.
 
 ### Consequences

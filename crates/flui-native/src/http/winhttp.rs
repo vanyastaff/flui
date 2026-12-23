@@ -1,6 +1,6 @@
 //! [`WinHttpClient`]: HTTP through Windows' WinHTTP (ADR-0280).
 //!
-//! Each request runs on a thread of its own (the `blocking` module's
+//! Each request runs on a thread of the client (the `blocking` module's
 //! model), over WinHTTP in asynchronous mode: the thread starts each
 //! operation and waits for the status callback to complete it. So an abort
 //! (a dropped request or body, a passed deadline) closes the request handle
@@ -32,8 +32,8 @@ mod client {
 
     /// An HTTP client over Windows' WinHTTP (ADR-0280).
     ///
-    /// Each request runs on a thread of its own and answers through a
-    /// channel, so the future [`send`](HttpClient::send) returns, and the
+    /// Each request runs on one of the client's threads and answers through
+    /// shared state, so the future [`send`](HttpClient::send) returns, and the
     /// response's body, are polled on any thread with no runtime of the
     /// caller's. The body is read a chunk at a time, only as fast as it is
     /// read. Dropping the request or its body aborts it, and the request's

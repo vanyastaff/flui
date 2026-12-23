@@ -1,11 +1,11 @@
 //! An OS event as the source list of one WebDriver BiDi `input.performActions` command.
 //!
-//! Each event is one command of one action, so every pointer move is a single step of zero
-//! duration to its destination and every pause is the lane's own wait between commands: Chrome
-//! interpolates a move that lasts, which made recordings differ between runs (ADR-0238 §11), and
-//! a command of one instant action leaves it nothing to interpolate. Chrome keeps each source's
-//! state (a button down, a key held) between commands until `input.releaseActions`, so a press in
-//! one command and its release in a later one are one gesture.
+//! Each event is one command of one action, so every pointer move is a single step of zero duration
+//! to its destination, and a pause is the time between two commands: Chrome interpolates a move that
+//! lasts, which made recordings differ between runs (ADR-0238 §11), and a command of one instant
+//! action leaves it nothing to interpolate. Chrome keeps each source's state (a button down, a key
+//! held) between commands until `input.releaseActions`, so a press in one command and its release in
+//! a later one are one gesture.
 //!
 //! Positions arrive in the lane's screen device pixels, which for a page are the viewport's
 //! device pixels: a move goes out in CSS pixels, the device pixel divided by the device pixel
@@ -27,8 +27,8 @@ pub const KEYBOARD: &str = "flui-driver.keyboard";
 pub const WHEEL: &str = "flui-driver.wheel";
 
 /// The `actions` of the `input.performActions` command that sends `event` into a page whose device
-/// pixel ratio is `device_pixel_ratio`; `None` for an event no command carries (a pause, which the
-/// lane waits out, and a composition, which goes through the DevTools input method).
+/// pixel ratio is `device_pixel_ratio`; `None` for an event no command carries (a pause, which
+/// the run waits out, and a composition, which goes through the DevTools input method).
 ///
 /// # Errors
 ///

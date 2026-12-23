@@ -1111,7 +1111,7 @@ Three rules follow:
   move it to `NonFiniteParameter`. Its refusal is a range as well as finiteness, so that error
   would misname a negative sigma or one of 129. Its one production caller is
   `from_blur_radius`, which maps a finite radius into the range and whose `None` its callers
-  read as no shadow (`styling/box_decoration_paint.rs`, `text_painter/decor.rs`), an outcome
+  read as no shadow (`styling/box_shadow_paint.rs`, `text_painter/decor.rs`), an outcome
   a typed error would not change; its other callers are tests. A `FilterLength` is not a
   `BlurSigma`: a filter's length has no bound of its own, and a length past the engine's
   sampling budget is the engine's to refuse (below).

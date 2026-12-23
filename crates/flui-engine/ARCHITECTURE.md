@@ -146,7 +146,8 @@ present                           the pre-present hook runs only for a frame tha
   (`a_deep_chain_survives_a_small_stack`).
 - **The walk reads the retained version in place** (ADR-0304 §9), in the order
   `SceneVersion::flatten` would build (`a_version_walks_as_its_flattened_tree`). A pass of a
-  partial frame skips a slot or chunk its rect cannot reach (`SceneVersion::subtree_cull`), so a
+  partial frame steps over a slot, a chunk or an effect with its scope that its rect cannot reach
+  (`SubtreeCull::missed`), so a
   boundary of many chunks replays only those under the damage
   (`a_partial_walk_enters_only_the_boundaries_its_damage_reaches`,
   `a_partial_walk_replays_only_the_chunks_its_damage_reaches`,

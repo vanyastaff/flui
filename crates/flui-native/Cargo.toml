@@ -82,6 +82,8 @@ rustc-hash = { workspace = true }
 
 # Windows platform
 [target.'cfg(target_os = "windows")'.dependencies]
+# Decodes the bodies WinHTTP hands as they were sent (`http`).
+flate2 = { workspace = true }
 windows = { workspace = true, features = [
     "Foundation",
     # Pen haptics: `PenDevice::GetFromPointerId` and its
@@ -288,10 +290,12 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSDictionary",
     "NSArray",
     "NSError",
+    "NSHTTPCookieStorage",
     "NSObject",
     "NSOperation",
     "NSString",
     "NSURL",
+    "NSURLCache",
     "NSURLRequest",
     "NSURLResponse",
     "NSURLSession",
@@ -310,6 +314,8 @@ objc2-core-text = { version = "0.3.2", default-features = false, features = [
 
 # Android platform
 [target.'cfg(target_os = "android")'.dependencies]
+# Decodes the bodies `HttpURLConnection` hands as they were sent (`http`).
+flate2 = { workspace = true }
 ui-events = { workspace = true }
 keyboard-types = { workspace = true }
 android-activity = { workspace = true }
@@ -338,6 +344,8 @@ tempfile = { workspace = true }
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")))'.dependencies]
 ureq = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true, features = ["std", "aws_lc_rs"] }
+# Decodes the bodies `ureq` hands as they were sent.
+flate2 = { workspace = true, optional = true }
 
 # Web/WASM platform
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -705,11 +713,11 @@ x11 = [
 ]
 
 # The built-in HTTP client of the native hosts without a system stack (Linux
-# and the BSDs): ureq over rustls with the platform's verifier, each request
-# on a thread of its own (`http::UreqClient`, ADR-0280 §3). Every other target
+# and the BSDs): ureq over rustls with the platform's verifier
+# (`http::UreqClient`, ADR-0280 §3). Every other target
 # sends through its system's stack, and there the feature adds nothing.
 # flui-app's `http` feature turns it on.
-http = ["dep:ureq", "dep:rustls"]
+http = ["dep:ureq", "dep:rustls", "dep:flate2"]
 
 # One instance of an application per user session (`CurrentHost::start_single`,
 # ADR-0254 §4): on Wayland and X11 the first process owns its app id on the
@@ -771,6 +779,8 @@ cfg_aliases = { workspace = true }
 flui-testing = { path = "../flui-testing" }
 # `fonts::android`'s parse, which runs on every host over recorded files.
 roxmltree.workspace = true
+# The gzip bodies of the HTTP client's tests, which decode one on every host.
+flate2 = { workspace = true }
 # The host's own test support, the `testing` module, the `http` client its
 # tests run against a loopback server, and the native journal's capture (a
 # debug test build compiles it). With the capture the conformance table's

@@ -20,6 +20,7 @@ use std::mem;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Radius, Rect, Size};
 use rustc_hash::FxHasher;
 
+use super::box_shadow::BoxShadowSide;
 use super::command::{DrawCommand, DrawOp};
 use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
 use super::{DisplayList, ShapedParagraph};
@@ -957,16 +958,22 @@ impl<S: Sink> Fingerprint<S> {
                 self.color(*color);
                 self.f64(*elevation);
             }
-            DrawOp::InsetShadow {
+            DrawOp::BoxShadow {
                 silhouette: _,
+                side,
                 offset,
                 sigma,
-                spread,
                 color,
             } => {
+                match side {
+                    BoxShadowSide::Outer => self.bool(false),
+                    BoxShadowSide::Inset { spread } => {
+                        self.bool(true);
+                        self.f64(*spread);
+                    }
+                }
                 self.offset(*offset);
                 self.f32(sigma.get());
-                self.f64(*spread);
                 self.color(*color);
             }
             DrawOp::Arc {

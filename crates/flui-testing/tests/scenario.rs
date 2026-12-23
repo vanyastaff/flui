@@ -2149,7 +2149,8 @@ fn an_unscripted_http_request_fails_the_hosts_scenario() {
         .http()
         .handle()
         .send(flui_platform::http::HttpRequest::get(
-            "https://example.com/missing",
+            flui_platform::http::HttpUrl::try_new("https://example.com/missing")
+                .expect("an address"),
         ));
     let answer = sent
         .as_mut()

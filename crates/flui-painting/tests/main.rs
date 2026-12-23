@@ -10,9 +10,9 @@
 //! functions and the tests below run them, naming every failing row.
 //!
 //! Convention (mirrors `flui-view/tests/main.rs`): tests that WRITE
-//! process-global state get their own [[test]] target instead. None of
-//! flui-painting's integration tests do: the crate keeps no process-global
-//! font state.
+//! process-global state get their own [[test]] target instead: the warnings a
+//! decoration gives once in a process are in `decoration_warnings`. The crate
+//! keeps no process-global font state.
 
 #![allow(
     clippy::disallowed_methods,
@@ -351,6 +351,8 @@ mod image_decode;
 mod image_gain_map;
 #[path = "image_hdr.rs"]
 mod image_hdr;
+#[path = "image_orientation.rs"]
+mod image_orientation;
 #[path = "image_placement.rs"]
 mod image_placement;
 #[path = "image_profile.rs"]
@@ -1251,6 +1253,10 @@ fn damage_extent_contract() {
                 damage_extent::shadow_extent_spreads_by_the_largest_scale_on_both_axes,
             ),
             (
+                "a_box_shadow_extent_is_its_moved_silhouette_and_its_blur",
+                damage_extent::a_box_shadow_extent_is_its_moved_silhouette_and_its_blur,
+            ),
+            (
                 "a_mask_filter_extent_spreads_by_its_blur",
                 damage_extent::a_mask_filter_extent_spreads_by_its_blur,
             ),
@@ -1370,6 +1376,26 @@ fn decoration_contract() {
             (
                 "inset_shadow_paints_inside_padding_box_below_border",
                 decoration_unit::inset_shadow_paints_inside_padding_box_below_border,
+            ),
+            (
+                "an_outer_shadow_keeps_its_offset_blur_and_color",
+                decoration_unit::an_outer_shadow_keeps_its_offset_blur_and_color,
+            ),
+            (
+                "a_shadow_spread_shapes_its_corners_by_the_css_curve",
+                decoration_unit::a_shadow_spread_shapes_its_corners_by_the_css_curve,
+            ),
+            (
+                "overlapping_radii_are_fitted_once_for_every_edge",
+                decoration_unit::overlapping_radii_are_fitted_once_for_every_edge,
+            ),
+            (
+                "a_circle_border_of_uneven_widths_is_one_ring",
+                decoration_unit::a_circle_border_of_uneven_widths_is_one_ring,
+            ),
+            (
+                "a_circle_cuts_its_image_where_it_stands",
+                decoration_unit::a_circle_cuts_its_image_where_it_stands,
             ),
             (
                 "decoration_image_filter_quality_propagates_to_display_list",
@@ -1862,6 +1888,41 @@ fn image_gain_map_contract() {
             (
                 "an_image_with_a_range_is_a_new_image_of_pixels",
                 image_gain_map::an_image_with_a_range_is_a_new_image_of_pixels,
+            ),
+        ],
+    );
+}
+
+/// An image decodes the way its Exif says to show it: its pixels, its size, a
+/// reduction and its gain map (ADR-0422 §7).
+#[test]
+fn image_orientation_contract() {
+    run_cases(
+        "image_orientation",
+        &[
+            (
+                "each_orientation_shows_its_pixels_in_place",
+                image_orientation::each_orientation_shows_its_pixels_in_place,
+            ),
+            (
+                "a_large_image_turns_whole",
+                image_orientation::a_large_image_turns_whole,
+            ),
+            (
+                "a_turned_image_reduces_to_the_size_it_is_shown_at",
+                image_orientation::a_turned_image_reduces_to_the_size_it_is_shown_at,
+            ),
+            (
+                "a_converted_image_turns_too",
+                image_orientation::a_converted_image_turns_too,
+            ),
+            (
+                "a_models_texture_stays_as_it_is_stored",
+                image_orientation::a_models_texture_stays_as_it_is_stored,
+            ),
+            (
+                "a_gain_map_turns_with_its_base",
+                image_orientation::a_gain_map_turns_with_its_base,
             ),
         ],
     );

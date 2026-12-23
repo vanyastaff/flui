@@ -3,10 +3,12 @@
 
 use flui_foundation::sync::CrossThreadMutex;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flui_driver::coordinates::DevicePoint;
-use flui_driver::lane;
+use flui_driver::lane::{
+    self, ActivityGuard, ForeignInput, Lane, LaneCapabilities, PositionFidelity,
+};
 use flui_driver::os_input::OsDevice;
 use flui_driver::protocol::act::{ActOutcome, ActionabilityCheck, EffectKind};
 use flui_driver::protocol::error::{ErrorCode, ErrorObject};
@@ -792,7 +794,7 @@ fn os_input_without_a_guard_runs_only_where_it_is_isolated() {
 
 #[test]
 fn a_lane_is_admitted_by_its_guard_and_where_its_input_lands_at_every_send() {
-    let an_event = || OsEvent::Pause(Duration::from_millis(1));
+    let an_event = || OsEvent::KeyDown("a".to_owned());
     let rows = [
         (
             "in process, even guarded",
@@ -842,7 +844,7 @@ fn a_lane_is_admitted_by_its_guard_and_where_its_input_lands_at_every_send() {
 /// left down, and a run they interrupted stays cannot-verify.
 #[test]
 fn input_left_held_is_named_whatever_ended_the_run() {
-    let an_event = || OsEvent::Pause(Duration::from_millis(1));
+    let an_event = || OsEvent::KeyDown("a".to_owned());
     let (lane, _log) = ScriptedLane::new(Isolation::Shared);
     let mut lane = lane
         .foreign_input_after(1, "a mouse move")
@@ -861,10 +863,168 @@ fn input_left_held_is_named_whatever_ended_the_run() {
     // A run that ends early and releases everything still answers why it ended.
     let (lane, _log) = ScriptedLane::new(Isolation::Shared);
     let mut lane = lane.foreign_input_after(1, "a mouse move");
-    assert!(matches!(
-        lane::send_guarded(&mut lane, &[an_event(), an_event()]),
-        Err(Error::InterruptedByUser { .. })
-    ));
+    match lane::send_guarded(&mut lane, &[an_event(), an_event()]) {
+        Err(Error::PartlySent { first, .. }) => {
+            assert!(matches!(*first, Error::InterruptedByUser { .. }), "{first}");
+        }
+        other => panic!("expected what the person interrupted, got {other:?}"),
+    }
+}
+
+/// Whatever panics in a run, a lane's event, its guard or the release, the lane lets go before the
+/// panic goes on to its caller, which gets the first one.
+#[test]
+fn a_run_that_panics_lets_go_before_the_panic_goes_on() {
+    /// Panics at the steps it is told to, and keeps the steps it took.
+    struct Panicking {
+        at: &'static [&'static str],
+        steps: Vec<&'static str>,
+    }
+
+    impl Panicking {
+        fn step(&mut self, step: &'static str) {
+            self.steps.push(step);
+            assert!(!self.at.contains(&step), "{step} panics");
+        }
+    }
+
+    impl ActivityGuard for Panicking {
+        fn arm(&mut self) -> flui_driver::Result<()> {
+            Ok(())
+        }
+
+        fn foreign_input(&mut self) -> Option<ForeignInput> {
+            None
+        }
+
+        fn disarm(&mut self) {
+            self.step("disarm");
+        }
+    }
+
+    impl Lane for Panicking {
+        fn name(&self) -> &'static str {
+            "panicking"
+        }
+
+        fn capabilities(&self) -> LaneCapabilities {
+            LaneCapabilities::new(Vec::new(), true, Isolation::Xvfb, PositionFidelity::Exact)
+        }
+
+        fn guard(&mut self) -> Option<&mut dyn ActivityGuard> {
+            Some(self)
+        }
+
+        fn send(&mut self, _event: &OsEvent) -> flui_driver::Result<()> {
+            self.step("send");
+            Ok(())
+        }
+
+        fn release_all(&mut self) -> flui_driver::Result<()> {
+            self.step("release");
+            Ok(())
+        }
+    }
+
+    // A release that panicked is tried once more.
+    let rows: [(&[&str], &str, &[&str]); 5] = [
+        (&["send"], "send panics", &["send", "disarm", "release"]),
+        (&["disarm"], "disarm panics", &["send", "disarm", "release"]),
+        (
+            &["send", "disarm"],
+            "send panics",
+            &["send", "disarm", "release"],
+        ),
+        (
+            &["release"],
+            "release panics",
+            &["send", "disarm", "release", "release"],
+        ),
+        (
+            &["send", "disarm", "release"],
+            "send panics",
+            &["send", "disarm", "release", "release"],
+        ),
+    ];
+    for (at, first, steps) in rows {
+        let mut lane = Panicking {
+            at,
+            steps: Vec::new(),
+        };
+        let key = [OsEvent::KeyDown("a".to_owned())];
+        let panicked = flui_foundation::panic::catch(|| lane::send_guarded(&mut lane, &key))
+            .expect_err("the panic goes on");
+        assert_eq!(panicked.text(), Some(first), "{at:?}");
+        assert_eq!(lane.steps, steps, "{at:?}");
+    }
+}
+
+/// A pause is waited out by the run, whole, unless a person uses the desktop in the middle of it.
+#[test]
+fn a_pause_is_waited_out_unless_a_person_comes() {
+    /// Sees a person at the look it is told to.
+    struct Watching {
+        looks: usize,
+        person_at: Option<usize>,
+    }
+
+    impl ActivityGuard for Watching {
+        fn arm(&mut self) -> flui_driver::Result<()> {
+            Ok(())
+        }
+
+        fn foreign_input(&mut self) -> Option<ForeignInput> {
+            self.looks += 1;
+            (self.person_at == Some(self.looks)).then(|| ForeignInput::new("a mouse move"))
+        }
+
+        fn disarm(&mut self) {}
+    }
+
+    impl Lane for Watching {
+        fn name(&self) -> &'static str {
+            "watching"
+        }
+
+        fn capabilities(&self) -> LaneCapabilities {
+            LaneCapabilities::new(Vec::new(), true, Isolation::Shared, PositionFidelity::Exact)
+        }
+
+        fn guard(&mut self) -> Option<&mut dyn ActivityGuard> {
+            Some(self)
+        }
+
+        fn send(&mut self, event: &OsEvent) -> flui_driver::Result<()> {
+            panic!("a pause is not the lane's to wait out: {event:?}");
+        }
+
+        fn release_all(&mut self) -> flui_driver::Result<()> {
+            Ok(())
+        }
+    }
+
+    let run = |person_at, pause| {
+        let mut lane = Watching {
+            looks: 0,
+            person_at,
+        };
+        let started = Instant::now();
+        let ran = lane::send_guarded(&mut lane, &[OsEvent::Pause(pause)]);
+        (ran, started.elapsed())
+    };
+    let pause = Duration::from_millis(120);
+    let (ran, took) = run(None, pause);
+    ran.expect("nobody came");
+    assert!(took >= pause, "waited out: {took:?}");
+    let (ran, took) = run(Some(4), Duration::from_mins(10));
+    assert!(
+        matches!(ran, Err(Error::InterruptedByUser { .. })),
+        "{ran:?}"
+    );
+    assert!(
+        took < Duration::from_mins(1),
+        "ended by the person: {took:?}"
+    );
 }
 
 /// Whatever ends a run once an input of it reached the device says how many events went out, on
@@ -1006,11 +1166,11 @@ fn a_run_ended_after_an_event_went_out_says_how_many_on_every_lane() {
         .expect_err("the OS hangs");
     assert!(matches!(refused, Error::Timeout { .. }), "{refused:?}");
     assert_eq!(log.sent(), Vec::<OsEvent>::new());
-    // Only pauses went out before the interruption: nothing that acts was sent.
-    let pause = || OsEvent::Pause(Duration::from_millis(1));
+    // Only a move went out before the interruption: nothing that acts was sent.
+    let moved = tap[0].clone();
     let (lane, _log) = ScriptedLane::new(Isolation::Shared);
     let mut lane = lane.foreign_input_after(1, "a key");
-    let refused = lane::send_guarded(&mut lane, &[pause(), pause()]).expect_err("interrupted");
+    let refused = lane::send_guarded(&mut lane, &[moved.clone(), moved]).expect_err("interrupted");
     assert!(
         matches!(refused, Error::InterruptedByUser { .. }),
         "{refused:?}"
