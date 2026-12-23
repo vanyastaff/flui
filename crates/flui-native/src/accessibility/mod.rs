@@ -160,7 +160,8 @@ mod tests {
                     use super::apple::listening::{AdapterSlot, NamedListeners, TreeEnd};
                     // The entry the host calls with what it heard; the
                     // key-value observation and the read of `NSWorkspace`
-                    // that feed it are the parity row's owed run.
+                    // that feed it run only on a Mac, where the parity row
+                    // records their run and the runs it still owes.
                     let end =
                         AdapterSlot::new(NoTree)
                             .heard(shared, NamedListeners::NONE, None, |_| NoTree);

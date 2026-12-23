@@ -683,6 +683,24 @@ mod tests {
         assert_eq!(Adapters::log(&adapters), ["make 1"], "the adapter stayed");
     }
 
+    /// The host's entry reads a new change as the change it is: a client that
+    /// asked before it keeps no tree, as one that asked after a read was put
+    /// off does. Red-check: read a new change for no mark of its own, or
+    /// answer it as a named technology running (the tree stays).
+    #[test]
+    fn the_hosts_entry_ends_the_tree_for_a_new_change() {
+        let adapters = Adapters::new();
+        let (shared, slot, heard) = bridge(&adapters);
+        ask(&shared);
+        ask(&shared);
+        let end = slot.heard(&shared, NamedListeners::NONE, None, |_| {
+            Adapters::make(&adapters)
+        });
+        assert_eq!(end, TreeEnd::Ended);
+        assert!(!shared.is_active(), "the tree ended");
+        assert_eq!(heard.lock().last(), Some(&false), "the root was told");
+    }
+
     /// Only a busy bridge reads who listens again, after `BUSY_RETRY` and for
     /// the change it read: the other answers stand until the next change.
     /// Red-check: never ask again (a change told inside an activation is

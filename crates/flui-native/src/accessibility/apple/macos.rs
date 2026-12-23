@@ -151,8 +151,8 @@ impl MacosAccessibility {
 }
 
 /// Drop `adapter`, which AppKit's activation is inside, once that call
-/// returned: offered on a later turn of the owner lane, and again after
-/// [`BUSY_RETRY`] while an activation still runs there, a nested run loop's
+/// returned: offered after [`BUSY_RETRY`] on the owner lane, and again after
+/// each further [`BUSY_RETRY`] while an activation still runs there, a nested run loop's
 /// included (`listening::drop_unless_inside`). A loop that stops first, as
 /// the last window's close stops it, lets the offer lapse: the adapter and
 /// the view it retains are then released with the process.

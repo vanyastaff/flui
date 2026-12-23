@@ -366,9 +366,10 @@ impl BridgeShared {
     /// whose listener committed part of an activation before it panicked
     /// (the bridge then reads inactive) still holds that part, and only a
     /// `false` takes it back. The root's listener takes a repeated `false` as
-    /// it took the first. A `false` whose listener panics leaves the bridge as
-    /// the end found it, what it held included, so the next end tells the
-    /// root again.
+    /// it took the first. A `false` whose listener panics puts back the
+    /// attachment and what the bridge held, so the next end tells the root
+    /// again; a kept answer stays dropped, and the root's next `true` publishes
+    /// a whole tree again.
     #[cfg(any(
         windows,
         target_os = "macos",
@@ -1013,8 +1014,8 @@ mod activation_tests {
     /// An end whose `false` the root did not take in leaves the bridge as the
     /// end found it, after a half-taken activation as after an attached one,
     /// so the next end tells the root again. Red-check: put back only the
-    /// attachment (after the half-taken activation the bridge reads as holding
-    /// no tree, and no end tells the root again).
+    /// attachment (what the bridge held is lost in both orders, and after the
+    /// half-taken activation no end tells the root again).
     #[test]
     fn an_end_the_root_did_not_take_in_is_told_again() {
         use std::sync::atomic::AtomicBool;
@@ -1034,6 +1035,7 @@ mod activation_tests {
             let _ = Activation(Arc::clone(&shared)).request_initial_tree();
             assert_eq!(shared.is_active(), !half_taken, "half-taken {half_taken}");
 
+            let held = shared.holding.lock().held;
             refuses.store(true, Ordering::SeqCst);
             let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 shared.deactivate();
@@ -1041,6 +1043,11 @@ mod activation_tests {
             assert!(
                 unwound.is_err(),
                 "half-taken {half_taken}: the end panicked"
+            );
+            assert_eq!(
+                shared.holding.lock().held,
+                held,
+                "half-taken {half_taken}: what the bridge held is back"
             );
             assert!(
                 shared.may_hold_a_tree(),
