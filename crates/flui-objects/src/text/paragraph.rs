@@ -583,9 +583,9 @@ impl RenderParagraph {
     ///
     /// A change to the span runs or the semantics text adds
     /// [`RenderUpdateImpact::SEMANTICS`](flui_rendering::RenderUpdateImpact::SEMANTICS)
-    /// to any of them, and a change to the links or to where they stand adds
-    /// `LAYOUT` while a [`ShownLinksListener`] is set, since layout is what
-    /// tells it which of them have glyphs.
+    /// to any of them, and a change to the span runs or to what a link links
+    /// to adds `LAYOUT` while a [`ShownLinksListener`] is set, since layout is
+    /// what tells it which links have glyphs.
     pub fn set_text(&mut self, text: impl Into<InlineSpan>) -> flui_rendering::RenderUpdateImpact {
         let text = text.into();
         let runs = SpanRuns::of(&text);

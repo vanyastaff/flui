@@ -39,9 +39,9 @@ pub(crate) struct DependentRecord {
 /// `sink` that it depends on the fields in `mask`. `None` when nothing above publishes the type,
 /// which is recorded as a miss, so a later mount reschedules the reader.
 ///
-/// The read is recorded before the value is returned. So a `build` or a lifecycle hook of a kept
-/// state that panics over the value stays registered as a dependent, and a later change recovers
-/// it; what a state that was never made read goes with it.
+/// The read is recorded before the value is returned, so it stands also when the caller panics
+/// over the value. Which reads of a build that did not finish are kept is the drain's to decide
+/// (`BuildOwner::run_build_half`).
 pub(crate) fn read_inherited<'t>(
     tree: &'t ElementTree,
     reader: ElementId,

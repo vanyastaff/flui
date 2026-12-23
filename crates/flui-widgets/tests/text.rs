@@ -1488,11 +1488,12 @@ pub(crate) fn select_opens_a_link_and_space_activates_nothing_around_it() {
 /// A link that `max_lines` cut is no Tab stop: it shows nothing to focus,
 /// ring or announce. The link the line keeps still is one.
 ///
-/// It stays none when it links elsewhere, which moves no glyph and so makes
-/// the paragraph report nothing new.
+/// It stays none when it links elsewhere: no glyph moves, but the paragraph
+/// is laid out for its new links and reports them.
 ///
 /// Red-check: leave every link focusable (Tab stops on the cut link and
-/// Enter opens it), or forget the paragraph's report when the links change.
+/// Enter opens it), or ask for no layout when only the links change (the
+/// link that replaced the cut one is a stop).
 pub(crate) fn a_link_the_layout_cut_takes_no_focus() {
     use flui_painting::typography::TextSpan;
     use flui_view::ViewExt;
@@ -1551,8 +1552,8 @@ pub(crate) fn a_link_the_layout_cut_takes_no_focus() {
 /// a stop, and one that is cut stops being one.
 ///
 /// Red-check: keep the paragraph's report by a link's place in the text (the
-/// focus leaves the link behind the new one), or let the paragraph report
-/// only when the flags differ from the last ones.
+/// focus leaves the link behind the new one), or ask for no layout when only
+/// the links change (the cut words that became a link are a stop).
 pub(crate) fn a_link_is_a_stop_while_the_layout_shows_it() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::SizedBox;
