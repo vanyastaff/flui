@@ -19,7 +19,7 @@ use crate::{
 
 use super::{
     DEPTH_FORMAT, IsolatedSurface, PreparedScene3d, SHADOW_MAP_SIZE, SpatialViewport,
-    WBOIT_ACCUM_FORMAT, WBOIT_REVEAL_FORMAT,
+    WBOIT_ACCUM_FORMAT, WBOIT_CLEAR, WBOIT_WEIGHT_FORMAT,
     batches::BatchKey,
     bindings::{GroupLayouts, MaterialBinding},
     frame_data::FrameData,
@@ -262,8 +262,8 @@ impl GpuReplay {
                 };
                 let accum = graph
                     .create_transient("Scene3d WBOIT Accum", wboit_desc(WBOIT_ACCUM_FORMAT, 1));
-                let reveal = graph
-                    .create_transient("Scene3d WBOIT Reveal", wboit_desc(WBOIT_REVEAL_FORMAT, 1));
+                let weight = graph
+                    .create_transient("Scene3d WBOIT Weight", wboit_desc(WBOIT_WEIGHT_FORMAT, 1));
                 let msaa_targets = (samples == 4).then(|| {
                     (
                         graph.create_transient(
@@ -271,37 +271,36 @@ impl GpuReplay {
                             wboit_desc(WBOIT_ACCUM_FORMAT, 4),
                         ),
                         graph.create_transient(
-                            "Scene3d WBOIT Reveal 4x",
-                            wboit_desc(WBOIT_REVEAL_FORMAT, 4),
+                            "Scene3d WBOIT Weight 4x",
+                            wboit_desc(WBOIT_WEIGHT_FORMAT, 4),
                         ),
                     )
                 });
-                accum_pass_id = Some(graph.add_pass(
-                    "Scene3d WBOIT Accum Pass",
-                    PassKind::Render3d,
-                    |b| {
-                        for &gid in &live_graph_ids {
-                            b.read(gid);
-                        }
-                        if let Some(sid) = shadow_id {
-                            b.read(sid);
-                        }
-                        if let Some((accum_msaa, reveal_msaa)) = msaa_targets {
-                            b.write_msaa_color(accum_msaa, accum, Some(wgpu::Color::TRANSPARENT));
-                            b.write_msaa_color(reveal_msaa, reveal, Some(wgpu::Color::WHITE));
-                        } else {
-                            b.write_color(accum, Some(wgpu::Color::TRANSPARENT));
-                            b.write_color(reveal, Some(wgpu::Color::WHITE));
-                        }
-                        // The opaque batches' depth, tested and not written.
-                        b.write_depth(depth_id, None);
-                    },
-                ));
+                accum_pass_id =
+                    Some(
+                        graph.add_pass("Scene3d WBOIT Accum Pass", PassKind::Render3d, |b| {
+                            for &gid in &live_graph_ids {
+                                b.read(gid);
+                            }
+                            if let Some(sid) = shadow_id {
+                                b.read(sid);
+                            }
+                            if let Some((accum_msaa, weight_msaa)) = msaa_targets {
+                                b.write_msaa_color(accum_msaa, accum, Some(WBOIT_CLEAR));
+                                b.write_msaa_color(weight_msaa, weight, Some(WBOIT_CLEAR));
+                            } else {
+                                b.write_color(accum, Some(WBOIT_CLEAR));
+                                b.write_color(weight, Some(WBOIT_CLEAR));
+                            }
+                            // The opaque batches' depth, tested and not written.
+                            b.write_depth(depth_id, None);
+                        }),
+                    );
                 resolve_pass_id =
                     Some(
                         graph.add_pass("Scene3d WBOIT Resolve Pass", PassKind::Composite, |b| {
                             b.read(accum);
-                            b.read(reveal);
+                            b.read(weight);
                             b.write_color(out_tex, None);
                         }),
                     );
@@ -636,10 +635,10 @@ impl GpuReplay {
                     1,
                     true,
                 );
-                let reveal = attachment(
-                    &mut s3d.wboit_reveal,
-                    "FLUI WBOIT Reveal Attachment",
-                    WBOIT_REVEAL_FORMAT,
+                let weight = attachment(
+                    &mut s3d.wboit_weight,
+                    "FLUI WBOIT Weight Attachment",
+                    WBOIT_WEIGHT_FORMAT,
                     1,
                     true,
                 );
@@ -653,9 +652,9 @@ impl GpuReplay {
                             false,
                         ),
                         attachment(
-                            &mut s3d.wboit_reveal_msaa,
-                            "FLUI WBOIT Reveal 4x Attachment",
-                            WBOIT_REVEAL_FORMAT,
+                            &mut s3d.wboit_weight_msaa,
+                            "FLUI WBOIT Weight 4x Attachment",
+                            WBOIT_WEIGHT_FORMAT,
                             4,
                             false,
                         ),
@@ -672,10 +671,10 @@ impl GpuReplay {
                 };
                 let group = s3d
                     .bind_groups
-                    .wboit_resolve(device, &layouts, &accum, &reveal);
+                    .wboit_resolve(device, &layouts, &accum, &weight);
                 WboitViews {
                     accum,
-                    reveal,
+                    weight,
                     msaa,
                     group,
                 }
@@ -760,9 +759,9 @@ impl GpuReplay {
                             views.msaa.as_ref().map(|(accum, _)| accum),
                             color_ops(0),
                         ),
-                        reveal: target(
-                            &views.reveal,
-                            views.msaa.as_ref().map(|(_, reveal)| reveal),
+                        weight: target(
+                            &views.weight,
+                            views.msaa.as_ref().map(|(_, weight)| weight),
                             color_ops(1),
                         ),
                         depth: DepthTarget {
@@ -819,7 +818,7 @@ impl GpuReplay {
 /// resolve into them in a multisampled scene, and the resolve group.
 struct WboitViews {
     accum: wgpu::TextureView,
-    reveal: wgpu::TextureView,
+    weight: wgpu::TextureView,
     msaa: Option<(wgpu::TextureView, wgpu::TextureView)>,
     group: wgpu::BindGroup,
 }

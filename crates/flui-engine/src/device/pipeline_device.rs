@@ -101,11 +101,20 @@ impl<'a> PipelineDevice<'a> {
     /// pipeline cache, and counts it when a frame asked for it.
     ///
     /// The cache is this seam's to name: a descriptor leaves its `cache`
-    /// field `None`, and what it holds there is replaced.
+    /// field `None`, and what it holds there is replaced. Its targets blend
+    /// alike and write the same channels, on every backend: GLES 3.0 and
+    /// WebGL2 have one blend state for all of a pass's targets
+    /// (`DownlevelFlags::INDEPENDENT_BLEND`), and a device that has more would
+    /// hide the pipeline they refuse. A debug build holds it.
     pub(crate) fn create_render_pipeline(
         self,
         descriptor: &wgpu::RenderPipelineDescriptor<'_>,
     ) -> wgpu::RenderPipeline {
+        debug_assert!(
+            targets_blend_alike(descriptor),
+            "BUG: the targets of {:?} blend apart, which GLES 3.0 and WebGL2 refuse",
+            descriptor.label,
+        );
         let descriptor = wgpu::RenderPipelineDescriptor {
             cache: self.source.cache.as_ref(),
             ..descriptor.clone()
@@ -122,5 +131,80 @@ impl<'a> PipelineDevice<'a> {
             demanded.set(demanded.get().saturating_add(1));
         }
         pipeline
+    }
+}
+
+/// Whether every target of `descriptor` has the first one's blend state and
+/// write mask.
+fn targets_blend_alike(descriptor: &wgpu::RenderPipelineDescriptor<'_>) -> bool {
+    let mut targets = descriptor
+        .fragment
+        .iter()
+        .flat_map(|fragment| fragment.targets.iter().flatten())
+        .map(|target| (target.blend, target.write_mask));
+    let first = targets.next();
+    targets.all(|target| Some(target) == first)
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::PipelineSource;
+
+    /// Builds a pipeline over two targets that blend by `blends`.
+    fn build_over_two_targets(blends: [wgpu::BlendState; 2]) {
+        let (device, _queue) = crate::tests::support::noop_device_and_queue();
+        let source = PipelineSource::default();
+        let gpu = source.ahead(&device);
+        let module = gpu.shader_module(
+            "two targets",
+            "struct Out { @location(0) a: vec4<f32>, @location(1) b: vec4<f32> }
+                @vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }
+                @fragment fn fs() -> Out { return Out(vec4<f32>(1.0), vec4<f32>(1.0)); }",
+        );
+        let targets = blends.map(|blend| {
+            Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                blend: Some(blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            })
+        });
+        let _pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("two targets"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                targets: &targets,
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+    }
+
+    #[test]
+    fn a_pipeline_whose_targets_blend_alike_is_built() {
+        build_over_two_targets([wgpu::BlendState::REPLACE; 2]);
+    }
+
+    /// The device here accepts targets that blend apart, as every desktop one
+    /// does, so without the seam's check such a pipeline fails on GLES 3.0
+    /// and WebGL2 alone.
+    #[test]
+    #[should_panic(expected = "blend apart")]
+    fn a_pipeline_whose_targets_blend_apart_is_refused_on_every_device() {
+        build_over_two_targets([
+            wgpu::BlendState::REPLACE,
+            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+        ]);
     }
 }

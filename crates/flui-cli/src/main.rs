@@ -232,8 +232,8 @@ enum Commands {
         #[arg(long)]
         no_open: bool,
 
-        /// Serve the app to an AI agent (this desktop, an Android device or a
-        /// browser): starts it with a local endpoint and a launch token (a
+        /// Serve the app to an AI agent (this desktop, an Android device, an iOS
+        /// Simulator or a browser): starts it with a local endpoint and a launch token (a
         /// release build with the `driver` feature), then `flui mcp` connects
         /// to it. In a browser, this command starts the browser and carries
         /// the endpoint to the page

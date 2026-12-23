@@ -102,6 +102,13 @@ the same row do not import each other.
 each `<filter>/generated.rs` is the `include!` shim plus `const` layout assertions that fail the
 build when the generated struct drifts from the hand-written one.
 
+One text of each shader serves every backend, so each is written for the narrowest one, GLES 3.0
+and WebGL2: no query of a texture's level count (the instance or the uniform carries it) and uniform
+blocks of whole 16-byte rows (`every_shader_text_is_accepted_by_gles_3_0_and_webgl2`). A pass over
+several targets gives them all one blend state and write mask for the same reason, which
+`PipelineDevice::create_render_pipeline` asserts in a debug build on every backend. The
+second-source texts are apart: only a device with dual-source blending builds them.
+
 ## The frame path
 
 ```text

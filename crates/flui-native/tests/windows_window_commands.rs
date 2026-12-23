@@ -3190,6 +3190,99 @@ fn cursor_clip_of(hwnd: HWND) -> flui_platform::CursorGrab {
     }
 }
 
+/// Over its client area the window shows the cursor it was asked for: one of
+/// the system's, none, and the application's image at its hotspot. The system
+/// asks for it with `WM_SETCURSOR`, and the thread's cursor is the answer.
+fn a_window_shows_the_cursor_it_is_asked_for() {
+    use flui_platform::{Cursor, CursorIcon, CursorImage};
+    use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetCursor, GetIconInfo, HCURSOR, HICON, HTCLIENT, ICONINFO, IDC_ARROW, IDC_IBEAM,
+        LoadCursorW, WM_MOUSEMOVE, WM_SETCURSOR,
+    };
+
+    let platform = platform();
+    let window = open(&platform, options());
+    settle();
+    let hwnd = hwnd_of(&window);
+    let shown = |cursor: Cursor| -> HCURSOR {
+        window.set_cursor(&cursor).expect("a Win32 cursor");
+        let over_client = isize::try_from(HTCLIENT | (WM_MOUSEMOVE << 16)).expect("a message word");
+        // SAFETY: integer message data for this thread's own window, sent as
+        // the system sends it for a mouse move over the client area.
+        let answered = unsafe {
+            SendMessageW(
+                hwnd,
+                WM_SETCURSOR,
+                Some(WPARAM(hwnd.0 as usize)),
+                Some(LPARAM(over_client)),
+            )
+        };
+        assert_eq!(answered, LRESULT(1), "the window sets its own cursor");
+        // SAFETY: a plain query of this thread's cursor.
+        unsafe { GetCursor() }
+    };
+    // SAFETY: a system cursor by its ordinal, which the system owns.
+    let system = |ordinal| unsafe { LoadCursorW(None, ordinal) }.expect("a system cursor");
+    assert_eq!(shown(CursorIcon::Text.into()), system(IDC_IBEAM));
+    assert!(shown(Cursor::Hidden).is_invalid(), "no cursor is shown");
+
+    let image = CursorImage::try_new(8, 4, (6, 2), [255_u8; 8 * 4 * 4]).expect("its pixels");
+    let made = shown(Cursor::Image(image));
+    assert!(!made.is_invalid());
+    let mut info = ICONINFO::default();
+    // SAFETY: the live cursor the window shows, and a stack local
+    // out-parameter for the call.
+    unsafe { GetIconInfo(HICON(made.0), &raw mut info) }.expect("the cursor's shape");
+    for bitmap in [info.hbmMask, info.hbmColor] {
+        // SAFETY: `GetIconInfo` made these bitmaps for the caller to delete,
+        // and nothing else holds them; a null one is refused.
+        let _ = unsafe { DeleteObject(HGDIOBJ(bitmap.0)) };
+    }
+    assert!(!info.fIcon.as_bool(), "a cursor, which has a hotspot");
+    assert_eq!((info.xHotspot, info.yHotspot), (6, 2));
+    assert_eq!(shown(CursorIcon::Default.into()), system(IDC_ARROW));
+}
+
+/// A keyboard layout switched under the focused window is heard by the
+/// platform's callback, and is the one the platform names from then on.
+fn a_switched_keyboard_layout_is_heard_and_named() {
+    use flui_native::testing::keyboard_layout;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        ACTIVATE_KEYBOARD_LAYOUT_FLAGS, ActivateKeyboardLayout, GetKeyboardLayout, KLF_ACTIVATE,
+        LoadKeyboardLayoutW,
+    };
+
+    let platform = platform();
+    let window = open(&platform, options());
+    settle();
+    let hwnd = hwnd_of(&window);
+    let _ = take_foreground(hwnd);
+    // SAFETY: this thread's window.
+    let _ = unsafe { SetFocus(Some(hwnd)) };
+    settle();
+    let heard = Rc::new(Cell::new(0));
+    let hearing = Rc::clone(&heard);
+    keyboard_layout::on_change(&platform, Box::new(move || hearing.set(hearing.get() + 1)));
+    // SAFETY: a plain query of this thread's layout.
+    let previous = unsafe { GetKeyboardLayout(0) };
+    let restored = std::mem::DropGuard::new(previous, |previous| {
+        // SAFETY: the layout this thread had, which it never unloaded.
+        let _ = unsafe { ActivateKeyboardLayout(previous, ACTIVATE_KEYBOARD_LAYOUT_FLAGS(0)) };
+    });
+    for (id, name) in [(w!("00000407"), "00000407"), (w!("0000040C"), "0000040C")] {
+        let before = heard.get();
+        // SAFETY: a static NUL-terminated layout id, activated for this thread.
+        unsafe { LoadKeyboardLayoutW(id, KLF_ACTIVATE) }.expect("a layout Windows ships");
+        assert!(
+            pump_until(Duration::from_secs(5), || heard.get() > before),
+            "the switch to {name} is heard"
+        );
+        assert_eq!(keyboard_layout::current(&platform), name);
+    }
+    drop(restored);
+}
+
 /// A focused window holds the pointer as asked, on the desktop's cursor clip
 /// and in its snapshot, follows the client area while confined, and lets it
 /// go with the focus; an unfocused window takes no grab.
@@ -4241,6 +4334,14 @@ fn native_window_commands() {
         (
             "a_live_resize_publishes_inside_its_modal_loop",
             a_live_resize_publishes_inside_its_modal_loop,
+        ),
+        (
+            "a_window_shows_the_cursor_it_is_asked_for",
+            a_window_shows_the_cursor_it_is_asked_for,
+        ),
+        (
+            "a_switched_keyboard_layout_is_heard_and_named",
+            a_switched_keyboard_layout_is_heard_and_named,
         ),
         (
             "a_grab_is_held_while_focused_and_let_go_with_the_focus",
