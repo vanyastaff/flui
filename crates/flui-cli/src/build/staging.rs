@@ -183,7 +183,7 @@ impl ToolRunner {
                 .stdout(File::create(&out)?)
                 .stderr(File::create(&err)?)
                 .spawn()
-                .map_err(|error| not_started(program, &error))?,
+                .map_err(|error| not_started(program, command_line(program, args), error))?,
         );
         let started = Instant::now();
         let status = loop {

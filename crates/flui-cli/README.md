@@ -651,7 +651,7 @@ starts, and `--flatpak` writes `<id>.flatpak`, which `flatpak install` takes. Bo
 executable, its assets, the desktop entry and the icon, so `flui.toml` names `[app] id` and
 `[app] icon`; Flatpak also asks for an id of three labels or more. What is missing, a permission
 `flatpak` does not know and a link or a directory where a package goes are refused before the
-compile. A format that fails leaves the packages of an earlier build as they are.
+compile. A format that cannot be made leaves the packages of an earlier build as they are.
 
 - An AppImage is made by [`appimagetool`](https://github.com/AppImage/appimagetool), which runs the
   host's `file` command and downloads the newest runtime an AppImage starts with;
@@ -806,7 +806,7 @@ flui devices --json | jq -r 'select(.event=="device" and .platform=="ios") | .id
 | 0 | Success (also: a prompt cancelled on purpose) |
 | 1 | Generic failure |
 | 2 | Usage error (unknown flag, conflicting selectors) or an unsupported target |
-| 3 | Environment: a required tool, Rust target, SDK part or environment variable is missing, or `doctor` found errors |
+| 3 | Environment: a required tool, Rust target, Android SDK part or environment variable is missing, or `doctor` found errors |
 | 4 | The project's build, tests, lints or format check failed |
 | 5 | The requested device or emulator does not exist |
 | 6 | Not a FLUI project (wrong directory, or a library crate given to `run`) |

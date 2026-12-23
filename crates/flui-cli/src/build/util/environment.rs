@@ -11,12 +11,22 @@ pub(crate) fn check_command_exists(command: &str) -> BuildResult<PathBuf> {
     })
 }
 
-/// Why `program` did not start with `error`: a host that has not the program
-/// is told that, and not that the build failed.
-pub(crate) fn not_started(program: &str, error: &std::io::Error) -> BuildError {
-    check_command_exists(program)
-        .err()
-        .unwrap_or_else(|| BuildError::Other(format!("failed to run {program}: {error}")))
+/// Why `program`, shown as `command`, gave no exit status but `error`: the
+/// host has not the program, which is no failure of the build, or it has and
+/// the program did not start or answer in time.
+pub(crate) fn not_started(
+    program: impl AsRef<std::ffi::OsStr>,
+    command: impl Into<String>,
+    error: impl std::fmt::Display,
+) -> BuildError {
+    let program = program.as_ref().to_string_lossy();
+    check_command_exists(&program).map_or_else(std::convert::identity, |_| {
+        BuildError::CommandFailed {
+            command: command.into(),
+            exit_code: -1,
+            stderr: error.to_string(),
+        }
+    })
 }
 
 /// Get environment variable with error context
@@ -388,21 +398,17 @@ fn toolchain_description(dir: &Path) -> String {
 ///
 /// # Errors
 ///
-/// [`BuildError::CommandFailed`] when `rustc` cannot be started or does not
-/// answer in time.
+/// `rustc` is not there, cannot be started or does not answer in time
+/// ([`not_started`]).
 fn rustc_answer(dir: &Path, args: &[&str]) -> BuildResult<Option<String>> {
     let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let output = crate::proc::output_with_timeout(
-        std::process::Command::new(rustc)
+        std::process::Command::new(&rustc)
             .args(args)
             .current_dir(dir),
         crate::proc::PROBE_TIMEOUT,
     )
-    .map_err(|error| BuildError::CommandFailed {
-        command: format!("rustc {}", args.join(" ")),
-        exit_code: -1,
-        stderr: error.to_string(),
-    })?;
+    .map_err(|error| not_started(&rustc, format!("rustc {}", args.join(" ")), error))?;
     Ok(output
         .status
         .success()
@@ -434,8 +440,30 @@ pub(crate) fn rust_host_triple(dir: &Path) -> BuildResult<String> {
 mod tests {
     use super::{
         BuildStd, TargetSupport, absolute_in, build_std_configured, newest_version_dir,
-        unstable_features_allowed,
+        not_started, unstable_features_allowed,
     };
+    use crate::build::error::BuildError;
+
+    /// A program the host has not is named as missing; one it has that did not
+    /// start keeps what the system said of it.
+    #[test]
+    fn a_missing_program_is_told_from_one_that_does_not_start() {
+        let missing = not_started("no-such-program", "no-such-program --go", "os error 2");
+        assert!(
+            matches!(&missing, BuildError::ToolNotFound { tool, .. } if tool == "no-such-program"),
+            "{missing:?}"
+        );
+        let present = std::env::current_exe().expect("this test");
+        let stopped = not_started(&present, "this --go", "text file busy");
+        assert!(
+            matches!(
+                &stopped,
+                BuildError::CommandFailed { command, stderr, .. }
+                    if command == "this --go" && stderr == "text file busy"
+            ),
+            "{stopped:?}"
+        );
+    }
 
     /// A target is buildable when its libraries are installed, or when cargo
     /// builds `std` from the toolchain's sources; a `build-std` configuration

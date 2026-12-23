@@ -329,7 +329,7 @@ impl Plan {
     }
 
     /// Make each package of the executable at `built`, then publish them: a
-    /// format that fails leaves the earlier packages of them all.
+    /// format that cannot be made leaves the earlier packages of them all.
     ///
     /// # Errors
     ///

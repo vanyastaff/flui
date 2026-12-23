@@ -1368,10 +1368,7 @@ fn build_macos_universal(
     let status = std::process::Command::new("lipo")
         .args(&args)
         .status()
-        .map_err(|e| crate::error::CliError::BuildFailed {
-            platform: "macos".to_string(),
-            details: format!("failed to run lipo: {e}"),
-        })?;
+        .map_err(|error| crate::build::util::not_started("lipo", "lipo -create", error))?;
     if !status.success() {
         return Err(crate::error::CliError::BuildFailed {
             platform: "macos".to_string(),

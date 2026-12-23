@@ -309,7 +309,7 @@ impl CliError {
     /// | 0 | success (also: the user cancelled a prompt on purpose) |
     /// | 1 | generic failure |
     /// | 2 | usage error (clap, or a selector conflict) or an unsupported target |
-    /// | 3 | environment: a required tool, Rust target, SDK part or variable is missing, or `doctor` found errors |
+    /// | 3 | environment: a required tool, Rust target, Android SDK part or environment variable is missing, or `doctor` found errors |
     /// | 4 | the project's build, tests, lints or format check failed |
     /// | 5 | the requested device / emulator does not exist |
     /// | 6 | not a FLUI project (run from the wrong directory) |

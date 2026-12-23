@@ -85,6 +85,19 @@ fn command_error(command: &str, error: impl std::fmt::Display) -> BuildError {
     }
 }
 
+/// Why a [`cargo_metadata::MetadataCommand`] failed, which runs the `cargo`
+/// that `CARGO` names or the one on `PATH`.
+pub(crate) fn metadata_failed(error: cargo_metadata::Error) -> BuildError {
+    const COMMAND: &str = "cargo metadata";
+    match error {
+        cargo_metadata::Error::Io(error) => {
+            let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+            not_started(cargo, COMMAND, error)
+        }
+        error => command_error(COMMAND, error),
+    }
+}
+
 /// What `cargo metadata` says about the project at `dir`.
 pub(crate) struct CargoProject {
     /// The directory cargo builds the project into: whichever of
@@ -115,10 +128,7 @@ pub(crate) fn cargo_project(dir: &Path) -> BuildResult<CargoProject> {
         .current_dir(dir)
         .no_deps()
         .exec()
-        .map_err(|error| match error {
-            cargo_metadata::Error::Io(error) => not_started("cargo", &error),
-            error => command_error("cargo metadata", error),
-        })?;
+        .map_err(metadata_failed)?;
     let here = std::fs::canonicalize(dir).ok();
     let package = metadata.packages.iter().find(|package| {
         here.is_some()
@@ -177,7 +187,7 @@ async fn cargo_output(dir: &Path, args: &[&str]) -> BuildResult<Vec<u8>> {
         .kill_on_drop(true)
         .output()
         .await
-        .map_err(|error| not_started("cargo", &error))?;
+        .map_err(|error| not_started("cargo", format!("cargo {}", args.join(" ")), error))?;
     if !output.status.success() {
         return Err(BuildError::CommandFailed {
             command: format!("cargo {}", args.join(" ")),
@@ -469,7 +479,7 @@ pub(crate) async fn build_artifact(
         .stderr(Stdio::inherit())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|error| not_started("cargo", &error))?;
+        .map_err(|error| not_started("cargo", "cargo build", error))?;
     finish_child(&mut child, target).await
 }
 

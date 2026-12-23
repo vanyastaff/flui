@@ -2712,10 +2712,7 @@ pub(crate) fn execute_scene(
         "The app loads the plugin only if it installs `flui_hot_reload::ScenePluginHook`          with `AppConfig::dev_reload`",
     )?;
 
-    let builder = AndroidBuilder::new(&workspace_root).map_err(|e| CliError::BuildFailed {
-        platform: "android".to_string(),
-        details: e.to_string(),
-    })?;
+    let builder = AndroidBuilder::new(&workspace_root)?;
 
     let lib_name = "libflui_scene.so";
 
@@ -2724,12 +2721,8 @@ pub(crate) fn execute_scene(
     let start = Instant::now();
 
     let rt = tokio::runtime::Runtime::new()?;
-    let so_path = rt
-        .block_on(builder.build_scene_plugin(target, scene_crate, api_level, release))
-        .map_err(|e| CliError::BuildFailed {
-            platform: "android".to_string(),
-            details: e.to_string(),
-        })?;
+    let so_path =
+        rt.block_on(builder.build_scene_plugin(target, scene_crate, api_level, release))?;
 
     ui::success(format!(
         "Built in {:.2}s: {}",
@@ -2738,11 +2731,7 @@ pub(crate) fn execute_scene(
     ))?;
 
     ui::step(format!("Pushing to {}...", device.name))?;
-    rt.block_on(builder.push_scene_plugin(&adb, &device.serial, &so_path, &package, lib_name))
-        .map_err(|e| CliError::BuildFailed {
-            platform: "android".to_string(),
-            details: e.to_string(),
-        })?;
+    rt.block_on(builder.push_scene_plugin(&adb, &device.serial, &so_path, &package, lib_name))?;
     ui::success("Plugin pushed to device")?;
 
     // Watch scene crate src/ for changes

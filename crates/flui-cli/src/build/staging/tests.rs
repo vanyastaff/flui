@@ -280,6 +280,11 @@ fn the_tool_runner_answers_fails_and_stops() {
         }
         other => panic!("not CommandFailed: {other:?}"),
     }
+    let missing = runner.run("no-such-program", &[]).expect_err("no program");
+    assert!(
+        matches!(missing, BuildError::ToolNotFound { .. }),
+        "{missing:?}"
+    );
 
     runner.deadline = Duration::from_millis(200);
     let started = Instant::now();

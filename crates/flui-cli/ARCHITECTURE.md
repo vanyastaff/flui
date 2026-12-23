@@ -896,10 +896,11 @@ needs a terminal, 130 interrupted). Scripts branch on the code; the text is for
 people.
 
 A context a command adds keeps the code of what it wraps. A `BuildError` is 3
-when the machine lacks what the build needs
-(`BuildError::is_of_the_environment`) and 4 otherwise, so no command sorts
-build errors by itself (`a_build_exits_by_whose_fault_it_is`,
-`a_build_without_cargo_is_the_environments_failure`).
+when the machine lacks what the build needs, which
+`BuildError::is_of_the_environment` alone lists, and 4 otherwise. A program the
+host has not is told from one that failed where it is started
+(`util::environment::not_started`; `a_build_exits_by_whose_fault_it_is`,
+`a_build_without_a_toolchain_is_the_environments_failure`).
 
 ### External tools run with a deadline
 
