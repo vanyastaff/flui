@@ -6,10 +6,10 @@
 //! protocol closes (a word of a vocabulary, a handle) is kept. One it leaves open is replaced under
 //! [`TEXT_FIELDS`], however deep, and under [`KEY_FIELDS`] when the key may have typed a character;
 //! the protocol's schema test holds every open field to one side, so a new one that carries text
-//! fails it until it joins a list. A number an inspected node reports is replaced too: a caret's
-//! offset says how long the text beside it is, and a view's number is what the app shows. What the
-//! protocol does not describe (a field another version's app sent, a caller's mistake) is replaced
-//! with the name it stood under, since nothing says what it is. A command's [`TextMatch`]
+//! fails it until it joins a list. The numbers in an inspected node's fields are replaced too: a
+//! caret's offset says how long the text beside it is, and a view's number is what the app shows.
+//! What the protocol does not describe (a field another version's app sent, a caller's mistake) is
+//! replaced with the name it stood under, since nothing says what it is. A command's [`TextMatch`]
 //! (where the schema has one) is the caller's own selector or expectation, as written in the
 //! test, and is kept, so a replay re-resolves it.
 //!
@@ -209,13 +209,22 @@ fn each_known_field(
     }
 }
 
-/// Whether `value` is a number an inspected node reports: `{"type": "uint", "value": 8}`.
-fn is_inspected_number(value: &Map<String, Value>) -> bool {
-    value
-        .get("type")
-        .and_then(Value::as_str)
-        .is_some_and(|kind| ["int", "uint", "float"].contains(&kind))
-        && value.get("value").is_some_and(Value::is_number)
+/// What a field of an inspected node holds, `{"type": "duration", "value": {"nanos": 8}}`: no
+/// other object of the protocol has both names.
+fn inspected_value(fields: &mut Map<String, Value>) -> Option<&mut Value> {
+    fields
+        .contains_key("type")
+        .then(|| fields.get_mut("value"))?
+}
+
+/// Replace every number in `value`.
+fn redact_numbers(value: &mut Value) {
+    match value {
+        Value::Object(fields) => fields.values_mut().for_each(redact_numbers),
+        Value::Array(items) => items.iter_mut().for_each(redact_numbers),
+        Value::Number(_) => *value = mark(),
+        Value::Null | Value::Bool(_) | Value::String(_) => {}
+    }
 }
 
 /// What the field a value stands under says of its strings.
@@ -251,14 +260,12 @@ impl Walk {
         }
         match value {
             Value::Object(fields) => {
-                if self.selectors && fields.contains_key("text") {
-                    // A composition's caret counts the characters of the text it stands in.
-                    fields.remove("cursor");
-                }
-                if is_inspected_number(fields) {
+                // The wire's one `cursor` is a composition's, which counts the characters of its text.
+                fields.remove("cursor");
+                if let Some(inspected) = inspected_value(fields) {
                     // A caret's offset or a length says how long the text beside it is, and a
                     // view's number is what the app shows.
-                    fields.insert("value".to_owned(), mark());
+                    redact_numbers(inspected);
                 }
                 let selector = self.selectors && place.is_some_and(Place::is_text_match);
                 each_known_field(fields, place, |name, child, place| {

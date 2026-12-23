@@ -1029,6 +1029,10 @@ fn a_generated_tests_name_is_one_a_function_can_have() {
     for name in ["_1", "tap_1", "union", "Fn"] {
         let test = trace::codegen(&trace, &CodegenOptions::new(name, "x")).expect(name);
         assert!(test.contains(&format!("fn {name}() ->")), "{test}");
+        assert!(
+            test.contains("use flui_driver::Driver;\n"),
+            "it launches with no `Launch`: {test}"
+        );
     }
 }
 

@@ -252,7 +252,7 @@ impl<'a> Place<'a> {
     pub(crate) fn string(&self) -> Option<WireString> {
         let mut found = None;
         for schema in &self.schemas {
-            let closed = ["const", "enum", "pattern"]
+            let closed = ["const", "pattern"]
                 .iter()
                 .any(|key| schema.get(*key).is_some());
             let string = match schema.get("type") {

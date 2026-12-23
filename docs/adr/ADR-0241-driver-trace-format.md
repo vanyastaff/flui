@@ -58,12 +58,15 @@ versioned header (ADR-0215 §3).
      only where the schema has one. A command whose parameters its method does not read is refused
      by the app, so nothing says what they hold: every value in it is replaced, and the name of a
      field the method does not have, which can be the text itself.
-   - A number an inspected node reports (`inspect.render_tree`, `inspect.widget_tree`) is
-     replaced: the offset of a password field's caret says how long the password is, and a
-     view's number is what the app shows. Where and how large a node is stays.
+   - The numbers in an inspected node's fields (`inspect.render_tree`, `inspect.widget_tree`,
+     `inspect.layer_tree`) are replaced, whatever they measure: the offset of a password field's
+     caret says how long the password is, and a view's number, colour or duration is what the app
+     shows. Where and how large a node is (its `rect`) stays.
    - A key is named by the character it types, so a key or a chord that may have typed one is
      replaced; a key that types nothing (`Enter`) and a shortcut (`Control+a`) are kept. The caret
-     of a composition counts its characters, so it goes with the text.
+     of a composition counts its characters, so it goes with the text. What stays is that a key was
+     pressed: text typed key by key leaves one mark for each key, which tells its length, where
+     `element.type_text` leaves one mark for the whole.
    - A capture shows the app's text, so it is taken, compared and not kept: the command's result
      carries `withheld`, how many it left out. `keep_captures` keeps the captures alone, for an
      app whose screen shows nothing to withhold while what is typed into it is.
@@ -77,7 +80,8 @@ versioned header (ADR-0215 §3).
      hold no command of the trace started ends the replay, refused at that row: its number may be
      another hold's in the replay. A recording, a subscription or a perf span from before the
      trace changes nothing in the app and is not compared; a key, a button or a clock's rate held
-     since then does, and shows as a divergence.
+     since then does, and shows as a divergence, as does a `perf.start` the app refused because a
+     span from before the trace was running.
    - It compares input positions only when the header's `fidelity.positions` is `exact`, and
      otherwise only order and kinds. A failure is compared by its code or its name, never by its
      message. Events, captures, the environment a recording starts in, and what a recording or a

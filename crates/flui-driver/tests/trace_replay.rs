@@ -227,6 +227,52 @@ fn a_replay_tells_the_drivers_own_failures_apart() {
     );
 }
 
+/// The trace names the failure that ended a run however much of it had gone out by then.
+#[test]
+fn a_trace_names_the_failure_that_ended_a_run_partly_sent() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let runs: [(&str, fn(ScriptedLane) -> ScriptedLane, &str); 3] = [
+        (
+            "after-the-move",
+            |lane| lane.foreign_input_after(1, "a mouse move"),
+            "interrupted_by_user",
+        ),
+        (
+            "after-the-press",
+            |lane| lane.foreign_input_after(2, "a mouse move"),
+            "interrupted_by_user",
+        ),
+        (
+            "at-the-release",
+            |lane| lane.guarded().failing_releases(1),
+            "release_failed",
+        ),
+    ];
+    for (name, ends, failure) in runs {
+        let (lane, _) = ScriptedLane::new(Isolation::Shared);
+        let mut driver = stepper(1)
+            .with_os_input_lock(root.path().join("os-input.lock"))
+            .with_input_policy(InputPolicy::require(InputPath::Os))
+            .with_lane(ends(lane))
+            .expect("the lane starts");
+        let dir = trace_dir(&root, name);
+        let trace = record(&mut driver, &dir, TraceOptions::new(&dir), |driver| {
+            let tapped = driver
+                .main_window()?
+                .locate(Locator::identifier("increment"))
+                .tap();
+            assert!(tapped.is_err(), "{name}: the run ends early");
+            Ok(())
+        });
+        let named: Vec<&str> = trace
+            .steps()
+            .iter()
+            .filter_map(|step| step.result?.error.as_ref()?.failure.as_deref())
+            .collect();
+        assert_eq!(named, [failure], "{name}");
+    }
+}
+
 /// What the target answers is reported as the trace would keep it, where a failure was recorded
 /// as anywhere else.
 #[test]
@@ -255,6 +301,20 @@ fn a_replay_of_a_redacted_trace_reports_no_text() {
         actual.contains("roots") && !actual.contains("Count"),
         "{actual}"
     );
+    // A refusal's message can quote the app too.
+    let dir = trace_dir(&root, "refused");
+    record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
+        driver.main_window()?.read().map(drop)
+    });
+    rewrite(&dir, |row| {
+        if row["command"]["method"] == "window.snapshot" {
+            row["command"]["params"]["window"] = "w99".into();
+        }
+    });
+    let trace = Trace::open(&dir).expect("it reads");
+    let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+    let divergence = report.divergence.expect("there is no such window");
+    assert_eq!(divergence.actual["error"]["message"], REDACTED);
 }
 
 /// The numbers of a window's recordings and subscriptions come from one count, so a stop of one
@@ -273,16 +333,56 @@ fn a_replay_stops_nothing_the_trace_did_not_start() {
         // The window is named inside the trace too, so its handle is paired.
         driver.main_window()?;
         driver.call_value("events.subscribe", subscribe)?;
-        driver.call_value("events.unsubscribe", before).map(drop)
+        driver.call_value("events.unsubscribe", before)?;
+        // What the trace did after the stop is not sent.
+        driver.main_window()?.read().map(drop)
     });
     let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
     let refused = report.refused.as_ref();
     let refused = refused.unwrap_or_else(|| panic!("the stop is refused: {report:?}"));
     assert_eq!(refused.method, "events.unsubscribe");
+    let before = trace
+        .steps()
+        .iter()
+        .filter(|step| step.command.seq < refused.seq)
+        .count();
+    assert_eq!(report.replayed, before as u64, "nothing is sent past it");
+    assert!(
+        refused.reason.contains("no command of the trace started"),
+        "{refused:?}"
+    );
     assert!(
         !report.matched() && report.divergence.is_none(),
         "{report:?}"
     );
+}
+
+/// A stop that failed in the trace names a hold all the same: a number no command of the trace was
+/// answered may be one the replay's own start is, so the stop is refused; one that names none is
+/// sent, and fails again.
+#[test]
+fn a_replay_sends_a_failed_stop_only_where_it_names_no_hold() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let replayed = |name: &str, stop: fn(serde_json::Value) -> serde_json::Value| {
+        let dir = trace_dir(&root, name);
+        let options = TraceOptions::new(&dir).keep_text(true);
+        let trace = record(&mut stepper(1), &dir, options, |driver| {
+            let window = json!(driver.main_window()?.id());
+            let stopped = driver.call_value("events.unsubscribe", stop(window));
+            assert!(stopped.is_err(), "{name}: nothing to stop");
+            Ok(())
+        });
+        trace::replay(&trace, &mut stepper(1)).expect("the replay runs")
+    };
+    let unknown = replayed(
+        "unknown",
+        |window| json!({ "window": window, "subscription": 99 }),
+    );
+    let refused = unknown.refused.as_ref();
+    let refused = refused.unwrap_or_else(|| panic!("the stop is refused: {unknown:?}"));
+    assert_eq!(refused.method, "events.unsubscribe");
+    let nameless = replayed("nameless", |window| json!({ "window": window }));
+    assert!(nameless.matched(), "{nameless:?}");
 }
 
 /// A hold the app keeps past its stop shows in `session.holds`; the trace's own recording, which

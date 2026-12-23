@@ -240,6 +240,7 @@ fn a_number_an_inspected_node_reports_is_redacted() {
                 "roots": [{
                     "id": "r7",
                     "kind": "RenderEditable",
+                    "rect": { "x": 1.0, "y": 2.0, "width": 120.0, "height": 16.0 },
                     "fields": [
                         { "name": "caret_byte_offset",
                           "value": { "type": "uint", "value": 4711 },
@@ -247,9 +248,18 @@ fn a_number_an_inspected_node_reports_is_redacted() {
                         { "name": "lines",
                           "value": { "type": "seq", "value": [{ "type": "float", "value": 4711.5 }] } },
                         { "name": "size",
-                          "value": { "type": "size", "value": { "width": 120.0, "height": 16.0 } } },
+                          "value": { "type": "size", "value": { "width": 4711.0, "height": 16.0 } } },
+                        { "name": "remaining",
+                          "value": { "type": "duration", "value": { "nanos": 4711 } } },
+                        { "name": "transform",
+                          "value": { "type": "matrix", "value": [4711.0, 0.0] } },
                         { "name": "obscured", "value": { "type": "bool", "value": true } },
                     ],
+                }, {
+                    "id": "r8",
+                    "kind": "RenderBox",
+                    // The protocol has no list here.
+                    "rect": [4711, { "hunter2": 4711 }],
                 }],
                 "count": 1,
             })),
@@ -281,12 +291,21 @@ fn a_number_an_inspected_node_reports_is_redacted() {
         [
             &json!({ "type": "uint", "value": REDACTED }),
             &json!({ "type": "seq", "value": [{ "type": "float", "value": REDACTED }] }),
-            &json!({ "type": "size", "value": { "width": 120.0, "height": 16.0 } }),
+            &json!({ "type": "size", "value": { "width": REDACTED, "height": REDACTED } }),
+            &json!({ "type": "duration", "value": { "nanos": REDACTED } }),
+            &json!({ "type": "matrix", "value": [REDACTED, REDACTED] }),
             &json!({ "type": "bool", "value": true }),
         ]
     );
+    assert_eq!(
+        node["rect"],
+        json!({ "x": 1.0, "y": 2.0, "width": 120.0, "height": 16.0 }),
+        "where the node is stays"
+    );
     let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
-    assert!(!rows.contains("4711"), "{rows}");
+    for text in ["4711", "hunter2"] {
+        assert!(!rows.contains(text), "{rows}");
+    }
 }
 
 /// A composition's caret counts the characters before it, and an input method's text is redacted.

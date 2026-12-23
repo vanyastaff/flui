@@ -399,8 +399,8 @@ impl Handles {
         }
     }
 
-    /// The number `recorded`, which a call to `started_by` answered in the trace for `window`, with
-    /// the replay's in its place.
+    /// The numbers that calls to `started_by` answered for `window`, each as the trace holds it beside
+    /// the one the replay's call got.
     fn started(&self, started_by: &str, window: Option<&str>) -> Vec<(u64, u64)> {
         self.holds
             .iter()
