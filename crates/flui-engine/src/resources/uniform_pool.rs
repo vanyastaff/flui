@@ -88,6 +88,39 @@ impl UniformSlice {
     }
 }
 
+/// A uniform block bound through one bind group over the whole ring, at the
+/// dynamic offset of each allocation.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RingBlock {
+    /// A segment's clip table, `array<ClipEntry, 64>`.
+    ClipTable,
+    /// The clip of a tessellated or resident path batch, `ClipUniform`.
+    TessellatedClip,
+    /// The colour a partial frame clears its region to.
+    BackgroundClear,
+}
+
+impl RingBlock {
+    const COUNT: usize = 3;
+
+    /// The bytes the shader reads, which the allocation reserves.
+    const fn size(self) -> u64 {
+        match self {
+            Self::ClipTable => CLIP_TABLE_UNIFORM_BYTES,
+            Self::TessellatedClip => CLIP_UNIFORM_BYTES,
+            Self::BackgroundClear => std::mem::size_of::<[f32; 4]>() as u64,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::ClipTable => "Dynamic Segment Clip Table Bind Group",
+            Self::TessellatedClip => "Dynamic Tessellated Clip Bind Group",
+            Self::BackgroundClear => "Dynamic Background Clear Bind Group",
+        }
+    }
+}
+
 /// Single-buffer 256-byte-aligned uniform ring rewound once per frame.
 ///
 /// Inside a [`begin_batch`](Self::begin_batch) / [`end_batch`](Self::end_batch)
@@ -113,9 +146,7 @@ pub(crate) struct UniformPool {
     retired_rings: Vec<wgpu::Buffer>,
     /// Persistent dynamic-offset bind groups over `ring`, cleared whenever `ring`
     /// is replaced or evicted so no bind group outlives its backing buffer.
-    clip_table_bind_group: Option<wgpu::BindGroup>,
-    tess_clip_bind_group: Option<wgpu::BindGroup>,
-    background_clear_bind_group: Option<wgpu::BindGroup>,
+    ring_bind_groups: [Option<wgpu::BindGroup>; RingBlock::COUNT],
     bind_group_creations: u64,
     /// The draw the pool serves, and the last that allocated from the ring.
     now: DrawTick,
@@ -150,9 +181,7 @@ impl UniformPool {
             batch_depth: 0,
             low_usage_frames: 0,
             retired_rings: Vec::new(),
-            clip_table_bind_group: None,
-            tess_clip_bind_group: None,
-            background_clear_bind_group: None,
+            ring_bind_groups: [const { None }; RingBlock::COUNT],
             bind_group_creations: 0,
             now: DrawTick::default(),
             last_used: DrawTick::default(),
@@ -164,9 +193,7 @@ impl UniformPool {
     }
 
     fn clear_dynamic_bindings(&mut self) {
-        self.clip_table_bind_group = None;
-        self.tess_clip_bind_group = None;
-        self.background_clear_bind_group = None;
+        self.ring_bind_groups = [const { None }; RingBlock::COUNT];
     }
 
     /// Bind groups this pool created for its active rings since the last read.
@@ -303,101 +330,33 @@ impl UniformPool {
         std::mem::take(&mut self.uploaded_bytes)
     }
 
-    /// Allocates a segment clip table in the uniform ring and returns its
-    /// persistent dynamic-offset binding, creating one only when the ring
-    /// buffer itself was newly allocated or grown.
-    pub(crate) fn alloc_clip_table(
+    /// Writes `data` as a `block` in the ring and answers its binding: the
+    /// block's one bind group over the ring, made with `layout` the first time
+    /// and again only once the ring is replaced, at the allocation's offset.
+    pub(crate) fn alloc_block(
         &mut self,
+        block: RingBlock,
         data: &[u8],
         layout: &wgpu::BindGroupLayout,
     ) -> DynamicUniformBinding {
-        let total_size = CLIP_TABLE_UNIFORM_BYTES;
-        let slice = self.alloc_padded(data, total_size);
-        let bind_group = if let Some(bg) = &self.clip_table_bind_group {
-            bg.clone()
-        } else {
-            self.bind_group_creations = self.bind_group_creations.saturating_add(1);
-            let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Dynamic Segment Clip Table Bind Group"),
-                layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &slice.buffer,
-                        offset: 0,
-                        size: NonZeroU64::new(total_size),
-                    }),
-                }],
-            });
-            self.clip_table_bind_group = Some(bg.clone());
-            bg
-        };
-        let offset = u32::try_from(slice.offset)
-            .expect("BUG: uniform ring offset stays within u32 dynamic offset range");
-        DynamicUniformBinding { bind_group, offset }
-    }
-
-    /// Allocates a tessellated-shape clip uniform in the ring and returns its
-    /// persistent dynamic-offset binding.
-    pub(crate) fn alloc_tess_clip(
-        &mut self,
-        data: &[u8],
-        layout: &wgpu::BindGroupLayout,
-    ) -> DynamicUniformBinding {
-        let total_size = CLIP_UNIFORM_BYTES;
-        let slice = self.alloc_padded(data, total_size);
-        let bind_group = if let Some(bg) = &self.tess_clip_bind_group {
-            bg.clone()
-        } else {
-            self.bind_group_creations = self.bind_group_creations.saturating_add(1);
-            let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Dynamic Tessellated Clip Bind Group"),
-                layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &slice.buffer,
-                        offset: 0,
-                        size: NonZeroU64::new(total_size),
-                    }),
-                }],
-            });
-            self.tess_clip_bind_group = Some(bg.clone());
-            bg
-        };
-        let offset = u32::try_from(slice.offset)
-            .expect("BUG: uniform ring offset stays within u32 dynamic offset range");
-        DynamicUniformBinding { bind_group, offset }
-    }
-
-    /// Allocates a partial-frame background clear colour in the ring and
-    /// returns its persistent dynamic-offset binding.
-    pub(crate) fn alloc_background_clear(
-        &mut self,
-        data: &[u8],
-        layout: &wgpu::BindGroupLayout,
-    ) -> DynamicUniformBinding {
-        let total_size = std::mem::size_of::<[f32; 4]>() as u64;
-        let slice = self.alloc_padded(data, total_size);
-        let bind_group = if let Some(bg) = &self.background_clear_bind_group {
-            bg.clone()
-        } else {
-            self.bind_group_creations = self.bind_group_creations.saturating_add(1);
-            let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Dynamic Background Clear Bind Group"),
-                layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &slice.buffer,
-                        offset: 0,
-                        size: NonZeroU64::new(total_size),
-                    }),
-                }],
-            });
-            self.background_clear_bind_group = Some(bg.clone());
-            bg
-        };
+        let slice = self.alloc_padded(data, block.size());
+        let bind_group = self.ring_bind_groups[block as usize]
+            .get_or_insert_with(|| {
+                self.bind_group_creations = self.bind_group_creations.saturating_add(1);
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(block.label()),
+                    layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &slice.buffer,
+                            offset: 0,
+                            size: slice.size,
+                        }),
+                    }],
+                })
+            })
+            .clone();
         let offset = u32::try_from(slice.offset)
             .expect("BUG: uniform ring offset stays within u32 dynamic offset range");
         DynamicUniformBinding { bind_group, offset }

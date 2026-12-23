@@ -57,6 +57,8 @@ runs:
           echo "::notice::apt: every package is in the image; nothing installed"
           exit 0
         fi
+        # A job may take this step more than once: a set is cached without the one before it.
+        rm -rf "$RUNNER_TEMP/apt-debs"
         hash="$(printf '%s' "$missing" | sha256sum | cut -c1-16)"
         echo "key=apt-${ImageOS:-unknown}-${ImageVersion:-unknown}-${RUNNER_ARCH}-${hash}" >> "$GITHUB_OUTPUT"
         echo "dir=$RUNNER_TEMP/apt-debs" >> "$GITHUB_OUTPUT"
@@ -160,6 +162,11 @@ runs:
             exit 0
           fi
           echo "::warning::apt: attempt $attempt failed"
+          # A mirror that answers and then sends slowly runs out the deadline, and apt leaves a
+          # mirror only for an error: the next attempt starts from the next one of the list.
+          if [ -f "$list" ] && [ "$(wc -l < "$list")" -gt 1 ]; then
+            sudo sed -i 1d "$list"
+          fi
           [ "$attempt" -lt 3 ] && sleep $((attempt * 15))
         done
         exit 1

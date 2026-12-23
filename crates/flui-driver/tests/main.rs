@@ -19,6 +19,8 @@ mod failure_matrix;
 mod fixtures;
 mod gesture_conformance;
 #[cfg(target_os = "linux")]
+mod input_method_recording;
+#[cfg(target_os = "linux")]
 mod input_methods;
 #[cfg(unix)]
 mod ios_simulator;

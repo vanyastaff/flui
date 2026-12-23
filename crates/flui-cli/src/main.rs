@@ -57,6 +57,7 @@ mod config;
 mod declarations;
 mod dependency_skills;
 mod error;
+mod output_lines;
 mod proc;
 mod runner;
 mod serve;

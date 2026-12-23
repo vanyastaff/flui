@@ -81,6 +81,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::resources::memory::{
     DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder,
 };
+use crate::resources::recency::{EntryId, RecencyList};
 
 /// Transparent texel moat reserved on each side of a packed glyph slot when
 /// `size + 2 * GUTTER_TEXELS` fits inside `max_page_dimension`.
@@ -149,9 +150,8 @@ impl GlyphSlot {
     }
 }
 
-/// One slot's bookkeeping in the atlas node arena, linked into its page's
-/// `O(1)` doubly linked recency queue (`lru_head` oldest .. `lru_tail` newest).
-struct AtlasNode<K> {
+/// One placed glyph, held in its page's recency list.
+struct PlacedGlyph<K> {
     key: K,
     slot: GlyphSlot,
     /// This placement of the glyph: a key evicted and placed again, or
@@ -160,34 +160,13 @@ struct AtlasNode<K> {
     /// `None` for an empty glyph, which occupies no atlas space.
     alloc: Option<AllocId>,
     last_used: u64,
-    prev: Option<u32>,
-    next: Option<u32>,
 }
 
-/// Shared slot table across both atlas pages, mapping each live glyph key to
-/// its `u32` slot index in [`Self::nodes`].
-struct NodeArena<K> {
-    entries: FxHashMap<K, u32>,
-    nodes: Vec<Option<AtlasNode<K>>>,
-    free_nodes: Vec<u32>,
-}
-
-impl<K> Default for NodeArena<K> {
-    fn default() -> Self {
-        Self {
-            entries: FxHashMap::default(),
-            nodes: Vec::new(),
-            free_nodes: Vec::new(),
-        }
-    }
-}
-
-impl<K> NodeArena<K> {
-    fn clear(&mut self) {
-        self.entries.clear();
-        self.nodes.clear();
-        self.free_nodes.clear();
-    }
+/// Where a glyph's [`PlacedGlyph`] is: the page, and the place in its list.
+#[derive(Clone, Copy)]
+struct GlyphPlace {
+    color_page: bool,
+    at: EntryId,
 }
 
 /// Bounded list of dirty sub-rectangles `[x0, y0, x1, y1]` staged in a page's
@@ -277,8 +256,8 @@ impl DirtyRects {
     }
 }
 
-/// One texture page and its packer.
-struct Page {
+/// One texture page, its packer and the glyphs on it.
+struct Page<K> {
     format: wgpu::TextureFormat,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -286,10 +265,9 @@ struct Page {
     size: u32,
     /// Whether this is the colour page (the key's `color_page` selects it).
     is_color: bool,
-    /// Head (oldest `last_used`) and tail (newest `last_used`) indices into
-    /// [`NodeArena::nodes`] for glyphs assigned to this page.
-    lru_head: Option<u32>,
-    lru_tail: Option<u32>,
+    /// The glyphs placed on the page, empty ones included, the least recently
+    /// used first.
+    glyphs: RecencyList<PlacedGlyph<K>>,
     /// CPU copy of the page's texels: the source of batched dirty-rect
     /// uploads, and of the texels a grow carries to the larger page.
     shadow: Vec<u8>,
@@ -300,7 +278,7 @@ struct Page {
     grows: u64,
 }
 
-impl Page {
+impl<K> Page<K> {
     const INITIAL_MASK_SIZE: u32 = 512;
     const INITIAL_COLOR_SIZE: u32 = 256;
 
@@ -329,8 +307,7 @@ impl Page {
             packer: BucketedAtlasAllocator::new(size2(size as i32, size as i32)),
             size,
             is_color,
-            lru_head: None,
-            lru_tail: None,
+            glyphs: RecencyList::new(),
             shadow: vec![0u8; (size as usize) * (size as usize) * bpp],
             dirty: DirtyRects::default(),
             #[cfg(test)]
@@ -428,106 +405,36 @@ impl Page {
         }
     }
 
-    fn link_head<K>(&mut self, nodes: &mut [Option<AtlasNode<K>>], idx: u32) {
-        let next = self.lru_head;
-        if let Some(head) = next {
-            nodes[head as usize]
-                .as_mut()
-                .expect("BUG: live page lru_head")
-                .prev = Some(idx);
-        } else {
-            self.lru_tail = Some(idx);
-        }
-        let node = nodes[idx as usize]
-            .as_mut()
-            .expect("BUG: linked atlas node is live");
-        node.prev = None;
-        node.next = next;
-        self.lru_head = Some(idx);
-    }
-
-    fn link_tail<K>(&mut self, nodes: &mut [Option<AtlasNode<K>>], idx: u32) {
-        let prev = self.lru_tail;
-        if let Some(tail) = prev {
-            nodes[tail as usize]
-                .as_mut()
-                .expect("BUG: live page lru_tail")
-                .next = Some(idx);
-        } else {
-            self.lru_head = Some(idx);
-        }
-        let node = nodes[idx as usize]
-            .as_mut()
-            .expect("BUG: linked atlas node is live");
-        node.prev = prev;
-        node.next = None;
-        self.lru_tail = Some(idx);
-    }
-
-    fn unlink<K>(&mut self, nodes: &mut [Option<AtlasNode<K>>], idx: u32) {
-        let (prev, next) = {
-            let node = nodes[idx as usize]
-                .as_mut()
-                .expect("BUG: unlinked atlas node is live");
-            let pair = (node.prev, node.next);
-            node.prev = None;
-            node.next = None;
-            pair
-        };
-        if let Some(p) = prev {
-            nodes[p as usize]
-                .as_mut()
-                .expect("BUG: live prev atlas node")
-                .next = next;
-        } else {
-            self.lru_head = next;
-        }
-        if let Some(n) = next {
-            nodes[n as usize]
-                .as_mut()
-                .expect("BUG: live next atlas node")
-                .prev = prev;
-        } else {
-            self.lru_tail = prev;
-        }
-    }
-
-    /// Evicts unused slots on this page from the head of its `O(1)` recency
-    /// queue (`last_used` ascending, oldest frames first), stopping as soon as
-    /// `wanted` allocates or every remaining node was used in `frame`.
-    /// Returns `(allocation, evicted_count, inspected_nodes)`.
-    fn evict_lru_until_allocated<K: Copy + Eq + std::hash::Hash>(
+    /// Evicts the page's glyphs, the least recently used first, stopping as
+    /// soon as `wanted` allocates or every glyph left was used in `frame`, and
+    /// answers the room it made with how many it evicted.
+    fn evict_until_allocated(
         &mut self,
-        arena: &mut NodeArena<K>,
+        places: &mut FxHashMap<K, GlyphPlace>,
         frame: u64,
         wanted: etagere::Size,
-    ) -> (Option<etagere::Allocation>, usize, usize) {
-        let mut evicted = 0usize;
-        let mut probes = 0usize;
-        while let Some(idx) = self.lru_head {
-            let last_used = arena.nodes[idx as usize]
-                .as_ref()
-                .expect("BUG: live page lru_head")
-                .last_used;
-            if last_used >= frame {
-                break;
-            }
-            probes += 1;
-            self.unlink(&mut arena.nodes, idx);
-            let removed = arena.nodes[idx as usize]
-                .take()
-                .expect("BUG: evicted atlas node is live");
-            arena.free_nodes.push(idx);
-            let _ = arena.entries.remove(&removed.key);
+    ) -> (Option<etagere::Allocation>, u64)
+    where
+        K: Eq + std::hash::Hash,
+    {
+        let mut evicted = 0;
+        while let Some(oldest) = self.glyphs.oldest()
+            && self
+                .glyphs
+                .peek_oldest()
+                .is_some_and(|glyph| glyph.last_used < frame)
+        {
+            let removed = self.glyphs.remove(oldest);
+            places.remove(&removed.key);
             evicted += 1;
             if let Some(alloc) = removed.alloc {
                 self.packer.deallocate(alloc);
                 if let Some(allocation) = self.packer.allocate(wanted) {
-                    return (Some(allocation), evicted, probes);
+                    return (Some(allocation), evicted);
                 }
             }
         }
-        (None, evicted, probes)
+        (None, evicted)
     }
 
     /// Doubles the page, keeping every slot at the texels it holds: the
@@ -611,11 +518,10 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     queue: Arc<wgpu::Queue>,
     /// Where bitmaps come from. Owned by the atlas and taken by `&mut`.
     rasterizer: R,
-    mask: Page,
-    color: Page,
-    arena: NodeArena<R::Key>,
-    #[cfg(all(test, feature = "testing"))]
-    last_eviction_probes: usize,
+    mask: Page<R::Key>,
+    color: Page<R::Key>,
+    /// Where each placed glyph is, on either page.
+    places: FxHashMap<R::Key, GlyphPlace>,
     sampler: wgpu::Sampler,
     layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
@@ -663,8 +569,8 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     /// Slots first pinned in the open [`crate::painter::ChunkScope`], paired
     /// with their previous `last_used` (`0` for newly placed glyphs), so a
     /// rewind can release them for eviction within the same frame (ADR-0463 §1).
-    scope_pins: Vec<(u32, u64)>,
-    /// Whether [`Self::touch_node`] and [`Self::insert_node`] record new pins
+    scope_pins: Vec<(GlyphPlace, u64)>,
+    /// Whether [`Self::touch`] and [`Self::insert`] record new pins
     /// into `scope_pins`.
     scope_tracking: bool,
     /// Whether placements answer as a full page does ([`Self::hold_full`]).
@@ -745,9 +651,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             rasterizer,
             mask,
             color,
-            arena: NodeArena::default(),
-            #[cfg(all(test, feature = "testing"))]
-            last_eviction_probes: 0,
+            places: FxHashMap::default(),
             sampler,
             layout: layout.clone(),
             bind_group,
@@ -800,8 +704,8 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     /// cached, so its next use asks again.
     #[inline]
     pub(crate) fn slot(&mut self, key: R::Key) -> Option<GlyphSlot> {
-        if let Some(&idx) = self.arena.entries.get(&key) {
-            let slot = self.touch_node(idx);
+        if let Some(&place) = self.places.get(&key) {
+            let slot = self.touch(place);
             if self.slot_log.active {
                 self.slot_log.keys.insert(key);
             }
@@ -810,62 +714,47 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         self.slot_miss(key)
     }
 
+    /// Marks the glyph at `place` used this frame, which keeps it from
+    /// eviction until the frame ends.
     #[inline]
-    fn touch_node(&mut self, idx: u32) -> GlyphSlot {
+    fn touch(&mut self, place: GlyphPlace) -> GlyphSlot {
         self.drawn_at = self.draw_tick;
-        let frame = self.frame;
-        let (slot, color_page, prev_last_used, needs_relink) = {
-            let node = self.arena.nodes[idx as usize]
-                .as_mut()
-                .expect("BUG: live atlas node");
-            let prev = node.last_used;
-            let changed = prev != frame;
-            node.last_used = frame;
-            (node.slot, node.slot.kind.uses_color_page(), prev, changed)
-        };
-        if needs_relink {
+        let glyphs = &mut page_mut(&mut self.mask, &mut self.color, place.color_page).glyphs;
+        let glyph = glyphs.get(place.at);
+        let slot = glyph.slot;
+        let used_before = std::mem::replace(&mut glyph.last_used, self.frame);
+        // The order among the glyphs of one frame decides nothing: none of
+        // them goes before the frame ends.
+        if used_before != self.frame {
+            glyphs.touch(place.at);
             if self.scope_tracking {
-                self.scope_pins.push((idx, prev_last_used));
-            }
-            let page = page_mut(&mut self.mask, &mut self.color, color_page);
-            if page.lru_tail != Some(idx) {
-                page.unlink(&mut self.arena.nodes, idx);
-                page.link_tail(&mut self.arena.nodes, idx);
+                self.scope_pins.push((place, used_before));
             }
         }
         slot
     }
 
-    fn insert_node(
+    fn insert(
         &mut self,
         key: R::Key,
         (slot, generation): (GlyphSlot, Generation),
         alloc: Option<AllocId>,
-        color_page: bool,
     ) {
         self.drawn_at = self.draw_tick;
-        let node = AtlasNode {
-            key,
-            slot,
-            generation,
-            alloc,
-            last_used: self.frame,
-            prev: None,
-            next: None,
-        };
-        let idx = if let Some(free) = self.arena.free_nodes.pop() {
-            self.arena.nodes[free as usize] = Some(node);
-            free
-        } else {
-            let next =
-                u32::try_from(self.arena.nodes.len()).expect("BUG: GlyphAtlas nodes fit in u32");
-            self.arena.nodes.push(Some(node));
-            next
-        };
-        page_mut(&mut self.mask, &mut self.color, color_page).link_tail(&mut self.arena.nodes, idx);
-        self.arena.entries.insert(key, idx);
+        let color_page = slot.kind.uses_color_page();
+        let at = page_mut(&mut self.mask, &mut self.color, color_page)
+            .glyphs
+            .push_newest(PlacedGlyph {
+                key,
+                slot,
+                generation,
+                alloc,
+                last_used: self.frame,
+            });
+        let place = GlyphPlace { color_page, at };
+        self.places.insert(key, place);
         if self.scope_tracking {
-            self.scope_pins.push((idx, 0));
+            self.scope_pins.push((place, 0));
         }
     }
 
@@ -879,7 +768,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         slot
     }
 
-    /// Cold miss path: rasterize, pack, and stage a glyph not yet in `self.entries`,
+    /// Cold miss path: rasterize, pack, and stage a glyph not yet in `self.places`,
     /// under a new generation. An atlas whose generations are spent places nothing.
     fn place_miss(&mut self, key: R::Key) -> Option<GlyphSlot> {
         #[cfg(test)]
@@ -900,7 +789,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
                 pad: 0,
                 kind,
             };
-            self.insert_node(key, (slot, generation), None, color_page);
+            self.insert(key, (slot, generation), None);
             return Some(slot);
         }
 
@@ -922,7 +811,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             slot.pad,
             image.data(),
         );
-        self.insert_node(key, (slot, generation), Some(allocation.id), color_page);
+        self.insert(key, (slot, generation), Some(allocation.id));
         Some(slot)
     }
 
@@ -985,20 +874,16 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             }
             // At the device limit every slot an earlier frame drew may go:
             // only the current frame's are still named by unsubmitted work.
-            let (lru_alloc, evicted, probes) =
-                page.evict_lru_until_allocated(&mut self.arena, self.frame, wanted);
-            #[cfg(all(test, feature = "testing"))]
-            {
-                self.last_eviction_probes = probes;
-            }
             // An evicted key placed again takes a new generation, which tells
             // the recordings that hold its old one.
-            let _ = (probes, evicted);
+            let (made, evicted) = page.evict_until_allocated(&mut self.places, self.frame, wanted);
             #[cfg(test)]
             {
-                self.churn.evictions += evicted as u64;
+                self.churn.evictions += evicted;
             }
-            if let Some(allocation) = lru_alloc {
+            #[cfg(not(test))]
+            let _ = evicted;
+            if let Some(allocation) = made {
                 return Some((allocation, pad));
             }
             break;
@@ -1058,9 +943,9 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     pub(crate) fn reset(&mut self) {
         #[cfg(test)]
         {
-            self.churn.evictions += self.arena.entries.len() as u64;
+            self.churn.evictions += self.places.len() as u64;
         }
-        self.arena.clear();
+        self.places.clear();
         self.dropped.add(MemoryClass::Cache, self.page_bytes());
         self.mask = Page::new(&self.device, false);
         self.color = Page::new(&self.device, true);
@@ -1097,30 +982,19 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
 
     /// Releases every slot that only the rewound [`crate::painter::ChunkScope`]
     /// pinned this frame, restoring its previous `last_used` (or `0` for a
-    /// newly placed glyph) and moving it to the head of its page's LRU queue
+    /// newly placed glyph) and making it the first its page evicts,
     /// so an atlas at the device limit can evict it within the same frame
     /// (ADR-0463 §1).
     pub(crate) fn release_scope(&mut self) {
         self.scope_tracking = false;
         let frame = self.frame;
-        for (idx, prev_last_used) in self.scope_pins.drain(..).rev() {
-            let Some(node) = self
-                .arena
-                .nodes
-                .get_mut(idx as usize)
-                .and_then(Option::as_mut)
-            else {
-                continue;
-            };
-            if node.last_used != frame {
-                continue;
-            }
-            node.last_used = prev_last_used;
-            let color_page = node.slot.kind.uses_color_page();
-            let page = page_mut(&mut self.mask, &mut self.color, color_page);
-            if page.lru_head != Some(idx) {
-                page.unlink(&mut self.arena.nodes, idx);
-                page.link_head(&mut self.arena.nodes, idx);
+        for (place, used_before) in self.scope_pins.drain(..).rev() {
+            let glyphs = &mut page_mut(&mut self.mask, &mut self.color, place.color_page).glyphs;
+            if let Some(glyph) = glyphs.peek_mut(place.at)
+                && glyph.last_used == frame
+            {
+                glyph.last_used = used_before;
+                glyphs.demote(place.at);
             }
         }
     }
@@ -1165,7 +1039,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     /// Maximum page occupancy across mask and colour pages, in permille (`0..=1000`).
     #[must_use]
     pub(crate) fn occupancy_permille(&self) -> u16 {
-        fn page_permille(page: &Page) -> u16 {
+        fn page_permille<K>(page: &Page<K>) -> u16 {
             let total = u64::from(page.size) * u64::from(page.size);
             if total == 0 {
                 return 0;
@@ -1187,13 +1061,12 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         if !active || log.dropped {
             return None;
         }
-        let arena = &self.arena;
+        let (places, mask, color) = (&self.places, &self.mask, &self.color);
         log.keys
             .drain()
             .map(|key| {
-                let &idx = arena.entries.get(&key)?;
-                let node = arena.nodes[idx as usize].as_ref()?;
-                Some((key, node.generation))
+                let glyph = placed(places, mask, color, &key)?;
+                Some((key, glyph.generation))
             })
             .collect::<Option<Vec<(R::Key, Generation)>>>()
     }
@@ -1205,61 +1078,66 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     /// drawn (ADR-0461 §3).
     pub(crate) fn retain(&mut self, placements: &[(R::Key, Generation)]) -> bool {
         placements.iter().all(|(key, generation)| {
-            let Some(&idx) = self.arena.entries.get(key) else {
+            let Some(&place) = self.places.get(key) else {
                 return false;
             };
-            let placed = self.arena.nodes[idx as usize]
-                .as_ref()
-                .is_some_and(|node| node.generation == *generation);
-            if placed {
-                let _ = self.touch_node(idx);
+            let page = page_mut(&mut self.mask, &mut self.color, place.color_page);
+            let current = page.glyphs.get(place.at).generation == *generation;
+            if current {
+                let _ = self.touch(place);
             }
-            placed
+            current
         })
     }
 
     /// The generation `key` is placed at, without marking it used.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn generation_of(&self, key: R::Key) -> Option<Generation> {
-        let &idx = self.arena.entries.get(&key)?;
-        Some(self.arena.nodes[idx as usize].as_ref()?.generation)
+        Some(placed(&self.places, &self.mask, &self.color, &key)?.generation)
     }
 
     /// Whether `key` is currently pinned for the active frame (immune to
     /// same-frame eviction).
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn is_pinned_this_frame(&self, key: R::Key) -> bool {
-        let Some(&idx) = self.arena.entries.get(&key) else {
-            return false;
-        };
-        self.arena.nodes[idx as usize]
-            .as_ref()
-            .is_some_and(|node| node.last_used >= self.frame)
+        placed(&self.places, &self.mask, &self.color, &key)
+            .is_some_and(|glyph| glyph.last_used >= self.frame)
     }
 
     /// How many glyphs the atlas holds, both pages, empty glyphs included.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn len(&self) -> usize {
-        self.arena.entries.len()
-    }
-
-    #[cfg(all(test, feature = "testing"))]
-    fn eviction_probes_last_miss(&self) -> usize {
-        self.last_eviction_probes
+        self.places.len()
     }
 }
 
 /// The page a glyph of the given kind lives on, as a borrow disjoint from
 /// the atlas' device/queue/rasterizer handles.
-fn page_mut<'a>(mask: &'a mut Page, color: &'a mut Page, color_page: bool) -> &'a mut Page {
+fn page_mut<'a, K>(
+    mask: &'a mut Page<K>,
+    color: &'a mut Page<K>,
+    color_page: bool,
+) -> &'a mut Page<K> {
     if color_page { color } else { mask }
 }
 
-fn create_bind_group(
+/// The glyph `key` names, read without marking it used.
+fn placed<'a, K: Eq + std::hash::Hash>(
+    places: &FxHashMap<K, GlyphPlace>,
+    mask: &'a Page<K>,
+    color: &'a Page<K>,
+    key: &K,
+) -> Option<&'a PlacedGlyph<K>> {
+    let place = places.get(key)?;
+    let page = if place.color_page { color } else { mask };
+    page.glyphs.peek(place.at)
+}
+
+fn create_bind_group<K>(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    mask: &Page,
-    color: &Page,
+    mask: &Page<K>,
+    color: &Page<K>,
     sampler: &wgpu::Sampler,
     coverage: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
@@ -1714,7 +1592,7 @@ mod rasterizer_tests {
     /// keeps it while a glyph on them is used in the current draw, however
     /// many atlas frames have closed in it.
     ///
-    /// Red-check: stamp no draw tick in `touch_node`, and the hit row's
+    /// Red-check: stamp no draw tick in `touch`, and the hit row's
     /// growth is freed under the glyph its draw uses; age the pages by the
     /// atlas frame counter, and the frames closed in one draw free the
     /// growth of the hit row too.
@@ -2072,11 +1950,12 @@ mod rasterizer_tests {
         atlas.next_draw();
 
         // Frame 5: placing glyph 4 overflows 512x512 and must evict glyph 2 first, keeping 0, 1, 3.
+        let evicted_before = atlas.churn().evictions;
         assert!(atlas.slot(4).is_some());
         assert_eq!(
-            atlas.eviction_probes_last_miss(),
+            atlas.churn().evictions - evicted_before,
             1,
-            "intrusive LRU must inspect only the 1 evicted head node, not scan all cached glyphs"
+            "the one evicted glyph makes the room"
         );
         assert!(atlas.slot(0).is_some());
         assert!(atlas.slot(1).is_some());

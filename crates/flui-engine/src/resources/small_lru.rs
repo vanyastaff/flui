@@ -36,24 +36,9 @@ impl<K, V, const N: usize> SmallLru<K, V, N> {
     where
         K: PartialEq<Q>,
     {
-        if let Some(idx) = self
-            .slots
-            .iter()
-            .position(|s| s.as_ref().is_some_and(|(k, _)| *k == *key))
-        {
-            self.slots[..=idx].rotate_right(1);
-            return &mut self.slots[0]
-                .as_mut()
-                .expect("BUG: hit slot rotated to index 0")
-                .1;
-        }
-        let entry = (to_key(), make());
-        self.slots.rotate_right(1);
-        self.slots[0] = Some(entry);
-        &mut self.slots[0]
-            .as_mut()
-            .expect("BUG: inserted entry at index 0")
-            .1
+        let Ok(value) =
+            self.try_get_or_insert_with(key, to_key, || Ok::<V, std::convert::Infallible>(make()));
+        value
     }
 
     /// Fallible variant of [`Self::get_or_insert_with`]: if `make` returns
@@ -67,25 +52,35 @@ impl<K, V, const N: usize> SmallLru<K, V, N> {
     where
         K: PartialEq<Q>,
     {
-        if let Some(idx) = self
-            .slots
-            .iter()
-            .position(|s| s.as_ref().is_some_and(|(k, _)| *k == *key))
-        {
-            self.slots[..=idx].rotate_right(1);
-            return Ok(&mut self.slots[0]
-                .as_mut()
-                .expect("BUG: hit slot rotated to index 0")
-                .1);
+        if self.promote(key) {
+            return Ok(self.front());
         }
         let value = make()?;
         let entry = (to_key(), value);
         self.slots.rotate_right(1);
         self.slots[0] = Some(entry);
-        Ok(&mut self.slots[0]
-            .as_mut()
-            .expect("BUG: inserted entry at index 0")
-            .1)
+        Ok(self.front())
+    }
+
+    /// Moves the entry `key` names to slot `0`; `false` when there is none.
+    fn promote<Q: ?Sized>(&mut self, key: &Q) -> bool
+    where
+        K: PartialEq<Q>,
+    {
+        let held = self
+            .slots
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|(held, _)| *held == *key));
+        if let Some(index) = held {
+            self.slots[..=index].rotate_right(1);
+        }
+        held.is_some()
+    }
+
+    /// The value at slot `0`, which the caller has just filled or promoted.
+    fn front(&mut self) -> &mut V {
+        let (_, value) = self.slots[0].as_mut().expect("BUG: slot 0 holds an entry");
+        value
     }
 
     /// Returns the cached value for `key`, promoting it to MRU slot `0`, or
@@ -94,12 +89,7 @@ impl<K, V, const N: usize> SmallLru<K, V, N> {
     where
         K: PartialEq<Q>,
     {
-        let idx = self
-            .slots
-            .iter()
-            .position(|s| s.as_ref().is_some_and(|(k, _)| *k == *key))?;
-        self.slots[..=idx].rotate_right(1);
-        self.slots[0].as_mut().map(|(_, value)| value)
+        self.promote(key).then(|| self.front())
     }
 
     /// Stores `value` under `key` at MRU slot `0`, replacing the value `key`

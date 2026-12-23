@@ -30,8 +30,12 @@
 //! ```
 
 use crate::error::{CliError, CliResult, ResultExt};
+use crate::output_lines::{Lines, READ_CHUNK};
 use crate::ui;
+use std::io::{ErrorKind, Read};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::Duration;
 
 // ============================================================================
 // Output Styles
@@ -114,6 +118,20 @@ impl CommandResult {
     }
 }
 
+/// How often a run whose output is read checks whether its command ended.
+const EXIT_POLL: Duration = Duration::from_millis(50);
+
+/// How long a run whose command ended waits for more of its output, while a process the command
+/// left behind holds the pipe open.
+const OUTPUT_GRACE: Duration = Duration::from_secs(1);
+
+/// How many chunks of output wait to be read before the command waits for its reader.
+const CHUNKS_WAITING: usize = 16;
+
+/// The most output a command that ended can have left unread: the chunks waiting and the largest
+/// pipe a system gives (1 MiB, Linux's `pipe-max-size`).
+const OUTPUT_IN_FLIGHT: usize = CHUNKS_WAITING * READ_CHUNK + (1 << 20);
+
 /// Runs one external command under an [`OutputStyle`] and maps a non-zero
 /// exit to the configured [`CommandFailure`].
 #[derive(Debug)]
@@ -149,6 +167,48 @@ impl CommandRunner {
         self
     }
 
+    /// Execute the command, handing `each` every line it and what it starts write, standard output
+    /// and error merged in the order they were written. The order is what ties a line of one stream
+    /// to the line of the other before it.
+    pub(crate) fn run_lines(self, mut each: impl FnMut(&str)) -> CliResult<CommandResult> {
+        ui::debug(format!("running: {:?}", self.command));
+        let context = || format!("failed to execute: {}", self.error_context);
+        let (output, input) = std::io::pipe().with_context(context)?;
+        let mut command = self.command;
+        command.stdout(input.try_clone().with_context(context)?);
+        command.stderr(input);
+        let mut child = command.spawn().with_context(context)?;
+        // The command holds the write end: the pipe ends once the child alone held it.
+        drop(command);
+
+        let mut lines = Lines::default();
+        let chunks = read_chunks(output).with_context(context)?;
+        let mut ended = false;
+        let mut after_end = 0;
+        loop {
+            match chunks.recv_timeout(if ended { OUTPUT_GRACE } else { EXIT_POLL }) {
+                Ok(chunk) => {
+                    lines.push(&chunk, &mut each);
+                    if ended {
+                        after_end += chunk.len();
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) if ended => break,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            // A process the command left behind holds the pipe open, and may write to it without
+            // end: the run ends without it, once what the command itself wrote is read.
+            if after_end > OUTPUT_IN_FLIGHT {
+                break;
+            }
+            ended = ended || child.try_wait().with_context(context)?.is_some();
+        }
+        lines.finish(&mut each);
+        let status = child.wait().with_context(context)?;
+        judge(status, self.failure_type, &self.error_context)
+    }
+
     /// Execute the command and handle output.
     pub(crate) fn run(mut self) -> CliResult<CommandResult> {
         ui::debug(format!("running: {:?}", self.command));
@@ -170,15 +230,47 @@ impl CommandRunner {
         }
         .with_context(|| format!("failed to execute: {}", self.error_context))?;
 
-        let result = CommandResult { status };
-        if result.success() {
-            Ok(result)
-        } else if let Some(failure) = self.failure_type {
-            Err(failure.into())
-        } else {
-            Err(CliError::command_failed(&self.error_context, result.code()))
-        }
+        judge(status, self.failure_type, &self.error_context)
     }
+}
+
+/// The result of a command that ended with `status`: a failure is `failure`, when the command names
+/// one.
+fn judge(
+    status: ExitStatus,
+    failure: Option<CommandFailure>,
+    context: &str,
+) -> CliResult<CommandResult> {
+    let result = CommandResult { status };
+    if result.success() {
+        Ok(result)
+    } else if let Some(failure) = failure {
+        Err(failure.into())
+    } else {
+        Err(CliError::command_failed(context, result.code()))
+    }
+}
+
+/// Read `output` on a thread of its own, which ends with the pipe or once nobody takes its chunks.
+fn read_chunks(mut output: impl Read + Send + 'static) -> std::io::Result<Receiver<Vec<u8>>> {
+    let (sender, chunks) = mpsc::sync_channel(CHUNKS_WAITING);
+    std::thread::Builder::new()
+        .name("flui-command-output".to_owned())
+        .spawn(move || {
+            let mut chunk = [0_u8; READ_CHUNK];
+            loop {
+                match output.read(&mut chunk) {
+                    Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => {
+                        if sender.send(chunk[..read].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        })?;
+    Ok(chunks)
 }
 
 // ============================================================================
@@ -365,6 +457,16 @@ impl CargoCommand {
 
     /// Execute the command.
     pub(crate) fn run(self) -> CliResult<CommandResult> {
+        self.runner().run()
+    }
+
+    /// Execute the command, handing `each` every line it and what it starts write
+    /// ([`CommandRunner::run_lines`]).
+    pub(crate) fn run_lines(self, each: impl FnMut(&str)) -> CliResult<CommandResult> {
+        self.runner().run_lines(each)
+    }
+
+    fn runner(self) -> CommandRunner {
         let mut cmd = Command::new("cargo");
         cmd.arg(&self.subcommand);
         cmd.envs(self.envs.iter().map(|(key, value)| (key, value)));
@@ -383,7 +485,7 @@ impl CargoCommand {
         if let Some(failure) = self.failure_type {
             runner = runner.on_failure(failure);
         }
-        runner.run()
+        runner
     }
 }
 

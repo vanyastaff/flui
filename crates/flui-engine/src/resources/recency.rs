@@ -6,21 +6,24 @@
 //! the work of the code above it.
 
 /// Where a value sits in a [`RecencyList`], from the push that placed it
-/// until it is taken out; the place is then given to a later push.
+/// until it is taken out; the place is then given to a later push. A caller
+/// that keeps a place past that, as a kept recording does, reads it through
+/// [`RecencyList::peek`] and tells the value it named from a later one by a
+/// generation the value carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct EntryId(usize);
+pub(crate) struct EntryId(u32);
 
 #[derive(Debug)]
 enum Node<T> {
     Held {
         value: T,
         /// The value used just before this one.
-        older: Option<usize>,
+        older: Option<u32>,
         /// The value used just after it.
-        newer: Option<usize>,
+        newer: Option<u32>,
     },
     /// Free, with the next free node.
-    Vacant(Option<usize>),
+    Vacant(Option<u32>),
 }
 
 /// Values ordered from the least to the most recently used, in one
@@ -29,9 +32,9 @@ enum Node<T> {
 #[derive(Debug)]
 pub(crate) struct RecencyList<T> {
     nodes: Vec<Node<T>>,
-    vacant: Option<usize>,
-    oldest: Option<usize>,
-    newest: Option<usize>,
+    vacant: Option<u32>,
+    oldest: Option<u32>,
+    newest: Option<u32>,
     len: usize,
     /// The nodes reached since [`Self::take_visits`] last answered.
     #[cfg(test)]
@@ -82,14 +85,17 @@ impl<T> RecencyList<T> {
         };
         self.visit();
         let index = if let Some(index) = self.vacant {
-            let Node::Vacant(next) = std::mem::replace(&mut self.nodes[index], node) else {
+            let Node::Vacant(next) = std::mem::replace(&mut self.nodes[index as usize], node)
+            else {
                 unreachable!("BUG: the vacant chain names only vacant nodes")
             };
             self.vacant = next;
             index
         } else {
+            let index =
+                u32::try_from(self.nodes.len()).expect("BUG: a recency list outgrew u32 places");
             self.nodes.push(node);
-            self.nodes.len() - 1
+            index
         };
         self.link_newest(index);
         self.len += 1;
@@ -99,7 +105,7 @@ impl<T> RecencyList<T> {
     /// The value at `place`.
     pub(crate) fn get(&mut self, place: EntryId) -> &mut T {
         self.visit();
-        match &mut self.nodes[place.0] {
+        match &mut self.nodes[place.0 as usize] {
             Node::Held { value, .. } => value,
             Node::Vacant(_) => unreachable!("BUG: a place names a held value until it is taken"),
         }
@@ -114,11 +120,38 @@ impl<T> RecencyList<T> {
         self.get(place)
     }
 
+    /// The value at `place`, made the least recently used: the next one an
+    /// eviction takes.
+    pub(crate) fn demote(&mut self, place: EntryId) -> &mut T {
+        if self.oldest != Some(place.0) {
+            self.unlink(place.0);
+            self.link_oldest(place.0);
+        }
+        self.get(place)
+    }
+
+    /// The value `place` names now, read without counting a visit; `None`
+    /// once it was taken out and no later push was given the place.
+    pub(crate) fn peek(&self, place: EntryId) -> Option<&T> {
+        match self.nodes.get(place.0 as usize)? {
+            Node::Held { value, .. } => Some(value),
+            Node::Vacant(_) => None,
+        }
+    }
+
+    /// [`Self::peek`], to change the value.
+    pub(crate) fn peek_mut(&mut self, place: EntryId) -> Option<&mut T> {
+        match self.nodes.get_mut(place.0 as usize)? {
+            Node::Held { value, .. } => Some(value),
+            Node::Vacant(_) => None,
+        }
+    }
+
     /// Takes the value at `place` out.
     pub(crate) fn remove(&mut self, place: EntryId) -> T {
         self.unlink(place.0);
         self.visit();
-        let node = std::mem::replace(&mut self.nodes[place.0], Node::Vacant(self.vacant));
+        let node = std::mem::replace(&mut self.nodes[place.0 as usize], Node::Vacant(self.vacant));
         self.vacant = Some(place.0);
         self.len -= 1;
         match node {
@@ -134,7 +167,7 @@ impl<T> RecencyList<T> {
 
     /// The least recently used value, read without counting a visit.
     pub(crate) fn peek_oldest(&self) -> Option<&T> {
-        match &self.nodes[self.oldest?] {
+        match &self.nodes[self.oldest? as usize] {
             Node::Held { value, .. } => Some(value),
             Node::Vacant(_) => unreachable!("BUG: the oldest place names a held value"),
         }
@@ -166,9 +199,9 @@ impl<T> RecencyList<T> {
         self.nodes.capacity()
     }
 
-    fn links(&mut self, index: usize) -> (&mut Option<usize>, &mut Option<usize>) {
+    fn links(&mut self, index: u32) -> (&mut Option<u32>, &mut Option<u32>) {
         self.visit();
-        match &mut self.nodes[index] {
+        match &mut self.nodes[index as usize] {
             Node::Held { older, newer, .. } => (older, newer),
             Node::Vacant(_) => unreachable!("BUG: only a held node is linked"),
         }
@@ -176,7 +209,7 @@ impl<T> RecencyList<T> {
 
     /// Joins the neighbours of the held node at `index`, which keeps its
     /// own links until it is linked again or freed.
-    fn unlink(&mut self, index: usize) {
+    fn unlink(&mut self, index: u32) {
         let (older, newer) = {
             let (older, newer) = self.links(index);
             (*older, *newer)
@@ -192,7 +225,7 @@ impl<T> RecencyList<T> {
     }
 
     /// Links the held node at `index`, unlinked, after the newest.
-    fn link_newest(&mut self, index: usize) {
+    fn link_newest(&mut self, index: u32) {
         let previous = self.newest;
         {
             let (older, newer) = self.links(index);
@@ -205,11 +238,52 @@ impl<T> RecencyList<T> {
         }
         self.newest = Some(index);
     }
+
+    /// Links the held node at `index`, unlinked, before the oldest.
+    fn link_oldest(&mut self, index: u32) {
+        let next = self.oldest;
+        {
+            let (older, newer) = self.links(index);
+            *older = None;
+            *newer = next;
+        }
+        match next {
+            Some(next) => *self.links(next).0 = Some(index),
+            None => self.newest = Some(index),
+        }
+        self.oldest = Some(index);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::RecencyList;
+
+    /// A demoted value leaves first, from the newest end, the middle and the
+    /// oldest end alike, and a taken place reads as nothing until a later
+    /// push is given it.
+    #[test]
+    fn a_demoted_value_leaves_first_and_a_taken_place_reads_as_nothing() {
+        let mut list = RecencyList::new();
+        let [first, second, third] = ['a', 'b', 'c'].map(|value| list.push_newest(value));
+        list.demote(third);
+        list.demote(second);
+        assert_eq!(*list.demote(second), 'b');
+        assert_eq!(list.remove(third), 'c');
+        assert_eq!(list.peek(third), None);
+        assert_eq!(list.peek_mut(third), None);
+        list.push_newest('d');
+        assert_eq!(list.peek(third), Some(&'d'));
+        assert_eq!(list.peek(first), Some(&'a'));
+        assert_eq!(drain_oldest(&mut list), "bad");
+
+        let only = list.push_newest('e');
+        list.demote(only);
+        list.push_newest('f');
+        assert_eq!(drain_oldest(&mut list), "ef");
+        list.release();
+        assert_eq!(list.peek(only), None);
+    }
 
     fn drain_oldest(list: &mut RecencyList<char>) -> String {
         let mut out = String::new();

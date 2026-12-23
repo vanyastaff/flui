@@ -120,15 +120,15 @@ impl crate::host::WindowAccessibility for WebAccessibility {
 }
 
 impl PlatformAccessibility for WebAccessibility {
-    fn publish(&self, update: TreeUpdate) {
-        let Some(update) = self.shared.publish(update) else {
+    fn publish(&self, update: &TreeUpdate) {
+        let Some(handed) = self.shared.publish(update) else {
             return;
         };
         if !self.shared.is_active() {
             return;
         }
         if let Some(page) = self.page() {
-            page.submit(Work::Publish(update));
+            page.submit(Work::Publish(handed.take()));
         }
     }
 
@@ -522,10 +522,10 @@ impl Page {
             placeholder.element.remove();
         }
         self.place();
-        // The tree retained before activation goes first, then what the
+        // The tree published before activation goes first, then what the
         // root publishes when told.
-        if let Some(retained) = self.shared.retained() {
-            self.work.borrow_mut().push_back(Work::Publish(retained));
+        if let Some(answer) = self.shared.answer() {
+            self.work.borrow_mut().push_back(Work::Publish(answer));
         }
         self.shared.notify_activation(true);
     }

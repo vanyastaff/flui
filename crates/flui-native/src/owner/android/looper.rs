@@ -262,7 +262,7 @@ pub struct AndroidLoop {
     pub(crate) clipboard: Rc<dyn crate::NativeClipboard>,
     /// The input of the Activity's queue, as the table made it
     /// ([`AndroidHost::input`]).
-    pub(crate) input: Box<dyn ActivityInput>,
+    pub(crate) input: Rc<dyn ActivityInput>,
     pub(crate) owner_signal: Arc<OwnerSignal>,
     /// The application's wake callback between owner turns.
     pub(crate) turn: Rc<crate::owner::signal::OwnerTurnSlot>,

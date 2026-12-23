@@ -1438,6 +1438,13 @@ choose, since both offer 你好 first. The cases need `ibus` with `ibus-libpinyi
 `test` job runs them. The stand-in IBus of `text::linux::x11::bus_tests` holds the rest: what a
 daemon does late, twice, too much of or not at all.
 
+What each input method did to the fields comes back in the run's trace, as the app's native
+journal, and is replayed at the end of the case (`input_method_recording`): every lock of every
+field's store answers as it did in the app. `FLUI_NATIVE_RECORDING_BLESS` writes that journal to
+`x11_ibus_pinyin.jsonl` and `x11_fcitx5_pinyin.jsonl` of
+[the native recordings](#native-recording-goldens), which `flui-native`'s suite replays on the
+headless host of any system.
+
 ### Asserting on what was logged
 
 Some contracts are only observable as a diagnostic — a misconfiguration
