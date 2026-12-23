@@ -23,7 +23,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use flui_driver::trace::{TraceOptions, TraceSummary};
-use flui_driver::{Driver, Error};
+use flui_driver::{Driver, Error, call_repeats};
 use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::method::{self, Hold, Method as _, MethodRow, SessionClose};
@@ -43,7 +43,8 @@ use crate::error::{CliError, CliResult, ResultExt as _};
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 const _: () = assert!(LOCK_WAIT.as_millis() > FLUSH_WAIT.as_millis());
 
-/// How long a session that was interrupted waits for its last call, to end its trace after it.
+/// How long a session that was interrupted waits for its last call, which is withdrawn then, to end its
+/// trace after it.
 const TRACE_WAIT: Duration = Duration::from_secs(2);
 const _: () = assert!(TRACE_WAIT.as_millis() > FLUSH_WAIT.as_millis());
 
@@ -538,7 +539,7 @@ struct Calls {
 impl Calls {
     /// Makes each call of `queue`, one after another, until one closes the session, the app goes, or
     /// the endpoint that asks for them does; then ends the trace. A call nobody waits for at its turn
-    /// is not made.
+    /// is not made, and one that is made is withdrawn from the app once nobody does.
     fn make(mut self, queue: &Arc<Queue>) -> End {
         // The endpoint holds the queue's other end.
         while Arc::strong_count(queue) > 1 {
@@ -560,7 +561,11 @@ impl Calls {
                         traced,
                     };
                 }
-                answer.with(match self.driver.call_with_payload(row.name, params) {
+                let interrupt = answer.interrupt().clone();
+                let made = self.driver.interruptible(&interrupt, |driver| {
+                    driver.call_with_payload(row.name, params)
+                });
+                answer.with(match made {
                     Ok((result, payload)) => Answer {
                         result: Ok(result),
                         payload,
@@ -655,7 +660,10 @@ impl Turnstile {
         if let Some(why) = unread(row) {
             return Err(refused(ErrorCode::NotSupported, why).into());
         }
-        let (answer, awaited) = handed_on("the drive session ended before it answered this call");
+        let (answer, awaited) = handed_on(
+            "the drive session ended before it answered this call",
+            call_repeats(row.name, &params),
+        );
         self.queue.add(Asked {
             row,
             params,
@@ -676,7 +684,7 @@ mod tests {
         let queue = Queue::default();
         let row = method::find(SessionClose::NAME).expect("a method of the table");
         let ask = || {
-            let (answer, awaited) = handed_on("ended");
+            let (answer, awaited) = handed_on("ended", false);
             queue.add(Asked {
                 row,
                 params: Value::Null,

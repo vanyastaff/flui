@@ -139,9 +139,10 @@ fn call_error(driver: &mut Driver, window: Option<WindowId>, error: Error) -> Ca
 }
 
 /// Ask the agent to release the input `window`'s lease holds. A window that closed holds none:
-/// its lease went with it, so the agent's `gone` for it is a release.
+/// its lease went with it, so the agent's `gone` for it is a release. It is asked also when the caller
+/// waits for the driver's calls no longer, since what is held would stay pressed for the next one.
 fn release(driver: &mut Driver, window: WindowId) -> Result<()> {
-    match driver.window(window).release_input() {
+    match driver.outlasting_interrupts(|driver| driver.window(window).release_input()) {
         Ok(_)
         | Err(Error::Gone {
             kind: Some(HandleKind::Window),

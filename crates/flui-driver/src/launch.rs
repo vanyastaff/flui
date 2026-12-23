@@ -576,8 +576,8 @@ impl Launch {
     }
 
     /// How long the headless app's agent waits for its window's answer, in virtual time, before
-    /// it answers `timeout`: an acting request then stays queued and runs at the window's next
-    /// drain. 5 s when not named.
+    /// it answers `timeout`: a call the window had not taken by then never runs. 5 s when not
+    /// named.
     pub fn reply_timeout(mut self, timeout: Duration) -> Self {
         if let Target::Headless(headless) = &mut self.target {
             headless.reply_timeout = timeout;

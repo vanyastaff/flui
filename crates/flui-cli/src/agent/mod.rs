@@ -44,7 +44,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use flui_driver::Driver;
+use flui_driver::{Driver, Interrupt};
 use flui_protocol::events::Event;
 pub(crate) use flui_protocol::launch::{ENDPOINT_ENV, TOKEN_ENV};
 use flui_protocol::launch::{ENDPOINT_EXTRA, TOKEN_EXTRA};
@@ -192,15 +192,23 @@ impl Credentials {
         role: ClientRole,
         wait: Duration,
     ) -> Result<Driver, flui_driver::Error> {
+        self.connect_until(role, wait, &Interrupt::new())
+    }
+
+    /// As [`Self::connect`], for as long as `interrupt` is not raised.
+    pub(crate) fn connect_until(
+        &self,
+        role: ClientRole,
+        wait: Duration,
+        interrupt: &Interrupt,
+    ) -> Result<Driver, flui_driver::Error> {
         let endpoint = self.endpoint.clone().into();
-        if role == ClientRole::Observer {
-            return Driver::observe(&endpoint, &self.token, wait);
-        }
         let mut refused = None;
         loop {
-            match Driver::attach(&endpoint, &self.token, wait) {
+            match Driver::connect(&endpoint, &self.token, role, wait, interrupt) {
                 Err(flui_driver::Error::NotDriver { .. })
-                    if refused.get_or_insert_with(Instant::now).elapsed() < SEAT_WAIT =>
+                    if refused.get_or_insert_with(Instant::now).elapsed() < SEAT_WAIT
+                        && !interrupt.is_raised() =>
                 {
                     std::thread::sleep(SEAT_WAIT / 10);
                 }

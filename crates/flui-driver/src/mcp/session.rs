@@ -17,7 +17,7 @@ use serde_json::Value;
 use super::traces::Traces;
 use super::{App, Grant, Host};
 use crate::rows::{Arguments, Row, qualify_refusal};
-use crate::{Driver, Error};
+use crate::{Driver, Error, Interrupt};
 
 /// How long a call waits for an app that has not bound its endpoint yet (still building, or
 /// restarting), and for the driver's seat.
@@ -187,12 +187,16 @@ pub(super) struct Session<H> {
     news: News,
     /// How long a connection that had no call and holds nothing is kept, where it has no trace.
     idle_timeout: Option<Duration>,
+    /// Raised once nobody waits for what it does: the client, for the call it makes, and the server,
+    /// for what it does between two.
+    interrupt: Interrupt,
     /// The traces it keeps of its calls.
     traces: Option<Traces>,
 }
 
 impl<H: Host> Session<H> {
-    pub(super) fn new(host: H, grant: &Grant) -> Self {
+    /// One that gives up what it does between two calls once `left` is raised.
+    pub(super) fn new(host: H, grant: &Grant, left: Interrupt) -> Self {
         let seat = || Seat {
             connection: None,
             last_call: Instant::now(),
@@ -206,15 +210,24 @@ impl<H: Host> Session<H> {
             app: None,
             news: News::default(),
             idle_timeout: grant.idle_timeout,
+            interrupt: left,
             traces: Traces::of(grant),
         }
     }
 
-    /// Calls `row`'s method with `arguments`, a window left out being the app's only one. Answers
-    /// also with what went before the call, for the first result after to say.
-    pub(super) fn call(&mut self, row: &Row, arguments: &Arguments) -> (Outcome, News) {
+    /// Calls `row`'s method with `arguments`, a window left out being the app's only one. It is given
+    /// up once `interrupt` is raised. Answers also with what went before the call, for the first
+    /// result after to say.
+    pub(super) fn call(
+        &mut self,
+        row: &Row,
+        arguments: &Arguments,
+        interrupt: Interrupt,
+    ) -> (Outcome, News) {
+        let between_calls = std::mem::replace(&mut self.interrupt, interrupt);
         let asked = Instant::now();
         let made = self.make(row, arguments);
+        self.interrupt = between_calls;
         self.seats.waited(asked.elapsed());
         made
     }
@@ -223,7 +236,7 @@ impl<H: Host> Session<H> {
         if row.method().served_by == ServedBy::Supervisor {
             let answer = arguments
                 .for_run(None)
-                .and_then(|params| self.host.run(row.name, params))
+                .and_then(|params| self.host.run(row.name, params, &self.interrupt))
                 .map(|value| Answer {
                     value,
                     image: None,
@@ -362,13 +375,16 @@ impl<H: Host> Session<H> {
             // Asked first, so that a call never goes to a connection already gone: one that acts
             // could not go again.
             if !self.is_open(role) {
-                self.dial(role)?;
+                self.dial(role, row.name)?;
             }
             let connection = self.seats.of(role).connection.as_mut();
             let connection = connection.expect("BUG: it is open or was dialed above");
             let run = connection.hello().epoch.mark();
             let params = arguments.for_run(Some(run))?;
-            let error = match attempt(connection, run, row, params) {
+            let answered = connection.interruptible(&self.interrupt, |connection| {
+                attempt(connection, run, row, params)
+            });
+            let error = match answered {
                 Ok((value, image)) => {
                     let run = Some(run);
                     return Ok(Answer { value, image, run });
@@ -432,7 +448,11 @@ impl<H: Host> Session<H> {
         }
         let connection = self.seats.of(role).connection.as_mut();
         let connection = connection.expect("BUG: it was found open");
-        let mut held = match connection.call::<flui_protocol::method::SessionHolds>(Empty {}) {
+        let interrupt = &self.interrupt;
+        let called = connection.interruptible(interrupt, |connection| {
+            connection.call::<flui_protocol::method::SessionHolds>(Empty {})
+        });
+        let mut held = match called {
             Ok(held) => held,
             Err(error) if is_gone(&error) || error.is_of_another_run() => {
                 self.lose(role);
@@ -453,14 +473,14 @@ impl<H: Host> Session<H> {
     /// Connects to `app` in `role`, and starts the trace of the connection where one is kept, whose
     /// directory is the second.
     fn connect(&self, app: &App, role: ClientRole) -> Result<(Driver, Option<PathBuf>), NotOpen> {
-        let connected = if role.is_driver() {
-            Driver::attach(&app.endpoint, &app.token, TRY)
-        } else {
-            Driver::observe(&app.endpoint, &app.token, TRY)
-        };
-        let mut connection = connected.map_err(NotOpen::App)?;
+        let mut connection = Driver::connect(&app.endpoint, &app.token, role, TRY, &self.interrupt)
+            .map_err(NotOpen::App)?;
         let trace = match &self.traces {
-            Some(traces) => Some(traces.start(&mut connection).map_err(NotOpen::Trace)?),
+            Some(traces) => Some(
+                connection
+                    .interruptible(&self.interrupt, |connection| traces.start(connection))
+                    .map_err(NotOpen::Trace)?,
+            ),
             None => None,
         };
         Ok((connection, trace))
@@ -468,10 +488,13 @@ impl<H: Host> Session<H> {
 
     /// Connects to the app the host names, asking again until [`CONNECT_WAIT`] ends while the app
     /// does not answer or another client, this adapter's own last conversation perhaps, has the
-    /// driver's seat.
-    fn dial(&mut self, role: ClientRole) -> Result<(), Box<ErrorObject>> {
+    /// driver's seat. It gives up once nobody waits for the call of `method` it is for.
+    fn dial(&mut self, role: ClientRole, method: &str) -> Result<(), Box<ErrorObject>> {
         let deadline = Instant::now() + CONNECT_WAIT;
         loop {
+            if self.interrupt.is_raised() {
+                return Err(Box::new(crate::connection::not_sent(method).to_wire()));
+            }
             let app = self.host.app()?;
             let error = match self.connect(&app, role) {
                 Ok((connection, trace)) => {
@@ -488,6 +511,9 @@ impl<H: Host> Session<H> {
                 }
                 Err(error) => error,
             };
+            if self.interrupt.is_raised() {
+                continue;
+            }
             if !error.may_pass() || Instant::now() >= deadline {
                 return Err(Box::new(error.into_answer()));
             }

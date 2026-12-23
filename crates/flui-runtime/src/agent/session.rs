@@ -12,8 +12,8 @@ use flui_protocol::launch::same_token;
 use flui_protocol::method::{InputInject, Method as _, RecordingStart};
 use flui_protocol::version::PROTOCOL_VERSION;
 use flui_protocol::{
-    envelope::Greeting, envelope::Request, envelope::RequestId, envelope::ServerLine,
-    envelope::Unread, error::ErrorCode, error::ErrorObject, input::InputPath,
+    envelope::ClientLine, envelope::Greeting, envelope::Request, envelope::RequestId,
+    envelope::ServerLine, envelope::Unread, error::ErrorCode, error::ErrorObject, input::InputPath,
     session::Capabilities, session::ClientRole, session::Hello, session::HelloReply,
 };
 use flui_view::__runtime::WakeSlot;
@@ -21,7 +21,7 @@ use serde::Serialize;
 use serde_json::Value;
 use web_time::Instant;
 
-use super::dispatch::{self, Admitted, AppSubscriptions, Leases, Running};
+use super::dispatch::{self, Admitted, AppSubscriptions, Leases, Running, Withdrawn};
 use super::payload::{Answered, Payloads};
 use super::service::{Shared, Taken};
 
@@ -100,6 +100,8 @@ pub struct Session {
     wake: Arc<WakeSlot>,
     waiting: VecDeque<Admitted>,
     running: Option<Running>,
+    /// The requests withdrawn before their window took them, while their calls wait in its inbox.
+    withdrawn: Vec<Withdrawn>,
     /// The answer of the running request, held until every line its window's lease stream held
     /// when it came has gone out.
     answered: Option<Result<Answered, ErrorObject>>,
@@ -131,6 +133,7 @@ impl Session {
             wake,
             waiting: VecDeque::new(),
             running: None,
+            withdrawn: Vec::new(),
             answered: None,
             payloads: Payloads::default(),
             app_subscriptions: AppSubscriptions::default(),
@@ -290,6 +293,9 @@ impl Session {
                     .unwrap_or(u64::MAX);
             let failed = outcome.as_ref().err().map(|error| error.code);
             let method = running.method.name;
+            if running.left.is_queued() {
+                self.withdrawn.push(running.left);
+            }
             self.answer(running.id, outcome);
             // Traced once the answer is queued.
             super::trace(|| match failed {
@@ -347,7 +353,7 @@ impl Session {
     fn line(&mut self, line: &[u8], now: Instant) {
         match self.phase {
             Phase::Greeting { .. } => self.greet(line, now),
-            Phase::Open => self.admit(line),
+            Phase::Open => self.hear(line),
             Phase::Lingering { .. } | Phase::Closed => {}
         }
     }
@@ -425,13 +431,38 @@ impl Session {
         self.phase = Phase::Open;
     }
 
-    /// Queue the request on `line`, or the line refusing it.
-    fn admit(&mut self, line: &[u8]) {
-        let Ok(request) = serde_json::from_slice::<Request<Value>>(line) else {
-            let unread = serde_json::from_slice::<Unread>(line).unwrap_or_default();
-            self.refuse(&Line::malformed(unread.id));
-            return;
-        };
+    /// Read a line of an open conversation: a request, which waits for its turn, or the withdrawal
+    /// of one, which does not.
+    fn hear(&mut self, line: &[u8]) {
+        match serde_json::from_slice(line) {
+            Ok(ClientLine::Request(request)) => self.admit(request),
+            Ok(ClientLine::Cancel(withdrawn)) => self.withdraw(&withdrawn.cancel),
+            _ => {
+                let unread = serde_json::from_slice::<Unread>(line).unwrap_or_default();
+                self.refuse(&Line::malformed(unread.id));
+            }
+        }
+    }
+
+    /// Withdraw request `id` (ADR-0421 §4): one whose turn has not come is answered now, and the
+    /// one that runs at the next poll. An id that names neither was answered, or never asked. A client
+    /// that gave several requests one id withdraws them in their order, one a line.
+    fn withdraw(&mut self, id: &RequestId) {
+        if let Some(running) = &mut self.running
+            && running.id == *id
+            && !running.is_cancelled()
+            && self.answered.is_none()
+        {
+            running.cancel();
+        } else if let Some(turn) = self.waiting.iter().position(|waiting| waiting.id == *id)
+            && let Some(waiting) = self.waiting.remove(turn)
+        {
+            self.answer(waiting.id, Err(dispatch::never_started()));
+        }
+    }
+
+    /// Queue `request`, or the line refusing it.
+    fn admit(&mut self, request: Request<Value>) {
         if let Err(error) = request.check_run(self.shared.epoch) {
             self.refuse(&Line::answer(request.id, Err(*error)));
             return;
@@ -462,7 +493,11 @@ impl Session {
             self.refuse(&Line::answer(id, Err(dispatch::not_driver(method))));
             return;
         }
-        let held = self.waiting.len() + usize::from(self.running.is_some()) + self.unsent_answers;
+        self.withdrawn.retain(Withdrawn::is_queued);
+        let held = self.waiting.len()
+            + usize::from(self.running.is_some())
+            + self.withdrawn.len()
+            + self.unsent_answers;
         if held >= self.shared.limits.queue.max(1) {
             let error = ErrorObject::new(
                 ErrorCode::Busy,
@@ -551,11 +586,15 @@ impl Session {
         self.outgoing.push_back(Outgoing { frame, answer });
     }
 
-    /// Lets go of every request, app subscription and lease: each lease's end releases what it
-    /// held in its window, the input the connection holds included.
+    /// Lets go of every request, app subscription and lease. A call its window had not taken never
+    /// runs: nobody waits for it any more. Each lease's end releases what it held in its window, the
+    /// input the connection holds included.
     fn drop_requests(&mut self) {
         self.waiting.clear();
-        self.running = None;
+        if let Some(mut running) = self.running.take() {
+            running.withdraw(&mut self.leases);
+        }
+        self.withdrawn.clear();
         self.answered = None;
         self.app_subscriptions = AppSubscriptions::default();
         self.leases.end_all();
@@ -571,9 +610,9 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // The leases end first: each end is queued on its window's inbox before the seat is free,
-        // so a next driver's lease is admitted after what this one held is released.
-        self.leases.end_all();
+        // The leases end before the seat is free: each end is queued on its window's inbox, so a
+        // next driver's lease is admitted after what this one held is released.
+        self.drop_requests();
         self.shared.release(self.conversation);
         if self.role.is_some_and(|role| role.is_driver()) {
             self.shared.driver_gone();

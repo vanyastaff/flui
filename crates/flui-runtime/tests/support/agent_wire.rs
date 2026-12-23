@@ -94,12 +94,20 @@ pub(crate) fn service(
 
 /// A host showing [`Counter`] whose window `service` serves.
 pub(crate) fn shown(service: &Service) -> (HeadlessHost, HeadlessDevAgent, Arc<AtomicU32>) {
+    shown_in(service, |counter| counter)
+}
+
+/// A host showing what `page` makes of a [`Counter`], whose window `service` serves.
+pub(crate) fn shown_in<V: View + Clone>(
+    service: &Service,
+    page: impl FnOnce(Counter) -> V,
+) -> (HeadlessHost, HeadlessDevAgent, Arc<AtomicU32>) {
     let mut agent = HeadlessDevAgent::attach(Served(service.clone()));
     let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200)).with_dev_agent(&mut agent);
     let presses = Arc::new(AtomicU32::new(0));
-    host.attach(&Counter {
+    host.attach(&page(Counter {
         presses: Arc::clone(&presses),
-    })
+    }))
     .expect("mount");
     let _ = host.pump(Duration::from_millis(16));
     (host, agent, presses)

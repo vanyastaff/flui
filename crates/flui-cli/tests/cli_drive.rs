@@ -6,9 +6,11 @@
 //! sends, what it prints and how it ends.
 #![cfg(unix)]
 
+use std::io::{BufRead as _, BufReader};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use flui_driver::pixels::read_png;
 use flui_protocol::envelope::Greeting;
@@ -639,4 +641,121 @@ fn a_call_that_names_no_window_is_refused_unless_there_is_one() {
         let said = events[1]["message"].as_str().expect("a message");
         assert!(said.contains(says), "{said}");
     }
+}
+
+/// Ctrl-C withdraws what the command asked: the app hears the request's own id, and what it says came
+/// of the call is said to the person before the command exits 130. An app that says nothing keeps
+/// nobody, and the command then says that the act may have run.
+#[test]
+fn ctrl_c_withdraws_the_commands_request_and_exits_130() {
+    let answers = json!({ "code": "timeout", "message": "it never runs", "retry": "soon" });
+    for answers in [Some(answers), None] {
+        let (project, listener) = app();
+        let tap = ["--json", "element", "tap", "--element", "w1/e4@0001"];
+        let command = flui_drive(project.path(), &tap);
+        let mut peer = Peer::serving(&listener, &["element.tap"]);
+        let (id, ..) = peer.request();
+        let asked = Instant::now();
+        let pid = rustix::process::Pid::from_child(&command);
+        rustix::process::kill_process(pid, rustix::process::Signal::INT).expect("signalled");
+        assert_eq!(peer.withdrawn(), id);
+        if let Some(error) = &answers {
+            peer.refuse_with(&id, error);
+        }
+        let output = command.wait_with_output().expect("the command ends");
+        assert!(asked.elapsed() < Duration::from_secs(10), "it is prompt");
+        assert_eq!(output.status.code(), Some(130), "{}", text(&output.stderr));
+        let events = events(&output);
+        let [refused, ended] = &events[..] else {
+            panic!("what came of the call, and the end: {events:?}");
+        };
+        assert_eq!(refused["event"], "drive.error", "{refused}");
+        let error = &refused["error"];
+        assert_eq!(error["code"], "timeout", "{refused}");
+        let ran = answers.is_none().then_some("may_have_run");
+        assert_eq!(error["effect"]["kind"].as_str(), ran, "{refused}");
+        assert_eq!(ended["code"], 130, "{ended}");
+        assert!(peer.is_gone(), "the command asked nothing more");
+    }
+}
+
+/// An answer that crossed the withdrawal is printed as any other: the call was made. The command is
+/// an interrupted one all the same, so a script does not go on.
+#[test]
+fn an_answer_that_crosses_ctrl_c_is_printed_and_exits_130() {
+    let (project, listener) = app();
+    let command = flui_drive(project.path(), &["--json", "window", "list"]);
+    let mut peer = Peer::serving(&listener, &["window.list"]);
+    let (id, ..) = peer.request();
+    let pid = rustix::process::Pid::from_child(&command);
+    rustix::process::kill_process(pid, rustix::process::Signal::INT).expect("signalled");
+    peer.withdrawn();
+    peer.answer(&id, &json!({ "windows": ["w1"] }));
+    let output = command.wait_with_output().expect("the command ends");
+    assert_eq!(output.status.code(), Some(130), "{}", text(&output.stderr));
+    let events = events(&output);
+    assert_eq!(
+        events[0]["result"]["windows"],
+        json!(["w1@0001"]),
+        "{events:?}"
+    );
+}
+
+/// So is one whose answer cannot be written where the command was to write it.
+#[test]
+fn an_interrupted_command_that_cannot_write_its_answer_exits_130() {
+    let (project, listener) = app();
+    let nowhere = project.path().join("no such directory").join("shot.png");
+    let nowhere = nowhere.to_str().expect("a path in Unicode");
+    let shot = [
+        "--json",
+        "window",
+        "screenshot",
+        "--window",
+        "w1@0001",
+        "--output",
+        nowhere,
+    ];
+    let command = flui_drive(project.path(), &shot);
+    let mut peer = Peer::serving(&listener, &["window.screenshot"]);
+    let (id, ..) = peer.request();
+    let pid = rustix::process::Pid::from_child(&command);
+    rustix::process::kill_process(pid, rustix::process::Signal::INT).expect("signalled");
+    peer.withdrawn();
+    peer.answer(&id, &json!({}));
+    let output = command.wait_with_output().expect("the command ends");
+    assert_eq!(output.status.code(), Some(130), "{}", text(&output.stderr));
+    let events = events(&output);
+    assert_eq!(events[0]["event"], "drive.error", "{events:?}");
+}
+
+/// Waits for `command` to end, and gives its exit code.
+fn exits_soon(command: &mut Child) -> Option<i32> {
+    let since = Instant::now();
+    loop {
+        if let Some(status) = command.try_wait().expect("its state") {
+            return status.code();
+        }
+        assert!(since.elapsed() < Duration::from_secs(10), "it goes on");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// An answer larger than a pipe holds, which nobody reads, does not keep a command that is told to
+/// stop.
+#[test]
+fn a_command_told_to_stop_does_not_wait_for_its_reader() {
+    let (project, listener) = app();
+    let mut command = flui_drive(project.path(), &["--json", "window", "list"]);
+    let mut peer = Peer::serving(&listener, &["window.list"]);
+    let (id, ..) = peer.request();
+    let windows: Vec<String> = (1..=40_000).map(|window| format!("w{window}")).collect();
+    peer.answer(&id, &json!({ "windows": windows }));
+    let mut answer = BufReader::new(command.stdout.take().expect("its output"));
+    let begins = answer.fill_buf().expect("the answer begins");
+    assert_ne!(begins, b"");
+    let pid = rustix::process::Pid::from_child(&command);
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).expect("signalled");
+    assert_eq!(exits_soon(&mut command), Some(130));
+    drop(answer);
 }

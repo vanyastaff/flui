@@ -12,12 +12,12 @@ use std::path::{Path, PathBuf};
 
 use flui_protocol::version::BREAKING;
 use flui_protocol::{
-    act::ActionRequest, clock::ClockRequest, clock::ClockState, envelope::Greeting,
-    envelope::Request, envelope::RequestId, envelope::ServerLine, error::ErrorCode,
-    error::ErrorObject, error::Retry, events::Event, method::Authority, method::Hold,
-    method::Leaves, method::METHODS, method::Method, method::MethodEffect, method::ServedBy,
-    method::Tier, session::Hello, session::HelloReply, tree::Node, tree::ReadQuery, tree::Tree,
-    version::PROTOCOL_VERSION, version::ProtocolVersion,
+    act::ActionRequest, clock::ClockRequest, clock::ClockState, envelope::Cancel,
+    envelope::Greeting, envelope::Request, envelope::RequestId, envelope::ServerLine,
+    error::ErrorCode, error::ErrorObject, error::Retry, events::Event, method::Authority,
+    method::Hold, method::Leaves, method::METHODS, method::Method, method::MethodEffect,
+    method::ServedBy, method::Tier, session::Hello, session::HelloReply, tree::Node,
+    tree::ReadQuery, tree::Tree, version::PROTOCOL_VERSION, version::ProtocolVersion,
 };
 use serde_json::Value;
 
@@ -78,6 +78,7 @@ fn current_schema() -> Value {
     );
     // The lines themselves (ADR-0238 §2): a request's params and a result are each method's own,
     // listed under `methods`.
+    envelope.insert("Cancel".into(), of(generator.subschema_for::<Cancel>()));
     envelope.insert("Greeting".into(), of(generator.subschema_for::<Greeting>()));
     envelope.insert(
         "Request".into(),

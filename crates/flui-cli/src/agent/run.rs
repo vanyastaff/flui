@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use flui_driver::Error;
+use flui_driver::{Driver, Error, Interrupt};
 use flui_protocol::error::{ErrorCode, ErrorObject, HandleKind, Retry};
 use flui_protocol::session::ClientRole;
 use serde_json::Value;
@@ -15,19 +15,42 @@ use super::{Credentials, Endpoint};
 /// How long a call waits for the run's endpoint to accept it.
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
 
-/// Calls `method` of the run that started the app `session`, or discovery, names. The
-/// connection lasts for the call.
+/// Calls `method` of `run`, which [`connect`] reached, until `interrupt` is raised.
 ///
 /// # Errors
 ///
-/// The run's refusal; `not_supported` when the session names no run endpoint; [`no_app`] when it
-/// could not be asked. A call that may have been taken before the connection broke says so in its
-/// `effect`.
+/// The run's refusal; [`no_app`] when it went before it answered. A call that may have been taken
+/// before the connection broke, or before it was withdrawn, says so in its `effect`.
 pub(crate) fn call(
-    session: Option<&Path>,
+    run: &mut Driver,
     method: &str,
     params: Value,
+    interrupt: &Interrupt,
 ) -> Result<Value, Box<ErrorObject>> {
+    let called = run.interruptible(interrupt, |run| run.call_value(method, params));
+    called.map_err(|error| match error {
+        // The run went before it answered a call that changes nothing: asked again of the next one.
+        Error::Gone {
+            kind: Some(HandleKind::Process),
+            effect: None,
+            message,
+            ..
+        } => no_app(message).into(),
+        error => Box::new(error.to_wire()),
+    })
+}
+
+/// Connects to the run that started the app `session`, or discovery, names, for as long as
+/// `interrupt` is not raised.
+///
+/// # Errors
+///
+/// `not_supported` when the session names no run endpoint; [`no_app`] when it was not reached, and
+/// `timeout` when nobody waited for that any more.
+pub(crate) fn connect(
+    session: Option<&Path>,
+    interrupt: &Interrupt,
+) -> Result<Driver, Box<ErrorObject>> {
     let mut credentials = Credentials::find(session).map_err(no_app)?;
     let Some(run) = credentials.run.take() else {
         return Err(Box::new(ErrorObject::new(
@@ -38,23 +61,17 @@ pub(crate) fn call(
         )));
     };
     credentials.endpoint = Endpoint::Local(run);
-    let mut run = credentials
-        .connect(ClientRole::Driver, CONNECT_WAIT)
+    credentials
+        .connect_until(ClientRole::Driver, CONNECT_WAIT, interrupt)
         .map_err(|error| {
+            if interrupt.is_raised() {
+                return Box::new(error.to_wire());
+            }
             no_app(format!(
                 "{error}. Is the app running? Start it with `flui run --agent`."
             ))
-        })?;
-    run.call_value(method, params).map_err(|error| match error {
-        // The run went before it answered a call that changes nothing: asked again of the next one.
-        Error::Gone {
-            kind: Some(HandleKind::Process),
-            effect: None,
-            message,
-            ..
-        } => no_app(message).into(),
-        error => Box::new(error.to_wire()),
-    })
+            .into()
+        })
 }
 
 /// The answer to a call there is no app, or no run, to make it to.
@@ -74,6 +91,21 @@ mod tests {
     use crate::agent::supervisor::RunEndpoint;
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+    /// What `method` of the run `session` names comes to.
+    fn called(
+        session: Option<&Path>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, Box<ErrorObject>> {
+        let interrupt = Interrupt::new();
+        call(
+            &mut connect(session, &interrupt)?,
+            method,
+            params,
+            &interrupt,
+        )
+    }
 
     /// The call reaches the run the session file names, not the app, whose endpoint nothing
     /// listens at here, and its report comes back whole, the cause of a fallback restart
@@ -115,7 +147,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
         });
-        let outcome = call(Some(&session), "app.reload", json!({}));
+        let outcome = called(Some(&session), "app.reload", json!({}));
         drop(run.join().expect("the run"));
         assert_eq!(
             outcome.expect("the run answered"),
@@ -124,7 +156,7 @@ mod tests {
 
         credentials.run = None;
         write(&credentials);
-        let outcome = call(Some(&session), "app.reload", json!({}));
+        let outcome = called(Some(&session), "app.reload", json!({}));
         assert!(
             matches!(&outcome, Err(error) if error.code == ErrorCode::NotSupported),
             "{outcome:?}"
@@ -144,13 +176,35 @@ mod tests {
         session
     }
 
+    /// A run that is not there is waited for as long as somebody waits for the call to it, whose client
+    /// hears that it was not made.
+    #[test]
+    fn a_run_nobody_waits_for_is_not_waited_for() {
+        let session = session_of("no-run.sock");
+        let interrupt = Interrupt::new();
+        let raised = interrupt.clone();
+        let raises = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            raised.raise();
+        });
+        let since = std::time::Instant::now();
+        let given_up = connect(Some(session.path()), &interrupt).expect_err("no run is there");
+        assert_eq!(
+            (given_up.code, given_up.effect.is_some()),
+            (ErrorCode::Timeout, false),
+            "{given_up:?}"
+        );
+        assert!(since.elapsed() < CONNECT_WAIT / 2, "{:?}", since.elapsed());
+        raises.join().expect("it was raised");
+    }
+
     /// A run whose app is on a device keeps no process of it, and says so itself: the refusal is
     /// the run's, not the driver's guess of whom it speaks to.
     #[test]
     fn a_run_that_watches_no_process_says_why_it_reads_none() {
         let endpoint = RunEndpoint::start(TOKEN.to_owned(), None).expect("the run endpoint");
         let session = session_of(endpoint.address());
-        let refused = call(Some(session.path()), "app.process", json!({}))
+        let refused = called(Some(session.path()), "app.process", json!({}))
             .expect_err("no process is watched");
         assert_eq!(refused.code, ErrorCode::NotSupported);
         assert!(
@@ -181,7 +235,8 @@ mod tests {
             lines.next().expect("a request").expect("a line")
         });
         let session = session_of(address.to_str().expect("UTF-8"));
-        let gone = call(Some(session.path()), "app.process", json!({})).expect_err("the run went");
+        let gone =
+            called(Some(session.path()), "app.process", json!({})).expect_err("the run went");
         assert!(run.join().expect("the run").contains("app.process"));
         assert_eq!(
             (gone.code, gone.retry, gone.effect.is_some()),

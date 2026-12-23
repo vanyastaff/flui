@@ -11,6 +11,7 @@ use serde_json::Value;
 use super::budget::Budget;
 use super::session::{News, Session};
 use super::{Event, Grant, Host, result};
+use crate::Interrupt;
 use crate::rows::{Arguments, Row};
 
 /// A tool's call, checked.
@@ -19,6 +20,8 @@ pub(super) struct Call {
     pub(super) row: &'static Row,
     pub(super) arguments: Arguments,
     pub(super) budget: Budget,
+    /// Raised once nobody waits for it.
+    pub(super) interrupt: Interrupt,
 }
 
 /// What a call came to.
@@ -33,8 +36,11 @@ pub(super) struct Made {
 /// The thread, and the way to it.
 pub(super) struct Calls {
     /// `None` once no call is to come.
-    calls: Option<SyncSender<Call>>,
-    thread: JoinHandle<()>,
+    to_make: Option<SyncSender<Call>>,
+    /// Raised once nobody waits for what the thread does between the calls.
+    left: Interrupt,
+    /// `None` once it ended.
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Calls {
@@ -45,43 +51,59 @@ impl Calls {
         grant: &Grant,
         events: SyncSender<Event>,
     ) -> io::Result<Self> {
-        let (calls, asked) = mpsc::sync_channel(1);
+        let (to_make, asked) = mpsc::sync_channel(1);
         let grant = grant.clone();
+        let left = Interrupt::new();
+        let leaves = left.clone();
         let thread = thread::Builder::new()
             .name("flui-mcp-calls".to_owned())
             .spawn(move || {
                 let events = Ending(events);
-                let mut session = Session::new(host, &grant);
+                let mut session = Session::new(host, &grant, leaves);
                 make(&asked, &events, &mut session);
                 session.end();
             })?;
-        let calls = Some(calls);
-        Ok(Self { calls, thread })
+        Ok(Self {
+            to_make: Some(to_make),
+            left,
+            thread: Some(thread),
+        })
     }
 
     /// Makes `call`, whose answer is an [`Event::Made`]. The one before it was answered.
     pub(super) fn make(&self, call: Call) {
-        if let Some(calls) = &self.calls {
+        if let Some(to_make) = &self.to_make {
             // A thread that ended says so by an event of its own, which ends the server.
-            let _ = calls.send(call);
+            let _ = to_make.send(call);
         }
     }
 
     /// Tells the thread that no call is to come. It closes the connections and ends, which is an
     /// [`Event::CallsEnded`], once it is done with what it does.
     pub(super) fn close(&mut self) {
-        self.calls = None;
+        self.to_make = None;
     }
 
-    /// Waits for the thread, which said that it ended.
+    /// Has the thread give up what it does between two calls: nobody waits for that either.
+    pub(super) fn leave(&self) {
+        self.left.raise();
+    }
+
+    /// Takes the end of the thread, which said that it ended.
     ///
     /// # Panics
     ///
     /// With what the thread panicked with.
-    pub(super) fn end(self) {
-        if let Err(payload) = self.thread.join() {
+    pub(super) fn end(&mut self) {
+        if let Some(thread) = self.thread.take()
+            && let Err(payload) = thread.join()
+        {
             std::panic::resume_unwind(payload);
         }
+    }
+
+    pub(super) const fn have_ended(&self) -> bool {
+        self.thread.is_none()
     }
 }
 
@@ -99,7 +121,7 @@ fn make<H: Host>(asked: &Receiver<Call>, events: &Ending, session: &mut Session<
     loop {
         match receive(asked, session.to_be_tended_at()) {
             Ok(call) => {
-                let (answer, news) = session.call(call.row, &call.arguments);
+                let (answer, news) = session.call(call.row, &call.arguments, call.interrupt);
                 let result = result::of(call.row, answer, call.budget);
                 let made = Made { result, news };
                 if events.0.send(Event::Made(made)).is_err() {

@@ -76,7 +76,7 @@ use flui_protocol::{
 };
 
 use crate::__runtime::{
-    AgentPort, LeaseEnd, LeaseId, LeaseLines, WakeSlot, WindowCall, reply_pair,
+    AgentPort, Claim, LeaseEnd, LeaseId, LeaseLines, WakeOnDrop, WakeSlot, WindowCall, reply_pair,
 };
 
 /// A development tool that serves the application's windows to an agent,
@@ -143,7 +143,8 @@ pub trait DevAgentHook: Send + 'static {
 /// an action's reading, a read of the next scene's layers).
 ///
 /// Dropping it tells the owner nobody takes the answer: a request the window
-/// holds is let go at its next look.
+/// holds is let go at its next look, and a call the owner has yet to take
+/// still runs. [`Self::withdraw`] keeps one it has not taken from running.
 ///
 /// Never wait on it on the owner thread, or inside a [`DevAgentHook`] method:
 /// the owner answers only at its drain.
@@ -156,6 +157,40 @@ pub struct AgentAnswer<T> {
     taken: bool,
     /// Woken when the answer can be taken.
     wake: Arc<WakeSlot>,
+    claim: Arc<Claim>,
+    queued: QueuedCall,
+}
+
+/// What became of a call its asker withdrew ([`AgentAnswer::withdraw`]).
+#[derive(Debug)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the owner has a call or it does not"
+)]
+pub enum Withdrawal {
+    /// The owner had not taken the call, and never runs it; a lease it opened for one ends as this
+    /// answer goes. Its place in the owner's inbox is free once the owner has passed over it.
+    Unrun(QueuedCall),
+    /// The owner had taken the call: a request it holds is let go at its next look, and any other
+    /// runs to its end.
+    Taken,
+}
+
+/// The place a call that was withdrawn still has in its owner's inbox.
+#[derive(Debug)]
+pub struct QueuedCall(Weak<WakeOnDrop>);
+
+impl QueuedCall {
+    /// The place of the call that `reply` answers: the call goes, and its reply with it.
+    pub(crate) fn of(reply: &Arc<WakeOnDrop>) -> Self {
+        Self(Arc::downgrade(reply))
+    }
+
+    /// Whether the owner has yet to pass over the call.
+    #[must_use]
+    pub fn is_queued(&self) -> bool {
+        self.0.strong_count() > 0
+    }
 }
 
 impl<T> AgentAnswer<T> {
@@ -163,12 +198,32 @@ impl<T> AgentAnswer<T> {
         rx: Receiver<Result<T, ErrorObject>>,
         asker: Arc<()>,
         wake: Arc<WakeSlot>,
+        queued: QueuedCall,
     ) -> Self {
         Self {
             rx,
             _asker: asker,
             taken: false,
             wake,
+            claim: Arc::default(),
+            queued,
+        }
+    }
+
+    /// What the owner's side of the call takes it by.
+    pub(crate) fn claim(&self) -> Arc<Claim> {
+        Arc::clone(&self.claim)
+    }
+
+    /// Withdraw the call, whose asker waits for it no longer (ADR-0421 §4). Whether the owner had
+    /// taken it is settled here, once: a call it had not taken never runs. An answer that came
+    /// already goes with this; [`Self::try_take`] takes it first.
+    #[must_use = "it says whether the call runs"]
+    pub fn withdraw(self) -> Withdrawal {
+        if self.claim.withdraw() {
+            Withdrawal::Unrun(self.queued)
+        } else {
+            Withdrawal::Taken
         }
     }
 
@@ -640,6 +695,7 @@ mod tests {
         }
 
         fn call(&self, _: LeaseId, call: WindowCall) -> Result<(), ErrorObject> {
+            let call = call.take().expect("nobody withdrew it");
             if let Ok((_, reply)) = call.open::<WindowSnapshot>() {
                 reply.send(Ok(Tree::new(Vec::new(), false)));
             }
@@ -772,6 +828,8 @@ mod tests {
         assert!(!shown.contains(VALUE), "a value reached Debug: {shown}");
 
         let call = call
+            .take()
+            .expect("nobody withdrew it")
             .open::<WindowSnapshot>()
             .expect_err("an act is not a read");
         let (params, _reply) = call

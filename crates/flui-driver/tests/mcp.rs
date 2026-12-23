@@ -7,12 +7,14 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::io::{self, BufReader, Read, Write};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use flui_driver::Interrupt;
 use flui_driver::mcp::{App, Grant, Host, groups, serve};
 use flui_driver::pixels::read_png;
 use flui_driver::protocol::error::{ErrorCode, ErrorObject, HandleKind, Retry};
@@ -30,6 +32,9 @@ use serde_json::{Value, json};
 
 /// How long a test waits for what it expects before it fails.
 const LIMIT: Duration = Duration::from_secs(20);
+
+/// How many answers a client's pipe holds that it has not read.
+const ANSWERS_KEPT: usize = 1024;
 
 type Shared<T> = Arc<CrossThreadMutex<T>>;
 
@@ -57,7 +62,12 @@ impl Host for Run {
         })
     }
 
-    fn run(&mut self, method: &str, params: Value) -> Result<Value, Box<ErrorObject>> {
+    fn run(
+        &mut self,
+        method: &str,
+        params: Value,
+        _interrupt: &Interrupt,
+    ) -> Result<Value, Box<ErrorObject>> {
         self.asked.lock().push((method.to_owned(), params));
         Ok(json!({ "state": "running" }))
     }
@@ -72,6 +82,8 @@ impl Host for Run {
 struct Written {
     lines: Receiver<String>,
     rest: Vec<u8>,
+    /// How many the server took.
+    taken: Arc<AtomicUsize>,
 }
 
 impl Read for Written {
@@ -80,6 +92,7 @@ impl Read for Written {
             let Ok(line) = self.lines.recv() else {
                 return Ok(0);
             };
+            self.taken.fetch_add(1, Ordering::SeqCst);
             self.rest = line.into_bytes();
         }
         let read = self.rest.len().min(buffer.len());
@@ -92,7 +105,7 @@ impl Read for Written {
 /// Its standard output, a value for each line.
 struct Answers {
     line: Vec<u8>,
-    answers: Sender<Value>,
+    answers: SyncSender<Value>,
 }
 
 impl Write for Answers {
@@ -101,7 +114,9 @@ impl Write for Answers {
             if *byte == b'\n' {
                 let answer = serde_json::from_slice(&self.line)?;
                 self.line.clear();
-                let _ = self.answers.send(answer);
+                self.answers
+                    .send(answer)
+                    .map_err(|_| io::ErrorKind::BrokenPipe)?;
             } else {
                 self.line.push(*byte);
             }
@@ -119,27 +134,43 @@ pub(super) struct Client {
     lines: Option<Sender<String>>,
     answers: Receiver<Value>,
     server: Option<JoinHandle<io::Result<()>>>,
+    /// Raised as the server's process is told to end.
+    stop: Interrupt,
     agents: Shared<Vec<ScriptedAgent>>,
     asked: Shared<Vec<(String, Value)>>,
     /// What came of the traces the server kept.
     pub(super) kept: Shared<Vec<Result<TraceSummary, String>>>,
+    /// How many of its lines the server took.
+    taken: Arc<AtomicUsize>,
     last_id: u64,
 }
 
 impl Client {
     /// A client of a server with `grant`, whose connections go to `agents` in turn.
     pub(super) fn start(grant: Grant, agents: Vec<ScriptedAgent>) -> Self {
-        Self::start_on(grant, agents, false)
+        Self::start_on(grant, agents, false, ANSWERS_KEPT)
+    }
+
+    /// As [`Self::start`], a client whose pipe holds no answer: the server is at the one it writes until
+    /// that is read.
+    pub(super) fn start_on_a_full_pipe(grant: Grant, agents: Vec<ScriptedAgent>) -> Self {
+        Self::start_on(grant, agents, false, 0)
     }
 
     /// A client whose connections all go to `agent`, which serves that many.
     fn start_on_one(agent: ScriptedAgent) -> Self {
-        Self::start_on(Grant::default(), vec![agent], true)
+        Self::start_on(Grant::default(), vec![agent], true, ANSWERS_KEPT)
     }
 
-    fn start_on(grant: Grant, agents: Vec<ScriptedAgent>, one_app: bool) -> Self {
+    fn start_on(
+        grant: Grant,
+        agents: Vec<ScriptedAgent>,
+        one_app: bool,
+        answers_kept: usize,
+    ) -> Self {
         let (lines, written) = mpsc::channel();
-        let (answers, read) = mpsc::channel();
+        let (answers, read) = mpsc::sync_channel(answers_kept);
+        let taken = Arc::default();
         let agents = Arc::new(CrossThreadMutex::new(agents));
         let asked = Shared::default();
         let kept = Shared::default();
@@ -153,19 +184,24 @@ impl Client {
         let input = BufReader::new(Written {
             lines: written,
             rest: Vec::new(),
+            taken: Arc::clone(&taken),
         });
         let output = Answers {
             line: Vec::new(),
             answers,
         };
-        let server = thread::spawn(move || serve(input, output, &grant, run));
+        let stop = Interrupt::new();
+        let told = stop.clone();
+        let server = thread::spawn(move || serve(input, output, &grant, run, &told));
         Self {
             lines: Some(lines),
             answers: read,
             server: Some(server),
+            stop,
             agents,
             asked,
             kept,
+            taken,
             last_id: 0,
         }
     }
@@ -188,6 +224,24 @@ impl Client {
             "params": params,
         }));
         self.last_id
+    }
+
+    /// Has the server's process told to end, and waits for that with the input open.
+    pub(super) fn stops_the_server(mut self) {
+        self.stop.raise();
+        let server = self.server.take().expect("the server is joined once");
+        let ended = server.join().expect("the server does not panic");
+        ended.expect("the server ends as it is told");
+    }
+
+    /// Takes no answer any more, as one whose process is gone. The server hears of it as it writes the
+    /// next, and ends with that failure, which this gives.
+    pub(super) fn goes(mut self) -> io::Error {
+        drop(std::mem::replace(&mut self.answers, mpsc::channel().1));
+        self.send("ping", &json!({}));
+        let server = self.server.take().expect("the server is joined once");
+        let ended = server.join().expect("the server does not panic");
+        ended.expect_err("nobody reads")
     }
 
     fn answer(&self) -> Value {
@@ -254,12 +308,10 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         self.lines = None;
-        let ended = self
-            .server
-            .take()
-            .expect("the server is joined once")
-            .join()
-            .expect("the server does not panic");
+        let Some(server) = self.server.take() else {
+            return;
+        };
+        let ended = server.join().expect("the server does not panic");
         if !thread::panicking() {
             ended.expect("the server ends with its input");
         }
@@ -1956,18 +2008,24 @@ fn every_handle_of_an_answer_names_its_run() {
     );
 }
 
+/// An app whose driver is another client.
+fn whose_seat_is_taken() -> ScriptedAgent {
+    let mut refusal = ErrorObject::new(ErrorCode::NotDriver, "another client drives the app");
+    refusal.retry = Retry::Soon;
+    ScriptedAgent::start_refusing(refusal).expect("the stand-in binds its endpoint")
+}
+
 /// The seat of the app's driver may still be held by another client, the server's own last
 /// conversation perhaps: a call that acts waits for it.
 #[test]
 fn a_seat_that_is_taken_is_waited_for() {
-    let taken = || {
-        let mut refusal = ErrorObject::new(ErrorCode::NotDriver, "another client drives the app");
-        refusal.retry = Retry::Soon;
-        ScriptedAgent::start_refusing(refusal).expect("the stand-in binds its endpoint")
-    };
     let mut client = Client::start(
         Grant::default(),
-        vec![taken(), taken(), app(|_, _| tapped())],
+        vec![
+            whose_seat_is_taken(),
+            whose_seat_is_taken(),
+            app(|_, _| tapped()),
+        ],
     );
     let result = client.call(
         "element_tap",
@@ -2407,17 +2465,19 @@ fn what_is_no_request_is_an_error_and_the_server_goes_on() {
     assert_eq!(client.request("ping", &json!({}))["result"], json!({}));
 }
 
-/// A request cancelled while it is made is not answered, and one cancelled before its turn is
-/// never made.
+/// A request cancelled while it is made is withdrawn from the app and not answered, so the next one
+/// is made at once; one cancelled before its turn is never made.
+///
+/// The app here answers the first call only once it is withdrawn: fails if the server waits for
+/// the call it was told to drop.
 #[test]
 fn a_cancelled_request_is_not_answered() {
     let (called, calls) = mpsc::channel();
-    let (let_go, waits) = mpsc::channel::<()>();
     let mut is_first = true;
     let (agent, heard) = recorded(move |_, _| {
         if std::mem::take(&mut is_first) {
             let _ = called.send(());
-            let _ = waits.recv_timeout(LIMIT);
+            return Reply::ErrorOnceWithdrawn(ErrorObject::new(ErrorCode::Timeout, "let go"));
         }
         read()
     });
@@ -2426,22 +2486,36 @@ fn a_cancelled_request_is_not_answered() {
     let first = client.send("tools/call", &log(1));
     calls.recv_timeout(LIMIT).expect("the first call is made");
     let second = client.send("tools/call", &log(2));
-    for id in [first, second] {
-        client.write(json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/cancelled",
-            "params": { "requestId": id, "reason": "the person moved on" },
-        }));
+    for id in [second, first] {
+        client.write(cancelled(id));
     }
-    // Past the server's reader, so what was cancelled is known when the first call ends.
-    client.request("ping", &json!({}));
-    let_go.send(()).expect("the app waits");
     let third = client.send("tools/call", &log(3));
     let answer = client.answer();
     assert_eq!(answer["id"], third, "only the third is answered: {answer}");
     let heard = heard.lock();
     let sinces: Vec<&Value> = heard.iter().map(|(_, params)| &params["since"]).collect();
     assert_eq!(sinces, [&json!(1), &json!(3)], "the second was never made");
+}
+
+/// A call that is cancelled while the server looks for an app is made to none that appears later.
+#[test]
+fn a_call_cancelled_while_no_app_answers_is_never_made() {
+    let mut client = Client::start_on_one(whose_seat_is_taken());
+    let id = client.send("tools/call", &log());
+    let since = Instant::now();
+    while client.agents.lock()[0].lines_written() == 0 {
+        assert!(since.elapsed() < LIMIT, "the server looks for the app");
+        thread::sleep(Duration::from_millis(5));
+    }
+    client.write(cancelled(id));
+    // Answered after the cancellation was read.
+    client.request("ping", &json!({}));
+    let (agent, heard) = recorded(|_, _| read());
+    let gone = std::mem::replace(&mut client.agents.lock()[0], agent);
+    drop(gone);
+    let listed = client.call("window_list", json!({}));
+    assert_eq!(listed["isError"], false, "{listed}");
+    assert_eq!(*heard.lock(), [], "the cancelled call was not made");
 }
 
 /// An app whose first `window.log` waits until it is let go; and the two ends that say it began and
@@ -2458,6 +2532,15 @@ fn app_that_waits() -> (ScriptedAgent, Receiver<()>, Sender<()>) {
         read()
     });
     (agent, calls, let_go)
+}
+
+/// The word of a client that it no longer waits for the request `id`.
+pub(super) fn cancelled(id: u64) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": { "requestId": id, "reason": "the person moved on" },
+    })
 }
 
 /// The parameters of a call of `window_log`.
@@ -2564,11 +2647,7 @@ fn a_cancelled_call_does_not_swallow_what_was_lost() {
     client.call("window_list", json!({}));
     let id = client.send("tools/call", &log());
     calls.recv_timeout(LIMIT).expect("the call goes again");
-    client.write(json!({
-        "jsonrpc": "2.0",
-        "method": "notifications/cancelled",
-        "params": { "requestId": id },
-    }));
+    client.write(cancelled(id));
     // Answered after the cancellation was read.
     client.request("ping", &json!({}));
     let_go.send(()).expect("the app waits");
@@ -2589,7 +2668,7 @@ fn a_panic_of_the_host_ends_the_server() {
         fn app(&mut self) -> Result<App, Box<ErrorObject>> {
             panic!("the host broke")
         }
-        fn run(&mut self, _: &str, _: Value) -> Result<Value, Box<ErrorObject>> {
+        fn run(&mut self, _: &str, _: Value, _: &Interrupt) -> Result<Value, Box<ErrorObject>> {
             panic!("the host broke")
         }
 
@@ -2603,8 +2682,17 @@ fn a_panic_of_the_host_ends_the_server() {
     let input = BufReader::new(Written {
         lines: written,
         rest: Vec::new(),
+        taken: Arc::default(),
     });
-    let server = thread::spawn(move || serve(input, io::sink(), &Grant::default(), Panics));
+    let server = thread::spawn(move || {
+        serve(
+            input,
+            io::sink(),
+            &Grant::default(),
+            Panics,
+            &Interrupt::new(),
+        )
+    });
     let since = Instant::now();
     while !server.is_finished() {
         assert!(
@@ -2616,4 +2704,173 @@ fn a_panic_of_the_host_ends_the_server() {
     let payload = server.join().expect_err("the panic goes on");
     assert_eq!(payload.downcast_ref::<&str>(), Some(&"the host broke"));
     drop(lines);
+}
+
+/// Waits until `count` is `expected`, and sees that it goes no further.
+fn stops_at(expected: usize, count: impl Fn() -> usize) {
+    let since = Instant::now();
+    while count() < expected {
+        assert!(since.elapsed() < LIMIT, "{} of {expected}", count());
+        thread::sleep(Duration::from_millis(5));
+    }
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(count(), expected);
+}
+
+/// What a client does not read is not kept for it without end: the server stops reading what it asks,
+/// and goes on once the answers are read, with none lost.
+#[test]
+fn a_client_is_read_no_further_than_it_reads() {
+    let mut client = Client::start_on_a_full_pipe(Grant::default(), Vec::new());
+    let asked: Vec<u64> = (0..200).map(|_| client.send("ping", &json!({}))).collect();
+    // Those whose 64 answers wait, and the one that is read ahead.
+    stops_at(65, || client.taken.load(Ordering::SeqCst));
+    for id in asked {
+        assert_eq!(client.answer()["id"], id);
+    }
+}
+
+/// A client that closed the input is seen to leave with as many answers unread as may wait.
+#[test]
+fn a_client_that_reads_nothing_and_closes_the_input_is_let_go() {
+    let mut client = Client::start_on_a_full_pipe(Grant::default(), Vec::new());
+    for _ in 0..64 {
+        client.send("ping", &json!({}));
+    }
+    client.lines = None;
+    let since = Instant::now();
+    drop(client);
+    let took = since.elapsed();
+    assert!(took < LIMIT / 2, "ended after {took:?}");
+}
+
+/// What the server reads from and writes to is its caller's code, whose panic reaches its caller.
+#[test]
+fn a_panic_of_a_stream_ends_the_server() {
+    struct Broken;
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            panic!("the stream broke")
+        }
+    }
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            panic!("the stream broke")
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let host = || Run {
+        agents: Shared::default(),
+        dialed: 0,
+        one_app: false,
+        asked: Shared::default(),
+        kept: Shared::default(),
+    };
+    let grant = Grant::default;
+    let (lines, written) = mpsc::channel();
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    lines.send(format!("{ping}\n")).expect("the test reads");
+    let asks = BufReader::new(Written {
+        lines: written,
+        rest: Vec::new(),
+        taken: Arc::default(),
+    });
+    let servers = [
+        thread::spawn(move || {
+            let input = BufReader::new(Broken);
+            serve(input, io::sink(), &grant(), host(), &Interrupt::new())
+        }),
+        thread::spawn(move || serve(asks, Broken, &grant(), host(), &Interrupt::new())),
+    ];
+    for server in servers {
+        let since = Instant::now();
+        while !server.is_finished() {
+            assert!(since.elapsed() < LIMIT, "the server waits for the stream");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let payload = server.join().expect_err("the panic goes on");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"the stream broke"));
+    }
+    drop(lines);
+}
+
+/// Nor are calls made one after another for a client that reads none of their answers.
+#[test]
+fn a_call_waits_for_the_answers_before_it_to_be_read() {
+    let (agent, heard) = recorded(|_, _| read());
+    let mut client = Client::start_on_a_full_pipe(Grant::default(), vec![agent]);
+    let asked: Vec<u64> = (0..5).map(|_| client.send("tools/call", &log())).collect();
+    // The second is made while the first is read.
+    stops_at(2, || heard.lock().len());
+    for id in asked {
+        assert_eq!(client.answer()["id"], id);
+    }
+    assert_eq!(heard.lock().len(), 5);
+}
+
+/// A client that closed the input is answered for as long as its answers come one soon after another,
+/// however long all of them take.
+#[test]
+fn each_answer_to_a_client_that_left_is_waited_for_anew() {
+    let mut is_first = true;
+    let slow = app(move |_, _| {
+        if !std::mem::take(&mut is_first) {
+            thread::sleep(Duration::from_millis(700));
+        }
+        read()
+    });
+    let mut client = Client::start(Grant::default(), vec![slow]);
+    client.call("window_log", json!({}));
+    let asked: Vec<u64> = (0..3).map(|_| client.send("tools/call", &log())).collect();
+    client.lines = None;
+    for id in asked {
+        assert_eq!(client.answer()["id"], id);
+    }
+}
+
+/// A call that goes on though nobody waits for it keeps the server for the moment it has to end in,
+/// and no longer.
+#[test]
+fn a_call_that_does_not_end_does_not_keep_the_server() {
+    struct Stuck(Sender<()>, Receiver<()>);
+    impl Host for Stuck {
+        fn app(&mut self) -> Result<App, Box<ErrorObject>> {
+            unreachable!("no app is asked for")
+        }
+
+        fn run(&mut self, _: &str, _: Value, _: &Interrupt) -> Result<Value, Box<ErrorObject>> {
+            self.0.send(()).expect("the test waits");
+            let _ = self.1.recv();
+            Ok(Value::Null)
+        }
+
+        fn kept(&mut self, _trace: flui_driver::Result<TraceSummary>) {
+            unreachable!("it keeps none")
+        }
+    }
+    let (began, begun) = mpsc::channel();
+    let (let_go, waits) = mpsc::channel();
+    let (lines, written) = mpsc::channel();
+    let reload = json!({ "name": "app_process", "arguments": {} });
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": reload });
+    lines.send(format!("{call}\n")).expect("the test reads");
+    let input = BufReader::new(Written {
+        lines: written,
+        rest: Vec::new(),
+        taken: Arc::default(),
+    });
+    let stop = Interrupt::new();
+    let told = stop.clone();
+    let (ends, ended) = mpsc::channel();
+    thread::spawn(move || {
+        let served = serve(input, io::sink(), &every_tier(), Stuck(began, waits), &told);
+        let _ = ends.send(served.is_ok());
+    });
+    begun.recv_timeout(LIMIT).expect("the call is made");
+    stop.raise();
+    assert_eq!(ended.recv_timeout(LIMIT / 2), Ok(true));
+    drop((let_go, lines));
 }

@@ -104,6 +104,8 @@ mod error_view;
 mod agent_service;
 #[path = "support/agent_wire.rs"]
 mod agent_wire;
+#[path = "contracts/agent_withdrawal.rs"]
+mod agent_withdrawal;
 
 #[path = "contracts/agent_act.rs"]
 mod agent_act;

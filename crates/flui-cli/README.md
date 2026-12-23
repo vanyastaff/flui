@@ -331,7 +331,8 @@ test, also while the model goes on. The model reads where its trace is in the fi
 each connection, and the server prints it on stderr once the connection is closed. Every call
 goes over one connection, which takes the driver's seat at the first call and stays open.
 `--keep-text` and `--keep-captures` keep in a trace what they keep in a drive session's.
-A client that leaves during a call that takes longer than five seconds cuts its trace short there.
+The trace ends whole when the client leaves or the server is told to end: a call still under way then
+is withdrawn from the app.
 
 An answer that holds elements is text, a line for each
 (`- button "Save" [ref=e12@7f2m] [actions=invoke]`), of at most `max_tokens` (8000 when
@@ -348,7 +349,8 @@ another run is refused `stale`, one without them `invalid_argument`, and nothing
 ([ADR-0502](../../docs/adr/ADR-0502-a-handle-a-front-end-shows-carries-a-mark-of-its-run.md)).
 A failure is the protocol's error object (`code`, `message`, `retry`,
 `effect`). `window` may be left out when the app has one, but not beside a point, `since` or `root`,
-which are places in one run of the app. The token keeps out other
+which are places in one run of the app. A call the client cancels is withdrawn:
+a press the app had not begun is never made. The token keeps out other
 users and remote callers, not other processes of the same user.
 
 `app_reload` rebuilds the app and applies the build (`at_least`: `reassemble`,
@@ -423,7 +425,8 @@ output, elements as the lines `flui mcp` gives a model and the rest as indented
 JSON, or with `--json` as a `drive.answer` event; the
 app's refusal is a `drive.error` event with the protocol's error object. It
 exits 1 when the app refuses the call, a wait runs out, an audit finds a defect
-or a reload fails to build.
+or a reload fails to build. Ctrl-C withdraws the call from the app: one it had not
+begun is never made, and the command says which it was and exits 130.
 
 What a call leaves in the app (an animation clock's rate, a frame-time span, a
 key held down) belongs to the connection that made it and goes with it, so a
@@ -1017,7 +1020,7 @@ flui devices --json | jq -r 'select(.event=="device" and .platform=="ios") | .id
 
 | Code | Meaning |
 |-----:|---------|
-| 0 | Success (also: a prompt cancelled on purpose) |
+| 0 | Success (also: a prompt cancelled on purpose, and `flui mcp` or `flui drive session start` told to end) |
 | 1 | Generic failure; for `flui drive`, a call the app refused or a check that does not hold |
 | 2 | Usage error (unknown flag, conflicting selectors) or an unsupported target |
 | 3 | Environment: a required tool, Rust target, Android SDK part or environment variable is missing, or `doctor` found errors |
@@ -1025,7 +1028,7 @@ flui devices --json | jq -r 'select(.event=="device" and .platform=="ios") | .id
 | 5 | The requested device or emulator does not exist |
 | 6 | Not a FLUI project (wrong directory, or a library crate given to `run`) |
 | 7 | A prompt was needed but the session is non-interactive |
-| 130 | Interrupted with Ctrl-C, or with `SIGTERM` on Unix or a closed terminal on Linux while `run`, `record` or `test` works |
+| 130 | Interrupted with Ctrl-C, or with `SIGTERM` on Unix or a closed terminal on Linux while `run`, `record` or `test` works or `drive` makes a call |
 
 ## Configuration (`flui.toml`)
 

@@ -3,7 +3,9 @@
 - **Status:** Accepted (2026-10-09)
 - **Date:** 2026-10-08
 - **Superseded-by:** [ADR-0403](ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)
-  for the sentence that the operation is exposed as `motion` only: the method is `clock.set`.
+  for the sentence that the operation is exposed as `motion` only: the method is `clock.set`;
+  [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md) §4 for what
+  becomes of a mutating request that times out only.
 - **Related:** [ADR-0175](ADR-0175-owner-local-scheduling-and-animation.md),
   [ADR-0095](ADR-0095-agent-protocol-schema-crate.md).
 
@@ -106,8 +108,9 @@ before invoking or retiring callbacks.
 Protocol 0.2 adds `MotionRequest` and `MotionState` without changing existing
 wire types. Devtools exposes the operation as `motion` with an exact window
 handle. Missing request fields read the current clock. A mutating request that
-times out remains queued, reports `may_have_run`, and must not be retried
-automatically; callers can read its clock state first.
+times out never runs when its window had not taken it. One the window had taken
+reports `may_have_run` and must not be retried automatically; callers can read
+its clock state first (ADR-0421 §4).
 
 ## Evidence and consequences
 

@@ -1,15 +1,48 @@
 //! Whether the user asked this process to stop: Ctrl-C, on Unix `SIGTERM`, and on Linux the end of
 //! the terminal (`SIGHUP`).
 
-use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{LazyLock, Once};
+use std::time::Duration;
+
+use flui_driver::Interrupt;
+
+use crate::error::CliError;
 
 /// The user asked this process to stop.
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
+/// Raised with [`INTERRUPTED`], for good.
+static CALLS: LazyLock<Interrupt> = LazyLock::new(Interrupt::new);
+
 /// Whether the user asked this process to stop since it began to [`listen`].
 pub(crate) fn is_set() -> bool {
     INTERRUPTED.load(Ordering::SeqCst)
+}
+
+/// Listens as [`listen`] does; what this returns is raised for good as the user asks this process to
+/// stop, and withdraws the calls a driver makes under it.
+pub(crate) fn for_calls() -> &'static Interrupt {
+    listen();
+    &CALLS
+}
+
+/// How long a process that is told to stop goes on writing what it has.
+const WRITING: Duration = Duration::from_millis(500);
+
+/// From here on the word to stop ends this process within a moment, wherever it is: for a command that
+/// has nothing left to do but write, which a reader that takes nothing would hold up for good.
+pub(crate) fn ends_a_writer() {
+    let stop = for_calls();
+    // Where no thread starts, the command writes for as long as that takes.
+    let _ = std::thread::Builder::new()
+        .name("flui-end".into())
+        .spawn(move || {
+            stop.wait();
+            std::thread::sleep(WRITING);
+            std::process::exit(CliError::Interrupted.exit_code());
+        });
 }
 
 /// Ctrl-C, on Unix the `SIGTERM` a supervisor or `kill` sends, and on Linux the `SIGHUP` a closed
@@ -17,16 +50,17 @@ pub(crate) fn is_set() -> bool {
 /// be stopped and reported first, or a recording ended.
 ///
 /// Ctrl-C reaches the processes of the terminal's process group too; `SIGTERM` reaches the CLI
-/// alone, which would leave them running. The listener is installed once per process; a later
-/// caller reuses it.
+/// alone, which would leave them running. The listener is installed once per process, before this
+/// returns; a later caller reuses it.
 pub(crate) fn listen() -> &'static AtomicBool {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
+        let (installed, installing) = mpsc::sync_channel(1);
         // A tiny current-thread runtime on its own thread hosts the async
         // signal listener; its callers stay synchronous.
         std::thread::Builder::new()
             .name("flui-ctrl-c".into())
-            .spawn(|| {
+            .spawn(move || {
                 // `enable_all`, not `enable_io`: on Unix the signal driver
                 // rides on the I/O driver, but on Windows `ctrl_c` uses the
                 // console handler and tokio's `signal` feature does not even
@@ -40,34 +74,55 @@ pub(crate) fn listen() -> &'static AtomicBool {
                     );
                     return;
                 };
-                runtime.block_on(async {
-                    #[cfg(unix)]
-                    {
-                        use tokio::signal::unix::SignalKind;
-
-                        tokio::spawn(flag_each(SignalKind::terminate()));
-                        if is_hangup_heard() {
-                            tokio::spawn(flag_each(SignalKind::hangup()));
-                        }
-                    }
-                    while tokio::signal::ctrl_c().await.is_ok() {
-                        INTERRUPTED.store(true, Ordering::SeqCst);
-                    }
-                });
+                runtime.block_on(hear(installed));
             })
             .ok();
+        // An error says that the listener ended, or never began: default handling applies.
+        let _ = installing.recv();
     });
     &INTERRUPTED
 }
 
-/// Sets [`INTERRUPTED`] at each signal of `kind`; where the CLI cannot listen for one, it keeps its
-/// default and ends the CLI.
+fn stop() {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+    CALLS.raise();
+}
+
+/// Hears each of the signals that ask this process to stop, once it told `installed` that it does.
+/// One the CLI cannot listen for keeps its default and ends the CLI.
 #[cfg(unix)]
-async fn flag_each(kind: tokio::signal::unix::SignalKind) {
-    if let Ok(mut signals) = tokio::signal::unix::signal(kind) {
-        while signals.recv().await.is_some() {
-            INTERRUPTED.store(true, Ordering::SeqCst);
-        }
+async fn hear(installed: SyncSender<()>) {
+    use tokio::signal::unix::{Signal, SignalKind, signal};
+
+    let mut kinds = vec![SignalKind::interrupt(), SignalKind::terminate()];
+    if is_hangup_heard() {
+        kinds.push(SignalKind::hangup());
+    }
+    let signals: Vec<Signal> = kinds
+        .into_iter()
+        .filter_map(|kind| signal(kind).ok())
+        .collect();
+    let _ = installed.send(());
+    let mut listeners = tokio::task::JoinSet::new();
+    for mut signals in signals {
+        listeners.spawn(async move {
+            while signals.recv().await.is_some() {
+                stop();
+            }
+        });
+    }
+    listeners.join_all().await;
+}
+
+/// Hears each Ctrl-C, once it told `installed` that it does.
+#[cfg(windows)]
+async fn hear(installed: SyncSender<()>) {
+    let Ok(mut signals) = tokio::signal::windows::ctrl_c() else {
+        return;
+    };
+    let _ = installed.send(());
+    while signals.recv().await.is_some() {
+        stop();
     }
 }
 
