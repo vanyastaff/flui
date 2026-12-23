@@ -13,8 +13,9 @@
 //! A screen reader makes one exception, for keys. NVDA takes each key it has a command for and sends
 //! it on itself, without the tag, once the command has run; so while a screen reader says that it
 //! runs, an injected key is taken for the lane's when the lane sent that same key before
-//! ([`LaneKeys`]). Another program that injects one of those keys meanwhile is not told apart. Any
-//! other injected key, and every key from a device, stays the person's.
+//! ([`LaneKeys`]), and so is `READERS_MASK`, which NVDA presses between the two. Another program
+//! that injects one of those keys meanwhile is not told apart. Any other injected key, and every key
+//! from a device, stays the person's.
 //!
 //! A mouse event Windows promotes from touch or pen carries the pointer signature instead of the
 //! tag, whether the lane's synthetic device or a digitizer sent the contact, so the mouse hook does
@@ -23,6 +24,11 @@
 
 /// What the lane writes into every event it sends (`dwExtraInfo`): `FLUI` in ASCII.
 pub const LANE_TAG: usize = 0x464C_5549;
+
+/// The virtual key NVDA presses after a command whose modifiers mean something by themselves (Alt,
+/// the Windows key, Control with Shift), so that letting them go opens no menu and switches no
+/// keyboard layout (`VK_NONE` in its `winUser`). No keyboard has a key with this code.
+const READERS_MASK: u8 = 0xFF;
 
 /// The signature Windows writes into a mouse message it promotes from touch or pen input
 /// (`MI_WP_SIGNATURE`), in the extra information's upper 24 bits.
@@ -89,7 +95,7 @@ impl LaneKeys {
     }
 
     /// What `observed` was, for people, when it is not the lane's own; `None` for the lane's own,
-    /// whose keys it keeps, and for one of those keys sent on by a screen reader (`screen_reader`:
+    /// whose keys it keeps, and for what a screen reader sends on of them (`screen_reader`:
     /// one says that it runs).
     pub fn foreign(&mut self, observed: Observed, screen_reader: bool) -> Option<&'static str> {
         match observed {
@@ -115,7 +121,8 @@ impl LaneKeys {
                 if injected && extra == LANE_TAG {
                     self.0[usize::from(key >> 7)] |= 1 << (key & 0x7F);
                 }
-                let ours = injected && (extra == LANE_TAG || (screen_reader && self.holds(key)));
+                let sent_on = screen_reader && (key == READERS_MASK || self.holds(key));
+                let ours = injected && (extra == LANE_TAG || sent_on);
                 (!ours).then_some("a key press")
             }
             Observed::Digitizer { pen, from_device } => {

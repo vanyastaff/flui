@@ -597,9 +597,10 @@ preferred path, `synthetic` by default on every target. Each result names the pa
 its `effect`, and `require` refuses a fallback. OS input is opt-in and never takes a
 developer's desktop unasked: it is announced before the first event (devices and estimated
 duration); any input the lane did not inject aborts the run, releases everything and ends it
-`cannot_verify` (`interrupted_by_user`), and an injected key counts as the lane's while a screen
-reader says that it runs and the lane has sent that same key, which NVDA takes and sends on as its
-own; a lane that cannot tell the user's input from its own
+`cannot_verify` (`interrupted_by_user`), and while a screen reader says that it runs, an injected
+key counts as the lane's when the lane has sent that same key, which NVDA takes and sends on as its
+own, or is the one NVDA presses to keep a lone modifier from acting; a lane that cannot tell the
+user's input from its own
 refuses OS input on a shared desktop; the session and report name an isolation mode (Windows
 Sandbox or a second session, Xvfb or a separate seat, an emulator, the Simulator, headless
 Chrome) or `shared`. For `os` input, `ran` means the app's input journal observed the event;

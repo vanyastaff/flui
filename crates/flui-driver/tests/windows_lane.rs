@@ -1401,9 +1401,9 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
 #[test]
 fn a_key_a_screen_reader_sends_on_is_not_the_persons() {
     const PRESSED: Option<&str> = Some("a key press");
-    /// Keys at both ends of the set's two halves.
-    const SENT: [u8; 4] = [0x00, 0x7F, 0x80, 0xFF];
-    const NOT_SENT: [u8; 4] = [0x01, 0x7E, 0x81, 0xFE];
+    /// Keys at both ends of the set's two halves, but for 0xFF, which is NVDA's own.
+    const SENT: [u8; 4] = [0x00, 0x7F, 0x80, 0xFE];
+    const NOT_SENT: [u8; 4] = [0x01, 0x7E, 0x81, 0xFD];
     let key = |key, injected, extra| Observed::Key {
         key,
         injected,
@@ -1444,6 +1444,10 @@ fn a_key_a_screen_reader_sends_on_is_not_the_persons() {
         extra: 0,
     };
     assert_eq!(keys.foreign(click, true), Some("a mouse button"));
+    // What NVDA presses beside a chord whose modifiers mean something by themselves.
+    assert_eq!(LaneKeys::new().foreign(key(0xFF, true, 0), true), None);
+    assert_eq!(LaneKeys::new().foreign(key(0xFF, true, 0), false), PRESSED);
+    assert_eq!(LaneKeys::new().foreign(key(0xFF, false, 0), true), PRESSED);
 }
 
 fn point(x: i32, y: i32) -> DevicePoint {

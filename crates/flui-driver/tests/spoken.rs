@@ -201,6 +201,7 @@ pub fn fill_in_the_form<R: ScreenReader>(driver: &mut Driver, ear: &mut Ear<R>) 
     step(&["ArrowUp"], "two");
     step(&["Shift+ArrowUp"], "selected");
     step(&["Control+Home"], "one");
+    step(&["Control+Shift+ArrowRight"], "one selected");
     step(&["Control+a"], "selected");
 
     // The controls, by name and state, and the line that says the form is sent.
