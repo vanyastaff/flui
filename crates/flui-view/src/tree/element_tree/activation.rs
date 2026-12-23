@@ -39,7 +39,7 @@ impl ElementTree {
                     }
                 });
             }
-            if owner.activate_inherited_dependent(id) {
+            if owner.inherited_dependencies.activate(id) {
                 owner.note_dependency_change(id);
                 owner.schedule_build_for(id, depth, RebuildReason::DependencyChange);
             } else if let Some(reason) = owed
@@ -50,10 +50,10 @@ impl ElementTree {
         }
     }
 
-    /// Deactivate a subtree and synchronously release every inherited edge.
+    /// Deactivate a subtree and drop what its elements read from providers.
     ///
-    /// Provider maps are clean before this returns, so a notification later in
-    /// the same frame cannot enqueue an inactive historical dependent.
+    /// Nothing reads through an inactive element once this returns, so a
+    /// notification later in the same frame does not schedule one.
     pub(super) fn deactivate_subtree(
         &mut self,
         root: ElementId,
@@ -62,7 +62,7 @@ impl ElementTree {
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
             self.stack_owned_children(id, owner.child_manager_registry, &mut stack);
-            self.deactivate_inherited_dependencies(id, owner);
+            owner.inherited_dependencies.deactivate(id);
             if let Some(node) = self.get_mut(id) {
                 node.element_mut().deactivate(owner);
             }

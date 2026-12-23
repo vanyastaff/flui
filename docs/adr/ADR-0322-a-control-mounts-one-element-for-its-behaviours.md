@@ -305,8 +305,8 @@ provider of `T` in O(1) whichever kind of element it is. An element's own reads 
 it, so a provider never finds itself, and a state that publishes from its first build (its
 `init_state` runs there, not at mount) enters the scope before its children mount. Each
 published type owns one field of the dependent's field set, so a value that changes wakes the
-readers of that value only. Dependents are recorded in the same ledger an inherited element
-keeps, and are notified by the same path:
+readers of that value only. Dependents are recorded in the ledger that holds an inherited
+element's (`InheritedDependencies` in the build owner), and are notified by the same path:
 
 - after each run of `provide`, a value whose `update_should_notify(old)` is `true` notifies its
   dependents, exactly as `InheritedBehavior::on_view_updated` does;

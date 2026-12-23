@@ -145,12 +145,7 @@ pub struct BuildOwner {
     /// split-borrow.
     pub(crate) pending_dependency_changes: SlotSet<ElementId>,
 
-    /// Sparse dependent -> providers ownership index.
-    ///
-    /// Provider elements keep the forward notification map. This reverse index
-    /// is the lifecycle authority used to remove an element from every
-    /// provider on deactivate/unmount without adding a collection to every
-    /// [`ElementNode`](crate::tree::ElementNode).
+    /// Which element reads which inherited value, in both directions.
     pub(crate) inherited_dependencies: InheritedDependencies,
     /// ADR-0074: the UI runtime's reactive graph. Constructed with the owner,
     /// re-pointed at the external inbox whenever the frame-request callback

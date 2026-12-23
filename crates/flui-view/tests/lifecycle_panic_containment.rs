@@ -667,7 +667,7 @@ impl View for CountProvider {
 
 /// A `GlobalKey`'d Stateful view whose `deactivate` panics exactly once
 /// (mirrors `DisposeCounter`'s one-shot `armed` shape), and whose `build`
-/// depends on `CountProvider` so the provider's dependent map is exercised
+/// depends on `CountProvider` so the list of its dependents is exercised
 /// end to end by the panic.
 #[derive(Clone, StatefulView)]
 struct DeactivateCounter {
@@ -699,7 +699,7 @@ impl StatefulView for DeactivateCounter {
 impl ViewState<DeactivateCounter> for DeactivateCounterState {
     fn build(&self, _view: &DeactivateCounter, ctx: &dyn BuildContext) -> impl IntoView {
         // Register as a dependent of `CountProvider` — the panic below must
-        // not leave a stale entry in the provider's dependent map once this
+        // not leave a stale entry among the provider's dependents once this
         // element is parked.
         let _ = ctx.depend_on::<CountProvider, ()>(|_| ());
         PlainLeaf.boxed()

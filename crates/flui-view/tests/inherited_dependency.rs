@@ -4,7 +4,7 @@
 //!
 //! Coverage:
 //! - `depend_on_inherited::<T, _>` returns `Some(R)` and records
-//!   the caller in the InheritedElement's dependent map.
+//!   the caller as a dependent of the InheritedElement.
 //! - Rebuilding the InheritedView with a value where
 //!   `update_should_notify` returns `true` marks dependents dirty.
 //! - Edge: no ancestor of `T` -> returns `None`, retaining an ancestry dependency
@@ -15,7 +15,7 @@
 //! - Reactivation schedules dependency lifecycle refresh against the new
 //!   ancestry.
 //! - `get_inherited::<T, _>` returns `Some(R)` BUT does NOT
-//!   record the caller in the InheritedElement's dependent map. Used for
+//!   record the caller as a dependent of the InheritedElement. Used for
 //!   one-time reads (settings/theme captured at mount).
 //! - Edge: no ancestor of `T` -> returns `None`, no dependent-set write.
 
@@ -28,11 +28,10 @@ use std::sync::Arc;
 use flui_objects::RenderSizedBox;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree};
-use flui_view::element::InheritedElement;
 use flui_view::testing::{Record, Recorder, Recording};
 use flui_view::{
-    BoxedView, BuildContext, BuildContextExt, ElementBase, InheritedView, IntoView, RebuildReason,
-    RenderView, StatelessView, View, ViewExt,
+    BoxedView, BuildContext, BuildContextExt, InheritedView, IntoView, RebuildReason, RenderView,
+    StatelessView, View, ViewExt,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -70,12 +69,6 @@ impl View for DummyChild {
 struct ThemeProvider {
     theme: MyTheme,
     child: BoxedView,
-}
-
-/// The provider's element, downcast through the trait object's `Any` upcast.
-fn theme_provider_element(element: &dyn ElementBase) -> Option<&InheritedElement<ThemeProvider>> {
-    let element: &dyn std::any::Any = element;
-    element.downcast_ref::<InheritedElement<ThemeProvider>>()
 }
 
 impl InheritedView for ThemeProvider {
@@ -353,31 +346,21 @@ pub(crate) fn unmounted_dependent_is_removed_from_provider_before_next_notificat
         provider_id,
         0,
     );
-    {
-        let tree_guard = tree.borrow();
-        let provider_node = tree_guard.get(provider_id).expect("provider exists");
-        let provider = theme_provider_element(provider_node.element())
-            .expect("provider is InheritedElement<ThemeProvider>");
-        assert!(
-            provider.dependent(child_id).is_some(),
-            "the build registered the dependent",
-        );
-    }
+    assert_eq!(
+        owner.borrow().inherited_dependents(provider_id),
+        [child_id],
+        "the build registered the dependent",
+    );
 
     // Remove the dependent from the tree before updating the inherited.
     tree.borrow_mut()
         .remove(child_id, &mut owner.borrow_mut().element_owner_mut());
 
-    {
-        let tree_guard = tree.borrow();
-        let provider_node = tree_guard.get(provider_id).expect("provider exists");
-        let provider = theme_provider_element(provider_node.element())
-            .expect("provider is InheritedElement<ThemeProvider>");
-        assert!(
-            provider.dependent(child_id).is_none(),
-            "unmount must remove the dependent from the provider immediately",
-        );
-    }
+    assert_eq!(
+        owner.borrow().inherited_dependents(provider_id),
+        [],
+        "unmount must remove the dependent from the provider immediately",
+    );
 
     // A later provider update must not schedule the removed element. This
     // asserts both memory ownership and notification cost: historical
@@ -399,9 +382,8 @@ pub(crate) fn unmounted_dependent_is_removed_from_provider_before_next_notificat
     );
 }
 
-/// A provider read by more dependents than it scans keeps every one of them
-/// through removals in any order, and an update schedules exactly the ones
-/// still mounted.
+/// A provider keeps every dependent through removals in any order, and an
+/// update schedules exactly the ones still mounted.
 pub(crate) fn a_provider_with_many_dependents_keeps_exactly_the_mounted_ones() {
     let (tree, owner) = create_tree_and_owner();
     let provider_id = tree.borrow_mut().mount_root(
@@ -423,30 +405,17 @@ pub(crate) fn a_provider_with_many_dependents_keeps_exactly_the_mounted_ones() {
             )
         })
         .collect();
-    // Remove from the front, the back and the middle, past the point where
-    // the holes outnumber the live entries.
+    // From the front, the back and the middle.
     let removed: Vec<usize> = vec![0, 19, 7, 8, 9, 10, 11, 12, 13, 1, 2, 3];
     for &slot in &removed {
         tree.borrow_mut()
             .remove(children[slot], &mut owner.borrow_mut().element_owner_mut());
     }
-    {
-        let tree_guard = tree.borrow();
-        let provider = theme_provider_element(
-            tree_guard
-                .get(provider_id)
-                .expect("provider exists")
-                .element(),
-        )
-        .expect("provider is InheritedElement<ThemeProvider>");
-        for (slot, child) in children.iter().enumerate() {
-            assert_eq!(
-                provider.dependent(*child).is_some(),
-                !removed.contains(&slot),
-                "dependent in slot {slot}"
-            );
-        }
-    }
+    let kept: Vec<_> = (0..20)
+        .filter(|slot| !removed.contains(slot))
+        .map(|slot| children[slot])
+        .collect();
+    assert_eq!(owner.borrow().inherited_dependents(provider_id), kept);
     tree.borrow_mut().update(
         provider_id,
         &ThemeProvider {
@@ -498,12 +467,10 @@ impl flui_view::ViewState<TaggedDependent> for TaggedDependentState {
     }
 }
 
-/// A provider whose dependents outgrew its scan keeps finding them after a
-/// compaction: dependents registered once the live count fell back to the
-/// scanned size, while the index is still kept, are found and notified once
-/// each, in registration order, and a second read in one build or a later
-/// rebuild adds no second entry.
-pub(crate) fn a_provider_with_many_dependents_finds_ones_added_after_compaction() {
+/// Dependents that come after others left follow the ones that stayed: each is
+/// notified once, in registration order, and a second read in one build or a
+/// later rebuild adds no second entry.
+pub(crate) fn dependents_that_come_after_others_left_follow_the_ones_that_stayed() {
     let (tree, owner) = create_tree_and_owner();
     let log = Rc::new(RefCell::new(Vec::new()));
     let provider_id = tree.borrow_mut().mount_root(
@@ -533,21 +500,12 @@ pub(crate) fn a_provider_with_many_dependents_finds_ones_added_after_compaction(
         owner.borrow_mut().build_scope(&mut tree.borrow_mut());
         child
     };
-    let dependents_of_provider = || {
-        tree.borrow()
-            .get(provider_id)
-            .expect("provider exists")
-            .element()
-            .as_inherited()
-            .expect("the provider is inherited")
-            .dependent_count()
-    };
+    let dependents_of_provider = || owner.borrow().inherited_dependents(provider_id).len();
     let mut children: Vec<_> = (0..20).map(mount).collect();
     assert_eq!(dependents_of_provider(), 20);
 
-    // Past the point where the holes outnumber the live entries, which
-    // compacts the list; eight stay, as many as a provider scans, while the
-    // index it built for twenty is still kept.
+    // From the front, the back and the middle; the ones mounted next take the
+    // places these leave.
     let removed: Vec<usize> = vec![0, 19, 7, 8, 9, 10, 11, 12, 13, 1, 2, 3];
     for &slot in &removed {
         tree.borrow_mut()
@@ -568,23 +526,11 @@ pub(crate) fn a_provider_with_many_dependents_finds_ones_added_after_compaction(
         13,
         "a re-read adds no second entry"
     );
-    {
-        let tree_guard = tree.borrow();
-        let provider = theme_provider_element(
-            tree_guard
-                .get(provider_id)
-                .expect("provider exists")
-                .element(),
-        )
-        .expect("provider is InheritedElement<ThemeProvider>");
-        for (slot, child) in children.iter().enumerate() {
-            assert_eq!(
-                provider.dependent(*child).is_some(),
-                !removed.contains(&slot),
-                "dependent in slot {slot}"
-            );
-        }
-    }
+    let kept: Vec<_> = (0..25)
+        .filter(|slot| !removed.contains(slot))
+        .map(|slot| children[slot])
+        .collect();
+    assert_eq!(owner.borrow().inherited_dependents(provider_id), kept);
 
     log.borrow_mut().clear();
     tree.borrow_mut().update(

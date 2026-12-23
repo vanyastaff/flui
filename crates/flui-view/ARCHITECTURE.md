@@ -661,6 +661,12 @@ silently opting out. There is no read path that does not record a dependency.
 comes from the opt-in derive. Inherited field dependencies and signal reads have separate
 registries, feeding the same owner scheduler and depth-ordered build drain (ADR-0074 §5.5).
 
+**Cost.** The build owner keeps one ledger of the reads, `InheritedDependencies`: a read is one
+48-byte edge on the list of its provider and on the list of its reader. A provider that changed
+walks its readers in the order they came, a build or a removal walks the few edges of its own
+element, and only a provider's first edge is found by hash. So neither thousands of readers of one
+provider nor a page of them leaving at once hash or search anything per reader.
+
 ### An element of any kind publishes values to its subtree
 
 **Rule.** An `InheritedView` is an element whose only job is to publish itself. A view or a state
@@ -669,7 +675,7 @@ run right before each build and write `ProvidedValue`s into a `Provided` sink
 ([ADR-0322](../../docs/adr/ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §5).
 The element registers each value's type in its node's inherited scope, so `ctx.depend_on::<T, _>`
 resolves the nearest provider of `T` whichever kind of element it is, and an element's own reads
-resolve above it. Dependents are kept in the ledger an inherited element keeps (`Dependents`); a
+resolve above it. Dependents are kept in the ledger that holds an inherited element's; a
 publishing element gives each type one field of the dependent's `FieldSet`, so a value that
 changes wakes the readers of that value only.
 

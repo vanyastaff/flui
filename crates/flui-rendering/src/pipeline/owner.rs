@@ -14,6 +14,7 @@ mod compositing;
 mod construction;
 mod counters;
 mod dirty_marks;
+mod eviction;
 mod geometry;
 mod hit_query;
 mod hit_slop;

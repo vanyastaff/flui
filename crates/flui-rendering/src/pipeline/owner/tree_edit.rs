@@ -12,9 +12,10 @@ use flui_foundation::{CreationSite, RenderId};
 use crate::{
     RenderUpdateImpact,
     parent_data::ParentData,
-    storage::{ParentEdge, RenderNode, RenderTree},
+    storage::{ParentEdge, RenderNode, RenderTree, SubtreeBuffers},
 };
 
+use super::eviction::evict_records;
 use super::{PipelineOwner, removed_nodes::RemovedNodes};
 
 /// The work a change of child membership invalidates on the parent: its
@@ -248,6 +249,14 @@ impl PipelineOwner {
         }
     }
 
+    /// Gives back the buffers a subtree removal fills and empties; a teardown
+    /// that is open keeps its members.
+    pub(super) fn release_removal_buffers(&mut self) {
+        self.subtree_buffers = SubtreeBuffers::default();
+        self.removed_nodes = Vec::new();
+        self.teardown.release_room();
+    }
+
     /// Opens a removal batch for the children of `parent`: until the
     /// matching [`end_removal_batch`](Self::end_removal_batch),
     /// [`remove_render_object`](Self::remove_render_object) of a child of
@@ -305,7 +314,8 @@ impl PipelineOwner {
         let subtree = self
             .render_tree
             .collect_subtree(id, std::mem::take(&mut self.subtree_buffers));
-        if subtree.ids().is_empty() {
+        let members = subtree.members();
+        if members.is_empty() {
             self.subtree_buffers = self
                 .render_tree
                 .take_subtree(subtree, edge, &mut removed.nodes);
@@ -314,7 +324,7 @@ impl PipelineOwner {
 
         // Withdraw the entire subtree before any user-owned parent data or
         // detach hook can submit through a saved peer handle (ADR-0190).
-        for &subtree_id in subtree.ids() {
+        for &subtree_id in members.as_slice() {
             if let Some(node) = self.render_tree.get_mut(subtree_id) {
                 let _ = node.begin_detachment();
             }
@@ -323,35 +333,28 @@ impl PipelineOwner {
         // ADR-0013: detach every node before eviction so attach-time
         // subscriptions can unsubscribe while their storage still exists. A
         // hook that panics stops neither the other hooks nor the removal.
-        for &subtree_id in subtree.ids() {
+        for &subtree_id in members.as_slice() {
             if let Some(node) = self.render_tree.get_mut(subtree_id) {
                 removed.failure.contain(|| node.clear_parent_data());
                 removed.failure.contain(|| node.detach());
             }
         }
 
-        self.scheduler.evict(subtree.members());
-        // Layout-poison records for the removed subtree die here too, so
-        // the map does not accumulate entries for nodes that no longer
-        // exist.
-        self.layout_poison.evict(subtree.members());
-        self.paint_poison.evict(subtree.ids().iter().copied());
-        self.baseline_reads.evict(subtree.members());
-        self.semantics_regions.kept.evict(subtree.ids());
-        for &subtree_id in subtree.ids() {
-            self.last_child_paint_orders.remove(&subtree_id);
-        }
-        // So do boundary records. A stale entry can never be SERVED to a
-        // different node — `RenderId` is generational, so a recycled slab slot
-        // misses the map — but without this the map grows for the lifetime of
-        // the owner as boundaries come and go. Their nodes are retired by the
-        // paint that republishes the parent naming them.
-        for id in subtree.members() {
-            if let Some(record) = self.boundary_records.remove(id) {
-                self.follower_boundaries.remove(id);
-                self.orphans.push(record.into_orphan());
-            }
-        }
+        // No table keeps a record of a node that no longer exists. A stale
+        // record could never be served to another node, since `RenderId` is
+        // generational, but the tables would grow for the owner's lifetime.
+        self.scheduler.evict(members);
+        self.layout_poison.evict(members);
+        self.paint_poison.evict(members);
+        self.baseline_reads.evict(members);
+        self.semantics_regions.kept.evict(members);
+        evict_records(&mut self.last_child_paint_orders, members, |_, _| {});
+        // The scene nodes of the removed boundaries are retired by the paint
+        // that republishes the parent naming them.
+        evict_records(&mut self.boundary_records, members, |id, record| {
+            self.follower_boundaries.remove(&id);
+            self.orphans.push(record.into_orphan());
+        });
 
         self.subtree_buffers = self
             .render_tree

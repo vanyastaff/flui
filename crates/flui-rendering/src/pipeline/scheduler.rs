@@ -28,8 +28,7 @@
 //! RenderTree)` pair can be constructed in tests without a full
 //! `PipelineOwner`, channel, or `Arc<RwLock>` setup.
 
-use flui_foundation::RenderId;
-use rustc_hash::FxHashSet;
+use flui_foundation::{RenderId, SlotSet};
 use smallvec::smallvec;
 
 use crate::storage::RenderTree;
@@ -745,13 +744,13 @@ impl DirtyTracker {
     /// Evicts all entries for `removed_ids` from both `dirty` and
     /// `mid_layout_marks`. Called by `remove_render_object` before the slab
     /// slots are freed so no phase walks a freed id.
-    pub(super) fn evict(&mut self, removed_ids: &FxHashSet<RenderId>) {
+    pub(super) fn evict(&mut self, removed_ids: &SlotSet<RenderId>) {
         self.forget_layout_walks();
         self.dirty.evict(removed_ids);
         self.mid_layout_marks.evict(removed_ids);
         if self
             .blocked_layout
-            .is_some_and(|id| removed_ids.contains(&id))
+            .is_some_and(|id| removed_ids.contains(id))
         {
             self.blocked_layout = None;
         }
@@ -1333,9 +1332,13 @@ mod tests {
 
         // Fewer removed than queued: each is looked up, the last entry moved
         // into its place stays findable.
-        let few: FxHashSet<RenderId> = [ids[0], ids[17], ids[39]].into_iter().collect();
+        let few: SlotSet<RenderId> = [ids[0], ids[17], ids[39]].into_iter().collect();
         tracker.evict(&few);
-        let kept: Vec<RenderId> = ids.iter().copied().filter(|id| !few.contains(id)).collect();
+        let kept: Vec<RenderId> = ids
+            .iter()
+            .copied()
+            .filter(|id| !few.contains(*id))
+            .collect();
         assert_eq!(queued(&tracker), (kept.clone(), kept.clone()));
         for &id in &kept {
             assert!(
@@ -1353,7 +1356,7 @@ mod tests {
         assert_eq!(queued(&tracker), (kept.clone(), kept.clone()));
 
         // More removed than queued: one walk of each set.
-        let many: FxHashSet<RenderId> = ids
+        let many: SlotSet<RenderId> = ids
             .iter()
             .copied()
             .skip(10)
@@ -1363,7 +1366,7 @@ mod tests {
         let left: Vec<RenderId> = kept
             .iter()
             .copied()
-            .filter(|id| !many.contains(id))
+            .filter(|id| !many.contains(*id))
             .collect();
         assert_eq!(queued(&tracker), (left.clone(), left));
     }

@@ -229,10 +229,6 @@ where
         self.behavior.as_inherited_access()
     }
 
-    fn as_inherited_mut(&mut self) -> Option<&mut dyn crate::element::InheritedElementAccess> {
-        self.behavior.as_inherited_access_mut()
-    }
-
     fn take_provided_scope_stale(&mut self) -> bool {
         self.behavior.take_provided_scope_stale()
     }
@@ -437,13 +433,6 @@ where
     /// Get the provided data.
     pub fn data(&self) -> &V::Data {
         self.behavior.data()
-    }
-
-    /// What `dependent` is recorded as reading from this provider (its depth
-    /// and the fields it read), if it depends on it.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn dependent(&self, dependent: ElementId) -> Option<&crate::element::DependentEntry> {
-        self.behavior.dependent(dependent)
     }
 }
 

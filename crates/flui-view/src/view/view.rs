@@ -731,22 +731,10 @@ pub trait ElementBase: Any + 'static {
     // Inherited-element protocol
     // ========================================================================
 
-    /// Object-safe accessor onto this element if it is an
-    /// `InheritedElement<V>` (a `Element<V, Single, InheritedBehavior<V>>`).
-    ///
-    /// Returns `None` for every other behavior. Used by
-    /// [`BuildContext::depend_on_inherited`](crate::BuildContext::depend_on_inherited) to read the
-    /// view as `&dyn Any` and to record this caller as a dependent.
-    ///
-    /// The default impl returns `None`. Only the unified `Element`
-    /// specialization for `InheritedBehavior<V>` overrides this in
-    /// `crates/flui-view/src/element/unified.rs`.
+    /// What this element publishes to its subtree, or `None` when it publishes
+    /// nothing. [`BuildContext::depend_on_inherited`](crate::BuildContext::depend_on_inherited)
+    /// reads a value through it.
     fn as_inherited(&self) -> Option<&dyn crate::element::InheritedElementAccess> {
-        None
-    }
-
-    /// Mutable variant of [`Self::as_inherited`].
-    fn as_inherited_mut(&mut self) -> Option<&mut dyn crate::element::InheritedElementAccess> {
         None
     }
 

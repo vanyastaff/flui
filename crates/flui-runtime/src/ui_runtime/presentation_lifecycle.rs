@@ -507,8 +507,8 @@ impl UiRuntime {
             // among them (`ProviderContext::runtime_cache`).
             self.owner_jobs.locals().reclaim(*level, &mut first);
             // Each presentation's build owner and render pipeline: the room
-            // their dirty queues grew. One a frame holds keeps it until the
-            // next notice.
+            // their dirty queues and the largest removal grew. One a frame
+            // holds keeps it until the next notice.
             for presentation in self.presentations.iter() {
                 let _ = presentation.widgets().reclaim(*level);
                 let _ = presentation.pipeline().reclaim(*level);

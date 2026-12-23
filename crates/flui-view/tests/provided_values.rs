@@ -512,9 +512,8 @@ impl Frames {
 
     /// How many elements the provider at `id` counts as its dependents.
     fn dependents_of(&self, id: ElementId) -> Option<usize> {
-        let tree = self.tree.borrow();
-        let provider = tree.get(id)?.element().as_inherited()?;
-        Some(provider.dependent_count())
+        self.tree.borrow().get(id)?.element().as_inherited()?;
+        Some(self.owner.borrow().inherited_dependents(id).len())
     }
 }
 
@@ -1287,5 +1286,125 @@ fn a_render_view_that_reads_one_field_follows_a_published_value() {
         trees.build();
 
         assert_eq!(seen.get(), Some(2));
+    }
+}
+
+// ============================================================================
+// What a build read
+// ============================================================================
+
+/// The `N`th number, published by a view of its own.
+struct Number<const N: usize>(u32);
+
+impl<const N: usize> ProvidedValue for Number<N> {
+    fn update_should_notify(&self, old: &Self) -> bool {
+        self.0 != old.0
+    }
+}
+
+#[derive(Clone)]
+struct PublishesNumber<const N: usize> {
+    number: u32,
+    child: BoxedView,
+}
+
+impl<const N: usize> StatelessView for PublishesNumber<N> {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.child.clone()
+    }
+
+    fn provide(&self, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+        values.value(Number::<N>(self.number));
+    }
+}
+
+impl<const N: usize> View for PublishesNumber<N> {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateless(self)
+    }
+}
+
+/// Reads the numbers that `reads` names, in that order, and counts its builds.
+#[derive(Clone)]
+struct ReadsNumbers {
+    reads: Vec<usize>,
+    builds: Rc<Cell<usize>>,
+}
+
+impl StatelessView for ReadsNumbers {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        self.builds.set(self.builds.get() + 1);
+        for number in &self.reads {
+            let read = match number {
+                0 => ctx.depend_on::<Number<0>, _>(|_| ()),
+                1 => ctx.depend_on::<Number<1>, _>(|_| ()),
+                _ => ctx.depend_on::<Number<2>, _>(|_| ()),
+            };
+            assert!(read.is_some());
+        }
+        crate::first_build::Row::default()
+    }
+}
+
+impl View for ReadsNumbers {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateless(self)
+    }
+}
+
+/// An element is woken by what its last build read and by nothing an earlier one did, whichever of
+/// its reads came, went or changed places (ADR-0074 §5.5).
+///
+/// Red-check: keep the reads of an element's earlier build when it builds again (the second row
+/// is woken by the number it no longer reads).
+#[test]
+fn an_element_is_woken_by_what_its_last_build_read() {
+    let builds = Rc::new(Cell::new(0));
+    let mut numbers = [0; 3];
+    let mut trees = Trees::new();
+    for reads in [
+        vec![0, 1, 2],
+        vec![0, 2],
+        vec![1],
+        vec![2, 1, 0],
+        vec![],
+        vec![1, 0],
+    ] {
+        let reader = ReadsNumbers {
+            reads: reads.clone(),
+            builds: Rc::clone(&builds),
+        }
+        .boxed();
+        let mut show = |numbers: [u32; 3]| {
+            let page = PublishesNumber::<0> {
+                number: numbers[0],
+                child: PublishesNumber::<1> {
+                    number: numbers[1],
+                    child: PublishesNumber::<2> {
+                        number: numbers[2],
+                        child: reader.clone(),
+                    }
+                    .boxed(),
+                }
+                .boxed(),
+            };
+            builds.set(0);
+            trees.declare(vec![page.boxed()]);
+            trees.build();
+            builds.get()
+        };
+        assert_eq!(
+            show(numbers),
+            1,
+            "the reader of {reads:?} replaces the last one"
+        );
+        for number in 0..3 {
+            numbers[number] += 1;
+            assert_eq!(
+                show(numbers),
+                usize::from(reads.contains(&number)),
+                "number {number} changed and the element reads {reads:?}"
+            );
+        }
     }
 }

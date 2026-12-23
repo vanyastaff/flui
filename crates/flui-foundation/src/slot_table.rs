@@ -351,6 +351,16 @@ impl<K: SlotKey> SlotSet<K> {
     }
 }
 
+impl<K: SlotKey> FromIterator<K> for SlotSet<K> {
+    fn from_iter<I: IntoIterator<Item = K>>(keys: I) -> Self {
+        let mut set = Self::new();
+        for key in keys {
+            set.insert(key);
+        }
+        set
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{SLOT_SET_LINEAR_LIMIT, SlotSet};

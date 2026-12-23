@@ -4,8 +4,9 @@
 //! The dirty queue and its reasons keep the room their largest burst of marks
 //! grew: a provider with thousands of dependents, or a reconcile that mounts
 //! as many children. A subtree built for the first time adds nothing to them.
-//! Under memory pressure that room is the easy memory, and the next burst
-//! grows it back.
+//! The ledger of inherited reads keeps the room of the largest page. Under
+//! memory pressure that room is the easy memory, and the next burst grows it
+//! back.
 
 use flui_foundation::memory::MemoryPressureLevel;
 use flui_foundation::{ElementId, RebuildReasons};
@@ -14,12 +15,14 @@ use super::BuildOwner;
 
 impl BuildOwner {
     /// Gives back memory for `level`: the room the dirty queue and its
-    /// reasons grew beyond the elements queued now, at every level, since a
-    /// later burst of marks rebuilds it. Queued elements stay queued, so the
-    /// next build does what it would have done.
+    /// reasons grew beyond the elements queued now, and the ledger of
+    /// inherited reads beyond the reads it holds, at every level, since a
+    /// later burst rebuilds both. Queued elements stay queued, so the next
+    /// build does what it would have done.
     pub fn reclaim(&mut self, _level: MemoryPressureLevel) {
         self.dirty_elements.release_room();
         self.dirty_reasons.shrink_to_fit();
+        self.inherited_dependencies.release_room();
     }
 
     /// The bytes the dirty queue and its reasons hold, used or not. The

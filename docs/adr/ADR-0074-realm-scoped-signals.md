@@ -12,6 +12,8 @@
   (ADR-0281 §2–§3).
 - **Revised:** 2026-11-30 — §5.2: the test-seam context `ElementBuildContext` is gone; a build
   reads through `LiveBuildContext`, which knows the building `ElementId`.
+- **Revised:** 2026-12-23: §5.5: one ledger in the build owner answers who reads a provider and what
+  an element reads, in place of a map in each provider and its reverse index.
 - **Related:** [ADR-0075](ADR-0075-derived-state-and-effects.md) (derived values and effects,
   `Computed<T>` and `Effect`, which this decision does not cover)
 - **Supersedes:** the signals clause of [FOUNDATIONS](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/FOUNDATIONS.md) C1 (now §7's wording) and ADR-0008's
@@ -231,8 +233,10 @@ side effects run from callbacks, `did_update_view`, or UI runtime commands.
 The reader set keyed by `SignalSlot` is the same kind of edge #1090 needs keyed by
 `(provider TypeId, field bit)`. The field-mask half uses the same scheduler
 (`RebuildReason::DependencyChange`) and the same re-derive-per-build discipline, but its own
-registry (`InheritedBehavior::dependents` plus the reverse index in `InheritedDependencies`).
-Unifying the two registries is #1254's question.
+registry, `InheritedDependencies` in the build owner. There a read is one edge on two linked lists,
+the provider's in the order its dependents came and the dependent's, so both questions (who
+reads this, what does this read) walk a list and hash no edge. Unifying the two registries is
+#1254's question.
 
 - `FieldMask<D>` — a 64-bit field set typed by the provider's data type — and the opt-in
   `#[derive(InheritedData)]` (one `FIELD_<NAME>: FieldMask<Self>` constant per field plus
@@ -245,8 +249,8 @@ Unifying the two registries is #1254's question.
   with no untyped selector; a typed mask is the closest static shape.
 - `InheritedView::changed_fields(old)` — `ALL`/`NONE` from `update_should_notify` by default,
   per-field for data implementing `InheritedData`.
-- `InheritedBehavior::dependents` stores `DependentEntry { depth, mask, lifecycle_mask }`;
-  `on_view_updated` schedules a dependent only if `mask | lifecycle_mask` intersects the changed
+- An edge keeps the dependent's depth, the fields its latest build read and the fields its lifecycle
+  hooks read; a provider that changed schedules a dependent only if either intersects the changed
   set. `depend_on::<T, _>` records `FieldSet::ALL` through the same path.
 - Field accessors: `MediaQuery::size_of(ctx)`, `text_scale_factor_of`, …, `Theme::color_scheme_of`,
   `text_theme_of`, and the general `depend_on_fields(ctx, mask, f)`; `MediaQuery::of`/`Theme::of`
@@ -258,11 +262,11 @@ once keeps rebuilding on size changes after it stopped reading it. Here the fiel
 an element are those of its **latest** build: in `BuildOwner::drain_build_scope`, right after the
 element's `build`, its masks at previous providers reset to `NONE`, the build's reads
 re-accumulate, and an entry still at `NONE` is removed. The `LayoutBuilder`-scoped drain uses the
-same function. **Unasserted:** no test pins this. Cost: one hash lookup per previous provider per
-build.
+same function (`an_element_is_woken_by_what_its_last_build_read`). Cost: a walk of the element's own
+edges, one per provider it reads.
 
-- Reads in `init_state` / `did_change_dependencies` go to `lifecycle_mask`, which **accumulates
-  until unmount**, as in Flutter. It is not re-derived per `did_change_dependencies` (that hook
+- Reads in `init_state` / `did_change_dependencies` stay apart on the edge, where they **accumulate
+  until unmount**, as in Flutter. They are not re-derived per `did_change_dependencies` (that hook
   does not run on the first build after `init_state`, so resetting would drop `init_state`'s
   reads). States such as `FocusState` and `DraggableState` acquire an inherited value in a
   lifecycle hook and must stay subscribed. **Unasserted:** no test pins this.
