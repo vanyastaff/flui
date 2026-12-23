@@ -25,8 +25,9 @@ enum Unresolved {
 /// position so the follower's content lands on its leader.
 ///
 /// Both chains run from the lowest common ancestor (exclusive) down to the
-/// leader and to the follower's parent; each layer on them contributes its
-/// matrix (`Transform`), its own resolved transform (a nested `Follower`) or
+/// leader and to the follower's parent; each layer on them contributes the map its
+/// matrix makes of the plane it holds (`Transform`, [`Matrix4::flattened`]), its own
+/// resolved transform (a nested `Follower`) or
 /// its [`Layer::local_translation`]. With `L` the leader's chain and `F` the
 /// follower's, the result is `F⁻¹ · L · translate(linked_offset)` (the oracle
 /// is `FollowerLayer._establishTransform` in the reference `layer.dart`): the
@@ -137,9 +138,9 @@ fn resolve_at_depth(
     // The leader's chain, walked up from the leader itself so its own offset
     // (the position it gives a hypothetical child) is on the forward side.
     // For the clip test, the anchor point (in the leader's own coordinates)
-    // is projected through the chain accumulated so far at each clip, never
-    // through points already flattened at a lower level: depth a 3D rotation
-    // gives the point must survive until a later one takes it back.
+    // is projected through the chain accumulated so far at each clip: a product
+    // that keeps a perspective a lower layer gives, and no depth, since every
+    // layer on it is taken by what it makes of the plane (ADR-0437).
     let hide_when_clipped = follower.leader_clip() == LeaderClip::Hide;
     let anchor = follower.leader_anchor().along_size(leader.size());
     let mut leader_chain = Matrix4::IDENTITY;
@@ -189,7 +190,7 @@ fn chain_transform(
     depth: usize,
 ) -> Result<Matrix4, Unresolved> {
     match layer {
-        Layer::Transform(transform) => finite(transform.transform()),
+        Layer::Transform(transform) => finite(transform.transform().flattened()),
         Layer::Follower(_) => resolve_at_depth(tree, id, depth + 1),
         _ => {
             let offset = layer.local_translation();

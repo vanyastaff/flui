@@ -31,6 +31,8 @@ mod region;
 mod scene;
 #[path = "scene_bounds.rs"]
 mod scene_bounds;
+#[path = "scene_cull.rs"]
+mod scene_cull;
 #[path = "scene_damage.rs"]
 mod scene_damage;
 #[path = "scene_effect_update.rs"]
@@ -149,8 +151,12 @@ fn follower_resolution() {
                 f::a_scaled_follower_parent_keeps_the_affine_shape,
             ),
             (
-                "the_clip_test_keeps_the_anchors_depth_through_the_chain",
-                f::the_clip_test_keeps_the_anchors_depth_through_the_chain,
+                "the_clip_test_reads_the_anchor_where_nested_turns_show_it",
+                f::the_clip_test_reads_the_anchor_where_nested_turns_show_it,
+            ),
+            (
+                "a_follower_stands_where_nested_turns_show_its_leader",
+                f::a_follower_stands_where_nested_turns_show_its_leader,
             ),
             (
                 "an_unlinked_follower_takes_the_unlinked_contract",
@@ -526,8 +532,12 @@ fn scene_patch_damage() {
                 d::a_clip_in_a_nodes_own_content_under_a_scale_below_1_keeps_the_pixel_it_shares,
             ),
             (
-                "a_clip_under_a_map_out_of_the_plane_keeps_the_whole_clip",
-                d::a_clip_under_a_map_out_of_the_plane_keeps_the_whole_clip,
+                "a_clip_under_a_perspective_keeps_the_whole_clip",
+                d::a_clip_under_a_perspective_keeps_the_whole_clip,
+            ),
+            (
+                "a_layer_over_a_turned_clip_damages_the_pixels_beside_what_it_shows",
+                d::a_layer_over_a_turned_clip_damages_the_pixels_beside_what_it_shows,
             ),
             (
                 "a_follower_over_a_content_clip_takes_the_scale_it_resolves_to",
@@ -717,25 +727,73 @@ fn scene_effect_update() {
     }
 }
 
-/// A cull asked in walk order answers each slot as one asked about that slot
+/// A cull steps over whole siblings only, and over nothing that could have
+/// landed in its rect (ADR-0304 §9).
+#[test]
+fn a_cull_steps_over_only_what_cannot_land_in_its_rect() {
+    scene_cull::a_cull_steps_over_only_what_cannot_land_in_its_rect();
+}
+
+/// A cull asked in walk order answers each entry as one asked about that entry
 /// alone (ADR-0304 §9).
 #[test]
 fn a_cull_asked_in_walk_order_answers_as_one_asked_alone() {
-    scene_damage::a_cull_asked_in_walk_order_answers_as_one_asked_alone();
+    scene_cull::a_cull_asked_in_walk_order_answers_as_one_asked_alone();
 }
 
 /// A walk under a region's cull reaches what its rects' walks reach together
 /// (ADR-0304 §9).
 #[test]
 fn a_region_cull_reaches_what_its_rects_reach() {
-    scene_damage::a_region_cull_reaches_what_its_rects_reach();
+    scene_cull::a_region_cull_reaches_what_its_rects_reach();
 }
 
-/// A cull skips a run of chunks only where it would skip each of them alone,
-/// under one parent (ADR-0304 §9).
+/// An address is read through its node's placement, and one that names no entry
+/// is not stepped over (ADR-0304 §9).
 #[test]
-fn a_cull_skips_a_run_of_chunks_only_where_it_skips_each() {
-    scene_damage::a_cull_skips_a_run_of_chunks_only_where_it_skips_each();
+fn an_address_is_read_where_its_node_stands() {
+    scene_cull::an_address_is_read_where_its_node_stands();
+}
+
+/// An effect is stepped over with everything under it where what they draw
+/// together cannot land in the rect (ADR-0304 §9).
+#[test]
+fn an_effect_is_stepped_over_with_its_scope() {
+    scene_cull::an_effect_is_stepped_over_with_its_scope();
+}
+
+/// A clip that cuts part of what it holds is entered in every pixel both touch
+/// (ADR-0304 §9).
+#[test]
+fn a_clip_is_entered_in_a_pixel_beside_what_it_shows() {
+    scene_cull::a_clip_is_entered_in_a_pixel_beside_what_it_shows();
+}
+
+/// A cull flattens each turn out of the plane as the renderer does (ADR-0437).
+#[test]
+fn nested_turns_land_what_they_hold_on_the_plane() {
+    scene_cull::nested_turns_land_what_they_hold_on_the_plane();
+}
+
+/// Many siblings, chunks or effects, take a test per block of them
+/// (ADR-0304 §9).
+#[test]
+fn many_siblings_take_a_test_per_block() {
+    scene_cull::many_siblings_take_a_test_per_block();
+}
+
+/// A content updated an effect at a time is culled as one built anew
+/// (ADR-0304 §9).
+#[test]
+fn an_updated_content_is_culled_as_one_built_anew() {
+    scene_cull::an_updated_content_is_culled_as_one_built_anew();
+}
+
+/// A cull reads an effect where an update of it alone moved it
+/// (ADR-0304 §9, ADR-0367).
+#[test]
+fn a_cull_reads_an_effect_where_an_update_moved_it() {
+    scene_cull::a_cull_reads_an_effect_where_an_update_moved_it();
 }
 
 /// `ContentBuilder::truncate` refuses a mark while an effect opened after it is open
@@ -844,6 +902,10 @@ fn leader_placement() {
             (
                 "a_link_with_no_leader_gives_no_placement",
                 p::a_link_with_no_leader_gives_no_placement,
+            ),
+            (
+                "nested_turns_place_the_leader_and_its_clip_where_they_are_drawn",
+                p::nested_turns_place_the_leader_and_its_clip_where_they_are_drawn,
             ),
             (
                 "clips_cut_along_each_axis_alike",

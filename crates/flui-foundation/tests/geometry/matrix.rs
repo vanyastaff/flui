@@ -140,6 +140,67 @@ fn has_perspective_row_reads_the_w_row_of_a_finite_matrix() {
     }
 }
 
+/// A flattened matrix maps the plane as the matrix does and holds no depth, so
+/// a chain of them is the chain of layers the renderer draws (ADR-0437); one
+/// with a value that is not finite is answered as it is.
+#[test]
+fn flattened_maps_the_plane_as_the_matrix_does_and_drops_its_depth() {
+    let quarter = std::f64::consts::FRAC_PI_4;
+    let mut doubled = Matrix4::translation(3.0, 4.0, 5.0) * Matrix4::rotation_z(0.3);
+    for entry in &mut doubled.m {
+        *entry *= 2.0;
+    }
+    let mut camera = Matrix4::identity();
+    camera.m[11] = -1.0 / 800.0;
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    for (name, matrix) in [
+        ("identity", Matrix4::identity()),
+        (
+            "translation with a depth",
+            Matrix4::translation(3.0, 4.0, 5.0),
+        ),
+        ("turn about Y", Matrix4::rotation_y(quarter)),
+        ("turn about X", Matrix4::rotation_x(quarter)),
+        ("common scale of 2", doubled),
+        ("camera over a turn", camera * Matrix4::rotation_y(quarter)),
+    ] {
+        let flat = matrix.flattened();
+        for (x, y) in [(0.0, 0.0), (10.0, 0.0), (-7.0, 25.0)] {
+            let before = matrix.project_plane_point(x, y).expect("before the eye");
+            let after = flat.project_plane_point(x, y).expect("before the eye");
+            assert!(
+                near(before.0, after.0) && near(before.1, after.1),
+                "{name}: ({x}, {y}) lands at {before:?}, flattened at {after:?}"
+            );
+        }
+        let m = flat.m;
+        assert_eq!(
+            [m[2], m[6], m[8], m[9], m[10], m[11], m[14]],
+            [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            "{name}"
+        );
+        assert_eq!(flat.flattened(), flat, "{name}: flattened again");
+    }
+
+    assert_eq!(
+        doubled.flattened().m[15],
+        1.0,
+        "a common scale is divided out"
+    );
+    assert_eq!(
+        Matrix4::translation(3.0, 4.0, 5.0)
+            .flattened()
+            .as_translation(),
+        Some((3.0, 4.0))
+    );
+    let turn = Matrix4::rotation_y(quarter).flattened();
+    let (x, _) = (turn * turn).transform_point(100.0, 0.0);
+    assert!(near(x, 50.0), "two turns of 45° halve a width: {x}");
+
+    let infinite = Matrix4::translation(f64::INFINITY, 0.0, 5.0);
+    assert_eq!(infinite.flattened(), infinite);
+}
+
 #[test]
 fn matrix_tolerance_requires_finite_values() {
     crate::run_table(&[

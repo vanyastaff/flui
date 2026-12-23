@@ -628,23 +628,18 @@ fn effects_damage(
     facts: &PatchFacts<'_>,
 ) {
     let (entries, effects) = (after.entries(), after.effects());
-    let (old_layers, new_layers) = (before.layers(), after.layers());
     // Whether each effect, or one it sits under, changed.
     let mut changed: SmallVec<[bool; 32]> = SmallVec::with_capacity(effects.len());
     let mut tops: SmallVec<[EntryIndex; 4]> = SmallVec::new();
-    for (position, index) in effects.iter().map(|effect| effect.entry).enumerate() {
-        let own = !old_layers[position]
-            .as_layer()
-            .same_effect(new_layers[position].as_layer());
-        let above = entries[index.get()].parent().is_some_and(|parent| {
-            let at = effects[..position]
-                .binary_search_by_key(&parent, |effect| effect.entry)
-                .expect("BUG: an effect's parent is an earlier effect");
-            changed[at]
-        });
+    for (position, effect) in effects.iter().enumerate() {
+        let own = !before
+            .layer_at(position)
+            .same_effect(after.layer_at(position));
+        // An effect stands after the one it sits under.
+        let above = effect.outer().is_some_and(|outer| changed[outer]);
         changed.push(own || above);
         if own && !above {
-            tops.push(index);
+            tops.push(effect.entry);
         }
     }
     // An effect none of whose descendants changed, over slots that draw the

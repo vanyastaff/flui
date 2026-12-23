@@ -7,9 +7,10 @@ use smallvec::SmallVec;
 
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 
-use super::content::{BlockHolds, BoundaryContent, Bounds, Entry, EntryIndex, LinkRole};
+use super::content::{BoundaryContent, Bounds, EntryIndex, LinkRole};
+use super::cull::{SubtreeCull, SubtreeCullScratch};
 use super::footprint::TextureDamageScratch;
-use super::geometry::{Folded, Geometry, Links, Reach, Scope};
+use super::geometry::{Geometry, Reach, Scope};
 use super::id::{Lineage, NodeKey, SceneNodeId, SceneVersionId};
 use super::owner::Placement;
 use super::table::{Spares, Table, TableCost};
@@ -388,10 +389,7 @@ impl SceneVersion {
     /// id: another lineage's id and a stale generation included.
     #[must_use]
     pub fn node(&self, id: SceneNodeId) -> Option<SceneNode<'_>> {
-        if id.lineage() != self.lineage() {
-            return None;
-        }
-        self.0.record(id.key()).map(|record| SceneNode {
+        self.held(id).map(|record| SceneNode {
             lineage: self.lineage(),
             record,
         })
@@ -551,55 +549,48 @@ impl SceneVersion {
             .max()
     }
 
-    /// A reader of which subtrees and chunks can reach `rect`, in surface
-    /// pixels: what the raster side asks to skip a boundary or a chunk outside
-    /// a partial frame's damage (ADR-0304 §9). See [`SubtreeCull`].
+    /// A reader of what can reach `rect`, in surface pixels: what the raster
+    /// side asks to skip an entry of a boundary outside a partial frame's
+    /// damage (ADR-0304 §9). See [`SubtreeCull`].
     #[must_use]
     pub fn subtree_cull(&self, rect: Rect<f64>) -> SubtreeCull<'_> {
-        SubtreeCull {
-            version: self,
-            rect,
-            rects: SmallVec::new(),
-            path: CullPath::Inline(SmallVec::new()),
-            scratch: Links::new(),
-            tests: 0,
-            met: None,
-        }
+        self.subtree_cull_with(rect, SubtreeCullScratch::default())
     }
 
-    /// As [`Self::subtree_cull`], of which subtrees and chunks can reach any
-    /// rect of `region`: one walk reads what a walk per rect would, and skips
-    /// what lies between them.
+    /// As [`Self::subtree_cull`], of what can reach any rect of `region`: one
+    /// walk reads what a walk per rect would, and skips what lies between
+    /// them.
     #[must_use]
     pub fn region_cull(&self, region: &Region) -> SubtreeCull<'_> {
-        let mut cull = self.subtree_cull(region.bounds().to_rect());
-        if let [_, _, ..] = region.rects() {
-            cull.rects
-                .extend(region.rects().iter().map(|rect| rect.to_rect()));
-        }
-        cull
+        let rects = match region.rects() {
+            [_] => SmallVec::new(),
+            rects => rects.iter().map(|rect| rect.to_rect()).collect(),
+        };
+        SubtreeCull::over(
+            self,
+            region.bounds().to_rect(),
+            rects,
+            SubtreeCullScratch::default(),
+        )
     }
 
-    /// As [`Self::subtree_cull`], reusing `scratch`'s path buffer across
-    /// frames so a scene deeper than eight boundaries allocates nothing on a
-    /// warm walk (ADR-0463 §6). Hand the buffer back with
-    /// [`SubtreeCull::into_scratch`].
+    /// As [`Self::subtree_cull`], in the room `scratch` holds: a walk as deep
+    /// as one before it asks the heap for nothing (ADR-0463 §6). Take the
+    /// room back with [`SubtreeCull::into_scratch`].
     #[must_use]
     pub fn subtree_cull_with(
         &self,
         rect: Rect<f64>,
-        mut scratch: SubtreeCullScratch,
+        scratch: SubtreeCullScratch,
     ) -> SubtreeCull<'_> {
-        scratch.path.clear();
-        SubtreeCull {
-            version: self,
-            rect,
-            rects: SmallVec::new(),
-            path: CullPath::Scratch(scratch.path),
-            scratch: Links::new(),
-            tests: 0,
-            met: None,
-        }
+        SubtreeCull::over(self, rect, SmallVec::new(), scratch)
+    }
+
+    /// The record of the node `id` names, as [`Self::node`] finds it.
+    pub(crate) fn held(&self, id: SceneNodeId) -> Option<&NodeRecord> {
+        (id.lineage() == self.lineage())
+            .then(|| self.0.record(id.key()))
+            .flatten()
     }
 
     /// `region`, on a surface of `surface` pixels, closed over what this
@@ -636,355 +627,6 @@ impl SceneVersion {
         scratch: &mut TextureDamageScratch,
     ) -> DamageRegion {
         super::footprint::texture_damage(&self.0, textures, surface, scratch)
-    }
-}
-
-/// Reusable path storage for [`SubtreeCull`] across frames, holding no borrow
-/// of any [`SceneVersion`] so a walk deeper than eight boundaries allocates
-/// nothing once warmed (ADR-0463 §6).
-#[derive(Debug, Default)]
-pub struct SubtreeCullScratch {
-    path: Vec<Folded>,
-}
-
-impl SubtreeCullScratch {
-    /// Empty scratch storage with no initial allocation.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self { path: Vec::new() }
-    }
-}
-
-/// Path storage for [`SubtreeCull`]: inline up to eight boundaries for
-/// one-shot culls, or a reusable `Vec` from [`SubtreeCullScratch`].
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one-shot SubtreeCull keeps eight folded nodes inline on the stack without allocating, while reusable culls swap in a Vec"
-)]
-enum CullPath {
-    Inline(SmallVec<[Folded; 8]>),
-    Scratch(Vec<Folded>),
-}
-
-impl CullPath {
-    fn len(&self) -> usize {
-        match self {
-            Self::Inline(path) => path.len(),
-            Self::Scratch(path) => path.len(),
-        }
-    }
-
-    fn last(&self) -> Option<&Folded> {
-        match self {
-            Self::Inline(path) => path.last(),
-            Self::Scratch(path) => path.last(),
-        }
-    }
-
-    fn push(&mut self, folded: Folded) {
-        match self {
-            Self::Inline(path) => path.push(folded),
-            Self::Scratch(path) => path.push(folded),
-        }
-    }
-
-    fn pop(&mut self) -> Option<Folded> {
-        match self {
-            Self::Inline(path) => path.pop(),
-            Self::Scratch(path) => path.pop(),
-        }
-    }
-
-    fn clear(&mut self) {
-        match self {
-            Self::Inline(path) => path.clear(),
-            Self::Scratch(path) => path.clear(),
-        }
-    }
-
-    fn into_scratch(self) -> SubtreeCullScratch {
-        match self {
-            Self::Inline(_) => SubtreeCullScratch::new(),
-            Self::Scratch(mut path) => {
-                path.clear();
-                SubtreeCullScratch { path }
-            }
-        }
-    }
-}
-
-/// Answers, for each slot and chunk a walk of one version meets, whether
-/// what it draws can reach a rect of the surface (ADR-0304 §9).
-///
-/// It reads each node's stored subtree bounds and filter spread through its
-/// chain, as the damage of a patch does, so a subtree a change there can
-/// reach is never skipped: an unbounded or non-finite reach meets every
-/// rect, a hidden or unattached node or one of another lineage meets none,
-/// and edges count as meeting.
-///
-/// It keeps the chains of the nodes on the walk's current path folded, so a
-/// slot or a chunk asked in depth-first paint order costs the effects above
-/// it in its node and the clips, filters and extents above that, not the
-/// depth of the tree. One asked out of that order rebuilds the path from the
-/// root.
-pub struct SubtreeCull<'v> {
-    version: &'v SceneVersion,
-    rect: Rect<f64>,
-    /// The rects of a region, whose bounding box `rect` is; empty when `rect`
-    /// is all the cull asks about.
-    rects: SmallVec<[Rect<f64>; Region::MAX]>,
-    /// The folded chain of each node from the root down to the last one
-    /// whose subtree met the rect.
-    path: CullPath,
-    scratch: Links<'v>,
-    /// The reaches tested against the rect.
-    tests: u64,
-    /// The chunk a run of [`Self::chunks_missed`] stopped at, found to meet
-    /// the rect: asked about next, it is answered without a test.
-    met: Option<EntryAddress>,
-}
-
-impl std::fmt::Debug for SubtreeCull<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SubtreeCull")
-            .field("version", &self.version.id())
-            .field("rect", &self.rect)
-            .field("depth", &self.path.len())
-            .finish_non_exhaustive()
-    }
-}
-
-impl<'v> SubtreeCull<'v> {
-    /// Whether anything `node`'s subtree draws can land in the rect.
-    pub fn meets(&mut self, node: SceneNodeId) -> bool {
-        if node.lineage() != self.version.lineage() {
-            return false;
-        }
-        let inner = self.version.inner();
-        let geometry = Geometry::shown(inner);
-        let Some(record) = inner.record(node.key()) else {
-            return false;
-        };
-        let folded = match record.parent() {
-            None if node.key() == inner.root => Folded::root(geometry),
-            None => return false,
-            Some(parent) => {
-                if !self.stand_in(geometry, parent) {
-                    return false;
-                }
-                let top = self
-                    .path
-                    .last()
-                    .expect("BUG: standing in a node leaves it on the path");
-                let Some(folded) = top.child(geometry, node.key(), &mut self.scratch) else {
-                    return false;
-                };
-                folded
-            }
-        };
-        let meets = self.meets_reach(folded.subtree_reach(geometry));
-        if meets {
-            // The walk enters it next, and asks for its slots and chunks from
-            // there.
-            self.path.push(folded);
-        }
-        meets
-    }
-
-    /// How many entries from `at` on a walk that has entered `at`'s node can
-    /// skip as chunks that cannot land in the rect: a run of chunks under the
-    /// parent of the chunk at `at`, each read through the effects above it in
-    /// its node and the node's chain, as [`Self::rects_met_by_chunk`] reads
-    /// one. `0` when the chunk at `at` can land there, or `at` names no chunk;
-    /// a chunk of a node that is not attached is skipped alone.
-    ///
-    /// A block of the run's chunks whose union cannot land in the rect is
-    /// skipped in one test, and one that can is asked about by the blocks
-    /// under it: over a run of `n` chunks under one parent, the boundary
-    /// itself or one effect, a walk tests on the order of `log n` reaches per
-    /// chunk it enters, not `n` (ADR-0304 §9). Chunks under different effects
-    /// share no block and are tested one by one. The chunk a run stops at,
-    /// found to meet the rect, is not tested again when the walk asks about
-    /// it next.
-    pub fn chunks_missed(&mut self, at: EntryAddress) -> usize {
-        if self.met.take() == Some(at) {
-            return 0;
-        }
-        if at.node.lineage() != self.version.lineage() {
-            return 0;
-        }
-        let inner = self.version.inner();
-        let Some(record) = inner.record(at.node.key()) else {
-            return 0;
-        };
-        let content = record.content();
-        let entries = content.entries();
-        let start = at.entry.get();
-        let Some(&Entry::Chunk { parent, .. }) = entries.get(start) else {
-            return 0;
-        };
-        let geometry = Geometry::shown(inner);
-        if !self.stand_in(geometry, at.node.key()) {
-            return 1;
-        }
-        let Self {
-            path,
-            scratch,
-            rect,
-            rects,
-            tests,
-            ..
-        } = self;
-        let top = path
-            .last()
-            .expect("BUG: standing in a node leaves it on the path");
-        // Every chunk of the run sits under `parent`, so each lands through
-        // the chain of the chunk at `at`, built once here; a union of bounds
-        // lands inside the union of where each lands.
-        let under = match parent {
-            None => None,
-            Some(_) => top.entry_chain(geometry, at.entry, scratch),
-        };
-        let chain = under.as_ref().unwrap_or(top);
-        let rect = *rect;
-        let mut misses = |bounds: Bounds| {
-            *tests = tests.saturating_add(1);
-            !meets_any(chain.content_reach(geometry, bounds), rect, rects)
-        };
-        let mut position = start;
-        let mut stopped_meeting = false;
-        'run: while position < entries.len() {
-            // The widest block that starts here and holds only chunks under
-            // `parent`, narrowing while one meets the rect.
-            for (span, blocks) in content.chunk_levels().rev() {
-                if !position.is_multiple_of(span) {
-                    continue;
-                }
-                let Some(block) = blocks.get(position / span) else {
-                    continue;
-                };
-                if block.holds != BlockHolds::ChunksUnder(parent) {
-                    continue;
-                }
-                if misses(block.reach.bounds()) {
-                    position = position.saturating_add(span).min(entries.len());
-                    continue 'run;
-                }
-            }
-            match entries.get(position) {
-                Some(Entry::Chunk {
-                    chunk,
-                    parent: held,
-                }) if *held == parent => {
-                    if misses(chunk.bounds()) {
-                        position += 1;
-                    } else {
-                        stopped_meeting = true;
-                        break;
-                    }
-                }
-                _ => break,
-            }
-        }
-        if stopped_meeting && position > start {
-            self.met = Some(EntryAddress {
-                node: at.node,
-                entry: EntryIndex::at(position),
-            });
-        }
-        position - start
-    }
-
-    /// Returns the reusable path buffer passed to
-    /// [`SceneVersion::subtree_cull_with`], cleared with its capacity intact.
-    #[must_use]
-    pub fn into_scratch(self) -> SubtreeCullScratch {
-        self.path.into_scratch()
-    }
-
-    /// How many reaches the cull has tested: one for each slot
-    /// [`Self::meets`] asked about whose node is attached, one for each block
-    /// and each chunk [`Self::chunks_missed`] tested, none for the chunk it
-    /// answers from the run before, and one for each address
-    /// [`Self::rects_met_by_chunk`] asked about, however many rects. What a
-    /// raster walk counts its cull's work by.
-    #[must_use]
-    pub fn reaches_tested(&self) -> u64 {
-        self.tests
-    }
-
-    /// How many of `rects` the chunk at `at` can land in, through the effects
-    /// above it in its node and the node's chain, edges included: a reach
-    /// that is unbounded or not finite meets every rect, and an address that
-    /// names no chunk of this version meets none. What a raster planner asks
-    /// to count the passes a chunk would be drawn in under one pass per rect
-    /// (ADR-0304 §9).
-    pub fn rects_met_by_chunk(&mut self, at: EntryAddress, rects: &[Rect<f64>]) -> usize {
-        let reach = self.chunk_reach(at);
-        self.tests = self.tests.saturating_add(1);
-        rects.iter().filter(|&&rect| meets(reach, rect)).count()
-    }
-
-    /// Where the chunk at `at` can land, through the effects above it in its
-    /// node and the node's chain; [`Reach::Nothing`] for an address that
-    /// names no chunk of this version.
-    fn chunk_reach(&mut self, at: EntryAddress) -> Reach {
-        if at.node.lineage() != self.version.lineage() {
-            return Reach::Nothing;
-        }
-        let inner = self.version.inner();
-        let Some(record) = inner.record(at.node.key()) else {
-            return Reach::Nothing;
-        };
-        let Some(Entry::Chunk { chunk, parent }) = record.content().entries().get(at.entry.get())
-        else {
-            return Reach::Nothing;
-        };
-        let bounds = chunk.bounds();
-        let geometry = Geometry::shown(inner);
-        if !self.stand_in(geometry, at.node.key()) {
-            return Reach::Nothing;
-        }
-        let top = self
-            .path
-            .last()
-            .expect("BUG: standing in a node leaves it on the path");
-        match parent {
-            None => top.content_reach(geometry, bounds),
-            Some(_) => top.entry_reach(geometry, at.entry, bounds, &mut self.scratch),
-        }
-    }
-
-    /// Whether `reach` meets the rect, edges included.
-    fn meets_reach(&mut self, reach: Reach) -> bool {
-        self.tests = self.tests.saturating_add(1);
-        meets_any(reach, self.rect, &self.rects)
-    }
-
-    /// Leaves `key` the last node on the path, rebuilding the path from the
-    /// root when `key` is not on it; `false` when `key` is not attached.
-    fn stand_in(&mut self, geometry: Geometry<'v>, key: NodeKey) -> bool {
-        while let Some(top) = self.path.last() {
-            if top.key == key {
-                return true;
-            }
-            self.path.pop();
-        }
-        let mut above: SmallVec<[NodeKey; 16]> = geometry.path_up(key).collect();
-        if above.last() != Some(&self.version.inner().root) {
-            return false;
-        }
-        above.pop();
-        self.path.push(Folded::root(geometry));
-        while let Some(next) = above.pop() {
-            let top = self.path.last().expect("BUG: the path holds the root");
-            let Some(folded) = top.child(geometry, next, &mut self.scratch) else {
-                self.path.clear();
-                return false;
-            };
-            self.path.push(folded);
-        }
-        true
     }
 }
 
@@ -1292,7 +934,6 @@ mod annotations {
             // asks for the system chrome's style costs the content's effects
             // and slots, however many runs its boundary painted.
             let structural = content.structural();
-            let layers = content.layers();
             // Each effect's point in its own space, by its position among the
             // effects (`points[base..]`), `None` where the effect, or one it
             // sits under, does not take `point`. An entry's parent is always
@@ -1307,7 +948,7 @@ mod annotations {
             for &index in structural {
                 let entry = &entries[index.get()];
                 if let Entry::Effect { .. } = entry {
-                    let layer = layers[points.len() - base].as_layer();
+                    let layer = content.layer_at(points.len() - base);
                     let at = point_under(points, entry.parent()).and_then(|under| {
                         self.point_in_effect(node, index.get(), layer, under)
                             .filter(|at| layer.clip_admits(*at))
@@ -1322,7 +963,7 @@ mod annotations {
                 match &entries[index.get()] {
                     Entry::Effect { .. } => {
                         effect -= 1;
-                        if let Layer::AnnotatedRegion(region) = layers[effect].as_layer()
+                        if let Layer::AnnotatedRegion(region) = content.layer_at(effect)
                             && let Some(at) = points[base + effect]
                             && (region.is_sized_by_parent() || region.bounds().contains(at))
                             && let Some(value) = region.value().downcast::<T>()
@@ -1383,25 +1024,5 @@ mod annotations {
             let (x, y) = inverse.unproject_to_plane(point.x, point.y)?;
             (x.is_finite() && y.is_finite()).then_some(Point::new(x, y))
         }
-    }
-}
-
-/// Whether `reach` meets `rect` and, unless `rects` is empty, one of them.
-fn meets_any(reach: Reach, rect: Rect<f64>, rects: &[Rect<f64>]) -> bool {
-    meets(reach, rect) && (rects.is_empty() || rects.iter().any(|&each| meets(reach, each)))
-}
-
-/// Whether `reach` meets `rect`, edges included; an unbounded or non-finite
-/// reach meets every rect.
-fn meets(reach: Reach, rect: Rect<f64>) -> bool {
-    match reach {
-        Reach::Nothing => false,
-        Reach::Rect(reach) => {
-            reach.left() <= rect.right()
-                && rect.left() <= reach.right()
-                && reach.top() <= rect.bottom()
-                && rect.top() <= reach.bottom()
-        }
-        Reach::Unbounded | Reach::NonFinite => true,
     }
 }

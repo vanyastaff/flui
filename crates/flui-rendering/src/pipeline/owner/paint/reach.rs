@@ -68,10 +68,9 @@ impl Edge {
             return Self::UNMEASURED;
         }
         // The smaller singular value of the plane's 2 x 2 part, the least factor any
-        // direction is scaled by: half the difference of two hypotenuses, as the layer
-        // tree's own least scale takes it. Neither squares a cell, so no cell overflows
-        // short of the hypotenuse itself, and under a turn of an even scale the second
-        // hypotenuse is exactly 0.
+        // direction is scaled by: half the difference of two hypotenuses. Neither squares a
+        // cell, so no cell overflows short of the hypotenuse itself, and under a turn of an
+        // even scale the second hypotenuse is exactly 0.
         let [a, b, c, d] = [cells[0], cells[1], cells[4], cells[5]];
         let least = ((a + d).hypot(b - c) - (a - d).hypot(b + c)).abs() / 2.0;
         if least.is_finite() && least > 0.0 {

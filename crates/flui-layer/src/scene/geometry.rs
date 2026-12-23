@@ -17,9 +17,10 @@ use smallvec::SmallVec;
 
 use super::content::{BoundaryContent, Bounds, Entry, EntryIndex, LinkRole};
 use super::id::NodeKey;
+use super::owner::Placement;
 use super::version::{Address, LeaderPlacement, NodeRecord, VersionInner};
 use crate::damage::closure::{device_spread, footprint, moved};
-use crate::layer::{Layer, Motion};
+use crate::layer::{Layer, Motion, TransformLayer};
 use crate::link::{MAX_FOLLOWER_NESTING, invert};
 use crate::{LayerLink, LeaderClip};
 
@@ -44,8 +45,9 @@ pub(crate) enum Link<'v> {
     Resolved(usize),
     /// Nothing inside lands outside this rect of the inner space.
     Clip(Rect<f64>),
-    /// What is inside spreads or moves as the filter sends it.
-    Filter(&'v ImageFilter, Address),
+    /// What is inside spreads or moves as the filter sends it. The filter's
+    /// entry in its version, `None` for one read from its layer alone.
+    Filter(&'v ImageFilter, Option<Address>),
     /// The effect itself changes this rect of the inner space.
     Extent(Rect<f64>),
     /// The effect itself changes every pixel the clips outside it allow.
@@ -64,7 +66,7 @@ impl Link<'_> {
         match self {
             Self::Matrix(layer)
                 if layer.motion() == Motion::Moving
-                    && layer.transform().as_translation().is_some() =>
+                    && layer.transform().flattened().as_translation().is_some() =>
             {
                 1.0
             }
@@ -93,6 +95,12 @@ impl<'v> Links<'v> {
         Self::default()
     }
 
+    /// Forgets every step, keeping the room they took.
+    pub(crate) fn clear(&mut self) {
+        self.steps.clear();
+        self.resolved.clear();
+    }
+
     pub(crate) fn push(&mut self, link: Link<'v>) {
         self.steps.push(link);
     }
@@ -108,7 +116,7 @@ impl<'v> Links<'v> {
     fn map(&self, link: &Link<'v>) -> Option<Map> {
         match *link {
             Link::Translate(offset) => Some(Map::Translate(offset)),
-            Link::Matrix(layer) => Some(Map::Matrix(layer.transform())),
+            Link::Matrix(layer) => Some(Map::of(layer)),
             Link::Resolved(index) => Some(Map::Matrix(self.resolved[index])),
             Link::Clip(_)
             | Link::Filter(..)
@@ -120,6 +128,12 @@ impl<'v> Links<'v> {
 }
 
 impl Map {
+    /// What `layer` makes of the plane it holds: the renderer keeps no depth between
+    /// layers (ADR-0437).
+    fn of(layer: &TransformLayer) -> Self {
+        Self::Matrix(layer.transform().flattened())
+    }
+
     /// `rect` mapped by this map, covered by a rect.
     fn rect(self, rect: Rect<f64>) -> Reach {
         match self {
@@ -165,10 +179,36 @@ pub(crate) struct Scope {
 }
 
 impl Scope {
-    const EMPTY: Self = Self {
+    pub(crate) const EMPTY: Self = Self {
         local: Reach::Nothing,
         kernel: 0.0,
     };
+
+    /// What can land anywhere the clips around it allow.
+    pub(crate) const ANYWHERE: Self = Self {
+        local: Reach::Unbounded,
+        kernel: 0.0,
+    };
+
+    /// What is drawn there alone, spread by no filter.
+    pub(crate) fn drawn(local: Reach) -> Self {
+        Self { local, kernel: 0.0 }
+    }
+
+    /// What `layer` makes of a scope inside it, in the space that holds the
+    /// layer, whatever maps that space: a clip that cuts any of the scope away is
+    /// kept whole. A pixel can touch the clip and the scope and none of what they
+    /// share, under a scale as far from it as the scale makes a pixel, and under
+    /// a turn beside its corner. `None` for a follower, whose map is its
+    /// version's to resolve.
+    pub(crate) fn out_of(self, layer: &Layer) -> Option<Self> {
+        if matches!(layer, Layer::Follower(_)) {
+            return None;
+        }
+        let mut links = Links::new();
+        layer_links(layer, None, None, &mut links);
+        Some(self.through(&links, ToSurface::UNKNOWN))
+    }
 
     /// Both scopes, side by side: the union of what they draw and the
     /// larger kernel.
@@ -194,26 +234,21 @@ impl Scope {
 
     /// The scope as the space `links` (outermost first) lead out to holds
     /// it, one step at a time from the innermost ([`Self::crossing`]).
-    pub(crate) fn through(self, links: &Links<'_>, outer: f64) -> Self {
-        // How much the maps outward of each step shrink a length at least,
-        // up to the space `links` lead out to; a space beyond it is taken
-        // at a scale of 1 or more.
-        let mut shrink: SmallVec<[f64; 16]> = SmallVec::with_capacity(links.steps.len());
-        let mut scale = outer;
+    pub(crate) fn through(self, links: &Links<'_>, outer: ToSurface) -> Self {
+        // The map from outside each step to the surface, over the ones between
+        // it and the space `links` lead out to.
+        let mut outside: SmallVec<[ToSurface; 16]> = SmallVec::with_capacity(links.steps.len());
+        let mut to = outer;
         for link in &links.steps {
-            shrink.push(scale);
-            if let Some(Map::Matrix(matrix)) = links.map(link) {
-                scale *= least_scale(&matrix);
-            }
+            outside.push(to);
+            to = to.inside(links.map(link));
         }
         links
             .steps
             .iter()
-            .zip(shrink)
+            .zip(outside)
             .rev()
-            .fold(self, |scope, (link, scale)| {
-                scope.crossing(link, links, scale)
-            })
+            .fold(self, |scope, (link, to)| scope.crossing(link, links, to))
     }
 
     /// The scope as [`Self::through`] answers it, where each of its four
@@ -224,8 +259,8 @@ impl Scope {
     /// So the outermost of what siblings draw there is what the union of
     /// them draws, read a sibling at a time.
     ///
-    /// `None` where a step mixes them: another turn or a map out of the
-    /// plane, a filter, and a clip over a scope that draws nothing in it,
+    /// `None` where a step mixes them: another turn in the plane or a
+    /// perspective, a filter, and a clip over a scope that draws nothing in it,
     /// which its siblings' union may still stretch across the clip.
     pub(crate) fn through_by_side(self, links: &Links<'_>) -> Option<Self> {
         links.steps.iter().rev().try_fold(self, |scope, link| {
@@ -239,8 +274,8 @@ impl Scope {
                 Link::Filter(..) => false,
             };
             // No clip here cuts a scope away whole, so no strip of one is
-            // left whose width reads the scale.
-            by_side.then(|| scope.crossing(link, links, 1.0))
+            // left whose width reads the map to the surface.
+            by_side.then(|| scope.crossing(link, links, ToSurface::SURFACE))
         })
     }
 
@@ -249,13 +284,12 @@ impl Scope {
     /// (`device_spread`), and a moving translation adds the pixel it carries
     /// (ADR-0425 §3); a clip over a scope with a kernel bounds it by the
     /// clip, its kernel spent, since a local bound cannot hold device pixels
-    /// but the clip still bounds all they draw. A clip that cuts away all of
-    /// a scope keeps the strip of itself that lies within one device pixel of
-    /// the scope (`edge_of`), with `scale` the least a length there grows on
-    /// its way to the surface: an anti-aliased clip shows content in a pixel
-    /// its edge shares with that content.
+    /// but the clip still bounds all they draw. A clip keeps what a pixel of the
+    /// surface shows of the scope in it (`cut_by`), a pixel its anti-aliased edge
+    /// shares with the scope included, by `to`, the map from outside the step to
+    /// the surface.
     #[inline]
-    fn crossing<'v>(self, link: &Link<'v>, links: &Links<'v>, scale: f64) -> Self {
+    fn crossing<'v>(self, link: &Link<'v>, links: &Links<'v>, to: ToSurface) -> Self {
         match *link {
             Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => Self {
                 local: match (self.local, links.map(link)) {
@@ -270,10 +304,7 @@ impl Scope {
                 kernel: 0.0,
             },
             Link::Clip(clip) => Self {
-                local: match clipped(self.local, Reach::rect(clip)) {
-                    Reach::Nothing => edge_of(self.local, clip, scale),
-                    cut => cut,
-                },
+                local: cut_by(clip, self.local, to),
                 ..self
             },
             Link::Filter(filter, _) => Self {
@@ -292,52 +323,102 @@ impl Scope {
     }
 }
 
-/// The strip of `clip` within one device pixel of `content`, which `clip`
-/// cuts away whole, with `scale` the least a length in their space grows on
-/// its way to the surface: mapped and rounded out to whole pixels, it holds
-/// any pixel the two share. Nothing when they lie apart by a pixel or more.
-fn edge_of(content: Reach, clip: Rect<f64>, scale: f64) -> Reach {
-    let Reach::Rect(content) = content else {
-        return Reach::Nothing;
+/// What of `clip` a pixel shows with some of `content` in it, both in one
+/// space, whose map to the surface is `to` ([`Scope::crossing`]). Under a map
+/// that keeps the sides of a rect upright a pixel that touches the two touches
+/// what they share. A turned one can touch each beside a corner of that, and so
+/// can one between the two where they share nothing: what is kept there reaches
+/// a pixel past the part they share, or past the content. A chain that bounds no
+/// distance keeps the clip whole.
+fn cut_by(clip: Rect<f64>, content: Reach, to: ToSurface) -> Reach {
+    let shown = clipped(content, Reach::rect(clip));
+    let within = match (shown, content) {
+        (Reach::Rect(_), _) if shown == content || to.keeps_sides() => return shown,
+        (Reach::Rect(shown), _) => shown,
+        (Reach::Nothing, Reach::Rect(content)) => content,
+        _ => return shown,
     };
-    let reach = scale.recip();
-    if !reach.is_finite() {
-        // A map that collapses a direction, or one out of the plane
-        // (`least_scale`), bounds no distance: the clip bounds what it shows.
+    let Some((x, y)) = to.pixel() else {
         return Reach::rect(clip);
+    };
+    Rect::from_ltrb(
+        within.min.x - x,
+        within.min.y - y,
+        within.max.x + x,
+        within.max.y + y,
+    )
+    .intersect(&clip)
+    .map_or(Reach::Nothing, Reach::rect)
+}
+
+/// The linear part of the map from a space to the surface, `[xx, xy, yx, yy]`
+/// by column, as far as its reader knows the chain between them; `None` under a
+/// perspective and for a chain nobody knows, which bound no distance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ToSurface(Option<[f64; 4]>);
+
+impl ToSurface {
+    /// The surface's own, which a bound a node stores takes for the maps above
+    /// the node.
+    const SURFACE: Self = Self(Some([1.0, 0.0, 0.0, 1.0]));
+
+    /// A chain that is not known.
+    const UNKNOWN: Self = Self(None);
+
+    /// From the space `links` lead into.
+    fn through(links: &Links<'_>) -> Self {
+        links
+            .steps
+            .iter()
+            .fold(Self::SURFACE, |to, link| to.inside(links.map(link)))
     }
-    content
-        .expand(reach)
-        .intersect(&clip)
-        .map_or(Reach::Nothing, Reach::rect)
+
+    /// From the space inside `map`, a step of the space this one maps.
+    fn inside(self, map: Option<Map>) -> Self {
+        let Some(Map::Matrix(matrix)) = map else {
+            return self;
+        };
+        let (Some([a, b, c, d]), Some([xx, xy, yx, yy])) = (self.0, plane_part(&matrix)) else {
+            return Self::UNKNOWN;
+        };
+        Self(Some([
+            a * xx + c * xy,
+            b * xx + d * xy,
+            a * yx + c * yy,
+            b * yx + d * yy,
+        ]))
+    }
+
+    /// How far apart along x and along y two points of one device pixel can lie
+    /// in the space; `None` where the map collapses a direction or bounds no
+    /// distance.
+    fn pixel(self) -> Option<(f64, f64)> {
+        let [a, b, c, d] = self.0?;
+        // The inverse takes a pixel's sides, 1 along each axis, to the columns
+        // `(d, -b)` and `(-c, a)` over the determinant.
+        let area = (a * d - b * c).abs();
+        if !area.is_finite() {
+            return None;
+        }
+        let along_x = (c.abs() + d.abs()) / area;
+        let along_y = (a.abs() + b.abs()) / area;
+        (along_x.is_finite() && along_y.is_finite()).then_some((along_x, along_y))
+    }
+
+    /// Whether an upright rect in the space is one on the surface.
+    fn keeps_sides(self) -> bool {
+        self.0.is_some_and(upright)
+    }
 }
 
-/// The least factor by which the maps of `links` grow a length, taken
-/// together: the product of each one's, which the least factor of a product
-/// of plane maps is no less than.
-pub(crate) fn least_scale_of(links: &Links<'_>) -> f64 {
-    links
-        .steps
-        .iter()
-        .filter_map(|link| match links.map(link) {
-            Some(Map::Matrix(matrix)) => Some(least_scale(&matrix)),
-            Some(Map::Translate(_)) | None => None,
-        })
-        .product()
-}
-
-/// The 2×2 linear part of `matrix` in the plane, `[xx, xy, yx, yy]` by
-/// column; `None` when the matrix moves the plane out of itself (a turn
-/// about an axis in it, a projection).
+/// The 2×2 linear part of `matrix`, a map of a chain ([`Links::map`], so with
+/// no depth in it), `[xx, xy, yx, yy]` by column; `None` under a perspective,
+/// where a length grows by no one factor.
 fn plane_part(matrix: &Matrix4) -> Option<[f64; 4]> {
-    let entries = &matrix.m;
-    // Column-major: the plane's linear part is entries 0, 1, 4 and 5; z
-    // couples through 2, 6, 8 and 9; the projective row is 3, 7, 11 and 15.
-    let in_plane = [2, 6, 8, 9, 3, 7, 11]
-        .iter()
-        .all(|&entry| entries[entry] == 0.0)
-        && entries[15] == 1.0;
-    in_plane.then(|| [entries[0], entries[1], entries[4], entries[5]])
+    let m = &matrix.m;
+    // Column-major: the linear part is entries 0, 1, 4 and 5, and the w row's
+    // entries for x, y and the constant are 3, 7 and 15.
+    (m[3] == 0.0 && m[7] == 0.0 && m[15] == 1.0).then(|| [m[0], m[1], m[4], m[5]])
 }
 
 /// Whether `matrix` takes each side of an upright rect to a side of an
@@ -346,23 +427,12 @@ fn plane_part(matrix: &Matrix4) -> Option<[f64; 4]> {
 /// keeps a rounding of the cosine (6e-17), which mixes the sides by that much,
 /// and a bound taken by side would differ from the folded one in its last bits.
 fn keeps_sides(matrix: &Matrix4) -> bool {
-    plane_part(matrix).is_some_and(|[a, b, c, d]| (b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0))
+    plane_part(matrix).is_some_and(upright)
 }
 
-/// The least factor by which `matrix` grows a length in the plane: the
-/// smaller singular value of its 2×2 linear part, from two hypotenuses,
-/// which spare the squared form its overflow and its cancellation; one that
-/// is not finite counts as 0. A map that moves the plane out of
-/// itself is 0: a length it maps has no lower bound there.
-fn least_scale(matrix: &Matrix4) -> f64 {
-    let Some([a, b, c, d]) = plane_part(matrix) else {
-        return 0.0;
-    };
-    let (sum, difference) = ((a + d).hypot(b - c), (a - d).hypot(b + c));
-    let least = (sum - difference).abs() / 2.0;
-    // Entries near the limits of f64 overflow the hypotenuses; a scale not
-    // known bounds no distance either.
-    if least.is_finite() { least } else { 0.0 }
+/// Whether a linear part takes each axis to an axis.
+fn upright([a, b, c, d]: [f64; 4]) -> bool {
+    (b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0)
 }
 
 /// Where something lands, in one space.
@@ -582,8 +652,8 @@ struct OpenEffect<'v> {
     layer: &'v Layer,
     /// What it holds so far, in the space under its own map.
     inside: Scope,
-    /// The least that space grows a length on its way to the surface.
-    under: f64,
+    /// The map from that space to the surface.
+    under: ToSurface,
     /// The map a follower resolved to, `None` for any other layer.
     resolution: Option<Result<Matrix4, Unresolved>>,
 }
@@ -806,62 +876,9 @@ impl<'v> Geometry<'v> {
         nesting: usize,
         resolution: Option<Result<Matrix4, Unresolved>>,
     ) {
-        match layer {
-            Layer::Transform(transform) => {
-                out.push(Link::Matrix(transform));
-                // A track moves what is inside with time alone: it can land anywhere the
-                // clips outside it allow, so no cull drops it and a change to it reaches
-                // them all (ADR-0439 §5).
-                if transform.track().is_some() {
-                    out.push(Link::Everywhere);
-                }
-            }
-            Layer::Follower(_) => match resolution.unwrap_or_else(|| self.resolve(at, nesting)) {
-                Ok(transform) => out.push_resolved(transform),
-                Err(Unresolved::Hidden | Unresolved::TooDeep) => out.push(Link::Hidden),
-            },
-            _ => {
-                let offset = layer.local_translation();
-                if offset != Offset::ZERO {
-                    out.push(Link::Translate(offset));
-                }
-            }
-        }
-        match layer {
-            Layer::ClipRect(clip) if clip.is_clipping() => out.push(Link::Clip(clip.bounds())),
-            Layer::ClipRRect(clip) if clip.is_clipping() => out.push(Link::Clip(clip.bounds())),
-            Layer::ClipPath(clip) if clip.is_clipping() => out.push(Link::Clip(clip.bounds())),
-            Layer::ClipSuperellipse(clip) if clip.is_clipping() => {
-                out.push(Link::Clip(clip.bounds()));
-            }
-            Layer::ImageFilter(filter) => {
-                out.push(Link::Filter(filter.filter(), at));
-                if filter.filter().modifies_transparent_black() {
-                    out.push(Link::Everywhere);
-                }
-            }
-            Layer::ColorFilter(filter) if filter.color_filter().modifies_transparent_black() => {
-                out.push(Link::Everywhere);
-            }
-            // Its composite changes pixels its children never inked.
-            Layer::Opacity(opacity)
-                if !opacity.blend().keeps_destination_under_transparent_source() =>
-            {
-                out.push(Link::Everywhere);
-            }
-            Layer::ShaderMask(_) | Layer::BackdropFilter(_) => match layer.bounds() {
-                Some(bounds) => out.push(Link::Extent(bounds)),
-                None => out.push(Link::Everywhere),
-            },
-            // Whatever the subtree draws, and wherever, can show anywhere on the mesh the scene
-            // draws over its viewport and nowhere else: the extent makes every change reach the
-            // whole viewport, and the clip, outside it, keeps it there (ADR-0438).
-            Layer::MeshSurface(surface) => {
-                out.push(Link::Clip(surface.viewport()));
-                out.push(Link::Extent(surface.viewport()));
-            }
-            _ => {}
-        }
+        let follows = matches!(layer, Layer::Follower(_))
+            .then(|| resolution.unwrap_or_else(|| self.resolve(at, nesting)));
+        layer_links(layer, Some(at), follows, out);
     }
 
     /// What the scope of `start` (an entry and, for an effect, every entry
@@ -875,15 +892,14 @@ impl<'v> Geometry<'v> {
     /// from that of its top-level chunks, which the content holds. One pass in
     /// paint order keeps the effects open around the entry it reads
     /// ([`Self::fold`]), so a chain of effects of any depth costs no call
-    /// stack. `outer` is the least a length in the space that holds the scope
-    /// grows on its way to the surface, as far as the caller knows it
-    /// (`least_scale_of`), 1 where it does not.
+    /// stack. `outer` is the map to the surface from the space that holds the
+    /// scope, the surface's own where the caller does not know it.
     fn scope(
         self,
         key: NodeKey,
         start: Option<EntryIndex>,
         filters: Option<&mut Vec<(EntryIndex, Scope)>>,
-        outer: f64,
+        outer: ToSurface,
     ) -> Scope {
         let content = self.record(key).content();
         let entries = content.entries();
@@ -938,31 +954,31 @@ impl<'v> Geometry<'v> {
             &all[from..to],
             position + 1,
             Scope {
-                local: scope.chunks,
+                local: scope.level.chunks,
                 kernel: 0.0,
             },
             entry.get() + 1,
             None,
             // One inside serves both versions, whose chains differ, so it is
-            // folded at a scale of 1. It cuts no clip: the shared path folds an
+            // folded as on the surface. It cuts no clip: the shared path folds an
             // inside only when no effect lies under the changed one, since
             // `effects_damage` counts each of them changed with it.
-            1.0,
+            ToSurface::SURFACE,
         )
     }
 
     /// Folds `structural`, the effects and slots of one scope, into `whole`:
     /// an entry whose parent is at or after `floor` joins its parent's
     /// inside, any other joins `whole`. `first_effect` is the position of the
-    /// first effect among them. `outer` is the least the space holding
-    /// `whole` grows a length on its way to the surface (see [`Self::scope`]).
+    /// first effect among them. `outer` is the map to the surface from the
+    /// space holding `whole` (see [`Self::scope`]).
     ///
     /// Entries stand in paint order, so an effect's scope is the run after
     /// it: one pass keeps the effects open around the entry it reads, and a
     /// scope of any length costs the room of its nesting.
     #[expect(
         clippy::too_many_arguments,
-        reason = "the fold's slice, its floor and its outer scale come from two callers that \
+        reason = "the fold's slice, its floor and its outer map come from two callers that \
                   each fix them differently"
     )]
     fn fold(
@@ -973,7 +989,7 @@ impl<'v> Geometry<'v> {
         mut whole: Scope,
         floor: usize,
         mut filters: Option<&mut Vec<(EntryIndex, Scope)>>,
-        outer: f64,
+        outer: ToSurface,
     ) -> Scope {
         let content = self.record(key).content();
         let entries = content.entries();
@@ -995,11 +1011,11 @@ impl<'v> Geometry<'v> {
                 entry: left.entry,
             };
             self.effect_links_resolved(left.layer, at, &mut links, 0, left.resolution);
-            let (into, scale) = match open.last_mut() {
+            let (into, to) = match open.last_mut() {
                 Some(parent) => (&mut parent.inside, parent.under),
                 None => (whole, outer),
             };
-            *into = into.join(left.inside.through(&links, scale));
+            *into = into.join(left.inside.through(&links, to));
         };
         let mut nodes = self.version.nodes.reader();
         let mut next_effect = first_effect;
@@ -1011,8 +1027,8 @@ impl<'v> Geometry<'v> {
             }
             match entry {
                 Entry::Effect { .. } => {
-                    let layer = content.layers()[next_effect].as_layer();
-                    // A follower resolves once here, for its scale and its
+                    let layer = content.layer_at(next_effect);
+                    // A follower resolves once here, for its map and its
                     // links.
                     let resolution = matches!(layer, Layer::Follower(_)).then(|| {
                         self.resolve(
@@ -1023,19 +1039,19 @@ impl<'v> Geometry<'v> {
                             0,
                         )
                     });
-                    let scale = match (layer, &resolution) {
-                        (Layer::Transform(transform), _) => least_scale(&transform.transform()),
-                        (_, Some(Ok(resolved))) => least_scale(resolved),
-                        _ => 1.0,
+                    let map = match (layer, &resolution) {
+                        (Layer::Transform(transform), _) => Some(Map::of(transform)),
+                        (_, Some(Ok(resolved))) => Some(Map::Matrix(*resolved)),
+                        _ => None,
                     };
                     open.push(OpenEffect {
                         entry: index,
                         layer,
                         inside: Scope {
-                            local: content.effect_scope(next_effect).chunks,
+                            local: content.effect_scope(next_effect).level.chunks,
                             kernel: 0.0,
                         },
-                        under: scale * open.last().map_or(outer, |parent| parent.under),
+                        under: open.last().map_or(outer, |parent| parent.under).inside(map),
                         resolution,
                     });
                     next_effect += 1;
@@ -1081,7 +1097,7 @@ impl<'v> Geometry<'v> {
     /// What `key`'s content and subtree change, in its own space, from its
     /// children's stored bounds, and its filters' device kernel.
     pub(crate) fn subtree_scope(self, key: NodeKey) -> Scope {
-        self.scope(key, None, None, 1.0)
+        self.scope(key, None, None, ToSurface::SURFACE)
     }
 
     /// How many effects and slots [`Self::subtree_scope`] of `key` folds.
@@ -1111,7 +1127,7 @@ impl<'v> Geometry<'v> {
             return Reach::Nothing;
         }
         self.content_links(key, entry, &mut links, 0);
-        let scope = self.scope(key, Some(entry), None, least_scale_of(&links));
+        let scope = self.scope(key, Some(entry), None, ToSurface::through(&links));
         map_out_spread(&links, scope.local, scope.kernel)
     }
 
@@ -1139,7 +1155,7 @@ impl<'v> Geometry<'v> {
         if let Some(layer) = self.record(key).content().effect_layer(entry) {
             self.effect_links(layer, Address { node: key, entry }, &mut own, 0);
         }
-        let scope = inside.through(&own, least_scale_of(chain));
+        let scope = inside.through(&own, ToSurface::through(chain));
         map_out_spread(chain, scope.local, scope.kernel)
     }
 
@@ -1194,7 +1210,7 @@ impl<'v> Geometry<'v> {
     ) -> SmallVec<[(Address, Matrix4, Reach); 4]> {
         let entries = self.record(key).content().entries().len();
         let mut filters = Vec::new();
-        self.scope(key, None, Some(&mut filters), 1.0);
+        self.scope(key, None, Some(&mut filters), ToSurface::SURFACE);
         *reads = reads.saturating_add(u64::try_from(entries).unwrap_or(u64::MAX));
         filters
             .into_iter()
@@ -1505,7 +1521,7 @@ fn clip_on_surface(ctm: &Matrix4, clip: Rect<f64>) -> Option<Rect<f64>> {
     })
 }
 
-/// The product of every map in `links`, outermost first.
+/// The map `links`, outermost first, lead out through.
 fn product(links: &Links<'_>) -> Result<Matrix4, Unresolved> {
     let mut ctm = Matrix4::IDENTITY;
     for link in &links.steps {
@@ -1542,6 +1558,72 @@ fn in_scope(content: &BoundaryContent, entry: EntryIndex, effect: EntryIndex) ->
     false
 }
 
+/// The links `layer` puts between its parent's space and its children's: its
+/// map first, then what it does inside it. `follows` is the map a follower
+/// resolved to, `None` for any other layer, and `at` the layer's entry, which
+/// a filter's step names.
+fn layer_links<'v>(
+    layer: &'v Layer,
+    at: Option<Address>,
+    follows: Option<Result<Matrix4, Unresolved>>,
+    out: &mut Links<'v>,
+) {
+    match (layer, follows) {
+        (Layer::Transform(transform), _) => {
+            out.push(Link::Matrix(transform));
+            // A track moves what is inside with time alone: it can land anywhere the
+            // clips outside it allow, so no cull drops it and a change to it reaches
+            // them all (ADR-0439 §5).
+            if transform.track().is_some() {
+                out.push(Link::Everywhere);
+            }
+        }
+        (Layer::Follower(_), Some(Ok(transform))) => out.push_resolved(transform),
+        (Layer::Follower(_), _) => out.push(Link::Hidden),
+        _ => {
+            let offset = layer.local_translation();
+            if offset != Offset::ZERO {
+                out.push(Link::Translate(offset));
+            }
+        }
+    }
+    match layer {
+        Layer::ClipRect(clip) if clip.is_clipping() => out.push(Link::Clip(clip.bounds())),
+        Layer::ClipRRect(clip) if clip.is_clipping() => out.push(Link::Clip(clip.bounds())),
+        Layer::ClipPath(clip) if clip.is_clipping() => out.push(Link::Clip(clip.bounds())),
+        Layer::ClipSuperellipse(clip) if clip.is_clipping() => {
+            out.push(Link::Clip(clip.bounds()));
+        }
+        Layer::ImageFilter(filter) => {
+            out.push(Link::Filter(filter.filter(), at));
+            if filter.filter().modifies_transparent_black() {
+                out.push(Link::Everywhere);
+            }
+        }
+        Layer::ColorFilter(filter) if filter.color_filter().modifies_transparent_black() => {
+            out.push(Link::Everywhere);
+        }
+        // Its composite changes pixels its children never inked.
+        Layer::Opacity(opacity)
+            if !opacity.blend().keeps_destination_under_transparent_source() =>
+        {
+            out.push(Link::Everywhere);
+        }
+        Layer::ShaderMask(_) | Layer::BackdropFilter(_) => match layer.bounds() {
+            Some(bounds) => out.push(Link::Extent(bounds)),
+            None => out.push(Link::Everywhere),
+        },
+        // Whatever the subtree draws, and wherever, can show anywhere on the mesh the scene
+        // draws over its viewport and nowhere else: the extent makes every change reach the
+        // whole viewport, and the clip, outside it, keeps it there (ADR-0438).
+        Layer::MeshSurface(surface) => {
+            out.push(Link::Clip(surface.viewport()));
+            out.push(Link::Extent(surface.viewport()));
+        }
+        _ => {}
+    }
+}
+
 /// A step of a chain that reads a space other than the innermost, already
 /// mapped to the surface: what [`map_out_spread`] applies on its way out.
 #[derive(Debug, Clone, Copy)]
@@ -1550,8 +1632,8 @@ enum Outer {
     /// which cuts as they do one after another.
     Clip(Reach),
     /// Spread or moved by the image filter at this entry, under the map of its
-    /// space. Naming the entry rather than borrowing the filter lets `Folded`
-    /// outlive a single version borrow in a reusable scratch buffer.
+    /// space. Naming the entry rather than borrowing the filter lets
+    /// [`Steps`] outlive a single version borrow in a reusable scratch buffer.
     Filter(Address, Matrix4),
     /// Joined with this rect.
     Extent(Reach),
@@ -1561,23 +1643,47 @@ enum Outer {
     Hidden,
 }
 
-/// The chain from the surface into one node's content space, folded: the
-/// map into it and the steps outside it that cut, spread or grow what it
-/// draws, outermost first.
-#[derive(Debug, Clone)]
-pub(crate) struct Folded {
-    pub(crate) key: NodeKey,
+/// The steps of the chains into one space and the spaces it lies in: each
+/// with the next one out, so a chain holds the steps it shares with the
+/// chains around it once, and entering a space writes its own steps alone.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Steps(SmallVec<[(Outer, Option<u32>); 4]>);
+
+impl Steps {
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Forgets every step after the first `len`: those of the spaces left.
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.0.truncate(len);
+    }
+
+    /// Appends `step` inside the step at `outward`; answers where it stands.
+    fn push(&mut self, step: Outer, outward: Option<u32>) -> u32 {
+        let at = u32::try_from(self.0.len())
+            .expect("BUG: a chain has fewer steps than its version has entries");
+        self.0.push((step, outward));
+        at
+    }
+
+    fn get(&self, at: u32) -> &(Outer, Option<u32>) {
+        // u32 to usize widens on every target FLUI builds for.
+        &self.0[at as usize]
+    }
+}
+
+/// The chain from the surface into a space, folded: the map into it and the
+/// innermost of the [`Steps`] outside it that cut, spread or grow what it
+/// draws.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Chain {
     ctm: Matrix4,
-    outer: SmallVec<[Outer; 4]>,
-    /// The translation the chain is, when it is one and nothing outside
-    /// it cuts, spreads or grows what it draws: a chunk of the content then
-    /// lands moved by it, which [`Self::content_reach`] reads without the
-    /// general map.
-    shift: Option<(f64, f64)>,
     /// The device pixels the moving translations of the chain carry, one
-    /// each (ADR-0425 §3): what it holds lands up to this far from its true
-    /// place.
+    /// each (ADR-0425 §3): what the space holds lands up to this far from its
+    /// true place.
     carried: f64,
+    innermost: Option<u32>,
 }
 
 /// Two clips that cut `out` one after another, as one.
@@ -1590,67 +1696,18 @@ fn meet(outer: Reach, inner: Reach) -> Reach {
     }
 }
 
-impl Folded {
-    /// The root's: its placement offsets the whole scene.
-    pub(crate) fn root(geometry: Geometry<'_>) -> Self {
-        let mut links = Links::new();
-        let root = geometry.version.root;
-        links.push(Link::Translate(geometry.record(root).placement().offset()));
-        let mut folded = Self {
-            key: root,
-            ctm: Matrix4::IDENTITY,
-            outer: SmallVec::new(),
-            shift: None,
-            carried: 0.0,
-        };
-        folded.extend(&links);
-        folded
-    }
+impl Chain {
+    /// The surface's own: nothing maps, cuts or grows.
+    pub(crate) const SURFACE: Self = Self {
+        ctm: Matrix4::IDENTITY,
+        carried: 0.0,
+        innermost: None,
+    };
 
-    /// `key`'s, from the root: its node chain ([`Geometry::node_links`])
-    /// folded; `None` when the node is not attached.
-    pub(crate) fn of(geometry: Geometry<'_>, key: NodeKey) -> Option<Self> {
-        let mut links = Links::new();
-        geometry.node_links(key, &mut links, 0).ok()?;
-        let mut folded = Self {
-            key,
-            ctm: Matrix4::IDENTITY,
-            outer: SmallVec::new(),
-            shift: None,
-            carried: 0.0,
-        };
-        folded.extend(&links);
-        Some(folded)
-    }
-
-    /// `child`'s, from its parent's (`self`): the effects above its slot,
-    /// then its placement. `None` when `child` does not stand in a slot of
-    /// this node. `scratch` is a buffer the caller keeps between calls.
-    pub(crate) fn child<'v>(
-        &self,
-        geometry: Geometry<'v>,
-        child: NodeKey,
-        scratch: &mut Links<'v>,
-    ) -> Option<Self> {
-        let slot = geometry.record(self.key).content().slot_entry(child)?;
-        scratch.steps.clear();
-        scratch.resolved.clear();
-        geometry.content_links(self.key, slot, scratch, 0);
-        scratch.push(Link::Translate(geometry.record(child).placement().offset()));
-        let mut folded = Self {
-            key: child,
-            ctm: self.ctm,
-            outer: self.outer.clone(),
-            shift: self.shift,
-            carried: self.carried,
-        };
-        folded.extend(scratch);
-        Some(folded)
-    }
-
-    /// Appends `links`, outermost first, inside the chain folded so far, in
-    /// the order and arithmetic [`map_out_spread`] uses.
-    fn extend(&mut self, links: &Links<'_>) {
+    /// The chain into the space `links`, outermost first, lead to from this
+    /// one, its steps appended to `steps`, in the order and arithmetic
+    /// [`map_out_spread`] uses.
+    pub(crate) fn extend(mut self, links: &Links<'_>, steps: &mut Steps) -> Self {
         for link in &links.steps {
             let step = match *link {
                 Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
@@ -1662,128 +1719,51 @@ impl Folded {
                 }
                 Link::Clip(clip) => {
                     let clip = pixels_of(mapped(&self.ctm, clip)).spread(self.carried);
-                    if let Some(Outer::Clip(outer)) = self.outer.last_mut() {
-                        *outer = meet(*outer, clip);
+                    if let Some(&(Outer::Clip(outer), outward)) =
+                        self.innermost.map(|at| steps.get(at))
+                    {
+                        self.innermost = Some(steps.push(Outer::Clip(meet(outer, clip)), outward));
                         continue;
                     }
                     Outer::Clip(clip)
                 }
-                Link::Filter(_, at) => Outer::Filter(at, self.ctm),
+                Link::Filter(_, at) => Outer::Filter(
+                    at.expect("BUG: the links of a version name each filter's entry"),
+                    self.ctm,
+                ),
                 Link::Extent(rect) => Outer::Extent(mapped(&self.ctm, rect).spread(self.carried)),
                 Link::Everywhere => Outer::Everywhere,
                 Link::Hidden => Outer::Hidden,
             };
-            self.outer.push(step);
+            self.innermost = Some(steps.push(step, self.innermost));
         }
-        self.shift = if self.outer.is_empty()
-            && self.carried == 0.0
-            && self.ctm.m.iter().all(|value| value.is_finite())
-        {
-            self.ctm.as_translation()
-        } else {
-            None
-        };
+        self
     }
 
-    /// Where this node's subtree lands on the surface, from its stored
-    /// bounds: what [`Geometry::subtree_reach`] answers for it.
-    pub(crate) fn subtree_reach(&self, geometry: Geometry<'_>) -> Reach {
-        let record = geometry.record(self.key);
-        let local = match Reach::of(record.subtree()) {
-            Reach::Rect(rect) => mapped(&self.ctm, rect).spread(record.kernel() + self.carried),
+    /// The chain into the own space of a boundary placed at `placement` in
+    /// this one's.
+    pub(crate) fn placed(mut self, placement: Placement) -> Self {
+        Map::Translate(placement.offset()).after(&mut self.ctm);
+        self
+    }
+
+    /// Where `scope`, in the chain's space, lands on the surface: mapped,
+    /// grown by its kernel and the pixels the chain's moving translations
+    /// carry, then through the steps outside it.
+    pub(crate) fn lands(&self, geometry: Geometry<'_>, steps: &Steps, scope: Scope) -> Reach {
+        let landed = match scope.local {
+            Reach::Rect(rect) => mapped(&self.ctm, rect).spread(scope.kernel + self.carried),
             other => other,
         };
-        self.outward(geometry, local)
-    }
-
-    /// Where the subtree of `child`, slotted in the space this chain leads
-    /// into, lands on the surface, from its stored bounds: what
-    /// [`Self::subtree_reach`] of its own chain answers, without building
-    /// that chain.
-    fn placed_reach(&self, geometry: Geometry<'_>, child: NodeKey) -> Reach {
-        let record = geometry.record(child);
-        let local = match Reach::of(record.subtree()) {
-            Reach::Rect(rect) => {
-                let mut ctm = self.ctm;
-                Map::Translate(record.placement().offset()).after(&mut ctm);
-                mapped(&ctm, rect).spread(record.kernel() + self.carried)
-            }
-            other => other,
-        };
-        self.outward(geometry, local)
-    }
-
-    /// Where `bounds`, in the space that holds `entry` of this node's
-    /// content, land on the surface: through the effects above the entry,
-    /// then this chain. `scratch` is a buffer the caller keeps between
-    /// calls.
-    pub(crate) fn entry_reach<'v>(
-        &self,
-        geometry: Geometry<'v>,
-        entry: EntryIndex,
-        bounds: Bounds,
-        scratch: &mut Links<'v>,
-    ) -> Reach {
-        match self.entry_chain(geometry, entry, scratch) {
-            Some(inner) => inner.outward(geometry, inner.mapped(bounds)),
-            None => self.content_reach(geometry, bounds),
-        }
-    }
-
-    /// The chain the entries under `entry`'s parent land through: this one
-    /// with the effects above `entry` inside it, or `None` when no effect
-    /// above it changes this chain. [`Self::content_reach`] of it lands
-    /// bounds in that space. `scratch` is a buffer the caller keeps between
-    /// calls.
-    pub(crate) fn entry_chain<'v>(
-        &self,
-        geometry: Geometry<'v>,
-        entry: EntryIndex,
-        scratch: &mut Links<'v>,
-    ) -> Option<Self> {
-        scratch.steps.clear();
-        scratch.resolved.clear();
-        geometry.content_links(self.key, entry, scratch, 0);
-        if scratch.steps.is_empty() {
-            return None;
-        }
-        let mut inner = self.clone();
-        inner.extend(scratch);
-        Some(inner)
-    }
-
-    /// Where `bounds`, in this node's content space with no effect above
-    /// them, land on the surface.
-    pub(crate) fn content_reach(&self, geometry: Geometry<'_>, bounds: Bounds) -> Reach {
-        let Some((dx, dy)) = self.shift else {
-            return self.outward(geometry, self.mapped(bounds));
-        };
-        // The general map's translation branch, with no step outside it.
-        let reach = match Reach::of(bounds) {
-            Reach::Rect(rect) => translated(rect, Offset::new(dx, dy)),
-            other => other,
-        };
-        debug_assert_eq!(
-            reach,
-            self.outward(geometry, self.mapped(bounds)),
-            "BUG: a translated chain lands a chunk as the general map does"
-        );
-        reach
-    }
-
-    /// `bounds` under this chain's map, grown by the pixels its moving
-    /// translations carry, before the steps outside it.
-    fn mapped(&self, bounds: Bounds) -> Reach {
-        match Reach::of(bounds) {
-            Reach::Rect(rect) => mapped(&self.ctm, rect).spread(self.carried),
-            other => other,
-        }
+        self.outward(geometry, steps, landed)
     }
 
     /// `out`, cut, spread or grown by the steps outside this chain,
     /// innermost first.
-    fn outward(&self, geometry: Geometry<'_>, mut out: Reach) -> Reach {
-        for step in self.outer.iter().rev() {
+    fn outward(&self, geometry: Geometry<'_>, steps: &Steps, mut out: Reach) -> Reach {
+        let mut next = self.innermost;
+        while let Some(at) = next {
+            let (step, outward) = steps.get(at);
             out = match *step {
                 Outer::Clip(clip) => clipped(out, clip),
                 Outer::Filter(at, ctm) => {
@@ -1798,8 +1778,70 @@ impl Folded {
                 Outer::Everywhere => Reach::Unbounded,
                 Outer::Hidden => Reach::Nothing,
             };
+            next = *outward;
         }
         out
+    }
+}
+
+/// A [`Chain`] into one node's content space with the steps outside it, for
+/// a reader that lands a node or its entries on their own. A walk of a whole
+/// scene shares the steps instead ([`super::cull`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Folded {
+    key: NodeKey,
+    chain: Chain,
+    steps: Steps,
+}
+
+impl Folded {
+    /// `key`'s, from the root: its node chain ([`Geometry::node_links`])
+    /// folded; `None` when the node is not attached.
+    pub(crate) fn of(geometry: Geometry<'_>, key: NodeKey) -> Option<Self> {
+        let mut links = Links::new();
+        geometry.node_links(key, &mut links, 0).ok()?;
+        let mut steps = Steps::default();
+        let chain = Chain::SURFACE.extend(&links, &mut steps);
+        Some(Self { key, chain, steps })
+    }
+
+    /// Where the subtree of `child`, slotted in the space this chain leads
+    /// into, lands on the surface, from its stored bounds: what
+    /// [`Geometry::subtree_reach`] answers, without building the child's own
+    /// chain.
+    fn placed_reach(&self, geometry: Geometry<'_>, child: NodeKey) -> Reach {
+        let record = geometry.record(child);
+        self.chain
+            .placed(record.placement())
+            .lands(geometry, &self.steps, record.scope())
+    }
+
+    /// The chain the entries under `entry`'s parent land through: this one
+    /// with the effects above `entry` inside it, or `None` when no effect
+    /// above it changes this chain. [`Self::content_reach`] of it lands
+    /// bounds in that space. `scratch` is a buffer the caller keeps between
+    /// calls.
+    fn entry_chain<'v>(
+        &self,
+        geometry: Geometry<'v>,
+        entry: EntryIndex,
+        scratch: &mut Links<'v>,
+    ) -> Option<Self> {
+        scratch.clear();
+        geometry.content_links(self.key, entry, scratch, 0);
+        if scratch.steps.is_empty() {
+            return None;
+        }
+        let mut inner = self.clone();
+        inner.chain = inner.chain.extend(scratch, &mut inner.steps);
+        Some(inner)
+    }
+
+    /// Where `bounds`, in this node's content space with no effect above
+    /// them, land on the surface.
+    fn content_reach(&self, geometry: Geometry<'_>, bounds: Bounds) -> Reach {
+        self.chain
+            .lands(geometry, &self.steps, Scope::drawn(Reach::of(bounds)))
     }
 }
 
@@ -1925,40 +1967,63 @@ mod tests {
 
     #[test]
     fn a_map_is_read_by_its_plane_part() {
-        let golden = f64::midpoint(1.0, 5.0_f64.sqrt());
-        // (the plane part, the least growth of a length, whether it keeps a rect's sides)
-        for (cells, least, sides) in [
-            ([1.0, 0.0, 0.0, 1.0], 1.0, true),
-            ([0.5, 0.0, 0.0, 2.0], 0.5, true),
-            ([-3.0, 0.0, 0.0, 0.25], 0.25, true),
-            ([0.0, 1.0, -1.0, 0.0], 1.0, true),
-            ([0.0, 4.0, 0.5, 0.0], 0.5, true),
-            ([0.6, 0.8, -0.8, 0.6], 1.0, false),
-            // A shear along one axis stretches by the golden ratio and shrinks by it.
-            ([1.0, 1.0, 0.0, 1.0], 1.0 / golden, false),
-            ([1.0, 0.0, 1.0, 1.0], 1.0 / golden, false),
+        // (the plane part, how far a pixel reaches across x and down y, whether
+        // it keeps a rect's sides)
+        for (cells, pixel, sides) in [
+            ([1.0, 0.0, 0.0, 1.0], Some((1.0, 1.0)), true),
+            ([0.5, 0.0, 0.0, 2.0], Some((2.0, 0.5)), true),
+            ([-4.0, 0.0, 0.0, 0.25], Some((0.25, 4.0)), true),
+            ([0.0, 1.0, -1.0, 0.0], Some((1.0, 1.0)), true),
+            // x goes to y four times as long, y to x half as long.
+            ([0.0, 4.0, 0.5, 0.0], Some((0.25, 2.0)), true),
+            ([0.6, 0.8, -0.8, 0.6], Some((1.4, 1.4)), false),
+            // A shear mixes the other axis into one of them.
+            ([1.0, 1.0, 0.0, 1.0], Some((1.0, 2.0)), false),
+            ([1.0, 0.0, 1.0, 1.0], Some((2.0, 1.0)), false),
             // One cell of a quarter turn left standing keeps no side either.
-            ([1.0, 1.0, 1.0, 0.0], 1.0 / golden, false),
-            ([0.0, 1.0, 1.0, 1.0], 1.0 / golden, false),
-            ([1.0, 1.0, 1.0, 1.0], 0.0, false),
+            ([1.0, 1.0, 1.0, 0.0], Some((1.0, 2.0)), false),
+            ([0.0, 1.0, 1.0, 1.0], Some((2.0, 1.0)), false),
+            ([1.0, 1.0, 1.0, 1.0], None, false),
+            // The product of two scales is past the largest `f64`.
+            ([1e200, 0.0, 0.0, 1e200], None, true),
         ] {
             let matrix = plane(cells);
-            assert!(
-                (least_scale(&matrix) - least).abs() < 1e-12,
-                "{cells:?}: {}, not {least}",
-                least_scale(&matrix)
+            let to = ToSurface::SURFACE.inside(Some(Map::Matrix(matrix)));
+            let near = match (to.pixel(), pixel) {
+                (Some((x, y)), Some((across, down))) => {
+                    (x - across).abs() < 1e-12 && (y - down).abs() < 1e-12
+                }
+                (read, pixel) => read == pixel,
+            };
+            assert!(near, "{cells:?}: {:?}, not {pixel:?}", to.pixel());
+            assert_eq!(
+                (to.keeps_sides(), keeps_sides(&matrix)),
+                (sides, sides),
+                "{cells:?}"
             );
-            assert_eq!(keeps_sides(&matrix), sides, "{cells:?}");
         }
-        for entry in [2, 3, 6, 7, 8, 9, 11, 15] {
+        for entry in [3, 7, 15] {
             let mut matrix = plane([2.0, 0.0, 0.0, 2.0]);
             matrix.m[entry] = 0.5;
+            let to = ToSurface::SURFACE.inside(Some(Map::Matrix(matrix)));
             assert_eq!(
-                (least_scale(&matrix), keeps_sides(&matrix)),
-                (0.0, false),
-                "entry {entry} takes the plane out of itself"
+                (to, to.pixel(), keeps_sides(&matrix)),
+                (ToSurface::UNKNOWN, None, false),
+                "entry {entry} divides by a w that is not 1"
             );
         }
+        // A step inside a turn is read through it: a shear is a scale across the
+        // sides of a rect turned by 45°.
+        let turn = Matrix4::rotation_z(std::f64::consts::FRAC_PI_4);
+        let sheared = ToSurface::SURFACE
+            .inside(Some(Map::Matrix(Matrix4::scaling(10.0, 1.0, 1.0))))
+            .inside(Some(Map::Matrix(turn)));
+        let (x, y) = sheared.pixel().expect("a map of full rank");
+        let reach = 1.1 * std::f64::consts::FRAC_1_SQRT_2;
+        assert!(
+            (x - reach).abs() < 1e-12 && (y - reach).abs() < 1e-12,
+            "{x} across and {y} down, not {reach}"
+        );
     }
 
     #[test]
@@ -2025,7 +2090,7 @@ mod tests {
                 local: Reach::Rect(Rect::from_ltrb(10.0, 10.0, 20.0, 20.0)),
                 kernel,
             };
-            let through = drawn.through(&links, 1.0);
+            let through = drawn.through(&links, ToSurface::SURFACE);
             assert_eq!(
                 (through.local, through.kernel),
                 (Reach::Rect(clip), 0.0),
@@ -2036,7 +2101,7 @@ mod tests {
                 kernel,
             };
             assert_eq!(
-                empty.through(&links, 1.0).local,
+                empty.through(&links, ToSurface::SURFACE).local,
                 Reach::Nothing,
                 "a kernel of {kernel} around nothing"
             );

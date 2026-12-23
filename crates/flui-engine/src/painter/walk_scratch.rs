@@ -5,23 +5,16 @@
 use flui_layer::{EntryIndex, SceneNodeId, SubtreeCullScratch};
 use smallvec::SmallVec;
 
-/// An effect entry a node's walk has opened: whether its `enter` descended,
-/// so its exit runs and the entries under it are visited.
-#[derive(Clone, Copy)]
-pub(crate) struct WalkOpen {
-    pub(crate) entry: EntryIndex,
-    pub(crate) entered: bool,
-}
-
 /// One frame of the explicit version walk stack.
 pub(crate) enum WalkVisit {
     /// A node, entered at its placement.
     Node(SceneNodeId),
-    /// The rest of a node's entries from `next`, under the effects `open`.
+    /// The rest of a node's entries from `next`, under the effects `open`, all
+    /// entered, innermost last.
     Entries {
         node: SceneNodeId,
         next: usize,
-        open: SmallVec<[WalkOpen; 8]>,
+        open: SmallVec<[EntryIndex; 8]>,
     },
     /// A node's exit, after its entries.
     Leave(SceneNodeId),

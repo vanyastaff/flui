@@ -1184,8 +1184,8 @@ fn publish_root_runs(owner: &mut SceneOwner, runs: usize) {
 /// most 1 024 elements, and the entry of a content of one run sits inline, so
 /// keeping that content pins no entry room: a root content of one run comes
 /// back holding none and one of three the four entries a first growth takes.
-/// Of 512 runs it comes back holding 547, room for 512 entries and their 35
-/// chunk blocks, and of 513 without its stream, whose 1 024 entries and their
+/// Of 512 runs it comes back holding 547, room for 512 entries and the 35
+/// blocks over them, and of 513 without its stream, whose 1 024 entries and their
 /// blocks pass the bound. The first spare is the owner's first root, which
 /// held no entry.
 #[test]
@@ -1205,5 +1205,75 @@ fn an_emptied_content_keeps_its_stream_room_up_to_a_bound() {
             rooms,
             "{runs} runs: the stream room the replaced content keeps"
         );
+    }
+}
+
+/// Runs a boundary paints beside the effect that moves in
+/// [`a_moved_effect_beside_thousands_of_runs_allocates_nothing`]: their blocks
+/// outnumber the layer elements an emptied content keeps room for.
+const RUNS_BESIDE_EFFECT: usize = 5_000;
+
+/// A boundary of thousands of runs republished with its one effect moved, as
+/// an animation does each frame, asks nothing of the heap once warm: the
+/// content its frame before last let go keeps the room of the blocks over the
+/// runs, and the small boundaries that move with it leave that content to it
+/// (ADR-0304 §7).
+#[test]
+fn a_moved_effect_beside_thousands_of_runs_allocates_nothing() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the layer contracts count allocations"
+    );
+    let mut scene = Scene::new();
+    let mut writer = scene.owner.writer();
+    let root = writer.current().root();
+    let version = writer.next_content_version().expect("a version");
+    let run = chunk(100, version);
+    let mut content = BoundaryContent::builder();
+    let effect = content.push_effect(translate(0.0), RenderId::new(100), 0);
+    content.chunk(Arc::clone(&run));
+    content.pop_effect();
+    for _ in 0..RUNS_BESIDE_EFFECT {
+        content.chunk(Arc::clone(&run));
+    }
+    for &child in &scene.nodes {
+        content.slot(child);
+    }
+    writer.push(SceneOp::Publish {
+        node: root,
+        content: Arc::new(content.finish()),
+    });
+    drop(scene.owner.apply(SURFACE).expect("the runs apply"));
+
+    for frame in 0..24_u32 {
+        let dx = f64::from(frame + 1);
+        // A small boundary first, whose replaced content the owner holds
+        // newest.
+        let small = scene.slide(frame as usize % NODES, dx);
+        scene.owner.restock(small.released.reclaim());
+        let content = Arc::clone(
+            scene
+                .owner
+                .current()
+                .node(root)
+                .expect("the root")
+                .content(),
+        );
+        let layer = translate(dx);
+        let mut writer = scene.owner.writer();
+        let (heap, moved) = HeapCounts::during(|| writer.with_effects(&content, [(effect, layer)]));
+        writer.push(SceneOp::Publish {
+            node: root,
+            content: moved.expect("the root's effect"),
+        });
+        drop(content);
+        let applied = scene.owner.apply(SURFACE).expect("the update applies");
+        scene.owner.restock(applied.released.reclaim());
+        let shown = scene.owner.current().id();
+        let completed = scene.owner.completed(Some(shown));
+        scene.owner.restock(completed.reclaim());
+        if frame >= 4 {
+            assert_eq!(heap.allocations, 0, "frame {frame}: {heap:?}");
+        }
     }
 }
