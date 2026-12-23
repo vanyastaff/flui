@@ -118,9 +118,9 @@ impl ElementTree {
         owner: &mut crate::ElementOwner<'_>,
         order: ProvisionalOrder<'_>,
         context: impl Into<String>,
-    ) -> ElementId {
+    ) -> InsertedChild {
         match self.try_insert_with_provisional_order(view, parent, slot, owner, order) {
-            Ok(id) => id,
+            Ok(inserted) => inserted,
             Err(ChildHookPanic {
                 inserted,
                 hook,
@@ -156,7 +156,7 @@ impl ElementTree {
                 // factory panics on mount too, there is nothing left to
                 // substitute, and the crash names a broken factory instead
                 // of hiding it.
-                let substitute_id = self
+                let substitute = self
                     .try_insert_with_provisional_order(&substitute_view, parent, slot, owner, order)
                     .unwrap_or_else(|substitute_panic| {
                         std::panic::resume_unwind(substitute_panic.payload)
@@ -172,7 +172,7 @@ impl ElementTree {
                     let panic = RecoveredPanic::with_error(
                         RecoveredAt::Substituted {
                             element: stranded,
-                            substitute: substitute_id,
+                            substitute: substitute.id(),
                             parent,
                             slot,
                         },
@@ -185,7 +185,7 @@ impl ElementTree {
                     owner.push_recovered_panic(panic);
                 }
                 flui_foundation::panic::discard_payload(payload);
-                substitute_id
+                substitute
             }
         }
     }
@@ -270,7 +270,8 @@ impl ElementTree {
                 owner,
                 ProvisionalOrder::NONE,
             )
-            .unwrap_or_else(|substitute_panic| std::panic::resume_unwind(substitute_panic.payload));
+            .unwrap_or_else(|substitute_panic| std::panic::resume_unwind(substitute_panic.payload))
+            .id();
 
         if let Some(staged) = staged {
             owner.commit_staged_lifecycle_panic(staged);

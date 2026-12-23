@@ -2,6 +2,7 @@
 
 use flui_foundation::{ElementId, ViewKey};
 use flui_rendering::pipeline::PipelineCell;
+use smallvec::SmallVec;
 
 use crate::owner::LifecycleHook;
 use crate::view::{BoxedView, View};
@@ -30,6 +31,15 @@ pub(crate) enum InsertedChild {
     Retaken(ElementId),
 }
 
+impl InsertedChild {
+    /// The element now standing at the slot the insert was asked for.
+    pub(crate) fn id(self) -> ElementId {
+        match self {
+            Self::Minted(id) | Self::Retaken(id) => id,
+        }
+    }
+}
+
 /// The partial child order a reconcile has committed so far, which the
 /// `GlobalKey` retake preflight consults to decide whether a candidate can be
 /// relocated into this parent. Empty for an insert outside a reconcile.
@@ -37,6 +47,10 @@ pub(crate) enum InsertedChild {
 pub(crate) struct ProvisionalOrder<'a> {
     reconciled_prefix: &'a [ElementId],
     unclaimed_old_slots: &'a [Option<ElementId>],
+    /// Whether a render object the insert attaches stands after every sibling
+    /// before it in slot order, so its render parent needs no reorder once the
+    /// build ends.
+    attaches_in_order: bool,
 }
 
 impl<'a> ProvisionalOrder<'a> {
@@ -44,6 +58,7 @@ impl<'a> ProvisionalOrder<'a> {
     pub(crate) const NONE: Self = Self {
         reconciled_prefix: &[],
         unclaimed_old_slots: &[],
+        attaches_in_order: false,
     };
 
     /// The order committed so far by dense reconciliation.
@@ -54,6 +69,7 @@ impl<'a> ProvisionalOrder<'a> {
         Self {
             reconciled_prefix,
             unclaimed_old_slots,
+            attaches_in_order: false,
         }
     }
 }
@@ -213,6 +229,7 @@ impl ElementTree {
     ) -> ElementId {
         self.try_insert_with_provisional_order(view, parent, slot, owner, ProvisionalOrder::NONE)
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic.payload))
+            .id()
     }
 
     /// Finalize one child subtree and mount a keyless replacement in its exact slot.
@@ -290,6 +307,56 @@ impl ElementTree {
         replacement
     }
 
+    /// Mount `view` as the next child of `parent`, whose child list holds the
+    /// children before `slot` and none after, and append it to that list.
+    ///
+    /// The step of a first build ([`BuildOwner`](crate::owner::BuildOwner) mounts and
+    /// builds a new subtree depth first), where a reconcile would have no old
+    /// child to match. Substitutes the error view for a child whose mount
+    /// panics, as a reconcile does. `attaches_in_order` says that every render
+    /// object below `parent`'s render ancestor that comes before this child in
+    /// slot order is attached and none after it is.
+    pub(crate) fn mount_next_child(
+        &mut self,
+        view: &BoxedView,
+        parent: ElementId,
+        slot: usize,
+        attaches_in_order: bool,
+        owner: &mut crate::ElementOwner<'_>,
+    ) -> InsertedChild {
+        let _reconcile_guard = self.begin_reconcile(parent);
+        // Only a `GlobalKey` retake reads the children before this one.
+        let earlier: SmallVec<[ElementId; 8]> = match (global_key_of(view), self.get(parent)) {
+            (Some(_), Some(node)) => SmallVec::from_slice(node.child_ids()),
+            _ => SmallVec::new(),
+        };
+        let inserted = self.mount_or_substitute(
+            view,
+            parent,
+            slot,
+            owner,
+            ProvisionalOrder {
+                reconciled_prefix: &earlier,
+                unclaimed_old_slots: &[],
+                attaches_in_order,
+            },
+            "mounting child during reconcile",
+        );
+        self.get_mut(parent)
+            .expect("BUG: a parent whose child is being mounted stays in the tree")
+            .child_ids
+            .push(inserted.id());
+        inserted
+    }
+
+    /// Make room for exactly `count` children of `parent`, which has none yet:
+    /// growing the list a push at a time would round it up.
+    pub(crate) fn reserve_children(&mut self, parent: ElementId, count: usize) {
+        if let Some(node) = self.get_mut(parent) {
+            node.child_ids.reserve_exact(count);
+        }
+    }
+
     /// [`insert`](Self::insert)'s fallible core: a caught panic comes back as `Err` instead of
     /// unwinding through this call, so a bounding caller ([`Self::mount_or_substitute`])
     /// can undo whatever the containment window committed before deciding
@@ -318,10 +385,11 @@ impl ElementTree {
         slot: usize,
         owner: &mut crate::ElementOwner<'_>,
         order: ProvisionalOrder<'_>,
-    ) -> Result<ElementId, ChildHookPanic> {
+    ) -> Result<InsertedChild, ChildHookPanic> {
         let ProvisionalOrder {
             reconciled_prefix,
             unclaimed_old_slots,
+            attaches_in_order,
         } = order;
         // ADV-1 state migration. Before creating a fresh element,
         // check whether `view` has a `GlobalKey` that points at an
@@ -344,7 +412,7 @@ impl ElementTree {
                     // the claims back to tell a legal reparent (one
                     // claimant) from a duplicate (two).
                     owner.reserve_global_key(parent, retaken_id, key);
-                    return Ok(retaken_id);
+                    return Ok(InsertedChild::Retaken(retaken_id));
                 }
                 GlobalKeyRetake::RetakePanicked(panic) => {
                     // The retake's own containment window already committed
@@ -516,17 +584,18 @@ impl ElementTree {
         self.apply_ancestor_parent_data(id);
 
         // A render-bearing child appended itself to its render parent in
-        // *attach* order, which only matches element-slot order when no
-        // component ancestor deferred its build. Flag a post-build reorder so
-        // the render children settle into slot order regardless.
-        if self
-            .get(id)
-            .is_some_and(|node| node.element().render_id().is_some())
+        // *attach* order, which matches element-slot order only when every
+        // sibling before it is already built. Otherwise flag a post-build
+        // reorder so the render children settle into slot order regardless.
+        if !attaches_in_order
+            && self
+                .get(id)
+                .is_some_and(|node| node.element().render_id().is_some())
         {
             self.mark_render_reorder_needed_for(parent);
         }
 
-        Ok(id)
+        Ok(InsertedChild::Minted(id))
     }
 
     /// Install or update the nearest ancestor `ParentDataView`'s typed

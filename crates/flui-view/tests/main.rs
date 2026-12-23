@@ -43,6 +43,7 @@ mod derived_equality;
 mod derived_key;
 #[path = "finalize_rebuild.rs"]
 mod finalize_rebuild;
+mod first_build;
 #[path = "flush_registry.rs"]
 mod flush_registry;
 #[path = "global_key.rs"]

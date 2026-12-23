@@ -331,7 +331,7 @@ pub(crate) fn reconcile_children_by_id(
             // for a fresh element or substitute, or `Reparent` when it
             // successfully retakes a GlobalKey element. Emitting here too
             // would double-fire on either path.
-            let new_id = tree.mount_or_substitute(
+            let mounted = tree.mount_or_substitute(
                 new_view,
                 parent_id,
                 new_slot,
@@ -340,7 +340,7 @@ pub(crate) fn reconcile_children_by_id(
                 "mounting child during reconcile",
             );
             scheduling_reasons.push(crate::RebuildReason::InitialMount);
-            result.push(new_id);
+            result.push(mounted.id());
         }
     }
 

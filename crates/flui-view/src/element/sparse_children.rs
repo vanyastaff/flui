@@ -655,7 +655,8 @@ fn mount_sparse_child(
         owner,
         ProvisionalOrder::NONE,
         format!("mounting lazy sliver child {logical_index}"),
-    );
+    )
+    .id();
     stamp_logical_index(tree, pipeline, host, child, logical_index);
 
     // `ElementTree::insert` (via `ElementCore::mount`) sets the child's

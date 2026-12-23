@@ -2,7 +2,7 @@
 //!
 //! The BuildOwner is responsible for:
 //! - Tracking dirty elements that need rebuilding
-//! - Processing rebuilds in depth-first order
+//! - Processing rebuilds shallowest first, and a first build depth first
 //! - Managing GlobalKey registry
 //! - Coordinating InheritedElement lookups
 //!
@@ -47,6 +47,7 @@ mod build_report;
 mod build_scope_guard;
 mod child_requests;
 mod external_scheduler;
+mod first_build;
 mod global_keys;
 mod inactive_elements;
 mod layout_scopes;
@@ -64,7 +65,8 @@ pub(crate) use layout_scopes::{BuildScopeQueues, BuildScopeTarget};
 /// Manages the build phase of the element lifecycle.
 ///
 /// BuildOwner tracks which elements need rebuilding and processes them
-/// in the correct order (depth-first, shallowest first).
+/// in the correct order: rebuilds shallowest first, so that a parent is built before
+/// its children, and the first build of a subtree depth first.
 ///
 /// # Responsibilities
 ///
@@ -213,6 +215,10 @@ pub struct BuildOwner {
     /// into and the drain empties after every build, so a steady frame's
     /// dependency bookkeeping allocates nothing.
     dependent_records: Vec<crate::context::DependentRecord>,
+
+    /// The kept path of the first build of a subtree, empty between builds,
+    /// so mounting one row at a time allocates no path a row.
+    growing_path: first_build::GrowingPath,
 
     /// Remaining RE-ENTRY mid-drain absorb budget for the current frame
     /// ([`MAX_MID_DRAIN_ABSORBS`]). Reset at every
@@ -448,6 +454,7 @@ impl BuildOwner {
             external_inbox: Arc::new(ExternalBuildInbox::default()),
             landed_builds: Vec::new(),
             dependent_records: Vec::new(),
+            growing_path: first_build::GrowingPath::default(),
             mid_drain_absorbs_left: MAX_MID_DRAIN_ABSORBS,
             mid_drain_cap_streak: false,
             built_this_frame: SlotSet::new(),
@@ -572,6 +579,17 @@ impl BuildOwner {
             reactive: &self.reactive,
             lifecycle_panic_handoff: &self.lifecycle_panic_handoff,
         }
+    }
+
+    /// The handle a build pass lends to one step: a frame that step owes is
+    /// noted in `owed_frame` and requested once the pass ends.
+    fn element_owner_in_pass<'a>(
+        &'a mut self,
+        owed_frame: &'a mut bool,
+    ) -> super::ElementOwner<'a> {
+        let mut owner = self.element_owner_mut();
+        owner.frame_wake = super::element_owner::FrameWake::AfterPass(owed_frame);
+        owner
     }
 
     /// Number of elements queued in the out-of-frame inbox, awaiting the next

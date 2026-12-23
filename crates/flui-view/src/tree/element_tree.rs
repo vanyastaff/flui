@@ -733,7 +733,8 @@ mod tests {
             &mut owner.element_owner_mut(),
             ProvisionalOrder::during_reconcile(&[prefix], &[Some(suffix)]),
             "retaking child during reconcile test",
-        );
+        )
+        .id();
         assert_eq!(moved, candidate);
         assert!(
             owner.take_recovered_panics().is_empty(),

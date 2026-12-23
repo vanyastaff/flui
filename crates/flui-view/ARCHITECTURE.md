@@ -245,6 +245,41 @@ retired tag. The final nonzero tag is admitted once; after that, owner
 construction panics permanently. Existing scoped claims stay usable, and a
 stale release cannot withdraw a later owner's claim.
 
+### A first build goes depth first, past the dirty queue
+
+**Rule:** when `BuildOwner::drain_build_scope` has built an element whose child
+list is empty, it mounts the returned views and builds the whole subtree below
+them before the next pop (`BuildOwner::build_first_children`,
+`owner/build_owner/first_build.rs`). Each child is mounted, built and followed
+by its own children before its next sibling mounts. An element with children
+keeps the reconcile, and the children it mounts wait in the queue.
+
+**Reason:** the queue exists to order rebuilds of unrelated elements and to
+find what a rebuild has to look up: its causes, a pending dependency change,
+the providers it read before, its old children. An element that was never built
+has none of these, and its parent has just handed over its view. Queued, each
+one would cost a heap entry and a table entry on the way in and out, and the room
+both grow for the largest mount would stay with the owner.
+
+**Order:** render objects attach in slot order, so a render parent built here
+is not marked for the reorder that a reconcile owes. The parent is still built
+before the child. Of two siblings the earlier is built with its whole subtree
+first.
+
+**Limits:** a child that a `GlobalKey` brings in was built before: when dirty
+it goes through the queue. An error view that replaces a failed child does too.
+The path from the first element to the current one is a stack of the owner's,
+not the thread's, so the depth of a tree is not bounded by the thread's stack.
+The inbox is absorbed once the subtree is built, so several children that
+notify one ancestor cost it one rebuild; one that notifies an element of a
+subtree built before it is a re-entry and charges the budget below.
+
+**Failure:** a lifecycle hook that panics leaves its element's place to the
+error view, as in the queue. Any other panic queues every element of the path
+that still misses a child, and the one that was building, and then goes on:
+the next `build_scope` mounts what is missing and builds no finished element
+again (`a_first_build_that_panics_is_finished_by_the_next_one`).
+
 ### Same-drain absorption of a mid-drain external schedule
 
 **Rule:** `BuildOwner::drain_build_scope`'s heap loop absorbs the

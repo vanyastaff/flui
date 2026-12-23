@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [list_10k_scroll_one_screen]
-allocated_bytes = 432564
+allocated_bytes = 433460
 allocations = 814
 builds_run = 90
 damage_full = 0
