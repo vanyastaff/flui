@@ -518,9 +518,12 @@ fn regions(slots: &ScriptedSlots) -> Vec<Option<DeviceRect>> {
     slots
         .calls()
         .into_iter()
-        .filter_map(|call| match call {
-            SlotCall::Snapshot(_, _, region) => Some(region),
-            _ => None,
+        .filter_map(|call| {
+            if let SlotCall::Snapshot(_, _, region) = call {
+                Some(region)
+            } else {
+                None
+            }
         })
         .collect()
 }
