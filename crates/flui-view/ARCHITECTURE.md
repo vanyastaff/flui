@@ -180,7 +180,10 @@ equal-but-distinct views: the view derives write it from the type's `PartialEq` 
 `a_derived_view_without_partial_eq_compares_field_by_field`) unless the type is
 marked `#[view(always_rebuild)]`, and an element that skips takes the equal view it was offered
 (`a_skipped_row_builds_next_from_the_view_it_was_last_offered`); a hand-written
-`View` overrides it, and `Memo<V>` wraps a view of a type the caller does not own. Pinned by
+`View` overrides it, and `Memo<V>` wraps a view of a type the caller does not own. A view that is
+not compared names why (`View::uncompared`), and `BuildOwner::profile_builds` counts what each view
+built and why (`owner/build_owner/build_profile.rs`, ADR-0448 §4,
+`a_profile_says_why_each_view_built_and_what_keeps_it_from_being_skipped`). Pinned by
 `flui-widgets` `a_child_handed_back_unchanged_is_built_only_when_something_it_reads_changes`
 (unchanged, rebuilt anew, unchanged but dependent) and
 `the_first_focus_gain_does_not_rebuild_the_app_under_a_drag`.

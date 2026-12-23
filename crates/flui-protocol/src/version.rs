@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 57);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 58);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -446,8 +446,8 @@ mod tests {
 
     #[test]
     fn a_version_is_spelled_major_dot_minor_and_parses_back() {
-        assert_eq!(PROTOCOL_VERSION.to_string(), "0.57");
-        assert_eq!("0.57".parse(), Ok(PROTOCOL_VERSION));
+        assert_eq!(ProtocolVersion::new(0, 43).to_string(), "0.43");
+        assert_eq!("0.43".parse(), Ok(ProtocolVersion::new(0, 43)));
         assert_eq!("0.1".parse(), Ok(ProtocolVersion::new(0, 1)));
         assert_eq!("12.30".parse(), Ok(ProtocolVersion::new(12, 30)));
         for refused in ["", "1", "0.01", "+0.1", "0.1.2", "0.x", " 0.1", "00.1"] {
@@ -468,12 +468,12 @@ mod tests {
     #[test]
     fn a_version_serializes_as_its_string() {
         assert_eq!(
-            serde_json::to_value(PROTOCOL_VERSION).ok(),
-            Some(serde_json::json!("0.57"))
+            serde_json::to_value(ProtocolVersion::new(0, 43)).ok(),
+            Some(serde_json::json!("0.43"))
         );
         assert_eq!(
-            serde_json::from_value::<ProtocolVersion>(serde_json::json!("0.57")).ok(),
-            Some(PROTOCOL_VERSION)
+            serde_json::from_value::<ProtocolVersion>(serde_json::json!("0.43")).ok(),
+            Some(ProtocolVersion::new(0, 43))
         );
         assert!(serde_json::from_value::<ProtocolVersion>(serde_json::json!(0.1)).is_err());
     }

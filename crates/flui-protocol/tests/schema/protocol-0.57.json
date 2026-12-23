@@ -58,16 +58,6 @@
             }
           ]
         },
-        "trail": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Trail"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "via": {
           "$ref": "#/$defs/InputPath"
         }
@@ -944,6 +934,58 @@
         }
       ]
     },
+    "BuildCause": {
+      "oneOf": [
+        {
+          "const": "initial_mount",
+          "type": "string"
+        },
+        {
+          "const": "parent_update",
+          "type": "string"
+        },
+        {
+          "const": "state_change",
+          "type": "string"
+        },
+        {
+          "const": "dependency_change",
+          "type": "string"
+        },
+        {
+          "const": "animation_tick",
+          "type": "string"
+        },
+        {
+          "const": "async_completion",
+          "type": "string"
+        },
+        {
+          "const": "layout_change",
+          "type": "string"
+        },
+        {
+          "const": "child_list_change",
+          "type": "string"
+        },
+        {
+          "const": "root_change",
+          "type": "string"
+        },
+        {
+          "const": "hot_reload",
+          "type": "string"
+        },
+        {
+          "const": "signal_change",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "type": "string"
+        }
+      ]
+    },
     "BuildState": {
       "oneOf": [
         {
@@ -1193,6 +1235,23 @@
           "type": "string"
         }
       ]
+    },
+    "CauseCount": {
+      "properties": {
+        "builds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cause": {
+          "$ref": "#/$defs/BuildCause"
+        }
+      },
+      "required": [
+        "cause",
+        "builds"
+      ],
+      "type": "object"
     },
     "ChangedField": {
       "oneOf": [
@@ -5793,22 +5852,6 @@
       ],
       "type": "object"
     },
-    "MarksUnseen": {
-      "oneOf": [
-        {
-          "const": "compiled_out",
-          "type": "string"
-        },
-        {
-          "const": "no_layer",
-          "type": "string"
-        },
-        {
-          "const": "unknown",
-          "type": "string"
-        }
-      ]
-    },
     "Match": {
       "properties": {
         "element": {
@@ -7629,6 +7672,12 @@
             "null"
           ]
         },
+        "views": {
+          "items": {
+            "$ref": "#/$defs/ViewCost"
+          },
+          "type": "array"
+        },
         "worst": {
           "items": {
             "$ref": "#/$defs/FrameSample"
@@ -7648,6 +7697,14 @@
           "format": "double",
           "type": [
             "number",
+            "null"
+          ]
+        },
+        "views": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -12113,176 +12170,6 @@
         }
       ]
     },
-    "Trail": {
-      "properties": {
-        "dropped": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "entries": {
-          "items": {
-            "$ref": "#/$defs/TrailEntry"
-          },
-          "type": "array"
-        },
-        "framework": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "input_waits": {
-          "type": "boolean"
-        },
-        "marks_unseen": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/MarksUnseen"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "omitted": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "since": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "entries"
-      ],
-      "type": "object"
-    },
-    "TrailEntry": {
-      "properties": {
-        "at": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SourceLocation"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "framework": {
-          "type": "boolean"
-        },
-        "kind": {
-          "$ref": "#/$defs/TrailKind"
-        },
-        "name": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "readers": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "seq": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "taken": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "text": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "times": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "window": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/WindowId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "seq",
-        "kind"
-      ],
-      "type": "object"
-    },
-    "TrailKind": {
-      "oneOf": [
-        {
-          "const": "handler",
-          "type": "string"
-        },
-        {
-          "const": "key",
-          "type": "string"
-        },
-        {
-          "const": "write",
-          "type": "string"
-        },
-        {
-          "const": "build",
-          "type": "string"
-        },
-        {
-          "const": "mark",
-          "type": "string"
-        },
-        {
-          "const": "unknown",
-          "type": "string"
-        }
-      ]
-    },
-    "TrailParams": {
-      "properties": {
-        "include_framework": {
-          "type": "boolean"
-        },
-        "max_entries": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "since": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
     "TransferFormat": {
       "oneOf": [
         {
@@ -12667,6 +12554,57 @@
           "type": "string"
         }
       ]
+    },
+    "ViewCost": {
+      "properties": {
+        "builds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "causes": {
+          "items": {
+            "$ref": "#/$defs/CauseCount"
+          },
+          "type": "array"
+        },
+        "created_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ms": {
+          "format": "double",
+          "type": "number"
+        },
+        "skips": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type_name": {
+          "type": "string"
+        },
+        "uncompared": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "view": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "view",
+        "type_name",
+        "builds",
+        "skips",
+        "ms",
+        "causes"
+      ],
+      "type": "object"
     },
     "Viewport": {
       "oneOf": [
@@ -14893,18 +14831,6 @@
         "$ref": "#/$defs/ReloadParams"
       },
       "served_by": "supervisor",
-      "tier": "control"
-    },
-    "app.trail": {
-      "effect": "read_only",
-      "leaves": "nothing",
-      "output": {
-        "$ref": "#/$defs/Trail"
-      },
-      "params": {
-        "$ref": "#/$defs/TrailParams"
-      },
-      "served_by": "agent",
       "tier": "control"
     },
     "audit.accessibility": {

@@ -339,9 +339,11 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
     return shadePremultiplied(in, is_front);
 }
 
+// Both targets blend alike: `rgb` adds, `a` multiplies by what the source leaves
+// uncovered (`WBOIT_ACCUM_FORMAT`, `WBOIT_WEIGHT_FORMAT`).
 struct WboitOut {
     @location(0) accum: vec4<f32>,
-    @location(1) reveal: f32,
+    @location(1) weight: f32,
 }
 
 // A translucent instance's contribution to weighted blended order-independent
@@ -356,7 +358,7 @@ fn fs_wboit(in: VertexOut, @builtin(front_facing) is_front: bool) -> WboitOut {
     let weight = clamp(max(pm.a, 0.01) * 40.0 * z_factor, 1e-2, 3e2);
 
     var out: WboitOut;
-    out.accum = vec4<f32>(pm.rgb * weight, pm.a * weight);
-    out.reveal = pm.a;
+    out.accum = vec4<f32>(pm.rgb * weight, clamp(pm.a, 0.0, 1.0));
+    out.weight = pm.a * weight;
     return out;
 }

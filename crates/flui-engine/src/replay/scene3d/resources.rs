@@ -220,11 +220,11 @@ pub(crate) struct Scene3dResources {
     pub(super) msaa_color: AttachmentCache,
     pub(super) depth_attachment: AttachmentCache,
     pub(super) wboit_accum: AttachmentCache,
-    pub(super) wboit_reveal: AttachmentCache,
+    pub(super) wboit_weight: AttachmentCache,
     /// The 4x WBOIT targets of a multisampled scene, resolved into
-    /// `wboit_accum` and `wboit_reveal`.
+    /// `wboit_accum` and `wboit_weight`.
     pub(super) wboit_accum_msaa: AttachmentCache,
-    pub(super) wboit_reveal_msaa: AttachmentCache,
+    pub(super) wboit_weight_msaa: AttachmentCache,
     pub(super) graph: RenderGraph,
     /// Prepared recordings handed back after they were encoded, so their
     /// vectors keep their capacity across frames.
@@ -303,9 +303,9 @@ impl Scene3dResources {
             msaa_color: AttachmentCache::default(),
             depth_attachment: AttachmentCache::default(),
             wboit_accum: AttachmentCache::default(),
-            wboit_reveal: AttachmentCache::default(),
+            wboit_weight: AttachmentCache::default(),
             wboit_accum_msaa: AttachmentCache::default(),
-            wboit_reveal_msaa: AttachmentCache::default(),
+            wboit_weight_msaa: AttachmentCache::default(),
             graph: RenderGraph::default(),
             spare_recordings: Vec::new(),
             held_live: Vec::new(),
@@ -341,10 +341,10 @@ impl Scene3dResources {
             .saturating_add(std::mem::take(&mut self.msaa_color.pending_creations))
             .saturating_add(std::mem::take(&mut self.depth_attachment.pending_creations))
             .saturating_add(std::mem::take(&mut self.wboit_accum.pending_creations))
-            .saturating_add(std::mem::take(&mut self.wboit_reveal.pending_creations))
+            .saturating_add(std::mem::take(&mut self.wboit_weight.pending_creations))
             .saturating_add(std::mem::take(&mut self.wboit_accum_msaa.pending_creations))
             .saturating_add(std::mem::take(
-                &mut self.wboit_reveal_msaa.pending_creations,
+                &mut self.wboit_weight_msaa.pending_creations,
             ))
     }
 
@@ -380,9 +380,9 @@ impl Scene3dResources {
         self.msaa_color.evict_before(before);
         self.depth_attachment.evict_before(before);
         let wboit_evicted =
-            self.wboit_accum.evict_before(before) | self.wboit_reveal.evict_before(before);
+            self.wboit_accum.evict_before(before) | self.wboit_weight.evict_before(before);
         self.wboit_accum_msaa.evict_before(before);
-        self.wboit_reveal_msaa.evict_before(before);
+        self.wboit_weight_msaa.evict_before(before);
         let shadow_evicted = self
             .shadow_map
             .as_ref()
@@ -437,9 +437,9 @@ impl Scene3dResources {
             &self.msaa_color,
             &self.depth_attachment,
             &self.wboit_accum,
-            &self.wboit_reveal,
+            &self.wboit_weight,
             &self.wboit_accum_msaa,
-            &self.wboit_reveal_msaa,
+            &self.wboit_weight_msaa,
         ]
         .into_iter()
         .map(AttachmentCache::bytes)
@@ -453,9 +453,9 @@ impl Scene3dResources {
             &self.msaa_color,
             &self.depth_attachment,
             &self.wboit_accum,
-            &self.wboit_reveal,
+            &self.wboit_weight,
             &self.wboit_accum_msaa,
-            &self.wboit_reveal_msaa,
+            &self.wboit_weight_msaa,
         ]
         .into_iter()
         .filter_map(AttachmentCache::oldest)
@@ -712,9 +712,9 @@ impl MemoryHolder for Scene3dResources {
             &mut self.msaa_color,
             &mut self.depth_attachment,
             &mut self.wboit_accum,
-            &mut self.wboit_reveal,
+            &mut self.wboit_weight,
             &mut self.wboit_accum_msaa,
-            &mut self.wboit_reveal_msaa,
+            &mut self.wboit_weight_msaa,
         ] {
             attachments.add(MemoryClass::Transient, cache.take_dropped());
         }
@@ -804,14 +804,14 @@ mod tests {
             0,
         )
         .clone();
-        let reveal = Scene3dResources::ensure_attachment(
-            &mut resources.wboit_reveal,
+        let weight = Scene3dResources::ensure_attachment(
+            &mut resources.wboit_weight,
             &device,
-            "reveal",
+            "weight",
             AttachmentKey {
                 width: 4,
                 height: 4,
-                format: super::super::WBOIT_REVEAL_FORMAT,
+                format: super::super::WBOIT_WEIGHT_FORMAT,
                 samples: 1,
             },
             true,
@@ -838,7 +838,7 @@ mod tests {
                 .scene(&device, &layouts, &region.buffer, &shadow_view, &dfg_view);
         let _ = resources
             .bind_groups
-            .wboit_resolve(&device, &layouts, &accum, &reveal);
+            .wboit_resolve(&device, &layouts, &accum, &weight);
         assert_eq!(resources.bind_groups.held_groups(), (false, 1, true));
 
         let mut ledger = crate::resources::memory::MemoryLedger::default();

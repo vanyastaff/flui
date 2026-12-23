@@ -65,6 +65,10 @@ mod facade_serde;
 mod facade_scenarios;
 mod facade_smoke;
 
+// `flui::testing` exists only with `testing`.
+#[cfg(feature = "testing")]
+mod host_events_app;
+
 // The GPU readbacks of two adjacent clipped slivers: at a whole-pixel scroll offset, in CI's
 // readback filter, and at a fractional one, which CI leaves out until the engine snaps edges
 // (ADR-0098 §6).

@@ -1582,6 +1582,11 @@ counts it. A frame the span took unshown waits among its last 16 such frames
 (`MAX_LATENCIES`). A frame a raster thread presented records its submit when the owner drains
 its settlement, so its showing can come first: the latency runs to the showing and its
 submit-to-showing phase is 0.
+A span also holds a `BuildProfile` of the window's build owner (`agent_perf/view_costs.rs`, ADR-0448 §4):
+`perf.stop` names the views whose own builds took the longest, 10 unless `views` asks for another
+number and 64 at most, with their causes and what keeps each from being skipped. With `views` at 0
+no build is timed. The profile keeps one entry per view type and place of creation, which the
+app's code bounds.
 `perf.start` refuses a `jank_multiplier` that is not finite and at least 1, reports at most 64 of
 the `worst` frames asked for and refuses a second start through the same lease `invalid_argument`;
 `perf.stop` through a lease with no span is `invalid_argument` and touches no other

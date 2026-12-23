@@ -95,6 +95,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 | `flui record <file>` | Write the input of an app started with `flui run --agent` to a recording file until Ctrl-C; `--native <dir>` writes its backend streams too. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
+| `flui perf views` | Name the views that build while you use an app started with `flui run --agent`, how often and why. See [What rebuilds, and why](#what-rebuilds-and-why). |
 | `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `flui build android --aab` also makes the app bundle Google Play takes, `flui build windows --msix` an MSIX package, and `flui build linux` an AppImage with `--appimage` and a Flatpak bundle with `--flatpak`. |
 | `flui upload ios` | Hands an `.ipa` to App Store Connect from any host and waits for its verdict. See [Uploading to App Store Connect](#uploading-to-app-store-connect). |
 | `flui test` | `cargo test` over every target, past one that fails, with `--unit`, `--integration`, `--release`, and harness args after `--`. |
@@ -261,6 +262,7 @@ flui run --agent                         # debug build, on this desktop
 flui run --agent --release               # release build with the `driver` feature
 flui run --agent --device emulator-5554  # debug build, on an Android device
 flui run --agent --device browser:chrome --headless  # debug build, in a page
+flui run --agent --device 90D572B1-...   # debug build, on an iOS Simulator
 ```
 
 `flui run --agent` gives the app a private local endpoint (a Unix socket in a
@@ -279,8 +281,12 @@ connection to the page: Firefox through WebDriver BiDi (one too old to report a
 navigation's commit is refused with the version the link needs), Chrome,
 Chromium, Edge, Brave and Opera through the DevTools protocol, neither needing a
 driver of its own. A reload ends the page's connections and `flui mcp` connects
-again. It refuses Safari, which has neither protocol without `safaridriver`, and
-the iOS Simulator. With `--json` it emits `run.agent.ready {endpoint, session, run?}`,
+again. On an iOS Simulator, which shares the Mac's file system, the app binds
+the desktop's socket: `simctl launch` hands it the endpoint and the token as
+`SIMCTL_CHILD_` variables, and the command stays with the app, its output and its
+exit, until either ends. That run builds the app once and does not rebuild it on
+saves. The command refuses Safari, which has neither protocol without
+`safaridriver`. With `--json` it emits `run.agent.ready {endpoint, session, run?}`,
 with `forwarded` (the port's address) on Android and `relayed` (the endpoint
 this command serves) in a browser; the token stays out of the stream.
 
@@ -344,7 +350,7 @@ replaced the process because the app did not apply the build (`no_outcome`,
 the app: a run that rebuilds on each save serves it at a run endpoint of its
 own, private as the app's and admitting the same token, and names it `run` in
 the session file (ADR-0401) before `run.agent.ready`. A run that does not rebuild on saves
-(`--no-hot-reload`, `--release`) names none, and
+(`--no-hot-reload`, `--release`, an iOS Simulator) names none, and
 `app_reload` answers `not_supported` there. No mechanism restarts the app in its
 process yet, so `restart` is applied as `process_restart`.
 
@@ -455,6 +461,36 @@ command prints a Markdown table of every record, appends it to `--summary
 cannot be written, never on a frame time:
 a shared machine's frame times move from run to run. The nightly workflow runs
 both on the acceptance application (ADR-0396 §4).
+
+## What rebuilds, and why
+
+`flui perf views` counts what each view of a running app builds, from its start
+until Enter or the end of its standard input, and prints the ones whose builds
+took the longest:
+
+```text
+View           Builds  Skips  Own ms  Why                                  Not compared  Created at
+EditableText        5      0    1.37  parent_update 4, dependency_change 1  controller    src/text_field.rs:308:28
+Notes               4      1    0.54  signal_change 4                      hand_written
+```
+
+- **Builds** and **Skips**: how often it built, and how often its parent handed
+  it an equal view, which built nothing.
+- **Own ms**: the time its builds took, without its children's. Comparing views,
+  `did_update_view` and render objects are in no view's time.
+- **Why**: what asked for the builds: its state, a signal, an inherited value, an
+  animation, or its parent.
+- **Not compared**: what keeps an unchanged view from being skipped when its
+  parent builds. A field's name says that its type has no comparison:
+  `#[derive(ViewValue)]` on the type, or `PartialEq` on the view, gives it one.
+  `hand_written` is a view with its own `impl View`, which overrides
+  `should_skip_rebuild` to be compared, `always_rebuild` one that
+  declines, `enum` an enum without `PartialEq`.
+
+It finds the session as `flui mcp` does and connects as an observer. `--top`
+names more views or fewer (20, at most 64), `--json` prints one `perf.views`
+event, and an agent reads the same from `perf_stop`. A release build of the app
+names no places and no fields.
 
 ## Building
 

@@ -89,6 +89,10 @@ mod cases {
                 a_fractional_scale_no_screen_has_leaves_the_window_at_its_scale,
             ),
             (
+                "an_owned_window_names_its_owner_to_the_compositor",
+                an_owned_window_names_its_owner_to_the_compositor,
+            ),
+            (
                 "an_output_removed_under_a_window_leaves_it_on_the_others",
                 an_output_removed_under_a_window_leaves_it_on_the_others,
             ),
@@ -412,6 +416,32 @@ mod cases {
             );
             run_for(&session.platform, Duration::from_millis(5)).expect("the loop turns");
         }
+    }
+
+    /// A window opened with an owner is the owner's transient to the compositor,
+    /// which keeps it above the owner, and a window without one names none.
+    fn an_owned_window_names_its_owner_to_the_compositor() {
+        let session = Session::open(
+            Offer::default(),
+            WindowOptions::default().title("the owner"),
+        );
+        session.turn_until("the owner's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        assert_eq!(session.compositor.heard().owned, 0, "the owner has none");
+        let owned = session
+            .platform
+            .open_window(
+                WindowOptions::default()
+                    .title("owned")
+                    .owner(Some(session.window.id())),
+                RecordingWindowHandler::new() as _,
+            )
+            .expect("an owned window opens");
+        session.heard_until("the owned window's parent", |heard| heard.owned == 1);
+        owned.close_for_cleanup();
+        run_for(&session.platform, Duration::from_millis(50))
+            .expect("the connection is still open");
     }
 
     /// Every portal request exports the window anew (`xdg-foreign`) and is

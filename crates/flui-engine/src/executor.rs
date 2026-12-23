@@ -1935,25 +1935,32 @@ fn report(report: Report, first: &mut FirstPanic) {
             slot,
             error,
             verdict,
-        } => tracing::warn!(?slot, %error, ?verdict, "raster executor: frame failed"),
+        } => tracing::warn!(
+            slot.public = ?slot,
+            // The engine's, wgpu's and the driver's words about GPU objects: of the application
+            // they can name the label of a fragment program, which is its code, not its content.
+            error.public = %error,
+            verdict.public = ?verdict,
+            "raster executor: frame failed"
+        ),
         Report::DeviceLost => tracing::error!("raster executor: GPU device lost; rebuilding it"),
         // The first failure, the backoff reaching its ceiling and the
         // rebuild given up are errors; a failure between them is not news.
         Report::RebuildFailed(FailedRebuild::First, health) => tracing::error!(
-            ?health,
+            health.public = ?health,
             "raster executor: GPU device rebuild failed; retrying with backoff; the sender holds why"
         ),
         Report::RebuildFailed(FailedRebuild::ReachedCap, health) => tracing::error!(
-            ?health,
+            health.public = ?health,
             "raster executor: GPU device rebuild still failing at the backoff's ceiling"
         ),
         Report::RebuildFailed(FailedRebuild::Again { wait }, health) => tracing::debug!(
-            ?health,
-            ?wait,
+            health.public = ?health,
+            wait.public = ?wait,
             "raster executor: GPU device rebuild failed; retrying"
         ),
         Report::RebuildFailed(FailedRebuild::GivenUp, health) => tracing::error!(
-            ?health,
+            health.public = ?health,
             "raster executor: GPU device rebuild given up; the slots render again once the \
              owner adopts a probed device with RetryDevice"
         ),

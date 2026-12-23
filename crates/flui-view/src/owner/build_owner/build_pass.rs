@@ -9,6 +9,7 @@ use flui_foundation::panic::FirstPanic;
 use flui_foundation::trail::Ran;
 use flui_foundation::{ElementId, RebuildReason, RebuildReasons, SlotSet};
 use std::sync::Arc;
+use web_time::Duration;
 
 /// Upper bound on the mid-drain absorbs a frame grants to elements that were
 /// already built twice in it.
@@ -48,6 +49,8 @@ pub(super) struct BuiltViews {
     /// The build panicked and the element shows the error view instead: what
     /// it read says nothing about what it depends on.
     pub(super) recovered: bool,
+    /// How long the build took, where a profile counts.
+    pub(super) time: Option<Duration>,
 }
 
 /// Drain-scoped accumulator for ids [`BuildOwner::absorb_mid_drain_inbox`]
@@ -504,7 +507,11 @@ impl BuildOwner {
                 &mut capped_leftover.owed_frame,
                 &mut dependent_records,
             );
-            let BuiltViews { views, recovered } = match built {
+            let BuiltViews {
+                views,
+                recovered,
+                time,
+            } = match built {
                 Ok(built) => built,
                 Err(caught) => {
                     if let Err(caught) = self.replace_failed_lifecycle_element(
@@ -539,7 +546,7 @@ impl BuildOwner {
             result.target_rebuilt |=
                 matches!(target, BuildScopeTarget::LayoutBuilder(scope) if scope == id);
             self.pending_dependency_changes.remove(id);
-            self.note_built(tree, id, reasons);
+            self.note_built(tree, id, reasons, time);
 
             // Reset-on-build (ADR-0074 §5.5; dependencies do not
             // accumulate until unmount): the fields this
@@ -692,6 +699,8 @@ impl BuildOwner {
         // recovered (reset-on-build then keeps its masks).
         let build_recovered = std::cell::Cell::new(false);
         let mut caught = FirstPanic::new();
+        // Its own time alone: what it returns is mounted and built after this.
+        let started = self.build_profiles.start();
         let views = caught.contain(|| {
             let mut owner = self.element_owner_in_pass(owed_frame);
             owner.build_view = Some(super::super::BuildHandle {
@@ -724,6 +733,8 @@ impl BuildOwner {
             views
         });
 
+        let time = started.map(|started| started.elapsed());
+
         // The slot is whole again before anything else runs, whether the
         // build returned or unwound.
         tree.put_element(id, element);
@@ -739,15 +750,18 @@ impl BuildOwner {
         Ok(BuiltViews {
             views,
             recovered: build_recovered.get(),
+            time,
         })
     }
 
-    /// Count a build that ran to completion and tell the tree observer.
+    /// Count a build that ran to completion, in `time` where a profile counts, and tell the tree
+    /// observer.
     pub(super) fn note_built(
         &mut self,
         tree: &ElementTree,
         id: ElementId,
         reasons: RebuildReasons,
+        time: Option<Duration>,
     ) {
         // A LATER mid-drain absorb of this same id is a re-entry, not a
         // first-time absorb, whether it comes from this element
@@ -755,6 +769,11 @@ impl BuildOwner {
         // an A↔B ping-pong (`Self::absorb_mid_drain_inbox`).
         self.built_this_frame.insert(id);
         self.frame_builds.record_build(reasons);
+        if let Some(time) = time
+            && let Some(node) = tree.get(id)
+        {
+            self.build_profiles.built(node.element(), reasons, time);
+        }
 
         // ADR-0040: the build ran to completion and the slot is restored, so
         // third-party observer code may run, and a parent's rebuilt event

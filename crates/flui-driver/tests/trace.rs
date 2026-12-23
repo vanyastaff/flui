@@ -906,6 +906,12 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "tags",
         "target",
         "ty",
+        // A view of the app's code in a span's report: its type, where the code creates it, and the
+        // field that is not compared.
+        "created_at",
+        "type_name",
+        "uncompared",
+        "view",
         // Key identities, which ADR-0215 §5 keeps: a recorded key's name, code, modifiers and dead
         // key; the character it types is redacted, and its code with it by the recording. A
         // sequence's keys and a chord's are `KEY_FIELDS`.

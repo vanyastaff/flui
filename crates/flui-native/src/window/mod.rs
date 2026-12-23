@@ -33,6 +33,8 @@ pub(crate) mod apple;
 pub(crate) mod back_invoked;
 #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
 pub(crate) mod capabilities;
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) mod cursor_png;
 pub(crate) mod headless;
 #[cfg(any(target_os = "ios", target_arch = "wasm32", test))]
 pub(crate) mod keyboard;

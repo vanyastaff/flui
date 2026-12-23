@@ -66,8 +66,9 @@ pub use crate::navigation::url_owner::{
     BackParticipant, BackRootRegistration, UrlOwnerRegistration, UrlOwnerSlot,
 };
 pub use crate::owner::{
-    BuildOwner, BuildPremise, BuildTotals, CapabilitySource, DuplicateGlobalKey, FrameBuildReport,
-    GlobalKeyScope, LifecycleHook, PresentationCapabilities, RecoveredAt, RecoveredPanic,
+    BuildOwner, BuildPremise, BuildProfile, BuildTotals, CapabilitySource, DuplicateGlobalKey,
+    FrameBuildReport, GlobalKeyScope, LifecycleHook, PresentationCapabilities, RecoveredAt,
+    RecoveredPanic, ViewBuilds,
 };
 pub use crate::owner_notify::{LifecycleEvent, OwnerNotify, Undeliverable};
 pub use crate::reactive::{BuildInProgress, SlotInfo};
