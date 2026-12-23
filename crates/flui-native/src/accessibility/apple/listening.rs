@@ -964,10 +964,28 @@ mod tests {
         );
     }
 
+    /// A call on the adapter made while another call holds it (a publish the
+    /// adapter's own activation causes) is refused, not a panic. Red-check:
+    /// borrow the adapter outright (the inner call panics on the borrow).
+    #[test]
+    fn a_call_on_the_adapter_inside_another_is_refused() {
+        let adapters = Adapters::new();
+        let slot = AdapterSlot::new(Adapters::make(&adapters));
+        let inner = slot.with(|_| slot.with(|adapter| adapter.number));
+        assert_eq!(
+            inner,
+            Some(None),
+            "the outer call runs and the inner is refused"
+        );
+    }
+
     /// An end whose adapter could not be made leaves the slot empty, and the
     /// next change of the listeners, whatever it says, fills it, so the next
-    /// client's question finds an adapter. Red-check: leave the slot as the
-    /// failed end left it (the window answers no client for its life).
+    /// client's question finds an adapter. A refill whose adapter could not be
+    /// made either resumes that panic and leaves the slot for the change after
+    /// it. Red-check: leave the slot as the failed end left it (the window
+    /// answers no client for its life), or drop the refill's resume (its
+    /// panic is lost).
     #[test]
     fn a_slot_a_failed_end_emptied_takes_an_adapter_at_the_next_change() {
         let voice_over = NamedListeners {
@@ -987,6 +1005,20 @@ mod tests {
             assert!(
                 slot.with(|_| ()).is_none(),
                 "{next:?}: no adapter answers a client"
+            );
+
+            let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                slot.listeners_changed(&shared, next, |_| -> Recorded {
+                    panic!("the view refused a subclass again")
+                })
+            }));
+            assert!(
+                refused.is_err(),
+                "{next:?}: the refill resumes its factory's panic"
+            );
+            assert!(
+                slot.with(|_| ()).is_none(),
+                "{next:?}: the slot stays empty"
             );
 
             let end = slot.listeners_changed(&shared, next, |_| Adapters::make(&adapters));
