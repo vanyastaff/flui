@@ -6,7 +6,7 @@
 //! sends, what it prints and how it ends.
 #![cfg(unix)]
 
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 
@@ -17,7 +17,7 @@ use flui_protocol::session::ClientRole;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::cli_record::{Peer, TOKEN};
+use super::peer::{Peer, TOKEN};
 
 /// A project directory with an app's endpoint bound in it.
 fn app() -> (TempDir, UnixListener) {
@@ -52,7 +52,7 @@ fn events(output: &Output) -> Vec<Value> {
 }
 
 /// The role the client asked for in its hello.
-fn role(peer: &Peer) -> ClientRole {
+fn role(peer: &Peer<UnixStream>) -> ClientRole {
     let Greeting { hello, .. } = serde_json::from_str(&peer.hello).expect("a hello");
     hello.role
 }

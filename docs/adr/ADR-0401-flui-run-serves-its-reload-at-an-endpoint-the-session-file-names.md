@@ -94,8 +94,9 @@ machine; a device or a page answers it `not_supported`); then requests. One thre
   connection refused `busy`, retry `soon`; at most 8 reloads untaken by the loop, a reload whose
   client went among them, and one past them refused `busy`;
 - every reload handed to the loop is answered: with its report, or `shutting_down` when the loop
-  drops it unanswered (the run ended, or the step failed), and so is one a client sent before the
-  run ended that the loop never took. A client that goes leaves its reload to run.
+  drops it unanswered (the run ended, or the step failed), which says `may_have_run` once the loop
+  had taken it. One a client sent before the run ended that the loop never took is answered so too.
+  A client that goes leaves its reload to run.
 
 §3. **One report.** Every step of the loop that builds returns a `Reloaded`, and the loop
 writes one `ReloadReport` from it: the `run.reload` event, timed from the moment the loop took what

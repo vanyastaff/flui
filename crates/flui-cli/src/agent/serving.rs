@@ -8,12 +8,13 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Read as _};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
+use flui_protocol::act::{Effect, EffectKind};
 use flui_protocol::endpoint::PolledStream;
 use flui_protocol::envelope::{Greeting, Request, RequestId, ServerLine, Unread};
 use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
@@ -143,14 +144,51 @@ pub(super) fn busy(why: &str) -> Box<ErrorObject> {
     Box::new(ErrorObject::new(ErrorCode::Busy, why).retry(Retry::Soon))
 }
 
-/// A call that is answered later.
+/// Whose a call that was handed on is: settled once, so the call is either made or answered as one
+/// that was not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// Whoever it was handed to makes it.
+    Begun,
+    /// Nobody waits for it: its client went, or the endpoint ended before its turn.
+    LetGo,
+}
+
+/// A call that is answered later. Dropped, its client is one that went.
 #[derive(Debug)]
 pub(super) struct Awaited {
     answer: Receiver<Answer>,
     /// What the client is told when the call is let go unanswered.
     unanswered: &'static str,
-    /// Held while the client waits.
-    _client: Arc<()>,
+    turn: Arc<OnceLock<Turn>>,
+}
+
+impl Awaited {
+    /// The answer, once there is one. A call that is let go unanswered has one, and so has a call
+    /// whose turn has not come when the endpoint `is_ending`.
+    fn answer(&self, is_ending: bool) -> Option<Answer> {
+        match self.answer.try_recv() {
+            Ok(answer) => return Some(answer),
+            Err(TryRecvError::Empty) if !(is_ending && self.let_go()) => return None,
+            Err(TryRecvError::Empty | TryRecvError::Disconnected) => {}
+        }
+        let mut error = ErrorObject::new(ErrorCode::ShuttingDown, self.unanswered);
+        if self.turn.get() == Some(&Turn::Begun) {
+            error = error.effect(Effect::new(EffectKind::MayHaveRun));
+        }
+        Some(error.into())
+    }
+
+    /// Whether the call is one that will not be made, now or before.
+    fn let_go(&self) -> bool {
+        *self.turn.get_or_init(|| Turn::LetGo) == Turn::LetGo
+    }
+}
+
+impl Drop for Awaited {
+    fn drop(&mut self) {
+        self.let_go();
+    }
 }
 
 /// Answers one call that was handed on. Let go without one, the call is answered
@@ -158,7 +196,7 @@ pub(super) struct Awaited {
 #[derive(Debug)]
 pub(super) struct Answering {
     answer: Sender<Answer>,
-    client: std::sync::Weak<()>,
+    turn: Arc<OnceLock<Turn>>,
     /// The endpoint's, which waits for the answer among its clients.
     endpoint: Thread,
 }
@@ -167,26 +205,32 @@ pub(super) struct Answering {
 /// endpoint's thread.
 pub(super) fn handed_on(unanswered: &'static str) -> (Answering, Awaited) {
     let (answer, answered) = mpsc::channel();
-    let client = Arc::new(());
+    let turn = Arc::new(OnceLock::new());
     (
         Answering {
             answer,
-            client: Arc::downgrade(&client),
+            turn: Arc::clone(&turn),
             endpoint: thread::current(),
         },
         Awaited {
             answer: answered,
             unanswered,
-            _client: client,
+            turn,
         },
     )
 }
 
 impl Answering {
-    /// Whether the client still waits. One that went leaves a call nobody took with no reason to
-    /// be made.
+    /// Whether the call is still to be made: false once its client went.
     pub(super) fn is_awaited(&self) -> bool {
-        self.client.strong_count() > 0
+        self.turn.get() != Some(&Turn::LetGo)
+    }
+
+    /// Takes the call to be made. `false` when nobody waits for it any more: its client went, or
+    /// was told that it was not made.
+    #[must_use]
+    pub(super) fn begin(&self) -> bool {
+        *self.turn.get_or_init(|| Turn::Begun) == Turn::Begun
     }
 
     /// Answers the call. A client that went meanwhile left nobody to tell.
@@ -231,6 +275,7 @@ impl Served {
                     admission: Admission {
                         token,
                         greeting_wait,
+                        is_ending: false,
                         answers,
                     },
                     clients: BTreeMap::new(),
@@ -252,12 +297,18 @@ impl Served {
     pub(super) fn address(&self) -> &str {
         &self.address
     }
+
+    /// Whether the endpoint's thread ended though nobody ended the endpoint: it panicked.
+    pub(super) fn has_failed(&self) -> bool {
+        self.thread.as_ref().is_some_and(JoinHandle::is_finished)
+    }
 }
 
 impl Drop for Served {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
             let _ = thread.join();
         }
     }
@@ -276,6 +327,8 @@ struct Turns<A> {
 struct Admission<A> {
     token: String,
     greeting_wait: Duration,
+    /// Whether the endpoint is ending: a call whose turn has not come is let go.
+    is_ending: bool,
     answers: A,
 }
 
@@ -318,10 +371,11 @@ impl<A: Answers> Turns<A> {
             self.turn_all();
             self.pause();
         }
-        // What is owed is answered: every call nobody took was let go before the endpoint was, so
-        // each waiting client now reads `shutting_down`, and so does a request a client sent behind
-        // its hello before the end that no turn has read yet, its connection still waiting to be
-        // accepted included.
+        // What is owed is answered. A call whose turn has not come is let go, so its client reads
+        // `shutting_down` now and it is never made; one that was begun has until the end of the wait
+        // to be answered. A request a client sent before the end that no turn has read yet reads the
+        // same, its connection still waiting to be accepted included.
+        self.admission.is_ending = true;
         self.accept(listener);
         let until = Instant::now() + FLUSH_WAIT;
         while !self.clients.is_empty() && Instant::now() < until {
@@ -420,20 +474,13 @@ impl Client {
                 return false;
             }
         }
-        if let Some((request, awaited)) = &self.waiting {
-            let answer = match awaited.answer.try_recv() {
-                Ok(answer) => Some(answer),
-                Err(TryRecvError::Disconnected) => {
-                    Some(ErrorObject::new(ErrorCode::ShuttingDown, awaited.unanswered).into())
-                }
-                Err(TryRecvError::Empty) => None,
-            };
-            if let Some(answer) = answer {
-                let request = request.clone();
-                self.has_moved = true;
-                self.waiting = None;
-                self.answer(request, answer);
-            }
+        if let Some((request, awaited)) = &self.waiting
+            && let Some(answer) = awaited.answer(admission.is_ending)
+        {
+            let request = request.clone();
+            self.has_moved = true;
+            self.waiting = None;
+            self.answer(request, answer);
         }
         if self.service == Service::GivenUp {
             return false;
@@ -572,6 +619,7 @@ mod tests {
     use std::time::Duration;
 
     use flui_driver::local_name;
+    use flui_protocol::act::EffectKind;
     use flui_protocol::envelope::{RequestId, ServerLine};
     use flui_protocol::error::{ErrorCode, ErrorObject};
     use flui_protocol::session::{ClientRole, Empty, Epoch, HelloReply};
@@ -579,7 +627,8 @@ mod tests {
     use interprocess::local_socket::traits::{Listener as _, Stream as _};
 
     use super::{
-        Admission, Answer, Answers, Call, Client, Phase, Service, Taken, bind, handed_on, polled,
+        Admission, Answer, Answers, Awaited, Call, Client, Phase, Service, Taken, bind, handed_on,
+        polled,
     };
     use crate::testing::until_ready;
 
@@ -636,6 +685,7 @@ mod tests {
         let mut admission = Admission {
             token: String::new(),
             greeting_wait: WAIT,
+            is_ending: false,
             answers: Silent,
         };
         assert!(!client.turn(&mut admission), "the client is dropped");
@@ -655,5 +705,38 @@ mod tests {
             "written after the gap: {}",
             String::from_utf8_lossy(&rest)
         );
+    }
+
+    /// What the endpoint answers for a call that nobody answered.
+    fn told(awaited: &Awaited, is_ending: bool) -> Option<Box<ErrorObject>> {
+        awaited
+            .answer(is_ending)
+            .map(|answer| answer.result.expect_err("nobody answered it"))
+    }
+
+    /// A call is made, or answered as one that was not, and never both, whichever comes first: its
+    /// turn, the endpoint's end or its client's going.
+    #[test]
+    fn a_call_that_is_let_go_is_not_made_and_one_that_is_made_is_not_let_go() {
+        let (answering, awaited) = handed_on("ended");
+        assert!(told(&awaited, false).is_none(), "its turn may still come");
+        let error = told(&awaited, true).expect("the endpoint ends");
+        assert_eq!((error.code, error.effect), (ErrorCode::ShuttingDown, None));
+        assert!(
+            !answering.begin(),
+            "its client was told that it did not run"
+        );
+
+        let (answering, awaited) = handed_on("ended");
+        assert!(answering.begin());
+        assert!(told(&awaited, true).is_none(), "its answer may still come");
+        drop(answering);
+        let error = told(&awaited, true).expect("whoever made it went");
+        let effect = error.effect.expect("it may have run");
+        assert_eq!(effect.kind, EffectKind::MayHaveRun);
+
+        let (answering, awaited) = handed_on("ended");
+        drop(awaited);
+        assert!(!answering.begin(), "its client went");
     }
 }

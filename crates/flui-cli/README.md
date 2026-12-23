@@ -422,12 +422,13 @@ flui drive session stop                                     # lets all of it go
 ```
 
 While it runs, every command of the same project goes through it, one after
-another in the order they came, and the app's driver's seat is taken. It runs
-until it is stopped, interrupted with Ctrl-C, or the app goes: a restart lets go
-of everything anyway. With `--json` it writes a `drive.session` event when it
-starts and when it ends. Two holds are no use to it, since their events go to
-the connection that asked: `flui record` keeps a recording's rows, and
-`flui drive wait until` waits for a change.
+another in the order they came, and one that comes while it starts waits for it.
+The app's driver's seat is taken meanwhile. It runs until it is stopped,
+interrupted with Ctrl-C, or the app goes: a restart lets go of everything
+anyway. With `--json` it writes a `drive.session` event when it starts and when
+it ends. Two holds are no use to it, since their events go to the connection
+that asked: `flui record` keeps a recording's rows, and `flui drive wait until`
+waits for a change.
 
 ### Recording
 

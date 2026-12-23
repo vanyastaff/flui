@@ -8,9 +8,10 @@
 //! refuses it ([`ClientRole::may_call`]).
 //!
 //! Each reload goes to the run's loop as a [`ReloadRequest`] ([`RunEndpoint::next_request`]). It is
-//! answered with the report the loop writes for it, or `shutting_down` when the loop dropped it
-//! unanswered: the run ended, or the step that took it failed. A client that goes while its reload
-//! runs leaves the reload to run; only the answer is lost.
+//! answered with the report the loop writes for it, or `shutting_down` when it was dropped
+//! unanswered: the run ended before the loop took it, or the step that took it failed, which says
+//! `may_have_run`. A client that goes while its reload runs leaves the reload to run; only the
+//! answer is lost.
 //!
 //! `app.process` is answered at once, to any client, from the [`AppProcesses`] the run's loop,
 //! the thread that watches the app exit and the app's forwarders keep; an endpoint started without
@@ -97,9 +98,12 @@ impl RunEndpoint {
         self.served.address()
     }
 
-    /// The next reload a client asked for, without waiting.
+    /// The next reload a client asked for, without waiting. It is made whether or not that client
+    /// still waits for its report.
     pub(crate) fn next_request(&self) -> Option<ReloadRequest> {
-        self.requests.try_recv().ok()
+        let request = self.requests.try_recv().ok()?;
+        let _ = request.answer.begin();
+        Some(request)
     }
 }
 
@@ -250,8 +254,10 @@ mod tests {
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::time::Duration;
 
-    use flui_driver::{Error, local_name};
+    use flui_driver::local_name;
+    use flui_protocol::act::EffectKind;
     use flui_protocol::endpoint::PolledStream;
+    use flui_protocol::error::ErrorCode;
     use flui_protocol::overlay::Diagnostics;
     use flui_protocol::reload::{ReloadReport, ReloadTier, Reloaded};
     use flui_protocol::session::ClientRole;
@@ -348,7 +354,7 @@ mod tests {
     }
 
     /// Every way a reload ends without its report answers `shutting_down`: the loop dropped the
-    /// request it took, or the endpoint went with the request waiting.
+    /// request it took, which may have run, or the endpoint went with the request waiting.
     #[test]
     fn a_reload_the_run_drops_is_answered_shutting_down() {
         let (endpoint, asked) = serving();
@@ -357,10 +363,13 @@ mod tests {
             run.call_value("app.reload", json!({}))
         });
         drop(taken(&endpoint));
-        let outcome = client.join().expect("the client");
-        assert!(
-            matches!(outcome, Err(Error::ShuttingDown { .. })),
-            "{outcome:?}"
+        let refused = client.join().expect("the client").expect_err("no report");
+        let error = refused.to_wire();
+        assert_eq!(error.code, ErrorCode::ShuttingDown, "{error:?}");
+        assert_eq!(
+            error.effect.map(|effect| effect.kind),
+            Some(EffectKind::MayHaveRun),
+            "the loop had taken it"
         );
 
         // The run ends with a request the loop never took: the endpoint's last turns read it

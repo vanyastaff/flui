@@ -754,21 +754,27 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   row does; the browser relay writes the page's base64 as the frame it spells.
 - **Drive session.** `flui drive session start` (`agent::drive_session`) keeps one driver's
   connection, whose leases hold what the commands leave (ADR-0421 §7), and serves an endpoint named
-  by `flui-drive.json` beside the session file. A thread owns the `Driver` and makes the calls one
-  after another; a call whose client went before its turn is not made
-  (`a_drive_session_serves_eight_clients_with_its_token_one_request_at_a_time`). The hello it
-  answers with is the app's with what its driver composes added, so a command's own `Driver` speaks
-  to it as to an app. The file's one writer and remover is whoever holds the lock on
-  `flui-drive.lock`, which the operating system frees with the process: a command that gets the
-  lock removes the file of a session that died and calls the app itself
-  (`a_drive_session_file_is_removed_only_under_its_lock`). A call that asks for events is refused,
-  by the command and by the session, since nobody would read them.
+  by `flui-agent.drive.json` beside the session file. A thread owns the `Driver` and makes the calls
+  one after another; a call whose client went before its turn is not made
+  (`a_drive_session_serves_eight_clients_with_its_token_one_request_at_a_time`), nor is one whose
+  turn has not come when the session ends (`an_interrupted_drive_session_makes_no_call_that_waited`).
+  The hello it answers with is the app's with what its driver composes added, so a command's own
+  `Driver` speaks to it as to an app, and waits as long as its turn takes. The session is the file's
+  one writer and remover and holds the lock on `flui-agent.drive.lock` for as long as it lives, which
+  the operating system frees with the process, so a command knows by the lock alone whether a session
+  lives (`a_drive_session_keeps_its_file_for_as_long_as_it_lives`), and by the app the file names
+  whether it is one over its app
+  (`a_session_over_the_app_of_an_earlier_run_takes_no_call_for_a_later_one`). A call that asks for
+  events is refused, by the command and by the session, since nobody would read them.
 - **Served endpoints.** The run endpoint and a drive session are one server (`agent::serving`) with
   two `Answers`: it owns the greeting, the token, the bound on clients and on what one leaves unread,
   the check of the run a request names, and the payload behind an answer. A call is answered at once
-  or handed on, and whoever lets it go unanswered leaves a `shutting_down` behind. It polls every
-  10 ms, and every half millisecond while a client is talking to it, so a command through a session
-  takes about 2 ms more than one without.
+  or handed on, and one that is handed on is settled once: whoever has it begins it, or the endpoint
+  lets it go because its client went or the endpoint ends, and says that it did not run
+  (`a_call_that_is_let_go_is_not_made_and_one_that_is_made_is_not_let_go`). One begun and left
+  unanswered is `shutting_down`, `may_have_run`. It polls every 10 ms, and every half millisecond
+  while a client is talking to it, so a command through a session takes about 2 ms more than one
+  without.
 - **Record.** `flui record` (`agent::record`) connects in the `observer` role
   (ADR-0288 §8), so it records beside the driver `flui mcp` is, and asks
   `recording.start` for the input layer (§11). The answer's header and every row

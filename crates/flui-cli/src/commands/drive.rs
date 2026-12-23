@@ -75,7 +75,10 @@ fn make(call: Call, session: Option<&Path>) -> CliResult<()> {
         mut params,
         output,
     } = call;
-    let live = drive_session::find(session)?;
+    let live = drive_session::find(session)
+        .map_err(|error| refused(row, &error, error.message.clone()))?
+        // One over the app of an earlier run is that run's: only `session.close` is for it.
+        .filter(|live| live.drives_the_app() || row.name == SessionClose::NAME);
     admit(row, &params, live.is_some())?;
     let answer = if row.method().served_by == ServedBy::Supervisor {
         ask_the_run(session, row, params)?
@@ -129,6 +132,12 @@ fn keep_session(session: Option<&Path>) -> CliResult<()> {
         Ended::AppWent(why) => (
             "gone",
             Err(CliError::Refused(format!("the drive session ended: {why}"))),
+        ),
+        Ended::Failed => (
+            "failed",
+            Err(CliError::Refused(
+                "the drive session ended: its own endpoint failed".into(),
+            )),
         ),
     };
     ui::emit("drive.session", &json!({ "state": "ended", "why": why }));
@@ -378,9 +387,9 @@ mod tests {
         }
     }
 
-    /// The commands that begin or end a session say what does it instead.
+    /// Outside a drive session, a command that begins, ends or reads one says what does it instead.
     #[test]
-    fn a_session_is_begun_and_ended_by_flui_run() {
+    fn a_command_that_needs_a_session_says_what_begins_one() {
         for (method, params, says) in [
             ("app.launch", json!({ "target": "x" }), "flui run --agent"),
             ("session.attach", json!({}), "--session"),

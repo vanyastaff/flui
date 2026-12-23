@@ -2,23 +2,27 @@
 //! that every other command calls through, so what a command leaves is there for the next.
 //!
 //! The stand-in accepts one connection and answers what comes over it. A second would be a
-//! command that went past the session.
-#![cfg(unix)]
+//! command that went past the session. It is reached over a loopback port, so that the session's own
+//! endpoint, its file and its lock are tried on every host.
 
+use std::fs::{File, TryLockError};
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use flui_driver::local_name;
 use flui_driver::pixels::read_png;
 use flui_protocol::envelope::Greeting;
 use flui_protocol::framing::{BlobId, Frame};
 use flui_protocol::session::ClientRole;
+use interprocess::local_socket::Stream;
+use interprocess::local_socket::traits::Stream as _;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::cli_record::{Peer, TOKEN};
+use super::peer::{Peer, TOKEN};
 
 /// How long a test waits for another process.
 const WAIT: Duration = Duration::from_secs(20);
@@ -32,29 +36,50 @@ const METHODS: &[&str] = &[
     "window.screenshot",
 ];
 
-/// A project whose session file names an app's endpoint, bound in it.
+/// An app on a port of its own.
+fn app() -> TcpListener {
+    TcpListener::bind("127.0.0.1:0").expect("a loopback port")
+}
+
+/// Where `app` is reached, as a session file says it.
+fn endpoint(app: &TcpListener) -> Value {
+    json!({ "forwarded": app.local_addr().expect("its address") })
+}
+
+/// A project whose session file names an app.
 struct Project {
     dir: TempDir,
-    app: UnixListener,
+    app: TcpListener,
 }
 
 impl Project {
     fn new() -> Self {
         let dir = TempDir::new().expect("a directory");
-        let endpoint = dir.path().join("agent.sock");
-        let app = UnixListener::bind(&endpoint).expect("bind");
         std::fs::create_dir(dir.path().join("target")).expect("the target directory");
-        let session = json!({ "endpoint": { "local": endpoint }, "token": TOKEN, "pid": 1 });
-        std::fs::write(
-            dir.path().join("target/flui-agent.json"),
-            session.to_string(),
-        )
-        .expect("the session file");
-        Self { dir, app }
+        let project = Self { dir, app: app() };
+        project.names(&project.app);
+        project
     }
 
+    /// Writes `app` into the session file, as the run that started it does.
+    fn names(&self, app: &TcpListener) {
+        let session = json!({ "endpoint": endpoint(app), "token": TOKEN, "pid": 1 });
+        std::fs::write(self.target("flui-agent.json"), session.to_string())
+            .expect("the session file");
+    }
+
+    fn target(&self, name: &str) -> PathBuf {
+        self.dir.path().join("target").join(name)
+    }
+
+    /// The file a drive session names itself in.
     fn file(&self) -> PathBuf {
-        self.dir.path().join("target/flui-drive.json")
+        self.target("flui-agent.drive.json")
+    }
+
+    /// The file a drive session holds a lock on.
+    fn lock(&self) -> PathBuf {
+        self.target("flui-agent.drive.lock")
     }
 
     fn drive(&self, args: &[&str]) -> Child {
@@ -68,7 +93,11 @@ impl Project {
 
     /// A session that serves, and the app's side of its connection.
     fn session(&self) -> (Session, Peer) {
-        let mut process = self.drive(&["--json", "session", "start"]);
+        self.begun(self.drive(&["--json", "session", "start"]))
+    }
+
+    /// The session `process` starts, once it serves.
+    fn begun(&self, mut process: Child) -> (Session, Peer) {
         let peer = Peer::serving(&self.app, METHODS);
         let Greeting { hello, .. } = serde_json::from_str(&peer.hello).expect("a hello");
         assert_eq!(hello.role, ClientRole::Driver);
@@ -141,8 +170,7 @@ const STOPPED: [&str; 7] = ["--json", "clock", "set", "--window", "w1", "--rate"
 
 /// A clock one command stopped is still stopped for the next: both calls reach the app over the
 /// session's connection, whose lease holds the rate until the session is closed. After that a
-/// command that would hold something is refused again, and the app was let go before the command
-/// that closed the session ended.
+/// command that would hold something is refused again, and the app is let go.
 #[test]
 fn a_drive_session_keeps_a_hold_between_two_commands() {
     let project = Project::new();
@@ -171,9 +199,9 @@ fn a_drive_session_keeps_a_hold_between_two_commands() {
 
 /// The file belongs to whoever holds the lock. A session in a long wait keeps it, though it
 /// answers nobody meanwhile, and a second one is refused. One that was killed keeps nothing: the
-/// next command removes its file and calls the app itself.
+/// next command calls the app itself, and the next session writes the file anew.
 #[test]
-fn a_drive_session_file_is_removed_only_under_its_lock() {
+fn a_drive_session_keeps_its_file_for_as_long_as_it_lives() {
     let project = Project::new();
     let (mut session, mut peer) = project.session();
     let wait = project.drive(&["wait", "until", "--window", "w1", "--appears", "name=Saved"]);
@@ -214,7 +242,7 @@ fn a_drive_session_file_is_removed_only_under_its_lock() {
         &json!({ "windows": [] }),
     );
     succeeded(alone);
-    assert!(!project.file().exists(), "the command removed it");
+    let (_session, _peer) = project.session();
 }
 
 /// What a session holds went with the app, so it ends with it, and says why.
@@ -227,13 +255,18 @@ fn a_drive_session_ends_with_its_app() {
     assert!(!project.file().exists());
 }
 
-/// A raw client of the session's endpoint, presenting `token`.
-fn client(project: &Project, token: &str) -> UnixStream {
+/// What the session's file says of the session.
+fn named(project: &Project) -> Value {
     let bytes = std::fs::read(project.file()).expect("the session's file");
-    let named: Value = serde_json::from_slice(&bytes).expect("json");
-    let stream = UnixStream::connect(named["endpoint"]["local"].as_str().expect("a path"));
-    let mut stream = stream.expect("connect");
-    stream.set_read_timeout(Some(WAIT)).expect("a timeout");
+    let mut said: Value = serde_json::from_slice(&bytes).expect("json");
+    said["session"].take()
+}
+
+/// A raw client of the session's endpoint, presenting `token`.
+fn client(project: &Project, token: &str) -> Stream {
+    let named = named(project);
+    let address = named["endpoint"]["local"].as_str().expect("an address");
+    let mut stream = Stream::connect(local_name(address).expect("a name")).expect("connect");
     let protocol = flui_protocol::version::PROTOCOL_VERSION;
     let hello = json!({ "hello": { "token": token, "protocol": protocol, "role": "driver" } });
     // One past the most clients is closed as it connects.
@@ -242,19 +275,26 @@ fn client(project: &Project, token: &str) -> UnixStream {
 }
 
 fn token(project: &Project) -> String {
-    let bytes = std::fs::read(project.file()).expect("the session's file");
-    let named: Value = serde_json::from_slice(&bytes).expect("json");
-    assert_ne!(named["token"], TOKEN, "the session's token is its own");
-    named["token"].as_str().expect("a token").to_owned()
+    let token = named(project)["token"].take();
+    assert_ne!(token, TOKEN, "the session's token is its own");
+    token.as_str().expect("a token").to_owned()
 }
 
-fn read_line(stream: &UnixStream) -> Value {
+/// A greeted client of the session's endpoint.
+fn greeted(project: &Project) -> Stream {
+    let client = client(project, &token(project));
+    let hello = read_line(&client);
+    assert!(hello["hello"].is_object(), "{hello}");
+    client
+}
+
+fn read_line(stream: &Stream) -> Value {
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).expect("a line");
     serde_json::from_str(&line).unwrap_or_else(|_| panic!("a line of JSON: {line:?}"))
 }
 
-fn is_closed(mut stream: UnixStream) -> bool {
+fn is_closed(mut stream: Stream) -> bool {
     matches!(stream.read(&mut [0; 1]), Ok(0) | Err(_))
 }
 
@@ -268,7 +308,7 @@ fn a_drive_session_serves_eight_clients_with_its_token_one_request_at_a_time() {
     let token = token(&project);
     assert!(is_closed(client(&project, TOKEN)), "the app's token is not");
 
-    let mut clients: Vec<UnixStream> = (0..8).map(|_| client(&project, &token)).collect();
+    let mut clients: Vec<Stream> = (0..8).map(|_| client(&project, &token)).collect();
     for client in &clients {
         let hello = read_line(client);
         assert!(hello["hello"].is_object(), "{hello}");
@@ -354,8 +394,7 @@ fn a_drive_session_starts_no_recording_nobody_reads() {
     assert!(said.contains("flui record"), "{said}");
     assert!(!said.contains("capability"), "no session would: {said}");
 
-    let mut client = client(&project, &token(&project));
-    read_line(&client);
+    let mut client = greeted(&project);
     let call = json!({ "id": 1, "method": "recording.start", "params": params });
     writeln!(client, "{call}").expect("the call is sent");
     let answered = read_line(&client);
@@ -363,20 +402,169 @@ fn a_drive_session_starts_no_recording_nobody_reads() {
     assert!(!peer.has_more(), "nothing reached the app");
 }
 
-/// Ctrl-C ends a session at once, in the middle of a call too, and removes its file. The command
-/// whose call was under way is told that the session ended.
+const WAIT_FOR_SAVED: [&str; 7] = [
+    "--json",
+    "wait",
+    "until",
+    "--window",
+    "w1",
+    "--appears",
+    "name=Saved",
+];
+
+fn satisfied() -> Value {
+    json!({
+        "end": "satisfied",
+        "frames": 1,
+        "observation": { "revision": 1, "count": 1 },
+    })
+}
+
+/// A call waits for its turn however long the one before it takes, and so does the one that closes the
+/// session: past the 15 s an app may take to answer, too, after which a command that asks the app
+/// itself calls it unresponsive.
 #[test]
-fn a_drive_session_that_is_interrupted_leaves_no_file() {
+fn a_command_waits_for_its_turn_past_the_time_an_app_may_take() {
     let project = Project::new();
     let (session, mut peer) = project.session();
-    let wait = project.drive(&["wait", "until", "--window", "w1", "--appears", "name=Saved"]);
+    let wait = project.drive(&WAIT_FOR_SAVED);
+    let (id, method, _) = peer.request();
+    assert_eq!(method, "wait.until");
+    let listed = project.drive(&["window", "list"]);
+    std::thread::sleep(Duration::from_millis(500));
+    let stopped = project.drive(&["session", "stop"]);
+    std::thread::sleep(Duration::from_secs(16));
+
+    peer.answer(&id, &satisfied());
+    succeeded(wait);
+    let windows = json!({ "windows": ["w1"] });
+    answer(&mut peer, "window.list", &json!({}), &windows);
+    succeeded(listed);
+    succeeded(stopped);
+    assert_eq!(session.end(), (json!("closed"), Some(0)));
+}
+
+/// A run that started later in the project names its own app in the session file. A session over the
+/// app before it is not that app's: commands call the new one themselves, a second session is
+/// refused while the file is taken, and closing ends the one that has it.
+#[test]
+fn a_session_over_the_app_of_an_earlier_run_takes_no_call_for_a_later_one() {
+    let project = Project::new();
+    let (session, mut earlier) = project.session();
+    let later = app();
+    project.names(&later);
+
+    let listed = project.drive(&["window", "list"]);
+    let mut peer = Peer::serving(&later, METHODS);
+    let windows = json!({ "windows": ["w1"] });
+    answer(&mut peer, "window.list", &json!({}), &windows);
+    succeeded(listed);
+    assert!(!earlier.has_more(), "nothing reached the earlier app");
+    let held = project.ended(&STOPPED);
+    assert_eq!(held.status.code(), Some(2), "no session would keep it");
+    let second = project.ended(&["session", "start"]);
+    let said = String::from_utf8_lossy(&second.stderr);
+    assert!(said.contains("runs already"), "{said}");
+
+    succeeded(project.drive(&["session", "stop"]));
+    assert!(earlier.is_gone());
+    assert_eq!(session.end(), (json!("closed"), Some(0)));
+}
+
+/// A command that comes while a session starts goes through it, not past it to the app.
+#[test]
+fn a_command_waits_for_the_session_that_is_starting() {
+    let project = Project::new();
+    let starting = project.drive(&["--json", "session", "start"]);
+    let began = Instant::now();
+    while !File::open(project.lock())
+        .is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock)))
+    {
+        assert!(began.elapsed() < WAIT, "the session never took the lock");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let stopped = project.drive(&STOPPED);
+    // The app is greeted only now.
+    std::thread::sleep(Duration::from_millis(300));
+    let (_session, mut peer) = project.begun(starting);
+    let rate = json!({ "window": "w1", "request": { "rate": 0.0 } });
+    let clock = json!({ "now_ms": 5, "rate": 0.0 });
+    answer(&mut peer, "clock.set", &rate, &clock);
+    succeeded(stopped);
+}
+
+/// An app hears that a driver left a moment after it did, and refuses the next one until then.
+#[test]
+fn a_session_asks_again_for_a_seat_the_last_driver_is_leaving() {
+    let project = Project::new();
+    let starting = project.drive(&["--json", "session", "start"]);
+    Peer::refusing(&project.app, "not_driver");
+    let (_session, _peer) = project.begun(starting);
+}
+
+/// What a session refuses at its hello is told as it says it: a session of another version of the
+/// command, which no second try would reach.
+#[test]
+fn a_session_of_another_version_is_named_as_that() {
+    let project = Project::new();
+    let lock = File::create(project.lock()).expect("the lock");
+    lock.lock().expect("locked");
+    let other = app();
+    let named = json!({
+        "app": endpoint(&project.app),
+        "session": { "endpoint": endpoint(&other), "token": TOKEN, "pid": 1 },
+    });
+    std::fs::write(project.file(), named.to_string()).expect("the session's file");
+    let listed = project.drive(&["--json", "window", "list"]);
+    Peer::refusing(&other, "version");
+    let output = listed.wait_with_output().expect("it ends");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains(r#""code":"version""#), "{said}");
+}
+
+/// Ctrl-C ends a session at once, in the middle of a call too, and removes its file. A call that
+/// waited for its turn is answered as one that was not made, and is not made when the turn would
+/// have come.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_drive_session_makes_no_call_that_waited() {
+    let project = Project::new();
+    let (session, mut peer) = project.session();
+    let wait = project.drive(&WAIT_FOR_SAVED);
+    let (id, _, _) = peer.request();
+    let mut waiting = greeted(&project);
+    let call = json!({ "id": 1, "method": "clock.set", "params": {
+        "window": "w1", "request": { "rate": 0.0 },
+    } });
+    writeln!(waiting, "{call}").expect("the call is sent");
+    std::thread::sleep(Duration::from_millis(100));
+
+    let pid = rustix::process::Pid::from_child(&session.process);
+    rustix::process::kill_process(pid, rustix::process::Signal::INT).expect("signalled");
+    let told = read_line(&waiting);
+    assert_eq!(told["error"]["code"], "shutting_down", "{told}");
+    assert!(told["error"]["effect"].is_null(), "it did not run: {told}");
+    // The call under way still has its moment to be answered.
+    peer.answer(&id, &satisfied());
+    succeeded(wait);
+    assert_eq!(session.end(), (json!("interrupted"), Some(0)));
+    assert!(peer.is_gone(), "the call that waited never reached the app");
+    assert!(!project.file().exists());
+}
+
+/// A session interrupted in a call that goes on does not wait for it, and its command is told.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_drive_session_does_not_wait_for_a_call_that_goes_on() {
+    let project = Project::new();
+    let (session, mut peer) = project.session();
+    let wait = project.drive(&WAIT_FOR_SAVED);
     peer.request();
     let pid = rustix::process::Pid::from_child(&session.process);
     let asked = Instant::now();
     rustix::process::kill_process(pid, rustix::process::Signal::INT).expect("signalled");
     assert_eq!(session.end(), (json!("interrupted"), Some(0)));
     assert!(asked.elapsed() < WAIT / 2, "it did not wait for the call");
-    assert!(!project.file().exists());
     let output = wait.wait_with_output().expect("the command ends");
     assert_eq!(output.status.code(), Some(1));
 }

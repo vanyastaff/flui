@@ -42,7 +42,7 @@ use std::io::{self, Write as _};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flui_driver::Driver;
 use flui_protocol::events::Event;
@@ -100,6 +100,10 @@ impl From<Endpoint> for flui_driver::Endpoint {
 
 /// How long a command waits for the app to accept it: it may still be building.
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a command that drives asks again for a seat that is taken. An app hears that a driver
+/// left at a later turn of that connection, so the command before this one may still hold it.
+const SEAT_WAIT: Duration = Duration::from_millis(500);
 
 /// The app `session`, or discovery, names, watched beside the client that drives it.
 ///
@@ -181,7 +185,8 @@ impl Credentials {
     }
 
     /// A driver over the app these reach, once it accepts one within `wait`: in the one seat that
-    /// drives it, or beside it for an observer.
+    /// drives it, or beside it for an observer. A seat that is taken is asked for again for
+    /// [`SEAT_WAIT`].
     pub(crate) fn connect(
         &self,
         role: ClientRole,
@@ -189,9 +194,16 @@ impl Credentials {
     ) -> Result<Driver, flui_driver::Error> {
         let endpoint = self.endpoint.clone().into();
         if role == ClientRole::Observer {
-            Driver::observe(&endpoint, &self.token, wait)
-        } else {
-            Driver::attach(&endpoint, &self.token, wait)
+            return Driver::observe(&endpoint, &self.token, wait);
+        }
+        let asked = Instant::now();
+        loop {
+            match Driver::attach(&endpoint, &self.token, wait) {
+                Err(flui_driver::Error::NotDriver { .. }) if asked.elapsed() < SEAT_WAIT => {
+                    std::thread::sleep(SEAT_WAIT / 10);
+                }
+                attached => return attached,
+            }
         }
     }
 
@@ -730,9 +742,9 @@ impl Drop for StagedFile<'_> {
     }
 }
 
-/// Writes `credentials` to `path` for the current user alone, staging in a
+/// Writes `content` to `path` for the current user alone, staging in a
 /// freshly created private sibling file and replacing `path` in one step.
-fn write_private(path: &Path, credentials: &Credentials) -> io::Result<()> {
+fn write_private(path: &Path, content: &impl serde::Serialize) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -744,7 +756,7 @@ fn write_private(path: &Path, credentials: &Credentials) -> io::Result<()> {
         .and_then(|name| name.to_str())
         .unwrap_or("agent-session.json");
     let temp = parent.join(format!(".{stem}.{nonce}.tmp"));
-    let payload = serde_json::to_vec_pretty(credentials).map_err(io::Error::other)?;
+    let payload = serde_json::to_vec_pretty(content).map_err(io::Error::other)?;
     let file = open_new_private_file(&temp)?;
     // Declared before `file` is rebound into `mut file` below so `file` closes before `Drop`
     // unlinks `temp` on any early return or unwind.

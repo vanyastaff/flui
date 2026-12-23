@@ -292,7 +292,7 @@ fn a_recorded_span_is_a_records_line_the_trend_reads() {
     use std::os::unix::net::UnixListener;
     use std::process::{Command, Stdio};
 
-    use super::cli_record::{Peer, TOKEN};
+    use super::peer::{Peer, TOKEN};
 
     let dir = TempDir::new().expect("temp dir");
     let listener = UnixListener::bind(dir.path().join("agent.sock")).expect("bind");
@@ -403,7 +403,7 @@ fn perf_views(args: &[&str], asked: u32, views: &Value) -> std::process::Output 
     use std::os::unix::net::UnixListener;
     use std::process::{Command, Stdio};
 
-    use super::cli_record::{Peer, TOKEN};
+    use super::peer::{Peer, TOKEN};
 
     let dir = TempDir::new().expect("temp dir");
     let listener = UnixListener::bind(dir.path().join("agent.sock")).expect("bind");
@@ -505,7 +505,7 @@ fn record_command(dir: &Path, records: &Path) -> std::process::Command {
     command
         .current_dir(dir)
         .env("FLUI_AGENT_ENDPOINT", dir.join("agent.sock"))
-        .env("FLUI_AGENT_TOKEN", super::cli_record::TOKEN)
+        .env("FLUI_AGENT_TOKEN", super::peer::TOKEN)
         .args(["perf", "record", "--scenario", "app_start"])
         .arg(records)
         .stdin(Stdio::piped())
@@ -521,7 +521,7 @@ fn record_command(dir: &Path, records: &Path) -> std::process::Command {
 fn a_refusal_at_each_request_fails_the_recorder_with_its_reason() {
     use std::os::unix::net::UnixListener;
 
-    use super::cli_record::Peer;
+    use super::peer::Peer;
 
     let report = json!({
         "frames": 90,
@@ -601,7 +601,7 @@ fn a_refusal_at_each_request_fails_the_recorder_with_its_reason() {
 fn the_recorder_refuses_what_it_cannot_measure_or_keep() {
     use std::os::unix::net::UnixListener;
 
-    use super::cli_record::Peer;
+    use super::peer::Peer;
 
     let dir = TempDir::new().expect("temp dir");
     let records = dir.path().join("frame-times.jsonl");

@@ -2,59 +2,65 @@
 //! a `flui drive` command leaves in a window (a clock's rate, a span, a key held down) is there for
 //! the next command.
 //!
-//! The session serves an endpoint of its own ([`super::serving`]) and names it in [`FILE`], beside
-//! the app's session file. A command that finds the file makes its call through that endpoint, and
-//! the session makes it over its connection, one call at a time, in the order they came.
+//! The session serves an endpoint of its own ([`super::serving`]) and names it in a file beside the
+//! app's session file: `flui-agent.drive.json` for `flui-agent.json`. A command that finds a session
+//! over its app makes its call through that endpoint, and the session makes it over its
+//! connection, one call at a time, in the order they came.
 //!
-//! Whoever holds the lock on [`LOCK`] is the one writer and remover of the file. A session holds it
-//! for as long as it lives, and the operating system lets it go with the process, so a command that
-//! gets the lock knows that the session which wrote the file is dead ([`find`]).
+//! A session holds the lock on `flui-agent.drive.lock` from before it connects until its file is
+//! gone, and the operating system lets it go with the process. So whoever finds the lock held knows
+//! that a session lives, or starts, or ends ([`find`]), and a file beside a free lock is one that a
+//! killed session left: nobody reads it, and the next session removes it.
 
+use std::collections::VecDeque;
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use flui_driver::Driver;
+use flui_driver::{Driver, Error};
+use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::method::{self, Hold, Method as _, MethodRow, SessionClose};
 use flui_protocol::session::{ClientRole, Closed, Epoch, HelloReply};
 use serde_json::Value;
 
 use super::serving::{
-    Answer, Answering, Answers, Awaited, Call, GREETING_WAIT, MAX_CLIENTS, Served, Taken, busy,
-    handed_on, refused,
+    Answer, Answering, Answers, Awaited, Call, GREETING_WAIT, Served, Taken, busy, handed_on,
+    refused,
 };
 use super::{Credentials, Endpoint, launch_token, write_private};
 use crate::error::{CliError, CliResult, ResultExt as _};
 
-/// The file that names a session's endpoint, beside the app's session file.
-const FILE: &str = "flui-drive.json";
-
-/// The file a session holds a lock on for as long as it lives. It is left behind.
-const LOCK: &str = "flui-drive.lock";
-
-/// How long a session waits for the lock: one that is ending, or a command that looks whether the
-/// last session lives, holds it for a moment.
+/// How long a session waits for the lock: one that is ending holds it for a moment, and so does a
+/// command that looks whether a session lives.
 const LOCK_WAIT: Duration = Duration::from_secs(1);
+
+/// How long a command waits for a session that starts to name itself, or for one that ends to be
+/// gone.
+const NAMED_WAIT: Duration = Duration::from_secs(2);
 
 /// How long a command waits for a session to accept it. One that lives accepts at its next turn.
 const ACCEPT_WAIT: Duration = Duration::from_secs(2);
 
-/// How long a command waits for the answer to its call: for the calls before it, and its own. The
-/// session bounds each by the app's own answer, and one that goes ends the wait.
+/// How long a command waits for the answer to its call past what the call itself holds: for the
+/// calls before it. The session bounds each by the app's own answer, and one that goes ends the
+/// wait.
 const TURN_WAIT: Duration = Duration::from_hours(24);
 
-/// How often a session with no call to make looks whether its app went, or whether to stop.
+/// How often what waits looks again: a session with no call to make, whether its app went or it is to
+/// stop; a command, whether the session that starts named itself.
 const LOOK: Duration = Duration::from_millis(50);
 
 /// Where a session over the app `session`, or discovery, names keeps its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Place {
     file: PathBuf,
+    /// Left behind: a lock file that is removed would be locked by one and made anew by another.
     lock: PathBuf,
 }
 
@@ -63,8 +69,8 @@ impl Place {
     fn of(session: Option<&Path>) -> Option<Self> {
         let beside = Credentials::file(session)?;
         Some(Self {
-            file: beside.with_file_name(FILE),
-            lock: beside.with_file_name(LOCK),
+            file: beside.with_extension("drive.json"),
+            lock: beside.with_extension("drive.lock"),
         })
     }
 
@@ -82,64 +88,107 @@ impl Place {
         }
     }
 
-    /// Removes the file of a session, whose lock `_held` is.
-    fn remove(&self, _held: &File) -> io::Result<()> {
-        match fs::remove_file(&self.file) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
+    /// Whether a session holds the lock. Commands share it among themselves, so none is taken for a
+    /// session by another.
+    fn is_held(&self) -> io::Result<bool> {
+        let lock = match File::open(&self.lock) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            lock => lock?,
+        };
+        match lock.try_lock_shared() {
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    }
+
+    /// What the session that holds the lock wrote; `None` before it did, and once it is ending.
+    fn read(&self) -> io::Result<Option<Named>> {
+        match fs::read(&self.file) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
         }
     }
 }
 
+/// What a session's file says.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct Named {
+    /// Where its app is reached. A newer `flui run` in the project writes its own app into the
+    /// session file beside this one, and the session goes on with the app it began with.
+    app: Endpoint,
+    /// Where it is reached itself.
+    session: Credentials,
+}
+
 /// A session that lives, as a command reaches it.
 #[derive(Debug)]
-pub(crate) struct Live(Credentials);
+pub(crate) struct Live {
+    credentials: Credentials,
+    drives_the_app: bool,
+}
 
-/// The session over the app `session`, or discovery, names, when one lives. The file of one that
-/// died is removed.
+/// The session that keeps its file beside the session file `session`, or discovery, names, when one
+/// lives.
 ///
 /// # Errors
 ///
-/// The files beside the app's session file could not be read, or locked.
-pub(crate) fn find(session: Option<&Path>) -> CliResult<Option<Live>> {
+/// `busy` when one is starting or ending and is still at it after [`NAMED_WAIT`], and `platform`
+/// when its files could not be read.
+pub(crate) fn find(session: Option<&Path>) -> Result<Option<Live>, Box<ErrorObject>> {
     let Some(place) = Place::of(session) else {
         return Ok(None);
     };
-    if !place.file.exists() {
-        return Ok(None);
+    let failed = |error: &dyn std::fmt::Display| {
+        refused(
+            ErrorCode::Platform,
+            format!(
+                "could not look whether a drive session lives, by {}: {error}",
+                place.lock.display()
+            ),
+        )
+    };
+    let until = Instant::now() + NAMED_WAIT;
+    while place.is_held().map_err(|error| failed(&error))? {
+        if let Some(named) = place.read().map_err(|error| failed(&error))? {
+            let app = Credentials::find(session);
+            return Ok(Some(Live {
+                credentials: named.session,
+                drives_the_app: app.is_ok_and(|app| app.endpoint == named.app),
+            }));
+        }
+        if Instant::now() >= until {
+            return Err(busy("the drive session is starting or ending"));
+        }
+        thread::sleep(LOOK);
     }
-    let held = place
-        .try_lock()
-        .context("could not look whether a drive session lives")?;
-    if let Some(held) = held {
-        place
-            .remove(&held)
-            .context("could not remove the file of a drive session that ended")?;
-        return Ok(None);
-    }
-    match fs::read(&place.file) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(|credentials| Some(Live(credentials)))
-            .with_context(|| format!("{} is not a drive session", place.file.display())),
-        // It ended since.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).context("could not read the drive session"),
-    }
+    Ok(None)
 }
 
 impl Live {
+    /// Whether it drives the app the session file names now, and not one a run before it started.
+    pub(crate) const fn drives_the_app(&self) -> bool {
+        self.drives_the_app
+    }
+
     /// A driver whose calls the session makes, in `role`.
     ///
     /// # Errors
     ///
-    /// `busy` when the session does not accept it: it is starting, or ending.
+    /// `busy` when the session does not accept it: it is ending, or full. What it refuses, such as
+    /// a protocol it does not speak, is answered as it refused it.
     pub(crate) fn connect(&self, role: ClientRole) -> Result<Driver, Box<ErrorObject>> {
-        let mut driver = self.0.connect(role, ACCEPT_WAIT).map_err(|error| {
-            busy(&format!(
-                "the drive session is starting, ending or full: {error}"
-            ))
-        })?;
-        driver.set_timeout(TURN_WAIT);
+        let mut driver =
+            self.credentials
+                .connect(role, ACCEPT_WAIT)
+                .map_err(|error| match error {
+                    Error::Io(_) | Error::Protocol { .. } => {
+                        busy(&format!("the drive session is ending, or full: {error}"))
+                    }
+                    refused => Box::new(refused.to_wire()),
+                })?;
+        driver.set_reply_budget(TURN_WAIT);
         Ok(driver)
     }
 }
@@ -170,6 +219,8 @@ pub(crate) enum Ended {
     Interrupted,
     /// The app went, as this says, and with it what the session held.
     AppWent(String),
+    /// Its own endpoint failed, so no command reached it any more.
+    Failed,
 }
 
 /// A session, from its start to its end.
@@ -177,31 +228,34 @@ pub(crate) struct Session {
     app: Option<String>,
     ends: Receiver<End>,
     calls: thread::JoinHandle<()>,
-    // Before the file: until the lock goes, nobody else begins a session.
+    // Before the claim: until the lock goes, nobody else begins a session.
     served: Served,
-    file: Named,
+    claim: Claim,
 }
 
 /// The session's file and the lock that makes it the session's. Dropping it removes the file and
 /// lets the lock go.
-struct Named {
+struct Claim {
     place: Place,
-    lock: File,
+    _lock: File,
 }
 
-impl Named {
-    fn remove(&self) {
-        if let Err(error) = self.place.remove(&self.lock) {
-            crate::ui::debug(format!(
-                "could not remove the drive session's file: {error}"
-            ));
+impl Claim {
+    fn remove_file(&self) {
+        match fs::remove_file(&self.place.file) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                crate::ui::debug(format!(
+                    "could not remove the drive session's file: {error}"
+                ));
+            }
+            _ => {}
         }
     }
 }
 
-impl Drop for Named {
+impl Drop for Claim {
     fn drop(&mut self) {
-        self.remove();
+        self.remove_file();
     }
 }
 
@@ -211,8 +265,8 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// No file names the app; another session drives it; `connect` failed; or the session's own
-    /// endpoint or file could not be made.
+    /// No file names the app; another session keeps its file there; `connect` failed; or the
+    /// session's own endpoint or file could not be made.
     pub(crate) fn start(
         session: Option<&Path>,
         connect: impl FnOnce(&Credentials) -> CliResult<Driver>,
@@ -226,44 +280,51 @@ impl Session {
                         .into(),
             });
         };
-        let file = Named {
-            lock: locked(&place)?,
+        let claim = Claim {
+            _lock: locked(&place)?,
             place,
         };
-        file.remove();
+        // What a session that was killed left.
+        claim.remove_file();
         let driver = connect(&app)?;
-        let app = driver.app().map(|app| app.name.clone());
+        let name = driver.app().map(|app| app.name.clone());
         let mut hello = driver.hello().clone();
         let mut capabilities = driver.capabilities();
         capabilities.methods.push(SessionClose::NAME.to_owned());
         hello.capabilities = Some(capabilities);
-        let (asks, asked) = mpsc::sync_channel(MAX_CLIENTS);
+        let queue = Arc::new(Queue::default());
         let (ended, ends) = mpsc::channel();
         let calls = thread::Builder::new()
             .name("flui-drive-calls".into())
-            .spawn(move || make_calls(driver, &asked, &ended))
+            .spawn({
+                let queue = Arc::clone(&queue);
+                move || make_calls(driver, &queue, &ended)
+            })
             .context("could not start the drive session's thread")?;
         let token = launch_token()?;
         let served = Served::start(
             "drive",
             token.clone(),
             GREETING_WAIT,
-            Turnstile { hello, asks },
+            Turnstile { hello, queue },
         )?;
-        let own = Credentials {
-            endpoint: Endpoint::Local(served.address().to_owned()),
-            token,
-            pid: std::process::id(),
-            run: None,
+        let named = Named {
+            app: app.endpoint,
+            session: Credentials {
+                endpoint: Endpoint::Local(served.address().to_owned()),
+                token,
+                pid: std::process::id(),
+                run: None,
+            },
         };
-        write_private(&file.place.file, &own)
+        write_private(&claim.place.file, &named)
             .context("could not write the drive session's file")?;
         Ok(Self {
-            app,
+            app: name,
             ends,
             calls,
             served,
-            file,
+            claim,
         })
     }
 
@@ -272,38 +333,39 @@ impl Session {
         self.app.as_deref()
     }
 
-    /// Serves until a command closes the session, the app goes, or `stop` is set.
+    /// Serves until a command closes the session, the app goes, or `stop` is set. A call that waits
+    /// for its turn then is not made, and its command is told so.
     pub(crate) fn run(self, stop: &AtomicBool) -> Ended {
         let Self {
             ends,
             calls,
             served,
-            file,
+            claim,
             ..
         } = self;
-        let end = loop {
+        let ended = loop {
             if stop.load(Ordering::SeqCst) {
-                break None;
+                break Ended::Interrupted;
             }
             match ends.recv_timeout(LOOK) {
-                Ok(end) => break Some(end),
+                Ok(End::AppWent(why)) => break Ended::AppWent(why),
+                Ok(End::Closed { asked, closed }) => {
+                    // A command that reads the answer to its `session.close` finds no session after
+                    // it.
+                    claim.remove_file();
+                    asked.with(Answer::of(&closed));
+                    break Ended::Closed;
+                }
+                Err(RecvTimeoutError::Timeout) if served.has_failed() => break Ended::Failed,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => match calls.join() {
-                    Ok(()) => break None,
+                    // It makes calls for as long as the endpoint is there to ask for them.
+                    Ok(()) => break Ended::Failed,
                     Err(payload) => std::panic::resume_unwind(payload),
                 },
             }
         };
-        // A command that reads the answer to its `session.close` finds no session after it.
-        file.remove();
-        let ended = match end {
-            None => Ended::Interrupted,
-            Some(End::AppWent(why)) => Ended::AppWent(why),
-            Some(End::Closed { asked, closed }) => {
-                asked.with(Answer::of(&closed));
-                Ended::Closed
-            }
-        };
+        claim.remove_file();
         drop(served);
         ended
     }
@@ -315,15 +377,15 @@ fn locked(place: &Place) -> CliResult<File> {
     loop {
         let lock = place
             .try_lock()
-            .context("could not lock the drive session's file")?;
+            .with_context(|| format!("could not lock {}", place.lock.display()))?;
         if let Some(lock) = lock {
             return Ok(lock);
         }
         if Instant::now() >= until {
-            return Err(CliError::Refused(
-                "a drive session of this app runs already: `flui drive session close` ends it"
-                    .into(),
-            ));
+            return Err(CliError::Refused(format!(
+                "a drive session runs already, and keeps {}: `flui drive session stop` ends it",
+                place.file.display()
+            )));
         }
         thread::sleep(LOOK);
     }
@@ -337,6 +399,35 @@ struct Asked {
     answer: Answering,
 }
 
+/// The calls that wait for their turn, in the order they came. The endpoint adds to them, and the
+/// thread that holds the driver takes them.
+#[derive(Debug, Default)]
+struct Queue {
+    asked: CrossThreadMutex<VecDeque<Asked>>,
+    came: CrossThreadCondvar,
+}
+
+impl Queue {
+    /// Adds a call, and lets go of those whose clients went: a client waits for one call at a time, so
+    /// no more wait than the endpoint has clients.
+    fn add(&self, call: Asked) {
+        let mut asked = self.asked.lock();
+        asked.retain(|asked| asked.answer.is_awaited());
+        asked.push_back(call);
+        drop(asked);
+        self.came.notify_all();
+    }
+
+    /// The call whose turn it is, waited for as long as [`LOOK`].
+    fn next(&self) -> Option<Asked> {
+        let mut asked = self.asked.lock();
+        let _ =
+            self.came
+                .wait_while_until(&mut asked, |asked| asked.is_empty(), Instant::now() + LOOK);
+        asked.pop_front()
+    }
+}
+
 /// What ended the calls.
 #[derive(Debug)]
 enum End {
@@ -344,14 +435,20 @@ enum End {
     AppWent(String),
 }
 
-/// Makes each call of `asked` over `driver`, one after another, until one closes the session or
-/// the app goes. A call whose client went before its turn is not made.
-fn make_calls(mut driver: Driver, asked: &Receiver<Asked>, ended: &Sender<End>) {
-    loop {
-        match asked.recv_timeout(LOOK) {
-            Ok(Asked { answer, .. }) if !answer.is_awaited() => {}
-            Ok(Asked { row, answer, .. }) if row.name == SessionClose::NAME => {
-                // What the session held is let go before anybody is told.
+/// Makes each call of `queue` over `driver`, one after another, until one closes the session, the
+/// app goes, or the endpoint that asks for them does. A call nobody waits for at its turn is not
+/// made.
+fn make_calls(mut driver: Driver, queue: &Arc<Queue>, ended: &Sender<End>) {
+    // The endpoint holds the queue's other end.
+    while Arc::strong_count(queue) > 1 {
+        if let Some(Asked {
+            row,
+            params,
+            answer,
+        }) = queue.next()
+            && answer.begin()
+        {
+            if row.name == SessionClose::NAME {
                 let closed = driver.close();
                 let _ = ended.send(End::Closed {
                     asked: answer,
@@ -359,21 +456,13 @@ fn make_calls(mut driver: Driver, asked: &Receiver<Asked>, ended: &Sender<End>) 
                 });
                 return;
             }
-            Ok(Asked {
-                row,
-                params,
-                answer,
-            }) => {
-                answer.with(match driver.call_with_payload(row.name, params) {
-                    Ok((result, payload)) => Answer {
-                        result: Ok(result),
-                        payload,
-                    },
-                    Err(error) => error.to_wire().into(),
-                });
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+            answer.with(match driver.call_with_payload(row.name, params) {
+                Ok((result, payload)) => Answer {
+                    result: Ok(result),
+                    payload,
+                },
+                Err(error) => error.to_wire().into(),
+            });
         }
         if let Some(why) = driver.ended() {
             let _ = ended.send(End::AppWent(why.to_string()));
@@ -386,7 +475,7 @@ fn make_calls(mut driver: Driver, asked: &Receiver<Asked>, ended: &Sender<End>) 
 struct Turnstile {
     /// The app's hello, with what the session's driver adds.
     hello: HelloReply,
-    asks: SyncSender<Asked>,
+    queue: Arc<Queue>,
 }
 
 impl Answers for Turnstile {
@@ -443,20 +532,41 @@ impl Turnstile {
         if let Some(why) = unread(row) {
             return Err(refused(ErrorCode::NotSupported, why));
         }
-        let (answer, awaited) = handed_on("the drive session ended before the call was made");
-        let asked = Asked {
+        let (answer, awaited) = handed_on("the drive session ended before it answered this call");
+        self.queue.add(Asked {
             row,
             params,
             answer,
-        };
-        self.asks.try_send(asked).map_err(|error| match error {
-            TrySendError::Full(_) => {
-                busy("the drive session has as many calls waiting as it takes")
-            }
-            TrySendError::Disconnected(_) => {
-                refused(ErrorCode::ShuttingDown, "the drive session is ending")
-            }
-        })?;
+        });
         Ok(awaited)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A command that is stopped while another's long wait goes on leaves nothing behind, however
+    /// many do: a queue that kept them would grow for as long as the wait lasts.
+    #[test]
+    fn a_call_whose_client_went_leaves_the_queue() {
+        let queue = Queue::default();
+        let row = method::find(SessionClose::NAME).expect("a method of the table");
+        let ask = || {
+            let (answer, awaited) = handed_on("ended");
+            queue.add(Asked {
+                row,
+                params: Value::Null,
+                answer,
+            });
+            awaited
+        };
+        let stays = ask();
+        for _ in 0..100 {
+            drop(ask());
+        }
+        let last = ask();
+        assert_eq!(queue.asked.lock().len(), 2);
+        drop((stays, last));
     }
 }

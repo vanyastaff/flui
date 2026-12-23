@@ -1,5 +1,5 @@
 //! What an endpoint this command serves still owes one client: the relay's
-//! ([`super::browser::relay`]) and the run endpoint's ([`super::supervisor`]).
+//! ([`super::browser::relay`]) and that of what [`super::serving`] answers.
 
 use std::io;
 use std::time::{Duration, Instant};
