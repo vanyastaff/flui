@@ -89,6 +89,8 @@ define_class!(
         fn window_will_miniaturize(&self, _notification: &NSNotification) {
             Self::notice(self, "windowWillMiniaturize:", |window| {
                 window.record_normal();
+                // A window in the Dock owes no attention.
+                window.attention.borrow_mut().put_away(window.id);
                 window.handle_transition_started();
                 // A window in the Dock holds no pointer, and its snapshot
                 // says so.
@@ -419,7 +421,7 @@ impl MacOSWindow {
     /// Handle focus gained event
     fn handle_focus_gained(&self) {
         // The application came forward: an `Activate` owes no attention.
-        self.state.borrow_mut().attention.settle();
+        self.attention.borrow_mut().settle();
         self.text_key_window_changed();
         self.publish_state();
         // Key-window status is what VoiceOver treats as view focus; the
@@ -510,6 +512,8 @@ impl MacOSWindow {
         // loop does not count it among those that keep it running. The
         // delegate holds the window meanwhile.
         drop(self.registry.remove(self.id));
+        // A closed window owes no attention.
+        self.attention.borrow_mut().put_away(self.id);
         failure.contain(|| {
             self.delivery.dispatch_close();
             tracing::debug!("Window closed");

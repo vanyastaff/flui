@@ -647,9 +647,10 @@ mod cases {
     /// that handed this one no turn, it asks AppKit to bring the application
     /// forward and is refused: the window takes no keyboard, the other
     /// application keeps the front, and the Dock icon asks for the user's
-    /// attention once. A refused `Activate` asks for
-    /// none when the application comes forward within the system's answer,
-    /// or when its window closes first.
+    /// attention once. A refused `Activate` asks for none when its window
+    /// takes the keyboard before the system's answer is due (even if it loses
+    /// it again), when the application comes forward, or when its window
+    /// closes first.
     ///
     /// The grant of the request itself is not checked: a yield between two
     /// unbundled processes is not honoured (macOS 27.0: the other
@@ -699,6 +700,28 @@ mod cases {
             asked.len(),
             1,
             "a refused activation asks for attention once"
+        );
+
+        // The window took the keyboard and lost it again before the system's
+        // answer was due, and the application is behind when it is due. The
+        // key-window notices are the delegate's own, sent by hand: a real
+        // hand-over and back cannot be timed inside the wait.
+        let asked = attention_requests(|| {
+            fixture
+                .window
+                .admit_and_apply(WindowCommand::Activate)
+                .unwrap_or_else(|refusal| panic!("Activate was refused: {refusal:?}"));
+            key_window_notice(&fixture.ns_window, true);
+            key_window_notice(&fixture.ns_window, false);
+            appkit::run_for(Duration::from_millis(600));
+        });
+        assert!(
+            !fixture.app.isActive() && peer.app.isActive(),
+            "the other application kept the front"
+        );
+        assert!(
+            asked.is_empty(),
+            "a window that took the keyboard meanwhile asks for no attention: {asked:?}"
         );
 
         // Granted before the system's answer was due: the other application
@@ -756,6 +779,32 @@ mod cases {
         eprintln!("CANNOT_VERIFY: {why}");
     }
 
+    /// The window delegate's notice that the window became (`key`) or stopped
+    /// being the key window, as AppKit sends it.
+    #[expect(unsafe_code, reason = "the window delegate's key-window notices")]
+    fn key_window_notice(window: &NSWindow, key: bool) {
+        use objc2::msg_send;
+        use objc2_foundation::{NSNotification, NSString};
+
+        let delegate = window.delegate().expect("the window has its delegate");
+        let name = NSString::from_str(if key {
+            "NSWindowDidBecomeKeyNotification"
+        } else {
+            "NSWindowDidResignKeyNotification"
+        });
+        // SAFETY: FLUI's window delegate implements both methods, each taking
+        // the notification and returning nothing; the notification names no
+        // object.
+        unsafe {
+            let notice = NSNotification::notificationWithName_object(&name, None);
+            if key {
+                let () = msg_send![&*delegate, windowDidBecomeKey: &*notice];
+            } else {
+                let () = msg_send![&*delegate, windowDidResignKey: &*notice];
+            }
+        }
+    }
+
     /// `Activate` on the fixture's window, settled.
     fn activate(fixture: &mut AppKitFixture) {
         fixture
@@ -767,7 +816,7 @@ mod cases {
 
     /// The requests for the user's attention the window made while `body`
     /// ran on this thread: the `request` AppKit answered in each line
-    /// `flui.window.activation` writes (`window::apple::macos::activation`).
+    /// `flui.window.activation` writes (`window::apple::macos::attention`).
     /// AppKit answered every informational request 0 here, where a critical
     /// one got an identifier, so the value tells nothing and the count
     /// is of requests made.
