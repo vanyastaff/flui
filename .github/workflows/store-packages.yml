@@ -3,9 +3,9 @@ name: Store packages
 # The packages `flui build` makes for a store, installed with the platform's
 # own tools and started, on GitHub's hosted runners. The CLI's tests hold what
 # the build writes; this workflow holds that a device takes it. It runs weekly on
-# main, by hand, and on the branch of a pull request that asks for it with the label
-# `run:store-packages` (run-on-request.yml): one that edits this file, the scenario or the
-# code that writes a package asks once, before it merges.
+# main and by hand on a branch, once before a change to this file, the scenario or the
+# code that writes a package merges. No pull request starts it: its runs took the
+# slots every other pull request waits for.
 #
 #   app-bundle: `flui build android --release --aab` of a `flui create`
 #               counter, signed with an upload key. Google's `bundletool`

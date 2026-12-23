@@ -194,6 +194,13 @@ conversation:
   and `git reset` or `checkout` in a checkout someone else may be using discards their work.
   Builds queue through heli, so a delegated worker runs the checks of the crates it touched, in
   the foreground and one at a time, and whoever coordinates runs the workspace-wide ones once.
+- **A small fix waits for its batch.** A pull request takes the whole gate's runners whatever its
+  size, so a fix under about 50 changed lines opens none of its own. It goes into the open pull
+  request it belongs to, or becomes a GitHub issue with the label `batch` and its `area:` label:
+  the file and line, what is wrong, the fix if known. The next pull request of that area takes the
+  open ones with it and names each in its body as `Closes #N`; with no larger change under way, a
+  batch goes out once five of them wait or the oldest is a day old. Alone goes only what others
+  wait for: a red `main`, a security fix, a defect that stops another pull request.
 - **A sweep starts with one.** A workspace-wide change is carried through one crate first, with
   its features, examples, shaders and tooling and its checks green, and then repeated across
   the rest.
@@ -206,9 +213,7 @@ conversation:
   [testing](docs/testing.md) lists beside the `size` job) or that changes the steps of a job only
   main runs ("Before each push" item 14) is run on its branch with
   `gh workflow run CI --ref <branch>`. The perf scenarios run in `perf.yml` on request only, and a change
-  that moves a perf count runs `gh workflow run Perf --ref <branch>`. A session whose token may not
-  start a workflow puts the label `run:ci` or `run:perf` on the pull request instead
-  ([A run on request](docs/testing.md#a-run-on-request)): once, at the head that merges. A red
+  that moves a perf count runs `gh workflow run Perf --ref <branch>`. A red
   `main` is fixed forward within the hour or reverted.
 - No process markers (`Cycle N`, `PR #NNN review`, `Phase B`, slice labels) in code or docs.
   Archival roots are exempt (`docs/plans`). That root holds the live specs, and their task IDs

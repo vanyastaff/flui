@@ -69,8 +69,9 @@ and `doc-test`, which it ran before, and the five this record moves there: `test
 wasm32, Windows, macOS, iOS or Android on a pull request. A change that breaks one of them is
 found by main's run and fixed forward or reverted, as AGENTS.md says of a red main.
 No other workflow starts a native host for a pull request either: `nightly-platforms.yml` and
-`store-packages.yml` run on a schedule, and once on a pull request's branch when it asks with the
-label `run:nightly-platforms` or `run:store-packages` (`run-on-request.yml`).
+`store-packages.yml` run on a schedule and by hand. While they listed `paths`, their runs on pull
+requests took 10,274 of the account's 25,500 runner minutes in 13 hours (2026-12-22 to 23), more
+than the gate's own 7,978, and the gate waited for the slots they held.
 
 ### §3. A job added later
 
