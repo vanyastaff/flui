@@ -985,8 +985,9 @@ fn an_appimage_is_named_by_the_executable_before_the_compile() {
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))
             .expect("an executable tool");
     }
-    let package = format!("notes-{}.AppImage", std::env::consts::ARCH);
-    std::fs::create_dir_all(project.path().join("out").join(&package)).expect("a directory");
+    // The triple `flui build linux` names on every host.
+    let package = "notes-x86_64.AppImage";
+    std::fs::create_dir_all(project.path().join("out").join(package)).expect("a directory");
     let path = std::env::join_paths(std::iter::once(bin.path().to_path_buf()).chain(
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
     ))

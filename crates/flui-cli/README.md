@@ -899,8 +899,9 @@ navigating to a path that is no file (a deep link into the app's routes) with
 the page; a missing asset, a request that is not a navigation and any path
 outside the build directory get a 404.
 
-An unknown table is ignored, and so is an unknown key of `[app]`, `[build]`, `[signing]` and `[web]`; the other
-tables refuse a key they do not know, so a misspelt one is told. There is no global configuration file
+An unknown top-level table is ignored, and so is an unknown key of `[app]`, `[build]`, `[signing]` and
+`[web]`; the other tables refuse a key they do not know, and `[platforms]` an environment, so a
+misspelt one is told. There is no global configuration file
 and no telemetry setting, because the CLI stores nothing about you and sends
 nothing anywhere.
 

@@ -12,21 +12,29 @@ pub(crate) fn check_command_exists(command: &str) -> BuildResult<PathBuf> {
 }
 
 /// Why `program`, shown as `command`, gave no exit status but `error`: the
-/// host has not the program, which is no failure of the build, or it has and
-/// the program did not start or answer in time.
+/// host has no such program it may execute, which is no failure of the build,
+/// or it has and the program did not start or answer in time.
 pub(crate) fn not_started(
     program: impl AsRef<std::ffi::OsStr>,
     command: impl Into<String>,
     error: impl std::fmt::Display,
 ) -> BuildError {
     let program = program.as_ref().to_string_lossy();
-    check_command_exists(&program).map_or_else(std::convert::identity, |_| {
+    if which::which(&*program).is_ok() {
         BuildError::CommandFailed {
             command: command.into(),
             exit_code: -1,
             stderr: error.to_string(),
         }
-    })
+    } else {
+        // The system's own words tell a file without the permission from none.
+        BuildError::ToolNotFound {
+            install_hint: format!(
+                "Ensure {program} is installed, may be executed and is in PATH ({error})"
+            ),
+            tool: program.into_owned(),
+        }
+    }
 }
 
 /// Get environment variable with error context
@@ -444,13 +452,17 @@ mod tests {
     };
     use crate::build::error::BuildError;
 
-    /// A program the host has not is named as missing; one it has that did not
-    /// start keeps what the system said of it.
+    /// A program the host has not is named as missing, one it has that did not
+    /// start as failed, and both keep what the system said.
     #[test]
     fn a_missing_program_is_told_from_one_that_does_not_start() {
         let missing = not_started("no-such-program", "no-such-program --go", "os error 2");
         assert!(
-            matches!(&missing, BuildError::ToolNotFound { tool, .. } if tool == "no-such-program"),
+            matches!(
+                &missing,
+                BuildError::ToolNotFound { tool, install_hint }
+                    if tool == "no-such-program" && install_hint.contains("(os error 2)")
+            ),
             "{missing:?}"
         );
         let present = std::env::current_exe().expect("this test");

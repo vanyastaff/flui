@@ -486,13 +486,13 @@ struct Installed<'a>(&'a str);
 
 impl<'a> Installed<'a> {
     fn from(bundle: &Path, id: &'a str) -> Self {
-        let installed = Self(id);
         stdout_of(
             Command::new("flatpak")
                 .args(["--user", "install", "--assumeyes", "--noninteractive"])
                 .arg(bundle),
         );
-        installed
+        // An installation that failed is not this scenario's to remove.
+        Self(id)
     }
 
     /// What `flatpak info` answers to `question`.
