@@ -822,7 +822,7 @@ impl AppRuntime {
     /// The choice is the thread's, as the collection is, and nothing takes it
     /// back: every later application of the thread runs without the host's
     /// fonts too. On a thread whose services resolved before, it changes
-    /// nothing, and the faces a feed added stay.
+    /// nothing: the faces a feed added stay, and a feed still running lands.
     #[cfg(all(
         any(test, feature = "testing"),
         not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))

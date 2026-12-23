@@ -17,9 +17,10 @@
 //! host's fonts, which a desktop application loads on a thread of its own, are
 //! left out, so no frame of the test waits on that thread and no text measures
 //! by the machine it runs on. The font collection is the thread's. A later run
-//! on the thread has the faces an earlier one registered, an application that
-//! runs on it after a headless run has no host fonts either, and a headless run
-//! started after such an application keeps the host faces it loaded.
+//! on the thread has the faces an earlier one registered, and an application
+//! that runs on it after a headless run has no host fonts either. A headless
+//! run started after such an application keeps the host faces it loaded, and
+//! takes those its font thread is still loading.
 //!
 //! One run at a time per thread: the runner keeps its loop in thread-local
 //! state, as it does on a desktop.
