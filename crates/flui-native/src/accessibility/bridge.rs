@@ -359,6 +359,7 @@ impl BridgeShared {
     /// it took the first.
     #[cfg(any(
         windows,
+        target_os = "macos",
         target_os = "ios",
         target_os = "android",
         linux_host,
@@ -460,9 +461,10 @@ impl BridgeShared {
         }
     }
 
-    /// Whether the adapter's activation runs on the calling thread.
+    /// Whether the adapter's activation runs on the calling thread, which
+    /// means the adapter is inside a call and holds its own state.
     #[cfg(not(target_arch = "wasm32"))]
-    fn activating_here(&self) -> bool {
+    pub(crate) fn activating_here(&self) -> bool {
         let activations = self.activations.lock();
         !activations.is_empty() && {
             let thread = std::thread::current().id();

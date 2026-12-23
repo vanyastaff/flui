@@ -7,13 +7,19 @@
 //! Windows: it needs no edits to the backend's own view class, keeping the
 //! integration additive to the native backend.
 //!
-//! # The activation model differs from AT-SPI
+//! # The tree's start and end
 //!
 //! Like UIA, NSAccessibility has no attach/detach session: the activation
-//! handler fires the first time VoiceOver (or any client) asks for the
-//! tree, and nothing ever fires a deactivation. Once asked, semantics
-//! assembly stays enabled for the window's lifetime — the platform's shape,
-//! not an oversight.
+//! handler fires the first time any client asks for the tree, and AppKit
+//! never says the client left. What macOS does say is whether VoiceOver and
+//! Switch Control run (`NSWorkspace`'s `voiceOverEnabled` and
+//! `switchControlEnabled`, which the bridge observes by key-value
+//! observing). When neither does, the bridge ends the tree: it replaces its
+//! adapter with one no client asked yet and deactivates, so the composition
+//! root stops building semantics and the next client starts the tree again
+//! (`renewal`). A client of another kind (Accessibility Inspector, an
+//! automation tool) shows in neither: the tree it starts lasts until VoiceOver
+//! or Switch Control next stops.
 //!
 //! # View focus state
 //!
@@ -21,96 +27,171 @@
 //! window's key-status delegate path (`handle_focus_gained` /
 //! `handle_focus_lost` in `window.rs`), so VoiceOver's notion of the
 //! focused view tracks the key window — load-bearing in any multi-window
-//! application.
+//! application. A renewed adapter starts from the focus last told.
 //!
 //! # Verification scope
 //!
 //! The native exit-policy check executes adapter creation and
 //! last-window/explicit-quit teardown on macOS. Its native weak references
 //! must clear after autorelease-pool drain. `BridgeShared` tests cover retention
-//! and dispatch mechanics independently. These checks do not certify a VoiceOver
-//! client session, tree announcements, or action delivery end to end.
+//! and dispatch mechanics independently, and `renewal`'s the end of a tree.
+//! These checks do not certify a VoiceOver client session, tree
+//! announcements, or action delivery end to end.
 
 #![expect(
     unsafe_code,
     reason = "calls the operating system directly, which has no safe wrapper"
 )]
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::time::Duration;
 
 use accesskit::TreeUpdate;
 use accesskit_macos::SubclassingAdapter;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send};
+use objc2_app_kit::NSWorkspace;
+use objc2_foundation::{
+    NSKeyValueObservingOptions, NSObject, NSObjectNSKeyValueObserverRegistration, NSObjectProtocol,
+    NSString, ns_string,
+};
 
+use super::renewal::{NamedListeners, Renewable, Renewal};
 use crate::accessibility::bridge::{Action, Activation, BridgeShared};
+use crate::owner::apple::NativeOwner;
+use crate::owner::apple::macos::{exec_after_on_owner, exec_async_on_owner, owner_queue};
+use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
 use flui_semantics::{
     platform::AccessibilityActionListener, platform::AccessibilityActivationListener,
     platform::PlatformAccessibility,
 };
 
+/// How long a bridge whose adapter was in use waits before it reads who
+/// listens again.
+const BUSY_RETRY: Duration = Duration::from_millis(250);
+
 /// NSAccessibility for one window.
 pub struct MacosAccessibility {
     shared: Arc<BridgeShared>,
-    /// The adapter needs `&mut` to publish, and the capability is shared
-    /// behind an `Rc`, so the mutability lives here rather than in the
-    /// trait. `Option` because the adapter's lifetime is deliberately
-    /// shorter than the capability's: `detach` (window teardown,
-    /// **before** the content view is released) or [`Drop`] takes it out,
-    /// and every later call through a still-live `Rc` clone is a guarded
-    /// no-op instead of a dereference of a dead view.
-    adapter: RefCell<Option<SubclassingAdapter>>,
+    /// The adapter, which a renewal replaces when the tree ends. The adapter
+    /// needs `&mut` to publish, and the capability is shared behind an `Rc`,
+    /// so the mutability lives here rather than in the trait. Its lifetime is
+    /// deliberately shorter than the capability's: `detach` (window teardown,
+    /// **before** the content view is released) or [`Drop`] takes it out, and
+    /// every later call through a still-live `Rc` clone is a guarded no-op
+    /// instead of a dereference of a dead view.
+    adapter: Renewable<SubclassingAdapter>,
+    /// The subclassed content view, which a renewed adapter subclasses again.
+    /// Live until `detach`, after which no adapter is made.
+    view: *mut c_void,
+    /// Whether the view is in the key window, as last told.
+    focused: Cell<bool>,
+    /// The observation of who macOS says listens, removed at `detach`.
+    listeners: RefCell<Option<ListenersObservation>>,
 }
 
 impl Drop for MacosAccessibility {
     fn drop(&mut self) {
-        let adapter = self.adapter.get_mut().take();
-        drop(adapter);
+        crate::host::WindowAccessibility::detach(self);
     }
 }
 
 impl MacosAccessibility {
-    /// Subclass `view` (a live `NSView*`) and answer VoiceOver for it.
+    /// Subclass `view` (a live `NSView*`) and answer VoiceOver for it, as
+    /// the bridge `this` will be; `main` proves the main thread.
     ///
     /// # Safety
     ///
-    /// `view` must be a valid, live `NSView` pointer, and it must outlive
-    /// the returned value — the adapter unhooks its dynamic subclass on
-    /// drop, which dereferences the view. The window constructor satisfies
-    /// both: it passes the content view it just installed, and the window's
-    /// `Drop` calls [`detach`](crate::host::WindowAccessibility::detach)
-    /// before it releases the view, and keeps the view if that detach fails;
-    /// the order the window's fields drop in plays no part. Must be called on
-    /// the main thread (AppKit affinity), which the window constructor also
-    /// is.
+    /// `view` must be a valid, live `NSView` pointer that no adapter
+    /// subclasses yet, and it must outlive the returned value's `detach`:
+    /// the adapter unhooks its dynamic subclass on drop, which dereferences
+    /// the view, and a renewal subclasses it again. The window constructor
+    /// satisfies both: it passes
+    /// the content view it just installed, and the window's `Drop` calls
+    /// [`detach`](crate::host::WindowAccessibility::detach) before it
+    /// releases the view, and keeps the view if that detach fails; the order
+    /// the window's fields drop in plays no part.
     #[must_use]
-    unsafe fn new(view: *mut std::ffi::c_void) -> Self {
+    unsafe fn new(view: *mut c_void, this: Weak<Self>, main: MainThreadMarker) -> Self {
         let shared = Arc::new(BridgeShared::new());
-        // SAFETY: forwarded contract — see this function's own `# Safety`.
-        let adapter = unsafe {
-            SubclassingAdapter::new(
-                view,
-                Activation(Arc::clone(&shared)),
-                Action(Arc::clone(&shared)),
-            )
-        };
-
+        // SAFETY: the caller hands a live view no adapter subclasses yet
+        // (`# Safety` above), and `main` proves the main thread.
+        let adapter = unsafe { unasked_adapter(view, &shared, false) };
         Self {
             shared,
-            adapter: RefCell::new(Some(adapter)),
+            adapter: Renewable::new(adapter),
+            view,
+            focused: Cell::new(false),
+            listeners: RefCell::new(Some(ListenersObservation::new(this, main))),
         }
+    }
+
+    /// Who macOS says listens may have changed: read it, and end the tree
+    /// when neither VoiceOver nor Switch Control runs. On the main thread.
+    fn listeners_changed(&self) -> Renewal {
+        let workspace = NSWorkspace::sharedWorkspace();
+        let listeners = NamedListeners {
+            voice_over: workspace.isVoiceOverEnabled(),
+            switch_control: workspace.isSwitchControlEnabled(),
+        };
+        let renewal = self.adapter.listeners_changed(&self.shared, listeners, || {
+            // SAFETY: a renewal makes an adapter only before `detach`, while
+            // the view is live (see `new`), and on the main thread.
+            unsafe { unasked_adapter(self.view, &self.shared, self.focused.get()) }
+        });
+        if renewal == Renewal::Ended {
+            tracing::debug!(
+                "neither VoiceOver nor Switch Control runs: the window's accessibility tree ended"
+            );
+        }
+        renewal
     }
 }
 
+/// An adapter over `view` that no client asked yet, for a view whose focus
+/// is `focused`.
+///
+/// # Safety
+///
+/// `view` must be a valid, live `NSView` pointer that no other adapter
+/// subclasses now, and the caller must be on the main thread.
+unsafe fn unasked_adapter(
+    view: *mut c_void,
+    shared: &Arc<BridgeShared>,
+    focused: bool,
+) -> SubclassingAdapter {
+    // SAFETY: `SubclassingAdapter::new` needs a valid, unreleased `NSView`
+    // that no adapter subclasses, on the main thread: the caller's contract
+    // (`# Safety` above).
+    let mut adapter = unsafe {
+        SubclassingAdapter::new(
+            view,
+            Activation(Arc::clone(shared)),
+            Action(Arc::clone(shared)),
+        )
+    };
+    // An adapter no client asked only records the focus.
+    if let Some(events) = adapter.update_view_focus_state(focused) {
+        events.raise();
+    }
+    adapter
+}
+
 impl crate::host::WindowAccessibility for MacosAccessibility {
-    /// Unhook and drop the adapter now, on the caller's (main) thread —
-    /// the deterministic half of teardown, called by the window's own
-    /// `Drop` **before** it releases the window (and with it the content
-    /// view the subclass dereferences on unhook). Every later call through
-    /// a still-live capability `Arc` is a no-op. Idempotent.
+    /// Unhook and drop the adapter now, on the caller's (main) thread, and
+    /// stop observing who listens. This is the deterministic half of
+    /// teardown, called by the window's own `Drop` **before** it releases
+    /// the window and with it the content view the subclass dereferences on
+    /// unhook. Every later call through a still-live capability `Rc` is a
+    /// no-op. Idempotent.
     fn detach(&self) {
-        let adapter = self.adapter.borrow_mut().take();
-        drop(adapter);
+        self.adapter.detach();
+        let listeners = self.listeners.borrow_mut().take();
+        drop(listeners);
     }
 
     /// Tell VoiceOver whether the subclassed view is in the key window.
@@ -119,12 +200,11 @@ impl crate::host::WindowAccessibility for MacosAccessibility {
     /// `windowDidResignKey:` delegate path (`handle_focus_gained` /
     /// `handle_focus_lost`), on the main thread.
     fn focus_changed(&self, focused: bool) {
-        let events = {
-            let mut adapter = self.adapter.borrow_mut();
-            adapter
-                .as_mut()
-                .and_then(|adapter| adapter.update_view_focus_state(focused))
-        };
+        self.focused.set(focused);
+        let events = self
+            .adapter
+            .with(|adapter| adapter.update_view_focus_state(focused))
+            .flatten();
         if let Some(events) = events {
             events.raise();
         }
@@ -140,11 +220,14 @@ impl crate::host::Accessibility<crate::owner::apple::macos::ContentViewRef> for 
     fn for_window(
         window: &crate::owner::apple::macos::ContentViewRef,
     ) -> Rc<dyn crate::host::WindowAccessibility> {
+        let main = MainThreadMarker::new()
+            .expect("BUG: a macOS window makes its accessibility bridge on the main thread");
+        let view = window.view.cast::<c_void>();
         // SAFETY: the window makes its part as it opens, on the main thread,
         // after installing `window.view` as its content view; the view lives
         // until the window's own teardown, which detaches the bridge (unhooking
         // the subclass) before it releases the window and then the view.
-        Rc::new(unsafe { Self::new(window.view.cast::<std::ffi::c_void>()) })
+        Rc::new_cyclic(|this| unsafe { Self::new(view, Weak::clone(this), main) })
     }
 }
 
@@ -168,12 +251,10 @@ impl PlatformAccessibility for MacosAccessibility {
         // adapter lock, because NSAccessibility notification handlers can
         // re-enter. A shut-down capability (adapter taken by teardown)
         // drops the update instead — see the `adapter` field doc.
-        let events = {
-            let mut adapter = self.adapter.borrow_mut();
-            adapter
-                .as_mut()
-                .and_then(|adapter| adapter.update_if_active(move || handed.take()))
-        };
+        let events = self
+            .adapter
+            .with(|adapter| adapter.update_if_active(move || handed.take()))
+            .flatten();
         if let Some(events) = events {
             events.raise();
         }
@@ -210,4 +291,125 @@ impl MacosAccessibility {
     /// change is spoken as an announcement.
     pub(crate) const ROUTE_CHANGE: flui_semantics::platform::RouteChangeSupport =
         flui_semantics::platform::RouteChangeSupport::Announced;
+}
+
+/// The key paths of `NSWorkspace` that say whether VoiceOver and Switch
+/// Control run.
+fn listener_key_paths() -> [&'static NSString; 2] {
+    [
+        ns_string!("voiceOverEnabled"),
+        ns_string!("switchControlEnabled"),
+    ]
+}
+
+/// A bridge, reachable from the thread key-value observing tells on and
+/// touched on the main thread only.
+type BridgeOnMain = Arc<NativeOwner<Weak<MacosAccessibility>>>;
+
+/// A bridge's key-value observation of who macOS says listens, removed when
+/// dropped.
+struct ListenersObservation {
+    observer: Retained<ListenersObserver>,
+}
+
+impl ListenersObservation {
+    /// Observe both key paths for `bridge`.
+    fn new(bridge: Weak<MacosAccessibility>, main: MainThreadMarker) -> Self {
+        let observer = ListenersObserver::new(Arc::new(NativeOwner::new(bridge, main)));
+        let workspace = NSWorkspace::sharedWorkspace();
+        for key_path in listener_key_paths() {
+            // SAFETY: `observer` is an `NSObject` that implements
+            // `observeValueForKeyPath:ofObject:change:context:`, and it is
+            // removed for both key paths before it is released (`Drop`). The
+            // context is null: the observer has no other observation.
+            unsafe {
+                workspace.addObserver_forKeyPath_options_context(
+                    &observer,
+                    key_path,
+                    NSKeyValueObservingOptions::empty(),
+                    std::ptr::null_mut(),
+                );
+            }
+        }
+        Self { observer }
+    }
+}
+
+impl Drop for ListenersObservation {
+    fn drop(&mut self) {
+        let workspace = NSWorkspace::sharedWorkspace();
+        for key_path in listener_key_paths() {
+            // SAFETY: `observer` was added for exactly these key paths in
+            // `new`, and this drop removes each once; removing an observation
+            // that was never added would raise.
+            unsafe { workspace.removeObserver_forKeyPath(&self.observer, key_path) };
+        }
+    }
+}
+
+/// Read who listens on the owner lane, where `bridge` lives, after `delay`.
+fn ask_on_owner(bridge: BridgeOnMain, delay: Option<Duration>) {
+    let turn = move || {
+        let Some(main) = MainThreadMarker::new() else {
+            return;
+        };
+        let Some(live) = bridge.get(main).upgrade() else {
+            return;
+        };
+        if live.listeners_changed() == Renewal::Busy {
+            ask_on_owner(bridge, Some(BUSY_RETRY));
+        }
+    };
+    match delay {
+        Some(delay) => exec_after_on_owner(owner_queue(), delay, turn),
+        None => exec_async_on_owner(owner_queue(), turn),
+    }
+}
+
+define_class!(
+    // SAFETY: `NSObject` has no subclassing requirements; the ivars are Rust
+    // values the class drops in its `dealloc` (`ContainedIvars`), and they are
+    // `Send + Sync`, since key-value observing tells on the thread that
+    // changed the value.
+    #[unsafe(super(NSObject))]
+    #[name = "FLUIAssistiveListenersObserver"]
+    #[ivars = ContainedIvars<BridgeOnMain>]
+    /// The key-value observer of one bridge's `NSWorkspace` key paths.
+    struct ListenersObserver;
+
+    // SAFETY: `NSObjectProtocol` has no requirements of its own.
+    unsafe impl NSObjectProtocol for ListenersObserver {}
+
+    impl ListenersObserver {
+        /// A key path changed: the bridge reads both on the owner lane, so a
+        /// change told on another thread reaches it too, and a bridge inside
+        /// a call is not renewed under it.
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn observe_value(
+            &self,
+            _key_path: Option<&NSString>,
+            _object: Option<&AnyObject>,
+            _change: Option<&AnyObject>,
+            _context: *mut c_void,
+        ) {
+            os_entry(
+                "observeValueForKeyPath:ofObject:change:context:",
+                (),
+                AfterPanic::Answer(|()| ()),
+                || {
+                    let bridge: &BridgeOnMain = self.ivars();
+                    ask_on_owner(Arc::clone(bridge), None);
+                },
+            );
+        }
+    }
+);
+
+impl ListenersObserver {
+    fn new(bridge: BridgeOnMain) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(ContainedIvars::new(bridge));
+        // SAFETY: `init` is `NSObject`'s designated initializer, sent once to
+        // the instance just allocated with its ivars set.
+        unsafe { msg_send![super(this), init] }
+    }
 }

@@ -184,6 +184,9 @@ objc2-foundation = { workspace = true, features = [
     "NSRange",
     "NSNotification",
     "NSDistributedNotificationCenter",
+    # Whether VoiceOver and Switch Control run, which `NSWorkspace` tells by
+    # key-value observing (`accessibility::apple::macos`).
+    "NSKeyValueObserving",
     "NSLocale",
     # The scroller paging behaviour (`preferences::apple::macos`).
     "NSUserDefaults",

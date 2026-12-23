@@ -153,7 +153,19 @@ mod tests {
                 }),
             ),
             #[cfg(target_os = "macos")]
-            ("NSAccessibility", &["macos"], None),
+            (
+                "NSAccessibility",
+                &["macos"],
+                Some(|shared| {
+                    use super::apple::renewal::{NamedListeners, Renewable, Renewal};
+                    let renewal = Renewable::new(NoTree).listeners_changed(
+                        shared,
+                        NamedListeners::NONE,
+                        NoTree::default,
+                    );
+                    assert_eq!(renewal, Renewal::Ended, "NSAccessibility: the renewal");
+                }),
+            ),
             #[cfg(target_os = "ios")]
             ("UIAccessibility", &["ios"], Some(deactivation)),
             (
