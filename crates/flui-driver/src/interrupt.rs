@@ -31,7 +31,7 @@ use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex};
 /// let outcome = driver.interruptible(&interrupt, |driver| {
 ///     driver.call::<flui_driver::protocol::method::WaitUntil>(WaitParams::new(window, ready))
 /// });
-/// # flui_driver::Result::Ok(())
+/// # Ok::<(), flui_driver::Error>(())
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct Interrupt {
