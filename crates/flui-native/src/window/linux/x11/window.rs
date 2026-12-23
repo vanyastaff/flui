@@ -69,17 +69,15 @@
 //! Beside its close, a window lists `_NET_WM_PING` and, where the server has
 //! the SYNC extension, `_NET_WM_SYNC_REQUEST` in `WM_PROTOCOLS`, and names its
 //! machine and process (`WM_CLIENT_MACHINE`, and `_NET_WM_PID` where a window
-//! manager's id for the process is the same, `protocols::ClientProcess`). A
+//! manager's id for the process is the same, `client_process::ClientProcess`). A
 //! ping goes back to the root, and is sent, as the event loop hears it on the
 //! owner thread: a window whose owner hangs answers nothing, and its window
 //! manager can offer to end it, as a Wayland compositor can by
 //! `xdg_wm_base.ping`. A synchronised resize is answered on the window's XSync
-//! counters (`protocols::ResizeSync`): at the turn's read when the configure
-//! asks no frame, otherwise once the handler of the frame the loop delivers
-//! after it returns. That is when the frame has been handed to the GPU, not
-//! when it is shown, which the window hears later (`presented`): a FIFO swap chain
-//! presents at a later refresh (a raster thread may still be drawing), so a
-//! window manager may draw its frame once around content of the old size.
+//! counters (`resize_sync::ResizeSync`): once the server shows the frame the loop
+//! delivers after it (`presented`), or as that frame's handler returns where
+//! nothing will tell when it is shown; at the turn's read when the configure asks
+//! no frame and none is on its way.
 //!
 //! # Close
 //!
@@ -104,6 +102,7 @@ mod manager_hints;
 mod mode_wait;
 mod platform_window;
 mod present_events;
+mod resize;
 mod surface;
 mod sync;
 mod windows;
@@ -128,7 +127,7 @@ use flui_platform::{
 };
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
-use x11rb::protocol::sync::{self as xsync, ConnectionExt as _};
+use x11rb::protocol::sync::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     self, AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask,
     InputFocus, MapState, PropMode, StackMode, UnmapNotifyEvent, Visibility,
@@ -144,7 +143,7 @@ use super::placement::{
     FrameExtents, device_extent, display_of, logical_geometry, outer_bounds, window_scale,
     x11_coordinates,
 };
-use super::protocols::{CounterWrites, ResizeSync, SyncRequest};
+use super::resize_sync::{ResizeSync, SyncRequest};
 use super::support::{SupportAtoms, WindowManagerSupport, capabilities};
 use crate::host::{ScreenBounds, WindowFacets};
 use crate::input::regions::ProjectedInputRegions;
@@ -734,76 +733,10 @@ impl X11Window {
         if resized {
             self.request_redraw();
         }
-        // A synchronised resize's configure is read: answered now if no frame
-        // is asked for, else after the frame (`deliver_frame`).
-        let asked = self.redraw.load(Ordering::Acquire);
-        let writes = self.resize_sync.borrow_mut().read(asked);
-        self.write_counters(writes);
+        self.resize_read(self.redraw.load(Ordering::Acquire));
         if published.changed || unannounced {
             self.delivery.dispatch_state_changed();
         }
-    }
-
-    /// Set the window's counters to `writes`, where it has counters, and send
-    /// them at once: the GPU driver may present on a connection of its own,
-    /// so a compositor that reads the extended counter sees a frame begin
-    /// before the frame is handed to the GPU, and end as soon as its handler
-    /// returns.
-    fn write_counters(&self, writes: CounterWrites) {
-        let Some(counters) = self.counters else {
-            return;
-        };
-        let writes = [
-            (counters.basic, writes.basic),
-            (counters.extended, writes.extended),
-        ];
-        let mut sent = false;
-        for (counter, value) in writes {
-            let Some(value) = value else {
-                continue;
-            };
-            let (hi, lo) = value.halves();
-            match self
-                .xcb()
-                .sync_set_counter(counter, xsync::Int64 { hi, lo })
-            {
-                Ok(_) => sent = true,
-                Err(error) => {
-                    tracing::debug!(%error, "cannot set an X11 window's resize counter");
-                }
-            }
-        }
-        if sent && let Err(error) = self.xcb().flush() {
-            tracing::debug!(%error, "cannot send an X11 window's resize counter");
-        }
-    }
-
-    /// Deliver the frame the window asked for, if it did and is open. A
-    /// synchronised resize waiting for it is answered after it, and the
-    /// extended counter a window manager that synchronises frames (`paced`)
-    /// reads is odd while it draws, on every exit of the handler: one that
-    /// panicked leaves neither a resize waiting nor a window the compositor
-    /// stops showing. The handler's panic goes on after.
-    fn deliver_frame(&self, paced: bool) {
-        if !self.take_redraw() || self.closed.get() {
-            return;
-        }
-        let (frame, begun) = self.resize_sync.borrow_mut().frame_begins(paced);
-        self.write_counters(begun);
-        let request = crate::owner::frame_timing::frame_request_now();
-        let request = if self.exposed.take() {
-            request.content_lost()
-        } else {
-            request
-        };
-        let mut failure = FirstPanic::new();
-        failure.contain(|| self.delivery.dispatch_frame(request));
-        let ended = self.resize_sync.borrow_mut().frame_ends(frame);
-        // A window the handler closed has nothing left to synchronise.
-        if !self.closed.get() {
-            self.write_counters(ended);
-        }
-        failure.resume();
     }
 
     /// The window manager asks, in a `WM_PROTOCOLS` message, for what the

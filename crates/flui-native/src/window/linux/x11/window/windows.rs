@@ -37,9 +37,9 @@ use crate::owner::wake_deadline::FrameCount;
 use crate::owner::window_delivery::WindowDelivery;
 use crate::owner::window_roster::WindowRoster;
 use crate::window::linux::class::AppClass;
+use crate::window::linux::x11::client_process::{ClientProcess, NameEncoding};
 use crate::window::linux::x11::hints::WM_HINTS;
 use crate::window::linux::x11::placement::device_extent;
-use crate::window::linux::x11::protocols::{ClientProcess, NameEncoding};
 use crate::window::linux::x11::support::{WindowManager, WindowManagerSupport, capabilities};
 use crate::window::plan::{FrameInset, OpenPlan};
 use crate::window::state::WindowStateCell;
@@ -637,8 +637,9 @@ impl X11Windows {
         }
     }
 
-    /// The server completed a present of a window. The first one that says when
-    /// a frame was shown tells every window that its driver's completions do.
+    /// The server completed a present of a window: a resize that waited for it
+    /// is answered. The first one that says when a frame was shown tells every
+    /// window that its driver's completions do.
     fn present_completed(&self, completed: &CompleteNotifyEvent) {
         let Some(window) = self.window_of(completed.window) else {
             return;
@@ -648,13 +649,17 @@ impl X11Windows {
         };
         match presents.completed(self.connection.xcb(), completed, window.mapped.get()) {
             Completed::Nothing => {}
-            Completed::Reported => {
-                if !self.names_presents.replace(true) {
+            Completed::Taken { present, reported } => {
+                window.present_shown(present);
+                if reported && !self.names_presents.replace(true) {
                     self.support.set(self.support.get().with_presents(true));
                     self.mark_all();
                 }
             }
-            Completed::NamesNoFrame => window.mark_stale(),
+            Completed::NamesNoFrame => {
+                window.presents_untold();
+                window.mark_stale();
+            }
         }
     }
 
@@ -800,7 +805,9 @@ impl LoopWindows for X11Windows {
     fn read_stale(&self) {
         // Read now if no window asked for it in this turn.
         let _: WindowManagerSupport = self.support();
-        self.mark_waits_over(Instant::now());
+        let now = Instant::now();
+        self.answer_overdue_resizes(now);
+        self.mark_waits_over(now);
         if !self.unread.take() {
             return;
         }
@@ -822,8 +829,11 @@ impl LoopWindows for X11Windows {
         failure.resume();
     }
 
-    fn mode_deadline(&self) -> Option<Instant> {
+    fn wait_deadline(&self) -> Option<Instant> {
         self.earliest_mode_deadline()
+            .into_iter()
+            .chain(self.earliest_resize_deadline())
+            .min()
     }
 
     fn chrome_event(&self, event: &Event) -> bool {

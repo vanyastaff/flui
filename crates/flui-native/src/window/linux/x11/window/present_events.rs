@@ -15,7 +15,7 @@ use x11rb::protocol::xproto;
 
 use crate::owner::frame_timing::{PresentationReports, rebased};
 use crate::owner::linux::monotonic;
-use crate::window::linux::x11::presented::{Answer, Completion, PresentsInFlight};
+use crate::window::linux::x11::presented::{Answer, Completion, PresentCount, PresentsInFlight};
 
 /// The Present version a connection asks for: 1.0, whose completions carry
 /// everything read here.
@@ -102,14 +102,20 @@ impl PresentEvents {
         };
         let answer = self.in_flight.lock().completed(completion, now);
         match answer {
-            // The server takes the presents of a window that is not on the
-            // screen too, and copies them nowhere.
-            Answer::Frame(shown) if mapped => {
-                self.reports
-                    .report(FramePresented::new(shown.frame, rebased(now, shown.at)));
-                Completed::Reported
+            Answer::Taken { present, frame } => {
+                // The server takes the presents of a window that is not on
+                // the screen too, and copies them nowhere.
+                let shown = frame.filter(|_| mapped);
+                if let Some(shown) = shown {
+                    self.reports
+                        .report(FramePresented::new(shown.frame, rebased(now, shown.at)));
+                }
+                Completed::Taken {
+                    present,
+                    reported: shown.is_some(),
+                }
             }
-            Answer::Frame(_) | Answer::NoFrame => Completed::Nothing,
+            Answer::Nothing => Completed::Nothing,
             Answer::Foreign => {
                 // Every present of such a driver would wake the loop for
                 // nothing.
@@ -126,15 +132,26 @@ impl PresentEvents {
     pub(super) fn may_name_frames(&self) -> bool {
         self.in_flight.lock().may_name_frames()
     }
+
+    /// The newest present the server has not completed, where it will tell when
+    /// it does.
+    pub(super) fn on_its_way(&self) -> Option<PresentCount> {
+        self.in_flight.lock().on_its_way()
+    }
 }
 
 /// What came of a completion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Completed {
-    /// Nothing: it put no frame of the window on the screen.
+    /// Nothing: it is of no present the window holds.
     Nothing,
-    /// The window's next frame request says when its frame was shown.
-    Reported,
+    /// The window holds `present`.
+    Taken {
+        present: PresentCount,
+        /// It put a frame on the screen, and the window's next frame request
+        /// says when.
+        reported: bool,
+    },
     /// The driver's completions name no frame of the window, which hears no
     /// more of them.
     NamesNoFrame,
