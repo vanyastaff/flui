@@ -1891,8 +1891,8 @@ impl MacOSWindow {
             attention::request(&app, cooperative(version));
             // Owed before any code the window does not own runs below.
             let ticket = self.attention.borrow_mut().owe(self.id);
-            if let (Some(ticket), Some(redraw)) = (ticket, self.redraw.get()) {
-                attention::ask_when_due(Arc::clone(&redraw.window), ticket);
+            if let Some(ticket) = ticket {
+                attention::ask_when_due(&self.attention, self.main, ticket);
             }
         }
         self.ns_window.makeKeyAndOrderFront(None);
@@ -2133,6 +2133,8 @@ impl MacOSWindow {
 
 impl Drop for MacOSWindow {
     fn drop(&mut self) {
+        // A window dropped without closing asks for no attention either.
+        self.attention.borrow_mut().put_away(self.id);
         tracing::debug!(handle = ?self.ns_window(), "window closing");
 
         // The window's surface targets and the features beside it outlive

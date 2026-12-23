@@ -698,9 +698,84 @@ mod cases {
         );
         assert_eq!(
             asked,
-            [0],
+            ["informational"],
             "a refused activation asks for attention once, an informational request"
         );
+
+        // Hidden, then minimized, before the system's answer was due: a
+        // window put away asks for no attention.
+        let asked = attention_requests(|| {
+            command(&fixture, WindowCommand::Activate);
+            command(&fixture, WindowCommand::Hide);
+            appkit::run_for(Duration::from_millis(600));
+        });
+        assert!(
+            asked.is_empty(),
+            "a hidden window asks for no attention: {asked:?}"
+        );
+        command(&fixture, WindowCommand::Show);
+        fixture.settle();
+        front_to(&mut peer, &fixture);
+        let asked = attention_requests(|| {
+            command(&fixture, WindowCommand::Activate);
+            command(
+                &fixture,
+                WindowCommand::SetMode(flui_platform::WindowMode::Minimized),
+            );
+            appkit::run_for(Duration::from_millis(600));
+        });
+        assert!(
+            asked.is_empty(),
+            "a minimized window asks for no attention: {asked:?}"
+        );
+        command(
+            &fixture,
+            WindowCommand::SetMode(flui_platform::WindowMode::Normal),
+        );
+        fixture.settle();
+        front_to(&mut peer, &fixture);
+
+        // Two windows ask together: the application owes one request, and the
+        // newer window put away leaves the older one's standing.
+        let second = fixture
+            .platform
+            .open_window(
+                WindowOptions::default().title("activated second"),
+                RecordingWindowHandler::new() as _,
+            )
+            .expect("a second AppKit window opens");
+        fixture.settle();
+        front_to(&mut peer, &fixture);
+        let asked = attention_requests(|| {
+            command(&fixture, WindowCommand::Activate);
+            second
+                .admit_and_apply(WindowCommand::Activate)
+                .unwrap_or_else(|refusal| panic!("Activate was refused: {refusal:?}"));
+            appkit::run_for(Duration::from_millis(600));
+        });
+        assert_eq!(
+            asked,
+            ["informational"],
+            "two windows of one application ask once"
+        );
+        let asked = attention_requests(|| {
+            command(&fixture, WindowCommand::Activate);
+            second
+                .admit_and_apply(WindowCommand::Activate)
+                .unwrap_or_else(|refusal| panic!("Activate was refused: {refusal:?}"));
+            second
+                .admit_and_apply(WindowCommand::Hide)
+                .unwrap_or_else(|refusal| panic!("Hide was refused: {refusal:?}"));
+            appkit::run_for(Duration::from_millis(600));
+        });
+        assert_eq!(
+            asked,
+            ["informational"],
+            "the older window still asks once the newer one is hidden"
+        );
+        second.close_for_cleanup();
+        fixture.settle();
+        front_to(&mut peer, &fixture);
 
         // The window took the keyboard and lost it again before the system's
         // answer was due, and the application is behind when it is due. The
@@ -805,6 +880,22 @@ mod cases {
         }
     }
 
+    /// `command` applied to the fixture's window.
+    fn command(fixture: &AppKitFixture, command: WindowCommand) {
+        fixture
+            .window
+            .admit_and_apply(command.clone())
+            .unwrap_or_else(|refusal| panic!("{command:?} was refused: {refusal:?}"));
+    }
+
+    /// The other application takes the front again where a step gave it to
+    /// this one, or the case cannot verify.
+    fn front_to(peer: &mut Peer, fixture: &AppKitFixture) {
+        if !peer.take_the_front_from(&fixture.app) {
+            cannot_verify("the other application did not take the front again");
+        }
+    }
+
     /// `Activate` on the fixture's window, settled.
     fn activate(fixture: &mut AppKitFixture) {
         fixture
@@ -814,39 +905,38 @@ mod cases {
         fixture.settle();
     }
 
-    /// The requests for the user's attention the window made while `body`
-    /// ran on this thread: the `request` AppKit answered in each line
+    /// The requests for the user's attention the application made while
+    /// `body` ran on this thread: the `kind` of each line
     /// `flui.window.activation` writes (`window::apple::macos::attention`).
-    /// On macOS 27.0 AppKit answered a process behind another 0 for an
-    /// informational request and an identifier for a critical one, so the
-    /// value tells the kind of request apart, not whether one was made.
-    fn attention_requests(body: impl FnOnce()) -> Vec<i64> {
+    /// The identifier AppKit answered is not read: on macOS 27.0 it was 0 for
+    /// every informational request, which another version need not repeat.
+    fn attention_requests(body: impl FnOnce()) -> Vec<String> {
         use std::sync::Arc;
 
         use flui_foundation::sync::CrossThreadMutex;
         use tracing::field::{Field, Visit};
         use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 
-        /// The `request` field of one line.
-        struct Request(Option<i64>);
-        impl Visit for Request {
-            fn record_i64(&mut self, field: &Field, value: i64) {
-                if field.name() == "request" {
-                    self.0 = Some(value);
+        /// The `kind` field of one line.
+        struct Kind(Option<String>);
+        impl Visit for Kind {
+            fn record_str(&mut self, field: &Field, value: &str) {
+                if field.name() == "kind" {
+                    self.0 = Some(value.to_owned());
                 }
             }
             fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
         }
 
-        struct Requests(Arc<CrossThreadMutex<Vec<i64>>>);
+        struct Requests(Arc<CrossThreadMutex<Vec<String>>>);
         impl<S: tracing::Subscriber> Layer<S> for Requests {
             fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
                 if event.metadata().target() == "flui.window.activation" {
-                    let mut request = Request(None);
-                    event.record(&mut request);
+                    let mut kind = Kind(None);
+                    event.record(&mut kind);
                     self.0
                         .lock()
-                        .push(request.0.expect("each line names its request"));
+                        .push(kind.0.expect("each line names its kind of request"));
                 }
             }
         }
