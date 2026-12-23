@@ -527,7 +527,8 @@ impl AndroidLoop {
                     }
                     None => {
                         if let flui_platform::DragDropEvent::Dropped { id, .. } = event {
-                            self.java_view.transfer().conclude_drop(id);
+                            let failed = flui_platform::transfer::data::DropConclusion::Failed;
+                            self.java_view.transfer().conclude_drop(id, failed);
                         }
                     }
                 },
@@ -1417,8 +1418,12 @@ impl flui_platform::transfer::data::DragTransport for SharedDragTransport {
         self.0.update_drop_feedback(id, feedback);
     }
 
-    fn conclude_drop(&self, id: flui_foundation::DataTransferId) {
-        self.0.conclude_drop(id);
+    fn conclude_drop(
+        &self,
+        id: flui_foundation::DataTransferId,
+        conclusion: flui_platform::transfer::data::DropConclusion,
+    ) {
+        self.0.conclude_drop(id, conclusion);
     }
 }
 

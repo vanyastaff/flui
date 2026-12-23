@@ -769,7 +769,7 @@ struct FragmentProgramInner {
 /// User WGSL code defines `fn flui_fragment(frag_coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32>`
 /// returning straight RGBA (`0.0..=1.0`), and reads custom uniforms from
 /// `flui_uniform(index: u32) -> vec4<f32>`. The engine wraps the function with
-/// rounded-box analytic coverage and `@group(2)` clip evaluation, validates it
+/// rounded-box analytic coverage and the coverage of its clip, validates it
 /// through `naga`, and caches compiled GPU pipelines by `id()`.
 #[derive(Clone)]
 pub struct FragmentProgram {
@@ -998,8 +998,6 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "final_clip_mask"
             | "final_clip_consumer"
             | "finalClipCoverage"
-            | "CLIP_KIND_MASK"
-            | "CLIP_HARD_BIT"
             | "sdRoundedBox"
             | "sdRoundedSuperellipse"
             | "sdRoundedBoxNormal"
@@ -1017,7 +1015,6 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "screenDerivatives"
             | "normalPixel"
             | "edgeCoverage"
-            | "edgeArea"
             | "spanInPixel"
             | "CIRCLE_CORNER_CUT"
             | "SQUIRCLE_CORNER_CUT"
@@ -1029,12 +1026,14 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "bandCoverage"
             | "ovalCoverage"
             | "ellipticalRoundedBoxCoverage"
-            | "clipField"
-            | "clipShapeArea"
+            | "ClipShape"
+            | "CLIP_SUPERELLIPSE"
+            | "CLIP_ROUNDED"
+            | "CLIP_HARD"
+            | "CLIP_MODE_SHIFT"
+            | "readsClipMask"
+            | "clipMaskAlpha"
             | "clipAlpha"
-            | "ClipTableEntry"
-            | "ClipTableUniform"
-            | "clip_table"
             | "clipAlphaFromTable"
             | "ShadedFragment"
             | "premultipliedSource"

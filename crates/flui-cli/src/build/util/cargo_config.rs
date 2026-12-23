@@ -46,6 +46,14 @@ pub(crate) fn files(dir: &Path, cargo_home: Option<PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
+/// One file's own table, among those a configuration file contributes.
+#[derive(Debug)]
+pub(crate) struct Layer {
+    /// The file the table is written in, which a relative path in it is read against.
+    pub(crate) file: PathBuf,
+    pub(crate) table: toml::Table,
+}
+
 /// The tables one configuration file contributes, in the order cargo merges
 /// them, a later one over an earlier (stable since cargo 1.93; the `include`
 /// key of cargo's configuration reference and `load_includes` in cargo's
@@ -55,13 +63,13 @@ pub(crate) fn files(dir: &Path, cargo_home: Option<PathBuf>) -> Vec<PathBuf> {
 /// file's directory. A file already being read (a cycle, which cargo refuses)
 /// or deeper than [`INCLUDE_DEPTH`] adds nothing; so does a file that cannot
 /// be read or is not TOML, which cargo refuses before it runs.
-pub(crate) fn layers(file: &Path) -> Vec<toml::Table> {
+pub(crate) fn layers(file: &Path) -> Vec<Layer> {
     let mut layers = Vec::new();
     layers_into(file, &mut Vec::new(), &mut layers);
     layers
 }
 
-fn layers_into(file: &Path, reading: &mut Vec<PathBuf>, layers: &mut Vec<toml::Table>) {
+fn layers_into(file: &Path, reading: &mut Vec<PathBuf>, layers: &mut Vec<Layer>) {
     // Compared as the file it names, so that `../.cargo/a.toml` from a file
     // in `.cargo` is the file being read.
     let canonical = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
@@ -93,7 +101,10 @@ fn layers_into(file: &Path, reading: &mut Vec<PathBuf>, layers: &mut Vec<toml::T
     for include in includes {
         layers_into(&include, reading, layers);
     }
-    layers.push(table);
+    layers.push(Layer {
+        file: file.to_path_buf(),
+        table,
+    });
     reading.pop();
 }
 
@@ -104,6 +115,7 @@ pub(crate) fn tables_by_precedence(dir: &Path, cargo_home: Option<PathBuf>) -> V
     files(dir, cargo_home)
         .iter()
         .flat_map(|file| layers(file).into_iter().rev())
+        .map(|layer| layer.table)
         .collect()
 }
 

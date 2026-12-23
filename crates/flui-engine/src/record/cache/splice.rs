@@ -4,19 +4,19 @@
 use super::capture::{ArenaBases, ChunkRecording};
 use crate::pixel_space::RootRect;
 use crate::record::budget::{BudgetVec, RecordingBudget};
+use crate::record::clip_slot::ClipSlot;
 use crate::record::command_ir::{
     CachedImageDraw, DrawRun, DrawSegment, RecordedRun, ResidentMeshBatch, ScissorRect,
     TessellatedBatch,
 };
 use crate::record::instancing::GlyphInstance;
 use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, Shift};
-use crate::record::state_stack::ResolvedClip;
 
 /// The state a recording is spliced under: the scissor, SDF clip and clip
 /// chain the chunk is entered with.
 pub(crate) struct SpliceAmbient<'a> {
     pub(crate) scissor: ScissorRect,
-    pub(crate) clip: ResolvedClip,
+    pub(crate) clip: ClipSlot,
     pub(crate) chain: &'a crate::record::clip_chain::ClipChain,
     /// The whole device pixels the chunk is entered at.
     pub(crate) origin: PixelOrigin,
@@ -195,7 +195,7 @@ impl DrawSegment {
             .clip_table
             .intern(entry)
             .expect("BUG: caller ensures segment clip_table has room before splice");
-        if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+        if shift.is_none() && clip_id == 0 && clip.is_none() {
             self.rect_batch
                 .instances
                 .extend_from_slice(&mut self.budget, rects);
@@ -207,7 +207,7 @@ impl DrawSegment {
                     .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
             );
         }
-        if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+        if shift.is_none() && clip_id == 0 && clip.is_none() {
             self.elliptical_rect_batch
                 .instances
                 .extend_from_slice(&mut self.budget, elliptical_rects);
@@ -219,7 +219,7 @@ impl DrawSegment {
                     .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
             );
         }
-        if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+        if shift.is_none() && clip_id == 0 && clip.is_none() {
             self.circle_batch
                 .instances
                 .extend_from_slice(&mut self.budget, circles);
@@ -231,7 +231,7 @@ impl DrawSegment {
                     .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
             );
         }
-        if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+        if shift.is_none() && clip_id == 0 && clip.is_none() {
             self.arc_batch
                 .instances
                 .extend_from_slice(&mut self.budget, arcs);
@@ -288,7 +288,7 @@ impl DrawSegment {
         };
         match &kept {
             None => {
-                if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+                if shift.is_none() && clip_id == 0 && clip.is_none() {
                     self.glyph_batch
                         .instances
                         .extend_from_slice(&mut self.budget, glyphs);
