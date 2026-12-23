@@ -118,7 +118,9 @@ signal beside its messages. It gives the paint back (`InvalidateRect`) as each e
 window procedures give back every hidden one before they run code of the application's
 (`room::release_held_paints`), so none runs with a paint hidden. Where another loop dispatches the paint (a move, a menu, a message box), the window's procedure
 waits for room itself and handles the messages other threads send meanwhile. After 50 ms it returns
-with the paint still pending, and that loop takes its input before it asks again.
+with the paint still pending, and that loop takes its input before it asks again. A step of a live
+resize waits once more after its frame, until the display shows it
+([ADR-0500](ADR-0500-a-window-shows-a-swap-chain-once-it-holds-a-frame.md) §5).
 
 §4. **A hold has an end.** A frame waits at most a grace of one second, doubled up to eight for each
 one in a row that went ahead unanswered. It then starts without room. What its present lacks on

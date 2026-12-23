@@ -38,6 +38,10 @@
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
   for the same clause for the image cache (an image entry ages by the ledger's draw tick, and
   only an entry the current turn used is immune from the budget).
+  [ADR-0500](ADR-0500-a-window-shows-a-swap-chain-once-it-holds-a-frame.md)
+  for §2's "The executor makes no surface either" only, on a window its host composes of layers: the
+  slot makes a surface on each layer, and asks for a replacement where the window shows neither them
+  nor a swap chain of its own.
 - **Amends:** [ADR-0091](ADR-0091-one-owner-thread-isolated-realms-raster-thread.md) §3, §4 and §7
   (their shape: the executor owns the context, and a slot per presentation holds what §4 calls
   its raster owner state and §7's external textures);

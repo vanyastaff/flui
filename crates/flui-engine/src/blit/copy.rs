@@ -16,7 +16,7 @@ use crate::device::encoder::FrameEncoder;
 impl SurfaceBlitter {
     /// Presents a retained image into the allocation backing its default view.
     /// Equal color formats and extents can copy their bytes directly; the
-    /// shader route retains format conversion and scaling for other targets.
+    /// shader route converts the format and fills a larger target.
     /// A test's present with no scene: a blit clears to
     /// [`ClearColor::default`], white.
     #[cfg(all(test, feature = "testing"))]
@@ -97,9 +97,9 @@ impl SurfaceBlitter {
 
     /// Lazily create (and cache) the fullscreen blit pipeline.
     ///
-    /// The pipeline samples the intermediate texture with nearest-neighbour
-    /// filtering and overwrites the surface with no blend equation.  Calling
-    /// this more than once is a no-op after the first build.
+    /// The pipeline reads the retained image texel for texel and overwrites the
+    /// surface with no blend equation. Calling this more than once is a no-op
+    /// after the first build.
     pub(super) fn blit_pipeline(
         &mut self,
         surface_format: wgpu::TextureFormat,
@@ -112,35 +112,18 @@ impl SurfaceBlitter {
                 self.device
                     .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                         label: Some("Blit Bind Group Layout"),
-                        entries: &[
-                            // @group(0) @binding(0) — intermediate texture.
-                            // `filterable: false` matches the NonFiltering sampler
-                            // at binding 1; the blit uses Nearest and must not
-                            // over-declare the sampling contract.
-                            wgpu::BindGroupLayoutEntry {
-                                binding: 0,
-                                visibility: wgpu::ShaderStages::FRAGMENT,
-                                ty: wgpu::BindingType::Texture {
-                                    sample_type: wgpu::TextureSampleType::Float {
-                                        filterable: false,
-                                    },
-                                    view_dimension: wgpu::TextureViewDimension::D2,
-                                    multisampled: false,
-                                },
-                                count: None,
+                        // The retained image, whose texels are read and not
+                        // sampled.
+                        entries: &[wgpu::BindGroupLayoutEntry {
+                            binding: 0,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
                             },
-                            // @group(0) @binding(1) — nearest-neighbour sampler.
-                            // NonFiltering matches the Nearest FilterMode used in
-                            // `blit_to_surface` and mirrors `advanced_blend/pipeline.rs`.
-                            wgpu::BindGroupLayoutEntry {
-                                binding: 1,
-                                visibility: wgpu::ShaderStages::FRAGMENT,
-                                ty: wgpu::BindingType::Sampler(
-                                    wgpu::SamplerBindingType::NonFiltering,
-                                ),
-                                count: None,
-                            },
-                        ],
+                            count: None,
+                        }],
                     });
 
             let pipeline_layout =
@@ -255,7 +238,6 @@ impl SurfaceBlitter {
         self.domain.poll()?;
         let permit = self.domain.reserve(PreparedCost::objects(1))?;
         let device = Arc::clone(&self.device);
-        let sampler = self.nearest_sampler();
         let blit = self.blit_pipeline(surface_format, super::Asked::ByFrame);
         let pipeline = blit.pipeline.clone();
         let bind_group_layout = &blit.bind_group_layout;
@@ -272,16 +254,10 @@ impl SurfaceBlitter {
                     device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("Blit Bind Group"),
                         layout: bind_group_layout,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: wgpu::BindingResource::TextureView(&intermediate_view),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::Sampler(&sampler),
-                            },
-                        ],
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&intermediate_view),
+                        }],
                     })
                 },
             )
@@ -295,11 +271,9 @@ impl SurfaceBlitter {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        // Clear the swapchain surface before writing, to the
-                        // frame's clear colour: a pixel outside the
-                        // intermediate's viewport (a resize race) shows the
-                        // window's background, not black and not stale
-                        // content (ADR-0469 §2).
+                        // The frame's clear colour (ADR-0469 §2); the blit
+                        // covers every texel, so the clear decides only what an
+                        // uncovered texel would show.
                         load: wgpu::LoadOp::Clear(clear.wgpu()),
                         store: wgpu::StoreOp::Store,
                     },

@@ -54,12 +54,6 @@ impl SurfaceBlitter {
                         wgpu::BindGroupLayoutEntry {
                             binding: 1,
                             visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
-                            count: None,
-                        },
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 2,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
                             ty: wgpu::BindingType::Buffer {
                                 ty: wgpu::BufferBindingType::Uniform,
                                 has_dynamic_offset: false,
@@ -132,7 +126,6 @@ impl SurfaceBlitter {
         let permit = self.domain.reserve(PreparedCost::objects(1))?;
         let queue = Arc::clone(self.domain.queue());
         let device = Arc::clone(&self.device);
-        let sampler = self.nearest_sampler();
         let blit = self.transform_pipeline(surface_format, super::Asked::ByFrame);
         // Written ahead of the frame's submission, and a frame has one blit.
         queue.write_buffer(
@@ -160,10 +153,6 @@ impl SurfaceBlitter {
                             },
                             wgpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::Sampler(&sampler),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 2,
                                 resource: params.as_entire_binding(),
                             },
                         ],

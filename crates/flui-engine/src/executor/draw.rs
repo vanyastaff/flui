@@ -44,8 +44,8 @@ pub(super) enum Drawn {
         /// The draw's raster counters, when the call read them.
         counters: Option<RasterCounters>,
     },
-    /// The backend drew nothing: the slot is shown, and its surface had no image to draw into
-    /// (an occluded window).
+    /// The slot is shown and nobody saw a frame of it: its surface had no image to draw into (an
+    /// occluded window), or the window refused the layer the frame was presented on (ADR-0500 §4).
     NotShown,
     /// The backend refused: the error, the verdict a frame settles with, and what the refusal
     /// did to the slot's surface, which the caller commits.
@@ -67,8 +67,9 @@ pub(super) enum Drawn {
 impl Drawn {
     /// Whether the draw reached the painter, whose transient pools it then filled: true for a
     /// shown draw, one that panicked and one refused with its surface kept, and false for a
-    /// draw the surface turned away before anything was painted (not shown, lost or dropped).
-    /// The idle release counts from the last draw that painted.
+    /// draw the surface turned away (not shown, lost or dropped), nearly always before anything
+    /// was painted: a frame on a layer the window refuses is owed again, and the draw of that one
+    /// counts. The idle release counts from the last draw that painted.
     pub(super) fn painted(&self) -> bool {
         match self {
             Self::Shown { .. } | Self::Panicked { .. } => true,

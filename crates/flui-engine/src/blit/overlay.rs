@@ -306,6 +306,8 @@ impl SurfaceBlitter {
                         multiview_mask: None,
                     },
                     |pass| {
+                        // The frame is in the corner of a target that may be larger.
+                        pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
                         pass.set_pipeline(&pipeline);
                         pass.set_vertex_buffer(0, buffer.slice(0..byte_len_u64));
                         pass.draw(0..6, 0..instance_count);

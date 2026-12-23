@@ -6,7 +6,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use flui_foundation::FrameLatency;
@@ -16,11 +16,11 @@ use flui_platform::{
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::RecordingWindowHandler;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SIZE_RESTORED, SMTO_NORMAL,
     SendMessageTimeoutW, SendMessageW, SendNotifyMessageW, SetTimer, USER_TIMER_MINIMUM, WM_CLOSE,
-    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NULL, WM_PAINT, WM_SIZE,
+    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NULL, WM_PAINT, WM_SIZE, WM_SIZING, WMSZ_RIGHT,
 };
 
 use crate::WindowsPlatform;
@@ -526,6 +526,159 @@ fn a_live_resize_waits_for_its_chain_in_its_own_message() {
     }
     send(hwnd, WM_EXITSIZEMOVE, 0, 0);
     window.close_for_cleanup();
+}
+
+/// A step of a live resize ends once the display shows its frame, though the
+/// chain takes another: the window has its next size right after a refresh, and
+/// the frame of that size reaches the next one. Its chain holds two presents, or
+/// the wait for room would do. A frame drawn between two steps is on the screen
+/// before the window takes the next size, and a paint of the window's own waits
+/// for no display.
+///
+/// Red-check: return as the frame is presented, and the content follows the
+/// window's edge two refreshes behind; take the size without a look, and the frame
+/// drawn between is shown with it.
+#[test]
+fn a_step_of_a_live_resize_ends_with_its_frame_shown() {
+    let window = ResizedWindow::open();
+    // The display shows a frame a while after it is drawn. A loaded machine may
+    // make that longer than a step waits, so some steps may end before.
+    let shown_in = |frame: usize, drag: &dyn Fn()| {
+        let shown = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                window.drawn.wait_for(frame);
+                std::thread::sleep(PROMPT / 25);
+                shown.store(true, Ordering::SeqCst);
+                window.chain.shows_one();
+            });
+            drag();
+            shown.load(Ordering::SeqCst)
+        })
+    };
+    let ended_shown = (0..20).filter(|step| {
+        let before = window.drawn.count();
+        shown_in(before + 1, &|| {
+            window.step(400 + 10 * step);
+            assert_eq!(window.drawn.count(), before + 1, "one frame a step");
+        })
+    });
+    assert_eq!(ended_shown.take(3).count(), 3, "steps that ended shown");
+
+    let paint = || {
+        let (before, started) = (window.drawn.count(), Instant::now());
+        window.shown.redraw_requester().request_redraw();
+        while window.drawn.count() == before {
+            assert!(started.elapsed() < PROMPT, "the paint never came");
+            dispatch_next();
+        }
+        started.elapsed()
+    };
+    let quickest = (0..3).map(|_| {
+        let took = paint();
+        window.chain.shows_one();
+        window.sizing(400);
+        took
+    });
+    let quickest = quickest.min().expect("three paints");
+    assert!(quickest < SLICE, "a paint takes {quickest:?}");
+    let next_size_waits = (0..20).any(|_| {
+        window.sizing(410);
+        paint();
+        shown_in(window.drawn.count(), &|| window.sizing(420))
+    });
+    assert!(next_size_waits, "for the frame of the paint");
+    window.close();
+}
+
+/// A chain whose display does not answer holds a step for a slice, and not the
+/// step after it. Another chain is asked again.
+///
+/// Red-check: wait at every step, or count a wait skipped in `WM_SIZING` as a
+/// step, and the second one takes a slice too; keep the skipped waits over a new
+/// chain, and its first step takes none.
+#[test]
+fn a_display_that_does_not_answer_holds_no_two_steps_in_a_row() {
+    let window = ResizedWindow::open();
+    let after_silence = (0..3).map(|round| {
+        let silent = StandInChain::new(FrameLatency::Balanced);
+        let target = window.shown.surface_target();
+        target.swap_chain_notify(Some(silent.told(FrameLatency::Balanced)));
+        let took = window.step(400 + 20 * round);
+        assert!(took >= SLICE, "round {round}: the step took {took:?}");
+        assert!(took < PROMPT, "round {round}: the step took {took:?}");
+        window.step(410 + 20 * round)
+    });
+    let quickest = after_silence.min().expect("three rounds");
+    assert!(quickest < SLICE, "the step after took {quickest:?}");
+    assert_eq!(window.drawn.count(), 6, "one frame a step");
+    window.close();
+}
+
+/// The longest a step of a resize waits for room and for the display.
+const SLICE: Duration = Duration::from_millis(50);
+
+/// A window inside a resize, over a chain that holds two presents, whose frames
+/// each present.
+struct ResizedWindow {
+    shown: Rc<dyn HostWindow>,
+    drawn: Drawn,
+    chain: StandInChain,
+    _platform: WindowsPlatform,
+}
+
+impl ResizedWindow {
+    fn open() -> Self {
+        let platform = WindowsPlatform::try_new().expect("native platform");
+        let (drawn, chain) = (Drawn::default(), StandInChain::new(FrameLatency::Balanced));
+        let handler = RecordingWindowHandler::new();
+        let shown = platform
+            .open_window(WindowOptions::default(), Rc::clone(&handler) as _)
+            .expect("a window opens");
+        let target = shown.surface_target();
+        target.swap_chain_notify(Some(chain.told(FrameLatency::Balanced)));
+        handler.react_to_frame({
+            let drawn = drawn.clone();
+            move |_| {
+                target.pre_present_notify(None, SwapChainStatistics::None);
+                drawn.0.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        send(hwnd_of(shown.as_ref()), WM_ENTERSIZEMOVE, 0, 0);
+        Self {
+            shown,
+            drawn,
+            chain,
+            _platform: platform,
+        }
+    }
+
+    /// The user is about to make the window `width` wide.
+    fn sizing(&self, width: i32) {
+        let mut edges = RECT {
+            right: width,
+            bottom: 300,
+            ..RECT::default()
+        };
+        let edges = std::ptr::from_mut(&mut edges) as isize;
+        let hwnd = hwnd_of(self.shown.as_ref());
+        send(hwnd, WM_SIZING, WMSZ_RIGHT as usize, edges);
+    }
+
+    /// One step of the resize, to `width`. Answers how long it took.
+    fn step(&self, width: i32) -> Duration {
+        let started = Instant::now();
+        self.sizing(width);
+        let size = (300 << 16) | width as isize;
+        let hwnd = hwnd_of(self.shown.as_ref());
+        send(hwnd, WM_SIZE, SIZE_RESTORED as usize, size);
+        started.elapsed()
+    }
+
+    fn close(self) {
+        send(hwnd_of(self.shown.as_ref()), WM_EXITSIZEMOVE, 0, 0);
+        self.shown.close_for_cleanup();
+    }
 }
 
 /// A window that shows nothing waits for no room: its frame runs the

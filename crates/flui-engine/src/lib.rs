@@ -5,10 +5,11 @@
         reason = "test code catches a panic to assert on it (ADR-0303 §5)"
     )
 )]
-// No hand-written production `unsafe` in this crate but four: surfaces come from wgpu's safe
+// No hand-written production `unsafe` in this crate but five: surfaces come from wgpu's safe
 // `create_surface` over an owned `WindowTarget` (ADR-0063), and every GPU
-// handle is a wgpu value type. The exceptions are the read of DXGI frame
-// statistics and of the swap chain's waitable object
+// handle is a wgpu value type. The exceptions are a surface on a layer of a Win32
+// window (`surface::layers::surface_on`, ADR-0500), which wgpu makes from a raw
+// handle alone, the read of DXGI frame statistics and of the swap chain's waitable object
 // (`surface::swap_chain::{dxgi_frame_statistics, dxgi_room}`), whose swap chain wgpu
 // hands out only through its hal escape, the creation of the pipeline cache
 // from stored data (`pipelines::store::create_cache`), which wgpu offers only as

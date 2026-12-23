@@ -20,6 +20,7 @@ pub(crate) mod geometry;
 pub(crate) mod handler;
 pub(crate) mod icon;
 pub(crate) mod insets;
+pub(crate) mod layers;
 pub(crate) mod options;
 pub mod os_options;
 pub(crate) mod placement;

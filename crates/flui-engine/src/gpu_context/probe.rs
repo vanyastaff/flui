@@ -115,7 +115,7 @@ impl GpuContext {
             (Some((leased, target)), Some(surface)) => Some(PendingSurface::new(
                 leased,
                 target,
-                surface,
+                (surface, &instance),
                 display.waits_for_room(),
             )),
             _ => None,

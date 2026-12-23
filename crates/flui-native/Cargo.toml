@@ -109,6 +109,9 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Dwm",
+    # The layers a window's swap chains go on (`window::windows::layers`,
+    # ADR-0500).
+    "Win32_Graphics_DirectComposition",
     # The system font fallback, `IDWriteFontFallback::MapCharacters`
     # (`fonts::windows`, ADR-0271 §3).
     "Win32_Graphics_DirectWrite",

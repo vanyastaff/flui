@@ -186,7 +186,8 @@ impl PresentFrames {
 /// and another refresh is a new report: a repeat would replace a report that measured the period
 /// with one that measures none. A break in the statistics (`DXGI_ERROR_FRAME_STATISTICS_DISJOINT`,
 /// after a mode change or a move to another output) forgets the last refresh, so no period is
-/// measured across it; a present of another surface, or of no frame, forgets it too.
+/// measured across it; a present of another surface, of another swap chain, or of no frame,
+/// forgets it too.
 #[derive(Debug, Default)]
 pub(crate) struct PresentTracker {
     last: Option<SyncPoint>,
@@ -207,7 +208,9 @@ impl PresentTracker {
         now: u64,
         frequency: NonZeroU64,
     ) -> Option<ShownPresent> {
-        if self.frames.before_present(frame) {
+        // A swap chain that made no present is not the one the last report was of: a
+        // window made of layers takes a new one within one surface generation (ADR-0500).
+        if self.frames.before_present(frame) || read.last_present_count == 0 {
             self.last = None;
         }
         let shown = match read.shown {
@@ -488,6 +491,32 @@ mod tests {
             observe(counters(1, Some((1, 10))), frame_on(3, 1)),
             Some(frame_on(2, 1)),
             "the present made with number 1 is the second"
+        );
+    }
+
+    /// A window's new swap chain within one surface generation numbers its presents from one:
+    /// its first is a new report under the number the old chain's last report had, and measures
+    /// no period from that one.
+    #[test]
+    fn a_new_swap_chain_of_the_same_surface_starts_the_reports_again() {
+        const NOW: u64 = 100_000_000;
+        let mut tracker = PresentTracker::default();
+        let mut observe = |read, carried| {
+            tracker
+                .observe(read, Some(frame(carried)), NOW, MHZ_10)
+                .map(|shown| (shown.frame.epoch.get(), shown.refresh))
+        };
+        assert_eq!(observe(counters(0, None), 1), None);
+        assert_eq!(
+            observe(counters(1, Some((1, 10))), 2),
+            Some((1, None)),
+            "the old swap chain's present 1"
+        );
+        assert_eq!(observe(counters(0, None), 3), None);
+        assert_eq!(
+            observe(counters(1, Some((1, 20))), 4),
+            Some((3, None)),
+            "the new one's"
         );
     }
 

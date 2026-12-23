@@ -211,7 +211,8 @@ worker records 3D scenes (ADR-0432).
 | `GpuContext::painter` | `Option<Box<FramePainter>>` | Owned; every slot records and replays with it, one at a time |
 | `GpuContext::slots` | `SlotTable` of `SlotRecord`s, indexed by the owner's `SlotId` | Owned. A record holds the slot's target, kept external textures, frame GPU timer and unread counters, reached only under the id's generation. A detach takes the record out, drops its target first and runs every later step when one unwinds, resuming the first panic at the end (`a_detach_that_unwinds_has_released_the_slots_surface`) |
 | `GpuContext::_one_mutator` | `PhantomData<Cell<()>>` | Makes `GpuContext: !Sync` by declaration, asserted beside `GpuContext: Send` |
-| `WindowSlot::lease` | `SurfaceLease<wgpu::Surface<'static>>` | Owned; keeps the target alive while the surface exists and drops the surface first. A released lease never gets a surface back: a restored one arrives in its own lease from the owner's `SurfaceFactory` |
+| `WindowSlot::lease` | `SurfaceLease<HeldSurface>` | Owned; keeps the target alive while the surface exists and drops the surface first. A released lease never gets a surface back: a restored one arrives in its own lease from the owner's `SurfaceFactory` |
+| `WindowSlot::layers` | `Option<LayeredChains>` | Owned; the surface a window composed of layers shows until the first present through the one in the lease, and the unconfigured one made on the window itself (ADR-0500) |
 | `GlyphAtlas::_one_mutator` | `PhantomData<Cell<()>>` | Makes the glyph atlas `!Sync` by declaration; `TextAtlas` is pinned `Send` and not `Sync` beside it, and `TextureAtlas` likewise (it is `!Sync` through its `IdMint`), so one thread uses each atlas at a time (ADR-0091 §4) |
 | `TexturePool` | a `Vec` of idle textures | A single-mutator inventory with no lock; a `PooledTexture` returns through `TexturePool::release` |
 | `GpuContext::requested` | `Option<DeviceWorker<…>>` over an `mpsc::Receiver` | The worker hands its device, or its panic, over once and is not joined, so a hung driver holds no owner; dropping the request leaves the worker to drop a device nobody takes |
@@ -221,11 +222,13 @@ worker records 3D scenes (ADR-0432).
 | `DeviceDomain::shader_modules` | `ShaderModules`, a `CrossThreadMutex` over the modules by source text | Shared by the warm-up worker, the painters' pipeline sets and the presentation blit, so each of the engine's shaders is compiled once a device (`PipelineDevice::shader_module`, ADR-0456 §5). The lock is held for a lookup or an insert, never while a source compiles. A frame out of memory empties it, and a rebuilt device starts with a new one; an application's program compiles outside it |
 | `RasterExecutor` shared state | a mutex per `SlotInbox`; in `SharedState` a mutex for the device record and one for the held failure, a `Doorbell` (two mutexes and a condvar), atomics, and the bounded `crossbeam_channel` lifecycle queue (`LIFECYCLE_CAPACITY`) | The mutexes are held only to swap values and nothing that can run user code runs under them; the executor only `try_recv`s the queue |
 
-- **Four production `unsafe` sites under `deny(unsafe_code)`, each with its own `expect`.**
+- **Five production `unsafe` sites under `deny(unsafe_code)`, each with its own `expect`.**
   `pipelines::store::create_cache` builds the driver's pipeline cache only from the store's
   envelope, which names the adapter's `pipeline_cache_key` and carries an `FxHasher` digest, so a
   torn or foreign value never reaches wgpu (`GpuContext::load_pipeline_cache` passes the contract
-  on as an `unsafe fn`); `surface::swap_chain::dxgi_frame_statistics` (Windows) reads DXGI
+  on as an `unsafe fn`); `surface::layers::surface_on` (Windows) makes a surface from the
+  composition handle a `LayerSurface` owns, which the surface is dropped before (ADR-0500);
+  `surface::swap_chain::dxgi_frame_statistics` (Windows) reads DXGI
   statistics through `Surface::as_hal`, and `surface::swap_chain::dxgi_room` duplicates the swap
   chain's waitable object there for the host (ADR-0495); neither destroys anything;
   `resources::external_textures::import`
@@ -453,7 +456,7 @@ of the ledger with a target:
 
 | Trigger | Call | What goes |
 |---------|------|-----------|
-| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache class down to half the budget, oldest first, what the last draw used kept. `Critical`: the transient and cache classes whole, the glyph atlas, the pipelines of fragment programs nobody registered, batch and segment scratch, clip masks, and the blit's bind groups, pipelines and sampler. The painter's built-in pipelines, the pipelines of registered programs (ADR-0456 §1), the external textures and a shown window's single retained target stay (ADR-0464 §1); a hidden window released its retained image when it was hidden |
+| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache class down to half the budget, oldest first, what the last draw used kept. `Critical`: the transient and cache classes whole, the glyph atlas, the pipelines of fragment programs nobody registered, batch and segment scratch, clip masks, and the blit's bind groups and pipelines. The painter's built-in pipelines, the pipelines of registered programs (ADR-0456 §1), the external textures and a shown window's single retained target stay (ADR-0464 §1); a hidden window released its retained image when it was hidden |
 | No slot is shown | `FramePainter::release_transient`, from `GpuContext::set_visibility` and `detach` | The transient class: pooled buffers and uniform rings, idle layer targets, the idle multisample attachments, early-Z and 3D attachments, the frame graph's and replay's transients, clip masks, batch and segment scratch |
 | No slot drew for `IDLE_RECLAIM_AFTER` on the executor's clock | `RasterBackend::reclaim_transient`, once per idle stretch (`executor/idle.rs`) | The same transient class; each shown window keeps its single retained image (ADR-0464 §1) |
 
@@ -1420,6 +1423,16 @@ renderer's own `FrameProtocol`; `damage::tests::plan_frame_table`.
   and `SurfaceLease` drops the surface before the target (`surface_factory_rejects_borrowed_window`,
   `drop_order_is_surface_before_target`). The factory refuses a target on another display before
   wgpu sees it. A slot attaches unconfigured and its first size configures it.
+- **A window composed of layers never shows an empty swap chain** (`surface::layers`,
+  [ADR-0500](../../docs/adr/ADR-0500-a-window-shows-a-swap-chain-once-it-holds-a-frame.md)). Where
+  the target answers `SurfaceTarget::layers`, a DX12 window on the Win32 host, every configure the
+  slot asks for makes a surface on a layer the window does not show, and the window goes to it after
+  its first present, once the GPU finished it. The one before lives until then
+  (`a_resized_window_shows_its_last_frame_until_one_of_the_new_size_is_presented`). Only an acquisition
+  that finds the surface outdated, lost, suboptimal or invalid configures in place, answers wgpu's DX12
+  backend does not give of a configured surface. A swap chain made while the size keeps changing has room
+  (`Configured::chain_on_resize`), so `Configured::extent`, the size of the frame, may be smaller than
+  the chain; the blit then runs the frame's last column and row on into the rest.
 - **The swap mode and the pacing pick the present mode** (`surface::pacing::SwapChoice`,
   [ADR-0462](../../docs/adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md),
   [ADR-0356](../../docs/adr/ADR-0356-a-surface-its-compositor-paces-presents-without-waiting-on-the-compositor.md)):
@@ -1448,8 +1461,9 @@ renderer's own `FrameProtocol`; `damage::tests::plan_frame_table`.
   borrows the episode its acquisition read (`SuboptimalEpisode`), and its `settle` configures the
   surface right after the present (`acquisition_reconfigures_once_and_reports_what_stays_wrong`).
   `WindowSlot::present` asks only a surface the slot holds configured. It drops a surface that
-  needs replacing, so the owner makes a new one and sends it in a `Restore` (the executor never
-  makes a surface, ADR-0305 §2, §8), keeps every other, and answers an occluded window `NotShown`,
+  needs replacing, so the owner makes a new one and sends it in a `Restore` (the executor makes
+  surfaces only on a window's layers, ADR-0305 §2, §8), keeps every other, and answers an occluded
+  window `NotShown`,
   never `NoDamage`
   ([ADR-0068](../../docs/adr/ADR-0068-frame-disposition-replaces-the-presented-bit.md) §1;
   `a_window_frame_without_a_texture_answers_its_acquisition`). With a texture it plans again,

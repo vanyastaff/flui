@@ -23,7 +23,7 @@ use crate::surface::slot::{SurfaceOffer, WindowSlot};
 use crate::testing::{AcquireScript, FakeWindow, RefusedCalls, ScriptedAcquire, ScriptedConfigure};
 
 /// An 8-bit sRGB surface offering `present_modes`.
-fn offer(present_modes: &[wgpu::PresentMode]) -> Arc<SurfaceOffer> {
+pub(super) fn offer(present_modes: &[wgpu::PresentMode]) -> Arc<SurfaceOffer> {
     let format = wgpu::TextureFormat::Bgra8Unorm;
     Arc::new(SurfaceOffer {
         capabilities: wgpu::SurfaceCapabilities {
@@ -41,7 +41,7 @@ fn offer(present_modes: &[wgpu::PresentMode]) -> Arc<SurfaceOffer> {
     })
 }
 
-const EVERY_MODE: &[wgpu::PresentMode] = &[Fifo, Mailbox, Immediate];
+pub(super) const EVERY_MODE: &[wgpu::PresentMode] = &[Fifo, Mailbox, Immediate];
 
 /// A window attached through the context with the swap mode of its
 /// `SlotConfig` configures, at its first size, the mode that request resolves

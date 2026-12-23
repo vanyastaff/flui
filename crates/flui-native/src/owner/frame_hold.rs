@@ -114,6 +114,40 @@ impl RoomWait {
     }
 }
 
+/// Which steps of a live resize wait until the display shows what a swap chain
+/// holds: each one, for as long as it answers. After a wait in vain the next step
+/// goes without, after another the next three, up to [`Self::MOST_SKIPPED`]. An
+/// answer, and another chain, start over from the default.
+#[cfg(any(windows, test))]
+#[derive(Debug, Default)]
+pub(crate) struct ShownWait {
+    /// The steps to go without a wait.
+    skips: u32,
+    /// How many go without after the last wait in vain.
+    skipped: u32,
+}
+
+#[cfg(any(windows, test))]
+impl ShownWait {
+    const MOST_SKIPPED: u32 = 63;
+
+    /// Whether a step waits now.
+    pub(crate) fn is_due(&self) -> bool {
+        self.skips == 0
+    }
+
+    /// A step ended without a wait.
+    pub(crate) fn skips(&mut self) {
+        self.skips = self.skips.saturating_sub(1);
+    }
+
+    /// A wait ended out of time.
+    pub(crate) fn in_vain(&mut self) {
+        self.skipped = (self.skipped * 2 + 1).min(Self::MOST_SKIPPED);
+        self.skips = self.skipped;
+    }
+}
+
 /// The room of a swap chain whose signal counts, as DXGI's does: a wait on it
 /// takes room for one present, and the chain gives it back as a present leaves
 /// it. A present made without a wait is paid for as it is made or by the next
@@ -139,17 +173,34 @@ impl CountedRoom {
             if !take() {
                 return false;
             }
-            self.taken += 1;
+            self.took();
         }
         while self.unpaid > 0 && take() {
-            self.unpaid -= 1;
+            self.took();
         }
         true
     }
 
-    /// A wait elsewhere took room for one present.
+    /// Whether no present is left in the chain, which `holds` so many: all its
+    /// room is taken, with `take` as in [`Self::has_room`], and none is used.
+    pub(crate) fn is_empty(&mut self, holds: u32, mut take: impl FnMut() -> bool) -> bool {
+        while self.unpaid > 0 || self.taken < i64::from(holds) {
+            if !take() {
+                return false;
+            }
+            self.took();
+        }
+        true
+    }
+
+    /// A wait took room for one present: the next frame's, or, where that has
+    /// some, what an earlier one left unpaid.
     pub(crate) fn took(&mut self) {
-        self.taken = self.taken.saturating_add(1);
+        if self.taken > 0 && self.unpaid > 0 {
+            self.unpaid -= 1;
+        } else {
+            self.taken = self.taken.saturating_add(1);
+        }
     }
 
     /// A present is made. One whose frame waited for nothing takes its room here
@@ -371,6 +422,100 @@ mod tests {
         signal.set(1);
         assert!(room.has_room(take));
         assert_eq!(signal.get(), 1, "once");
+    }
+
+    /// A chain is empty once every present left it, however much room it has
+    /// before, one made without room among them; what the answer took of the
+    /// signal is the next presents'.
+    /// Red-check: ask for room instead, or leave the unpaid one out, and the chain
+    /// is empty with one in it.
+    #[test]
+    fn a_chain_is_empty_once_every_present_left_it() {
+        // The chain holds two presents.
+        let signal = std::cell::Cell::new(2_u32);
+        let take = || {
+            signal
+                .get()
+                .checked_sub(1)
+                .inspect(|left| signal.set(*left))
+                .is_some()
+        };
+        let shows_one = || signal.set(signal.get() + 1);
+        let mut room = CountedRoom::default();
+        assert!(room.is_empty(2, take), "nothing was presented");
+        for _frame in 0..3 {
+            room.presents(take);
+            assert!(room.has_room(take));
+            assert!(!room.is_empty(2, take), "one of two is in it");
+            room.presents(take);
+            assert!(!room.has_room(take), "both are");
+            shows_one();
+            assert!(!room.is_empty(2, take), "the other still is");
+            shows_one();
+            assert!(room.is_empty(2, take));
+        }
+
+        // A frame goes ahead of a chain that did not answer: three are in it, and
+        // each leaves by a wait's end or by a look.
+        for waited in [true, false] {
+            room.presents(take);
+            room.presents(take);
+            assert!(!room.has_room(take));
+            room.overrun();
+            room.presents(take);
+            for left in [2, 1, 0] {
+                if waited {
+                    room.took();
+                } else {
+                    shows_one();
+                }
+                assert_eq!(room.is_empty(2, take), left == 0, "{left} left in it");
+            }
+        }
+
+        // A frame that went ahead of a chain of one and presented nothing leaves the
+        // present before it in there.
+        let mut one = CountedRoom::default();
+        signal.set(1);
+        one.presents(take);
+        assert!(!one.has_room(take));
+        one.overrun();
+        assert!(!one.is_empty(1, take));
+        shows_one();
+        assert!(one.is_empty(1, take));
+
+        // Two of three leave at once: room for one frame more, and no third.
+        room.presents(take);
+        room.presents(take);
+        room.overrun();
+        room.presents(take);
+        shows_one();
+        shows_one();
+        assert!(!room.is_empty(2, take));
+        assert!(room.has_room(take));
+        room.presents(take);
+        assert!(!room.has_room(take), "both are");
+    }
+
+    /// While the display does not answer, fewer and fewer steps of a drag wait for
+    /// it, so a chain that lost a signal does not hold back every one, and none
+    /// goes without for ever.
+    /// Red-check: let every step wait, and three hundred of them wait as often.
+    #[test]
+    fn steps_the_display_does_not_answer_wait_less_and_less() {
+        let mut wait = ShownWait::default();
+        let waited = (0..300).filter(|_| {
+            let due = wait.is_due();
+            if due {
+                wait.in_vain();
+            } else {
+                wait.skips();
+            }
+            due
+        });
+        let every_64 = [126, 190, 254];
+        let expected = [0, 2, 6, 14, 30, 62].into_iter().chain(every_64);
+        assert!(waited.eq(expected));
     }
 
     /// A covered window presents a frame now and then that waited for nothing,

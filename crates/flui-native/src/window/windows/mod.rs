@@ -35,6 +35,8 @@
 //!   window's own messages, the hook `WindowProc` the host registers on FLUI's
 //!   window class;
 //! - `frames`: when a window's frame is asked for and when it starts;
+//! - `layers`: the `DirectComposition` tree that shows the renderer's swap
+//!   chains in the window, one at a time (ADR-0500);
 //! - `close`: how a window ends, its retirement and the destruction or keep
 //!   of the native window after its handler let go;
 //! - `cloak`: the owner thread's one subscription to cloak changes, the hook
@@ -76,6 +78,8 @@ mod geometry;
 mod holds;
 #[cfg(windows)]
 pub(crate) mod icon;
+#[cfg(windows)]
+mod layers;
 pub(crate) mod limits;
 #[cfg(any(windows, test))]
 pub(crate) mod occlusion;

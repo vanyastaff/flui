@@ -241,8 +241,8 @@ Xvfb and a Weston on its X11 backend of its own and drives them through XTest;
 it skips itself without `Xvfb` or `weston`, and fails then under
 `FLUI_REQUIRE_WAYLAND`. Which compositor runs which Wayland case is in
 [its own section](#which-compositor-runs-which-wayland-case). On Windows the Win32 window
-tests, the contract's and flui-native's OLE drag table share the run's desktop and which window is
-active on it, and on
+tests, the contract's, flui-native's OLE drag table and its library's frame tests share the run's desktop,
+which window is active on it and which one covers another, and on
 macOS the AppKit window cases share the desktop's foreground and its Spaces: each set runs one
 at a time (test group `desktop-foreground`).
 

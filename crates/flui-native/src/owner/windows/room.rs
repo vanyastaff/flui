@@ -30,7 +30,7 @@ use windows::Win32::Graphics::Gdi::{GetUpdateRect, InvalidateRect, ValidateRect}
 use windows::Win32::System::Threading::WaitForSingleObject;
 
 use super::deadline_wait::{serve_sent_messages, wait_until_sent_message};
-use crate::owner::frame_hold::CountedRoom;
+use crate::owner::frame_hold::{CountedRoom, ShownWait};
 
 /// The room in the swap chain of one window: told of the chain and its presents
 /// by the thread that presents, read by the window's.
@@ -45,6 +45,8 @@ struct Kept {
     /// How many presents the chain holds.
     latency: u32,
     count: CountedRoom,
+    /// Which steps of a resize wait for this chain's presents to be shown.
+    shown: ShownWait,
 }
 
 /// The handle of `signal`, to wait on while `signal` is kept.
@@ -87,7 +89,7 @@ impl SwapChainRoom {
         *kept = Kept {
             signal: signal.map(Arc::new),
             latency,
-            count: CountedRoom::default(),
+            ..Kept::default()
         };
     }
 
@@ -105,20 +107,60 @@ impl SwapChainRoom {
 
     /// Whether the chain takes the present of a frame started now.
     pub(crate) fn has_room(&self) -> bool {
+        self.answers(|count, _, take| count.has_room(take))
+    }
+
+    /// Whether the display took every present made, so the window shows the last
+    /// one. A chain that gives no signal cannot say, and holds nobody.
+    pub(crate) fn is_empty(&self) -> bool {
+        let empty = self.answers(|count, holds, take| count.is_empty(holds, take));
+        if empty {
+            self.0.lock().shown = ShownWait::default();
+        }
+        empty
+    }
+
+    /// Whether a step of a resize waits until the chain is empty: not each one of a
+    /// chain whose display did not answer the ones before.
+    pub(crate) fn awaits_display(&self) -> bool {
+        self.0.lock().shown.is_due()
+    }
+
+    /// A step of a resize ended without that wait.
+    pub(crate) fn step_skips_display(&self) {
+        self.0.lock().shown.skips();
+    }
+
+    /// The chain was waited for until it is empty, and is not.
+    pub(crate) fn display_is_silent(&self) {
+        self.0.lock().shown.in_vain();
+    }
+
+    /// What `asked` reads of the count, of the presents the chain holds and of a
+    /// way to take room from it without a wait.
+    fn answers(
+        &self,
+        asked: impl FnOnce(&mut CountedRoom, u32, &mut dyn FnMut() -> bool) -> bool,
+    ) -> bool {
         let mut kept = self.0.lock();
-        let Kept { signal, count, .. } = &mut *kept;
+        let Kept {
+            signal,
+            latency,
+            count,
+            ..
+        } = &mut *kept;
         let Some(waited) = signal else {
             return true;
         };
         let mut refused = None;
-        let room = count.has_room(|| {
+        let answer = asked(count, *latency, &mut || {
             takes_room(waited).unwrap_or_else(|error| {
                 refused = Some(error);
                 false
             })
         });
         let Some(error) = refused else {
-            return room;
+            return answer;
         };
         *signal = None;
         // A subscriber is told with nothing held.
@@ -129,7 +171,7 @@ impl SwapChainRoom {
 
     /// Wait at most `timeout` for the chain's room, handling the messages other
     /// threads send to this thread's windows meanwhile, which ends the wait too:
-    /// the caller asks [`Self::has_room`] again.
+    /// the caller asks [`Self::has_room`] or [`Self::is_empty`] again.
     pub(crate) fn wait(&self, timeout: Duration) {
         let Some(signal) = self.signal() else {
             return;
@@ -434,6 +476,54 @@ mod tests {
         assert!(room.has_room(), "the room the wait took");
         room.presents();
         assert!(!room.has_room(), "taken once");
+    }
+
+    /// Whether a chain is empty goes by how many presents it holds now, and one
+    /// that gives no signal is, for nobody can wait for it.
+    /// Red-check: ask for room instead, and a chain of two is empty with one in it.
+    #[test]
+    fn a_chain_is_empty_by_the_depth_it_has() {
+        let room = SwapChainRoom::default();
+        assert!(room.is_empty(), "no chain");
+        let chain = StandInChain::new(Balanced);
+        room.chain(Some(chain.told(Balanced)));
+        room.presents();
+        assert!(room.has_room());
+        assert!(!room.is_empty(), "one of two is in it");
+        chain.shows_one();
+        assert!(room.is_empty());
+
+        room.chain(Some(chain.told(Low)));
+        assert!(room.is_empty(), "set to hold one");
+        room.presents();
+        assert!(!room.is_empty());
+        room.chain(Some(NewSwapChain::new(Low)));
+        assert!(room.is_empty(), "a chain without a signal");
+    }
+
+    /// A chain whose display was silent is not waited for at the next step, and is
+    /// again once it answered, or once it is another chain.
+    /// Red-check: keep the count of the steps to skip at either.
+    #[test]
+    fn a_display_that_answers_is_waited_for_again() {
+        let (room, chain) = (SwapChainRoom::default(), StandInChain::new(Balanced));
+        room.chain(Some(chain.told(Balanced)));
+        room.presents();
+        assert!(!room.is_empty());
+        assert!(room.awaits_display());
+        room.display_is_silent();
+        assert!(!room.awaits_display());
+        room.chain(Some(chain.told(Balanced)));
+        assert!(!room.awaits_display(), "the same chain, resized");
+        chain.shows_one();
+        assert!(room.is_empty());
+        assert!(room.awaits_display(), "it answered");
+
+        room.presents();
+        room.display_is_silent();
+        let another = StandInChain::new(Balanced);
+        room.chain(Some(another.told(Balanced)));
+        assert!(room.awaits_display(), "another chain");
     }
 
     /// The room a wait took of a chain replaced meanwhile is not the new
