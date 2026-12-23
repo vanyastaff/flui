@@ -132,7 +132,10 @@ fn deliver<W: Wire>(connect: &mut Connect<W>, archive: &Archive, no_wait: bool) 
 
 #[cfg(test)]
 mod tests {
-    use super::built_archive;
+    use serde_json::json;
+
+    use super::{READING_LIMIT, built_archive, deliver};
+    use crate::app_store::testing::{Reply, announced, connect, cut, found, notes, script};
 
     /// Without a name the archive is the one the last build left; none, or a
     /// choice between two, is the caller's to settle.
@@ -147,5 +150,60 @@ mod tests {
         assert_eq!(built_archive(dir.path()).expect("the one"), archive);
         std::fs::write(dir.path().join("Old.ipa"), b"").expect("another");
         assert!(built_archive(dir.path()).is_err());
+    }
+
+    /// The command ends with what App Store Connect says of the build: at once
+    /// where nobody waits for it, after the whole patience where it says
+    /// nothing, and as a failure where it does not take the build.
+    #[test]
+    fn a_delivery_ends_with_the_word_of_the_store() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let archive = notes(dir.path());
+        let uploaded = || {
+            let ok = || Reply::Told(200, json!({}));
+            let ended = Reply::Told(200, json!({ "data": { "id": "file-9" } }));
+            [
+                found(),
+                announced(),
+                cut(archive.size, 100),
+                ok(),
+                ok(),
+                ended,
+            ]
+        };
+        let state = |state: &str| {
+            Reply::Told(
+                200,
+                json!({ "data": { "id": "build-7", "attributes": { "state": {
+                    "state": state,
+                    "errors": [{ "code": "90022", "description": "Missing required icon file" }],
+                }}}}),
+            )
+        };
+
+        let mut store = script(uploaded());
+        deliver(&mut connect(dir.path(), &mut store), &archive, true).expect("uploaded");
+        assert_eq!(store.asked.len(), 6, "nobody asks for the verdict");
+
+        let mut store = script(uploaded().into_iter().chain([state("COMPLETE")]));
+        deliver(&mut connect(dir.path(), &mut store), &archive, false).expect("taken");
+        assert_eq!(store.asked.len(), 7);
+
+        let mut store = script(uploaded().into_iter().chain([state("FAILED")]));
+        let refused = deliver(&mut connect(dir.path(), &mut store), &archive, false)
+            .expect_err("refused")
+            .to_string();
+        assert!(refused.contains("Missing required icon file"), "{refused}");
+
+        // More answers than the patience asks for.
+        let mut store = script(
+            uploaded()
+                .into_iter()
+                .chain((0..100).map(|_| state("PROCESSING"))),
+        );
+        deliver(&mut connect(dir.path(), &mut store), &archive, false).expect("still reading");
+        let waited: u64 = store.waited.iter().sum();
+        let limit = READING_LIMIT.as_secs();
+        assert!((limit..limit + 60).contains(&waited), "{waited} s");
     }
 }

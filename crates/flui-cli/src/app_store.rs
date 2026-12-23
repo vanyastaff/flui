@@ -19,6 +19,8 @@
 pub(crate) mod archive;
 pub(crate) mod connect;
 pub(crate) mod key;
+#[cfg(test)]
+pub(crate) mod testing;
 
 use std::path::PathBuf;
 

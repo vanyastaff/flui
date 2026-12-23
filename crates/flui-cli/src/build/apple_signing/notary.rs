@@ -355,4 +355,28 @@ mod tests {
         assert!(ended.is_err());
         assert_eq!(ran.len(), 2);
     }
+
+    /// A tool that fails ends the notarisation with what it said, and no
+    /// later one runs.
+    #[test]
+    fn a_tool_that_fails_ends_the_notarisation() {
+        let accepted = r#"{"id":"2efe2717","status":"Accepted"}"#;
+        for failing in 1..=3 {
+            let mut ran = 0;
+            let ended = sample(None).notarise(
+                Path::new("/stage/Notes.app"),
+                Path::new("/stage"),
+                &mut |program, _| {
+                    ran += 1;
+                    if ran == failing {
+                        return Err(refused(&format!("{program} failed")));
+                    }
+                    Ok(accepted.as_bytes().to_vec())
+                },
+            );
+            let said = ended.expect_err("a failed tool").to_string();
+            assert!(said.contains("failed"), "{said}");
+            assert_eq!(ran, failing);
+        }
+    }
 }
