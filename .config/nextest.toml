@@ -128,8 +128,8 @@ filter = 'binary_id(flui-cli::cli_it) & (test(=cli_live_agent::an_agent_presses_
 slow-timeout = { period = "600s", terminate-after = 6 }
 
 # The store package scenarios each build a counter's release from cold, the app bundle's for two
-# Android ABIs, and read or run the package (`FLUI_CLI_LIVE_BUNDLE`, `FLUI_CLI_LIVE_IPA`, set only by
-# store-packages.yml). Without its variable each returns at once.
+# Android ABIs, and read or run the package (`FLUI_CLI_LIVE_BUNDLE`, `FLUI_CLI_LIVE_IPA`,
+# `FLUI_CLI_LIVE_LINUX`, set only by store-packages.yml). Without its variable each returns at once.
 [[profile.default.overrides]]
 filter = 'binary_id(flui-cli::cli_it) & test(/^cli_live_package::/)'
 slow-timeout = { period = "600s", terminate-after = 6 }

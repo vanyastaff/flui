@@ -159,8 +159,8 @@ impl DesktopBuilder {
             output_binary.display()
         ));
 
-        // A Linux desktop learns what the application opens from its desktop
-        // entry and MIME package, staged beside the executable.
+        // A Linux desktop learns the application's icon, its menu sections and
+        // what it opens from the files staged beside the executable.
         if let (Some(triple), Some(bundle)) = (Self::linux_target(ctx)?, &ctx.bundle) {
             let declarations = Self::declarations(ctx, artifacts, &triple)?;
             let executable_name = file_name.to_string_lossy();
@@ -197,13 +197,13 @@ impl DesktopBuilder {
     }
 
     /// What the crates the build of `ctx` for `triple` links declare, read
-    /// before it compiles: those of the member cargo selects for
-    /// `ctx.target`, the one the build then compiles.
-    pub(crate) async fn declarations_before_build(
+    /// before it compiles: those of the member of `selected`, which cargo
+    /// selects for `ctx.target` and the build then compiles.
+    pub(crate) fn declarations_before_build(
         ctx: &BuilderContext,
+        selected: &cargo::CargoTarget,
         triple: &str,
     ) -> BuildResult<Declarations> {
-        let selected = cargo::select_target(&ctx.workspace_root, &ctx.target).await?;
         Declarations::collect(
             Build::at(&ctx.workspace_root)
                 .selecting(Selection::of_built(Some(&selected.built_package()))),
@@ -479,7 +479,7 @@ fn validate_bundle_name(name: &str) -> BuildResult<()> {
 mod tests {
     use super::{MacosBundleFacts, MacosBundleParts, macos_info_plist, publish_macos_bundle};
     use crate::build::app_version::{AppVersion, BuildNumber};
-    use crate::build::apple_signing::{BundlePlatform, Plan};
+    use crate::build::apple_signing::{BundlePlatform, NOTARY_DEADLINE, Plan};
     use crate::build::error::BuildError;
     use crate::build::platform::{AppBundle, Profile};
     use crate::declarations::Declarations;
@@ -653,7 +653,10 @@ mod tests {
         let signing = Some((&plan, "com.example.notes", &declarations));
         for (status, published) in [("Invalid", false), ("Accepted", true)] {
             let mut ran = Vec::new();
-            let ended = publish_macos_bundle(&parts, signing, &mut |_, program, args| {
+            let ended = publish_macos_bundle(&parts, signing, &mut |staging, program, args| {
+                // The service takes longer than any tool of the build.
+                let patient = staging.deadline() == NOTARY_DEADLINE;
+                assert_eq!(patient, program != "codesign", "{program}");
                 let named = args
                     .iter()
                     .take(2)

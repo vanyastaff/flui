@@ -206,10 +206,11 @@ the bundle, and each command runs through the packager's runner with absolute pa
 (`signing_embeds_the_bytes_checked_and_signs_inside_out`,
 `a_mac_bundle_embeds_its_profile_and_signs_its_nested_code`,
 `a_plan_whose_profile_was_not_decoded_signs_nothing`, `an_ad_hoc_plan_signs_by_absolute_paths`).
-Both packagers build through `build/staging.rs`'s `Publication`: a scratch directory beside the
-output, with a lock file beside it that the build holds while it lives, every tool run by one
-`ToolRunner` under one deadline, and a rename over the output after the verification, so a failed
-or cancelled signature leaves the earlier bundle (`a_mac_bundle_is_published_only_once_signed`,
+These packagers build through `build/staging.rs`'s `Publication`, as the Linux ones do: a scratch
+directory beside the output, with a lock file beside it that the build holds while it lives, every
+tool run by one `ToolRunner` under a deadline, and a rename over the output after the verification,
+so a failed or cancelled signature leaves the earlier bundle
+(`a_mac_bundle_is_published_only_once_signed`,
 `publication_rolls_back_and_retains_backup_when_rollback_fails`,
 `cancelled_before_publication_preserves_destination`, `the_tool_runner_answers_fails_and_stops`).
 The iOS packagers' worker is cancelled through a `CancelToken` when its future is dropped; the
@@ -219,11 +220,12 @@ output and the earlier one in its scratch: the next build of that output finds t
 unheld lock, puts the earlier output back when nothing is at the output path, says so, and removes
 ended scratch directories, reporting one it cannot remove
 (`the_next_build_puts_back_what_a_killed_one_left`, `a_scratch_that_cannot_be_removed_is_reported`).
-An output that is a link or a file is refused (`a_link_or_a_file_at_the_output_is_refused`), and
-the size of the staged output counts links inside it (a framework's `Versions/Current`) without
-following them and refuses one that leaves it
-(`the_size_walk_counts_files_and_refuses_a_link_out_of_the_output`). `--dry-run` prints `Plan::describe` and returns
-before the compile, refused for any other target
+An output that is a link is refused, and so is a file where a directory goes
+(`a_link_or_a_file_at_the_output_is_refused`) or a directory where a package file does, which a single
+rename replaces (`a_file_is_published_over_a_file_alone`), and the size of the staged output counts
+links inside it (a framework's `Versions/Current`) without following them and refuses one that leaves
+it (`the_size_walk_counts_files_and_refuses_a_link_out_of_the_output`). `--dry-run` prints
+`Plan::describe` and returns before the compile, refused for any other target
 (`a_dry_run_lists_the_commands_for_the_bundle_as_staged`,
 `a_dry_run_prints_the_signing_plan_and_builds_nothing`,
 `a_dry_run_is_refused_where_no_bundle_is_signed`). The `--json` result's `signing` is `signed`,
@@ -385,9 +387,10 @@ entry's `Name`, the Android label and the web title. The file is refused past `M
 before it is decoded (`a_project_file_is_checked_when_it_loads`). Schemes and domains are the
 application's own: a crate another crate of the build links by a normal or build edge is refused
 when it declares them (`only_the_application_declares_the_links_it_opens`), since the run admits
-what `#[flui::main]` reads from the crate it marks. A Linux build writes the desktop entry and the
-shared-mime-info package beside the executable (`build/linux_desktop.rs`,
-`a_linux_desktop_registers_what_the_application_opens`). The entry is written for every Linux
+what `#[flui::main]` reads from the crate it marks. A Linux build writes the desktop entry, the icon
+and the shared-mime-info package beside the executable (`build/linux_desktop.rs`,
+`a_linux_desktop_registers_what_the_application_opens`,
+`the_entry_names_the_icon_the_theme_keeps`). The entry is written for every Linux
 build (ADR-0351), named by what the window carries and naming it again as `StartupWMClass`: the
 id `flui.toml` declares, else the executable's name in ASCII (`app_id::executable_class`, held to
 `flui_foundation::executable_class`), so two examples keep two entries
@@ -818,7 +821,42 @@ it back with Apple's own tools (`an_ios_release_is_archived_with_what_app_store_
 
 The icon is one file for the application, not one per platform: it is checked once
 (`build/app_icon.rs`) for the strictest reader, the App Store, which wants 1024 pixels and no alpha
-channel, and every smaller size scales down from it.
+channel, and every smaller size scales down from it: a Linux package has three
+(`the_entry_names_the_icon_the_theme_keeps`), averaged in linear light
+(`a_smaller_icon_keeps_the_light_of_the_whole_one`).
+
+### The two Linux packages are one tree, laid out here and packed by each format's tool
+
+`flui build linux --appimage` and `--flatpak` (`build/linux_package.rs`) share the tree the desktop
+reads: the executable and its assets in `bin`, the entry and the icon in `share`, as
+`linux_desktop.rs` stages them for an unpackaged build. An AppImage has it under `usr` with the entry
+and the icon again at its root; `AppRun` is a link to the executable rather than a script, so the
+process looks for its assets beside itself
+(`an_appimage_starts_the_executable_its_assets_are_beside`). A Flatpak has it under `files`, beside a
+`metadata` file. `flatpak-builder` would compile the application inside the SDK from a manifest that
+states the build a second time, so its three last steps are run instead: `build-finish`,
+`build-export` and `build-bundle`.
+
+The sandbox opens for a window and the GPU and nothing else. A project widens it by name in
+`[linux] flatpak_permissions`, and only an option of `build-finish` that changes the sandbox is
+taken, so none replaces the command or the runtime FLUI states
+(`a_permission_is_an_option_that_changes_the_sandbox`,
+`a_flatpak_asks_for_a_window_and_what_the_project_names`). The values an option takes grow with each
+release of `flatpak`, so no list of them is kept here: the host's `flatpak` finishes an empty build
+directory with the project's permissions before the compile. The menu sections have no such tool on
+every host, so the registry's names stand in `build/linux_categories.rs`
+(`categories_are_registered_and_name_a_main_one`): `appimagetool` makes nothing of an entry with an
+unregistered one. The runtime branch is a constant: Flathub keeps one for two years, and the next
+replaces it here.
+
+An id, an icon, a tool or a runtime file that is missing, and an output that is a link or a
+directory, are refused before the compile too
+(`a_package_no_tool_would_make_is_refused_before_the_build`,
+`an_output_no_package_may_replace_is_refused_before_the_build`). Each package is made in the scratch of
+a `Publication` and all are made before one is published
+(`a_format_that_fails_leaves_every_earlier_package`), under a deadline of an hour, since a packer
+compresses the whole application. `store-packages.yml` starts both packages of a release and presses
+the application in them (`a_linux_release_runs_as_an_appimage_and_as_a_flatpak`).
 
 ### An upload speaks the store's API; a notarisation runs Apple's tools
 
@@ -874,6 +912,13 @@ A CI job that forgot the project name gets a one-line fix, not a hung runner.
 build/test/lint/format failure, 5 device not found, 6 not a FLUI project, 7
 needs a terminal, 130 interrupted). Scripts branch on the code; the text is for
 people.
+
+A context a command adds keeps the code of what it wraps. A `BuildError` is 3
+when the machine lacks what the build needs, which
+`BuildError::is_of_the_environment` alone lists, and 4 otherwise. A program the
+host has not is told from one that failed where it is started
+(`util::environment::not_started`; `a_build_exits_by_whose_fault_it_is`,
+`a_build_without_a_toolchain_is_the_environments_failure`).
 
 ### External tools run with a deadline
 

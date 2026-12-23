@@ -6126,14 +6126,33 @@ A source may take its data back once `DoDragDrop` returns, which is when the
 target's `Drop` does. A source that serves longer says so
 (`IDataObjectAsyncCapability`, `GetAsyncMode`): `Drop` starts an operation and
 returns, and the operation ends, with the drop's effect, on a thread of its own
-once the target concluded the drop and the last read let go of the object. For
-any other source `Drop` waits for the requests made from inside its event, at
-most `host::TRANSFER_TIMEOUT`, in `CoWaitForMultipleHandles` with the thread's
-messages dispatched and under the owner window's modal pacing (next), so windows
-keep drawing; a request made later is served as long as the source still
-answers. `drag::windows::foreign::tests` run both kinds of source from a thread
-of their own, and `a_drop_waits_for_the_data_another_thread_serves` the drop on
-a real window; a source in another process is owed
+once the target concluded the drop and the last read let go of the object. The
+source is asked from a thread of its own, before the target is told of the drop
+(`ForeignReads::start_operation`), and again while it refuses calls for now. One
+that waits for `Drop` to return answers at once, so the target is told after the
+answer or after 50 ms (`START_GRACE`), in which nothing else of the thread runs. One inside
+a fetch asked for during the drag answers no call until it has served it, a wait
+the owner thread takes only where its messages run. Once `Drop` has returned the
+source is asked no more (`ForeignObject::drop_returns`), and an operation it was
+just starting ends with `E_ABORT` and no effect. At most `host::MAX_TRANSFERS`
+threads ask at a time; a drop past them is one whose source is not asked.
+
+Until its source has said that it serves on, `Drop` waits for every request made
+for the drop's data so far, those made while the drag was over the window
+included, at most `host::TRANSFER_TIMEOUT`. It runs the thread's messages itself
+(`owner::windows::deadline_wait::wait_running_messages`) under the owner window's
+modal pacing (next), so windows keep drawing. COM's own wait
+(`CoWaitForMultipleHandles`) chooses the messages it runs, and on Windows drew no
+frame for as long as it lasted. What the user does with the pointer, the pen and
+the keyboard stays in the queue: a press taken inside the wait could start a move,
+a menu or a drag, whose loop keeps the drop's source for as long as the user
+likes. A drag session accepted meanwhile starts once the drop has returned. A
+request made later is served as long as the source still answers.
+`drag::windows::foreign::tests` run both kinds of source from a thread of their
+own, and `a_drop_waits_for_the_data_another_thread_serves`,
+`a_drop_on_a_source_inside_a_fetch_keeps_the_windows_drawing` and
+`a_session_accepted_while_a_drop_waits_starts_after_it` the drop on a real
+window; a source in another process is owed
 ([gaps](../../docs/gaps.md#no-native-drag-and-drop)).
 
 A window's drag source starts the session the runtime asks for, but not inside

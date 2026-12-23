@@ -29,7 +29,7 @@ use std::str::FromStr as _;
 
 use cargo_platform::{Cfg, Platform};
 
-use crate::build::error::{BuildError, BuildResult};
+use crate::build::error::BuildResult;
 use crate::build::util::{cargo_config, environment};
 
 /// The separator cargo puts between the flags of `CARGO_ENCODED_RUSTFLAGS`.
@@ -95,11 +95,7 @@ impl SourcePathRemap {
         let metadata = cargo_metadata::MetadataCommand::new()
             .current_dir(dir)
             .exec()
-            .map_err(|error| BuildError::CommandFailed {
-                command: "cargo metadata".into(),
-                exit_code: -1,
-                stderr: error.to_string(),
-            })?;
+            .map_err(crate::build::util::cargo::metadata_failed)?;
         let registries =
             cargo_home.map_or_default(|home| registry_sources(&home.join("registry").join("src")));
         Ok(Self::of_dirs(BuildDirs {

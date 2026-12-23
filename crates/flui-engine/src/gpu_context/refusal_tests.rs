@@ -597,6 +597,8 @@ fn deferred_error_scopes_deliver_late_fault_and_reset_retained_damage() {
 #[test]
 fn an_out_of_memory_frame_lets_the_compiled_shaders_go() {
     let mut rig = Rig::new();
+    // The worker compiles in the same store, so what it still owes would count here.
+    rig.context.finish_warmup();
     let compiled = rig.context.domain.shader_modules().sources();
     assert!(compiled > 0, "the context compiled its first set");
 

@@ -1,4 +1,4 @@
-//! The runs of a sealed segment, joined past the runs they do not meet
+//! The runs of a recorded segment, joined past the runs they do not meet
 //! (ADR-0488).
 //!
 //! Recording starts a run wherever the kind of draw changes, so a list whose

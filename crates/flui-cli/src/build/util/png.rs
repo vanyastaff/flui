@@ -123,6 +123,46 @@ pub(crate) fn has_transparency(bytes: &[u8]) -> bool {
     false
 }
 
+/// The pixels of the PNG `bytes`, three bytes each, row by row, whatever form
+/// the file keeps them in. One that may hold a transparent pixel
+/// ([`has_transparency`]) is not for this.
+///
+/// # Errors
+///
+/// Why the picture cannot be decoded.
+pub(crate) fn opaque_pixels(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().map_err(|error| error.to_string())?;
+    let size = reader
+        .output_buffer_size()
+        .ok_or_else(|| "it is too large".to_owned())?;
+    let mut pixels = vec![0; size];
+    let picture = reader
+        .next_frame(&mut pixels)
+        .map_err(|error| error.to_string())?;
+    pixels.truncate(picture.buffer_size());
+    match picture.color_type {
+        png::ColorType::Rgb => Ok(pixels),
+        png::ColorType::Grayscale => Ok(pixels.iter().flat_map(|grey| [*grey; 3]).collect()),
+        other => Err(format!("its pixels are {other:?}")),
+    }
+}
+
+/// The PNG of `side` pixels square whose `pixels` are three bytes each, row by
+/// row.
+pub(crate) fn of_opaque_pixels(side: u32, pixels: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, side, side);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .and_then(|mut writer| writer.write_image_data(pixels))
+        .expect("BUG: a square picture of three bytes a pixel, written to memory");
+    bytes
+}
+
 /// A PNG of `width` by `height` pixels of `color` type, its chunks after
 /// `IHDR` named by `chunks`, each empty: enough for a reader of headers, not
 /// a picture a decoder takes.
@@ -147,7 +187,7 @@ pub(crate) fn header_only(width: u32, height: u32, color: u8, chunks: &[&[u8; 4]
 mod tests {
     #[cfg(unix)]
     use super::read;
-    use super::{Header, has_transparency, header_only};
+    use super::{Header, has_transparency, header_only, opaque_pixels};
 
     /// The colour types and the `tRNS` chunk are the format's two ways to a
     /// pixel that is not opaque
@@ -170,6 +210,57 @@ mod tests {
             let header = Header::of(&png).expect("a header");
             assert_eq!((header.width, header.height), (1024, 512));
         }
+    }
+
+    /// A picture is read as three bytes a pixel whatever form the file keeps
+    /// it in: grey, sixteen bits a sample, a palette of a few bits. One with
+    /// an alpha channel is no opaque picture.
+    #[test]
+    fn a_picture_is_read_in_any_opaque_form() {
+        use png::{BitDepth, ColorType};
+        let read = |color, depth, palette: &[u8], row: &[u8]| {
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+            encoder.set_color(color);
+            encoder.set_depth(depth);
+            if !palette.is_empty() {
+                encoder.set_palette(palette.to_vec());
+            }
+            encoder
+                .write_header()
+                .and_then(|mut writer| writer.write_image_data(row))
+                .expect("a PNG");
+            opaque_pixels(&bytes)
+        };
+        let two = [10, 20, 30, 40, 50, 60];
+        let wide = two.map(|sample| [sample; 2]).concat();
+        for (color, depth, palette, row, pixels) in [
+            (ColorType::Rgb, BitDepth::Eight, &[][..], &two[..], two),
+            (ColorType::Rgb, BitDepth::Sixteen, &[], &wide, two),
+            (
+                ColorType::Grayscale,
+                BitDepth::Eight,
+                &[],
+                &[7, 200],
+                [7, 7, 7, 200, 200, 200],
+            ),
+            (
+                ColorType::Grayscale,
+                BitDepth::One,
+                &[],
+                &[0b0100_0000],
+                [0, 0, 0, 255, 255, 255],
+            ),
+            (ColorType::Indexed, BitDepth::Two, &two, &[0b0001_0000], two),
+        ] {
+            assert_eq!(
+                read(color, depth, palette, row),
+                Ok(pixels.to_vec()),
+                "{color:?} {depth:?}"
+            );
+        }
+        let refused = read(ColorType::Rgba, BitDepth::Eight, &[], &[0; 8]);
+        assert!(refused.is_err(), "{refused:?}");
     }
 
     /// A chunk whose length runs past the file ends the walk.
