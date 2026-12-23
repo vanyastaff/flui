@@ -16,10 +16,10 @@ use super::form_field::FormFieldHandle;
 use super::text_form_field_core::{TextFormFieldConfig, TextFormFieldCore};
 use crate::flex::Column;
 use crate::semantics::Semantics;
-use crate::support::{event_callback, ref_callback};
 use crate::text::{FieldLines, RawTextField, Text, TextEditingController};
 use flui_objects::{CrossAxisAlignment, MainAxisSize};
 use flui_semantics::LiveSetting;
+use flui_view::handler::{event_callback, ref_callback};
 
 /// The error line's colour: Material's baseline error red, since this
 /// theme-free field has no theme to take one from.
@@ -71,6 +71,7 @@ impl RawTextFormField {
     /// Receive the text when the form saves, with the `&mut EventContext<'_>`
     /// passed to `FormHandle::save`.
     #[must_use]
+    #[track_caller]
     pub fn on_saved<F, R>(mut self, on_saved: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &String) -> R + 'static,
@@ -83,6 +84,7 @@ impl RawTextFormField {
     /// Called after the field resets, with the `&mut EventContext<'_>` passed to
     /// the reset.
     #[must_use]
+    #[track_caller]
     pub fn on_reset<F, R>(mut self, on_reset: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -154,6 +156,7 @@ impl RawTextFormField {
     /// Called with the dispatch's `&mut EventContext<'_>` and the text when Enter
     /// is pressed.
     #[must_use]
+    #[track_caller]
     pub fn on_submitted<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &str) -> R + 'static,

@@ -28,6 +28,10 @@ mod x11_backend_conformance;
 // When the server shows a window's frame, with a stand-in GPU driver.
 #[cfg(target_os = "linux")]
 mod x11_presented;
+// A window carried from one run to the next.
+#[cfg(target_os = "linux")]
+#[path = "support/placement.rs"]
+mod placement;
 // The native recordings an input session captured are held against.
 #[cfg(all(target_os = "linux", debug_assertions, feature = "native-capture"))]
 mod native_recording;
@@ -51,8 +55,8 @@ mod cases {
         WindowRequest, X11Platform,
     };
     use flui_platform::{
-        CloseDecision, CursorGrab, IconImage, PlatformWindow, WindowCommand, WindowHandler,
-        WindowIcon, WindowMode, WindowOptions, WindowPlacement, WindowReveal,
+        CloseDecision, CursorGrab, IconImage, NormalGeometry, PlatformWindow, WindowCommand,
+        WindowHandler, WindowIcon, WindowMode, WindowOptions, WindowPlacement, WindowReveal,
     };
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_conformance::{self, Readback, WindowFixture};
@@ -68,6 +72,8 @@ mod cases {
     };
     use x11rb::rust_connection::RustConnection;
     use x11rb::wrapper::ConnectionExt as _;
+
+    use super::placement::{self, Place};
 
     const CASES: &[(&str, fn())] = &[
         (
@@ -94,6 +100,18 @@ mod cases {
         (
             "a_window_opened_in_a_mode_is_mapped_in_it",
             a_window_opened_in_a_mode_is_mapped_in_it,
+        ),
+        (
+            "a_window_opens_where_the_last_run_left_it",
+            a_window_opens_where_the_last_run_left_it,
+        ),
+        (
+            "a_window_returns_to_the_size_and_the_place_it_was_last_asked_for",
+            a_window_returns_to_the_size_and_the_place_it_was_last_asked_for,
+        ),
+        (
+            "a_window_opened_maximized_with_no_place_is_remembered",
+            a_window_opened_maximized_with_no_place_is_remembered,
         ),
         (
             "the_window_managers_close_asks_the_handler",
@@ -499,7 +517,7 @@ mod cases {
     }
 
     /// The X id behind a window's surface target, as an embedder reads it.
-    fn xid_of(window: &dyn HostWindow) -> u32 {
+    pub(crate) fn xid_of(window: &dyn HostWindow) -> u32 {
         let target = window.surface_target();
         let handle = target.window_handle().expect("an open window has a handle");
         match handle.as_raw() {
@@ -1033,6 +1051,132 @@ mod cases {
         let mut request = PortalParentRequest::ask(window.as_ref());
         let parent = request.answer().expect("an X11 window answers at once");
         assert_eq!(parent.as_str(), format!("x11:{xid:x}"));
+    }
+
+    /// A window opens where the last run left it: at its size and place, in
+    /// its mode, and out of maximized to the rectangle it had before.
+    fn a_window_opens_where_the_last_run_left_it() {
+        for left_in in [
+            WindowMode::Normal,
+            WindowMode::Maximized,
+            WindowMode::Fullscreen,
+        ] {
+            let platform = X11Platform::try_new().expect("the X11 platform");
+            let options = placement::first_run(&platform);
+            let mut last = X11Fixture::open_on(platform, options, RecordingWindowHandler::new());
+            let was = Place::of(&last.platform, &last.window.state());
+            if left_in != WindowMode::Normal {
+                last.window
+                    .admit_and_apply(WindowCommand::SetMode(left_in))
+                    .expect("openbox takes every mode");
+                last.settle();
+            }
+            let left = last.window.state();
+            assert_eq!(left.mode, left_in);
+            let stored = placement::remember(&last.platform, &left);
+            drop(last);
+
+            let platform = X11Platform::try_new().expect("the X11 platform");
+            let options = placement::next_run(&platform, &stored);
+            let mut next = X11Fixture::open_on(platform, options, RecordingWindowHandler::new());
+            let state = next.window.state();
+            assert_eq!(state.mode, left_in, "opened in the mode it was left in");
+            if left_in != WindowMode::Normal {
+                Place::of(&next.platform, &state).assert_same(&was, "opened maximized");
+                next.window
+                    .admit_and_apply(WindowCommand::SetMode(WindowMode::Normal))
+                    .expect("openbox takes every mode");
+                next.settle();
+            }
+            let now = Place::of(&next.platform, &next.window.state());
+            now.assert_same(&was, "in normal mode");
+        }
+    }
+
+    /// A window resized, moved and maximized in one turn returns to the size
+    /// and the place it was asked for, though it never was read there: the
+    /// window manager answers after the last command. So does one resized
+    /// while it is iconic.
+    fn a_window_returns_to_the_size_and_the_place_it_was_last_asked_for() {
+        let mut fixture = X11Fixture::open("returns to what was asked");
+        let display = fixture
+            .window
+            .state()
+            .display
+            .expect("a window on a listed output names it");
+        let asked = |width: f64, height: f64| {
+            flui_platform::WindowExtent::try_new(Size::new(width, height)).expect("an extent")
+        };
+        let at = flui_platform::WindowPosition::try_new(
+            display,
+            flui_foundation::geometry::Point::new(140.0, 120.0),
+        )
+        .expect("a finite point");
+        let returns_to = |fixture: &X11Fixture| {
+            fixture
+                .window
+                .state()
+                .normal_geometry
+                .expect("a window away from normal mode returns somewhere")
+        };
+
+        for command in [
+            WindowCommand::SetSize(asked(520.0, 340.0)),
+            WindowCommand::SetPosition(at),
+            WindowCommand::SetMode(WindowMode::Maximized),
+        ] {
+            fixture
+                .window
+                .admit_and_apply(command)
+                .expect("openbox takes it");
+        }
+        fixture.settle();
+        assert_eq!(fixture.window.state().mode, WindowMode::Maximized);
+        let normal = returns_to(&fixture);
+        assert_eq!(normal.content_size(), asked(520.0, 340.0));
+        assert_eq!(normal.position(), Some(at));
+        fixture
+            .window
+            .admit_and_apply(WindowCommand::SetMode(WindowMode::Normal))
+            .expect("openbox takes every mode");
+        fixture.settle();
+        let state = fixture.window.state();
+        assert_eq!(state.content_size, Size::new(520.0, 340.0));
+        assert_eq!(state.outer.position(), Some(at));
+
+        fixture
+            .window
+            .admit_and_apply(WindowCommand::SetMode(WindowMode::Minimized))
+            .expect("openbox takes every mode");
+        fixture.settle();
+        fixture
+            .window
+            .admit_and_apply(WindowCommand::SetSize(asked(360.0, 280.0)))
+            .expect("openbox takes a size of an iconic window");
+        fixture.settle();
+        assert_eq!(fixture.window.state().mode, WindowMode::Minimized);
+        assert_eq!(returns_to(&fixture).content_size(), asked(360.0, 280.0));
+    }
+
+    /// A window opened maximized with no place asked for has none to return
+    /// to, and is remembered all the same: on the display it covers.
+    fn a_window_opened_maximized_with_no_place_is_remembered() {
+        let platform = X11Platform::try_new().expect("the X11 platform");
+        let options = WindowOptions::default()
+            .size(flui_platform::WindowExtent::try_new(Size::new(420.0, 300.0)).expect("an extent"))
+            .mode(WindowMode::Maximized);
+        let fixture = X11Fixture::open_on(platform, options, RecordingWindowHandler::new());
+        let state = fixture.window.state();
+        assert_eq!(state.mode, WindowMode::Maximized);
+        let stored = placement::remember(&fixture.platform, &state);
+        let next = placement::next_run(&fixture.platform, &stored);
+        assert_eq!(next.mode, WindowMode::Maximized);
+        assert_eq!(next.size, Size::new(420.0, 300.0));
+        assert_eq!(
+            next.position.map(flui_platform::WindowPosition::display),
+            state.display,
+            "on the display the window covers"
+        );
     }
 
     /// A window opened maximized is mapped once `_NET_WM_STATE` holds the
@@ -2641,7 +2785,9 @@ mod cases {
                 "{case} read {between:?} on the way: {modes:?}"
             );
             for state in &seen {
-                let returns = state.normal_geometry.unwrap_or(state.outer);
+                let returns = state
+                    .normal_geometry
+                    .map_or(state.outer, NormalGeometry::outer);
                 assert_eq!(returns, opened.outer, "{case}: {state:?}");
                 assert_eq!(placed(state), opened_place, "{case}: {state:?}");
             }

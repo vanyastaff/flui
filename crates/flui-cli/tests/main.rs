@@ -34,6 +34,7 @@ mod cli_devices;
 mod cli_doctor;
 #[path = "cli_drive.rs"]
 mod cli_drive;
+mod cli_drive_session;
 #[path = "cli_errors.rs"]
 mod cli_errors;
 #[path = "cli_live_agent.rs"]
@@ -56,6 +57,9 @@ mod cli_run;
 mod cli_skills;
 #[path = "cli_test.rs"]
 mod cli_test;
+#[path = "cli_test_processes.rs"]
+mod cli_test_processes;
+mod peer;
 mod platform_floor;
 
 #[path = "../src/test_cases.rs"]

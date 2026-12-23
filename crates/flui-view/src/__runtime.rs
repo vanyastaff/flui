@@ -41,6 +41,7 @@ use std::time::Duration;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::sync::{CrossThreadCondvar, WaitEnd};
+use flui_foundation::trail::Trail;
 use flui_protocol::events::{Event, GapEvent};
 use flui_protocol::method::{Method, SessionHolds, WindowMethod};
 use flui_protocol::session::ClientRole;
@@ -50,6 +51,7 @@ use flui_protocol::{error::ErrorObject, tree::WindowId};
 // The owners a composition root builds and drives: the binding, the build
 // owner and its element tree, the root element they mount, the presentation's
 // capability source and key scope, and what a frame's build reports.
+use crate::WriterSource;
 pub use crate::binding::{AttachError, WidgetsBinding};
 pub use crate::close_guard::{CloseGuardSource, SettledClose};
 use crate::dev_agent::{AgentAnswer, AgentWindow, WindowLease};
@@ -401,14 +403,22 @@ pub fn reply_pair<T>() -> (Reply<T>, AgentAnswer<T>) {
 
 /// The [`AgentWindow`] for window `id`, answering through `port` while the
 /// port is alive and `gone` after, and holding `collecting` (the window's
-/// semantics handle) while any clone of it is alive.
+/// semantics handle) while any clone of it is alive. `trail` is the application's, which what runs
+/// for the window is added to.
 #[must_use]
 pub fn agent_window(
     id: WindowId,
     port: Weak<dyn AgentPort>,
     collecting: Arc<dyn Any + Send + Sync>,
+    trail: Trail,
 ) -> AgentWindow {
-    AgentWindow::new(id, port, collecting)
+    AgentWindow::new(id, port, collecting, trail)
+}
+
+/// Says in the trail of `source`'s window that a key other than a modifier went down, and whether
+/// anyone took it (ADR-0496 §1). Which key is not said.
+pub fn trail_key(source: &WriterSource, taken: bool) {
+    source.enter_key(taken);
 }
 
 /// The lease `id` of window `window`, opened in `role`: calls go through `port`, its end through

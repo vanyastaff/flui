@@ -139,7 +139,7 @@ inter-present interval against the display period) holds on that platform. The W
 |---|---|---|
 | Win32 | threaded | — |
 | Linux (Wayland) | threaded | — |
-| Linux (X11) | threaded once run | Xvfb has no vsync, so its run could not judge pacing; an unmapped window's `Fifo` present may block the one raster thread (`docs/gaps.md`) |
+| Linux (X11) | threaded once run | Xvfb has no vsync, so its run could not judge pacing |
 | macOS | inline | `wgpu-hal`'s Metal `acquire_texture` messages `NSWindow` from the acquiring thread; ADR-0045 decision 1 and its reopen condition (tracked as issue #653) |
 | wasm | inline | no raster thread; the canvas is a slot of the inline executor |
 | Android, iOS | inline until measured | no platform reason is recorded against threading; the lane is threaded once a device run meets the budget |

@@ -30,7 +30,7 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
     Graphics::{
         Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
-        Gdi::{BeginPaint, ClientToScreen, EndPaint, InvalidateRect, PAINTSTRUCT, ScreenToClient},
+        Gdi::{BeginPaint, ClientToScreen, EndPaint, PAINTSTRUCT, ScreenToClient},
     },
     System::Threading::GetCurrentThreadId,
     UI::WindowsAndMessaging::{
@@ -47,7 +47,7 @@ use windows::Win32::{
     },
 };
 
-use super::frame_timing::{RefreshTiming, refresh_timing};
+use super::frames::{FramePost, FrameRoom};
 use super::geometry::{DeviceRects, sampled_geometry, window_display};
 use super::mode::NativeMode;
 use super::record::WindowRecord;
@@ -88,12 +88,12 @@ pub(crate) const DELIVER_QUEUED: u32 = WM_APP + 5;
 #[derive(Clone)]
 pub(crate) struct WindowPost {
     /// The handle as an integer: only posted to, never dereferenced.
-    hwnd: isize,
+    pub(super) hwnd: isize,
     identity: WindowIdentity,
     message: u32,
     /// Set from a post until the window takes it.
     posted: Arc<AtomicBool>,
-    queue: OwnerQueue,
+    pub(super) queue: OwnerQueue,
 }
 
 impl WindowPost {
@@ -140,53 +140,6 @@ impl std::fmt::Debug for WindowPost {
             .field("message", &self.message)
             .field("posted", &self.posted.load(Ordering::Relaxed))
             .finish_non_exhaustive()
-    }
-}
-
-/// A window's frame requests, from any thread.
-///
-/// A window that is shown and not minimized is invalidated, and Win32 folds
-/// every invalidation before its paint into one `WM_PAINT`. Win32 paints
-/// neither a hidden window nor a minimized one, whose client area is empty:
-/// those get [`REQUEST_FRAME`] posted through a [`WindowPost`], so a burst of
-/// wakes is one frame there too and never fills the thread's queue. Their
-/// frame is what earns a deferred window its reveal, and what polls the tasks
-/// woken while nobody sees the window.
-///
-/// The visibility is read without holding the window: one hidden or restored
-/// on its thread between the read and the request gets one frame request of
-/// the other kind as well, an invalidation nothing paints or a posted frame
-/// beside its paint. That costs at most one extra frame, never a lost one.
-#[derive(Clone, Debug)]
-pub(crate) struct FramePost(WindowPost);
-
-impl FramePost {
-    pub(crate) fn new(hwnd: HWND, identity: WindowIdentity, queue: OwnerQueue) -> Self {
-        Self(WindowPost::new(hwnd, identity, REQUEST_FRAME, queue))
-    }
-
-    /// Ask for a frame of the window.
-    pub(crate) fn request(&self) {
-        let hwnd = HWND(self.0.hwnd as *mut _);
-        // SAFETY: plain queries of a window handle with no pointer arguments,
-        // legal from any thread; for a window that is already gone they
-        // answer false, which leaves nothing to paint.
-        let painted = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() };
-        if painted {
-            // SAFETY: as above; an invalidation of a window that closed
-            // meanwhile fails and draws nothing.
-            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
-            // A drag loop resting in OLE dispatches no paint: its pacing
-            // paints the window once knocked.
-            self.0.queue.wake_modal();
-        } else {
-            self.0.ask();
-        }
-    }
-
-    /// The window took the posted request.
-    fn taken(&self) {
-        self.0.taken();
     }
 }
 
@@ -283,6 +236,8 @@ pub(crate) struct WindowContext {
     pub(crate) queue: OwnerQueue,
     /// The window's frame requests, shared with its wrappers' surfaces.
     pub(crate) frame_post: FramePost,
+    /// The room its frames wait for before they start.
+    pub(crate) frame_room: FrameRoom,
     /// The window's requests to deliver what other threads raised for it,
     /// shared with its delivery.
     pub(crate) deliveries: WindowPost,
@@ -436,49 +391,7 @@ pub(crate) struct WindowContext {
     pub(crate) retiring: std::cell::Cell<bool>,
 }
 
-/// The compositor's last and next refresh around now, from the desktop window manager's timing
-/// report and the performance counter it is measured on (ADR-0347). `None` when the window manager
-/// is not compositing (it has no timing to report) or the report cannot be placed.
-fn compositor_refresh() -> Option<RefreshTiming> {
-    use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
-    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-
-    let mut info = DWM_TIMING_INFO {
-        cbSize: u32::try_from(std::mem::size_of::<DWM_TIMING_INFO>()).ok()?,
-        ..DWM_TIMING_INFO::default()
-    };
-    let (mut now, mut frequency) = (0_i64, 0_i64);
-    // SAFETY: `info` is an initialized structure whose `cbSize` is its size, which the call fills
-    // in; a null window handle asks for the system-wide timing, which needs no window to be alive.
-    // The counter calls write one `i64` each through pointers to initialized locals.
-    unsafe {
-        DwmGetCompositionTimingInfo(HWND::default(), &raw mut info).ok()?;
-        QueryPerformanceCounter(&raw mut now).ok()?;
-        QueryPerformanceFrequency(&raw mut frequency).ok()?;
-    }
-    refresh_timing(
-        u64::try_from(now).ok()?,
-        info.qpcVBlank,
-        info.qpcRefreshPeriod,
-        u64::try_from(frequency).ok()?.try_into().ok()?,
-    )
-}
-
 impl WindowContext {
-    /// Runs this window's frame callback; its callbacks count it on the
-    /// platform only if one is registered to run. The request carries the
-    /// compositor's last and next refresh when DWM reports them, and the
-    /// event clock's reading otherwise.
-    pub(crate) fn request_frame(&self) {
-        match compositor_refresh() {
-            Some(timing) => self.delivery.dispatch_frame(crate::frame_request_timed(
-                timing.since_refresh,
-                Some(timing.until_refresh),
-            )),
-            None => self.delivery.dispatch_request_frame(),
-        }
-    }
-
     /// Tell the class's hooks that this window, `hwnd`, took `step`. A hook
     /// may run user code, which may close the window: a caller that goes on
     /// asks [`Self::still_owns`] first where the next step would act on the
@@ -583,7 +496,7 @@ impl WindowContext {
     pub(crate) fn tracking(&self, hwnd: HWND) -> OwnerTracking {
         let (display, desktop) = window_display(&*self.displays, hwnd);
         OwnerTracking {
-            mode: self.mode.get(),
+            mode: self.first_show.get().reported(self.mode.get()),
             restore_style: self.restore_style.get(),
             constraints: self.constraints.get(),
             display,
@@ -1113,8 +1026,13 @@ impl WindowProc {
                 }
 
                 WM_PAINT => {
-                    // The frame follows the scrolling it shows.
+                    // The frame follows the scrolling it shows, and the input that
+                    // came while it waited.
                     if let Some(ctx) = ctx {
+                        if !ctx.starts_frame(hwnd) {
+                            // Not validated: the system asks for the paint again.
+                            return Some(LRESULT(0));
+                        }
                         ctx.step(hwnd, WindowStep::Painting);
                     }
                     // SAFETY: `ps` is a stack-local `PAINTSTRUCT`; `&raw mut
@@ -1284,9 +1202,10 @@ impl WindowProc {
                         // mode change, a DPI change) asks for one frame instead, which
                         // the owner draws after whatever else this turn changes: a
                         // frame per step of a multi-step change would show its
-                        // intermediate sizes. A minimized window has nothing to present.
+                        // intermediate sizes. So does a step whose swap chain gives no
+                        // room in time. A minimized window has nothing to present.
                         if size_type != SIZE_MINIMIZED {
-                            if ctx.in_size_move.get() {
+                            if ctx.in_size_move.get() && ctx.starts_frame(hwnd) {
                                 ctx.request_frame();
                             } else {
                                 ctx.redraw_if_still_owned(hwnd);
@@ -1863,9 +1782,8 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
         kept_below,
     } = tracking;
     // SAFETY: a plain style query; a stale handle reads as no style.
-    let topmost = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 }
-        & windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST.0
-        != 0;
+    let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 };
+    let topmost = ex_style & windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST.0 != 0;
     let level = if topmost {
         flui_platform::WindowLevel::AlwaysOnTop
     } else if kept_below {
@@ -1918,6 +1836,16 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
         },
         display,
         &desktop,
+        |scale| {
+            super::set::outer_size(
+                style,
+                ex_style,
+                super::set::dpi_at(scale),
+                (0, 0),
+                matches!(frame, flui_platform::WindowFrame::AppTitleBar(_)),
+            )
+            .unwrap_or((0, 0))
+        },
     );
     Sample::read(geometry, |state| {
         let state = state
@@ -2294,7 +2222,7 @@ impl WindowContext {
 
     /// Whether `hwnd` is still this context's window: a callback that closed
     /// it may have let a window opened in its place take the handle.
-    fn still_owns(&self, hwnd: HWND) -> bool {
+    pub(super) fn still_owns(&self, hwnd: HWND) -> bool {
         use windows::Win32::UI::WindowsAndMessaging::{GWLP_USERDATA, GetWindowLongPtrW};
 
         // SAFETY: a pointer-sized read of the window's userdata slot; nothing
@@ -2729,14 +2657,34 @@ pub(crate) enum FirstShow {
     /// it this mode. Until then it is hidden for the system and visible for
     /// the runtime, whose frames must run to earn the reveal.
     AfterFirstFrame(WindowMode),
+    /// The show is under way in this mode, and the messages it sends come
+    /// before the one that says the mode.
+    Showing(WindowMode),
 }
 
 impl FirstShow {
-    /// The mode the first show gives the window; `None` once it has happened.
+    /// The mode the first show gives the window; `None` once it has happened
+    /// or is under way.
     pub(crate) fn mode(self) -> Option<WindowMode> {
         match self {
-            Self::Done => None,
+            Self::Done | Self::Showing(_) => None,
             Self::OnShow(mode) | Self::AfterFirstFrame(mode) => Some(mode),
+        }
+    }
+
+    /// The mode the window is reported in while Win32 has it in `native`. A
+    /// window to be shown maximized is a hidden normal one until its show: a
+    /// reader of its state is told the mode it opens in, never that it is out
+    /// of it.
+    pub(crate) fn reported(self, native: NativeMode) -> NativeMode {
+        match (self, native) {
+            (
+                Self::OnShow(WindowMode::Maximized)
+                | Self::AfterFirstFrame(WindowMode::Maximized)
+                | Self::Showing(WindowMode::Maximized),
+                NativeMode::Normal,
+            ) => NativeMode::Maximized,
+            (_, native) => native,
         }
     }
 
@@ -2748,7 +2696,7 @@ impl FirstShow {
     /// The same wait with another mode; nothing to change once shown.
     pub(crate) fn staged(self, mode: WindowMode) -> Self {
         match self {
-            Self::Done => Self::Done,
+            Self::Done | Self::Showing(_) => self,
             Self::OnShow(_) => Self::OnShow(mode),
             Self::AfterFirstFrame(_) => Self::AfterFirstFrame(mode),
         }
@@ -2825,15 +2773,20 @@ pub(crate) fn to_screen(rect: RECT, origin: (i32, i32)) -> RECT {
 }
 
 impl WindowContext {
-    /// Before a window is first shown in `mode`: a window shown minimized is
-    /// already minimized when the system announces the show, so the show does
-    /// not read as the window appearing.
-    pub(crate) fn begin_first_show(&self, mode: WindowMode) {
+    /// Take the first show, which the caller carries out in the mode returned
+    /// and ends with [`settle_shown`](Self::settle_shown); `None` once it has
+    /// happened or is under way. A window shown minimized is already
+    /// minimized when the system announces the show, so the show does not
+    /// read as the window appearing.
+    pub(crate) fn take_first_show(&self) -> Option<WindowMode> {
+        let mode = self.first_show.get().mode()?;
+        self.first_show.set(FirstShow::Showing(mode));
         if mode == WindowMode::Minimized {
             self.mode.set(NativeMode::Minimized {
                 from_fullscreen: None,
             });
         }
+        Some(mode)
     }
 
     /// After a window was first shown, or restored and hidden again: publish
@@ -2841,6 +2794,9 @@ impl WindowContext {
     /// minimized mode in its snapshot, whatever the first show asked for (a
     /// launcher can choose the first show state).
     pub(crate) fn settle_shown(&self) {
+        if matches!(self.first_show.get(), FirstShow::Showing(_)) {
+            self.first_show.set(FirstShow::Done);
+        }
         self.delivery.publish_state();
     }
 
@@ -2968,7 +2924,10 @@ mod frame_tests {
         },
     };
 
-    use super::{WindowMode, first_show_command, frame_style, restyled, to_screen, to_workspace};
+    use super::{
+        FirstShow, NativeMode, WindowMode, first_show_command, frame_style, restyled, to_screen,
+        to_workspace,
+    };
 
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         RECT {
@@ -3020,6 +2979,27 @@ mod frame_tests {
         // Fullscreen is entered while hidden and shown like a normal window.
         assert_eq!(first_show_command(WindowMode::Normal), SW_SHOW);
         assert_eq!(first_show_command(WindowMode::Fullscreen), SW_SHOW);
+    }
+
+    fn a_window_yet_to_be_shown_maximized_reads_as_maximized() {
+        let maximized = WindowMode::Maximized;
+        for waiting in [
+            FirstShow::OnShow(maximized),
+            FirstShow::AfterFirstFrame(maximized),
+            FirstShow::Showing(maximized),
+        ] {
+            assert!(waiting.reported(NativeMode::Normal).is_maximized());
+            // A launcher's first show state stands over the application's.
+            let minimized = NativeMode::Minimized {
+                from_fullscreen: None,
+            };
+            assert!(waiting.reported(minimized).is_minimized());
+        }
+        for settled in [FirstShow::Done, FirstShow::OnShow(WindowMode::Normal)] {
+            assert!(settled.reported(NativeMode::Normal).is_normal());
+        }
+        // The show under way is nobody else's to carry out.
+        assert_eq!(FirstShow::Showing(maximized).mode(), None);
     }
 
     fn a_frame_has_a_caption_and_sizing_only_as_asked() {
@@ -3078,6 +3058,10 @@ mod frame_tests {
                 (
                     "the_first_show_gives_the_opening_mode",
                     the_first_show_gives_the_opening_mode as fn(),
+                ),
+                (
+                    "a_window_yet_to_be_shown_maximized_reads_as_maximized",
+                    a_window_yet_to_be_shown_maximized_reads_as_maximized,
                 ),
                 (
                     "a_frame_has_a_caption_and_sizing_only_as_asked",

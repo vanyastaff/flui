@@ -4,6 +4,8 @@
 - **Date:** 2026-07-08
 - **Amended:** 2026-10-11 — the implemented between-pass boundary uses `PipelineCell` checkout, not the former shared pipeline lock; fixpoint semantics remain unchanged.
 - **Revised:** 2026-09-26 (a LayoutCallbackScope spike; the decision stands)
+- **Revised:** 2026-12-23 (§3: the element registers in its first build, where its render object is
+  created, and not in `on_mount`)
 - **Amended:** 2026-09-30 — the R1/R2 landing conditions no longer ask for `## Mapping decisions` entries; FLUI records no divergence from Flutter as such ([`AGENTS.md`](../../AGENTS.md) Design stance). The decision is unchanged.
 - **Superseded-by:** [ADR-0308](ADR-0308-layout-build-fixpoint-charges-only-passes-without-progress.md)
   for §7 only (the convergence bound and its debug panic) and the §8 sentence on the `BUG:` bound
@@ -94,9 +96,10 @@ Its `debug_assert!(pipeline.is_free())` rejects servicing with an active checkou
 registered builder whose cell has `needs_build`, `service_layout_builders` marks the element dirty,
 runs one `build_scope` for the batch (the builder reads `cell.constraints()`; the returned view is
 reconciled through the ordinary `update` path), commits the cell, marks the render object
-`needs_layout`, finalizes the tree, and returns whether anything rebuilt. Registration happens in
-the element's `on_mount` (the only hook with `&mut ElementOwner`); deregistration in `on_unmount`,
-before the render object is disposed.
+`needs_layout`, finalizes the tree, and returns whether anything rebuilt. The element registers in its
+first build, right after it created the render object it registers
+([ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md)), and
+deregisters in `on_unmount`, before the render object is disposed.
 
 ### 4. Dirty-flag interaction
 

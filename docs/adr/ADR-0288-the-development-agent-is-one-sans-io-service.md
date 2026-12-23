@@ -191,7 +191,11 @@ whatever it holds (deleted, or overwritten where a script declared it with `var`
 what it held within bounds (at most 32 properties, each named by a launch key, each a string of
 at most 4096 units, checked before it is copied). A malformed object fails the platform's start,
 traced, with no value in the message. One key names every spelling, so a runner reads the launch
-the same way on every host. The token keeps other origins and other tabs out; a script of the
+the same way on every host. A launcher, `flui run` and the driver's Chrome lane alike, installs the
+object only in a top-level document of the origin it opened the app at (`flui_driver::page_launch`),
+and `flui run` connects a client only to a document of that origin: a tab goes where its page sends
+it, and another site would keep the token or answer the client in the app's
+place. The token keeps other origins and other tabs out; a script of the
 page's own origin that runs before the module can read it, as a process of the same user can read
 a desktop app's environment. Under `EXIT_ON_DISCONNECT` a page's loop quits, which ends its
 agents; a page cannot close its tab, so the driver closes it. Only a build that compiles the agent
@@ -470,7 +474,8 @@ came next (§6, with the launch read through the platform, §7), and then `flui 
 Android: the endpoint and the token as `am start` extras, and a session file that names the
 loopback port `adb forward` holds instead of the app's own endpoint, which only the device
 reaches. The web transport came after it (§6, with the page's launch object, §7), and then
-`flui run --agent` in a browser: the browser started with its remote protocol on, the launch
+`flui run --agent` in a browser: the browser started with its remote protocol on, over two pipes
+only the launcher holds where the browser takes any (Chromium on Linux and macOS), the launch
 installed by a preload, and the session's endpoint carried to the page. Held input per
 connection came after it (§9): a lease the session owns, released when it is dropped. The input
 journal came next (§10).

@@ -25,11 +25,12 @@
 //! right-to-left `Directionality`, `Icon` mirrors the arrow so it points to the
 //! reading start.
 
+use flui_sdk::view::handler::{EventCallback, event_callback};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Icon, IconData, PageHandle, WidgetsLocalizations};
 
 use crate::ambient_strings::localized;
-use crate::button_style_button::PressCallback;
+
 use crate::icon_button::IconButton;
 
 /// The Material `arrow_back` icon (the module docs' "Glyph" section).
@@ -61,7 +62,7 @@ pub(crate) fn back_arrow_icon_data() -> IconData {
 /// ```
 #[derive(Clone, Default, StatelessView)]
 pub struct BackButton {
-    on_pressed: Option<PressCallback>,
+    on_pressed: Option<EventCallback>,
 }
 
 impl std::fmt::Debug for BackButton {
@@ -83,11 +84,12 @@ impl BackButton {
 
     /// Replaces the default `maybe_pop` behavior with `callback`.
     #[must_use]
+    #[track_caller]
     pub fn on_pressed<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_pressed = Some(crate::event_callback::press_callback(callback));
+        self.on_pressed = Some(event_callback(callback));
         self
     }
 }

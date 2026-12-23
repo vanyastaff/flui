@@ -8,6 +8,8 @@
   §3 for which clipped runs the early-Z pass admits only
 - **Related:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md) (the draws that
   isolate their coverage)
+- **Revised:** 2026-12-23: the coverage a slot gives, the coordinates it holds and which chains take a
+  mask, rewritten for a shader that takes the shape once a pixel in place of four times
 - **Sources:** `google/skia@0442877 src/gpu/graphite/ClipStack.cpp:1758`
   (`ClipStack::visitClipStackForDraw`: one rectangle or circular rounded rectangle a draw is
   evaluated in its shader, and an atlas mask holds the rest); `servo/webrender@e1c924e
@@ -58,7 +60,7 @@ extends, so a chain answers from its last link:
 |---|---|
 | `Unclipped` | no link |
 | `Scissor` | hard upright rectangles on whole root pixels, which the draw's scissor is |
-| `Slot` | the same, and one intersecting rounded rectangle or superellipse whose slot is the shape (`clip_geometry::rrect_slot`, `rsuperellipse_slot`), under a transform that inverts (`ClipSlotLayout::mapped`) and where the slot is as near the shape as a mask (`is_as_near_as_a_mask`) or no mask holds it |
+| `Slot` | the same, and one intersecting rounded rectangle or superellipse that has a slot (`ClipSlot::rrect`, `ClipSlot::rsuperellipse`), which is near the shape or which no mask holds |
 | `Mask` | every other |
 
 The state stack installs the slot of every rounded shape that has one and a mapping, so a draw
@@ -75,57 +77,72 @@ slots are in root pixels. The early-Z pass, the ordered pass, its passes
 of four samples and the runs between coverage operations all ask this function. Only runs of the
 form `Mask` resolve one, over the pixels those runs write.
 
-**Coverage.** A slot gives a pixel the area its shape covers of it (`clipShapeArea`,
-`shaders/include/clip.wgsl`), and a mask counts 64 samples of the same area. A pixel inside the box
-and level with no corner is whole without a distance, as most of a card's are; one whose distance
-is past its own reach is whole or empty. A pixel on the edge is taken in four quarters: each gets
-the area the nearest side leaves of it (`edgeArea`), exact for a straight side at every angle, and
-no more than the four sides of the box leave together, which is what a square corner and a band
-thinner than a pixel have. How far each is from the area at worst, in levels of 255, turned by 0 to
-45 degrees at four places, against 700 points of a low-discrepancy sequence a pixel:
+**The slot** (`ClipSlot`, `record/clip_slot.rs`, `shaders/include/clip_shape.wgsl`) holds the box of
+the shape in pixels along the shape's own two axes, worked out once a clip in `f64`: the coordinate
+of each side, the radii of each corner, and how both coordinates change by a pixel of the screen. A
+fragment then finds its place by two dot products, with no inverse and no derivative, and a side in
+view is held to a thousandth of a pixel however large the shape is and however far its centre.
 
-| Edge | Slot | One side a pixel | Mask |
-|---|---|---|---|
-| a straight side | 1 | 1 | 16 |
-| a square corner | 2 | 6 | 14 |
-| a corner of radius 0.5, 1, 2 and 4 pixels and up | 8, 5, 4, 3 | 20, 22, 13, 8 | 14 |
-| a superellipse's corner of radius 0.5 to 9 | 8 | 28 | 14 |
-| a corner of radius 2 or 4 stretched 5 to 8 times | 9 | 33 | 16 |
-| a corner skewed by 1 | 12 | 51 | 20 |
-| a band 0.1 to 1.5 pixels wide | 7 | 14 | 26 |
-| a pill 0.3 to 1.5 pixels wide | 15 | 28 | 20 |
-| a circle 0.1 to 3 pixels across | 19 | 54 | 9 |
+**Coverage** (`clipShapeCoverage`, `shaders/include/clip.wgsl`) runs at every pixel of a clipped
+draw, most of them inside the shape, so its cost is fill rate and it takes the shape once a pixel:
 
-One side a pixel is what a distance field gives in one evaluation, and it would leave small,
-skewed and stretched corners to a mask.
+- Beside the corners a pixel is whole after one comparison, or is cut by the nearest side along each
+  axis. One line leaves a trapezoid or a triangle of a pixel (`cutByLine`), exact at every angle.
+- In a corner the pixel is cut by the tangent nearest it, less the sliver between the tangent and
+  the curve, which the curve's bend and the length of the cut give.
+- A corner that bends to under 0.57 of a pixel, 1.05 for a superellipse, is nearer a square one than
+  its tangent, so its slot holds it square and the box as much smaller as the corners leave out. So
+  a circular corner keeps its slot at any uniform scale, and a card of them that shrinks to nothing
+  never changes what cuts it. An elliptical corner does, and one in a skew: their ends bend to less
+  than that while the corner is still longer than a pixel.
+- A corner under half a pixel across is held square whatever its length. A clip squeezed under a
+  pixel, a card turned to its edge, then leaves nothing beside its box.
+- The corners are parted along one axis, and the two of each side along the other, where the radii of
+  a side always fit. The first axis is the one along which the corners do not reach past each other.
 
-The slot is the farther in three places, and there the chain takes a mask:
+How far each is from the area at worst, in levels of 255, over 24 000 places and turns a row for the
+slot, against a mask's 64 samples:
 
-- **A corner squeezed sharp.** The nearest side is found in the shape's space, and under a mapping
-  that squeezes one axis over twice as much as the other, or leans them past 60 degrees, it is
-  another one than the nearest on the screen. Where the corner then bends to under a fifth of a
-  pixel, a card turned edge on, the slot is up to 90 levels off and a mask up to 30.
-- **Sides that lean to within 41 degrees of each other**, a skew by more than 1.1: the area two
-  such sides leave of a pixel is not the product of what each leaves, and the slot is up to 65
-  levels off.
-- **A shape over 2^21 pixels across.** A slot holds its shape about the shape's own centre in
-  `f32`, which steps by a sixteenth of a pixel at the ends of such a shape and by more past it. A
-  mask of a small shape zoomed that far holds its corner near the origin exactly.
+| Edge | Slot | Mask |
+|---|---|---|
+| a straight side | 1 | 16 |
+| a square corner | 7 | 14 |
+| a corner of radius 1, 2, 4 and 9 | 17, 8, 4, 3 | 14 |
+| a corner of radius 0.3 to 0.6, about the change to a square one | 31 | 14 |
+| a superellipse's corner of radius 0.5, 1, 2 and 9 | 11, 24, 13, 3 | 14 |
+| a corner of radius 4 stretched 5 times, or skewed by 1 | 18, 10 | 16, 20 |
+| a band 0.1 to 1.5 pixels wide | 21 | 26 |
+| a pill 0.3 to 2 pixels wide | 27 | 20 |
+| a circle 0.1 to 3 pixels across | 26 | 9 |
 
-Over 14 000 random affine maps of rounded rectangles and superellipses the slots this rule leaves
-are 22 levels off at worst.
+The slot is the farther at corners of a pixel or less, where a card is a few pixels across or is on
+its way to nothing. There the difference is one pixel's shade, and a mask costs a pass a clip: a
+list zoomed out would pay it for every card at once. So a round corner of any size keeps its slot.
+
+Three shapes take a mask, since there the slot is far from the area and not only from the samples
+(`FittedSlot::is_near`):
+
+- **A corner far longer than wide**, whose end bends to under that least bend: a radius of 8 by 2,
+  or a card turned nearly edge on.
+- **A square corner whose sides lean** to within 78 degrees of each other: the area two such sides
+  leave of a pixel is not the product of what each leaves.
+- **Opposite corners that reach past each other** on both axes, so that no line parts the four
+  corners.
 
 A mask holds no coordinate past `GPU_CLIP_LIMIT` (2^20) and refuses the frame, which a card that
 grows from nothing far from its origin reaches in its first frames, so a shape no mask holds is
 left to its slot, near or not, up to 2^62 across, whose squares an `f32` holds
-(`ClipSlotLayout::try_new`).
+(`ClipSlot::placed`). A shape hundreds of pixels across squeezed to a few is the one that is then cut
+by a slot far from it: a circle of radius 1500 squeezed to 2 pixels is up to 100 levels off at its
+ends and covers 4% more than its area.
 
-A linear ramp one pixel wide across the distance is up to 11 levels off a side at 45 degrees, and
-the smoothstep of the fills up to 24 off an upright one.
+Taking the area of a pixel in four quarters, each by its nearest side, is within 12 levels at every
+corner. It takes a full-screen gradient 1.5 times as long on an integrated GPU (Intel UHD 770), under
+a clip or under none, since the shader holds the code. One tangent without the sliver is 20 levels
+off at a radius of 1, and a linear ramp one pixel wide up to 11 off a side at 45 degrees.
 
-The mapping to a slot is taken in `f64`, so a canvas drawn in coordinates far from the origin is
-cut where it stands. A path made as a rounded shape is read as one only where a mask could hold it
-too (`clip_chain::node_holds`), since past that its contour is what a mask refuses.
+A path made as a rounded shape is read as one only where a mask could hold it too
+(`clip_chain::node_holds`), since past that its contour is what a mask refuses.
 
 ### Consequences
 
@@ -148,20 +165,23 @@ too (`clip_chain::node_holds`), since past that its contour is what a mask refus
 
 - `a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip`
   (`crates/flui-engine/src/painter/tests/rounded_clip.rs`) reads back nine kinds of draws under
-  four clips, at rest and turned, against their contours, and counts the masks.
+  five clips, at rest and turned, against their contours, and counts the masks.
 - `a_chain_is_cut_by_what_its_draws_carry` (`crates/flui-engine/src/record/state_stack.rs`) holds
   the table above, in every order of links, and that a draw under `Slot` carries one;
-  `a_rounded_clip_installs_the_slot_that_is_its_shape` holds which shapes have a slot.
+  `a_rounded_clip_installs_the_slot_of_its_shape` holds which shapes have a slot.
 - `a_slot_gives_a_pixel_the_area_a_side_leaves_of_it`,
   `a_slot_is_near_the_area_of_its_shape_at_a_corner` and
   `a_rounded_clip_thinner_than_a_pixel_leaves_its_area` (`painter/tests/rounded_clip.rs`) compare
   the coverage with the area: along a side at seven angles and scales, at corners of each kind in
   the table and at two squeezed to a pixel, and at widths under a pixel.
   `a_rounded_clip_of_any_size_cuts_where_its_corners_are` holds a card of 1.2 million pixels, one
-  zoomed to twenty million and one that grows from nothing.
+  zoomed to twenty million and one that grows from nothing, and
+  `a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it` one turned to its edge.
   `a_rounded_clip_far_from_the_origin_cuts_where_it_stands` compares a clip at 10^6, 10^7 and 10^9
   pixels with the same one near the origin.
   `coverage_blend_reads_back_as_specified` blends through the slot and through a mask to one value.
+- `an_unclipped_run_beside_a_clipped_one_takes_the_pipeline_without_a_clip` counts the pipelines of
+  the ordered pass.
 - `run_clip` asserts in debug builds that each draw of a run it leaves to the slot carries one
   (`DrawSegment::draws_carry_a_slot`), so every readback of the engine checks it.
 

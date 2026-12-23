@@ -203,6 +203,13 @@ fn is_escape_press(event: &flui_platform::input::keyboard::KeyEvent) -> bool {
         && event.key == Key::Named(NamedKey::Escape)
 }
 
+/// Whether `event` is a key going down that says something of its own: a modifier is said with the
+/// key it modifies.
+fn says_a_key(event: &flui_platform::input::keyboard::KeyEvent) -> bool {
+    matches!(event.state, KeyState::Down(_))
+        && !flui_interaction::__runtime::is_modifier(&event.key)
+}
+
 /// Whether `event` is an unmodified Back key press (`GoBack` or `BrowserBack`),
 /// which falls back to the presentation's active route stacks when keyboard
 /// focus sits above every route scope.
@@ -470,9 +477,11 @@ impl UiRuntime {
                 input_kind = input_kind(&input),
                 "dropping input addressed to a presentation this ui_runtime no longer hosts"
             );
+            self.refuse_drag(target_id, &input);
             return Applied::default();
         };
         if self.input_dropped_for(presentation, target.surface, &input) {
+            self.refuse_drag(target_id, &input);
             return Applied::default();
         }
         let pointer = matches!(
@@ -533,6 +542,14 @@ impl UiRuntime {
                         .expect("BUG: the commit's failure stays first"),
                 )
             }
+        }
+    }
+
+    /// `input` for `presentation` goes nowhere. An OS drag that left or dropped there is still
+    /// over: the drag hears so, since the source of a drop waits to be told how it ended.
+    fn refuse_drag(&self, presentation: PresentationId, input: &PlatformInput) {
+        if let PlatformInput::DragDrop(event) = input {
+            self.drag.refuse(presentation, event);
         }
     }
 
@@ -727,6 +744,15 @@ impl UiRuntime {
                         handled = presentation.url_owner.pop_back();
                     }
                 });
+                if says_a_key(&keyboard_event) {
+                    // A handler that panicked had taken the key.
+                    let taken = handled || dispatch.is_held();
+                    // The log's subscriber hears it too, with no borrow of the owner held.
+                    let widgets = presentation.widgets();
+                    let graph =
+                        widgets.with_build_owner(flui_view::__runtime::BuildOwner::writer_source);
+                    flui_view::__runtime::trail_key(&graph, taken);
+                }
                 self.finish_addressed_input_dispatch(presentation, dispatch);
                 Applied {
                     handled,

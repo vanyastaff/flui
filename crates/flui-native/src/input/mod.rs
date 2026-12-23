@@ -2,8 +2,9 @@
 //! beside one file per platform.
 //!
 //! The model is what two or more platforms share: the pointer assembly
-//! ([`assembly`], ADR-0217 §3), the key rules ([`keys`]: the one table of key
-//! locations, the PC scancode table and the adapter from `keyboard-types`),
+//! ([`assembly`], ADR-0217 §3), the one table of physical keys
+//! ([`physical_keys`]), the key rules ([`keys`]: the one table of key
+//! locations and the adapter from `keyboard-types`),
 //! the availability table ([`availability`], ADR-0213), the input-region
 //! projection (`regions`, ADR-0217 §5), the one wheel step (`scroll`) and the
 //! event timeline below. Every backend stamps against the one process epoch,
@@ -31,6 +32,8 @@ pub mod assembly;
 pub mod availability;
 #[doc(hidden)]
 pub mod keys;
+#[doc(hidden)]
+pub mod physical_keys;
 pub(crate) mod regions;
 pub(crate) mod scroll;
 

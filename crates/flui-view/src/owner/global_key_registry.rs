@@ -70,11 +70,31 @@ impl std::fmt::Debug for OwnedGlobalKey {
 struct Entry {
     key: OwnedGlobalKey,
     element: ElementId,
+    /// The elements that held the key before `element` took it and have not
+    /// left the tree, the latest one last. Empty, and unallocated, but for a
+    /// key an element of another view type took while its holder stood.
+    displaced: Vec<ElementId>,
     claim: ClaimIdentity,
+}
+
+/// What [`GlobalKeyRegistry::release`] did to a registration.
+pub(super) enum Released {
+    /// Another element holds the key, or the released one never did: the
+    /// registration stands.
+    Kept,
+    /// Nobody holds the key any more: its registration is out of the registry.
+    Withdrawn(OwnedGlobalKey, ClaimIdentity),
+    /// The key had no registration.
+    Absent,
 }
 
 /// `GlobalKey` → `ElementId` for one [`BuildOwner`](super::BuildOwner)'s own
 /// tree, keyed by key **identity** with the hash used only to pick a bucket.
+///
+/// An element claims its key from its registration until it leaves the tree,
+/// and the last one to claim it holds it. An element that leaves therefore
+/// gives a key it took back to the holder it took it from, whatever made it
+/// leave: a failed insert, a failed first build, an ordinary removal.
 ///
 /// Buckets are `Vec`s because a collision is rare enough that a linear
 /// `key_eq` scan over one or two entries beats any cleverer structure, and
@@ -130,11 +150,16 @@ impl GlobalKeyRegistry {
         element: ElementId,
         mut prepared: PreparedRegistration,
         claim: ClaimIdentity,
-    ) -> Option<ElementId> {
+    ) {
         let bucket = self.buckets.entry(prepared.hash).or_default();
         if let Some(entry) = bucket.iter_mut().find(|entry| entry.key.key_eq(key)) {
             entry.claim = claim;
-            return Some(std::mem::replace(&mut entry.element, element));
+            let holder = std::mem::replace(&mut entry.element, element);
+            if holder != element {
+                entry.displaced.retain(|&id| id != element);
+                entry.displaced.push(holder);
+            }
+            return;
         }
         bucket.push(Entry {
             key: prepared
@@ -142,9 +167,37 @@ impl GlobalKeyRegistry {
                 .take()
                 .expect("BUG: new registration has a prepared key"),
             element,
+            displaced: Vec::new(),
             claim,
         });
-        None
+    }
+
+    /// Take back the claim of `element` on `key`, which then belongs to the
+    /// element it was taken from, if that one is still in the tree.
+    ///
+    /// The withdrawn key is handed out: its destructor is user code.
+    pub(super) fn release(&mut self, key: &dyn ViewKey, element: ElementId) -> Released {
+        let hash = key.key_hash();
+        let Some(bucket) = self.buckets.get_mut(&hash) else {
+            return Released::Absent;
+        };
+        let Some(position) = bucket.iter().position(|entry| entry.key.key_eq(key)) else {
+            return Released::Absent;
+        };
+        let entry = &mut bucket[position];
+        if entry.element != element {
+            entry.displaced.retain(|&id| id != element);
+            return Released::Kept;
+        }
+        if let Some(holder) = entry.displaced.pop() {
+            entry.element = holder;
+            return Released::Kept;
+        }
+        let removed = bucket.swap_remove(position);
+        if bucket.is_empty() {
+            self.buckets.remove(&hash);
+        }
+        Released::Withdrawn(removed.key, removed.claim)
     }
 
     /// Remove `key`'s registration, returning the element it held.

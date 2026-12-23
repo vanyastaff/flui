@@ -4583,6 +4583,7 @@ fn setting_debug_overlays_on_an_idle_window_requests_a_frame() {
     // settle any lease-open work so the window starts completely idle.
     let agent_host = DevAgentHost::attach(
         AgentWindowSource::dev_agent(),
+        flui_foundation::trail::Trail::new(),
         [Box::new(ServingHook) as Box<dyn DevAgentHook>],
     );
     let agent_window = agent_host

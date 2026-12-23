@@ -52,8 +52,7 @@ fn four_elliptical_corners() -> [Radius<f64>; 4] {
 }
 
 /// Four independent elliptical corners whose top radii sum to 70 over `BOUNDS`
-/// (width 60), so `RRect::normalized` scales all four corners and
-/// `BoxCorners::of_unbuilt` refuses them.
+/// (width 60), so a path made with them scales all four corners to fit.
 fn four_elliptical_corners_past_sides() -> [Radius<f64>; 4] {
     [
         Radius::elliptical(40.0, 12.0),
@@ -92,9 +91,10 @@ enum Recorded {
 /// A clip to a path made as a rectangle, or as a rounded rectangle or
 /// rounded superellipse the direct fill draws, leaves what the clip of that
 /// shape leaves, hard or antialiased, intersected or cut out, on the grid,
-/// off it, scaled and turned. A rounded rectangle whose radii exceed its
-/// sides and an oval leave a rounded link at their bounds as recorded, and a
-/// rounded superellipse with an elliptical corner its path.
+/// off it, scaled and turned; a rounded rectangle whose radii exceed its
+/// sides, what the clip of the pill it draws leaves. An oval leaves a rounded
+/// link at its bounds as recorded, and a rounded superellipse with an
+/// elliptical corner its path.
 #[test]
 fn a_path_made_as_one_shape_records_the_clip_of_its_shape() {
     type Transform = fn(&mut FramePainter);
@@ -138,7 +138,9 @@ fn a_path_made_as_one_shape_records_the_clip_of_its_shape() {
         (
             "rounded rectangle whose radii pass its sides",
             Path::from_rrect(RRect::from_rect_circular(BOUNDS, 80.0)),
-            Recorded::Standing(RRect::from_rect_circular(BOUNDS, 80.0)),
+            Recorded::As(|painter, clip, op| {
+                painter.clip_rrect_operation(RRect::from_rect_circular(BOUNDS, 22.0), clip, op);
+            }),
         ),
         (
             "oval",
@@ -328,16 +330,14 @@ fn a_path_made_as_a_shape_no_mask_node_holds_keeps_the_link_of_its_path() {
 /// hard clip keeps each pixel the contour covers and none it leaves. Four
 /// independent circular corners, one of them square; one elliptical corner;
 /// four independent elliptical corners whose radii fit and whose radii exceed
-/// a side (so `normalized` scales them); circular radii past the sides, on
-/// the grid and off it, where an unfitted clip keeps its bounds as its fill
-/// does; an oval, on the grid and off it; a circle; and a superellipse;
-/// intersected and cut out; on the axes, non-uniformly scaled off the grid,
-/// and turned.
+/// a side (so the path scales them); circular radii past the sides, on the
+/// grid and off it; an oval, whose clip keeps its bounds as its fill does, on
+/// the grid and off it; a circle; and a superellipse; intersected and cut
+/// out; on the axes, non-uniformly scaled off the grid, and turned.
 ///
-/// Red-check: with the clip of an oval or of a rounded rectangle whose radii
-/// exceed its sides fitted to the grid, as the clip of a rounded rectangle
-/// the direct fill draws is, pixel (34, 10) of the oval off the grid reads
-/// 80 where its contour leaves 0.
+/// Red-check: with the clip of an oval fitted to the grid, as the clip of a
+/// rounded rectangle the direct fill draws is, pixel (34, 10) of the oval off
+/// the grid reads 80 where its contour leaves 0.
 #[test]
 fn a_path_made_as_one_shape_clips_the_pixels_its_contour_covers() {
     #[derive(Clone, Copy)]
@@ -420,9 +420,7 @@ fn a_path_made_as_one_shape_clips_the_pixels_its_contour_covers() {
                                         painter.state.fit_rsuperellipse_bounds(rse),
                                     ))
                                 }
-                                Some(PathShape::Oval(_) | PathShape::UnfittedRRect(_)) | None => {
-                                    contour_of(&path)
-                                }
+                                Some(PathShape::Oval(_)) | None => contour_of(&path),
                             }
                         } else {
                             path.clone()
@@ -501,7 +499,7 @@ fn a_plain_fill_of_a_path_made_as_one_shape_is_the_draw_of_its_shape() {
     type Transform = fn(&mut FramePainter);
     const CIRCLE: Rect<f64> = Rect::from_ltrb(20.0, 10.0, 64.0, 54.0);
     // The path, the draw of its shape, and what of that draw fits the grid.
-    let shapes: [(&str, Path, Draw, Fits); 6] = [
+    let shapes: [(&str, Path, Draw, Fits); 8] = [
         (
             "rectangle",
             Path::rectangle(BOUNDS),
@@ -518,6 +516,23 @@ fn a_plain_fill_of_a_path_made_as_one_shape_is_the_draw_of_its_shape() {
             "rounded rectangle with an elliptical corner",
             Path::from_rrect(rrect_of(BOUNDS, elliptical_corners())),
             |painter, paint| painter.draw_rrect(rrect_of(BOUNDS, elliptical_corners()), paint),
+            Fits::Bounds,
+        ),
+        (
+            "rounded rectangle, four elliptical corners past its sides",
+            Path::from_rrect(rrect_of(BOUNDS, four_elliptical_corners_past_sides())),
+            |painter, paint| {
+                painter.draw_rrect(
+                    rrect_of(BOUNDS, four_elliptical_corners_past_sides()),
+                    paint,
+                );
+            },
+            Fits::Bounds,
+        ),
+        (
+            "rounded rectangle whose radii pass its sides",
+            Path::from_rrect(RRect::from_rect_circular(BOUNDS, 9999.0)),
+            |painter, paint| painter.draw_rrect(RRect::from_rect_circular(BOUNDS, 22.0), paint),
             Fits::Bounds,
         ),
         (
@@ -744,10 +759,8 @@ fn any_other_paint_of_a_path_made_as_one_shape_reads_its_curves() {
 /// clip each resolve of one pixel: the ramp of a shape's antialiasing, and
 /// the four samples of a tessellated pass.
 ///
-/// Red-check: with the clip of a rounded rectangle whose radii exceed its
-/// sides fitted to the grid, pixel (16, 10) off the grid diverges from its
-/// tessellated fill; with the fill of a rectangle left on the path route,
-/// pixel (12, 10) reads a clip of 0 over a fill of 64.
+/// Red-check: with the fill of a rectangle left on the path route, pixel
+/// (12, 10) off the grid reads a clip of 0 over a fill of 64.
 #[test]
 fn a_path_made_as_one_shape_is_clipped_where_its_fill_ends() {
     type Transform = fn(&mut FramePainter);
@@ -787,14 +800,14 @@ fn a_path_made_as_one_shape_is_clipped_where_its_fill_ends() {
         (
             "rounded rectangle, four elliptical corners past its sides",
             Path::from_rrect(rrect_of(BOUNDS, four_elliptical_corners_past_sides())),
-            TESSELLATED,
-            TESSELLATED,
+            DRAWN,
+            DRAWN,
         ),
         (
             "rounded rectangle whose radii pass its sides",
             Path::from_rrect(RRect::from_rect_circular(BOUNDS, 80.0)),
-            TESSELLATED,
-            TESSELLATED,
+            DRAWN,
+            DRAWN,
         ),
         (
             "rounded superellipse with an elliptical corner",
@@ -920,6 +933,74 @@ fn a_material_clips_where_its_fill_ends_off_the_grid() {
             assert_eq!(at(x, 55), BLACK, "{name}: below the fill, column {x}");
         }
     }
+}
+
+/// The clip of a pill-shaped `Material` cuts where its fill ends wherever the
+/// widget stands. The fill is drawn in the widget's own coordinates and the
+/// clip is its path moved to where the widget is painted, a move that may
+/// round the pill's height an ulp below its two radii: the pill is fitted
+/// again, and both stand on the grid (ADR-0425 §4).
+///
+/// Red-check: with the radii of a moved path left as they were, and a
+/// rounded rectangle they exceed drawn from its curves, the clip of the first
+/// pill covers a part of the row above its fill: pixel (38, 10) reads 96 of
+/// green where this expects 0.
+#[test]
+fn a_moved_pill_clips_where_its_fill_ends() {
+    let mut stage = Stage::new((SIZE, SIZE));
+    let mut shown = 0;
+    for step in 0..400 {
+        let height = 30.0 + f64::from(step % 41) * 0.337;
+        let pill = Rect::from_ltrb(0.0, 0.0, 60.0, height);
+        let origin = Offset::new(12.3, 10.0 + f64::from(step) * 0.0137);
+        // The moves that round the height down are the ones that differ.
+        if pill.translate_offset(origin).height() >= height || shown == 12 {
+            continue;
+        }
+        shown += 1;
+        let shape = Path::from_rrect(RRect::from_rect_circular(pill, height / 2.0));
+        let frame = stage
+            .frame(|painter| {
+                painter.save();
+                painter.translate(origin);
+                painter.draw_path(&shape, &Paint::fill(Color::RED));
+                painter.restore();
+                painter.clip_path_operation(
+                    &shape.translate(origin),
+                    Clip::AntiAlias,
+                    ClipOp::Intersect,
+                );
+                painter.draw_rect(
+                    Rect::from_ltrb(-100.0, -100.0, 200.0, 200.0),
+                    &Paint::fill(Color::GREEN),
+                );
+            })
+            .expect("the frame renders");
+        assert_eq!(
+            frame.work.multisample_passes, 0,
+            "a pill of {height} at {origin:?}: no four-sample pass"
+        );
+        let (first, last) = (
+            origin.dy.round() as u32,
+            (origin.dy + height).round() as u32,
+        );
+        // Clear of the corners, whose curves end within 23 of either end.
+        for x in 38..46 {
+            for y in 0..SIZE {
+                let expected = if (first..last).contains(&y) {
+                    GREEN
+                } else {
+                    BLACK
+                };
+                assert_eq!(
+                    pixel_at(&frame.pixels, SIZE, x, y),
+                    expected,
+                    "a pill of {height} at {origin:?}, pixel ({x}, {y})"
+                );
+            }
+        }
+    }
+    assert_eq!(shown, 12, "moves that round the height down");
 }
 
 /// A phone screen at a ratio of 2.
@@ -1079,6 +1160,57 @@ fn a_screen_of_rectangular_materials_is_one_pass() {
     }
 }
 
+/// The same screen of pills, each given the radius of 9999 an application
+/// asks for a pill with: one single-sample content pass and no mask.
+///
+/// Red-check: with the radii left as the path was given them, and a rounded
+/// rectangle they exceed drawn from its curves, the twelve surfaces are
+/// tessellated into a four-sample pass (`multisample_passes == 1`) where
+/// this expects none.
+#[test]
+fn a_screen_of_pill_materials_is_one_pass() {
+    let mut stage = Stage::new(SCREEN);
+    let frame = stage
+        .frame(|painter| {
+            painter.scale(2.0, 2.0);
+            painter.translate(Offset::new(0.0, 0.2));
+            for card in &cards() {
+                paint_material(
+                    painter,
+                    &Path::from_rrect(RRect::from_rect_circular(*card, 9999.0)),
+                    *card,
+                );
+            }
+        })
+        .expect("a screen of pill surfaces renders");
+    assert_eq!(
+        frame.work.render_passes, 1,
+        "one single-sample pass: {:?}",
+        frame.work
+    );
+    assert_eq!(
+        frame.work.multisample_passes, 0,
+        "no four-sample pass: {:?}",
+        frame.work
+    );
+    assert_eq!(frame.work.clip_masks, 0, "{:?}", frame.work);
+    let at = |x: u32, y: u32| pixel_at(&frame.pixels, SCREEN.0, x, y);
+    for (index, card) in cards().iter().enumerate() {
+        let [left, top, right, bottom] = device_edges(card);
+        let middle = top.midpoint(bottom);
+        for (x, y, expected, place) in [
+            (left, middle, GREEN, "the tip of its left end"),
+            (right - 1, middle, GREEN, "the tip of its right end"),
+            (left + 170, top, GREEN, "its first row"),
+            (left + 170, bottom - 1, GREEN, "its last row"),
+            (left + 30, top + 30, BLACK, "past the arc of its left end"),
+            (left + 170, top - 1, BLACK, "above it"),
+        ] {
+            assert_eq!(at(x, y), expected, "card {index}: {place}, ({x}, {y})");
+        }
+    }
+}
+
 /// The same screen with each card's clip between two others, as a scrolling
 /// list nests them: a hard clip to the viewport above each `Material`, and a
 /// clip to the content inside it, 4 in from the card. Where the content's
@@ -1190,9 +1322,8 @@ fn a_screen_of_nested_material_clips_fits_the_clip_work_of_a_frame() {
 
 /// Three clips in one frame, each to the path of a circle or of an oval, cut
 /// at the contours of those paths, antialiased and hard, on the grid, off
-/// it, stretched and turned. A circle (the circular slot) and an oval (the
-/// elliptical slot, `clip_geometry::rrect_slot`) are carried in each draw's
-/// clip slot and read no mask, whether the frame takes the early-Z path
+/// it, stretched and turned. A circle and an oval are carried in each draw's
+/// clip slot (`ClipSlot`) and read no mask, whether the frame takes the early-Z path
 /// (ADR-0427 §3) or, turned, the ordered one.
 ///
 /// Red-check: with a clip to a path left at its contour, both circles and

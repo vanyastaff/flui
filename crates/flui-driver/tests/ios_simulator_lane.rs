@@ -111,11 +111,13 @@ fn tap() -> Vec<OsEvent> {
             pointer: pointer(),
             device: PointerDevice::Touch,
             button: PointerButton::Primary,
+            at: DevicePoint::new(600, 1200),
         },
         OsEvent::PointerUp {
             pointer: pointer(),
             device: PointerDevice::Touch,
             button: PointerButton::Primary,
+            at: DevicePoint::new(600, 1200),
         },
     ]
 }

@@ -1,6 +1,7 @@
 //! A mounted widget announces through its presentation (ADR-0204 §4), and a
 //! presentation builds what assistive technology reads only while it listens.
 
+use flui_foundation::trail::Trail;
 use flui_protocol::session::ClientRole;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -177,7 +178,7 @@ fn an_idle_presentation_speaks_an_announcement() {
     // The announcer nodes stay out of an agent's reads; the journal is where
     // it hears what was said, one entry per announcement.
     let agent = runtime
-        .dev_agent_window(runtime.presentation_id())
+        .dev_agent_window(runtime.presentation_id(), &Trail::new())
         .expect("the runtime hosts its primary presentation");
     let mut asked = agent
         .lease(ClientRole::Observer)

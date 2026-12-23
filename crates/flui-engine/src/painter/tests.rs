@@ -183,42 +183,24 @@ fn a_path_under_a_hard_clip_fills_the_clip_and_nothing_else() {
     }
 }
 
-fn degenerate_rounded_paths_preserve_contour_coverage() {
+/// A path made with radii its sides do not hold, or none, draws the rounded
+/// rectangle that hit testing fits them to.
+fn a_path_of_radii_past_its_sides_draws_the_fitted_shape() {
     use flui_foundation::geometry::RRect;
-    use flui_painting::{
-        paint::Paint,
-        paint::{Path, PathCommand},
-        styling::Color,
-    };
+    use flui_painting::{paint::Paint, paint::Path, styling::Color};
     let (device, queue) = test_device_and_queue();
-    for radius in [-8.0, 20.0, 48.0] {
-        let hinted = Path::from_rrect(RRect::from_rect_circular(
-            Rect::from_xywh(24.0, 24.0, 32.0, 24.0),
-            radius,
-        ));
-        let mut contours = Path::with_fill_type(hinted.fill_type());
-        for command in hinted.commands() {
-            match command {
-                PathCommand::MoveTo(point) => contours.move_to(point),
-                PathCommand::LineTo(point) => contours.line_to(point),
-                PathCommand::QuadraticTo(control, end) => {
-                    contours.quadratic_bezier_to(control, end);
-                }
-                PathCommand::CubicTo(first, second, end) => contours.cubic_to(first, second, end),
-                PathCommand::Close => contours.close(),
-            }
-        }
-        let render = |path: &Path| {
-            render_to_rgba(&device, &queue, 96, wgpu::Color::BLACK, |painter| {
-                painter.draw_path(path, &Paint::fill(Color::RED));
-            })
-        };
-        let actual = render(&hinted);
-        let expected = render(&contours);
-        assert!(
-            actual == expected,
-            "radius {radius} must retain explicit contour coverage"
-        );
+    let bounds = Rect::from_xywh(24.0, 24.0, 32.0, 24.0);
+    for (radius, fitted) in [(-8.0, 0.0), (20.0, 12.0), (48.0, 12.0)] {
+        let path = Path::from_rrect(RRect::from_rect_circular(bounds, radius));
+        let paint = Paint::fill(Color::RED);
+        let drawn = render_to_rgba(&device, &queue, 96, wgpu::Color::BLACK, |painter| {
+            painter.draw_path(&path, &paint);
+        });
+        let shape = RRect::from_rect_circular(bounds, fitted);
+        let expected = render_to_rgba(&device, &queue, 96, wgpu::Color::BLACK, |painter| {
+            painter.draw_rrect(shape, &paint);
+        });
+        assert!(drawn == expected, "radius {radius} is drawn as {fitted}");
     }
 }
 
@@ -694,8 +676,8 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
 fn painter_images_and_offscreen_results_read_back_as_specified() {
     let cases: [(&str, fn()); 102] = [
         (
-            "degenerate rounded path coverage",
-            degenerate_rounded_paths_preserve_contour_coverage,
+            "rounded paths of radii past their sides",
+            a_path_of_radii_past_its_sides_draws_the_fitted_shape,
         ),
         (
             "retained presentation copy and fallback",

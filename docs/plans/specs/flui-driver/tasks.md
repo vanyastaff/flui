@@ -38,7 +38,7 @@
 | FD14 | macOS lane | done | #2927; `crates/flui-driver/tests/macos_lane.rs`; device runs: `docs/gaps.md` |
 | FD15 | iOS Simulator lane | partly | `crates/flui-driver/tests/ios_simulator_lane.rs`; sends no input (no go on the HID spike) and Simulator runs are owed: `docs/gaps.md` |
 | FD16 | Linux lanes (X11, Wayland) | done | `crates/flui-driver/tests/x11_lane.rs`, `wayland_lane.rs`; device runs: `docs/gaps.md` |
-| FD17 | `flui drive` CLI and `flui mcp` adapter | in progress | ADR-0421 §1–§2 (window leases) and the protocol and app side of §5 (run identity) built, the front ends' qualified handles open; `flui drive <group> <member>` and `flui drive call` built (`crates/flui-cli/src/commands/drive/`), without `flui drive session`, `launch` and `trace`; `flui mcp` serves the adapter (`crates/flui-driver/src/mcp.rs`, `tests/mcp.rs`), whose missing parts `docs/gaps.md` lists under ADR-0421; R16's `boxes` waits for a node's bounds in the window's points, which are surface pixels now |
+| FD17 | `flui drive` CLI and `flui mcp` adapter | in progress | ADR-0421 §1–§2 (window leases) and the protocol and app side of §5 (run identity) built, the front ends' qualified handles open; `flui drive <group> <member>` and `flui drive call` built (`crates/flui-cli/src/commands/drive/`), and `flui drive session` (`src/agent/drive_session.rs`), without `launch` and `trace`; `flui mcp` serves the adapter (`crates/flui-driver/src/mcp.rs`, `tests/mcp.rs`), whose missing parts `docs/gaps.md` lists under ADR-0421; R16's `boxes` waits for a node's bounds in the window's points, which are surface pixels now |
 | FD18 | Inspector app and `flui inspect` | not started | no `tools/flui-inspector` |
 | FD19 | Gallery suite, deletions, docs | not started | `tools/desktop-mcp` still exists; the old gallery, probes, device checks and `cargo xtask device` went with #1827 |
 | FD20 | Performance: samples, `PerfReport`, budgets, `perf.expect` | partly | protocol types in `crates/flui-protocol/src/perf.rs`; the runtime's part moved to testing-platform TP2; per-target budgets and the driver's `perf.expect` are missing |
@@ -147,7 +147,7 @@ graph LR
      takes or releases state, with `flui drive call` for such a row, and with the one driver's
      seat a holding command occupies? (first read 1; second read 12, 13)
   5. **Events and recordings over MCP.** Rows arrive with no reader and queue without a bound
-     (`crates/flui-cli/src/agent/client.rs`). Which medium delivers them: a file the server
+     in the client `flui mcp` had then. Which medium delivers them: a file the server
      writes, the revision's `subscriptions/listen`, polled journals? What marks a listened
      resource after a redial or an `events.gap`? Should the app refuse a filter for an event it
      sends unasked or never emits? Are resources and prompts wanted at all before a client

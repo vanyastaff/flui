@@ -40,12 +40,13 @@ use crate::interaction::actions::{
     EnclosingActions, FocusRecord, PasteTextIntent, SelectAllTextIntent, ShowContextMenuIntent,
     erased_action, layered_chain,
 };
-use crate::support::{command_modifiers, ref_callback};
+use crate::support::command_modifiers;
 use crate::text::controller::TextEditingController;
 use crate::text::primary_selection::PrimarySelectionOwner;
 use crate::text::selection_style::SelectionStyle;
 use crate::text::text_store::EditableTextStore;
 use crate::{ScrollController, SelectionHandles};
+use flui_view::handler::ref_callback;
 mod clipboard;
 mod cursor_area;
 mod edit_commands;
@@ -574,6 +575,7 @@ impl EditableText {
     /// writes a signal directly (ADR-0086); the field opens that write from
     /// the writer source its state is created with.
     #[must_use]
+    #[track_caller]
     pub fn on_submitted<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &str) -> R + 'static,
@@ -599,6 +601,7 @@ impl EditableText {
     /// cancels a composition does not call it. For an input-method edit it
     /// runs after the method's lock is released, so it may edit the field.
     #[must_use]
+    #[track_caller]
     pub fn on_changed<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &str) -> R + 'static,

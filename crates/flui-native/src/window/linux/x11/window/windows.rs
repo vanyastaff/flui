@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use flui_foundation::panic::FirstPanic;
@@ -22,6 +22,7 @@ use x11rb::protocol::xproto::{
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::compositing::CompositingManager;
+use super::normal_place::NormalPlace;
 use super::present_events::{Completed, PresentEvents, initialize_present};
 use super::sync::{SyncCounters, initialize_sync};
 use super::{NativeWindow, Record, WindowAtoms, X11Window};
@@ -29,6 +30,7 @@ use crate::host::WindowPositions;
 use crate::host_window::HostWindow;
 use crate::owner::OpenWindowError;
 use crate::owner::OpenWindows;
+use crate::owner::frame_hold::FrameHold;
 use crate::owner::linux::x11::{
     InputTarget, KeyTypist, LoopWindows, PeerHeard, PeerInterest, PeerSelect, PeerWindows,
     WindowRef, WindowScale, X11Connection, X11Loop,
@@ -492,13 +494,9 @@ impl X11Windows {
                 shown: options.visible,
                 reveal_pending: plan.hidden_until_first_frame,
                 minimize_on_map: false,
-                outer_to_fit: plan
-                    .normal_geometry
-                    .filter(|_| plan.unmapped_until_shown())
-                    .map(WindowGeometry::size),
                 obscured: false,
                 mode: opens_in,
-                normal_geometry: plan.normal_geometry,
+                normal: NormalPlace::new(plan.normal_geometry),
                 content: None,
                 focus_told: false,
                 bounds: None,
@@ -520,6 +518,7 @@ impl X11Windows {
             presents,
             mapped: Cell::new(false),
             resize_sync: RefCell::default(),
+            room_wait: RefCell::default(),
             native: Cell::new(NativeWindow::Live),
         });
         owner.notices().mark_stale_on_wake(&window.cell);
@@ -833,6 +832,7 @@ impl LoopWindows for X11Windows {
         self.earliest_mode_deadline()
             .into_iter()
             .chain(self.earliest_resize_deadline())
+            .chain(self.earliest_held_frame(Instant::now()))
             .min()
     }
 
@@ -863,9 +863,14 @@ impl LoopWindows for X11Windows {
     }
 
     fn wants_frame(&self) -> bool {
+        let now = Instant::now();
         self.roster
-            .find(|window| window.redraw.load(Ordering::Acquire))
+            .find(|window| window.asked_frame(now) == Some(FrameHold::Free))
             .is_some()
+    }
+
+    fn frame_hold(&self) -> Option<FrameHold> {
+        self.first_frame_hold(Instant::now())
     }
 
     fn redraw_for_deadline(&self) {

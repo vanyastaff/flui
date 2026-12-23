@@ -59,8 +59,10 @@ mod declarations;
 mod dependency_skills;
 mod error;
 mod https;
+mod interrupt;
 mod output_lines;
 mod proc;
+mod process_tree;
 mod runner;
 mod serve;
 mod skills;
@@ -254,6 +256,14 @@ enum Commands {
         /// `<app>.exe --flui-unregister-associations`
         #[arg(long)]
         register_associations: bool,
+
+        /// Print in the terminal what of the app's code runs, a line for each: the
+        /// handler a click or a key reached, the signals it wrote, the views built
+        /// again. On this desktop, in a build with debug assertions or one with
+        /// `--agent`; it adds `flui.trail=debug` to RUST_LOG. A `flui::mark!` prints
+        /// without it, unless RUST_LOG hides `flui.mark`
+        #[arg(long, conflicts_with = "scene")]
+        trail: bool,
     },
 
     /// Serve a running app to an AI agent over MCP (stdio)
@@ -378,11 +388,11 @@ enum Commands {
         /// Test filter
         filter: Option<String>,
 
-        /// Run unit tests only
+        /// Run only the tests inside the library and the binaries
         #[arg(long, conflicts_with = "integration")]
         unit: bool,
 
-        /// Run integration tests only
+        /// Run only the tests in `tests/`
         #[arg(long)]
         integration: bool,
 
@@ -390,13 +400,41 @@ enum Commands {
         #[arg(short, long)]
         release: bool,
 
+        /// Run only the tests that failed when they last ran
+        #[arg(long)]
+        failed: bool,
+
+        /// How many tests run at once; else `--test-threads` after `--`, then `RUST_TEST_THREADS`,
+        /// then the number of hardware threads. One where `--nocapture` shows their output
+        #[arg(short, long, value_name = "N")]
+        jobs: Option<std::num::NonZeroUsize>,
+
+        /// Stop a test that runs longer, and fail it. A documentation example and a program with
+        /// `harness = false` have no limit
+        #[arg(long, value_name = "SECONDS", default_value_t = commands::test::DEFAULT_TIMEOUT_SECS)]
+        timeout: std::num::NonZeroU64,
+
+        /// Run a test that failed again, up to N times; one that then passes is reported
+        #[arg(long, value_name = "N", default_value_t = 0)]
+        retries: u32,
+
+        /// Start no test after the first failure
+        #[arg(long)]
+        fail_fast: bool,
+
+        /// Run one part of the tests, so several machines run all of them: 1/3 is the first of
+        /// three
+        #[arg(long, value_name = "PART/PARTS")]
+        shard: Option<commands::test::Shard>,
+
         /// Write the frame capture of every step a scenario tester takes, not only of a failed
         /// one, under the commit's capture root. Needs a filter: a capture of a large tree costs
         /// tens of milliseconds
         #[arg(long, requires = "filter")]
         capture: bool,
 
-        /// Extra arguments for the test harness (after `--`)
+        /// Arguments for the test harness (after `--`), such as `--exact`, `--skip NAME`,
+        /// `--ignored` or `--nocapture`; one it does not know goes to each test's process
         #[arg(last = true)]
         harness_args: Vec<String>,
     },
@@ -894,6 +932,11 @@ fn main() {
         commands::run::image_compile::wrap(std::path::Path::new(&record));
     }
 
+    // `flui test` names this program the runner of the test programs cargo starts.
+    if let Some(starts) = std::env::var_os(commands::test::COLLECT_VARIABLE) {
+        commands::test::collect(std::path::Path::new(&starts));
+    }
+
     let cli = Cli::parse();
 
     let verbosity = if cli.verbose {
@@ -987,6 +1030,7 @@ fn main() {
             agent,
             no_build_overlay,
             register_associations,
+            trail,
         } => {
             if scene {
                 let scene_crate = scene_crate
@@ -1013,7 +1057,10 @@ fn main() {
                         },
                         agent,
                         build_overlay: !no_build_overlay,
-                        register_associations,
+                        asks: commands::run::AppAsks {
+                            register_associations,
+                            trail,
+                        },
                     },
                 )
             }
@@ -1080,7 +1127,19 @@ fn main() {
             release,
             capture,
             harness_args,
-        } => commands::test::execute(commands::test::TestOptions {
+            failed,
+            jobs,
+            timeout,
+            retries,
+            fail_fast,
+            shard,
+        } => commands::test::execute(&commands::test::TestOptions {
+            failed,
+            jobs,
+            timeout_secs: timeout,
+            retries,
+            fail_fast,
+            shard,
             filter,
             unit,
             integration,

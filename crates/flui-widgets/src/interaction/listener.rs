@@ -24,7 +24,7 @@ use flui_view::{
     impl_render_view,
 };
 
-use crate::support::{RefCallback, ref_callback};
+use flui_view::handler::{Handler, RefCallback, ref_callback};
 
 /// A pointer-event callback: receives the dispatch's [`EventContext`] and the event
 /// that landed on the [`Listener`] in both spaces — see [`PointerDispatch`].
@@ -45,14 +45,16 @@ pub(super) struct ContactCallbacks {
 }
 
 /// Store a pointer callback, adapted to report its outcome.
+#[track_caller]
 pub(super) fn pointer_callback<F, R>(callback: F) -> PointerCallback
 where
     F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
     R: EventOutcome,
 {
+    let handler = Handler::new(callback);
     Rc::new(
         move |ctx: &mut EventContext<'_>, dispatch: PointerDispatch<'_>| {
-            callback(ctx, dispatch).report();
+            handler.enter(ctx)(ctx, dispatch).report();
         },
     )
 }
@@ -358,6 +360,7 @@ impl Listener {
 
     /// Called when a pointer makes contact within the child's bounds.
     #[must_use]
+    #[track_caller]
     pub fn on_pointer_down<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
@@ -369,6 +372,7 @@ impl Listener {
 
     /// Called when a pointer that was in contact lifts.
     #[must_use]
+    #[track_caller]
     pub fn on_pointer_up<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
@@ -380,6 +384,7 @@ impl Listener {
 
     /// Called when a pointer moves while in contact.
     #[must_use]
+    #[track_caller]
     pub fn on_pointer_move<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
@@ -394,6 +399,7 @@ impl Listener {
     /// Hover is modelled as a
     /// [`PointerEvent::Move`] whose current button mask is empty.
     #[must_use]
+    #[track_caller]
     pub fn on_pointer_hover<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
@@ -406,6 +412,7 @@ impl Listener {
     /// Called when contact is interrupted (the platform cancels the pointer, or
     /// it leaves the surface) — a gesture must abandon any in-flight tracking.
     #[must_use]
+    #[track_caller]
     pub fn on_pointer_cancel<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
@@ -427,6 +434,7 @@ impl Listener {
     /// leaf-most interested party registers with
     /// [`on_scroll_claim`](Self::on_scroll_claim) instead.
     #[must_use]
+    #[track_caller]
     pub fn on_pointer_signal<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
@@ -485,6 +493,7 @@ impl Listener {
     /// [`on_pointer_pan_zoom_claim`](Self::on_pointer_pan_zoom_claim)
     /// instead.
     #[must_use]
+    #[track_caller]
     pub fn on_pointer_pan_zoom_update<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &PanZoomEvent) -> R + 'static,

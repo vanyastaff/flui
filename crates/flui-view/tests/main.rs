@@ -44,6 +44,7 @@ mod derived_equality;
 #[path = "derived_key.rs"]
 mod derived_key;
 mod failed_inserts;
+mod failed_removals;
 #[path = "finalize_rebuild.rs"]
 mod finalize_rebuild;
 mod first_build;
@@ -59,6 +60,8 @@ mod global_key_reparent;
 mod inherited_dependency;
 #[path = "inspect_reentry.rs"]
 mod inspect_reentry;
+mod interrupted_lazy_service;
+mod interrupted_reconcile;
 #[path = "lazy_keyed_residents.rs"]
 mod lazy_keyed_residents;
 #[path = "lazy_update_containment.rs"]
@@ -73,6 +76,7 @@ mod lifecycle_recovery;
 mod lifecycle_tests;
 #[path = "notifications.rs"]
 mod notifications;
+mod panicking_subscriber;
 #[path = "presentation_capabilities.rs"]
 mod presentation_capabilities;
 #[path = "provided_values.rs"]
@@ -151,14 +155,15 @@ fn dense_and_production_reconcile_matrix() {
             ("dense_update_containment::phase_five_a_shifted_suffix_update_panic_uses_final_slot", dense_update_containment::phase_five_a_shifted_suffix_update_panic_uses_final_slot as fn()),
             ("lazy_keyed_residents::evicting_keyed_residents_copies_no_key", lazy_keyed_residents::evicting_keyed_residents_copies_no_key as fn()),
             ("lazy_keyed_residents::keyed_lazy_items_mount_update_and_move_without_copying_a_key", lazy_keyed_residents::keyed_lazy_items_mount_update_and_move_without_copying_a_key as fn()),
-            ("lazy_update_containment::lazy_error_view_that_fails_too_leaves_its_index_to_the_item", lazy_update_containment::lazy_error_view_that_fails_too_leaves_its_index_to_the_item as fn()),
+            ("lazy_update_containment::lazy_render_create_panic_substitutes_at_its_logical_index", lazy_update_containment::lazy_render_create_panic_substitutes_at_its_logical_index as fn()),
             ("lazy_update_containment::lazy_render_update_panic_substitutes_at_its_logical_index", lazy_update_containment::lazy_render_update_panic_substitutes_at_its_logical_index as fn()),
+            ("lazy_update_containment::lazy_error_view_that_fails_too_leaves_its_index_to_the_item", lazy_update_containment::lazy_error_view_that_fails_too_leaves_its_index_to_the_item as fn()),
             #[cfg(feature = "testing")]
             ("production_reconcile_emits::object_keys_follow_retained_allocations_through_reorder", production_reconcile_emits::object_keys_follow_retained_allocations_through_reorder as fn()),
             #[cfg(feature = "testing")]
             ("production_reconcile_emits::active_global_key_move_through_build_scope_updates_render_parent_links", production_reconcile_emits::active_global_key_move_through_build_scope_updates_render_parent_links as fn()),
             #[cfg(feature = "testing")]
-            ("production_reconcile_emits::failed_dense_mount_production_reconcile_emits_only_final_slots", production_reconcile_emits::failed_dense_mount_production_reconcile_emits_only_final_slots as fn()),
+            ("production_reconcile_emits::a_failed_first_build_emits_the_child_and_then_its_substitute", production_reconcile_emits::a_failed_first_build_emits_the_child_and_then_its_substitute as fn()),
         ],
     );
 }

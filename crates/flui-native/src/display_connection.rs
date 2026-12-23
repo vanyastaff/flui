@@ -86,7 +86,14 @@ mod pointerless {
         }
     }
 
-    impl DisplayConnection for PointerlessDisplay {}
+    impl DisplayConnection for PointerlessDisplay {
+        /// The Win32 loop waits for a swap chain's own signal before it starts a
+        /// window's frame (`owner::windows::room`).
+        #[cfg(windows)]
+        fn waits_for_room(&self) -> bool {
+            true
+        }
+    }
 }
 
 /// The display of a host with no window system (headless, and a host without

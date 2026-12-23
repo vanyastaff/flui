@@ -4,8 +4,9 @@
 //!
 //! # One derivation for both backends
 //!
-//! The projection starts from [`SemanticsOwner::to_accesskit_tree_update`],
-//! exactly what the platform adapter is handed, and reads it through
+//! The projection reads the tree the platform adapter is handed, built whole from
+//! [`SemanticsOwner::to_accesskit_tree_update`] and then brought up to date by each
+//! publication ([`KeptTree`]), through
 //! `accesskit_consumer`, the layer every AccessKit adapter sits on. Filtering
 //! (a hidden subtree dropped, a `GenericContainer` lifted into its parent),
 //! the name a static text is given, and which UI Automation patterns a node
@@ -37,12 +38,13 @@
 //! as [`Node::surface_rect`] and `rect`, which is screen pixels, is left out:
 //! the UI runtime knows no window position.
 
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 
 use accesskit::{Action, NodeId, Toggled, TreeId};
 use accesskit_consumer::{FilterResult, NodeRef};
 use flui_foundation::geometry::{DevicePixelRatio, Rect as LogicalRect, device_rect_covering};
-use flui_foundation::panic::FirstPanic;
+
 use flui_protocol::{
     act::ActionRequest, tree::ElementId, tree::Node, tree::ReadQuery, tree::Rect, tree::Tree,
     tree::TreeDiagnostic, tree::WindowId, wire::ActionName, wire::Checked, wire::Role,
@@ -88,8 +90,9 @@ pub enum WireReadError {
         /// The scope the read asked for.
         element: ElementId,
     },
-    /// The published tree could not be read (a duplicate child, a child with
-    /// no node): the same tree would fail in the platform adapter.
+    /// The tree breaks what AccessKit asks of one, and a read answers this until a frame mends it. A
+    /// cycle, a child under two parents and an identity two nodes share are never handed to the
+    /// platform; a child that names no node is, and its adapter fails on the same update.
     #[error("the published semantics tree is malformed")]
     Malformed,
 }
@@ -451,17 +454,34 @@ impl AgentFilter {
     }
 
     pub(crate) fn apply(self, node: &NodeRef<'_>) -> FilterResult {
-        // A field's text runs carry its text for assistive technology; an
-        // agent reads the text as the field's value.
-        if node.role() == accesskit::Role::TextRun
-            || self
-                .announcers
-                .is_some_and(|announcers| announcers.contains(&node.locate().0))
-        {
+        if self.leaves_out(node) {
             FilterResult::ExcludeSubtree
         } else {
             unclipped_filter(node)
         }
+    }
+
+    /// [`Self::apply`] of a node reached through its parent, which the filter
+    /// answered `parent`: the walk down asks each node once, where `apply`
+    /// climbs.
+    fn apply_under(self, node: &NodeRef<'_>, parent: FilterResult) -> FilterResult {
+        if self.leaves_out(node) {
+            return FilterResult::ExcludeSubtree;
+        }
+        own_filter(node).unwrap_or(match parent {
+            FilterResult::ExcludeSubtree => FilterResult::ExcludeSubtree,
+            _ => FilterResult::Include,
+        })
+    }
+
+    /// Whether the node is none of the interface's. A field's text runs carry
+    /// its text for assistive technology; an agent reads the text as the
+    /// field's value.
+    fn leaves_out(self, node: &NodeRef<'_>) -> bool {
+        node.role() == accesskit::Role::TextRun
+            || self
+                .announcers
+                .is_some_and(|announcers| announcers.contains(&node.locate().0))
     }
 }
 
@@ -470,27 +490,35 @@ impl AgentFilter {
 /// generic container or a text run is passed through. Matches
 /// `accesskit_consumer`'s `common_filter_base` and its walk up the parents.
 fn unclipped_filter(node: &NodeRef<'_>) -> FilterResult {
+    // The nearest node, this one first, that says for itself decides; above
+    // this one only what leaves out all below it counts.
+    let decided = std::iter::successors(Some(*node), NodeRef::parent)
+        .enumerate()
+        .find_map(|(above, node)| Some((above, own_filter(&node)?)));
+    match decided {
+        Some((0, own)) => own,
+        Some((_, FilterResult::ExcludeSubtree)) => FilterResult::ExcludeSubtree,
+        _ => FilterResult::Include,
+    }
+}
+
+/// What a node says for itself in [`unclipped_filter`]; none when its parents
+/// decide.
+fn own_filter(node: &NodeRef<'_>) -> Option<FilterResult> {
     if node.is_focused() {
-        return FilterResult::Include;
-    }
-    if node.is_hidden() {
-        return FilterResult::ExcludeSubtree;
-    }
-    if node.is_graft()
+        Some(FilterResult::Include)
+    } else if node.is_hidden() {
+        Some(FilterResult::ExcludeSubtree)
+    } else if node.is_graft()
         || matches!(
             node.role(),
             accesskit::Role::GenericContainer | accesskit::Role::TextRun
         )
     {
-        return FilterResult::ExcludeNode;
+        Some(FilterResult::ExcludeNode)
+    } else {
+        None
     }
-    if node
-        .parent()
-        .is_some_and(|parent| unclipped_filter(&parent) == FilterResult::ExcludeSubtree)
-    {
-        return FilterResult::ExcludeSubtree;
-    }
-    FilterResult::Include
 }
 
 /// A read's budget and what it left out.
@@ -744,52 +772,21 @@ fn has_text_value(node: &NodeRef<'_>) -> bool {
 /// `node`'s own fields, without children or bounds.
 pub(crate) fn wire_node(node: &NodeRef<'_>, id: ElementId, root_claims_focus: bool) -> Node {
     let ak_role = node.role();
-    let mut out = Node::new(id, wire_role(ak_role), format!("{ak_role:?}"));
-    // UI Automation's `Name`: a static text is named by its value.
-    out.name = if node.label_comes_from_value() {
-        node.value()
-    } else {
-        node.label()
-    }
-    .filter(|name| !name.is_empty());
-    // UI Automation's `FullDescription`: a role ARIA forbids a name carries
-    // its text here.
-    out.description = node.description().filter(|text| !text.is_empty());
-    // The author's identifier (ADR-0240), as published in `author_id`. It is
-    // not `automation_id`, which only an OS backend fills (ADR-0080).
-    out.identifier = node.author_id().map(str::to_owned);
-    // The `Value` pattern's value: not for a static text, whose value is its
-    // name, and never a password field's. A numeric node without text reads
-    // its `RangeValue` number, spelled as the desktop backend spells it.
-    if !node.label_comes_from_value() && ak_role != accesskit::Role::PasswordInput {
-        out.value = if has_text_value(node) {
-            node.value()
-        } else {
-            node.numeric_value().map(|number| number.to_string())
-        };
-    }
-    out.disabled = node.is_disabled();
-    out.focused = node.is_focused() && (!node.is_root() || root_claims_focus);
-    out.focusable = node.is_focusable(&unclipped_filter);
-    if node.toggled().is_some() && !offers_selection_item(node) {
-        out.checked = node.toggled().map(|state| match state {
-            Toggled::True => Checked::True,
-            Toggled::False => Checked::False,
-            Toggled::Mixed => Checked::Mixed,
-        });
-    }
-    if node.supports_expand_collapse() {
-        out.expanded = node.data().is_expanded();
-    }
-    // A selection item reads its selection as UI Automation's `SelectionItem` does (a radio
-    // button's is its toggled state); any other node with a selected state reports it too, as
-    // Flutter 3.50.1's `SemanticsFlag.isSelected` belongs to no role. The normalized outline
-    // keeps only the first kind, the one an OS backend can read.
-    out.selected = if offers_selection_item(node) {
-        Some(reads_selected(node))
-    } else {
-        node.is_selected()
+    let fields = WireFields {
+        node,
+        root_claims_focus,
     };
+    let mut out = Node::new(id, wire_role(ak_role), format!("{ak_role:?}"));
+    out.name = fields.name().map(Cow::into_owned);
+    out.description = fields.description().map(str::to_owned);
+    out.identifier = fields.identifier().map(str::to_owned);
+    out.value = fields.value().map(Cow::into_owned);
+    out.disabled = fields.disabled();
+    out.focused = fields.focused();
+    out.focusable = node.is_focusable(&unclipped_filter);
+    out.checked = fields.checked();
+    out.expanded = fields.expanded();
+    out.selected = fields.selected();
     // AccessKit's level is zero-based; the wire's, like `aria-level`, starts at 1.
     if matches!(
         ak_role,
@@ -805,29 +802,144 @@ pub(crate) fn wire_node(node: &NodeRef<'_>, id: ElementId, root_claims_focus: bo
     out
 }
 
+/// The fields of a wire node a locator reads, each derived from the published node where it is
+/// asked for: what a search compares is what [`wire_node`] reports, and a search copies no text
+/// the node holds whole.
+#[derive(Clone, Copy)]
+struct WireFields<'n, 's> {
+    node: &'n NodeRef<'s>,
+    /// See [`Walk::root_claims_focus`].
+    root_claims_focus: bool,
+}
+
+impl<'s> WireFields<'_, 's> {
+    /// UI Automation's `Name`: a static text is named by its value.
+    fn name(self) -> Option<Cow<'s, str>> {
+        let node = self.node;
+        let name = if node.label_comes_from_value() {
+            text_value(node)
+        } else {
+            match node.data().label() {
+                Some(label) => Some(Cow::Borrowed(label)),
+                None => node.label().map(Cow::Owned),
+            }
+        };
+        name.filter(|name| !name.is_empty())
+    }
+
+    /// UI Automation's `FullDescription`: a role ARIA forbids a name carries its text here.
+    fn description(self) -> Option<&'s str> {
+        self.node
+            .data()
+            .description()
+            .filter(|text| !text.is_empty())
+    }
+
+    /// The author's identifier (ADR-0240), as published in `author_id`. It is not
+    /// `automation_id`, which only an OS backend fills (ADR-0080).
+    fn identifier(self) -> Option<&'s str> {
+        self.node.data().author_id()
+    }
+
+    /// The `Value` pattern's value: not for a static text, whose value is its name, and never a
+    /// password field's. A numeric node without text reads its `RangeValue` number, spelled as the
+    /// desktop backend spells it.
+    fn value(self) -> Option<Cow<'s, str>> {
+        let node = self.node;
+        if node.label_comes_from_value() || node.role() == accesskit::Role::PasswordInput {
+            return None;
+        }
+        if has_text_value(node) {
+            text_value(node)
+        } else {
+            node.numeric_value()
+                .map(|number| Cow::Owned(number.to_string()))
+        }
+    }
+
+    fn disabled(self) -> bool {
+        self.node.is_disabled()
+    }
+
+    fn focused(self) -> bool {
+        self.node.is_focused() && (!self.node.is_root() || self.root_claims_focus)
+    }
+
+    fn checked(self) -> Option<Checked> {
+        let toggled = self.node.toggled()?;
+        (!offers_selection_item(self.node)).then_some(match toggled {
+            Toggled::True => Checked::True,
+            Toggled::False => Checked::False,
+            Toggled::Mixed => Checked::Mixed,
+        })
+    }
+
+    fn expanded(self) -> Option<bool> {
+        self.node
+            .supports_expand_collapse()
+            .then(|| self.node.data().is_expanded())
+            .flatten()
+    }
+
+    /// A selection item reads its selection as UI Automation's `SelectionItem` does (a radio
+    /// button's is its toggled state); any other node with a selected state reports it too, as
+    /// Flutter 3.50.1's `SemanticsFlag.isSelected` belongs to no role. The normalized outline
+    /// keeps only the first kind, the one an OS backend can read.
+    fn selected(self) -> Option<bool> {
+        if offers_selection_item(self.node) {
+            Some(reads_selected(self.node))
+        } else {
+            self.node.is_selected()
+        }
+    }
+}
+
+/// The text `node`'s value shows: masked where it is a password, the text of its runs where it
+/// holds none itself.
+fn text_value<'s>(node: &NodeRef<'s>) -> Option<Cow<'s, str>> {
+    match node.data().value() {
+        Some(value) if node.role() != accesskit::Role::PasswordInput => Some(Cow::Borrowed(value)),
+        _ => node.value().map(Cow::Owned),
+    }
+}
+
 impl SemanticsOwner {
-    /// Builds the AccessKit tree the adapter would be handed and runs `read`
-    /// over it, with whether the root really claims focus.
+    /// Runs `read` over the AccessKit tree the adapter holds, or would be handed at the next
+    /// flush, with whether the root really claims focus.
+    ///
+    /// The tree of the last publication is kept between reads and follows the publications after
+    /// it; one with changes that wait for a flush is built once for the state it is in
+    /// ([`KeptTree`]). `read` may read again.
     pub(crate) fn with_published<R>(
         &self,
         read: impl FnOnce(&accesskit_consumer::TreeState, bool) -> R,
     ) -> Result<R, Published> {
-        let update = self
-            .to_accesskit_tree_update(None)
-            .ok_or(Published::NoTree)?;
         let root_claims_focus = self
             .tree()
             .root()
             .and_then(|root| self.tree().get(root))
             .is_some_and(|root| root.config().is_focused());
-        // `accesskit_consumer` panics on a tree that breaks its contract (a
-        // duplicate child, a child with no node). The adapter would panic on
-        // the same update; a read reports it instead of unwinding through
-        // the caller's owner turn.
-        let tree = FirstPanic::new()
-            .contain(|| accesskit_consumer::Tree::new(update, true))
-            .ok_or(Published::Malformed)?;
-        Ok(read(tree.state(), root_claims_focus))
+        let now = self.tree_stamp();
+        let wanted = if self.is_delivered() {
+            Wanted::Delivered
+        } else {
+            Wanted::Now
+        };
+        let trees = self.agent_trees();
+        if let Kept::Nothing = trees.read(wanted, &now) {
+            if self.tree().root().is_none() {
+                return Err(Published::NoTree);
+            }
+            // A tree that cannot be published (a cycle, two nodes under one identity) is no tree
+            // that has yet to come.
+            let built = self.to_accesskit_tree_update(None).and_then(kept::whole);
+            trees.keep(wanted, &now, built);
+        }
+        match trees.read(wanted, &now) {
+            Kept::Tree(tree) => Ok(read(tree.state(), root_claims_focus)),
+            Kept::Malformed => Err(Published::Malformed),
+            Kept::Nothing => unreachable!("BUG: what was built is kept"),
+        }
     }
 
     /// The tree as an agent reads it: ADR-0080's wire nodes, projected from
@@ -995,14 +1107,20 @@ pub(crate) enum Published {
 
 mod actionability;
 mod delta;
+mod focus;
+mod kept;
 mod locate;
+mod outline;
 mod wait;
 
 pub use actionability::ActionabilityReading;
 pub(crate) use actionability::shown_bounds;
 pub use delta::TreeSnapshot;
+pub use focus::FocusReading;
+pub(crate) use kept::KeptTree;
+use kept::{Kept, Wanted};
 pub use locate::WireLocateError;
-pub use wait::{Evaluation, EventSet, WaitFacts, counts_frames};
+pub use wait::{EventSet, WaitFacts, Watch, counts_frames};
 
 #[cfg(test)]
 mod tests;

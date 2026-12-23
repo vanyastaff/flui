@@ -24,7 +24,7 @@ pub(super) fn of(row: &Row, answer: Result<Answer, Box<ErrorObject>>, budget: Bu
     let answered = answer.and_then(|answer| within(answer, budget));
     let is_error = answered.is_err();
     let structured = match answered {
-        Ok(Answer { value, image: None }) if row.holds_elements() => {
+        Ok(Answer { value, image: None }) if row.is_lines() => {
             let lines = row.text(&value, budget.bytes());
             // An answer newer than this server is passed on as it came, as much as is allowed.
             content.push(text(

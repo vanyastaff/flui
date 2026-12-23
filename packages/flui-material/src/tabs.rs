@@ -17,6 +17,7 @@ use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::rendering::objects::CrossAxisAlignment;
 use flui_sdk::semantics::{SemanticsAnchor, SemanticsRole};
 use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::handler::{ValueCallback, value_callback};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, RebuildHandle};
 use flui_sdk::widgets::__private::node::Description;
@@ -304,7 +305,7 @@ pub struct TabBar {
     controller: Option<TabController>,
     indicator_weight: f64,
     indicator_animation: TabIndicatorAnimation,
-    on_tap: Option<crate::event_callback::ValueCallback<usize>>,
+    on_tap: Option<ValueCallback<usize>>,
 }
 
 impl TabBar {
@@ -341,11 +342,12 @@ impl TabBar {
     /// A callback fired with the tapped tab's index, in addition to (not
     /// instead of) the default `controller.animate_to(index)` dispatch.
     #[must_use]
+    #[track_caller]
     pub fn on_tap<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>, usize) -> R + 'static,
     ) -> Self {
-        self.on_tap = Some(crate::event_callback::value_callback(callback));
+        self.on_tap = Some(value_callback(callback));
         self
     }
 }
@@ -837,7 +839,7 @@ fn build_tab_cell(
     resolved: &ResolvedTabBarStyle,
     indicator_weight: f64,
     controller: &TabController,
-    on_tap: Option<&crate::event_callback::ValueCallback<usize>>,
+    on_tap: Option<&ValueCallback<usize>>,
 ) -> BoxedView {
     let (label_color, label_style) = if selected {
         (resolved.label_color, resolved.label_style.clone())

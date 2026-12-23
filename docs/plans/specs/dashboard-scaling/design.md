@@ -286,7 +286,7 @@ DS7 берёт инструкции.
 | `page_overview` | линейное по смыслу | 21,53 | `elements_mounted` 1 000, `elements_unmounted` 429 | как ожидалось |
 | `resize` | линейное по смыслу | 133,22 | `nodes_laid_out` 9 750, `paragraphs_shaped` 826 | как ожидалось; `reallocations` на 1 000 на 25 % ниже прямой |
 | `messages_resize` | линейное по смыслу | 1 582,3, по 300 и 1 000 | `nodes_laid_out` 12 857, `paragraphs_shaped` 3 066 | как ожидалось; инструкции на 3 000 не меряются, `reallocations` на 1 000 на 17 % ниже прямой |
-| `startup` | линейное по смыслу | 19,73 | `elements_mounted` 1 000, `live_bytes` 2,12 МБ | цель памяти не пройдена: «An order row of the dashboard keeps more than twice its share of the heap» |
+| `startup` | линейное по смыслу | 19,73 | `elements_mounted` 1 000, `live_bytes` 2,12 МБ | цель памяти не пройдена: «An order row of the dashboard keeps almost twice its share of the heap» |
 | `idle` | плоское, ноль | 0,015 | `hit_test_nodes_visited` 36 | W5 пройдена после ревизии hit-test: `hit_test_nodes_visited` 0 на всех размерах (строка замерена до неё) |
 
 Инструкции всех строк лежат на прямой через 300 и 3 000 с отклонением на 1 000 не больше 5 %,

@@ -18,7 +18,10 @@ use crate::host::MemoryClipboard;
 use flui_foundation::geometry::Point;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{ClaimSlot, DataTransferId, claim_slot};
-use flui_platform::transfer::data::{DropFeedback, RepresentationDescriptor, TransferActions};
+use flui_platform::transfer::data::{
+    DropFeedback, RepresentationDescriptor, TransferActions, TransferCompleter, TransferError,
+    TransferPayload,
+};
 use flui_platform::transfer::drag::{
     OsDragEndHook, OsDragProvider, OsDragStart, PlatformDragSource,
 };
@@ -288,7 +291,13 @@ pub(crate) struct OsDrags {
     /// The providers behind offers still open at the system, by id, so a
     /// target may fetch after the drop until it concludes it.
     pub(crate) open: FxHashMap<DataTransferId, Rc<std::cell::RefCell<Option<OsDragProvider>>>>,
+    /// The answers of a source that reads its data from another process, until
+    /// the test has it give them; `None` for one that answers at once.
+    pub(crate) held: Option<Vec<HeldAnswer>>,
 }
+
+/// An answer the source has and its target waits for.
+pub(crate) type HeldAnswer = (TransferCompleter, Result<TransferPayload, TransferError>);
 
 /// One drag session in flight at the simulated system.
 #[cfg_attr(
@@ -303,6 +312,9 @@ pub(crate) struct OsDragSession {
     /// application.
     pub(crate) on_end: Option<OsDragEndHook>,
     pub(crate) over: Option<DragOver>,
+    /// The offer the drag dropped on a window and the action it resolved to, until its
+    /// target concludes it.
+    pub(crate) dropped: Option<(DataTransferId, TransferActions)>,
 }
 
 /// The window the simulated pointer is over.
@@ -489,6 +501,7 @@ impl HeadlessLoop {
                 table: H::offers(),
                 session: None,
                 open: FxHashMap::default(),
+                held: None,
             })),
             os_drag_start: None,
             owner_signal: Weak::new(),

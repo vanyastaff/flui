@@ -14,9 +14,11 @@
 //! thread or process serves runs on a thread of its own (`foreign`) under
 //! the places and deadlines of `drag::reads`, and only an object this thread
 //! serves itself is fetched as it is asked for. A source may withdraw its data once
-//! `Drop` returns, so `Drop` waits for every read the drop still owes, running
-//! messages but the user's input, unless the source said that it serves longer
-//! (`IDataObjectAsyncCapability`).
+//! `Drop` returns, and a source told of a move deletes its own, so `Drop` waits until
+//! its target is done with the drop and answers no effect where the target went
+//! without the data. It runs messages but the user's input meanwhile, and does not
+//! wait where the source said that it serves longer (`IDataObjectAsyncCapability`):
+//! that one is told as its operation ends.
 //!
 //! A window's `Win32DragSource` starts an OS session from the runtime's
 //! request. The host calls it at its own outermost quiescent point, which is
@@ -550,7 +552,7 @@ use flui_platform::{
     Unsupported, UnsupportedReason,
     input::pointer::PointerKind,
     transfer::data::{
-        DataTransferOffer, DragTransport, DropFeedback, RepresentationDescriptor,
+        DataTransferOffer, DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor,
         RepresentationIndex, TransferError, TransferLimits, TransferPayload, TransferRequest,
     },
     transfer::drag::{
@@ -600,7 +602,7 @@ use foreign::{ForeignObject, ForeignReads, ObjectRead};
 const START_DRAG: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 21;
 
 /// Sent to the owner window: wait for the source of the drop
-/// [`OleTransfer::settle_drop`] recorded.
+/// [`OleTransfer::await_settled`] recorded.
 #[cfg(windows)]
 const AWAIT_DROP: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 24;
 
@@ -620,6 +622,8 @@ struct OpenOffer {
     object: OfferObject,
     formats: Vec<NativeFormat>,
     representations: Arc<[RepresentationDescriptor]>,
+    /// What became of its drop, once the target is done with it.
+    conclusion: Rc<Cell<Option<DropConclusion>>>,
 }
 
 /// The data object of a drag, by who serves it.
@@ -737,10 +741,31 @@ fn cancel_unstarted(request: OsDragRequest) {
 /// ([`ForeignObject::drop_returns`]).
 #[cfg(windows)]
 struct WaitingSource {
+    /// What became of the drop, once its target is done with it.
+    conclusion: Rc<Cell<Option<DropConclusion>>>,
     /// Its object, where another thread serves it.
     object: Option<Arc<ForeignObject>>,
     /// Why it was not asked to serve on, logged once the target knows of the drop.
     unasked: Option<std::io::Error>,
+}
+
+#[cfg(windows)]
+impl WaitingSource {
+    /// What a drop with `effect`, which returns now, tells the source: that effect
+    /// where the target has the data, or where the source serves on and is told as
+    /// its operation ends. A source told of a move deletes its own, so any other
+    /// drop did nothing.
+    fn answer(self, effect: DROPEFFECT) -> DROPEFFECT {
+        let outlives = self.object.as_ref().is_some_and(|object| {
+            object.drop_returns();
+            object.outlives_drag()
+        });
+        match self.conclusion.get() {
+            Some(DropConclusion::Taken) => effect,
+            None if outlives => effect,
+            Some(DropConclusion::Failed) | None => DROPEFFECT_NONE,
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -815,6 +840,7 @@ impl OleTransfer {
                 object: OfferObject::of(object),
                 formats,
                 representations: Arc::clone(&representations),
+                conclusion: Rc::default(),
             },
         );
         drop(replaced);
@@ -860,26 +886,40 @@ impl OleTransfer {
     /// [`Self::settle_drop`] lets the drop return. Nothing to ask for an
     /// object this thread serves.
     fn begin_drop(&self, id: DataTransferId, effect: DROPEFFECT) -> WaitingSource {
+        let open = self.owner.open.borrow();
+        let conclusion = open.get(&id).map(|offer| Rc::clone(&offer.conclusion));
+        drop(open);
         let object = self.foreign_object(id);
         let asked = object.as_ref().map_or(Ok(()), |object| {
             self.foreign.start_operation(object, effect)
         });
         WaitingSource {
+            conclusion: conclusion.unwrap_or_default(),
             object,
             unasked: asked.err(),
         }
     }
 
-    /// The target was told of the drop [`Self::begin_drop`] began: wait for
-    /// what `source` has to serve before this drop returns to it. The wait runs
-    /// the thread's messages, so the caller holds no borrow.
-    fn settle_drop(&self, id: DataTransferId, mut source: WaitingSource) {
+    /// The target was told of the drop [`Self::begin_drop`] began, for `effect`: wait
+    /// until it may return to its source, and answer what it tells the source. The
+    /// wait runs the thread's messages, so the caller holds no borrow.
+    fn settle_drop(
+        &self,
+        id: DataTransferId,
+        mut source: WaitingSource,
+        effect: DROPEFFECT,
+    ) -> DROPEFFECT {
         if let Some(error) = source.unasked.take() {
             tracing::warn!(%error, "a drop's source is not asked to outlive its drag: no thread");
         }
-        if self.is_settled(id) {
-            return;
+        if !self.is_settled(id) {
+            self.await_settled(id);
         }
+        source.answer(effect)
+    }
+
+    /// Wait until the drop of `id` may return to its source.
+    fn await_settled(&self, id: DataTransferId) {
         // From the owner window, whose pacing keeps the application's frames
         // and deadlines running meanwhile; with it gone the platform is
         // closing and nobody reads the drop.
@@ -897,18 +937,17 @@ impl OleTransfer {
         }
     }
 
-    /// Whether the drop of `id` may return to its source: the source serves
-    /// past its drag, or it does not and every request made so far is
-    /// answered, or nobody reads the drop from it any more.
+    /// Whether the drop of `id` may return to its source: its target is done with it,
+    /// or the source serves past its drag.
     fn is_settled(&self, id: DataTransferId) -> bool {
-        self.foreign_object(id)
-            .is_none_or(|object| match object.outlives_drag() {
-                Some(outlives) => outlives || !self.foreign.owes(id),
-                None => false,
-            })
+        let open = self.owner.open.borrow();
+        open.get(&id).is_none_or(|offer| match &offer.object {
+            OfferObject::Elsewhere(object) => object.outlives_drag(),
+            OfferObject::Here(_) => false,
+        })
     }
 
-    /// Wait for the drop [`Self::settle_drop`] recorded, from the owner
+    /// Wait for the drop [`Self::await_settled`] recorded, from the owner
     /// window's [`AWAIT_DROP`].
     fn await_drop(&self, owner_window: &OwnerWindow) {
         let Some(id) = self.owner.dropping.get() else {
@@ -1231,8 +1270,15 @@ impl DragTransport for OleTransfer {
         }
     }
 
-    fn conclude_drop(&self, id: DataTransferId) {
+    fn conclude_drop(&self, id: DataTransferId, conclusion: DropConclusion) {
+        if let Some(offer) = self.owner.open.borrow().get(&id) {
+            offer.conclusion.set(Some(conclusion));
+            if let OfferObject::Elsewhere(object) = &offer.object {
+                object.conclude(conclusion);
+            }
+        }
         self.close_offer(id);
+        self.foreign.look_again();
     }
 }
 

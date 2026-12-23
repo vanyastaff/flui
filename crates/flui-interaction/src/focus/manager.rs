@@ -142,6 +142,8 @@ pub struct FocusManager {
     /// Counts committed traversal transitions, so key dispatch can tell
     /// whether its key moved focus by traversal.
     traversal_transitions: Cell<u64>,
+    /// Counts every committed transition ([`Self::transitions`]).
+    transitions: Cell<u64>,
     /// Held keys and the unit that received each key-down.
     key_ledger: RefCell<KeyLedger>,
     /// Set when a removal took the primary focus out of the tree; the primary
@@ -232,6 +234,7 @@ impl FocusManager {
             pending_focus_transitions: RefCell::new(VecDeque::new()),
             modality: Cell::new(InputModality::Pointer),
             traversal_transitions: Cell::new(0),
+            transitions: Cell::new(0),
             key_ledger: RefCell::new(KeyLedger::default()),
             orphan: RefCell::new(None),
         })
@@ -247,6 +250,14 @@ impl FocusManager {
     #[inline]
     pub fn primary_focus(&self) -> Option<Rc<FocusNode>> {
         self.primary_focus.borrow().clone()
+    }
+
+    /// How many times the primary focus has moved in this manager, a move to nothing included:
+    /// two readings that agree saw the focus on one node, and nothing in between.
+    #[inline]
+    #[must_use]
+    pub fn transitions(&self) -> u64 {
+        self.transitions.get()
     }
 
     pub(super) fn notification_failure_mode(&self) -> CloseMode {
@@ -532,6 +543,7 @@ impl FocusManager {
                     .expect("BUG: fewer than 2^64 traversal transitions per manager"),
             );
         }
+        self.count_transition();
         let previous = std::mem::replace(&mut *self.primary_focus.borrow_mut(), node.clone());
 
         if let Some(node) = &node {
@@ -555,6 +567,16 @@ impl FocusManager {
         failure_guard.preserve(round.has_failure());
         Self::notify_focus_nodes(previous.as_ref(), node.as_ref(), round);
         self.notify_listeners(previous, node, round);
+    }
+
+    /// The primary focus is another node, or none, from here on ([`Self::transitions`]).
+    fn count_transition(&self) {
+        self.transitions.set(
+            self.transitions
+                .get()
+                .checked_add(1)
+                .expect("BUG: fewer than 2^64 focus transitions per manager"),
+        );
     }
 
     /// Whether `a` and `b` name the identical focus node (or both `None`).
@@ -650,6 +672,7 @@ impl FocusManager {
             .is_some_and(|focused| Rc::ptr_eq(focused, current))
         {
             primary.take();
+            self.count_transition();
         }
     }
 
@@ -1368,6 +1391,9 @@ impl FocusManager {
         drop(self.key_ledger.borrow_mut().forget());
         let pending = std::mem::take(&mut *self.pending_focus_transitions.borrow_mut());
         let previous = self.primary_focus.borrow_mut().take();
+        if previous.is_some() {
+            self.count_transition();
+        }
         let mut notified = previous.as_ref().map_or_else(Vec::new, |node| {
             node.ancestors()
                 .filter(|ancestor| ancestor.parent().is_some())

@@ -742,7 +742,7 @@ define_class!(
                     return;
                 };
                 if crate::input::apple::keys::ends_marked_text(
-                    event.keyCode(),
+                    crate::input::apple::macos::keyboard::physical_key(event),
                     pending.had_marked_text,
                 ) {
                     tracing::trace!(

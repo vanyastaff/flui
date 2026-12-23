@@ -9,6 +9,8 @@
 use flui_foundation::FrameStamp;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
+use super::swap_chain::NewSwapChain;
+
 /// The surface of one window, as the thread that presents its frames holds
 /// it.
 ///
@@ -81,6 +83,23 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
     /// that reads nothing passes [`SwapChainStatistics::None`].
     fn pre_present_notify(&self, frame: Option<FrameStamp>, statistics: SwapChainStatistics);
 
+    /// The surface has another swap chain, about to make its first present, or
+    /// none. With a chain it is called by the thread that presents, right before
+    /// that present's [`pre_present_notify`](Self::pre_present_notify), after every
+    /// configure of the surface, and also as soon as a configure changed how many
+    /// presents the chain holds, which another may change again before a present;
+    /// with `None` as the surface is given up or its device lost, when nothing of
+    /// the chain before is waited for any more.
+    ///
+    /// A host that starts a window's frame once its swap chain has room for it
+    /// counts the chain's presents from here (ADR-0495): X11 against the
+    /// presents the server completes, Win32 against the signal the chain itself
+    /// gives. A host that waits for something else (Wayland's frame callback, a
+    /// display link, the browser's animation frame) ignores it, the default. A
+    /// target that wraps another passes it on, or the frames of the wrapped
+    /// window start over a full chain.
+    fn swap_chain_notify(&self, _chain: Option<NewSwapChain>) {}
+
     /// No frame of the window is on its way to a present: the frame under way
     /// had no work or ended without a present. Called from any thread: by the
     /// renderer, on the thread that renders, for a frame the window sent that
@@ -134,7 +153,8 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FramePacing {
-    /// The display: a present that waits for its refresh is the pacer.
+    /// The display: the swap chain gives room for a present as the display takes
+    /// one, and a host that hears of it starts no frame before (ADR-0495).
     #[default]
     Display,
     /// The compositor: the host withholds the next frame until the frame
@@ -163,7 +183,20 @@ pub enum FramePacing {
 /// A connection that answered a handle once answers the same one for as long
 /// as it is held, on any thread. Not implemented for a window's target, so
 /// passing one where the connection belongs does not compile.
-pub trait DisplayConnection: HasDisplayHandle + Send + Sync + 'static {}
+pub trait DisplayConnection: HasDisplayHandle + Send + Sync + 'static {
+    /// Whether the host starts a window's frame only once the window's swap
+    /// chain has room for its present, by the signal the chain gives
+    /// ([`NewSwapChain::room`], ADR-0495).
+    ///
+    /// The presenter then never waits for that signal itself, which takes room
+    /// each time it is waited for, and hands it to the host. With `false`, the
+    /// default, the presenter waits for room as it takes the chain's next
+    /// image. Read when a surface's instance is made, and the same for as long as
+    /// the connection is held.
+    fn waits_for_room(&self) -> bool {
+        false
+    }
+}
 
 /// What a presenter read from its swap chain before a present: the platform's
 /// own record of when its earlier frames reached the screen, in the platform's

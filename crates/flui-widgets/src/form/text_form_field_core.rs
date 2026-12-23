@@ -17,8 +17,8 @@ use super::AutovalidateMode;
 use super::form_field::{
     FormField, FormFieldHandle, FormFieldSetter, FormFieldValidator, ValueWrite,
 };
-use crate::support::EventCallback;
 use crate::text::{FieldLines, SubmitCallback, TextEditingController};
+use flui_view::handler::EventCallback;
 
 /// A text form field's configuration, whichever input it draws.
 ///
@@ -142,6 +142,7 @@ impl std::fmt::Debug for TextFormFieldInput {
 
 impl TextFormFieldInput {
     /// The input's `on_changed`: a user edit is the field's `did_change`.
+    #[track_caller]
     pub fn on_changed(&self) -> impl Fn(&mut EventContext<'_>, &str) + 'static {
         let field = self.field.clone();
         callback_ref(move |ctx, text: &str| field.did_change(ctx, text.to_owned()).report())

@@ -384,7 +384,7 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         "evicted standalone texture bind group must be dropped by the memory pass without waiting for another image frame"
     );
 
-    // 5. Tessellated batches sharing one clip deduplicate their `ClipUniform` bind group (`2` binds, not `1 + K`).
+    // 5. Tessellated batches sharing one clip deduplicate their clip bind group (`2` binds, not `1 + K`).
     painter.begin_frame().expect("begin tess dedup frame");
     for i in 0..8 {
         let color = if i % 2 == 0 {
@@ -415,7 +415,7 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         tess_work.bind_group_binds
     );
 
-    // Distinct rounded clips (`radius = 0.0` vs `radius = 14.0`) keep distinct `ClipUniform`
+    // Distinct rounded clips (`radius = 0.0` vs `radius = 14.0`) keep distinct clip
     // bind groups (verified by pixel readback at the unclipped vs rounded-out corner!), and
     // `> 8` (`10`) distinct rounded clips promote cleanly to the SipHash slot index.
     use flui_foundation::geometry::RRect;
@@ -459,7 +459,7 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
     assert_eq!(
         pixel_at(&mc_bytes, 64, 35, 3),
         [0, 0, 0, 255],
-        "batch 1 (radius 14) must clip out corner (35, 3) via its own ClipUniform slot"
+        "batch 1 (radius 14) must clip out corner (35, 3) via its own clip slot"
     );
     assert_eq!(
         pixel_at(&mc_bytes, 64, 48, 3),

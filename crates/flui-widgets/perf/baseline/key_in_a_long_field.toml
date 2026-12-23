@@ -2,7 +2,7 @@
 # counts, not timings.
 
 [key_in_a_long_field]
-allocated_bytes = 2769880
+allocated_bytes = 2770136
 allocations = 826
 builds_run = 32
 damage_full = 0

@@ -209,7 +209,7 @@ fn a_closed_port_admits_no_lease() {
     let mut ui_runtime = UiRuntime::for_test();
     let second = ui_runtime.install_second_presentation_for_test();
     let window = ui_runtime
-        .dev_agent_window(second)
+        .dev_agent_window(second, &Trail::new())
         .expect("the ui_runtime hosts the second presentation");
     // A call on another thread that upgraded the window's port and is still
     // enqueueing when the presentation closes.

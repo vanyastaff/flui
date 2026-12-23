@@ -11,7 +11,8 @@
 //! from 1, and the renderer counts them
 //! ([`SwapChainStatistics::Presents`](flui_platform::SwapChainStatistics::Presents)).
 //! A driver that numbers otherwise is found out by a completion no present of
-//! the window answers to, and the window then reports nothing.
+//! the window answers to, or by the completions that go by with none of a
+//! first present, and the window then reports nothing.
 //!
 //! A window no compositing manager redirects is shown at that refresh. One
 //! that is redirected is copied into the window's own picture then, which the
@@ -27,11 +28,16 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use flui_foundation::FrameStamp;
+use flui_foundation::{FrameLatency, FrameStamp};
 
 /// How many presents a window keeps until the server completes them: more
 /// than the images of any swap chain, so the driver holds no older one.
 const PRESENTS_KEPT: usize = 16;
+
+/// How many presents may be taken before the window's first one tells its
+/// number: those of a second at 240 Hz, the longest the server holds a present
+/// back that waits for no screen.
+const PASSES_KEPT: usize = 240;
 
 /// How many presents a window's renderer has handed over, those of every swap
 /// chain it had together: a present is named by the count it made.
@@ -59,6 +65,9 @@ pub(crate) struct Completion {
     /// The present reached the window. One the driver replaced before its
     /// refresh is completed too, as skipped.
     pub(crate) taken: bool,
+    /// The window was on the screen then. The server takes the presents of one
+    /// that is not too, and copies them nowhere.
+    pub(crate) mapped: bool,
     /// When the refresh it was taken at began, on the server's monotonic
     /// clock.
     pub(crate) ust: Duration,
@@ -68,13 +77,15 @@ pub(crate) struct Completion {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Answer {
     /// No present of the window reached it: this one was skipped, so the one
-    /// that replaced it is still to come, or was done with before.
+    /// that replaced it is still to come, or was done with before. Or one did,
+    /// and the first present, which it passed by, has yet to tell whose the
+    /// numbers are ([`Numbering::FirstPassed`]).
     Nothing,
     /// The window holds this present, and each one before it is done with.
     Taken {
         present: PresentCount,
-        /// The frame it carried, `None` for one that shows no frame of the
-        /// window.
+        /// The frame it put on the screen, `None` for one that carried no frame
+        /// of the window or reached one that was not on it.
         frame: Option<Shown>,
     },
     /// The driver numbers its presents its own way: no completion of the
@@ -100,6 +111,13 @@ enum Numbering {
     /// The first present has not completed yet.
     #[default]
     Unknown,
+    /// Later presents were taken, and the first one not named yet: it was
+    /// skipped, or waits for the server's own clock of one tick a second, which
+    /// times a present made before the window was on a screen. `by` is the
+    /// answer to the last that passed it, given once the first tells that the
+    /// numbers are the window's. After [`PASSES_KEPT`] of them the numbers are
+    /// the driver's own.
+    FirstPassed { by: Answer, passes: usize },
     /// A completion was of the first present: each chain counts from 1.
     PerChain,
     /// A completion had a number no present has: none names a present.
@@ -113,8 +131,11 @@ enum Numbering {
 /// of a swap chain the renderer replaced come before those of the next. So a
 /// completion is of the oldest present of its number, and once one is taken the
 /// presents before it are done with: two chains count alike, and the order
-/// tells them apart. A skipped present is completed as the one that replaces it
-/// arrives, which may be before an older one is taken, so it ends itself alone.
+/// tells them apart. A skipped present has no place in that order: Xorg
+/// completes it as the one that replaces it arrives, or at the refresh both
+/// waited for, and where it times that refresh itself (Xvfb, a VNC server) each
+/// of the two by its own timer, so the older one may tell last. It ends itself
+/// alone.
 ///
 /// Two orders name another frame, one refresh off, and right themselves at the
 /// next present: the first presents of a chain that waits for no refresh may
@@ -127,19 +148,56 @@ pub(crate) struct PresentsInFlight {
     presents: VecDeque<InFlight>,
     /// The highest number a present of the window has had.
     highest: u32,
+    /// What the renderer's swap chain was given of what it holds; `None` while it
+    /// has none.
+    chain: Option<ChainRoom>,
+}
+
+/// How full the renderer's swap chain is, by its own presents: those of the chain
+/// before it are not in it.
+#[derive(Debug, Clone, Copy)]
+struct ChainRoom {
+    /// How many presents it holds between the renderer and the screen.
+    holds: u64,
+    /// How many it made.
+    made: u64,
+    /// How many of them the server is done with: the place of the last it
+    /// completed.
+    completed: u64,
+}
+
+impl ChainRoom {
+    /// The server completed the present of number `serial`. The chain's newest
+    /// present of that number is the one it is taken for: a late completion of a
+    /// chain before it, which counted alike, then gives room early, for one frame
+    /// that waits in the driver, where the reverse would hold a frame back for a
+    /// completion that never comes.
+    fn completed(&mut self, serial: u32) {
+        let ahead = serial_of(self.made).wrapping_sub(serial);
+        if let Some(place) = self.made.checked_sub(u64::from(ahead)) {
+            self.completed = self.completed.max(place);
+        }
+    }
+
+    fn has_room(self) -> bool {
+        self.made.saturating_sub(self.completed) < self.holds
+    }
 }
 
 impl PresentsInFlight {
     /// The renderer hands over the present that follows the `made` ones of its
     /// swap chain, which shows `frame`, at the monotonic clock's `now`.
     pub(crate) fn presenting(&mut self, made: u64, frame: Option<FrameStamp>, now: Duration) {
+        if let Some(chain) = &mut self.chain {
+            chain.made = made.saturating_add(1);
+        }
         if self.numbering == Numbering::Foreign {
             return;
         }
         if self.presents.len() == PRESENTS_KEPT {
             self.presents.pop_front();
         }
-        let number = serial_after(made);
+        let number = serial_of(made.saturating_add(1));
         self.highest = self.highest.max(number);
         self.handed_over.0 += 1;
         self.presents.push_back(InFlight {
@@ -150,23 +208,51 @@ impl PresentsInFlight {
         });
     }
 
+    /// The renderer has another swap chain, which holds `latency` presents and
+    /// made none, or no chain.
+    pub(crate) fn swap_chain(&mut self, latency: Option<FrameLatency>) {
+        self.chain = latency.map(|latency| ChainRoom {
+            holds: u64::from(latency.frames()),
+            made: 0,
+            completed: 0,
+        });
+    }
+
+    /// Whether the renderer's swap chain takes another present at once: fewer of
+    /// its presents than it holds wait for the server to complete them. A window
+    /// whose driver's completions name none of its presents has nothing to wait
+    /// for, so its frames start and the driver holds them.
+    pub(crate) fn has_room(&self) -> bool {
+        self.numbering != Numbering::PerChain || self.chain.is_none_or(ChainRoom::has_room)
+    }
+
     /// The server completed a present, heard at the monotonic clock's `now`.
     pub(crate) fn completed(&mut self, completion: Completion, now: Duration) -> Answer {
         let position = self
             .presents
             .iter()
             .position(|present| present.number == completion.serial);
-        if !self.driver_counts_per_chain(completion, position.is_some()) {
+        if !self.may_be_of_a_chain(completion, position.is_some()) {
             self.numbering = Numbering::Foreign;
             self.presents = VecDeque::new();
             return Answer::Foreign;
         }
+        if let Some(chain) = &mut self.chain {
+            chain.completed(completion.serial);
+        }
+        if completion.serial == FIRST {
+            let before = std::mem::replace(&mut self.numbering, Numbering::PerChain);
+            // Of the chain whose present passed it, unless the window has kept a
+            // first present since that is taken now: that one is of the next.
+            if let Numbering::FirstPassed { by, .. } = before
+                && (!completion.taken || position.is_none())
+            {
+                return by;
+            }
+        }
         let Some(position) = position else {
             return Answer::Nothing;
         };
-        if completion.serial == FIRST {
-            self.numbering = Numbering::PerChain;
-        }
         if !completion.taken {
             self.presents.remove(position);
             return Answer::Nothing;
@@ -176,13 +262,26 @@ impl PresentsInFlight {
             .drain(..=position)
             .next_back()
             .expect("BUG: a present found in the queue is drained from it");
-        Answer::Taken {
+        let answer = Answer::Taken {
             present: present.count,
-            frame: present.frame.map(|frame| Shown {
-                frame,
-                at: completion.ust.min(now).max(present.handed_over),
-            }),
-        }
+            frame: present
+                .frame
+                .filter(|_| completion.mapped)
+                .map(|frame| Shown {
+                    frame,
+                    at: completion.ust.min(now).max(present.handed_over),
+                }),
+        };
+        let passes = match self.numbering {
+            Numbering::Unknown => 0,
+            Numbering::FirstPassed { passes, .. } => passes,
+            Numbering::PerChain | Numbering::Foreign => return answer,
+        };
+        self.numbering = Numbering::FirstPassed {
+            by: answer,
+            passes: passes + 1,
+        };
+        Answer::Nothing
     }
 
     /// The newest present the server has not completed, where it will tell when
@@ -193,15 +292,20 @@ impl PresentsInFlight {
         (self.numbering == Numbering::PerChain).then_some(newest.count)
     }
 
-    /// Whether `completion`, of a present the window keeps (`kept`) or not,
-    /// can be of a driver that counts the presents of each swap chain from 1.
-    /// The window's first present is then taken before any other, and no
-    /// number is higher than those its presents had.
-    fn driver_counts_per_chain(&self, completion: Completion, kept: bool) -> bool {
+    /// Whether `completion`, of a present the window keeps (`kept`) or not, can be of
+    /// a driver that counts the presents of each swap chain from 1. The window's
+    /// first present then completes before more than [`PASSES_KEPT`] others are
+    /// taken, and no number is higher than those its presents had.
+    fn may_be_of_a_chain(&self, completion: Completion, kept: bool) -> bool {
+        let of_the_window = kept || completion.serial <= self.highest;
+        let first = completion.serial == FIRST;
         match self.numbering {
             Numbering::Foreign => false,
-            Numbering::Unknown => kept && (completion.serial == FIRST || !completion.taken),
-            Numbering::PerChain => kept || completion.serial <= self.highest,
+            Numbering::Unknown => kept || (first && of_the_window),
+            Numbering::FirstPassed { passes, .. } => {
+                of_the_window && (first || !completion.taken || passes < PASSES_KEPT)
+            }
+            Numbering::PerChain => of_the_window,
         }
     }
 
@@ -215,11 +319,10 @@ impl PresentsInFlight {
 /// The driver's number of a swap chain's first present.
 const FIRST: u32 = 1;
 
-/// The driver's number of the present after `made` others of its swap chain:
-/// the low half of the count, as the protocol's 32-bit serial carries it.
-fn serial_after(made: u64) -> u32 {
-    u32::try_from(made.saturating_add(1) & u64::from(u32::MAX))
-        .expect("BUG: a number masked to 32 bits fits a u32")
+/// The driver's number of the present in `place` of its swap chain, from 1: the
+/// low half of the count, as the protocol's 32-bit serial carries it.
+fn serial_of(place: u64) -> u32 {
+    u32::try_from(place & u64::from(u32::MAX)).expect("BUG: a number masked to 32 bits fits a u32")
 }
 
 #[cfg(test)]
@@ -246,6 +349,7 @@ mod tests {
         Completion {
             serial,
             taken: true,
+            mapped: true,
             ust: ms(ust),
         }
     }
@@ -278,6 +382,78 @@ mod tests {
         }
     }
 
+    /// A swap chain takes as many presents as it holds, and one more for each the
+    /// server completes, shown or skipped. A driver that has completed none yet,
+    /// and one that numbers its presents its own way, hold no frame back. The
+    /// first two may complete in either order.
+    #[test]
+    fn a_chain_has_room_until_it_holds_its_presents() {
+        let mut presents = PresentsInFlight::default();
+        presents.swap_chain(Some(FrameLatency::Balanced));
+        for made in 0..3 {
+            presents.presenting(made, Some(frame(made)), ms(made));
+            assert!(presents.has_room(), "nothing is known of the driver yet");
+        }
+        let _ = presents.completed(taken(1, 16), ms(17));
+        assert!(!presents.has_room(), "two wait");
+        let _ = presents.completed(skipped(2, 33), ms(34));
+        assert!(presents.has_room(), "one waits");
+
+        let mut swapped = PresentsInFlight::default();
+        swapped.swap_chain(Some(FrameLatency::Low));
+        for made in 0..2 {
+            swapped.presenting(made, Some(frame(made)), ms(made));
+        }
+        let _ = swapped.completed(taken(2, 16), ms(17));
+        let _ = swapped.completed(skipped(1, 16), ms(17));
+        assert!(swapped.has_room(), "none waits");
+        swapped.presenting(2, Some(frame(3)), ms(18));
+        assert!(!swapped.has_room(), "one waits");
+
+        let mut foreign = PresentsInFlight::default();
+        foreign.swap_chain(Some(FrameLatency::Low));
+        foreign.presenting(0, Some(frame(1)), ms(0));
+        let _ = foreign.completed(taken(7, 16), ms(17));
+        foreign.presenting(1, Some(frame(2)), ms(18));
+        assert!(foreign.has_room());
+    }
+
+    /// What a chain before it left in flight takes no room of the next one, which
+    /// counts from none: neither presents the server never completes, though they
+    /// have the numbers of its own, nor one completed late. With no chain, nothing
+    /// is waited for.
+    /// Red-check: count every present the server has not completed, and the lost
+    /// one keeps the room of the next chain's first.
+    #[test]
+    fn a_chain_has_the_room_of_its_own_presents() {
+        let mut presents = PresentsInFlight::default();
+        presents.swap_chain(Some(FrameLatency::Low));
+        presents.presenting(0, Some(frame(1)), ms(0));
+        let _ = presents.completed(taken(1, 16), ms(17));
+        presents.presenting(1, Some(frame(2)), ms(18));
+        assert!(!presents.has_room());
+        presents.swap_chain(None);
+        assert!(presents.has_room(), "no chain");
+
+        // The second present of the first chain is lost.
+        presents.swap_chain(Some(FrameLatency::Low));
+        assert!(presents.has_room(), "it made none");
+        presents.presenting(0, Some(frame(3)), ms(20));
+        assert!(!presents.has_room());
+        let _ = presents.completed(taken(1, 33), ms(34));
+        assert!(presents.has_room());
+        presents.presenting(1, Some(frame(4)), ms(35));
+        assert!(!presents.has_room());
+        let _ = presents.completed(taken(2, 50), ms(51));
+        assert!(presents.has_room(), "its own second present is shown");
+
+        // A present of a chain before it, with a number it has not reached.
+        presents.swap_chain(Some(FrameLatency::Low));
+        presents.presenting(0, Some(frame(5)), ms(52));
+        let _ = presents.completed(taken(2, 66), ms(67));
+        assert!(!presents.has_room());
+    }
+
     /// Each completion names the frame its own present carried, not the
     /// newest one: several are in flight, one that shows no frame of the
     /// window reports nothing, and a repeat finds nothing.
@@ -307,21 +483,72 @@ mod tests {
         }
     }
 
-    /// The server completes a present another replaced as that one arrives,
-    /// before the older one on its way to the screen: each still names its
-    /// own frame, the window's first present included.
+    /// The server completes a present another replaced before the older one on
+    /// its way to the screen, or after the one that replaced it: each still
+    /// names its own frame, the window's first present included. The last frame
+    /// shown before the first present told that the numbers are the chain's is
+    /// named as it tells, skipped or taken, and never after a later one: a swap
+    /// chain's first that is taken in between says that the lost one's is over.
+    ///
+    /// Red-check: take a completion of another present before the first for a
+    /// driver's own number; keep the passing frame when a first is taken.
     #[test]
     fn a_skipped_present_ends_itself_alone() {
+        let orders: [&[(Completion, Option<Shown>)]; 5] = [
+            &[
+                (skipped(2, 1003), None),
+                (taken(1, 1016), Some(shows(10, 1016))),
+                (taken(3, 1033), Some(shows(12, 1033))),
+            ],
+            &[
+                (taken(2, 1016), None),
+                (skipped(1, 1016), Some(shows(11, 1016))),
+                (taken(3, 1033), Some(shows(12, 1033))),
+            ],
+            &[
+                (taken(1, 1016), Some(shows(10, 1016))),
+                (taken(3, 1033), Some(shows(12, 1033))),
+                (skipped(2, 1033), None),
+            ],
+            // The first was made before the window was on a screen, and waits
+            // for the server's clock of one tick a second.
+            &[
+                (taken(2, 1016), None),
+                (taken(1, 1030), Some(shows(11, 1016))),
+                (taken(3, 1033), Some(shows(12, 1033))),
+            ],
+            &[
+                (taken(2, 1016), None),
+                (taken(3, 1033), None),
+                (taken(1, 1034), Some(shows(12, 1033))),
+            ],
+        ];
+        for order in orders {
+            let mut presents = PresentsInFlight::default();
+            for made in 0..3 {
+                presents.presenting(made, Some(frame(10 + made)), ms(1000 + made));
+            }
+            for &(completion, frame) in order {
+                let answer = shown(&mut presents, completion, ms(1034));
+                assert_eq!(answer, frame, "{completion:?} of {order:?}");
+            }
+            assert!(presents.may_name_frames(), "{order:?}");
+        }
+
+        // The first present of the first chain is lost, and that of the next is
+        // taken.
         let mut presents = PresentsInFlight::default();
-        for made in 0..3 {
-            presents.presenting(made, Some(frame(10 + made)), ms(1000 + made));
+        for (made, epoch) in [(0, 10), (1, 11), (0, 20), (1, 21), (2, 22)] {
+            presents.presenting(made, Some(frame(epoch)), ms(1000));
         }
         for (completion, frame) in [
-            (skipped(2, 1003), None),
-            (taken(1, 1016), Some(shows(10, 1016))),
-            (taken(3, 1033), Some(shows(12, 1033))),
+            (taken(2, 1016), None),
+            (taken(1, 1033), Some(shows(20, 1033))),
+            (skipped(2, 1050), None),
+            (taken(3, 1050), Some(shows(22, 1050))),
         ] {
-            assert_eq!(shown(&mut presents, completion, ms(1034)), frame);
+            let answer = shown(&mut presents, completion, ms(1051));
+            assert_eq!(answer, frame, "{completion:?}");
         }
     }
 
@@ -374,7 +601,7 @@ mod tests {
         let first_named = [taken(1, 1016), taken(2, 1016)];
         let cases: [(&str, &[u64], &[Completion], Completion); 4] = [
             ("numbers from 0", &[0], &[], taken(0, 1016)),
-            ("its first is the second", &[0, 1], &[], taken(2, 1016)),
+            ("its first is past the window's", &[0], &[], taken(2, 1016)),
             ("numbers of its own", &[0, 1], &[], skipped(7, 1016)),
             (
                 "counts on across swap chains",
@@ -389,8 +616,7 @@ mod tests {
                 presents.presenting(made, Some(frame(made)), ms(1000));
             }
             for &completion in named {
-                let named = shown(&mut presents, completion, ms(1017));
-                assert!(named.is_some(), "{driver}");
+                let _ = presents.completed(completion, ms(1017));
             }
             assert!(presents.may_name_frames(), "{driver}: not known yet");
             assert_eq!(
@@ -409,6 +635,53 @@ mod tests {
                     "{driver}"
                 );
             }
+        }
+    }
+
+    /// A driver that counts from the second present on names the window's own,
+    /// one off: it is found out as the first one's number never comes. The
+    /// window names no frame until then.
+    #[test]
+    fn a_driver_whose_first_number_never_comes_reports_nothing() {
+        let mut presents = PresentsInFlight::default();
+        presents.presenting(0, Some(frame(0)), ms(1000));
+        for passed in 1..=u64::try_from(PASSES_KEPT).expect("a small number") {
+            presents.presenting(passed, Some(frame(passed)), ms(1000 + passed));
+            let serial = serial_of(passed + 1);
+            assert_eq!(
+                presents.completed(taken(serial, 1000 + passed), ms(1000 + passed)),
+                Answer::Nothing
+            );
+        }
+        assert!(presents.may_name_frames(), "the first may tell yet");
+        let next = u64::try_from(PASSES_KEPT).expect("a small number") + 1;
+        presents.presenting(next, Some(frame(next)), ms(2000));
+        assert_eq!(
+            presents.completed(taken(serial_of(next + 1), 2000), ms(2000)),
+            Answer::Foreign
+        );
+    }
+
+    /// A frame taken for a window that is not on the screen is shown by nobody,
+    /// though the window is mapped by the time its number tells.
+    #[test]
+    fn a_frame_of_an_unmapped_window_is_not_shown() {
+        let unseen = |serial, ust| Completion {
+            mapped: false,
+            ..taken(serial, ust)
+        };
+        let mut presents = PresentsInFlight::default();
+        for made in 0..4 {
+            presents.presenting(made, Some(frame(10 + made)), ms(1000));
+        }
+        for (completion, frame) in [
+            (unseen(2, 1016), None),
+            (skipped(1, 1017), None),
+            (unseen(3, 1033), None),
+            (taken(4, 1050), Some(shows(13, 1050))),
+        ] {
+            let answer = shown(&mut presents, completion, ms(1051));
+            assert_eq!(answer, frame, "{completion:?}");
         }
     }
 
@@ -471,9 +744,9 @@ mod tests {
             presents.presenting(made, Some(frame(made)), ms(1000));
         }
         assert_eq!(presents.presents.len(), PRESENTS_KEPT);
-        assert_eq!(serial_after(0), FIRST);
-        assert_eq!(serial_after(u64::from(u32::MAX) - 1), u32::MAX);
-        assert_eq!(serial_after(u64::from(u32::MAX)), 0);
-        assert_eq!(serial_after(u64::from(u32::MAX) + 1), 1);
+        assert_eq!(serial_of(1), FIRST);
+        assert_eq!(serial_of(u64::from(u32::MAX)), u32::MAX);
+        assert_eq!(serial_of(u64::from(u32::MAX) + 1), 0);
+        assert_eq!(serial_of(u64::from(u32::MAX) + 2), 1);
     }
 }

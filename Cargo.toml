@@ -910,6 +910,9 @@ pollster = { workspace = true }
 
 # === Logging ===
 tracing.workspace = true
+# `tests/agent_trail.rs` puts the layer that keeps marks into a subscriber of its own.
+flui-log = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [features]
 testing = ["dep:flui-testing", "flui-rendering/testing", "flui-platform/testing"]

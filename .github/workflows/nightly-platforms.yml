@@ -10,7 +10,8 @@ name: Nightly platforms
 #
 #   desktop — on windows-latest and macos-latest: flui-native's suite
 #             (Win32 on the run's own desktop, then the Win32 cases that
-#             need the input desktop on the runner's; AppKit) and the
+#             need the input desktop on the runner's; AppKit, then the
+#             AppKit case that needs the front) and the
 #             reader of an image's code ranges (Mach-O, PE).
 #   gpu     — on the same two: the GPU readback suites on Direct3D
 #             12, which a runner without a GPU answers with WARP (ADR-0244 §1),
@@ -191,6 +192,18 @@ jobs:
         run: >-
           cargo nextest run -p flui-native --locked --all-features --no-fail-fast
           -E 'test(=contract::test_window_lifecycle_contract) | test(/^windows_foreground::/) | test(/^windows_test_desktop::/) | test(=drag::windows::tests::ole_drag_and_drop_on_real_windows)'
+
+      # On macOS the AppKit activation case needs a second application to take
+      # the front from the run's; where none could, it said it could not
+      # verify in the suite above. `FLUI_REQUIRE_APPKIT_FRONT` runs it again
+      # and makes that a failure.
+      - name: AppKit cases that need the front
+        if: ${{ !cancelled() && matrix.os == 'macos-latest' }}
+        env:
+          FLUI_REQUIRE_APPKIT_FRONT: "1"
+        run: >-
+          cargo nextest run -p flui-native --locked --no-fail-fast --test appkit_window
+          -E 'test(=an_activation_from_behind_asks_for_attention_and_takes_no_keyboard)'
 
       # The wrapper's own tests (ADR-0355): its command-line quoting, and that a
       # window a started process shows lands on the run's desktop. Windows-only
@@ -398,16 +411,16 @@ jobs:
             package: weston
             # What each compositor offers of `Optional` (tests/wayland_window.rs): a case that finds
             # one of its names missing fails instead of saying what it skipped.
-            offers: ""
+            offers: maximize
           - compositor: sway
             package: sway
             offers: foreign-toplevel,fractional-scale,seat,xdg-activation,xdg-decoration,xdg-foreign
           - compositor: mutter
             package: mutter
-            offers: fractional-scale,seat,xdg-activation,xdg-foreign
+            offers: fractional-scale,maximize,seat,xdg-activation,xdg-foreign
           - compositor: kwin
             package: kwin-wayland
-            offers: fractional-scale,seat,toplevel-icon,xdg-activation,xdg-decoration,xdg-foreign
+            offers: fractional-scale,maximize,seat,toplevel-icon,xdg-activation,xdg-decoration,xdg-foreign
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

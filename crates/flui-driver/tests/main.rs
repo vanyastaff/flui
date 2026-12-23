@@ -1,5 +1,6 @@
 //! `flui-driver`'s integration tests, through its public API.
 
+mod aim;
 #[cfg(any(unix, windows))]
 mod android_device;
 mod android_edges;
@@ -15,8 +16,12 @@ mod chrome_lane;
 mod connection;
 mod coordinates;
 mod device;
+#[cfg(any(unix, windows))]
+mod events;
 mod failure_matrix;
 mod fixtures;
+#[path = "../examples/scenario_app/form.rs"]
+mod form;
 mod gesture_conformance;
 #[cfg(any(target_os = "linux", windows))]
 mod input_method_recording;
@@ -44,6 +49,7 @@ mod nvda;
 mod nvda_log;
 #[cfg(target_os = "linux")]
 mod orca;
+mod page_launch;
 mod pixels;
 mod policy;
 mod private_desktop;

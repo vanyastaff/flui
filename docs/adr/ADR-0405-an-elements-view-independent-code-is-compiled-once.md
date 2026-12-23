@@ -71,28 +71,27 @@ half that runs only when a hook panicked is also `#[cold]`, and its generic call
 
 | Function | Runs |
 |---|---|
-| `recover_build`, `armed_hook_failed`, `record_contained_hook`, `provide_failed`, `push_failed` | only after a hook panicked (`#[cold]`) |
-| `adopt`, `finish_unmount`, `remove_render_object_from_tree` | once per mount and unmount |
+| `recover_build`, `armed_hook_failed`, `record_contained_hook`, `provide_failed`, `stage_hook_panic` | only after a hook panicked (`#[cold]`) |
+| `insert`, `take_parent_data`, `finish_unmount`, `remove_render_object_from_tree` | once per creation and unmount |
 
 The shape, as `render_custody::push` has it:
 
 ```rust
 // Generic: the call of the author's hook, and `TypeId::of::<V>()` as a value.
-let updated = pipeline_owner.with_mut(|pipeline_owner| {
-    pipeline_owner.update_render_object::<R>(render_id, |render_object| {
-        caught.contain(|| update(&ctx, render_object)).unwrap_or(RenderUpdateImpact::NONE)
-    })
+let updated = pipeline_owner.update_render_object::<R>(render_id, |render_object| {
+    caught.contain(|| update(&ctx, render_object)).unwrap_or(RenderUpdateImpact::NONE)
 });
 if caught.is_held() {
-    // Compiled once: #[inline(never)] #[cold] fn push_failed(&CoreState, …, TypeId, FirstPanic).
-    push_failed(core.state(), owner, TypeId::of::<V>(), caught);
+    // Compiled once: #[inline(never)] #[cold] fn stage_hook_panic(&CoreState, …, TypeId, …, &FirstPanic).
+    stage_hook_panic(core.state(), owner, TypeId::of::<V>(), LifecycleHook::Update, …, &caught);
+    caught.resume();
 }
 ```
 
-`adopt` is generic over the render protocol alone, so it is compiled once per protocol. The
+`insert` is generic over the render protocol alone, so it is compiled once per protocol. The
 helpers on the build and update path that run for every element built (`should_build_traced`,
 `finish_child_views`, `live_build_ctx`, `should_build_render`, `finish_render_build`,
-`push_target`, `update_context`, `unwrap_boxed` and the dispatch's traces) take `CoreState` too
+`context`, `unwrap_boxed` and the dispatch's traces) take `CoreState` too
 (§1) and carry no attribute: forced out of line they cost about 0.3% of the instructions of
 `filter_3000_keyed_rows` for 12 KB of the counter's code, so the optimizer decides.
 

@@ -136,20 +136,18 @@ impl<P> Request<P> {
     /// # Errors
     ///
     /// `stale`, retry `never`, naming the run the request is meant for as a `process` handle.
-    #[expect(
-        clippy::result_large_err,
-        reason = "the error object is the refusal, returned once per request"
-    )]
-    pub fn check_run(&self, run: Epoch) -> Result<(), ErrorObject> {
+    pub fn check_run(&self, run: Epoch) -> Result<(), Box<ErrorObject>> {
         match self.epoch {
-            Some(meant) if meant != run => Err(ErrorObject::new(
-                ErrorCode::Stale,
-                format!(
-                    "the request is meant for run {meant}, whose handles name nothing \
-                     here: this is run {run}"
-                ),
-            )
-            .handle(HandleKind::Process, meant.to_string())),
+            Some(meant) if meant != run => {
+                let message = format!(
+                    "the request is meant for run {meant}, whose handles name nothing here: this \
+                     is run {run}"
+                );
+                let refusal = ErrorObject::new(ErrorCode::Stale, message);
+                Err(Box::new(
+                    refusal.handle(HandleKind::Process, meant.to_string()),
+                ))
+            }
             _ => Ok(()),
         }
     }

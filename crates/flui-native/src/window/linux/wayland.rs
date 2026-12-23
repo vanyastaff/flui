@@ -115,10 +115,10 @@ mod toplevel {
     use flui_platform::input::capabilities::InputCapabilities;
     use flui_platform::{
         AdmittedCommand, ApplyError, CloseDecision, Cursor, CursorError, CursorGrab,
-        PlatformFailure, PlatformTextInput, PlatformWindow, SizeConstraints, Unsupported,
-        UnsupportedReason, WindowCapabilities, WindowCommand, WindowExecutionState, WindowFrame,
-        WindowGeometry, WindowHandler, WindowIcon, WindowId, WindowInteraction, WindowLevel,
-        WindowMode, WindowOptions, WindowState,
+        NormalGeometry, PlatformFailure, PlatformTextInput, PlatformWindow, SizeConstraints,
+        Unsupported, UnsupportedReason, WindowCapabilities, WindowCommand, WindowExecutionState,
+        WindowExtent, WindowFrame, WindowGeometry, WindowHandler, WindowIcon, WindowId,
+        WindowInteraction, WindowLevel, WindowMode, WindowOptions, WindowState,
     };
     use flui_platform::{PortalParent, PortalParentAnswer};
     use flui_semantics::platform::PlatformAccessibility;
@@ -167,11 +167,11 @@ mod toplevel {
     use crate::host::{self, ScreenBounds, WindowFacets, WindowPositions};
     use crate::host_window::{CoreHostWindow, HostWindow, OwnerThreadToken};
     use crate::owner::OpenWindowError;
+    use crate::owner::frame_hold::FrameHold;
     use crate::owner::frame_timing::{PresentationReports, rebased};
     use crate::owner::linux::PortalSlot;
     use crate::owner::linux::wayland::SUSPENSION_VERSION;
     use crate::owner::linux::wayland::activation::ActivationToken;
-    use crate::owner::linux::wayland::wait::FrameHold;
     use crate::owner::linux::wayland::{
         DragWindow, LastInput, LiveOutputs, LoopWaker, LoopWindow, OutputFacts, OutputName,
         PointerOffer, PresentationTime, SeatWindow, ToplevelIcons, WaylandDisplays, WaylandDrag,
@@ -284,16 +284,16 @@ mod toplevel {
     mod record_tests {
         use std::time::Duration;
 
-        use super::super::frame::{CALLBACK_GRACE, grace};
         use super::{Instant, ToplevelRecord};
+        use crate::owner::frame_hold::{HOLD_GRACE, grace};
 
         #[test]
         fn the_record_backs_off_unanswered_callbacks_and_matches_answers_by_ticket() {
             let record = ToplevelRecord::new();
             let start = Instant::now();
             let first = record.arm_callback(start).expect("nothing out");
-            record.deliver_frame(start + CALLBACK_GRACE);
-            let second_at = start + CALLBACK_GRACE;
+            record.deliver_frame(start + HOLD_GRACE);
+            let second_at = start + HOLD_GRACE;
             let second = record
                 .arm_callback(second_at)
                 .expect("the first was given up");
@@ -316,7 +316,7 @@ mod toplevel {
             );
             assert_eq!(
                 record.callbacks.lock().gives_up_at(),
-                Some(second_at + CALLBACK_GRACE),
+                Some(second_at + HOLD_GRACE),
                 "an answered window is paced again from the first grace"
             );
         }
@@ -500,9 +500,14 @@ mod toplevel {
         }
 
         /// The height of the title bar the window draws itself above its
-        /// content, in logical pixels; zero where it draws none.
-        fn own_header(&self, decoration: Decoration, viewported: bool) -> f64 {
-            self.own_frame(decoration, self.sizing.states(), viewported)
+        /// content with `states`, in logical pixels; zero where it draws none.
+        fn own_header(
+            &self,
+            decoration: Decoration,
+            states: ToplevelStates,
+            viewported: bool,
+        ) -> f64 {
+            self.own_frame(decoration, states, viewported)
                 .map_or(0.0, |frame| frame.header())
         }
 
@@ -655,20 +660,36 @@ mod toplevel {
             let decoration = applied.decoration(self.offers_decorations, self.draws_own);
             let content = applied.sizing.content();
             let states = applied.sizing.states();
+            let mode = crate::window::state::mode_of(states.mode_flags());
             // The outer size is the window's geometry: the content, and the
             // title bar of a frame it draws itself.
-            let header = applied.own_header(decoration, self.viewported);
-            let outer = Size::new(content.width, content.height + header);
-            let geometry = WindowGeometry::try_new(None, outer).and_then(|outer| {
+            let framed = |content: Size<f64>, states: ToplevelStates| {
+                let header = applied.own_header(decoration, states, self.viewported);
+                Ok::<_, flui_platform::InvalidGeometry>(NormalGeometry::new(
+                    WindowGeometry::try_new(
+                        None,
+                        Size::new(content.width, content.height + header),
+                    )?,
+                    WindowExtent::try_new(content)?,
+                ))
+            };
+            let geometry = framed(content, states).and_then(|now| {
                 Ok(SampledGeometry {
-                    outer,
-                    content: flui_platform::WindowExtent::try_new(content)?,
-                    normal: None,
+                    outer: now.outer(),
+                    content: now.content_size(),
+                    // What a maximized or fullscreen window returns to has
+                    // the title bar the window draws in normal mode.
+                    normal: (mode != flui_platform::WindowMode::Normal)
+                        .then(|| {
+                            let returns_to = applied.sizing.returns_to(applied.constraints);
+                            framed(returns_to, ToplevelStates::default())
+                        })
+                        .transpose()?,
                 })
             });
             crate::window::state::Sample::read(geometry, |state| {
                 let state = state
-                    .with_mode(crate::window::state::mode_of(states.mode_flags()))
+                    .with_mode(mode)
                     // A toplevel has no hidden state of its own: it is shown
                     // until it closes.
                     .with_visible(!self.closed)
@@ -1402,7 +1423,11 @@ mod toplevel {
         fn tell_bridge_bounds(&self) {
             let bounds = {
                 let applied = self.applied.borrow();
-                let header = applied.own_header(self.decoration(&applied), self.viewported);
+                let header = applied.own_header(
+                    self.decoration(&applied),
+                    applied.sizing.states(),
+                    self.viewported,
+                );
                 let scale = self.buffer_scale(&applied);
                 scale::metrics(applied.sizing.content(), scale)
                     .and_then(|metrics| scale::unplaced_bounds(metrics, header))
@@ -1849,7 +1874,7 @@ mod toplevel {
     impl flui_platform::SurfaceTarget for WaylandSurface {
         /// The compositor: the window asks for its next frame only once the
         /// frame callback [`pre_present_notify`](flui_platform::SurfaceTarget::pre_present_notify)
-        /// arms is answered, or its grace runs out (`frame::CALLBACK_GRACE`),
+        /// arms is answered, or its grace runs out (`frame_hold::HOLD_GRACE`),
         /// whether the window is open or retired.
         fn frame_pacing(&self) -> flui_platform::FramePacing {
             flui_platform::FramePacing::Compositor
@@ -1858,7 +1883,7 @@ mod toplevel {
         /// Arms the surface's frame callback with the commit the present
         /// makes: the next frame the window delivers waits until the
         /// compositor has shown this one, or the grace after which a present
-        /// that never committed is given up (`frame::CALLBACK_GRACE`). Returns
+        /// that never committed is given up (`frame_hold::HOLD_GRACE`). Returns
         /// at once; one callback is out at a time. Where the compositor offers
         /// `wp_presentation`, every present of a frame also asks when its
         /// commit is shown ([`presented`]), with the frame the report will

@@ -675,7 +675,8 @@ in `src/accesskit_translation/coverage_matrix.rs`; `collection_places_conflict_o
 ### 7. The in-process wire read projects the published AccessKit node; roles fold to what UIA reports
 
 **Rule.** `SemanticsOwner::read_wire` (`src/agent.rs`) answers an agent with ADR-0080 wire
-nodes projected from `to_accesskit_tree_update`, the update the platform adapter is handed,
+nodes projected from the tree the platform adapter is handed (built from
+`to_accesskit_tree_update`, then kept up to date, below),
 read through `accesskit_consumer`: `common_filter` without its clip rule decides which nodes
 appear (a hidden node drops its subtree, a `GenericContainer` is lifted into its parent, a
 focused node is kept), so an agent reads every built node, a row a scrollable keeps past its
@@ -710,6 +711,31 @@ alone reads `common_filter` with its clip rule and narrows the rect by every anc
 its children, so a tap on it fails with `not_actionable` (`visible`). Test: `tests/actionability.rs`
 `a_reader_stops_past_a_scroll_views_edge_and_an_agent_reads_every_row`; `flui-testing`
 `a_row_past_a_lists_viewport_is_found_and_a_tap_on_it_is_not_visible`.
+
+**One tree per publication.** Every read runs over an `accesskit_consumer` tree, and building one
+translates and copies each node of the window. The owner keeps the tree the last read built
+(`agent::kept`) and applies each publication after it as the adapter does, so bringing it up to
+date costs what the frame changed; a publication told whole (another root, a reconnect) builds it
+again. A publication that changes the tree and finds no read since the one before drops it, and so
+does the end of a lease on the window (`SemanticsOwner::release_agent_tree`): an idle window holds
+the copy an attached agent read last until that agent leaves. While something waits for the next
+flush, and where the tree cannot be published, the reads of that one state of the window share a
+tree, or the finding that there is none, built for it. A message that waits to be announced is no
+part of what an agent reads and builds nothing.
+
+A search walks the kept tree once (`agent::outline`), so its time grows with the window, and
+copies no node but its matches: a criterion reads the one field it compares (`WireFields`, the
+derivation `wire_node` writes out). A parked wait is a `Watch`, which walks the tree once for each
+state it is in (`stamped::Stamp`, ended by any mutable borrow of the tree, a frame's that assembles
+an equal tree included) and decides any other turn from what it read last. A tree that cannot be
+read (two nodes under one identity) shows a wait nothing, not even that an element is gone, until a
+frame mends it. Tests:
+`tests/agent_tree.rs`, `a_kept_tree_reads_as_one_built_anew`, `a_watch_follows_the_frames`,
+`a_watch_reads_a_waiting_change_once`, `a_parked_wait_copies_the_nodes_a_frame_changed`,
+`a_window_nobody_reads_drops_its_tree`, `the_waits_of_one_turn_share_a_tree_no_flush_delivered`,
+`a_waiting_announcement_builds_no_tree`,
+`a_tree_that_breaks_the_contract_is_malformed_until_a_frame_mends_it`; the `agent_read` bench times
+a window of 9,981 nodes.
 
 **Geometry and dialog roles.** The rectangles are
 surface-relative physical pixels, reported as `surface_rect` with no screen `rect`: the UI runtime

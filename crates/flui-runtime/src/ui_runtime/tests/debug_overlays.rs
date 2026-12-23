@@ -2,6 +2,7 @@
 //! the tool addressed, ask for the frame that draws them, and are the tool's to switch off again.
 
 use flui_foundation::DebugOverlays;
+use flui_foundation::trail::Trail;
 use flui_protocol::error::ErrorObject;
 use flui_protocol::method;
 use flui_protocol::overlay::DebugOverlaysParams;
@@ -17,7 +18,7 @@ fn shown() -> (UiRuntime, AgentWindow) {
         .attach_root_widget(&SizedBox::new(40.0, 40.0))
         .expect("root attaches");
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .dev_agent_window(ui_runtime.presentation_id(), &Trail::new())
         .expect("the runtime hosts its primary presentation");
     (ui_runtime, window)
 }

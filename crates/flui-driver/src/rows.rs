@@ -1,7 +1,7 @@
 //! The protocol's method table as a front end reads it: beside each [`MethodRow`], what only a
 //! front end that writes a call by hand needs, its documentation, the schemas of its parameters
 //! and its answer, what a call does to a hold, whether an image follows the answer, and the text of
-//! an answer that holds elements.
+//! an answer that is read as lines.
 //!
 //! `flui drive`'s commands and the `mcp` feature's tools are both read from [`ROWS`], so a
 //! method added to the protocol reaches the two with no code of theirs.
@@ -79,15 +79,15 @@ impl Row {
         (self.is_image)()
     }
 
-    /// Whether its answer holds elements of a window's tree, which [`text`](Self::text) writes as
-    /// lines.
+    /// Whether its answer holds elements of a window's tree or entries of the trail, which
+    /// [`text`](Self::text) writes as lines.
     #[must_use]
-    pub fn holds_elements(&self) -> bool {
+    pub fn is_lines(&self) -> bool {
         (self.text)().is_some()
     }
 
-    /// `answer` as text, its elements a line each and in at most `budget` bytes, an element that
-    /// was cut followed by how much is inside it. `None` when it holds no elements, or does not
+    /// `answer` as text, an element or an entry a line and in at most `budget` bytes, an element that
+    /// was cut followed by how much is inside it. `None` when it holds neither, or does not
     /// read as the method's answer.
     #[must_use]
     pub fn text(&self, answer: &Value, budget: usize) -> Option<String> {

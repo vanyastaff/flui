@@ -1310,7 +1310,8 @@ leaves the next windows' waits answered. The stability check remembers the two e
 held act reads and room for polls beside them (`AgentStability`), forgetting the element read
 longest ago.
 
-An act's deadline is a promise: every act is answered by it, the input it queued included. The
+An act's deadline is a promise: every act is answered by it, the input it queued included (an act
+that types moves it on, once, by the time its focus takes to play and to show). The
 input an act queues (a gesture's injection, `type_text` and `press_keys`, a scroll step) carries
 the act's deadline. At the first pass at or past it (an owner turn without a frame in a window
 that draws none, after the acts whose deadline passed are attempted; a frame boundary, after its
@@ -1375,6 +1376,18 @@ counts a gesture's act timeout and the time its input plays in the reply's deadl
 (`Routed::holds_for`). Pinned by `tests/contracts/agent_gestures.rs` and
 `tests/contracts/agent_gesture_unwinding.rs`.
 
+**Acts that type.** `element.type_text`, and `element.press_keys` with a target, are held as a
+gesture is, and then until their target holds the keyboard focus (`agent_typing.rs`, ADR-0400 §2).
+The committed tree answers whether it does, and only while it shows the focus the window has:
+`FocusManager::transitions` counts the moves of the focus, and a frame that completed notes the
+count it began at (`PresentationState::focus_drawn`). A tree behind that count holds the act for the
+next frame, unless no frame is owed: a move inside a frame that the rest of it drew, or one nothing
+shows, asks for no other. One held act of a window moves the focus at a time
+(`HeldAct::moves_focus`), and the input starts in the attempt that passed the check, at a boundary
+with nothing of the window queued ahead of it. That boundary's turn is then spent
+(`UiRuntime::play_injection`), so a key pressed there is released in a later frame. Pinned by
+`tests/contracts/agent_typing.rs`.
+
 **Input journal.** Once `dev_agent_window` has made the presentation's agent slot, every input
 routed to the presentation is journaled in the slot (`agent_journal.rs`): the platform's and the
 agent's alike, the agent's marked `injected`, on the presentation the input is routed to (a key
@@ -1435,20 +1448,23 @@ events, counted apart as `native_lost_rows`.
 
 **Waits.** `wait.until`, `wait.settled` (`Condition::Settled`) and `wait.frames`
 (`Condition::Frames`) park a condition on the presentation (`agent_waits`) instead of polling it.
-A condition that holds without reading settledness is evaluated when it arrives, so one that holds
-already answers at the drain; after each frame `drive_frame` ran, which also counts that frame
-for `Frames`; and at every owner wake that ran none (`drain_owner_inbox`). The tree part of a
-condition is a pure function of the committed tree (`SemanticsOwner::evaluate_wait`). A condition
-that contains `Settled`, every wait's timeout and the idle end are answered only from the list of
-what keeps the application from being idle (ADR-0400 §3, below), so no host's answer can be made
-from a half it does not see. A condition that counts frames asks for a redraw while it is parked,
-because an idle window presents none. The deadline is on the presentation's clock (a manual clock
-expires it deterministically) and is a wake of the list (`Unsettled::wake_at`), so a window that
-draws nothing still times out; a timeout is an answer, ending `unsatisfied` with the last
-observation and the causes, and the window closing answers `gone`. A presentation holds 256
-waits: the next is refused with `TooManyWaits` (`busy`, retry `soon`), never dropped and never in
-place of an older one. A condition on an event holds once the window emitted an event of that kind
-after the wait began (see Events). Pinned by `src/ui_runtime/tests/agent_wait.rs`,
+A condition that holds without reading settledness is evaluated when it arrives, so one that
+holds already answers at the drain; after each frame `drive_frame` ran, which also counts that
+frame for `Frames`; and at every owner wake that ran none (`drain_owner_inbox`). The tree part
+of a condition is a pure function of the committed tree, read once for each state the tree is
+in (`flui_semantics::Watch`), so a wait parked on an idle window costs its turns no walk of
+it. A condition that contains `Settled`, every wait's timeout and the idle end are answered
+only from the list of what keeps the application from being idle (ADR-0400 §3, below), so
+no host's answer can be made from a half it does not see. A condition that counts frames asks
+for a redraw while it is parked, because an idle window presents none. The deadline is on the
+presentation's clock (a manual clock expires it deterministically) and is a wake of the list
+(`Unsettled::wake_at`), so a window that draws nothing still times out; a timeout is an answer,
+ending `unsatisfied` with the last observation and the causes, and the window closing answers
+`gone`. A tree that cannot be read keeps its waits parked for the frame that mends it, and
+a wait that ends on one still broken answers `platform`. A presentation holds 256 waits:
+the next is refused with `TooManyWaits` (`busy`, retry `soon`), never dropped and never in
+place of an older one. A condition on an event holds once the window emitted an event of
+that kind after the wait began (see Events). Pinned by `src/ui_runtime/tests/agent_wait.rs`,
 `tests/contracts/settledness.rs` and `crates/flui-semantics/tests/wait.rs`.
 
 **Settledness** (ADR-0400 §3). The host that runs the runtime's turns owns one list

@@ -15,6 +15,7 @@ use smallvec::SmallVec;
 
 use crate::{
     record::effects::GradientStop,
+    record::ink::PixelBox,
     record::instancing::{
         ArcInstance, CircleInstance, EllipticalRectInstance, GlyphInstance, InstanceBatch,
         LinearGradientInstance, RadialGradientInstance, RectInstance, ShadowInstance,
@@ -117,60 +118,6 @@ pub(crate) fn spans_within<T: InstanceSpan>(
         })
 }
 
-/// The per-batch SDF clip, in the layout `shape.wgsl`'s `ClipUniform` expects.
-///
-/// `vec4` members because WGSL uniform layout aligns them to 16 bytes; the
-/// three arrays are the same values `TessellatedBatch` stores, regrouped.
-const _: () = assert!(
-    std::mem::size_of::<ClipUniform>() as u64 == crate::resources::uniform_pool::CLIP_UNIFORM_BYTES
-);
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct ClipUniform {
-    /// Clip-local `[x, y, w, h]`.
-    pub(crate) bounds: [f32; 4],
-    /// Horizontal semi-axes `[tl, tr, br, bl]`, in the same space as `bounds`.
-    pub(crate) radii: [f32; 4],
-    /// Vertical semi-axes `[tl, tr, br, bl]`, in the same space as `bounds`.
-    pub(crate) radii_y: [f32; 4],
-    /// `[kind, folded mode, hard, _]`: 0 = none, 1 = rrect, 2 = rounded
-    /// superellipse, 3 = elliptical rrect; the folded mode is the number a
-    /// folded pipeline reads for the batch's blend mode (ADR-0456 §2).
-    pub(crate) kind: [u32; 4],
-    /// Device-to-clip-local linear part `[a, b, c, d]`, columns first.
-    pub(crate) device_to_local: [f32; 4],
-    /// Device-to-clip-local translation `[tx, ty, 0, 0]`.
-    pub(crate) local_origin: [f32; 4],
-}
-
-impl ClipUniform {
-    /// Regroup a [`ResolvedClip`](crate::record::state_stack::ResolvedClip) into the
-    /// `vec4` members WGSL uniform layout wants.
-    pub(crate) fn from_resolved(clip: crate::record::state_stack::ResolvedClip) -> Self {
-        let m = clip.device_to_local;
-        Self {
-            bounds: [clip.rrect[0], clip.rrect[1], clip.rrect[2], clip.rrect[3]],
-            radii: [clip.rrect[4], clip.rrect[5], clip.rrect[6], clip.rrect[7]],
-            radii_y: clip.radii_y,
-            kind: clip.kind,
-            device_to_local: [m[0], m[1], m[2], m[3]],
-            local_origin: [m[4], m[5], 0.0, 0.0],
-        }
-    }
-
-    /// This clip for a batch drawn with `key`, whose folded pipeline reads
-    /// the mode from it. A key that folds nothing leaves the slot `0`, so an
-    /// unclipped batch of it shares the unclipped bind group.
-    #[must_use]
-    pub(crate) fn for_key(mut self, key: crate::shaders::keys::PipelineKey) -> Self {
-        if key.is_alpha_blended() {
-            self.kind[1] = crate::shaders::keys::folded_mode_number(key.blend_mode());
-        }
-        self
-    }
-}
-
 /// A recorded batch of tessellated geometry sharing the same pipeline key.
 ///
 /// During a frame, each call to
@@ -195,7 +142,7 @@ pub(crate) struct TessellatedBatch {
     /// as a uniform for its draw. The batch is the right granularity because
     /// `add_tessellated_with_key` only merges into the previous batch when the
     /// pipeline key AND the clip both match.
-    pub(crate) clip: crate::record::state_stack::ResolvedClip,
+    pub(crate) clip: crate::record::clip_slot::ClipSlot,
     /// Whether this batch is a non-idempotent stroke requiring its own
     /// monotonic single-coverage depth step (ADR-0481 §1 & §2).
     pub(crate) single_coverage: crate::device::samples::SingleCoverage,
@@ -307,7 +254,7 @@ pub(crate) struct ResidentMeshBatch {
     /// Scissor rect active when this batch was recorded.
     pub(crate) scissor: ScissorRect,
     /// Per-batch SDF clip active when this batch was recorded.
-    pub(crate) clip: crate::record::state_stack::ResolvedClip,
+    pub(crate) clip: crate::record::clip_slot::ClipSlot,
     /// First instance index into [`DrawSegment::resident_mesh_instances`].
     pub(crate) instance_start: u32,
     /// Number of consecutive instances in this draw call.
@@ -379,7 +326,7 @@ pub(crate) struct SavedLayer {
     /// splices the children straight back into the parent draw order — must
     /// not swallow it.
     ///
-    /// `Some(ResolvedClip::NONE)` is a real value, not an empty one: a
+    /// `Some(ClipSlot::NONE)` is a real value, not an empty one: a
     /// rectangular clip is the hardware scissor, which already applied to every
     /// draw inside the offscreen and is binary, so the composite carries no SDF
     /// of its own. `None` means the composite needs no clip beyond its region.
@@ -573,6 +520,18 @@ pub(crate) struct RecordedRun {
     /// `u16::MAX` (`65_535`) so every run fits in one `Depth16Unorm` pass
     /// (ADR-0481 §2).
     pub(crate) single_coverage_steps: u16,
+    /// The pixels the run may change, where the recordings it was spliced
+    /// from hold them; `None` for a run whose draws were recorded here,
+    /// measured when the segment is sealed.
+    pub(crate) ink: Option<PixelBox>,
+}
+
+impl RecordedRun {
+    /// Takes `ink` into what the run may change, as draws are added to it:
+    /// not known once either is not.
+    pub(crate) fn reach_further(&mut self, ink: Option<PixelBox>) {
+        self.ink = self.ink.zip(ink).map(|(held, more)| held.union(more));
+    }
 }
 
 /// Painter-order typed ranges, each indexing only its corresponding arena.
@@ -1052,7 +1011,20 @@ impl DrawSegment {
         }
     }
 
+    /// Adds the draws `run` ranges over, after the ones recorded, to the last
+    /// run when it is of their kind and clip, and else in a run of their own.
     pub(crate) fn record_run(&mut self, run: DrawRun, clip: &crate::record::clip_chain::ClipChain) {
+        self.record_measured_run(run, clip, None);
+    }
+
+    /// [`Self::record_run`] of draws that may change no pixel out of `ink`,
+    /// when that is known.
+    pub(crate) fn record_measured_run(
+        &mut self,
+        run: DrawRun,
+        clip: &crate::record::clip_chain::ClipChain,
+        ink: Option<PixelBox>,
+    ) {
         if self.budget.error().is_some() {
             return;
         }
@@ -1089,6 +1061,7 @@ impl DrawSegment {
                     previous.single_coverage_steps =
                         (usize::from(previous.single_coverage_steps) + incoming_steps)
                             .min(SingleCoverage::MAX_STEPS_PER_PASS) as u16;
+                    previous.reach_further(ink);
                     true
                 }
                 _ => false,
@@ -1104,6 +1077,7 @@ impl DrawSegment {
                     clip: clip.clone(),
                     single_coverage_steps: incoming_steps.min(SingleCoverage::MAX_STEPS_PER_PASS)
                         as u16,
+                    ink,
                 },
             );
         }
@@ -1117,6 +1091,7 @@ impl DrawSegment {
         &mut self,
         batch: TessellatedBatch,
         chain: &crate::record::clip_chain::ClipChain,
+        ink: Option<PixelBox>,
     ) {
         let batch_index = self.tess_batches.len();
         let adjacent = self.runs.last().is_some_and(|run| {
@@ -1128,10 +1103,13 @@ impl DrawSegment {
             && last.runs_on_into(&batch)
         {
             last.index_count += batch.index_count;
+            if let Some(run) = self.runs.last_mut() {
+                run.reach_further(ink);
+            }
             return;
         }
         self.tess_batches.push(&mut self.budget, batch);
-        self.record_run(DrawRun::Tess(batch_index..batch_index + 1), chain);
+        self.record_measured_run(DrawRun::Tess(batch_index..batch_index + 1), chain, ink);
     }
 
     /// Appends a resident mesh draw batch whose instances follow the segment's
@@ -1147,6 +1125,7 @@ impl DrawSegment {
         &mut self,
         batch: ResidentMeshBatch,
         chain: &crate::record::clip_chain::ClipChain,
+        ink: Option<PixelBox>,
     ) {
         use crate::device::samples::SingleCoverage;
         let batch_index = self.resident_mesh_batches.len();
@@ -1174,7 +1153,13 @@ impl DrawSegment {
             });
         if !merged {
             self.resident_mesh_batches.push(&mut self.budget, batch);
-            self.record_run(DrawRun::ResidentMesh(batch_index..batch_index + 1), chain);
+            self.record_measured_run(
+                DrawRun::ResidentMesh(batch_index..batch_index + 1),
+                chain,
+                ink,
+            );
+        } else if let Some(run) = self.runs.last_mut() {
+            run.reach_further(ink);
         }
     }
 

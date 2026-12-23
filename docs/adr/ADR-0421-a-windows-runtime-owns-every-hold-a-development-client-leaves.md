@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
-- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's)
+- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §7, a drive session: `session.close` ends it, its file names no epoch, and it takes no recording or subscription; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation)
 - **Supersedes:** the sections §12 names, each for the clause it quotes there:
   [ADR-0238](ADR-0238-flui-driver-protocol.md) §5 and §9;
   [ADR-0239](ADR-0239-every-debug-app-hosts-the-driver-agent.md) §5's first sentence;
@@ -655,7 +655,7 @@ pub struct Request<P> { /* … */ pub epoch: Option<Epoch> }
 impl<P> Request<P> {
     /// Whether run `run` may answer the request: `stale` for one that names another run. The
     /// one form of the check, for the app's service and `flui run`'s endpoint alike.
-    pub fn check_run(&self, run: Epoch) -> Result<(), ErrorObject>;
+    pub fn check_run(&self, run: Epoch) -> Result<(), Box<ErrorObject>>;
 }
 
 // flui_protocol::launch
@@ -870,24 +870,36 @@ driver otherwise, calls once and exits; a driver refused `not_driver` exits 1 wi
   the command exits 2 with `not_supported`, capability `drive_session`, saying that the hold
   would end with the command. `flui drive call <method>
   --params <json>` is held to the same function through `parse_call`.
-- `flui drive session start` runs in the foreground and takes, for its life, an exclusive lock
-  on `flui-drive.lock` beside the session file, which the operating system frees when the
-  process ends (`flock` on Unix, `LockFileEx` on Windows); a second start finds it held and
-  exits 1. Under the lock it holds one driver connection, binds a private endpoint as the run
-  endpoint is bound (ADR-0401 §2) and writes `flui-drive.json` by a rename: its endpoint, its
-  token, and the epoch and tag of the app it drives. The holder of the lock is the file's one
-  writer and its one remover while it lives: it removes the file, then lets the lock go, when
-  its app connection ends (the app went or was replaced), on `flui drive session stop` and on
-  Ctrl-C, and its leases end with its connection. It serves one request at a time for at most 8
-  clients that present its token, forwards each under an id of its own, and answers the app's
-  answers unchanged. `flui run` alone writes the session file.
-- A command that finds `flui-drive.json` tries the lock without waiting. When it gets it, the
-  session that wrote the file is dead: the command removes the file under the lock and runs as
-  outside a session. When it does not, the session lives, however long it is busy: the command
-  calls through it, every row included, under the lease set it holds, and waits for its turn.
-  An endpoint that refuses the connection while its lock is held (a session starting or ending)
-  is `busy`, retry `soon`, exit 1. No command removes the file of a session that holds
-  its lock.
+- `flui drive session start` runs in the foreground and holds, for its life, an exclusive lock
+  on `flui-agent.drive.lock` (the session file's name, so that two session files in one directory
+  have a session each), which the operating system frees when the process ends (`flock` on Unix,
+  `LockFileEx` on Windows); a second start finds it held and exits 1. Under the lock it removes what
+  a killed session left, opens one driver connection, binds a private endpoint as the run
+  endpoint is bound (ADR-0401 §2) and writes `flui-agent.drive.json` by a rename: its endpoint, its
+  token and the endpoint of the app it drives. The epoch and tag of that app are in the hello it
+  answers with, which is the app's with what its driver composes added. It is the file's one
+  writer and its one remover: it removes the file, then lets the lock go, when its app connection
+  ends (the app went or was replaced), on `session.close`, which is `flui drive session close` and,
+  by its other name, `stop`, and on Ctrl-C. A `session.close` is answered once the session's
+  connection is closed; the app ends its leases, and frees the driver's seat, as it reads that.
+  It serves one request at a time for at most 8 clients that present its token, forwards each under
+  an id of its own, and answers the app's answers unchanged. A request whose client went before its
+  turn is not forwarded, nor is one whose turn has not come when the session ends: its client is
+  answered `shutting_down`, with no effect. `flui run` alone writes the session file.
+- A command tries the lock shared, without waiting. When it gets it, no session lives, whatever file
+  lies there, and the command runs as outside one. When it does not, the file names the session, and
+  a command waits up to 2 s for one that is starting to write it; past that it is `busy`, retry
+  `soon`, exit 1. A session over the app the session file names is called through however long it is
+  busy: the command waits for its turn, under the lease set the session holds. A session over another
+  app is one an earlier `flui run` in the project left behind: `session.close` ends it, and every
+  other command goes to the app itself. A row the run serves (`app.reload`, `app.process`) goes to
+  the run without a look for a session, since it is what tells why a starting session's app does not
+  come. Every other row goes through a session but those whose hold is `recording` or
+  `subscription`: their events come to the session's connection, where nobody reads them, so the
+  command refuses them in a session as outside one, naming what does the work instead, and the
+  session refuses them of any other client.
+- A command that drives, and a session as it starts, asks again for half a second for a seat that is
+  `not_driver`: the app frees the last command's a moment after that command ended.
 - A sequence that leaves a contact down outside a session is refused before it is sent, so no
   press is turned into a press and a cancel.
 
@@ -920,15 +932,16 @@ driver otherwise, calls once and exits; a driver refused `not_driver` exits 1 wi
   refused `invalid_argument`, unless the person started the server with `--keep-text`.
 - **The connection's sink.** `flui mcp`, `flui record`, `flui perf record` and `flui run`'s two
   reporters read through `flui-driver`'s connection, and `crates/flui-cli/src/agent/client.rs`
-  is deleted (§12). The connection takes its sink by value (`impl FnMut(Line) + Send`) and runs
-  it on the reading thread, contained, for each line that answers no request (an event, a
-  recording's row), before it reads the next line: a sink that blocks stops the reading, and
-  the app closes the conversation at its bound (§4). An answer goes to its request's slot, so a
-  caller waiting for a stop is answered however many rows arrive before it. A sink that panics
-  loses the line it held, counted in the connection's `lost_lines`, and the next line reaches
-  it. The adapter's sink is the file append above; `flui record`'s writes the row to its
-  output; a `Device` built with none keeps `Events`, the ring of 1024 that drops the oldest and
-  counts it. The front end keeps no line of its own.
+  is deleted (§12). The connection takes its sink by value (`impl FnMut(Event) + Send`) and runs
+  it on the reading thread, contained, for each event the app sends (a frame, a recording's
+  row), before it reads the next line: a sink that blocks stops the reading, and the app closes
+  the conversation at its bound (§4). An answer goes to its request's slot, so a caller waiting
+  for a stop is answered however many rows arrive before it. A sink that panics loses the event
+  it held, counted with the events dropped (`Driver::take_events`), and the next reaches it. A line
+  the connection cannot read may have been an event, so it ends a conversation with a sink. The
+  adapter's sink is the file append above; `flui record`'s writes the row to its output, holding
+  at most 16 MiB of those that come before the command has read the header; a `Device` built with none
+  keeps `Events`, the ring of 1024 that drops the oldest and counts it.
 - **A filter is refused when it can select nothing.** `events.subscribe` with a filter for an
   event sent unasked (`events.gap`, `recording.row`, `recording.native_line`) is
   `invalid_argument`, and for an event this build emits nowhere (`window.opened`,
@@ -1170,7 +1183,7 @@ and TP18 of `docs/plans/specs/testing-platform/tasks.md`.
   for every call that leaves nothing or plays a hold, and its "handles stay valid across
   commands" holds while the app runs: a handle of an app `flui run` replaced is `stale`.
 - FD17's Changes gain `--allow`, `--read-only`, `--keep-text` and `--idle-timeout` on `flui
-  mcp`, and `flui drive session start|stop` with its `flui-drive.json` and `flui-drive.lock`.
+  mcp`, and `flui drive session start|stop` with its `flui-agent.drive.json` and `flui-agent.drive.lock`.
   Its Done-when reads: the coverage tests show every method has a typed subcommand and is
   reachable as an MCP tool under some tier and grant, but the rows whose `leaves` names
   `subscription`, which the test derives from `LEAVES` over the table, not from a list of
@@ -1266,7 +1279,7 @@ names one that exists.
 | A redial is said once, from no record, and names only listed tools; an idle connection lets go only what holds nothing | `flui-driver`'s `a_read_goes_again_on_the_connection_that_replaces_a_broken_one`, whose second result says nothing; `a_cancelled_call_does_not_swallow_what_was_lost`; `a_replaced_app_is_said_once`; `session_holds_is_listed_with_every_tier_that_can_leave_a_hold`, over each tier alone; `a_seat_that_is_taken_is_waited_for`; `an_idle_connection_that_holds_nothing_is_closed` and `an_idle_connection_that_holds_something_is_kept`; `a_long_call_does_not_make_the_other_connection_idle`; one thread that both closes and calls (`mcp::calls`), so a call that arrives as the idle close runs dials after it; `the_server_ends_soon_after_its_input` |
 | The adapter reads as an observer and takes the seat only to act | `flui-driver`'s `a_read_observes_and_an_act_drives`; `the_grant_decides_what_is_listed`; `a_grant_that_names_what_it_does_not_give_is_refused` |
 | A command reads as an observer, and outside a session sends no call that changes a hold | `flui-cli`'s `a_command_reads_as_an_observer_and_acts_as_the_driver`; `a_command_that_would_change_a_hold_is_refused_outside_a_drive_session`, over the table, `flui drive call` included; `a_drive_session_keeps_a_hold_between_two_commands` |
-| A drive session's file has one writer and remover, its lock's holder, and the session serves its clients one at a time | `a_drive_session_file_is_removed_only_under_its_lock`: a session busy in a long wait keeps its file, a killed session's file is removed by the next command, a second start is refused while the first lives; `a_drive_session_ends_with_its_app`; `a_drive_session_serves_eight_clients_with_its_token_one_request_at_a_time`, a ninth and a wrong token refused |
+| A drive session's file has one writer and remover, its lock's holder, and the session serves its clients one at a time | `a_drive_session_keeps_its_file_for_as_long_as_it_lives`: a session busy in a long wait keeps its file, the file of a killed one is read by nobody, a second start is refused while the first lives; `a_drive_session_ends_with_its_app`; `a_command_waits_for_the_session_that_is_starting`; `a_session_over_the_app_of_an_earlier_run_takes_no_call_for_a_later_one`; `a_command_waits_for_its_turn_past_the_time_an_app_may_take`; `an_interrupted_drive_session_makes_no_call_that_waited`; `a_drive_session_serves_eight_clients_with_its_token_one_request_at_a_time`, a ninth and a wrong token refused |
 | No tool streams, and a recording is a file named for its run and opened before its first row | `flui-driver`'s `no_tool_subscribes_and_a_recording_is_a_linked_file`; `a_recordings_file_is_named_for_its_run_window_and_number`; `a_recordings_first_row_finds_its_file_open`; `a_recording_keeps_no_text_for_a_model_without_the_flag` |
 | A front end keeps no line, a stop is answered under a flood of rows, and a sink's panic costs one line | `flui-driver`'s `a_blocked_sink_stops_the_reading_until_the_app_closes_at_its_bound`; `a_stop_is_answered_with_sixty_five_rows_unread`; `a_sink_that_panics_loses_one_line_and_reads_the_next` |
 | A filter that can select nothing is refused | `flui-runtime`'s `a_filter_for_an_event_sent_unasked_or_never_emitted_is_refused`, which changes ADR-0403 §5's decision: accepting such a filter let a wait end at its timeout |

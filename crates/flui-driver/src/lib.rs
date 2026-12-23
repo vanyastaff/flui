@@ -48,6 +48,7 @@ mod launch;
 #[cfg(all(feature = "mcp", any(unix, windows)))]
 pub mod mcp;
 pub mod os_input;
+pub mod page_launch;
 pub mod pixels;
 pub mod projection;
 pub mod rows;
@@ -60,11 +61,11 @@ mod window;
 
 pub use connection::call_repeats;
 #[cfg(any(unix, windows))]
-pub use connection::socket::Endpoint;
+pub use connection::socket::{Endpoint, local_name};
 pub use driver::Driver;
 pub use error::{Awaited, Error, Result};
 pub use expect::{Expect, SoftExpect, expect, expect_soft};
-pub use flui_protocol::input::{InputPath, InputPolicy};
+pub use flui_protocol::input::{InputPath, InputPolicy, TypeMode};
 pub use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
 pub use flui_protocol::session::Isolation;
 pub use flui_protocol::wire::Role;

@@ -18,6 +18,7 @@ use super::keys::{Keysym, NO_SYMBOL};
 use super::safety::{Keycode, LANE};
 use crate::coordinates::DevicePoint;
 use crate::error::{Error, Result};
+use crate::lane::aim::WindowFrame;
 use crate::pixels::Image;
 
 /// The most windows the search for the app's window visits.
@@ -255,6 +256,21 @@ impl Server {
         ))
     }
 
+    /// Where `window` stands on the root, its own border left out.
+    pub(super) fn frame(&self, window: Window) -> Result<WindowFrame> {
+        let geometry = self
+            .connection
+            .get_geometry(window)
+            .map_err(|error| request_failed("a window's size", error))?
+            .reply()
+            .map_err(|error| request_failed("a window's size", error))?;
+        Ok(WindowFrame::new(
+            self.origin(window)?,
+            i32::from(geometry.width),
+            i32::from(geometry.height),
+        ))
+    }
+
     /// Whether `window` is still the process `pid`'s and viewable.
     pub(super) fn alive(&self, window: Window, pid: u32) -> bool {
         self.pid_of(window) == Some(pid) && self.viewable(window)
@@ -371,6 +387,19 @@ impl Server {
             Some(title) => format!("window {window:#x} \"{title}\""),
             None => format!("window {window:#x}"),
         }
+    }
+
+    /// Where the pointer is on the root window.
+    pub(super) fn pointer(&self) -> Option<DevicePoint> {
+        let reply = self
+            .connection
+            .query_pointer(self.root)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())?;
+        Some(DevicePoint::new(
+            i32::from(reply.root_x),
+            i32::from(reply.root_y),
+        ))
     }
 
     /// The mouse buttons down, button `n` at bit `n - 1`.

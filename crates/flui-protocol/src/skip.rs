@@ -4,3 +4,8 @@
 pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
+
+/// Whether `count` is one: what a reader takes an absent count for.
+pub(crate) fn is_one<T: PartialEq + From<u8>>(count: &T) -> bool {
+    *count == T::from(1)
+}

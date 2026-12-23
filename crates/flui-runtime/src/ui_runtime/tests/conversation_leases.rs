@@ -9,6 +9,7 @@ use std::task::Waker;
 use flui_foundation::PresentationId;
 use flui_foundation::panic::catch;
 use flui_foundation::testing::CountingWaker;
+use flui_foundation::trail::Trail;
 use flui_protocol::clock::{ClockParams, ClockRequest};
 use flui_protocol::framing::MAX_LINE;
 use flui_protocol::session::{AppDescription, ClientRole, Epoch, RunTag};
@@ -50,7 +51,7 @@ impl Wire {
     /// Serve `presentation`'s window to the service, as a transport's hook does.
     fn serve(&self, ui_runtime: &UiRuntime, presentation: PresentationId) -> WindowId {
         let window = ui_runtime
-            .dev_agent_window(presentation)
+            .dev_agent_window(presentation, &Trail::new())
             .expect("the runtime hosts the presentation");
         let id = window.id();
         self.service.window_opened(window);
@@ -518,7 +519,7 @@ fn a_call_that_timed_out_waiting_for_its_lease_was_not_sent() {
     let window = wire.serve(&ui_runtime, presentation);
     // The seat is held, so the owner refuses the conversation's open when it gets to it.
     let agent = ui_runtime
-        .dev_agent_window(presentation)
+        .dev_agent_window(presentation, &Trail::new())
         .expect("the runtime hosts the presentation");
     let mut held = agent.lease(ClientRole::Driver).expect("room");
     let _report = ui_runtime.drain_commands();
@@ -581,7 +582,7 @@ fn a_driver_gone_hook_finds_the_conversations_leases_ended() {
         .expect("root attaches");
     let presentation = ui_runtime.presentation_id();
     let agent = ui_runtime
-        .dev_agent_window(presentation)
+        .dev_agent_window(presentation, &Trail::new())
         .expect("the runtime hosts the presentation");
     let asked: Arc<std::sync::Mutex<Option<flui_view::dev_agent::AgentAnswer<_>>>> = Arc::default();
     let hook = {

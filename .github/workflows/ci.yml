@@ -893,9 +893,12 @@ jobs:
           -E 'not (group(trybuild) | test(/^wayland_window::/))'
 
       # Each case's output is shown at the end: a case whose subject the
-      # compositor lacks says there what it skipped.
+      # compositor lacks says there what it skipped. A maximized window is
+      # one Weston has and the sway of the next step does not.
       - name: cargo nextest run -p flui-native (Wayland, against the Weston)
         if: matrix.part == 'native'
+        env:
+          FLUI_REQUIRE_COMPOSITOR: maximize
         run: >-
           cargo nextest run -p flui-native --locked --all-features --no-fail-fast
           --success-output final -E 'test(/^wayland_window::/)'

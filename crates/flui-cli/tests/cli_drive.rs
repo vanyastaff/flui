@@ -6,7 +6,7 @@
 //! sends, what it prints and how it ends.
 #![cfg(unix)]
 
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 
@@ -17,7 +17,7 @@ use flui_protocol::session::ClientRole;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::cli_record::{Peer, TOKEN};
+use super::peer::{Peer, TOKEN};
 
 /// A project directory with an app's endpoint bound in it.
 fn app() -> (TempDir, UnixListener) {
@@ -52,7 +52,7 @@ fn events(output: &Output) -> Vec<Value> {
 }
 
 /// The role the client asked for in its hello.
-fn role(peer: &Peer) -> ClientRole {
+fn role(peer: &Peer<UnixStream>) -> ClientRole {
     let Greeting { hello, .. } = serde_json::from_str(&peer.hello).expect("a hello");
     hello.role
 }
@@ -246,7 +246,7 @@ fn a_reload_is_asked_of_the_run_that_builds_the_app() {
     let session = json!({
         "endpoint": { "local": socket("agent.sock") },
         "token": TOKEN,
-        "pid": 1,
+        "pid": std::process::id(),
         "run": socket("run.sock"),
     });
     std::fs::write(socket("session.json"), session.to_string()).expect("the session file");
@@ -299,7 +299,7 @@ fn a_reload_is_asked_of_the_run_that_builds_the_app() {
     assert!(
         said[1]["message"]
             .as_str()
-            .is_some_and(|it| it.contains("may have taken")),
+            .is_some_and(|it| it.contains("may have run")),
         "{}",
         said[1]
     );

@@ -5,6 +5,7 @@
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size};
+use web_time::Instant;
 use windows::Win32::{
     Foundation::{HWND, RECT},
     Graphics::Gdi::UpdateWindow,
@@ -24,7 +25,9 @@ use crate::host::WindowPositions;
 use crate::host_window::HostWindow;
 use crate::owner::OpenWindowError;
 use crate::owner::OpenWindows;
+use crate::owner::frame_hold::FrameHold;
 use crate::owner::window_roster::WindowRoster;
+use crate::owner::windows::room::HeldPaint;
 use crate::owner::windows::{ClassWindows, WindowsLoop};
 use crate::version::gate::Since;
 use crate::version::gate::windows::WindowsBuild;
@@ -179,6 +182,26 @@ impl ClassWindows for WindowSet {
         }
     }
 
+    fn paint_without_room(&self, hwnd: HWND) -> Option<HeldPaint> {
+        let window = self.open.find(|window| window.hwnd() == hwnd)?;
+        WindowRef::new(hwnd, window.identity)
+            .with_context("paint without room", |context| {
+                context.paint_without_room(hwnd, Instant::now())
+            })
+            .flatten()
+    }
+
+    fn first_frame_hold(&self, held: &[HeldPaint]) -> Option<FrameHold> {
+        self.open
+            .walk()
+            .map(|window| {
+                held.iter()
+                    .find(|paint| paint.window() == window.hwnd())
+                    .map_or(FrameHold::Free, |paint| FrameHold::Until(paint.until()))
+            })
+            .min()
+    }
+
     #[cfg(feature = "single-instance")]
     fn shows_any(&self) -> bool {
         self.open.find(shown).is_some()
@@ -282,14 +305,25 @@ impl crate::host::Window<WindowsLoop> for WindowsWindow {
         windows.capabilities()
     }
 
-    fn frame_inset(
-        _: &WindowsLoop,
-        _: &WindowSet,
-        _: flui_foundation::geometry::DevicePixelRatio,
-    ) -> Size<f64> {
-        // The frame is not measured before a window exists, so the host
-        // reports the contract's default: no inset.
-        Size::new(0.0, 0.0)
+    fn frame_inset(_: &WindowsLoop, _: &WindowSet, scale_factor: DevicePixelRatio) -> Size<f64> {
+        // The outer size of no content: Win32 measures a style's frame with
+        // no window to measure.
+        match outer_size(
+            super::proc::frame_style(true, true),
+            0,
+            dpi_at(scale_factor),
+            (0, 0),
+            false,
+        ) {
+            Ok((width, height)) => Size::new(
+                scale_factor.to_logical(f64::from(width)),
+                scale_factor.to_logical(f64::from(height)),
+            ),
+            Err(error) => {
+                tracing::debug!(%error, "Win32 does not measure a window's frame");
+                Size::new(0.0, 0.0)
+            }
+        }
     }
 
     /// Win32's display handle, which carries no pointer.
@@ -406,40 +440,34 @@ pub(crate) struct OpenSpot {
     pub(crate) outer: (i32, i32),
     /// The outer top-left; `None` leaves the place to the system.
     pub(crate) origin: Option<(i32, i32)>,
-    /// The outer rectangle (left, top, right, bottom) a window that opens
-    /// maximized or fullscreen returns to; `None` leaves it to the system.
-    pub(crate) normal: Option<(i32, i32, i32, i32)>,
+}
+
+/// The DPI of a display `ratio` device pixels per logical pixel.
+pub(crate) fn dpi_at(ratio: DevicePixelRatio) -> u32 {
+    ((ratio.get() * f64::from(USER_DEFAULT_SCREEN_DPI)).round() as u32).max(1)
 }
 
 /// Turn the checked numbers of an opening window (`opening`, from
-/// `WindowOptions::geometry`) and its `options` into physical pixels.
+/// `WindowOptions::geometry`) into physical pixels.
 ///
 /// `opening.content` is the content size, so `outer_of` (the window frame at a
 /// DPI) turns it into the outer size, at the scale of the display the window
-/// opens on: the one its position names, else the one the rectangle it
-/// returns to names, else the system's (`system_scale`). Each position
-/// converts through its own display's origin and scale in `desktop`
+/// opens on: the one its position names, else the system's (`system_scale`).
+/// The position converts through its display's origin and scale in `desktop`
 /// ([`DisplayFrame`]); a position on a display `desktop` no longer holds, or
 /// one past what a Win32 coordinate holds, places nothing, and the system
 /// places the window.
 pub(crate) fn open_spot(
-    options: &WindowOptions,
     opening: &flui_platform::OpeningGeometry,
     desktop: &flui_platform::DisplaySnapshot,
     system_scale: DevicePixelRatio,
     outer_of: impl Fn(u32, (i32, i32)) -> (i32, i32),
 ) -> OpenSpot {
     let frame_of = |position: WindowPosition| DisplayFrame::find(desktop, position.display());
-    let returns_to = options
-        .normal_geometry
-        .and_then(flui_platform::WindowGeometry::position);
-    let target = opening
-        .position
-        .and_then(frame_of)
-        .or_else(|| returns_to.and_then(frame_of));
+    let target = opening.position.and_then(frame_of);
     let ratio = target.map_or(system_scale, DisplayFrame::scale);
     let scale = ratio.get();
-    let dpi = ((scale * f64::from(USER_DEFAULT_SCREEN_DPI)).round() as u32).max(1);
+    let dpi = dpi_at(ratio);
     // The hosts' one extent rule; a side that is no size stays none.
     let extent = |logical: f64| device_extent(logical, ratio).map_or(0, u32::cast_signed);
     let content = (
@@ -449,26 +477,10 @@ pub(crate) fn open_spot(
     let outer = outer_of(dpi, content);
     let place = |at: WindowPosition| desktop_point(frame_of(at)?, at.at());
     let origin = opening.position.and_then(place);
-    let normal = options.normal_geometry.and_then(|geometry| {
-        let (left, top) = geometry.position().and_then(place).or(origin)?;
-        // The rectangle is in the logical pixels of the display it returns
-        // to; a side past a Win32 coordinate places no rectangle.
-        let ratio = returns_to
-            .and_then(frame_of)
-            .map_or(ratio, DisplayFrame::scale);
-        let side = |logical: f64| checked_logical_to_device(logical, ratio.get());
-        Some((
-            left,
-            top,
-            left.checked_add(side(geometry.size().width)?)?,
-            top.checked_add(side(geometry.size().height)?)?,
-        ))
-    });
     OpenSpot {
         scale,
         outer,
         origin,
-        normal,
     }
 }
 

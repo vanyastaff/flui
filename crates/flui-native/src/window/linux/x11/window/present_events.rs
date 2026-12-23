@@ -4,8 +4,8 @@
 
 use std::sync::Arc;
 
-use flui_foundation::FrameStamp;
 use flui_foundation::sync::CrossThreadMutex;
+use flui_foundation::{FrameLatency, FrameStamp};
 use flui_platform::{FramePresented, SwapChainStatistics};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::present::{
@@ -73,6 +73,18 @@ impl PresentEvents {
         })
     }
 
+    /// The renderer has another swap chain, which holds `latency` presents, or none.
+    /// Any thread.
+    pub(super) fn swap_chain(&self, latency: Option<FrameLatency>) {
+        self.in_flight.lock().swap_chain(latency);
+    }
+
+    /// Whether the renderer's swap chain takes the present of a frame started
+    /// now at once.
+    pub(super) fn has_room(&self) -> bool {
+        self.in_flight.lock().has_room()
+    }
+
     /// The renderer is about to present `frame` to the window, from the swap
     /// chain `statistics` counts the presents of. Any thread.
     pub(super) fn presenting(&self, frame: Option<FrameStamp>, statistics: SwapChainStatistics) {
@@ -98,21 +110,19 @@ impl PresentEvents {
         let completion = Completion {
             serial: event.serial,
             taken: event.mode != CompleteMode::SKIP,
+            mapped,
             ust: std::time::Duration::from_micros(event.ust),
         };
         let answer = self.in_flight.lock().completed(completion, now);
         match answer {
             Answer::Taken { present, frame } => {
-                // The server takes the presents of a window that is not on
-                // the screen too, and copies them nowhere.
-                let shown = frame.filter(|_| mapped);
-                if let Some(shown) = shown {
+                if let Some(shown) = frame {
                     self.reports
                         .report(FramePresented::new(shown.frame, rebased(now, shown.at)));
                 }
                 Completed::Taken {
                     present,
-                    reported: shown.is_some(),
+                    reported: frame.is_some(),
                 }
             }
             Answer::Nothing => Completed::Nothing,

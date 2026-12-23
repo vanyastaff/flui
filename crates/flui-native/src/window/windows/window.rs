@@ -57,6 +57,7 @@ use super::set::{
 use crate::host::WindowFacets;
 use crate::owner::hwnd_affinity::HandleNames;
 use crate::owner::windows::WINDOW_CLASS_NAME;
+use crate::owner::windows::room::SwapChainRoom;
 use crate::text::WindowTextInput;
 use crate::version::gate::Since;
 use crate::window::desktop::DisplayFrame;
@@ -122,7 +123,11 @@ pub struct WindowsWindow {
 
     /// The window's frame requests, shared with its context and its
     /// surfaces.
-    frame_post: super::proc::FramePost,
+    frame_post: super::frames::FramePost,
+
+    /// The room in the swap chain its surface presents to, shared with its
+    /// context, whose frames wait for it.
+    room: Arc<SwapChainRoom>,
 
     /// The owner thread's COM apartment, kept entered while any wrapper of the
     /// window lives. Declared last: the last wrapper's drop detaches the UIA
@@ -277,7 +282,7 @@ impl WindowsWindow {
                 )
             },
         );
-        let (hwnd, requested, scale_factor, normal) = created?;
+        let (hwnd, requested, scale_factor) = created?;
         Self::install_native(
             options,
             opening,
@@ -293,7 +298,6 @@ impl WindowsWindow {
             hwnd,
             requested,
             scale_factor,
-            normal,
             apartment,
             drag,
             window_hooks,
@@ -303,16 +307,16 @@ impl WindowsWindow {
     }
 
     /// Create the native window: the resource an admitted identity owns.
-    /// Returns the HWND with the requested outer device size, the scale factor
-    /// the sizes were computed at and, for a window that opens maximized or
-    /// fullscreen, the rectangle it returns to (screen coordinates).
+    /// Returns the HWND, hidden and in normal mode at the place it opens at,
+    /// with the outer device size it was asked for and the scale factor that
+    /// size was computed at.
     fn create_native(
         options: &WindowOptions,
         opening: &flui_platform::OpeningGeometry,
         owner_hwnd: Option<HWND>,
         displays: &dyn crate::owner::windows::HostDisplays,
         system_scale_streak: &std::cell::Cell<crate::display::scale::ScaleStreak>,
-    ) -> Result<(HWND, Size<i32>, f64, Option<RECT>), OpenWindowError> {
+    ) -> Result<(HWND, Size<i32>, f64), OpenWindowError> {
         // SAFETY: `GetModuleHandleW(None)` queries the current process image
         // and takes no pointer arguments — always sound. `GetDpiForSystem`
         // reads global state, no preconditions. `CreateWindowExW` requires
@@ -360,7 +364,7 @@ impl WindowsWindow {
             // window that holds it at the target display's DPI, and place it
             // where its position names, on that position's display.
             let desktop = displays.snapshot().unwrap_or_else(|_| displays.published());
-            let spot = open_spot(options, opening, &desktop, system_scale, |dpi, content| {
+            let spot = open_spot(opening, &desktop, system_scale, |dpi, content| {
                 outer_size(
                     style.0,
                     ex_style.0,
@@ -397,13 +401,7 @@ impl WindowsWindow {
                     message: windows::core::Error::from_thread().to_string(),
                 });
             }
-            let normal = spot.normal.map(|(left, top, right, bottom)| RECT {
-                left,
-                top,
-                right,
-                bottom,
-            });
-            Ok((hwnd, Size::new(width, height), scale_factor, normal))
+            Ok((hwnd, Size::new(width, height), scale_factor))
         }
     }
 
@@ -426,7 +424,6 @@ impl WindowsWindow {
         hwnd: HWND,
         requested: Size<i32>,
         scale_factor: f64,
-        normal: Option<RECT>,
         apartment: Rc<crate::owner::windows::com_apartment::ComApartment>,
         drag: Rc<dyn crate::owner::windows::HostDrag>,
         window_hooks: crate::owner::windows::WindowHooks,
@@ -509,7 +506,7 @@ impl WindowsWindow {
                 hwnd,
                 state.get(),
                 OwnerTracking {
-                    mode: NativeMode::Normal,
+                    mode: FirstShow::OnShow(options.mode).reported(NativeMode::Normal),
                     restore_style: 0,
                     constraints,
                     display,
@@ -551,7 +548,8 @@ impl WindowsWindow {
                 std::sync::Weak::clone(&app_hooks.borrow().signal),
                 modal_loops.wake().clone(),
             );
-            let frame_post = super::proc::FramePost::new(hwnd, identity, queue.clone());
+            let frame_post = super::frames::FramePost::new(hwnd, identity, queue.clone());
+            let room = Arc::new(SwapChainRoom::default());
             // What another thread raises for the window is delivered in a
             // turn of the window's own message queue, asked for once until
             // that turn comes.
@@ -609,6 +607,7 @@ impl WindowsWindow {
                 timed_frame: std::cell::RefCell::default(),
                 in_ole_drag: std::cell::Cell::new(false),
                 frame_post: frame_post.clone(),
+                frame_room: super::frames::FrameRoom::of(Arc::clone(&room)),
                 delivery: Rc::clone(&delivery),
                 hooks: Rc::clone(&window_hooks),
                 preferences: Rc::clone(&preferences),
@@ -687,6 +686,7 @@ impl WindowsWindow {
                 drag_source: Rc::clone(&drag).drag_source(this),
                 delivery: Rc::clone(&delivery),
                 frame_post,
+                room,
                 apartment: Rc::clone(&apartment),
             });
             // The wrapper owns the window from here: a panic out of a hook
@@ -740,9 +740,14 @@ impl WindowsWindow {
                     tracing::warn!(handle = ?hwnd, %error, "the window opens without its icon");
                 }
             }
-            // The window is still hidden: put it where and in the mode it
-            // opens, then show it now, later (first frame) or never (hidden).
-            Self::prepare_opening(hwnd, options.mode, normal);
+            // The window is still hidden, at the place it opens at, which
+            // Win32 keeps as the rectangle it returns to from any other mode.
+            // It enters the mode it opens in (fullscreen here, the others as
+            // it is shown), then is shown now, later (first frame) or never
+            // (hidden).
+            if options.mode == WindowMode::Fullscreen {
+                Self::enter_fullscreen_for_hwnd(hwnd);
+            }
             if constraints != SizeConstraints::NONE {
                 window.enforce_constraints();
             }
@@ -754,38 +759,11 @@ impl WindowsWindow {
         }
     }
 
-    /// Put a window that is still hidden where and in the mode it opens, so
-    /// its first sight is already the final one.
-    ///
-    /// `normal` is the rectangle (screen coordinates) a window that opens
-    /// maximized, minimized or fullscreen returns to. It becomes the window's
-    /// `rcNormalPosition` through a hidden `SetWindowPlacement`, so a restored
-    /// window keeps its earlier bounds. Fullscreen is entered here, hidden.
-    fn prepare_opening(hwnd: HWND, mode: WindowMode, normal: Option<RECT>) {
-        if let Some(rect) = normal
-            && mode != WindowMode::Normal
-        {
-            let placed = placement_of(hwnd).and_then(|mut placement| {
-                placement.showCmd = SW_HIDE.0 as u32;
-                placement.rcNormalPosition = to_workspace(rect, workspace_origin(hwnd));
-                // SAFETY: `placement` is fully initialized; a stale `hwnd` only
-                // makes the call fail.
-                unsafe { SetWindowPlacement(hwnd, &raw const placement) }
-            });
-            if let Err(error) = placed {
-                tracing::warn!(handle = ?hwnd, ?error, "the opening rectangle could not be set");
-            }
-        }
-        if mode == WindowMode::Fullscreen {
-            Self::enter_fullscreen_for_hwnd(hwnd);
-        }
-    }
-
     /// Show a window that has never been shown, in the mode it opened in; does
     /// nothing for one that was. This settles a deferred reveal too.
     fn show_first(&self) {
         let mode = super::proc::with_window_context(self.hwnd, "show_first", |ctx| {
-            let mode = ctx.first_show.replace(FirstShow::Done).mode();
+            let mode = ctx.take_first_show();
             if mode.is_some() {
                 ctx.note_show_request();
             }
@@ -795,9 +773,6 @@ impl WindowsWindow {
         let Some(mode) = mode else {
             return;
         };
-        super::proc::with_window_context(self.hwnd, "show_first", |ctx| {
-            ctx.begin_first_show(mode);
-        });
         self.show_native(first_show_command(mode));
         // The show can have run user callbacks that closed this window and
         // opened another on the same handle: what follows is for this one only.
@@ -916,6 +891,7 @@ impl WindowsWindow {
             retirement: self.delivery.retirement(),
             presented: self.delivery.presentation_reports(),
             frame_post: self.frame_post.clone(),
+            room: Arc::clone(&self.room),
             tracker: CrossThreadMutex::default(),
         }
     }
@@ -1870,16 +1846,13 @@ impl WindowsWindow {
             || {
                 super::proc::with_window_context(self.hwnd, "show", |ctx| {
                     ctx.note_show_request();
-                    let first = ctx.first_show.replace(FirstShow::Done).mode();
                     // SAFETY: the identity check proves this wrapper's live HWND
                     // on its owner thread. The context guard pins userdata through
                     // ShowWindow reentry; placement is an initialized out pointer.
                     unsafe {
                         let placement = placement_of(self.hwnd)
                             .map_err(|error| ApplyError::failed(error.to_string()))?;
-                        if let Some(mode) = first {
-                            ctx.begin_first_show(mode);
-                        }
+                        let first = ctx.take_first_show();
                         let command = if let Some(mode) = first {
                             first_show_command(mode)
                         } else if placement.showCmd == SW_SHOWMINIMIZED.0 as u32 {
@@ -2066,10 +2039,66 @@ pub(crate) struct Win32Surface {
     /// present.
     tracker: CrossThreadMutex<super::frame_timing::PresentTracker>,
     /// The window's frame requests.
-    frame_post: super::proc::FramePost,
+    frame_post: super::frames::FramePost,
+    /// The room in the swap chain the renderer makes for it.
+    room: Arc<SwapChainRoom>,
 }
 
 impl Win32Surface {
+    /// Report the newest present the display showed, as the statistics `read`
+    /// before the present of `frame` name it: the frame its own present carried
+    /// (kept by the present's DXGI number), at the refresh it began on, rebased
+    /// from the performance counter onto the event clock, with the refresh
+    /// period two reports measure. A read naming the present or the refresh
+    /// already reported reports nothing, a shown present that carried no frame
+    /// reports nothing, and a disjoint read forgets the last refresh
+    /// ([`PresentTracker`](super::frame_timing::PresentTracker)).
+    fn report_shown(
+        &self,
+        frame: Option<flui_foundation::FrameStamp>,
+        read: flui_platform::DxgiStatistics,
+    ) {
+        use std::num::NonZeroU64;
+        use windows::Win32::System::Performance::{
+            QueryPerformanceCounter, QueryPerformanceFrequency,
+        };
+
+        let (mut now, mut frequency) = (0_i64, 0_i64);
+        // SAFETY: each call writes one `i64` through a pointer to an
+        // initialized local that outlives it.
+        let read_counter = unsafe {
+            QueryPerformanceCounter(&raw mut now).is_ok()
+                && QueryPerformanceFrequency(&raw mut frequency).is_ok()
+        };
+        let (true, Ok(now), Some(frequency)) = (
+            read_counter,
+            u64::try_from(now),
+            u64::try_from(frequency).ok().and_then(NonZeroU64::new),
+        ) else {
+            return;
+        };
+        let shown = self.tracker.lock().observe(read, frame, now, frequency);
+        let Some(shown) = shown else {
+            return;
+        };
+        let mut presented = flui_platform::FramePresented::new(
+            shown.frame,
+            crate::owner::frame_timing::rebased(shown.read_at, shown.shown_at),
+        );
+        if let Some(refresh) = shown.refresh {
+            presented = presented.refresh(refresh);
+        }
+        tracing::trace!(
+            target: "flui.present",
+            epoch = shown.frame.epoch.get(),
+            made = read.last_present_count,
+            at_ns = presented.at.as_nanos(),
+            refresh_ns = presented.refresh.map(|refresh| refresh.get().as_nanos()),
+            "DXGI reported a present shown"
+        );
+        self.presented.report(presented);
+    }
+
     fn hwnd(&self) -> HWND {
         HWND(self.hwnd as *mut std::ffi::c_void)
     }
@@ -2126,66 +2155,31 @@ impl HasDisplayHandle for Win32Surface {
 }
 
 impl flui_platform::SurfaceTarget for Win32Surface {
-    /// Win32 has no frame callback to arm before a present. DXGI frame
-    /// statistics the renderer read become the window's presentation report:
-    /// the newest present the display showed, named by the frame its own
-    /// present carried (kept by the present's DXGI number), at the refresh it
-    /// began on, rebased from the performance counter onto the event clock,
-    /// with the refresh period two reports measure. A read naming the present
-    /// or the refresh already reported reports nothing, a shown present that
-    /// carried no frame reports nothing, and a disjoint read forgets the last
-    /// refresh ([`PresentTracker`](super::frame_timing::PresentTracker)).
+    /// Win32 has no frame callback to arm before a present. The statistics the
+    /// renderer read become the window's presentation report, and the present is
+    /// counted against the room of its swap chain.
     fn pre_present_notify(
         &self,
         frame: Option<flui_foundation::FrameStamp>,
         statistics: flui_platform::SwapChainStatistics,
     ) {
-        use std::num::NonZeroU64;
-        use windows::Win32::System::Performance::{
-            QueryPerformanceCounter, QueryPerformanceFrequency,
-        };
-
         if self.retirement.is_retired() {
             return;
         }
         self.presented.presenting(frame);
-        let flui_platform::SwapChainStatistics::Dxgi(read) = statistics else {
-            return;
-        };
-        let (mut now, mut frequency) = (0_i64, 0_i64);
-        // SAFETY: each call writes one `i64` through a pointer to an
-        // initialized local that outlives it.
-        let read_counter = unsafe {
-            QueryPerformanceCounter(&raw mut now).is_ok()
-                && QueryPerformanceFrequency(&raw mut frequency).is_ok()
-        };
-        let (true, Ok(now), Some(frequency)) = (
-            read_counter,
-            u64::try_from(now),
-            u64::try_from(frequency).ok().and_then(NonZeroU64::new),
-        ) else {
-            return;
-        };
-        let shown = self.tracker.lock().observe(read, frame, now, frequency);
-        let Some(shown) = shown else {
-            return;
-        };
-        let mut presented = flui_platform::FramePresented::new(
-            shown.frame,
-            crate::owner::frame_timing::rebased(shown.read_at, shown.shown_at),
-        );
-        if let Some(refresh) = shown.refresh {
-            presented = presented.refresh(refresh);
+        if let flui_platform::SwapChainStatistics::Dxgi(read) = statistics {
+            self.report_shown(frame, read);
         }
-        tracing::trace!(
-            target: "flui.present",
-            epoch = shown.frame.epoch.get(),
-            made = read.last_present_count,
-            at_ns = presented.at.as_nanos(),
-            refresh_ns = presented.refresh.map(|refresh| refresh.get().as_nanos()),
-            "DXGI reported a present shown"
-        );
-        self.presented.report(presented);
+        // Last: what runs above may be a subscriber's code, whose panic makes no
+        // present, and one counted and not made holds a later frame back for its
+        // whole grace.
+        self.room.presents();
+    }
+
+    /// The window's frames wait for the chain's signal from here on, where it has
+    /// one ([`SwapChainRoom`]).
+    fn swap_chain_notify(&self, chain: Option<flui_platform::NewSwapChain>) {
+        self.room.chain(chain);
     }
 
     /// Records the keep and changes nothing else: a window still open keeps
@@ -2202,7 +2196,7 @@ impl flui_platform::SurfaceTarget for Win32Surface {
 impl flui_platform::RedrawRequester for Win32Surface {
     /// `InvalidateRect` and `PostMessageW` take a window handle from any
     /// thread, so the request goes to the window system directly, coalesced
-    /// until the window takes it ([`FramePost`](super::proc::FramePost)).
+    /// until the window takes it ([`FramePost`](super::frames::FramePost)).
     fn request_redraw(&self) {
         if self.is_live() {
             self.frame_post.request();
@@ -2230,6 +2224,7 @@ impl Clone for WindowsWindow {
             drag_source: Rc::clone(&self.drag_source),
             delivery: Rc::clone(&self.delivery),
             frame_post: self.frame_post.clone(),
+            room: Arc::clone(&self.room),
             apartment: Rc::clone(&self.apartment),
         }
     }

@@ -1,16 +1,17 @@
 //! `GlobalKey` registration at mount time and the retake of an existing element that owns the key.
 
+use flui_foundation::panic::catch;
 use flui_foundation::{ElementId, ViewKey};
 
 use crate::owner::LifecycleHook;
 use crate::view::View;
 
-use super::super::containment::{ChildHookPanic, contain_window};
+use super::super::containment::{ChildHookPanic, contain_cleanup, contain_window};
 use super::render_children::{
     RenderRelocation, attach_render_relocation, detach_render_relocation,
     preflight_render_relocation,
 };
-use super::{ElementNode, ElementTree, InsertedChild};
+use super::{ElementNode, ElementTree, InsertedChild, SubtreeRemoval};
 
 // ============================================================================
 // GlobalKey helpers
@@ -53,8 +54,8 @@ pub(super) fn global_key_of(view: &dyn View) -> Option<&dyn ViewKey> {
 ///
 /// A holder of another type that stays live is a duplicate all the same: the
 /// frame boundary's reservation check reports it. The holder's finalization
-/// leaves the key with the new element (`remove_finalized_inner` unregisters
-/// only a key still registered to the element it disposes).
+/// leaves the key with the new element, and the new element's gives the key
+/// back to a holder that still stands (`GlobalKeyRegistry`).
 pub(super) fn register_global_key_with_collision_check(
     tree: &ElementTree,
     owner: &mut crate::ElementOwner<'_>,
@@ -102,7 +103,7 @@ fn is_another_type(tree: &ElementTree, existing: ElementId, id: ElementId) -> bo
 ///
 /// Answers with the migrated element, the [`ChildHookPanic`] its own
 /// containment window caught, or that no element can be retaken, and the caller
-/// creates a fresh one.
+/// creates a fresh one, which takes the key from the holder the rejection left.
 pub(super) enum GlobalKeyRetake {
     Absent,
     Retaken(ElementId),
@@ -208,12 +209,6 @@ fn retake_inactive_global_key(
     relocation.detached_render_subtrees = owner.remove_inactive(candidate_id);
 
     let parent_depth = tree.get(new_parent).map_or(0, ElementNode::depth);
-    let child_parent_render_id = tree
-        .get(new_parent)
-        .and_then(|node| node.element().child_render_id());
-    let child_sliver_slot = tree
-        .get(new_parent)
-        .and_then(|node| node.element().child_sliver_slot(new_slot));
 
     // Route through the staleness-checked accessor. The candidate came from the
     // live GlobalKey registry and was soft-removed (slot kept, generation NOT
@@ -223,9 +218,6 @@ fn retake_inactive_global_key(
         node.parent = Some(new_parent);
         node.slot = new_slot;
         node.set_depth(parent_depth + 1);
-        node.element_mut()
-            .set_parent_render_id(child_parent_render_id);
-        node.element_mut().set_sliver_slot(child_sliver_slot);
     }
 
     let relocated = RelocatedElement {
@@ -315,26 +307,21 @@ fn retake_active_global_key(
         );
     }
     tree.mark_render_reorder_needed_for(from_parent);
-    detach_render_relocation(&mut relocation);
+    if let Err(caught) = catch(|| detach_render_relocation(&mut relocation)) {
+        // The old parent gave the element up, and the new one has nothing to
+        // attach: it is finalized, as an element that fails later in the retake
+        // is.
+        contain_cleanup(|| tree.remove_subtree(candidate_id, owner, SubtreeRemoval::Finalize));
+        caught.raise();
+    }
 
-    let (parent_depth, child_parent_render_id, child_sliver_slot) =
-        tree.get(new_parent).map_or((0, None, None), |node| {
-            (
-                node.depth(),
-                node.element().child_render_id(),
-                node.element().child_sliver_slot(new_slot),
-            )
-        });
-
+    let parent_depth = tree.get(new_parent).map_or(0, ElementNode::depth);
     tree.deactivate_subtree(candidate_id, owner);
     {
         let node = tree.get_mut(candidate_id)?;
         node.parent = Some(new_parent);
         node.slot = new_slot;
         node.set_depth(parent_depth + 1);
-        node.element_mut()
-            .set_parent_render_id(child_parent_render_id);
-        node.element_mut().set_sliver_slot(child_sliver_slot);
     }
 
     let relocated = RelocatedElement {

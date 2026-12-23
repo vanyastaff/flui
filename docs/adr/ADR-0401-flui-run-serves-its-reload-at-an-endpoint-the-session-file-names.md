@@ -94,8 +94,9 @@ machine; a device or a page answers it `not_supported`); then requests. One thre
   connection refused `busy`, retry `soon`; at most 8 reloads untaken by the loop, a reload whose
   client went among them, and one past them refused `busy`;
 - every reload handed to the loop is answered: with its report, or `shutting_down` when the loop
-  drops it unanswered (the run ended, or the step failed), and so is one a client sent before the
-  run ended that the loop never took. A client that goes leaves its reload to run.
+  drops it unanswered (the run ended, or the step failed), which says `may_have_run` once the loop
+  had taken it. One a client sent before the run ended that the loop never took is answered so too.
+  A client that goes leaves its reload to run.
 
 §3. **One report.** Every step of the loop that builds returns a `Reloaded`, and the loop
 writes one `ReloadReport` from it: the `run.reload` event, timed from the moment the loop took what
@@ -157,7 +158,7 @@ timed out or whose connection broke is not sent again (ADR-0421 §4). The tool `
   `the_loop_holds_a_bounded_number_of_reloads` (§2);
   `a_reload_is_asked_of_the_run_that_builds_the_app`,
   `a_reload_goes_to_the_run_the_session_file_names` and
-  `a_request_after_the_app_closed_the_connection_is_unsent` (§4);
+  `a_call_after_the_end_was_not_sent` (§4);
   `the_cause_of_a_fallback_restart_reaches_the_report` (§1, `fallback`).
 - `an_agent_reloads_the_app_through_the_run_that_started_it`, end to end: `flui run --agent`
   names the endpoint in the file and in `run.agent.ready`; an `app_reload` of the build the app

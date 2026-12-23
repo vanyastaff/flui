@@ -14,7 +14,8 @@
 
 #[doc(hidden)]
 pub mod keys {
-    //! The decidable half of the Android backend's key translation: the named
+    //! The decidable half of the Android backend's key translation: which
+    //! physical key a scan code names, the named
     //! keys the key-code table leaves unnamed, which meta state a key's
     //! character is looked up with, and which key belongs to the input method.
     //!
@@ -35,7 +36,9 @@ pub mod keys {
 
     #![forbid(unsafe_code)]
 
-    use flui_platform::input::keyboard::{ImeComposition, NamedKey};
+    use flui_platform::input::keyboard::{Code, ImeComposition, NamedKey};
+
+    use crate::input::physical_keys::code_of_evdev;
 
     /// A key the native queue delivers while the input method composes belongs
     /// to the input method. Android hands every key to the input method before
@@ -51,6 +54,30 @@ pub mod keys {
             ImeComposition::Inactive
         }
     }
+
+    /// The physical key of a key event whose `KeyEvent.getScanCode` is
+    /// `scan_code`: the one the kernel's code names, or `by_key_code` where it
+    /// names none, as for an event an input method or a tool made (0).
+    ///
+    /// The key code is no position: a keyboard's layout may move it, and with a
+    /// French one the key at Q reports `KEYCODE_A`. It does name the two keys
+    /// whose scan code Android reads otherwise than a PC (`Generic.kl`).
+    #[must_use]
+    pub fn physical_key(scan_code: i32, by_key_code: impl FnOnce() -> Code) -> Code {
+        if matches!(scan_code, SCAN_MEDIA_STOP | SCAN_HEADSET_HOOK) {
+            return by_key_code();
+        }
+        match u32::try_from(scan_code).map_or(Code::Unidentified, code_of_evdev) {
+            Code::Unidentified => by_key_code(),
+            code => code,
+        }
+    }
+
+    /// `KEY_STOP`, which a remote's Stop sends: a browser's Stop on a PC.
+    const SCAN_MEDIA_STOP: i32 = 128;
+    /// `KEY_MEDIA`, which a headset's button sends: the media player's key of a
+    /// PC keyboard.
+    const SCAN_HEADSET_HOOK: i32 = 226;
 
     /// `KeyEvent.KEYCODE_MENU`.
     pub const KEYCODE_MENU: i32 = 82;
@@ -1932,14 +1959,15 @@ fn convert_key_event(
 
     // Keycode implements Into<u32> via num_enum::IntoPrimitive
     let keycode_i32 = i32::try_from(u32::from(event.key_code())).ok()?;
-    let code = ui_events::keyboard::android::keycode_to_code(keycode_i32);
+    let code = keys::physical_key(event.scan_code(), || {
+        adapter::code(ui_events::keyboard::android::keycode_to_code(keycode_i32))
+    });
     let named_key = match ui_events::keyboard::android::keycode_to_named_key(keycode_i32) {
         UpstreamNamedKey::Unidentified => keys::unnamed_key(keycode_i32)
             .and_then(|named| named.as_str().parse().ok())
             .unwrap_or(UpstreamNamedKey::Unidentified),
         named => named,
     };
-    let location = ui_events::keyboard::android::keycode_to_location(keycode_i32);
     let modifiers = convert_meta_state(event.meta_state());
     let chord = modifiers.intersects(Modifiers::CONTROL | Modifiers::META);
     if composing || (typing && chord) {
@@ -1969,8 +1997,8 @@ fn convert_key_event(
         Key::Named(named)
     };
 
-    let event = KeyEvent::new(state, key, adapter::code(code), time)
-        .with_location(adapter::location(location))
+    let event = KeyEvent::new(state, key, code, time)
+        .with_location(crate::input::keys::location_for_code(code))
         .with_modifiers(adapter::modifiers(modifiers))
         .with_composition(keys::key_composition(composing));
     Some(PlatformInput::Keyboard(

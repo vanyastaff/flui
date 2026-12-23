@@ -3,25 +3,26 @@
 //! on COM alone, with no window but the one a case closes; the drop through a
 //! real window is among `drag::windows::tests`.
 
+use std::cell::Cell;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use flui_foundation::DataTransferId;
 use flui_platform::transfer::data::{
-    DragTransport as _, RepresentationIndex, TransferError, TransferLimits, TransferPayload,
-    TransferRequest,
+    DragTransport as _, DropConclusion, RepresentationIndex, TransferError, TransferLimits,
+    TransferPayload, TransferRequest,
 };
 use windows::Win32::System::Com::IDataObject;
-use windows::Win32::System::Ole::DROPEFFECT_MOVE;
+use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_MOVE, DROPEFFECT_NONE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, HWND_MESSAGE, IsWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
 };
 use windows_core::w;
 
-use super::is_foreign;
 use super::testing::{Conduct, OperationCall, SourceThread, TEXT, object_of};
+use super::{ForeignReads, is_foreign};
 use crate::drag::windows::{OleTransfer, describe};
 use crate::host::MAX_TRANSFERS;
 use crate::owner::windows::com_apartment::ComApartment;
@@ -59,13 +60,13 @@ fn ask(transfer: &OleTransfer, offer: DataTransferId) -> TransferRequest {
     transfer.request(offer, RepresentationIndex(0), TransferLimits::default())
 }
 
-/// Drop the drag behind `offer` for a move and wait, as its window does, until
-/// the drop may return to its source.
-fn drop_and_wait(transfer: &OleTransfer, offer: DataTransferId) {
+/// Drop the drag behind `offer`, whose source serves past it, for a move: what the drop
+/// answers once its window has waited for the source to say so.
+fn drop_outlived(transfer: &OleTransfer, offer: DataTransferId) -> DROPEFFECT {
     let source = transfer.begin_drop(offer, DROPEFFECT_MOVE);
     transfer.foreign.wait(|| transfer.is_settled(offer));
     assert!(transfer.is_settled(offer));
-    drop(source);
+    source.answer(DROPEFFECT_MOVE)
 }
 
 /// A request returns while the source is still inside the fetch, and is
@@ -89,7 +90,7 @@ fn a_fetch_from_another_thread_leaves_the_owner_free() {
     let answered = answer(request);
     assert!(is_text(&answered), "{answered:?}");
     assert!(!transfer.foreign.owes(offer));
-    transfer.conclude_drop(offer);
+    transfer.conclude_drop(offer, DropConclusion::Taken);
     assert!(matches!(
         answer(ask(&transfer, offer)),
         Err(TransferError::StaleOffer(stale)) if stale == offer
@@ -141,7 +142,7 @@ fn a_concluded_drop_answers_the_read_it_no_longer_wants() {
         .collect();
     let mut waiting = ask(&transfer, concluded);
     assert!(poll(&mut waiting).is_pending(), "every place is taken");
-    transfer.conclude_drop(concluded);
+    transfer.conclude_drop(concluded, DropConclusion::Taken);
     assert!(matches!(
         poll(&mut waiting),
         Poll::Ready(Err(TransferError::SourceGone))
@@ -153,10 +154,19 @@ fn a_concluded_drop_answers_the_read_it_no_longer_wants() {
     }
 }
 
-/// A drop waits for the reads it was asked for, its thread answering the
-/// messages it is sent: the source serves this one only once the owner thread
-/// has closed a window for it. With nothing owed it does not wait.
-fn a_drop_waits_for_its_reads_and_answers_messages() {
+/// The application's own waker, which posts its loop a turn.
+struct Turn(ForeignReads);
+
+impl Wake for Turn {
+    fn wake(self: Arc<Self>) {
+        self.0.look_again();
+    }
+}
+
+/// A drop waits for its target to be done with it, its thread answering the
+/// messages it is sent: the source serves the target's read only once the owner thread
+/// has closed a window for it.
+fn a_drop_waits_for_its_target_and_answers_messages() {
     let _apartment = ComApartment::enter().expect("an apartment");
     // SAFETY: a message-only window of a class the system registers, with
     // literals for its strings and no parameter; its thread is this one.
@@ -183,15 +193,26 @@ fn a_drop_waits_for_its_reads_and_answers_messages() {
     });
     let transfer = OleTransfer::new();
     let offer = offered(&transfer, thread.proxy());
-    drop_and_wait(&transfer, offer);
-    assert!(thread.source.log().is_empty(), "nothing was asked for");
-
-    let request = ask(&transfer, offer);
-    transfer.foreign.wait(|| transfer.is_settled(offer));
-    assert!(!transfer.foreign.owes(offer), "the drop waited for it");
+    let source = transfer.begin_drop(offer, DROPEFFECT_MOVE);
+    let asked = Cell::new(Some(ask(&transfer, offer)));
+    let answered = Cell::new(None);
+    let waker = Waker::from(Arc::new(Turn(transfer.foreign.clone())));
+    transfer.foreign.wait(|| {
+        if let Some(mut request) = asked.take() {
+            match Pin::new(&mut request).poll(&mut Context::from_waker(&waker)) {
+                Poll::Ready(answer) => {
+                    answered.set(Some(answer));
+                    transfer.conclude_drop(offer, DropConclusion::Taken);
+                }
+                Poll::Pending => asked.set(Some(request)),
+            }
+        }
+        transfer.is_settled(offer)
+    });
+    assert_eq!(source.answer(DROPEFFECT_MOVE), DROPEFFECT_MOVE);
     // SAFETY: asks about a window by its handle, which may be gone.
     assert!(!unsafe { IsWindow(Some(window)) }.as_bool());
-    let answered = answer(request);
+    let answered = answered.take().expect("the drop waited for its target");
     assert!(is_text(&answered), "{answered:?}");
     assert_eq!(thread.source.log(), ["fetched"]);
 }
@@ -208,12 +229,12 @@ fn a_source_that_outlives_its_drag_is_told_when_the_drop_is_done() {
     });
     let transfer = OleTransfer::new();
     let offer = offered(&transfer, thread.proxy());
-    drop_and_wait(&transfer, offer);
+    assert_eq!(drop_outlived(&transfer, offer), DROPEFFECT_MOVE);
     assert_eq!(thread.source.log(), ["started"]);
     thread.let_go();
     let answered = answer(ask(&transfer, offer));
     assert!(is_text(&answered), "{answered:?}");
-    transfer.conclude_drop(offer);
+    transfer.conclude_drop(offer, DropConclusion::Taken);
     thread.source.run_until("released");
     assert_eq!(
         thread.source.log(),
@@ -226,18 +247,54 @@ fn a_source_that_outlives_its_drag_is_told_when_the_drop_is_done() {
     );
 }
 
-/// A source that does not serve past its drag is started no operation, and
-/// its object is let go of when the drop is concluded.
-fn a_source_that_ends_with_its_drag_starts_no_operation() {
+/// A source hears of a move only where the target has the data, by the drop's own answer
+/// or, where it serves on, by its operation's end: one told of a move deletes its own.
+/// Red-check: answer every drop with its effect, and a failed move is told as done.
+fn a_source_is_told_what_became_of_its_drop() {
+    use DropConclusion::{Failed, Taken};
     let _apartment = ComApartment::enter().expect("an apartment");
-    let mut thread = SourceThread::start(Conduct::default());
-    let transfer = OleTransfer::new();
-    let offer = offered(&transfer, thread.proxy());
-    drop_and_wait(&transfer, offer);
-    thread.let_go();
-    transfer.conclude_drop(offer);
-    thread.source.run_until("released");
-    assert_eq!(thread.source.log(), ["released"]);
+    let moved = "ended HRESULT(0x00000000) 2";
+    let aborted = "ended HRESULT(0x80004004) 0";
+    // Whether the source outlives its drag, how the target concludes before the drop
+    // returns and after it, the drop's answer, and how the source's operation ends.
+    for (outlives_drop, before, after, answer, ended) in [
+        (false, Some(Taken), None, DROPEFFECT_MOVE, None),
+        (false, Some(Failed), None, DROPEFFECT_NONE, None),
+        (false, None, Some(Taken), DROPEFFECT_NONE, None),
+        (true, Some(Taken), None, DROPEFFECT_MOVE, Some(moved)),
+        (true, Some(Failed), None, DROPEFFECT_NONE, Some(aborted)),
+        (true, None, Some(Taken), DROPEFFECT_MOVE, Some(moved)),
+        (true, None, Some(Failed), DROPEFFECT_MOVE, Some(aborted)),
+        (true, None, None, DROPEFFECT_MOVE, Some(aborted)),
+    ] {
+        let row = format!("outlives {outlives_drop}, {before:?} then {after:?}");
+        let mut thread = SourceThread::start(Conduct {
+            outlives_drop,
+            ..Conduct::default()
+        });
+        let transfer = OleTransfer::new();
+        let offer = offered(&transfer, thread.proxy());
+        let source = transfer.begin_drop(offer, DROPEFFECT_MOVE);
+        if outlives_drop {
+            thread.source.wait_for("started");
+            transfer.foreign.wait(|| transfer.is_settled(offer));
+        }
+        if let Some(conclusion) = before {
+            transfer.conclude_drop(offer, conclusion);
+        }
+        assert_eq!(source.answer(DROPEFFECT_MOVE), answer, "{row}");
+        if let Some(conclusion) = after {
+            transfer.conclude_drop(offer, conclusion);
+        }
+        drop(transfer);
+        thread.let_go();
+        thread.source.run_until("released");
+        let mut told = Vec::new();
+        told.extend(ended.map(|_| "started"));
+        told.extend(ended);
+        told.push("released");
+        assert_eq!(thread.source.log(), told, "{row}");
+    }
 }
 
 /// A source that refuses calls for now is asked again whether it outlives its
@@ -252,23 +309,29 @@ fn a_busy_source_is_asked_again_whether_it_outlives_its_drag() {
     });
     let transfer = OleTransfer::new();
     let offer = offered(&transfer, thread.proxy());
-    drop_and_wait(&transfer, offer);
+    assert_eq!(drop_outlived(&transfer, offer), DROPEFFECT_MOVE);
     assert_eq!(thread.source.log(), ["busy", "busy", "busy", "started"]);
-    transfer.conclude_drop(offer);
+    transfer.conclude_drop(offer, DropConclusion::Taken);
 }
 
-/// A drop its target concludes at once returns without the source's answer. A
-/// source that then says it would have served on starts no operation, and one
-/// that was starting it is told that it ended, with nothing read.
+/// A drop its target is done with at once returns without the source's answer. A
+/// source that then says it would have served on starts no operation, and one that was
+/// starting it hears of the drop as its operation ends.
 /// Red-check: start the operation whatever became of the drop, and the first
 /// source is told of a move it has already finished.
-fn an_operation_answered_after_the_drop_returned_moves_nothing() {
+fn an_operation_answered_after_the_drop_returned_ends_as_the_drop_did() {
     let _apartment = ComApartment::enter().expect("an apartment");
-    for (held_call, asked, told) in [
-        (OperationCall::Question, "asked", vec!["asked", "released"]),
+    let (asked, started) = (OperationCall::Question, OperationCall::Start);
+    for (held_call, conclusion, told) in [
+        (asked, DropConclusion::Taken, vec!["asked", "released"]),
         (
-            OperationCall::Start,
-            "started",
+            started,
+            DropConclusion::Taken,
+            vec!["started", "ended HRESULT(0x00000000) 2", "released"],
+        ),
+        (
+            started,
+            DropConclusion::Failed,
             vec!["started", "ended HRESULT(0x80004004) 0", "released"],
         ),
     ] {
@@ -280,8 +343,8 @@ fn an_operation_answered_after_the_drop_returned_moves_nothing() {
         let transfer = OleTransfer::new();
         let offer = offered(&transfer, thread.proxy());
         let source = transfer.begin_drop(offer, DROPEFFECT_MOVE);
-        transfer.conclude_drop(offer);
-        thread.source.wait_for(asked);
+        transfer.conclude_drop(offer, conclusion);
+        thread.source.wait_for(told[0]);
         assert!(transfer.is_settled(offer), "nobody reads it");
         drop(source);
         thread.let_go();
@@ -292,7 +355,7 @@ fn an_operation_answered_after_the_drop_returned_moves_nothing() {
 }
 
 /// Sources that never answer hold a bounded number of threads: a drop past them
-/// asks its source nothing, and waits for its data alone.
+/// asks its source nothing.
 fn sources_that_never_answer_hold_a_few_threads() {
     let _apartment = ComApartment::enter().expect("an apartment");
     let hung = SourceThread::start(Conduct {
@@ -314,10 +377,10 @@ fn sources_that_never_answer_hold_a_few_threads() {
         ..Conduct::default()
     });
     let offer = offered(&transfer, thread.proxy());
-    drop_and_wait(&transfer, offer);
+    let unasked = transfer.begin_drop(offer, DROPEFFECT_MOVE);
     assert_eq!(thread.source.log(), Vec::<String>::new(), "not asked");
     hung.source.release();
-    drop(waiting);
+    drop((waiting, unasked));
 }
 
 #[test]
@@ -339,24 +402,24 @@ fn a_drop_served_by_another_thread() {
                 a_concluded_drop_answers_the_read_it_no_longer_wants,
             ),
             (
-                "a_drop_waits_for_its_reads_and_answers_messages",
-                a_drop_waits_for_its_reads_and_answers_messages,
+                "a_drop_waits_for_its_target_and_answers_messages",
+                a_drop_waits_for_its_target_and_answers_messages,
             ),
             (
                 "a_source_that_outlives_its_drag_is_told_when_the_drop_is_done",
                 a_source_that_outlives_its_drag_is_told_when_the_drop_is_done,
             ),
             (
-                "a_source_that_ends_with_its_drag_starts_no_operation",
-                a_source_that_ends_with_its_drag_starts_no_operation,
+                "a_source_is_told_what_became_of_its_drop",
+                a_source_is_told_what_became_of_its_drop,
             ),
             (
                 "a_busy_source_is_asked_again_whether_it_outlives_its_drag",
                 a_busy_source_is_asked_again_whether_it_outlives_its_drag,
             ),
             (
-                "an_operation_answered_after_the_drop_returned_moves_nothing",
-                an_operation_answered_after_the_drop_returned_moves_nothing,
+                "an_operation_answered_after_the_drop_returned_ends_as_the_drop_did",
+                an_operation_answered_after_the_drop_returned_ends_as_the_drop_did,
             ),
             (
                 "sources_that_never_answer_hold_a_few_threads",
@@ -381,7 +444,7 @@ fn a_fetch_nobody_waits_for_is_cancelled() {
     let mut request = ask(&transfer, offer);
     thread.source.wait_for("fetched");
     assert_eq!(transfer.foreign.inside(), 1);
-    transfer.conclude_drop(offer);
+    transfer.conclude_drop(offer, DropConclusion::Taken);
     assert!(matches!(
         poll(&mut request),
         Poll::Ready(Err(TransferError::SourceGone))

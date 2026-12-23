@@ -6,20 +6,20 @@
 //! pinned here is the CLI's: the role it connects in, the file it writes, and how it ends.
 #![cfg(unix)]
 
-use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use flui_protocol::framing::Frame;
 use flui_protocol::input_recording::{Header, Row};
-use flui_protocol::version::PROTOCOL_VERSION;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-pub(crate) const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+use super::peer::{Peer, TOKEN};
+
+/// The methods the app of a recording serves.
+const SERVED: &[&str] = &["recording.start", "recording.stop"];
 
 const HEADER: &str =
     r#"{"flui_recording":6,"clock":"virtual","windows":[{"window":1,"scale_factor":2.0}]}"#;
@@ -35,76 +35,8 @@ fn row(recording: u64, row: &Value) -> String {
         .to_string()
 }
 
-/// One accepted conversation, past its hello.
-pub(crate) struct Peer {
-    lines: std::io::Lines<BufReader<UnixStream>>,
-    out: UnixStream,
-    /// The client's hello.
-    pub(crate) hello: String,
-}
-
-impl Peer {
-    pub(crate) fn accept(listener: &UnixListener) -> Self {
-        Self::serving(listener, &[])
-    }
-
-    /// A conversation whose app says that its agent serves `methods`.
-    pub(crate) fn serving(listener: &UnixListener, methods: &[&str]) -> Self {
-        let (stream, _) = listener.accept().expect("accept");
-        let out = stream.try_clone().expect("clone");
-        let mut lines = BufReader::new(stream).lines();
-        let hello = lines.next().expect("a hello").expect("a line");
-        assert!(hello.contains(TOKEN), "{hello}");
-        let mut peer = Self { lines, out, hello };
-        let hello = json!({ "hello": {
-            "protocol": PROTOCOL_VERSION,
-            "epoch": "0000001",
-            "run_tag": "1",
-            "capabilities": {
-                "paths": [], "pointers": [], "captures": [], "methods": methods,
-            },
-        } });
-        peer.send(&hello.to_string());
-        peer
-    }
-
-    fn send(&mut self, line: &str) {
-        writeln!(self.out, "{line}").expect("send");
-    }
-
-    /// Writes `frame` as the agent does: behind an answer that announced it, a payload.
-    pub(crate) fn send_frame(&mut self, frame: Frame) {
-        self.out
-            .write_all(&frame.into_runs().concat())
-            .expect("send");
-    }
-
-    /// The next request: its id and method.
-    pub(crate) fn request(&mut self) -> (Value, String, Value) {
-        let line = self.lines.next().expect("a request").expect("a line");
-        let request: Value = serde_json::from_str(&line).expect("json");
-        (
-            request["id"].clone(),
-            request["method"].as_str().expect("a method").to_owned(),
-            request["params"].clone(),
-        )
-    }
-
-    pub(crate) fn answer(&mut self, id: &Value, result: &Value) {
-        self.send(&json!({ "id": id, "result": result }).to_string());
-    }
-
-    /// Refuses request `id` with `message`, as the agent answers a request it cannot serve.
-    pub(crate) fn refuse(&mut self, id: &Value, message: &str) {
-        self.send(
-            &json!({ "id": id, "error": { "code": "busy", "message": message, "retry": "soon" } })
-                .to_string(),
-        );
-    }
-}
-
 /// A recording started as `flui record` asks for one: `recording.start` answered with number 7.
-fn started(peer: &mut Peer) -> Value {
+fn started(peer: &mut Peer<UnixStream>) -> Value {
     let (id, method, params) = peer.request();
     assert_eq!(method, "recording.start");
     let header: Value = serde_json::from_str(HEADER).expect("header");
@@ -116,7 +48,7 @@ fn started(peer: &mut Peer) -> Value {
 }
 
 /// `recording.stop` of recording 7, answered with `summary` after `rows`.
-fn stopped(peer: &mut Peer, rows: &[Value], summary: &Value) {
+fn stopped(peer: &mut Peer<UnixStream>, rows: &[Value], summary: &Value) {
     let (id, method, params) = peer.request();
     assert_eq!(method, "recording.stop");
     assert_eq!(params, json!({ "window": "w1", "recording": 7 }));
@@ -180,7 +112,7 @@ fn a_recording_the_app_ends_is_written_whole_and_counted() {
     let listener = UnixListener::bind(tmp.path().join("agent.sock")).unwrap();
     let child = flui_record(tmp.path(), &["out.jsonl", "--window", "w1", "--keep-text"]);
 
-    let mut peer = Peer::accept(&listener);
+    let mut peer = Peer::serving(&listener, SERVED);
     // An observer: it records beside a driver.
     assert!(
         peer.hello.contains(r#""role":"observer""#),
@@ -225,7 +157,7 @@ fn ctrl_c_stops_a_recording_after_the_rows_admitted_before_it() {
     let listener = UnixListener::bind(tmp.path().join("agent.sock")).unwrap();
     let child = flui_record(tmp.path(), &["out.jsonl"]);
 
-    let mut peer = Peer::accept(&listener);
+    let mut peer = Peer::serving(&listener, SERVED);
     assert_eq!(
         started(&mut peer),
         json!({ "layers": ["input"] }),
@@ -257,13 +189,49 @@ fn ctrl_c_stops_a_recording_after_the_rows_admitted_before_it() {
     assert!(!said.contains("the window closed"), "{said}");
 }
 
+/// However many rows the app admitted before the stop, each is in the file: the command waits for
+/// the stop's answer meanwhile and reads none itself.
+#[test]
+fn every_row_admitted_before_the_stop_is_written() {
+    const ROWS: u64 = 5_000;
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out.jsonl");
+    let listener = UnixListener::bind(tmp.path().join("agent.sock")).unwrap();
+    let child = flui_record(tmp.path(), &["out.jsonl"]);
+
+    let mut peer = Peer::serving(&listener, SERVED);
+    started(&mut peer);
+    peer.send(&row(7, &deadline(1)));
+    wait_for_lines(&out, 2);
+    // The Ctrl-C listener is up once the header is written; a signal before it would kill.
+    thread::sleep(Duration::from_millis(300));
+    let interrupted = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(interrupted.success());
+    let mut tail: Vec<Value> = (2..=ROWS).map(deadline).collect();
+    tail.push(json!({ "end": { "lost_rows": 0 } }));
+    stopped(
+        &mut peer,
+        &tail,
+        &json!({ "rows": ROWS, "lost_rows": 0, "complete": true }),
+    );
+
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let (_, written) = read(&out);
+    tail.insert(0, deadline(1));
+    assert_eq!(written, rows(&tail));
+}
+
 #[test]
 fn a_recording_cut_off_keeps_its_rows_and_fails() {
     let tmp = TempDir::new().unwrap();
     let listener = UnixListener::bind(tmp.path().join("agent.sock")).unwrap();
     let child = flui_record(tmp.path(), &["out.jsonl"]);
 
-    let mut peer = Peer::accept(&listener);
+    let mut peer = Peer::serving(&listener, SERVED);
     started(&mut peer);
     peer.send(&row(7, &deadline(1)));
     // The app goes.
@@ -274,7 +242,35 @@ fn a_recording_cut_off_keeps_its_rows_and_fails() {
     let (_, written) = read(&tmp.path().join("out.jsonl"));
     assert_eq!(written, rows(&[deadline(1)]));
     let said = stderr(&output);
-    assert!(said.contains("broke off after 1 rows"), "{said}");
+    assert!(
+        said.contains("broke off after 1 rows (gone: the app closed the connection);"),
+        "nothing was asked of an app that went: {said}"
+    );
+}
+
+/// A row the command cannot read ends the recording there and then: it is not learned at the stop,
+/// after everything recorded meanwhile.
+#[test]
+fn a_row_that_cannot_be_read_ends_the_recording() {
+    let tmp = TempDir::new().unwrap();
+    let listener = UnixListener::bind(tmp.path().join("agent.sock")).unwrap();
+    let child = flui_record(tmp.path(), &["out.jsonl"]);
+
+    let mut peer = Peer::serving(&listener, SERVED);
+    started(&mut peer);
+    peer.send(&row(7, &deadline(1)));
+    peer.send(&row(7, &json!({ "of_a_newer_app": {} })));
+    peer.send(&row(7, &deadline(2)));
+
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    let (_, written) = read(&tmp.path().join("out.jsonl"));
+    assert_eq!(written, rows(&[deadline(1)]), "no row after the hole");
+    let said = stderr(&output);
+    assert!(
+        said.contains("broke off after 1 rows") && said.contains("not one of the protocol's"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -292,7 +288,7 @@ fn a_recording_the_app_refuses_says_why_and_leaves_an_earlier_one_as_it_was() {
         &["new.jsonl", "--native", "fresh"],
     ] {
         let child = flui_record(tmp.path(), args);
-        let mut peer = Peer::accept(&listener);
+        let mut peer = Peer::serving(&listener, SERVED);
         let (id, method, _) = peer.request();
         assert_eq!(method, "recording.start");
         peer.refuse(&id, "this runtime holds 8 recordings");
@@ -325,7 +321,7 @@ fn a_recording_with_nowhere_to_go_leaves_the_native_one_as_it_was() {
     std::fs::write(&index, "an earlier recording").unwrap();
     let listener = UnixListener::bind(tmp.path().join("agent.sock")).unwrap();
     let child = flui_record(tmp.path(), &["missing/out.jsonl", "--native", "native"]);
-    let mut peer = Peer::accept(&listener);
+    let mut peer = Peer::serving(&listener, SERVED);
     started(&mut peer);
 
     let output = child.wait_with_output().unwrap();
@@ -350,7 +346,7 @@ fn a_native_layer_with_nowhere_to_go_names_the_write_that_failed() {
     std::fs::write(tmp.path().join("taken"), "a file").unwrap();
     let listener = UnixListener::bind(tmp.path().join("agent.sock")).unwrap();
     let child = flui_record(tmp.path(), &["out.jsonl", "--native", "taken"]);
-    let mut peer = Peer::accept(&listener);
+    let mut peer = Peer::serving(&listener, SERVED);
     started(&mut peer);
     let (header, _) = native_header("app");
     peer.send(&native(7, 0, &header));
@@ -392,7 +388,7 @@ fn a_native_recording_writes_each_stream_with_the_devices_its_rows_read() {
     let listener = UnixListener::bind(tmp.path().join("agent.sock")).expect("the agent socket");
     let child = flui_record(tmp.path(), &["out.jsonl", "--native", "native"]);
 
-    let mut peer = Peer::accept(&listener);
+    let mut peer = Peer::serving(&listener, SERVED);
     assert_eq!(started(&mut peer), json!({ "layers": ["input", "native"] }));
     let registry = json!({ "flui_native_recording": 4, "backend": "x11" });
     let add = json!({ "row": "add_device", "device": 1, "kind": "mouse", "time_ns": 51 });
@@ -471,7 +467,7 @@ fn native_session(send: impl FnOnce(&mut dyn FnMut(&Value))) -> (TempDir, Value,
     let tmp = TempDir::new().expect("a temporary directory");
     let listener = UnixListener::bind(tmp.path().join("agent.sock")).expect("the agent socket");
     let child = flui_record(tmp.path(), &["out.jsonl", "--native", "native"]);
-    let mut peer = Peer::accept(&listener);
+    let mut peer = Peer::serving(&listener, SERVED);
     started(&mut peer);
     send(&mut |line| peer.send(&native(7, 0, line)));
     peer.send(&row(7, &json!({ "end": { "lost_rows": 0 } })));

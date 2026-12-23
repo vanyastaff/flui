@@ -218,7 +218,8 @@ pub use window::frame::{
 };
 pub use window::frame_request::{FramePresented, FrameRequest};
 pub use window::geometry::{
-    InvalidGeometry, MAX_SURFACE_EXTENT, WindowExtent, WindowGeometry, WindowPosition,
+    InvalidGeometry, MAX_SURFACE_EXTENT, NormalGeometry, WindowExtent, WindowGeometry,
+    WindowPosition,
 };
 pub use window::handler::{CloseDecision, FrameOutcome, SurfaceChange, WindowHandler};
 pub use window::icon::{IconImage, IconImageError, WindowIcon, WindowIconError};
@@ -242,3 +243,4 @@ pub use window::surface_target::{
     DisplayConnection, DxgiFrameStatistics, DxgiShown, DxgiStatistics, FramePacing,
     RedrawRequester, SurfaceTarget, SwapChainStatistics,
 };
+pub use window::swap_chain::{NewSwapChain, RoomSignal};

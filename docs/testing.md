@@ -304,11 +304,12 @@ A case of `optional` that meets a compositor without its subject says in its
 output what it skipped and what it checked instead, and both Wayland runs
 show each case's output at their end. `FLUI_REQUIRE_COMPOSITOR`, a variable
 of the test suite and not of a crate's consumer, is a comma-separated list of
-the subjects the compositor must offer (`foreign-toplevel`, `fractional-scale`, `seat`,
-`two-outputs`, `xdg-activation`, `xdg-decoration`, `xdg-foreign`, the names
+the subjects the compositor must offer (`foreign-toplevel`, `fractional-scale`, `maximize`, `seat`,
+`toplevel-icon`, `two-outputs`, `xdg-activation`, `xdg-decoration`, `xdg-foreign`, the names
 `Optional::ALL` in `tests/wayland_window.rs` holds): a case that finds a
 listed one missing fails, and a name of no subject fails every case of the
-module. The `test` job's sway step lists the six a sway offers, the nightly jobs what each of theirs does, and a
+module. The `test` job's Weston step lists `maximize` and its sway step the six a sway offers, the nightly
+jobs list what each of theirs does, and a
 Weston run with two outputs lists `two-outputs`. What no CI compositor runs
 is in [gaps](gaps.md#native-linux-host-wayland-and-x11).
 
@@ -384,6 +385,15 @@ Probes, which drive the real desktop on purpose, stay on the user's desktop and 
 
 What a form of them that runs unattended would be is in
 [gaps](gaps.md#desktop-probes-drive-the-desktop-the-user-works-on).
+
+### The AppKit cases that need the front
+
+On macOS, `appkit_window`'s `an_activation_from_behind_asks_for_attention_and_takes_no_keyboard`
+needs a second regular application to take the front from the run's: the binary started again as
+one, on macOS 14 or later. Where none can, the case prints `CANNOT_VERIFY` and returns, which
+nextest reports as a pass; `FLUI_REQUIRE_APPKIT_FRONT=1` makes it fail instead, and the nightly
+macOS runner runs it so ("AppKit cases that need the front" in `nightly-platforms.yml`). Every
+`appkit_window` case orders windows on the desktop the person works on.
 
 ### What the `test` job runs
 

@@ -32,6 +32,7 @@ use flui_sdk::painting::paint::{Paint, Path};
 use flui_sdk::painting::styling::{BorderSide, BorderStyle};
 use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::semantics::{SemanticsRole, Toggled};
+use flui_sdk::view::handler::value_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
@@ -233,11 +234,12 @@ impl Checkbox {
     /// `Some(false) -> Some(true) -> (tristate: None, else: Some(false))
     /// -> Some(false) -> ...`.
     #[must_use]
+    #[track_caller]
     pub fn on_changed<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>, Option<bool>) -> R + 'static,
     ) -> Self {
-        self.on_changed = Some(crate::event_callback::value_callback(callback));
+        self.on_changed = Some(value_callback(callback));
         self
     }
 

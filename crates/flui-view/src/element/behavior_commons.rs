@@ -39,7 +39,7 @@ use super::{
 };
 use crate::{
     owner::{LifecycleHook, RecoveredAt, RecoveredPanic},
-    view::{BoxedView, FrameworkError, IntoView},
+    view::{BoxedView, FrameworkError, IntoView, NoErrorViewAbove, recovery_view_for},
 };
 
 // ============================================================================
@@ -65,7 +65,7 @@ where
 }
 
 fn should_build_traced(state: &CoreState, behavior_name: &'static str) -> bool {
-    if state.dirty.get() && state.lifecycle.can_build() {
+    if state.is_dirty() && state.lifecycle.can_build() {
         tracing::debug!("{}::perform_build starting", behavior_name);
         true
     } else {
@@ -79,11 +79,11 @@ fn should_build_traced(state: &CoreState, behavior_name: &'static str) -> bool {
 /// data alone.
 ///
 /// Two callers, one invariant ("every direct render child of a sparse
-/// sliver host carries its logical index"): `RenderBehavior::on_mount`
-/// stamps at adoption for freshly-mounted render objects, however deep
-/// below the sparse child they sit; `SparseChildren::ensure` stamps the
-/// first render descendants of a subtree that arrived by GlobalKey
-/// relocation, which never re-mounts.
+/// sliver host carries its logical index"): `render_custody::create`
+/// stamps a render object as it attaches, however deep below the sparse
+/// child it sits; `SparseChildren::ensure` stamps the first render
+/// descendants of a subtree that arrived by GlobalKey relocation, whose
+/// render objects exist already.
 ///
 /// A node that already carries `SliverMultiBoxAdaptorParentData` — a
 /// relocated child that was laid out under its previous host — has only its
@@ -221,6 +221,18 @@ fn recover_build(
     let payload = caught
         .into_payload()
         .expect("BUG: a build that returned no view holds its panic");
+    // Below an error view there is no other to stand in: the failure takes the
+    // whole substitute out of the tree, in the seam this panic goes on to.
+    let place = match (building, owner.build_view) {
+        (Some(element), Some(build_view)) => NoErrorViewAbove::over(build_view.tree, element),
+        _ => Some(NoErrorViewAbove::without_a_tree()),
+    };
+    let Some(place) = place else {
+        if let Some(element) = building {
+            owner.reactive.end_element_build(element, false);
+        }
+        std::panic::resume_unwind(payload);
+    };
     {
         // Classification borrows the original; retire it before recovery
         // invokes user factories or diagnostics. Opaque aggregate drop glue
@@ -239,10 +251,7 @@ fn recover_build(
                      (no element id to record)"
                 );
             });
-            return crate::view::ErrorView::build_error_view(
-                &error,
-                owner.capabilities.error_view_builder,
-            );
+            return recovery_view_for(&error, owner.capabilities.error_view_builder, place);
         };
         let panic = RecoveredPanic::from_payload(
             RecoveredAt::Element {
@@ -259,10 +268,8 @@ fn recover_build(
         owner.reactive.end_element_build(element, false);
         // A recovery factory failure retains its existing authority. No
         // successful recovery record is published until it returns a view.
-        let error_view = crate::view::ErrorView::build_error_view(
-            &panic.error,
-            owner.capabilities.error_view_builder,
-        );
+        let error_view =
+            recovery_view_for(&panic.error, owner.capabilities.error_view_builder, place);
         if let Some(flag) = owner.build_recovered {
             flag.set(true);
         }
@@ -337,7 +344,7 @@ where
 
 /// Clears the dirty flag once a build half is complete, and traces it.
 fn finish_child_views(state: &CoreState, behavior_name: &'static str) {
-    state.dirty.set(false);
+    state.clear_dirty();
     tracing::debug!("{}::build_into_views completed", behavior_name);
 }
 

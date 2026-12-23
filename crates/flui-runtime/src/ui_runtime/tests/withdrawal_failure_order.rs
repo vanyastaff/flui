@@ -12,8 +12,8 @@ use flui_interaction::drag::{DragPoint, DragView, DropReceiver, DropReceiverSlot
 use flui_interaction::pointer::{HitMetadata, HitTestEntry, HitTestResult};
 use flui_platform::DragDropEvent;
 use flui_platform::transfer::data::{
-    DataTransferOffer, DragTransport, DropFeedback, RepresentationIndex, TransferActions,
-    TransferError, TransferFormat, TransferLimits, TransferRequest,
+    DataTransferOffer, DragTransport, DropConclusion, DropFeedback, RepresentationIndex,
+    TransferActions, TransferError, TransferFormat, TransferLimits, TransferRequest,
 };
 
 use super::tracing_probes::with_subscriber;
@@ -36,7 +36,7 @@ impl DragTransport for FeedbackFailsWhenArmed {
         assert!(!self.0.swap(false, Ordering::SeqCst), "withdrawal failure");
     }
 
-    fn conclude_drop(&self, _id: DataTransferId) {}
+    fn conclude_drop(&self, _id: DataTransferId, _conclusion: DropConclusion) {}
 }
 
 struct AcceptsCopy;

@@ -33,9 +33,9 @@ use flui_interaction::{
 use flui_platform::input::pointer::PressId;
 use flui_platform::input::pointer::{PenTool, PointerSource};
 use flui_platform::transfer::data::{
-    DataTransferOffer, DragTransport, DropFeedback, Mime, RepresentationIndex, TransferActions,
-    TransferCompleter, TransferError, TransferFormat, TransferLimits, TransferPayload,
-    TransferRequest,
+    DataTransferOffer, DragTransport, DropConclusion, DropFeedback, Mime, RepresentationIndex,
+    TransferActions, TransferCompleter, TransferError, TransferFormat, TransferLimits,
+    TransferPayload, TransferRequest,
 };
 use flui_platform::transfer::drag::{
     DragRequestError, OsDragEnd, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
@@ -81,6 +81,8 @@ fn logged(log: &Log) -> Vec<String> {
 struct RecordingSource {
     feedback: RefCell<Vec<(DataTransferId, DropFeedback)>>,
     concluded: RefCell<Vec<DataTransferId>>,
+    /// What became of each concluded drop.
+    conclusions: RefCell<Vec<DropConclusion>>,
     /// Concluding a drop panics, as a failing backend would.
     fail_conclude: std::sync::atomic::AtomicBool,
     /// The next drop feedback panics after it is recorded, as a failing backend would.
@@ -112,8 +114,9 @@ impl DragTransport for RecordingSource {
         );
     }
 
-    fn conclude_drop(&self, id: DataTransferId) {
+    fn conclude_drop(&self, id: DataTransferId, conclusion: DropConclusion) {
         self.concluded.borrow_mut().push(id);
+        self.conclusions.borrow_mut().push(conclusion);
         assert!(
             !self.fail_conclude.load(std::sync::atomic::Ordering::SeqCst),
             "conclude failure"
@@ -948,7 +951,11 @@ fn a_refused_os_drag_still_drops_in_its_window() {
             Rc::clone(&w),
             AllowedActions::new(COPY, COPY),
             None,
-            vec![DragItem::new().with_text("payload")],
+            vec![
+                DragItem::new()
+                    .with_value("payload".to_owned())
+                    .with_text("payload"),
+            ],
         );
         assert_eq!(moved(&session, 150.0), MoveOutcome::Escalating);
         let mut pending = f.owner.take_pending_os_drags();
@@ -1202,6 +1209,704 @@ fn a_drop_is_concluded_once_its_requests_resolve() {
     });
 }
 
+/// How one request of a [`Taker`] ends.
+#[derive(Clone, Copy, Debug)]
+enum Ends {
+    Served,
+    Refused,
+    /// The payload is past the limit the target asked under.
+    TooLarge,
+    /// The target lets go of the request.
+    Dropped,
+}
+
+/// Accepts a copy, asking for the text a number of times on entry and as it takes
+/// the drop.
+struct Taker {
+    on_entry: usize,
+    at_drop: usize,
+    panics: bool,
+    lacks_format: bool,
+    /// What the target fails with as the drag leaves it, once.
+    leaves: Cell<Option<&'static str>>,
+    fetches: RefCell<Vec<DragFetch>>,
+}
+
+impl Taker {
+    fn ask(&self, drag: &DragView<'_>, times: usize) {
+        let limits = TransferLimits::default().with_max_bytes(5);
+        for _ in 0..times {
+            let fetch = drag.request(&TransferFormat::Text, limits);
+            self.fetches
+                .borrow_mut()
+                .push(fetch.expect("the drag offers text"));
+        }
+    }
+
+    /// End the oldest requests as `ends` says, in the order they were made.
+    fn end(&self, source: &RecordingSource, ends: &[Ends]) {
+        for end in ends {
+            let fetch = self.fetches.borrow_mut().remove(0);
+            let (_, _, completer) = source.requests.borrow_mut().remove(0);
+            completer.complete(match end {
+                Ends::Refused => Err(TransferError::SourceGone),
+                Ends::TooLarge => Ok(TransferPayload::Text("too long".into())),
+                Ends::Served | Ends::Dropped => Ok(TransferPayload::Text("hello".into())),
+            });
+            if !matches!(end, Ends::Dropped) {
+                let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+                let polled = std::pin::pin!(fetch).as_mut().poll(&mut context);
+                assert!(polled.is_ready());
+            }
+        }
+    }
+}
+
+impl DropReceiver for Taker {
+    fn drag_entered(&self, drag: &DragView<'_>, _: DragPoint) -> DropFeedback {
+        self.ask(drag, self.on_entry);
+        DropFeedback { accept: Some(COPY) }
+    }
+    fn drag_moved(&self, _: &DragView<'_>, _: DragPoint) -> DropFeedback {
+        DropFeedback { accept: Some(COPY) }
+    }
+    fn drag_left(&self, _: &DragView<'_>) {
+        if let Some(failure) = self.leaves.take() {
+            panic!("{failure}");
+        }
+    }
+    fn dropped(&self, drag: &DragView<'_>, _: DragPoint, _: TransferActions) {
+        if self.lacks_format {
+            let absent = drag.request(&TransferFormat::Html, TransferLimits::default());
+            assert!(absent.is_none(), "the drag offers text alone");
+        }
+        self.ask(drag, self.at_drop);
+        assert!(!self.panics, "the target fails taking the drop");
+    }
+}
+
+/// The source hears that a drop was taken only where its target has the data: a source of a move
+/// deletes its original on that word. Whatever the target asked for as it took the drop counts, and
+/// so do the requests of its hover still outstanding then; one that asked and was given nothing has
+/// nothing. A drop whose target failed, or that no target took, did nothing.
+fn a_drop_is_taken_with_all_its_target_asked_for() {
+    use DropConclusion::{Failed, Taken};
+    use Ends::{Dropped, Refused, Served, TooLarge};
+
+    struct Row {
+        what: &'static str,
+        /// The requests made on entry that end before the drop, then the others.
+        on_entry: [&'static [Ends]; 2],
+        at_drop: &'static [Ends],
+        /// The action the OS resolved; the target accepts a copy.
+        action: TransferActions,
+        panics: bool,
+        /// The target asks for a format the drag does not carry before the others.
+        lacks_format: bool,
+        conclusion: DropConclusion,
+    }
+    let row = |what, on_entry, at_drop, conclusion| Row {
+        what,
+        on_entry,
+        at_drop,
+        action: COPY,
+        panics: false,
+        lacks_format: false,
+        conclusion,
+    };
+    let rows = [
+        row("asks for nothing", [&[], &[]], &[], Taken),
+        row("served", [&[], &[]], &[Served, Served], Taken),
+        row("one refused", [&[], &[]], &[Refused, Served], Failed),
+        row("over its limit", [&[], &[]], &[TooLarge], Failed),
+        row("lets go of it", [&[], &[]], &[Dropped], Failed),
+        row("served from the hover", [&[], &[Served]], &[], Taken),
+        row("refused from the hover", [&[], &[Refused]], &[], Failed),
+        row(
+            "was refused while it hovered",
+            [&[Refused], &[]],
+            &[],
+            Failed,
+        ),
+        row("let go while it hovered", [&[Dropped], &[]], &[], Failed),
+        row(
+            "lets go of the second of two asked for on the hover",
+            [&[Served], &[Dropped]],
+            &[],
+            Failed,
+        ),
+        row(
+            "let go of the second while it hovered",
+            [&[Served, Dropped], &[]],
+            &[],
+            Taken,
+        ),
+        row("lets go of the hover's", [&[], &[Dropped]], &[], Failed),
+        row(
+            "counts on the hover's too",
+            [&[], &[Refused]],
+            &[Served],
+            Failed,
+        ),
+        row("asks again", [&[Refused], &[Dropped]], &[Served], Taken),
+        Row {
+            lacks_format: true,
+            ..row("asks for what the drag lacks", [&[], &[]], &[], Failed)
+        },
+        Row {
+            lacks_format: true,
+            ..row("finds another format", [&[], &[]], &[Served], Taken)
+        },
+        Row {
+            panics: true,
+            ..row("fails", [&[], &[]], &[Served], Failed)
+        },
+        Row {
+            action: MOVE,
+            ..row("nobody accepts the action", [&[], &[]], &[], Failed)
+        },
+    ];
+    for row in rows {
+        in_lane(|f| {
+            let [before, outstanding] = row.on_entry;
+            let target = Rc::new(Taker {
+                on_entry: before.len() + outstanding.len(),
+                at_drop: row.at_drop.len(),
+                panics: row.panics,
+                lacks_format: row.lacks_format,
+                leaves: Cell::new(None),
+                fetches: RefCell::default(),
+            });
+            let slot = Rc::new(DropReceiverSlot(target.clone()));
+            let registered = f.dispatch.register_local_payload(slot);
+            let registered = registered.expect("active lane");
+            f.probe.spots.borrow_mut().push((0.0, 100.0, registered));
+            let offer = f.text_offer();
+            let id = offer.id();
+            let position = Some(Point::new(5.0, 5.0));
+            f.deliver(
+                f.presentation,
+                DragDropEvent::Entered {
+                    offer,
+                    allowed: COPY | MOVE,
+                    position,
+                },
+            );
+            target.end(&f.source, before);
+            let action = row.action;
+            let told = catch_unwind(AssertUnwindSafe(|| {
+                f.deliver(
+                    f.presentation,
+                    DragDropEvent::Dropped {
+                        id,
+                        action,
+                        position,
+                    },
+                );
+            }));
+            assert_eq!(told.is_err(), row.panics, "{}", row.what);
+            target.end(&f.source, outstanding);
+            target.end(&f.source, row.at_drop);
+            f.owner.tick(EventTime::from_nanos(1));
+            assert_eq!(
+                *f.source.concluded.borrow(),
+                [id],
+                "{}: concluded once",
+                row.what
+            );
+            assert_eq!(
+                *f.source.conclusions.borrow(),
+                [row.conclusion],
+                "{}",
+                row.what
+            );
+        });
+    }
+}
+
+/// Accepts a move, looks at it as `enter` says while it hovers, and takes it as `take` says.
+struct Takes {
+    enter: fn(&DragView<'_>) -> Option<DragFetch>,
+    take: fn(&DragView<'_>),
+    /// What `enter` asked for and kept.
+    held: RefCell<Option<DragFetch>>,
+}
+
+impl DropReceiver for Takes {
+    fn drag_entered(&self, drag: &DragView<'_>, _: DragPoint) -> DropFeedback {
+        *self.held.borrow_mut() = (self.enter)(drag);
+        DropFeedback { accept: Some(MOVE) }
+    }
+    fn drag_moved(&self, _: &DragView<'_>, _: DragPoint) -> DropFeedback {
+        DropFeedback { accept: Some(MOVE) }
+    }
+    fn drag_left(&self, _: &DragView<'_>) {}
+    fn dropped(&self, drag: &DragView<'_>, _: DragPoint, _: TransferActions) {
+        (self.take)(drag);
+    }
+}
+
+/// Ask for `format` in no more than `max_bytes`, and let the answer go unread.
+fn ask(drag: &DragView<'_>, format: &TransferFormat, max_bytes: u64) {
+    drop(drag.request(format, TransferLimits::default().with_max_bytes(max_bytes)));
+}
+
+/// A move inside its own application takes the item away only where the target has it, whichever
+/// way it was dropped: released over the target, pasted into it, or through an OS session. The
+/// data is there as the target asks, so the source hears at once.
+fn a_drag_of_the_runtime_ends_as_its_target_took_the_data() {
+    use DropConclusion::{Failed, Taken};
+
+    type Row = (&'static str, fn(&DragView<'_>), DropConclusion);
+    type HoverRow = (
+        &'static str,
+        fn(&DragView<'_>) -> Option<DragFetch>,
+        DropConclusion,
+    );
+    // What the target saw of the drag while it hovered, before a drop that brought it nothing.
+    let hovers: [HoverRow; 5] = [
+        (
+            "looked at the value",
+            |drag| {
+                assert!(drag.value::<String>().is_some());
+                assert_eq!(drag.values::<String>().count(), 1);
+                None
+            },
+            Failed,
+        ),
+        (
+            "asked for the text and let it go",
+            |drag| {
+                ask(drag, &TransferFormat::Text, 5);
+                None
+            },
+            Failed,
+        ),
+        (
+            "holds the text",
+            |drag| drag.request(&TransferFormat::Text, TransferLimits::default()),
+            Taken,
+        ),
+        (
+            "holds the text past its limit",
+            |drag| {
+                let limits = TransferLimits::default().with_max_bytes(4);
+                drag.request(&TransferFormat::Text, limits)
+            },
+            Failed,
+        ),
+        (
+            "read the text",
+            |drag| {
+                let limits = TransferLimits::default();
+                let fetch = drag.request(&TransferFormat::Text, limits)?;
+                let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(std::pin::pin!(fetch).as_mut().poll(&mut context).is_ready());
+                None
+            },
+            Taken,
+        ),
+    ];
+    let takes: [Row; 10] = [
+        ("asks for nothing", |_| {}, Taken),
+        (
+            "takes the value",
+            |drag| assert!(drag.value::<String>().is_some()),
+            Taken,
+        ),
+        (
+            "is given the text",
+            |drag| ask(drag, &TransferFormat::Text, 5),
+            Taken,
+        ),
+        (
+            "asks for less than the text",
+            |drag| ask(drag, &TransferFormat::Text, 4),
+            Failed,
+        ),
+        (
+            "asks for what the drag lacks",
+            |drag| ask(drag, &TransferFormat::Html, 5),
+            Failed,
+        ),
+        (
+            "looks for a value the drag lacks",
+            |drag| assert!(drag.value::<u8>().is_none()),
+            Failed,
+        ),
+        (
+            "looks for values the drag lacks",
+            |drag| assert_eq!(drag.values::<u8>().count(), 0),
+            Failed,
+        ),
+        (
+            "finds another value than it looked for",
+            |drag| {
+                assert!(drag.value::<u8>().is_none());
+                assert!(drag.value::<String>().is_some());
+            },
+            Taken,
+        ),
+        (
+            "takes one value of several",
+            |drag| assert_eq!(drag.values::<String>().count(), 1),
+            Taken,
+        ),
+        (
+            "takes the value where the drag lacks a format",
+            |drag| {
+                ask(drag, &TransferFormat::Html, 5);
+                assert!(drag.value::<String>().is_some());
+            },
+            Taken,
+        ),
+    ];
+    let items = || {
+        vec![
+            DragItem::new()
+                .with_value("payload".to_owned())
+                .with_text("hello"),
+        ]
+    };
+    let nothing: fn(&DragView<'_>) -> Option<DragFetch> = |_| None;
+    let takes = takes.map(|(what, take, conclusion)| (what, nothing, take, conclusion));
+    let lacks: fn(&DragView<'_>) = |drag| ask(drag, &TransferFormat::Html, 5);
+    let hovers = hovers.map(|(what, enter, conclusion)| (what, enter, lacks, conclusion));
+    for (what, enter, take, conclusion) in takes.into_iter().chain(hovers) {
+        let outcome = match conclusion {
+            Taken => DragOutcome::Dropped { action: MOVE },
+            Failed => DragOutcome::Cancelled,
+        };
+        let register = |f: &Fixture| {
+            let slot = Rc::new(DropReceiverSlot(Rc::new(Takes {
+                enter,
+                take,
+                held: RefCell::default(),
+            })));
+            let target = f.dispatch.register_local_payload(slot);
+            let target = target.expect("active lane");
+            f.probe
+                .spots
+                .borrow_mut()
+                .push((0.0, 100.0, target.clone()));
+            target
+        };
+
+        in_lane(|f| {
+            register(f);
+            let session = f.start_with(desktop(), AllowedActions::within(MOVE), None, items());
+            assert_eq!(moved(&session, 10.0), MoveOutcome::Tracking(Some(MOVE)));
+            assert_eq!(
+                session.pointer_released(at(10.0), None),
+                Ok(Some(outcome)),
+                "released: {what}"
+            );
+        });
+
+        in_lane(|f| {
+            let target = register(f);
+            let w = desktop();
+            let tracker = flui_interaction::pointer::MouseTracker::new();
+            let drag_and_drop = flui_interaction::drag::DragAndDrop::new(
+                f.handle.clone(),
+                f.presentation,
+                Rc::downgrade(&w),
+                &tracker,
+            );
+            let start = drag_and_drop.drag(items(), AllowedActions::within(MOVE));
+            let cut = drag_and_drop.hold(start, MOVE).expect("a cut is held");
+            let point = DragPoint {
+                global: at(10.0),
+                local: at(10.0),
+                time: None,
+            };
+            let _ = drag_and_drop.paste(target, point);
+            assert_eq!(cut.outcome(), Some(outcome), "pasted: {what}");
+        });
+
+        in_lane(|f| {
+            register(f);
+            let sibling = presentation(2);
+            f.owner.attach_presentation(
+                sibling,
+                WindowId::try_from_raw(2).expect("a nonzero window id"),
+                f.hit.clone(),
+            );
+            let session = f.start_with(desktop(), AllowedActions::within(MOVE), None, items());
+            assert_eq!(moved(&session, 150.0), MoveOutcome::Escalating);
+            // The OS holds the session while the parts of its request live.
+            let session_at_os = enter_one(f);
+            let offer = f.offer_for(&session_at_os);
+            let id = offer.id();
+            let position = Some(Point::new(5.0, 5.0));
+            for event in [
+                DragDropEvent::Entered {
+                    offer,
+                    allowed: MOVE,
+                    position,
+                },
+                DragDropEvent::Dropped {
+                    id,
+                    action: MOVE,
+                    position,
+                },
+            ] {
+                f.deliver(sibling, event);
+            }
+            assert_eq!(
+                *f.source.conclusions.borrow(),
+                [conclusion],
+                "through the OS: {what}"
+            );
+        });
+    }
+}
+
+/// Two receivers lie under the drop, and the outer one asked for the data as the drag entered it.
+/// The inner one takes the drop, so what became of the outer's request, or of the outer itself, is
+/// not held against it.
+fn a_drop_is_judged_by_the_receiver_that_took_it() {
+    for (what, leaves, ends) in [
+        ("the outer's is refused", None, Ends::Refused),
+        ("the outer lets go", None, Ends::Dropped),
+        (
+            "the outer fails to leave",
+            Some("leave failure"),
+            Ends::Served,
+        ),
+    ] {
+        in_lane(|f| {
+            let taker = |on_entry| {
+                Rc::new(Taker {
+                    on_entry,
+                    at_drop: 0,
+                    panics: false,
+                    lacks_format: false,
+                    leaves: Cell::new(None),
+                    fetches: RefCell::default(),
+                })
+            };
+            let (inner, outer) = (taker(0), taker(1));
+            outer.leaves.set(leaves);
+            for receiver in [inner, outer.clone()] {
+                let slot = Rc::new(DropReceiverSlot(receiver));
+                let target = f.dispatch.register_local_payload(slot);
+                let target = target.expect("active lane");
+                f.probe.spots.borrow_mut().push((0.0, 100.0, target));
+            }
+            let offer = f.text_offer();
+            let id = offer.id();
+            let position = Some(Point::new(5.0, 5.0));
+            f.deliver(
+                f.presentation,
+                DragDropEvent::Entered {
+                    offer,
+                    allowed: COPY,
+                    position,
+                },
+            );
+            let dropped = catch_unwind(AssertUnwindSafe(|| {
+                f.deliver(
+                    f.presentation,
+                    DragDropEvent::Dropped {
+                        id,
+                        action: COPY,
+                        position,
+                    },
+                );
+            }));
+            assert_eq!(dropped.is_err(), leaves.is_some(), "{what}");
+            outer.end(&f.source, &[ends]);
+            f.owner.tick(EventTime::from_nanos(1));
+            assert_eq!(
+                *f.source.conclusions.borrow(),
+                [DropConclusion::Taken],
+                "{what}"
+            );
+        });
+    }
+}
+
+/// A receiver takes over the ticket of one that asked for the data as the drag entered it, and takes
+/// the drop. How that request ended before the drop says nothing of the new one, and neither does
+/// its data. One still unanswered at the drop may be what the new one waits for too, so where it ends
+/// without its data the drop is done only if the new one was given something of its own.
+fn a_receiver_is_told_apart_from_the_one_it_replaced() {
+    use DropConclusion::{Failed, Taken};
+
+    let rows = [
+        // How the first one's request ends, whether before the drop, what the new one asks for as it
+        // takes the drop (a format the drag lacks, the text) and how the drop ended.
+        (Ends::Served, true, false, 0, Taken),
+        (Ends::Refused, true, false, 0, Taken),
+        (Ends::Dropped, true, false, 0, Taken),
+        (Ends::Served, true, true, 0, Failed),
+        (Ends::Served, false, false, 0, Taken),
+        (Ends::Refused, false, false, 0, Failed),
+        (Ends::Dropped, false, false, 0, Failed),
+        (Ends::Served, false, true, 0, Failed),
+        (Ends::Refused, false, false, 1, Taken),
+        (Ends::Dropped, false, false, 1, Taken),
+    ];
+    for (ends, ends_before_the_drop, lacks_format, at_drop, conclusion) in rows {
+        // The hover leaves the window and comes back between the two receivers, or stays.
+        for comes_back in [false, true] {
+            in_lane(|f| {
+                let taker = |on_entry, at_drop, lacks_format| {
+                    Rc::new(Taker {
+                        on_entry,
+                        at_drop,
+                        panics: false,
+                        lacks_format,
+                        leaves: Cell::new(None),
+                        fetches: RefCell::default(),
+                    })
+                };
+                let first = taker(1, 0, false);
+                let second = taker(0, at_drop, lacks_format);
+                let slot = Rc::new(DropReceiverSlot(first.clone()));
+                let target = f.dispatch.register_local_payload(slot);
+                let target = target.expect("active lane");
+                f.probe
+                    .spots
+                    .borrow_mut()
+                    .push((0.0, 100.0, target.clone()));
+                let offer = f.text_offer();
+                let id = offer.id();
+                let at = Point::new(5.0, 5.0);
+                let enters = |offer: &DataTransferOffer| DragDropEvent::Entered {
+                    offer: offer.clone(),
+                    allowed: COPY,
+                    position: Some(at),
+                };
+                f.deliver(f.presentation, enters(&offer));
+                if ends_before_the_drop && !comes_back {
+                    first.end(&f.source, &[ends]);
+                }
+                if comes_back {
+                    f.deliver(f.presentation, DragDropEvent::Exited { id });
+                }
+                f.dispatch
+                    .replace_local_payload(target, Rc::new(DropReceiverSlot(second.clone())))
+                    .expect("active lane");
+                if comes_back {
+                    f.deliver(f.presentation, enters(&offer));
+                    // Unanswered as the drag came back: an offer that no window hovers and that
+                    // nobody asks anything of is forgotten.
+                    if ends_before_the_drop {
+                        first.end(&f.source, &[ends]);
+                    }
+                }
+                for event in [
+                    DragDropEvent::Moved {
+                        id,
+                        allowed: COPY,
+                        position: at,
+                    },
+                    DragDropEvent::Dropped {
+                        id,
+                        action: COPY,
+                        position: Some(at),
+                    },
+                ] {
+                    f.deliver(f.presentation, event);
+                }
+                if !ends_before_the_drop {
+                    first.end(&f.source, &[ends]);
+                }
+                second.end(&f.source, &vec![Ends::Served; at_drop]);
+                f.owner.tick(EventTime::from_nanos(1));
+                assert_eq!(
+                    *f.source.conclusions.borrow(),
+                    [conclusion],
+                    "{ends:?}, before the drop: {ends_before_the_drop}, then lacks a format: \
+                     {lacks_format}, asks: {at_drop}, comes back: {comes_back}"
+                );
+            });
+        }
+    }
+}
+
+/// The runtime stops with a drop another window still reads and an offer that hovers: the OS hears
+/// that the drop failed, and only of it, whatever ends later. A source waiting on the drop would
+/// wait until the OS gave up otherwise.
+fn a_runtime_that_stops_tells_how_its_drops_stand() {
+    in_lane(|f| {
+        let (id, fetch) = dropped_while_fetching_elsewhere(f);
+        f.deliver(
+            f.presentation,
+            DragDropEvent::Entered {
+                offer: f.text_offer(),
+                allowed: COPY,
+                position: Some(Point::new(5.0, 5.0)),
+            },
+        );
+        f.owner.stop();
+        assert_eq!(*f.source.concluded.borrow(), [id]);
+        assert_eq!(*f.source.conclusions.borrow(), [DropConclusion::Failed]);
+        assert_eq!(count(&f.log, "A:left"), 1, "{:?}", logged(&f.log));
+
+        drop(fetch);
+        f.owner.stop();
+        f.owner.tick(time_at(0));
+        assert_eq!(*f.source.concluded.borrow(), [id], "concluded once");
+        assert_eq!(f.owner.next_deadline(), None);
+    });
+
+    // The other window lets go of its request just before the stop, so the drop is over by then:
+    // its target asked for nothing, and it is told as done, whether or not a window is left whose
+    // end would tell it.
+    for windows_closed_before in [false, true] {
+        in_lane(|f| {
+            let slot = Rc::new(DropReceiverSlot(Rc::new(Taker {
+                on_entry: 0,
+                at_drop: 0,
+                panics: false,
+                lacks_format: false,
+                leaves: Cell::new(None),
+                fetches: RefCell::default(),
+            })));
+            let target = f.dispatch.register_local_payload(slot);
+            let target = target.expect("active lane");
+            f.probe.spots.borrow_mut().push((0.0, 50.0, target));
+            let (id, fetch) = dropped_on_a_target_while_fetching_elsewhere(f);
+            if windows_closed_before {
+                for window in [presentation(2), f.presentation] {
+                    f.owner.detach_presentation(window);
+                }
+                assert!(f.source.concluded.borrow().is_empty(), "still read");
+            }
+            drop(fetch);
+            f.owner.stop();
+            assert_eq!(*f.source.concluded.borrow(), [id]);
+            assert_eq!(
+                *f.source.conclusions.borrow(),
+                [DropConclusion::Taken],
+                "windows closed before: {windows_closed_before}"
+            );
+        });
+    }
+}
+
+/// The OS drops an offer no window of the runtime holds a hover of, as when the window closed under
+/// it: nobody takes the drop, and the OS hears so rather than wait.
+fn a_drop_whose_hover_is_gone_fails() {
+    in_lane(|f| {
+        let offer = f.text_offer();
+        let id = offer.id();
+        f.deliver(
+            f.presentation,
+            DragDropEvent::Dropped {
+                id,
+                action: MOVE,
+                position: None,
+            },
+        );
+        assert_eq!(*f.source.concluded.borrow(), [id]);
+        assert_eq!(*f.source.conclusions.borrow(), [DropConclusion::Failed]);
+    });
+}
+
 /// Accepts a move, and panics taking the drop.
 struct FailingTake;
 
@@ -1370,6 +2075,11 @@ fn closing_the_window_that_took_a_drop_waits_for_its_fetch() {
             *f.source.concluded.borrow_mut(),
             [id],
             "concluded once it resolves"
+        );
+        assert_eq!(
+            *f.source.conclusions.borrow(),
+            [DropConclusion::Failed],
+            "the target went without the text"
         );
         f.owner.tick(EventTime::from_nanos(2));
         assert_eq!(*f.source.concluded.borrow_mut(), [id], "concluded once");
@@ -3006,15 +3716,22 @@ fn the_last_fetch_dropped_off_thread_wakes_the_owner() {
 }
 
 /// An offer over two windows, a receiver over the second fetching from it,
-/// dropped over the first: the drop and the outstanding fetch.
+/// dropped over the first, on `A`, which looks for a value the offer lacks: the
+/// drop and the outstanding fetch.
 fn dropped_while_fetching_elsewhere(f: &Fixture) -> (DataTransferId, DragFetch) {
+    f.spot("A", 0.0, 50.0, Some(COPY));
+    dropped_on_a_target_while_fetching_elsewhere(f)
+}
+
+/// [`dropped_while_fetching_elsewhere`] on the target `f` has over the left
+/// half of the first window.
+fn dropped_on_a_target_while_fetching_elsewhere(f: &Fixture) -> (DataTransferId, DragFetch) {
     let second = presentation(2);
     f.owner.attach_presentation(
         second,
         WindowId::try_from_raw(2).expect("a nonzero window id"),
         f.hit.clone(),
     );
-    let _first_spot = f.spot("A", 0.0, 50.0, Some(COPY));
     let fetcher = Rc::new(Spot {
         name: "B",
         log: Rc::clone(&f.log),
@@ -3430,12 +4147,36 @@ fn drag_sessions() {
                 a_drop_is_concluded_once_its_requests_resolve,
             ),
             (
+                "a_drop_is_taken_with_all_its_target_asked_for",
+                a_drop_is_taken_with_all_its_target_asked_for,
+            ),
+            (
                 "a_receiver_that_cancels_the_session_while_entered_still_leaves_once",
                 a_receiver_that_cancels_the_session_while_entered_still_leaves_once,
             ),
             (
                 "a_cancel_whose_observer_panics_keeps_the_first_failure",
                 a_cancel_whose_observer_panics_keeps_the_first_failure,
+            ),
+            (
+                "a_drag_of_the_runtime_ends_as_its_target_took_the_data",
+                a_drag_of_the_runtime_ends_as_its_target_took_the_data,
+            ),
+            (
+                "a_drop_is_judged_by_the_receiver_that_took_it",
+                a_drop_is_judged_by_the_receiver_that_took_it,
+            ),
+            (
+                "a_receiver_is_told_apart_from_the_one_it_replaced",
+                a_receiver_is_told_apart_from_the_one_it_replaced,
+            ),
+            (
+                "a_runtime_that_stops_tells_how_its_drops_stand",
+                a_runtime_that_stops_tells_how_its_drops_stand,
+            ),
+            (
+                "a_drop_whose_hover_is_gone_fails",
+                a_drop_whose_hover_is_gone_fails,
             ),
             (
                 "a_paste_whose_receiver_panics_ends_the_held_cut",

@@ -2,8 +2,8 @@
 //! to, whether a `WM_CHAR` burst is typeable text and how that text merges
 //! into the key-down event, as pure functions over raw integers, with the
 //! virtual keys and `MK_*` bits of the mouse buttons ([`MOUSE_BUTTONS`]),
-//! which OLE drag and drop reads too. The scancode table and the key
-//! locations, which other backends read as well, are in
+//! which OLE drag and drop reads too. The scan codes are in
+//! [`crate::input::physical_keys`] and the key locations in
 //! [`crate::input::keys`].
 //!
 //! The module has no `cfg` gate and names no platform type, so its tables
@@ -160,6 +160,18 @@ pub fn parse_key_lparam(lparam: isize) -> (u16, bool, bool) {
     let extended = (lparam >> 24) & 1 == 1;
     let repeat = (lparam >> 30) & 1 == 1;
     (scancode, extended, repeat)
+}
+
+/// The scancode and the extended flag in what `MapVirtualKeyW` answers for
+/// `MAPVK_VK_TO_VSC_EX`: the scancode, under the prefix of an extended one.
+/// Pause, which a keyboard sends as `E1 1D 45`, is answered by its first two
+/// bytes, and its messages carry the last.
+pub fn mapped_scan_code(mapped: u32) -> (u16, bool) {
+    const PAUSE: u32 = 0xE11D;
+    if mapped == PAUSE {
+        return (0x45, false);
+    }
+    ((mapped & 0xFF) as u16, mapped >> 8 == 0xE0)
 }
 
 /// The layout-independent `Key` a virtual-key code falls back to when no
@@ -391,6 +403,25 @@ pub fn assemble_stray_wm_char(
     } else {
         // A plain BMP unit; any held high surrogate was left unpaired.
         (None, wm_char_text(&[unit]))
+    }
+}
+
+#[cfg(test)]
+mod mapped {
+    use super::mapped_scan_code;
+
+    /// What `MapVirtualKeyW` answers for a virtual key: a scancode, one under
+    /// the prefix of an extended key, Pause's first two bytes, or nothing.
+    #[test]
+    fn a_mapped_virtual_key_has_the_scan_code_its_messages_carry() {
+        for (mapped, scan_code) in [
+            (0x1E, (0x1E, false)),
+            (0xE04D, (0x4D, true)),
+            (0xE11D, (0x45, false)),
+            (0, (0, false)),
+        ] {
+            assert_eq!(mapped_scan_code(mapped), scan_code, "{mapped:#x}");
+        }
     }
 }
 

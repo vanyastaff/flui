@@ -28,18 +28,9 @@ fn active_retake_fixture() -> (
         Some(pipeline),
         &mut owner.element_owner_mut(),
     );
-    let donor = tree.insert(
-        &UnitRenderHost.boxed(),
-        root,
-        0,
-        &mut owner.element_owner_mut(),
-    );
-    let destination = tree.insert(
-        &UnitRenderHost.boxed(),
-        root,
-        1,
-        &mut owner.element_owner_mut(),
-    );
+    owner.build_alone(&mut tree, root);
+    let donor = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), root, 0);
+    let destination = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), root, 1);
     tree.get_mut(root)
         .expect("root remains live")
         .set_child_ids(&[donor, destination]);

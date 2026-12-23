@@ -10,13 +10,13 @@ use std::sync::Arc;
 
 use super::{
     DomSource, ProviderPanicked, action_of, allowed_of, drop_effect, effect_allowed_of, offered,
-    payload_of, serve_stored, stored,
+    payload_of, serve_stored, stored, told_effect,
 };
 use crate::drag::offers::{format_of, payload_of_bytes};
 use flui_foundation::{DataTransferId, DragSessionId, UiRuntimeId};
 use flui_platform::transfer::data::{
-    DataTransferOffer, DropFeedback, Mime, RepresentationDescriptor, RepresentationIndex,
-    TransferActions, TransferError, TransferFormat, TransferPayload,
+    DataTransferOffer, DropConclusion, DropFeedback, Mime, RepresentationDescriptor,
+    RepresentationIndex, TransferActions, TransferError, TransferFormat, TransferPayload,
 };
 use flui_platform::transfer::drag::{DragSessionKey, OsDragProvider, OsDragTerms, ProcessNonce};
 
@@ -31,14 +31,14 @@ fn effect_names_round_trip_the_actions() {
         TransferActions::LINK | TransferActions::MOVE,
         TransferActions::all(),
     ] {
-        assert_eq!(
-            allowed_of(effect_allowed_of(actions)),
-            actions,
-            "{actions:?}"
-        );
+        let effect = effect_allowed_of(actions);
+        assert_eq!(allowed_of(effect, false), actions, "{actions:?}");
+        let mut of_files = actions;
+        of_files.remove(TransferActions::MOVE);
+        assert_eq!(allowed_of(effect, true), of_files, "{actions:?} of files");
     }
     // A drag from outside the page permits everything.
-    assert_eq!(allowed_of("uninitialized"), TransferActions::all());
+    assert_eq!(allowed_of("uninitialized", false), TransferActions::all());
     assert_eq!(action_of("copy"), TransferActions::COPY);
     assert_eq!(action_of("none"), TransferActions::empty());
 }
@@ -60,6 +60,23 @@ fn the_drop_effect_names_one_accepted_action_the_drag_permits() {
         "none",
         "declined"
     );
+}
+
+fn a_drop_is_told_as_its_target_concluded_it() {
+    for (effect, conclusion, told) in [
+        ("move", Some(DropConclusion::Taken), "move"),
+        ("move", Some(DropConclusion::Failed), "none"),
+        ("move", None, "none"),
+        ("copy", Some(DropConclusion::Failed), "none"),
+        ("copy", None, "copy"),
+        ("link", None, "link"),
+    ] {
+        assert_eq!(
+            told_effect(effect, conclusion),
+            told,
+            "{effect}, {conclusion:?}"
+        );
+    }
 }
 
 fn a_hover_offers_the_types_flui_announces_then_the_files() {
@@ -296,6 +313,10 @@ fn html_drag_drop_table() {
             (
                 "the_drop_effect_names_one_accepted_action_the_drag_permits",
                 the_drop_effect_names_one_accepted_action_the_drag_permits,
+            ),
+            (
+                "a_drop_is_told_as_its_target_concluded_it",
+                a_drop_is_told_as_its_target_concluded_it,
             ),
             (
                 "a_hover_offers_the_types_flui_announces_then_the_files",

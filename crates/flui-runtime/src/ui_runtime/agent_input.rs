@@ -51,7 +51,8 @@ use flui_platform::input::pointer::{
 use flui_platform::{EventTime, PlatformInput};
 use flui_protocol::{
     act::ActOutcome, act::Effect, act::EffectKind, act::JournalSpan, input::ActionSequence,
-    input::InputPath, input::PointerDevice, input::Released, snapshot::Snapshot, tree::ElementRef,
+    input::InputPath, input::PointerDevice, input::Released, snapshot::Snapshot, tree::ElementId,
+    tree::ElementRef,
 };
 use flui_semantics::TreeSnapshot;
 use flui_view::__runtime::LeaseId;
@@ -60,6 +61,7 @@ use web_time::Instant;
 use super::UiRuntime;
 use super::agent::{AgentError, ReadingOwed, ReplySender, send_reply};
 use super::agent_held::Pass;
+use super::agent_trail::ActTrail;
 use super::input::InputOrigin;
 use crate::input_lowering::{
     self, AgentDevice, Held, Input, Script, Source, Step, Tick, modifiers_of, sample,
@@ -109,6 +111,9 @@ pub(crate) struct AgentInput {
     injections: u64,
     /// How many frame boundaries the window's work has seen, the current one included.
     boundaries: u64,
+    /// An act has started its input at this frame's boundary, ahead of the window's own turn there
+    /// ([`UiRuntime::play_injection`]), so the turn is spent: a boundary delivers one tick.
+    turn_spent: bool,
 }
 
 /// Whether `input` presses or releases a key `kept` holds: a key the lease held as an act's
@@ -295,8 +300,12 @@ struct Injection {
     snapshot: Snapshot,
     before: Option<TreeSnapshot>,
     reply: ReplySender<ActOutcome>,
-    /// The window's journal entries its ticks so far made.
+    /// Where it began in the application's trail; `None` before its first input.
+    trail: Option<ActTrail>,
+    /// The window's journal entries its ticks so far made, after those of the input it follows.
     observed: Option<JournalSpan>,
+    /// The field whose text its answer carries.
+    value_of: Option<ElementId>,
     /// The deadline of the act that queued it, and how long its script takes to play
     /// ([`Script::plays_within`]); `None` for `input.inject`. See [`Injection::expiry`].
     deadline: Option<(Instant, Duration)>,
@@ -405,9 +414,23 @@ pub(super) struct Injecting {
     pub(super) snapshot: Snapshot,
     /// The tree the input starts on, for a delta.
     pub(super) before: Option<TreeSnapshot>,
+    /// Where the act began in the application's trail, when it did something before its input.
+    pub(super) trail: Option<ActTrail>,
     /// The deadline of the act that queues it, on the presentation's clock; `None` for
     /// `input.inject`, whose asker bounds its own reply. See [`UiRuntime::expire_act_input`].
     pub(super) deadline: Option<Instant>,
+    /// The entries of the input the act sent before this one, which the answer counts as the act's.
+    pub(super) follows: Option<JournalSpan>,
+    /// The field whose text the answer carries ([`ActOutcome::value`]).
+    pub(super) value_of: Option<ElementId>,
+}
+
+/// An injection taken off the queue before it ended.
+struct Stopped {
+    /// It, whose answer is dropped unsent once the queue is let go.
+    injection: Box<Injection>,
+    /// What lets go of what it pressed.
+    batch: Vec<PlatformInput>,
 }
 
 impl AgentInput {
@@ -439,7 +462,10 @@ impl AgentInput {
             element,
             snapshot,
             before,
+            trail,
             deadline,
+            follows,
+            value_of,
         } = injecting;
         let total = script.len();
         let deadline = deadline.map(|deadline| (deadline, script.plays_within()));
@@ -457,7 +483,9 @@ impl AgentInput {
             snapshot,
             before,
             reply,
-            observed: None,
+            trail,
+            observed: follows,
+            value_of,
             deadline,
             held_before: None,
             sent: false,
@@ -511,19 +539,22 @@ impl AgentInput {
             .min()
     }
 
-    /// Take injection `id` off the queue if none of its ticks has started, to be dropped unsent
-    /// once the queue is let go: nothing of it goes out. An injection already under way, or
-    /// gone, stays as it is.
-    fn withdraw(&mut self, id: InjectionId) -> Option<Job> {
+    /// Take injection `id` off the queue wherever it stands, with the input that lets go of what it
+    /// pressed, stamped `time` ([`Injection::let_go_pressed`]): nothing else of it goes out. `None`
+    /// for one that is no longer queued.
+    fn stop(&mut self, id: InjectionId, time: EventTime) -> Option<Stopped> {
         let at = self.jobs.iter().position(|job| match job {
-            Job::Inject(injection) => {
-                injection.id == id.0
-                    && injection.current.is_none()
-                    && injection.script.len() == injection.total
-            }
+            Job::Inject(injection) => injection.id == id.0,
             Job::Release { .. } => false,
         })?;
-        self.jobs.remove(at)
+        let Some(Job::Inject(injection)) = self.jobs.remove(at) else {
+            unreachable!("BUG: the job just read is an injection");
+        };
+        let batch = match self.leases.get_mut(&injection.lease) {
+            Some(held) => injection.let_go_pressed(held, &mut self.device, time),
+            None => Vec::new(),
+        };
+        Some(Stopped { injection, batch })
     }
 
     /// Queue `input.release_actions` through `lease`, behind the work already queued.
@@ -561,17 +592,31 @@ impl AgentInput {
         self.jobs.drain(..).map(Abandoned::from).collect()
     }
 
-    /// The journal entries in `span` came of injection `id`'s tick, if it is still under way.
-    fn observe(&mut self, id: u64, span: Option<JournalSpan>) {
+    /// Injection `id`'s tick went out as `sent` says, if the injection is still under way.
+    fn observe(&mut self, id: u64, sent: &SentInput) {
         if let Some(Job::Inject(injection)) = self.jobs.front_mut()
             && injection.id == id
         {
-            injection.observed = widen(injection.observed, span);
+            injection.observed = widen(injection.observed, sent.observed);
+            if injection.trail.is_none() {
+                injection.trail.clone_from(&sent.trail);
+            }
         }
     }
 
-    /// A frame boundary begins: the number it has among the boundaries the window's work saw.
-    fn begin_boundary(&mut self) -> u64 {
+    /// The window's turn at a frame boundary: the number it has among those the window's work saw,
+    /// `None` when an act spent it.
+    fn begin_boundary(&mut self) -> Option<u64> {
+        if std::mem::take(&mut self.turn_spent) {
+            return None;
+        }
+        self.boundaries = self.boundaries.saturating_add(1);
+        Some(self.boundaries)
+    }
+
+    /// Spend the window's turn at this frame's boundary on an act: the boundary's number.
+    fn spend_turn(&mut self) -> u64 {
+        self.turn_spent = true;
         self.boundaries = self.boundaries.saturating_add(1);
         self.boundaries
     }
@@ -798,6 +843,41 @@ impl UiRuntime {
         }
     }
 
+    /// Queue `injecting` as [`Self::queue_injection`] does and start it now, at the boundary of the
+    /// frame drawn at `frame`, with nothing queued ahead of it: what the caller just checked still
+    /// holds for its first tick. A handler's panic is kept in `caught`; the input went out, and its
+    /// answer is owed as any injection's is.
+    pub(super) fn play_injection(
+        &self,
+        state: &PresentationState,
+        injecting: Injecting,
+        reply: ReplySender<ActOutcome>,
+        frame: Instant,
+        caught: &mut FirstPanic,
+    ) {
+        self.queue_injection(state, injecting, reply);
+        let boundary = state.agent_input.borrow_mut().spend_turn();
+        caught.contain(|| self.play_window_input(state, frame, boundary));
+    }
+
+    /// Stop injection `id` in `state`'s window: nothing more of it goes out, and what it pressed is
+    /// let go as its input, a handler's panic kept in `caught`. Its answer is dropped unsent, after
+    /// the queue is let go. Whether any of it had gone out: one no longer queued had, whole.
+    pub(super) fn stop_injection(
+        &self,
+        state: &PresentationState,
+        id: InjectionId,
+        caught: &mut FirstPanic,
+    ) -> bool {
+        let time = self.event_time_at(flui_foundation::MonotonicClock::now(&self.clock));
+        let stopped = state.agent_input.borrow_mut().stop(id, time);
+        let Some(Stopped { injection, batch }) = stopped else {
+            return true;
+        };
+        caught.absorb(self.send_agent_input(state, batch).panic);
+        injection.started()
+    }
+
     /// Queue `input.release_actions` through `lease` in `state`'s window, after asking for the frame
     /// that plays it, as [`Self::queue_injection`] does.
     pub(super) fn queue_release(
@@ -823,7 +903,7 @@ impl UiRuntime {
             first.contain(|| self.advance_window_input(state, now));
         }
         // After the boundary's input went on: what could start at it has.
-        first.contain(|| self.expire_act_input(Pass::Boundary));
+        first.contain(|| self.expire_act_input(Pass::Boundary(now)));
         first.resume();
     }
 
@@ -866,8 +946,15 @@ impl UiRuntime {
     }
 
     fn advance_window_input(&self, state: &PresentationState, now: Instant) {
-        let stamp = |instant: Instant| self.event_time_at(instant);
         let boundary = state.agent_input.borrow_mut().begin_boundary();
+        // Input an act started at this boundary has asked for the next one itself.
+        if let Some(boundary) = boundary {
+            self.play_window_input(state, now, boundary);
+        }
+    }
+
+    fn play_window_input(&self, state: &PresentationState, now: Instant, boundary: u64) {
+        let stamp = |instant: Instant| self.event_time_at(instant);
         loop {
             // Taken with the window's input borrowed; no app code runs until it is let go.
             let turn = state.agent_input.borrow_mut().turn(boundary, now, &stamp);
@@ -877,7 +964,7 @@ impl UiRuntime {
                     // The tick's input left the queue with this turn: it goes out before the
                     // wake that asks for the next boundary, and a wake that panics loses none.
                     let mut sent = self.send_agent_input(state, batch);
-                    state.agent_input.borrow_mut().observe(id, sent.observed);
+                    state.agent_input.borrow_mut().observe(id, &sent);
                     sent.panic.contain(|| self.request_redraw_for(state));
                     sent.resume();
                     return;
@@ -897,7 +984,9 @@ impl UiRuntime {
                         snapshot,
                         before,
                         reply,
+                        trail,
                         observed,
+                        value_of,
                         deadline,
                         ..
                     } = *injection;
@@ -912,7 +1001,9 @@ impl UiRuntime {
                     // the platform, so it runs behind a handler's panic, which stays first. An
                     // act's reading is still owed by the end of the act's promise, the same
                     // instant its input had to end by, whether or not the window draws.
-                    let owed = ReadingOwed::new(outcome, snapshot, before);
+                    let trail = trail.or_else(|| sent.trail.take());
+                    let owed =
+                        ReadingOwed::new(outcome, snapshot, before, trail).value_of(value_of);
                     let act_ends = deadline
                         .map(|(deadline, plays)| deadline.checked_add(plays).unwrap_or(deadline));
                     self.park_act_read(state, owed, lease, act_ends, reply, &mut sent.panic);
@@ -934,6 +1025,9 @@ impl UiRuntime {
     #[must_use = "the first panic is resumed with `SentInput::resume`"]
     fn send_agent_input(&self, state: &PresentationState, batch: Vec<PlatformInput>) -> SentInput {
         let before = super::agent_journal::last_seq(state);
+        let trail = (!batch.is_empty())
+            .then(|| ActTrail::begin(state))
+            .flatten();
         let mut first = FirstPanic::new();
         for input in batch {
             first.contain(|| {
@@ -946,6 +1040,7 @@ impl UiRuntime {
                 from: before.saturating_add(1),
                 to: after,
             }),
+            trail,
             panic: first,
         }
     }
@@ -985,19 +1080,19 @@ impl UiRuntime {
     }
 }
 
-/// Take injection `id` off `state`'s queue if none of its ticks has started: whether it was. Its
-/// answer is dropped unsent, after the queue is let go.
-pub(super) fn withdraw(state: &PresentationState, id: InjectionId) -> bool {
-    let withdrawn = state.agent_input.borrow_mut().withdraw(id);
-    let was = withdrawn.is_some();
-    drop(withdrawn);
-    was
+/// Whether injected input of `state`'s window goes out before any an act would start now: some is
+/// queued or under way, or this frame's boundary has delivered its tick.
+pub(super) fn is_busy(state: &PresentationState) -> bool {
+    let input = state.agent_input.borrow();
+    input.turn_spent || !input.jobs.is_empty()
 }
 
 /// What sending one batch of injected input came to.
 struct SentInput {
     /// The window's journal entries it made.
     observed: Option<JournalSpan>,
+    /// Where it began in the application's trail; `None` for a batch of nothing.
+    trail: Option<ActTrail>,
     /// The first panic of a handler it reached, and of what its caller ran after it.
     panic: FirstPanic,
 }

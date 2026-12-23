@@ -577,40 +577,6 @@ impl HeldButtons {
         echo()
     }
 
-    /// Turn the wheel for a scroll of `delta_x` and `delta_y` device pixels ([`wheel_clicks`]),
-    /// each click a press and a release of its button delivered as [`Self::deliver`] does, so a
-    /// click whose release never went out, or whose echo never came, stays held to be released.
-    ///
-    /// # Errors
-    ///
-    /// What the first failing `send` or `echo` failed with; the clicks after it are not sent.
-    pub fn scroll(
-        &mut self,
-        delta_x: i32,
-        delta_y: i32,
-        delivered: &mut Delivered,
-        mut send: impl FnMut(u8, bool) -> crate::Result<()>,
-        mut echo: impl FnMut() -> crate::Result<()>,
-    ) -> crate::Result<()> {
-        for (delta, vertical) in [(delta_y, true), (delta_x, false)] {
-            let Some((button, clicks)) = wheel_clicks(delta, vertical) else {
-                continue;
-            };
-            for _ in 0..clicks {
-                for pressed in [true, false] {
-                    self.deliver(
-                        button,
-                        pressed,
-                        delivered,
-                        || send(button, pressed),
-                        &mut echo,
-                    )?;
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Release every button held through `send`; one the server refused stays held.
     ///
     /// # Errors
@@ -702,4 +668,13 @@ pub fn wheel_clicks(delta: i32, vertical: bool) -> Option<(u8, u32)> {
         .div_ceil(WHEEL_STEP.unsigned_abs())
         .max(1);
     Some((button, clicks))
+}
+
+/// The buttons a turn of the wheel by `delta_x` and `delta_y` device pixels clicks, in order: the
+/// vertical axis whole, then the horizontal ([`wheel_clicks`]).
+pub fn turn_clicks(delta_x: i32, delta_y: i32) -> impl Iterator<Item = u8> {
+    [wheel_clicks(delta_y, true), wheel_clicks(delta_x, false)]
+        .into_iter()
+        .flatten()
+        .flat_map(|(button, clicks)| (0..clicks).map(move |_| button))
 }

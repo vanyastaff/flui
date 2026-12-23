@@ -23,6 +23,7 @@ use crate::renderer_binding::ViewHitTest;
 use flui_foundation::PresentationId;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
+use flui_foundation::trail::{Trail, WindowTrail};
 use flui_protocol::input::STEP;
 use flui_protocol::method::{self, Method as _};
 use flui_protocol::{
@@ -35,7 +36,8 @@ use flui_protocol::{
     wait::WaitOutcome, wire::ActionName,
 };
 use flui_semantics::{
-    Placement, SemanticsActionError, TreeSnapshot, WireActionError, WireLocateError, WireReadError,
+    FocusReading, Placement, SemanticsActionError, TreeSnapshot, WireActionError, WireLocateError,
+    WireReadError,
 };
 use flui_view::__runtime::{AgentPort, LeaseId, Reply, WindowCall};
 use flui_view::dev_agent::{AgentWindow, WindowLease};
@@ -43,6 +45,7 @@ use web_time::Instant;
 
 use super::UiRuntime;
 use super::agent_serve::PanicAnswer;
+use super::agent_trail::ActTrail;
 use super::commands::{CommandSendError, UiCommand, UiCommandSender};
 use crate::presentation::PresentationState;
 use crate::semantics_host::SemanticsHandle;
@@ -284,10 +287,22 @@ pub(crate) enum AgentError {
     /// Input a held act queued failed with this answer.
     #[error("{}", .0.message)]
     InputFailed(Box<ErrorObject>),
+    /// An act that types stopped for this reason after it had moved the focus, or sent part of the
+    /// tap that moves it: no text and no key went out, and the window may show what the focus did.
+    #[error("{0}")]
+    AfterFocus(Box<AgentError>),
     /// The input an act queued did not play within the act's timeout: no frame started it by the
-    /// deadline, or the window stopped drawing before it played out.
-    #[error("the window drew no frames to play the act's input within its timeout")]
+    /// deadline, or the window stopped drawing before it played out. An act that types answers it
+    /// too where the input queued ahead of its own, or an edit of the platform's, was not over.
+    #[error(
+        "no frame played the act's input within its timeout: the window drew none, or other input \
+         was ahead of it"
+    )]
     InputTimedOut,
+    /// Another act of the window was giving its own target the keyboard focus, which one act has at
+    /// a time, until this one's timeout ran out.
+    #[error("another act was giving its target the keyboard focus until this act's timeout")]
+    FocusTaken,
 }
 
 impl AgentError {
@@ -308,10 +323,10 @@ impl AgentError {
             | Self::NumbersSpent { .. }
             | Self::TreeBusy(_)
             | Self::SnapshotBusy => ErrorCode::Busy,
-            Self::InputPartial { failure, .. } => failure.code(),
+            Self::InputPartial { failure, .. } | Self::AfterFocus(failure) => failure.code(),
             Self::InputFailed(answer) => answer.code,
             Self::NotActionable { .. } => ErrorCode::NotActionable,
-            Self::InputTimedOut | Self::SnapshotTimedOut => ErrorCode::Timeout,
+            Self::InputTimedOut | Self::FocusTaken | Self::SnapshotTimedOut => ErrorCode::Timeout,
             Self::RuntimeGone => ErrorCode::ShuttingDown,
             Self::DriverSeatTaken | Self::NotDriver { .. } => ErrorCode::NotDriver,
             Self::PresentationGone
@@ -351,6 +366,7 @@ impl AgentError {
             | Self::InputQueueFull
             | Self::TooManyActs
             | Self::InputTimedOut
+            | Self::FocusTaken
             | Self::TooManyLeases
             | Self::RuntimeLeasesFull
             | Self::DriverSeatTaken
@@ -359,6 +375,7 @@ impl AgentError {
             | Self::SnapshotTimedOut => Retry::Soon,
             Self::NoMatch | Self::NotActionable { .. } => Retry::WhenAppears,
             Self::InputFailed(answer) => answer.retry,
+            Self::AfterFocus(failure) => failure.retry(),
             _ => Retry::Never,
         }
     }
@@ -404,6 +421,11 @@ impl AgentError {
                 ));
             }
             Self::InputFailed(answer) => return *answer,
+            Self::AfterFocus(failure) => {
+                return failure
+                    .into_error(window)
+                    .effect(Effect::new(EffectKind::Incidental));
+            }
             Self::NotActionable { failed, covered_by } => {
                 ErrorObject::not_actionable(message, failed, covered_by)
             }
@@ -475,6 +497,15 @@ impl AgentError {
             CommandSendError::OwnerGone { .. } => Self::RuntimeGone,
         }
     }
+}
+
+/// Add what runs for `state`'s window to `trail` from now on.
+fn follow(state: &PresentationState, trail: &Trail) -> WindowTrail {
+    let trail = WindowTrail::new(trail.clone(), state.id());
+    state
+        .widgets()
+        .with_build_owner(|owner| owner.set_trail(trail.clone()));
+    trail
 }
 
 /// The window a presentation is on the wire.
@@ -694,6 +725,8 @@ pub(crate) struct DevAgentSlot {
     issued: Rc<RefCell<IssuedHandles>>,
     /// The input the window was delivered since the slot was made.
     pub(super) journal: super::agent_journal::InputJournal,
+    /// The application's trail as this window adds to it: the build owner has the same.
+    pub(super) trail: WindowTrail,
     /// The failures the window contained since the slot was made.
     pub(super) log: super::agent_log::WindowLog,
     /// The window's leases: the one record of what each client holds in it (ADR-0421 §1).
@@ -854,21 +887,35 @@ pub(super) struct ReadingOwed {
     snapshot: Snapshot,
     /// The tree the action started on, for a delta.
     before: Option<TreeSnapshot>,
+    /// Where the act began in the application's trail.
+    trail: Option<ActTrail>,
+    /// The field whose text the answer carries, whatever the reading ([`ActOutcome::value`]).
+    value_of: Option<ElementId>,
 }
 
 impl ReadingOwed {
     /// What an action that answered `outcome` owes once a frame has passed: the reading
-    /// `snapshot` asks for, against `before` for a delta.
+    /// `snapshot` asks for, against `before` for a delta, and what ran since `trail` began.
     pub(super) fn new(
         outcome: ActOutcome,
         snapshot: Snapshot,
         before: Option<TreeSnapshot>,
+        trail: Option<ActTrail>,
     ) -> Self {
         Self {
             outcome,
             snapshot,
             before,
+            trail,
+            value_of: None,
         }
+    }
+
+    /// The answer carries the text the field `element` holds once the frame has passed.
+    #[must_use]
+    pub(super) fn value_of(mut self, element: Option<ElementId>) -> Self {
+        self.value_of = element;
+        self
     }
 }
 
@@ -903,16 +950,19 @@ pub(crate) struct PendingActRead {
     lease: LeaseId,
     /// On the presentation's clock, when the act that owes it promised an answer by: a turn
     /// without a frame at or past it answers without the reading
-    /// ([`UiRuntime::expire_act_reads`]). `None` for `element.perform_action`, which no act holds.
+    /// ([`UiRuntime::expire_act_reads`]). `None` for `input.inject`, which promises none.
     answer_by: Option<Instant>,
 }
 
 impl PendingActRead {
     /// The window or the frame is gone before the reading could be taken, or no
     /// frame came by the act's promise: the action still ran, and the outcome
-    /// says the tree could not be read back when a reading was asked for.
-    pub(crate) fn abandon(mut self) {
-        self.owed.outcome.readback_failed = self.owed.snapshot != Snapshot::None;
+    /// says the tree could not be read back when a reading, or the text the act typed into, was
+    /// owed.
+    pub(crate) fn abandon(mut self, state: &PresentationState) {
+        self.owed.outcome.trail = self.owed.trail.map(|trail| trail.answer(state));
+        self.owed.outcome.readback_failed =
+            self.owed.snapshot != Snapshot::None || self.owed.value_of.is_some();
         let element = self.owed.outcome.element.map(|element| element.element);
         send_reply(&self.reply, element, Ok(self.owed.outcome));
     }
@@ -923,6 +973,69 @@ pub(super) fn placement_of(state: &PresentationState, window: WindowId) -> Place
     state
         .pipeline()
         .with(|pipeline| Placement::new(pipeline.device_pixel_ratio(), window))
+}
+
+/// The text the field `element` publishes in `state`'s committed tree, `None` for one that
+/// publishes none, as a password field, or has left the tree.
+///
+/// # Errors
+///
+/// The tree cannot be read.
+fn field_value(
+    state: &PresentationState,
+    placement: Placement,
+    element: ElementId,
+) -> Result<Option<String>, AgentError> {
+    let query = ReadQuery::new().root(element).max_nodes(1);
+    let read = state.pipeline().with(|pipeline| {
+        pipeline
+            .semantics_owner()
+            .ok_or(AgentError::NoTreeYet)?
+            .read_wire(&query, placement)
+            .map_err(|error| AgentError::from_read(error, true))
+    });
+    match read {
+        Ok(tree) => Ok(tree.roots.into_iter().next().and_then(|field| field.value)),
+        Err(AgentError::NodeNotFound { .. }) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether `state`'s committed tree shows the focus its window has now. The input goes to the
+/// window's focus and the target is looked for in the tree, so an act that typed on a tree a later
+/// move has passed would type into another field.
+///
+/// It does when the last frame began after the last move, and also when nothing is left to draw:
+/// a move inside a frame that the rest of the frame drew, or one nothing shows, owes no other.
+pub(super) fn focus_is_drawn(state: &PresentationState) -> bool {
+    state.focus_drawn.get() == state.focus_manager().transitions()
+        || !(state.is_redraw_pending() || state.has_pending_work_snapshot())
+}
+
+/// Where the keyboard focus stands against `element` in `state`'s committed tree.
+pub(super) fn focus_against(
+    state: &PresentationState,
+    element: ElementId,
+) -> Result<FocusReading, AgentError> {
+    state.pipeline().with(|pipeline| {
+        pipeline
+            .semantics_owner()
+            .ok_or(AgentError::NoTreeYet)?
+            .focus_against(element)
+            .map_err(|error| AgentError::from_read(error, true))
+    })
+}
+
+/// The node that holds the keyboard focus in `state`'s committed tree, `None` with it on nothing the
+/// tree shows.
+pub(super) fn focused_element(state: &PresentationState) -> Result<Option<ElementId>, AgentError> {
+    state.pipeline().with(|pipeline| {
+        pipeline
+            .semantics_owner()
+            .ok_or(AgentError::NoTreeYet)?
+            .focused_element()
+            .map_err(|error| AgentError::from_read(error, true))
+    })
 }
 
 /// The owner half of `window.snapshot`: the committed tree as wire nodes.
@@ -1088,11 +1201,19 @@ pub(super) fn actionability(
         !state.has_pending_work_snapshot(),
         reading.facts.rect,
     );
+    let mut reading = match previous {
+        Some(_) => read(previous)?,
+        None => reading,
+    };
+    // An element the tree lost has no place against the focus.
+    let stands = focus_is_drawn(state)
+        .then(|| focus_against(state, params.element.element).ok())
+        .flatten();
+    reading.facts.focus = stands.map(|stands| stands.place);
+    reading.facts.editable =
+        stands.is_some_and(|stands| stands.on_line().is_some()) && state.text_input().has_client();
     Ok(ActionabilityRead {
-        reading: match previous {
-            Some(_) => read(previous)?,
-            None => reading,
-        },
+        reading,
         compared: previous.is_some(),
     })
 }
@@ -1129,6 +1250,7 @@ pub(super) fn act(
     })?;
     let element = request.element;
     if_panics.set(AgentError::HandlerPanicked { element });
+    let trail = ActTrail::begin(state);
     state
         .dispatch_semantics_action(resolved)
         .map_err(|error| match error {
@@ -1144,12 +1266,13 @@ pub(super) fn act(
     let mut outcome = ActOutcome::new(InputPath::Semantic, Effect::new(EffectKind::Ran));
     outcome.element = Some(ElementRef::new(window, element));
     Ok(match snapshot {
-        Snapshot::Delta | Snapshot::Full => Served::Reading(ReadingOwed {
-            outcome,
-            snapshot,
-            before,
-        }),
-        _ => Served::Answered(outcome),
+        Snapshot::Delta | Snapshot::Full => {
+            Served::Reading(ReadingOwed::new(outcome, snapshot, before, trail))
+        }
+        _ => {
+            outcome.trail = trail.map(|trail| trail.answer(state));
+            Served::Answered(outcome)
+        }
     })
 }
 
@@ -1167,8 +1290,15 @@ impl UiRuntime {
     /// Vending one while none is alive turns collection back on and requests
     /// a frame, which builds the tree; until it commits, a read answers
     /// `busy`.
+    ///
+    /// What runs for the window is added to `trail`, the application's, from its first vending on
+    /// (ADR-0496 §1).
     #[must_use]
-    pub fn dev_agent_window(&self, presentation: PresentationId) -> Option<AgentWindow> {
+    pub fn dev_agent_window(
+        &self,
+        presentation: PresentationId,
+        trail: &Trail,
+    ) -> Option<AgentWindow> {
         let state = self.presentations.get(presentation)?;
         // The one place that names the agent's owner side: from here on the runtime's drain,
         // frames and closes serve it (ADR-0402).
@@ -1178,7 +1308,7 @@ impl UiRuntime {
             .agent_side
             .set(Some(&super::agent_side::AGENT_OWNER_SIDE));
         let window = window_of(presentation);
-        let (port, collecting, fresh) = {
+        let (port, collecting, trail, fresh) = {
             let mut slot = state.dev_agent.borrow_mut();
             let slot = slot.get_or_insert_with(|| {
                 let mut sender = self.sender_prototype.clone();
@@ -1192,6 +1322,7 @@ impl UiRuntime {
                     collecting: Weak::new(),
                     issued: Rc::default(),
                     journal: super::agent_journal::InputJournal::default(),
+                    trail: follow(state, trail),
                     log: super::agent_log::WindowLog::default(),
                     leases: RefCell::default(),
                 }
@@ -1203,7 +1334,8 @@ impl UiRuntime {
                 slot.collecting = Arc::downgrade(&handle);
                 handle
             });
-            (Arc::clone(&slot.port), collecting, fresh)
+            let trail = slot.trail.trail().clone();
+            (Arc::clone(&slot.port), collecting, trail, fresh)
         };
         if fresh {
             // Collection starts: no frame reported to an agent before the first vend, and the
@@ -1213,7 +1345,9 @@ impl UiRuntime {
             self.request_redraw_for(state);
         }
         let port: Weak<dyn AgentPort> = Arc::downgrade(&port) as _;
-        Some(flui_view::__runtime::agent_window(window, port, collecting))
+        Some(flui_view::__runtime::agent_window(
+            window, port, collecting, trail,
+        ))
     }
 
     /// Holds an action's reply until a frame has passed, and asks for one, so
@@ -1254,7 +1388,7 @@ impl UiRuntime {
             (parked.len() > MAX_OWED_READINGS).then(|| parked.remove(0))
         };
         if let Some(oldest) = displaced {
-            after.contain(|| oldest.abandon());
+            after.contain(|| oldest.abandon(state));
         }
         after.contain(|| self.request_agent_frame_for(state));
     }
@@ -1279,7 +1413,9 @@ impl UiRuntime {
                 *owed = kept;
                 expired
             };
-            first.absorb(super::deliver_each(expired, PendingActRead::abandon));
+            first.absorb(super::deliver_each(expired, |read: PendingActRead| {
+                read.abandon(state);
+            }));
         }
         first.resume();
     }
@@ -1327,6 +1463,8 @@ impl UiRuntime {
                 mut outcome,
                 snapshot,
                 before,
+                trail,
+                value_of,
             } = owed;
             let asked = snapshot;
             let reading = match (snapshot, before, &now) {
@@ -1348,8 +1486,14 @@ impl UiRuntime {
                 }
                 _ => None,
             };
-            outcome.readback_failed = reading.is_none() && asked != Snapshot::None;
+            let value = value_of
+                .map(|field| field_value(state, placement, field))
+                .transpose();
+            outcome.readback_failed =
+                (reading.is_none() && asked != Snapshot::None) || value.is_err();
+            outcome.value = value.ok().flatten().flatten();
             outcome.snapshot = reading;
+            outcome.trail = trail.map(|trail| trail.answer(state));
             let element = outcome.element.map(|element| element.element);
             send_reply(&reply, element, Ok(outcome));
         }

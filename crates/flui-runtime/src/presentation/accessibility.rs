@@ -217,6 +217,8 @@ impl PresentationState {
              drain_commands runs only at a frame boundary, so nothing should still hold it \
              checked out here"
         );
+        self.semantics_actions
+            .set(self.semantics_actions.get().saturating_add(1));
         let mut first = if activation.is_activation() {
             self.tell_tap_regions(activation, invocation.render_object())
         } else {

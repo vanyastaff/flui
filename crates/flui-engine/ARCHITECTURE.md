@@ -220,12 +220,14 @@ worker records 3D scenes (ADR-0432).
 | `DeviceDomain::shader_modules` | `ShaderModules`, a `CrossThreadMutex` over the modules by source text | Shared by the warm-up worker, the painters' pipeline sets and the presentation blit, so each of the engine's shaders is compiled once a device (`PipelineDevice::shader_module`, ADR-0456 §5). The lock is held for a lookup or an insert, never while a source compiles. A frame out of memory empties it, and a rebuilt device starts with a new one; an application's program compiles outside it |
 | `RasterExecutor` shared state | a mutex per `SlotInbox`; in `SharedState` a mutex for the device record and one for the held failure, a `Doorbell` (two mutexes and a condvar), atomics, and the bounded `crossbeam_channel` lifecycle queue (`LIFECYCLE_CAPACITY`) | The mutexes are held only to swap values and nothing that can run user code runs under them; the executor only `try_recv`s the queue |
 
-- **Three production `unsafe` sites under `deny(unsafe_code)`, each with its own `expect`.**
+- **Four production `unsafe` sites under `deny(unsafe_code)`, each with its own `expect`.**
   `pipelines::store::create_cache` builds the driver's pipeline cache only from the store's
   envelope, which names the adapter's `pipeline_cache_key` and carries an `FxHasher` digest, so a
   torn or foreign value never reaches wgpu (`GpuContext::load_pipeline_cache` passes the contract
-  on as an `unsafe fn`); `surface::present::dxgi_frame_statistics` (Windows) reads DXGI
-  statistics through `Surface::as_hal` and destroys nothing; `resources::external_textures::import`
+  on as an `unsafe fn`); `surface::swap_chain::dxgi_frame_statistics` (Windows) reads DXGI
+  statistics through `Surface::as_hal`, and `surface::swap_chain::dxgi_room` duplicates the swap
+  chain's waitable object there for the host (ADR-0495); neither destroys anything;
+  `resources::external_textures::import`
   imports a producer's memory through wgpu's hal (ADR-0444). There is no manual `Send` or `Sync`
   impl. `deny`, not `forbid`, because `wgsl_bindgen`'s wrappers declare an unused
   `unsafe fn from_raw`.
@@ -567,13 +569,18 @@ chunk replays it instead of recording again.
 - **The splice** gives the recording the entry's clip chain, scissor and SDF clip, drops glyphs
   wholly outside the entry scissor by the recording rule (`batches::outside_scissor`), rebases
   arena offsets, runs the merge rules at its seams, skips the glyph pass when the scissor holds
-  the recording's `GridExtent`, and charges the frame's `RecordingBudget`. One recording serves a
-  chunk scrolled under a fixed clip (`scroll_one_row_under_fixed_clip`) and one drawn under two
-  clips (`a_chunk_under_two_clips_draws_each_from_one_recording`).
+  the recording's `GridExtent`, gives each run the box of what it draws, moved and cut with it, so
+  sealing measures only the runs with a draw recorded in the frame and those of a recording moved
+  2^20 pixels from the origin (ADR-0488), and charges the frame's `RecordingBudget`. One recording
+  serves a chunk scrolled under a fixed clip
+  (`scroll_one_row_under_fixed_clip`) and one drawn under two clips
+  (`a_chunk_under_two_clips_draws_each_from_one_recording`).
 - **Invalidation.** A recording holds the generation of each glyph and image it placed
   (ADR-0461 §3). A hit checks each and marks it used (`GlyphAtlas::retain`,
-  `TextureCache::retain`); one evicted, or placed again since by an atlas reset, a repack or the
-  atlas's own LRU, is a miss, and the recording is made again
+  `TextureCache::retain`), but for the glyphs while neither glyph page can evict: the pages'
+  generation then answers for all of them
+  (`a_recording_visits_its_glyphs_only_when_a_page_can_evict`). One evicted, or placed again since
+  by an atlas reset, a repack or the atlas's own LRU, is a miss, and the recording is made again
   (`a_recording_over_an_image_placed_again_records_again_and_draws_it`). The epoch advances only
   for a font-source switch, whose new atlas packs from its first texel, and for a raster panic
   (ADR-0304 §10); either drops every entry. The target format is not an input: no recording
@@ -676,7 +683,7 @@ The purpose of a rectangle decides how a device float becomes a whole pixel:
 
 A path made as one shape is routed before this table is read ([Shapes and paths](#shapes-and-paths)):
 its plain fill and its clip take the row of the shape they become, and a shape whose draw fits
-nothing (an oval, a rounded rectangle whose radii exceed its sides) stands as recorded in both.
+nothing (an oval) stands as recorded in both.
 
 A recording keys a chunk by the grid's variant and, under `Direct`, the rest frame's scale and
 fraction (`RasterKey::from_ctm`), so a carried translation replays through the whole-pixel
@@ -701,8 +708,8 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
 - **A clip to a path made as one shape is the clip of that shape** (`PathShape`, under
   [Shapes and paths](#shapes-and-paths)), whichever widget or command brought the path. A
   rectangle, and a rounded rectangle or superellipse the direct fill draws, leave what the clip
-  of that shape leaves, bounds fitted to the grid. An oval and a rounded rectangle whose radii
-  exceed its sides leave a rounded link at their bounds as recorded, where their fill
+  of that shape leaves, bounds fitted to the grid. An oval leaves a rounded link at its bounds
+  as recorded, where its fill
   stands. Such a mask tests a sample against the shape's curve, not against every edge of a
   contour; a box on the axes answers the pixels clear of its corners from two host-made boxes, which
   an oval has none of; and a draw carries the clip in its slot where the slot is the shape. The
@@ -756,16 +763,21 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   its coverage read a mask where the form is not theirs to read
   (`a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip`,
   `a_chain_is_cut_by_what_its_draws_carry`). A slot gives a pixel the area its shape covers of it
-  (`clipShapeArea`), what a mask counts by samples: whole after one comparison for a pixel level
-  with no corner, and by its four quarters on the edge
+  (`clipShapeCoverage`), what a mask counts by samples: one comparison for a pixel level with no
+  corner, the nearest side's exact part of one on a side, and in a corner the part the nearest
+  tangent leaves less the sliver up to the curve
   (`a_slot_gives_a_pixel_the_area_a_side_leaves_of_it`,
   `a_slot_is_near_the_area_of_its_shape_at_a_corner`,
-  `a_rounded_clip_thinner_than_a_pixel_leaves_its_area`). A slot holds its shape about the shape's
-  centre (`ClipSlotLayout`), so coordinates far from the origin cost it no precision
-  (`a_rounded_clip_far_from_the_origin_cuts_where_it_stands`). A shape over 2²¹ pixels across, one
-  skewed by more than 1.1, or one squeezed until a corner bends within a fifth of a pixel takes a
-  mask where a mask holds it, since there the mask is the nearer (`is_as_near_as_a_mask`,
-  `a_rounded_clip_of_any_size_cuts_where_its_corners_are`).
+  `a_rounded_clip_thinner_than_a_pixel_leaves_its_area`). It holds each side by its own coordinate
+  in pixels, summed in `f64` (`ClipSlot`), so neither the size of a shape nor its distance from the
+  origin costs a side its precision (`a_rounded_clip_far_from_the_origin_cuts_where_it_stands`,
+  `a_rounded_clip_of_any_size_cuts_where_its_corners_are`); a corner is held to the `f32` of its
+  radius, 3 levels of 255 at 10^5 pixels. A corner far longer than wide, a square corner whose sides
+  lean and opposite corners past each other both ways take a mask where a mask holds them
+  (`FittedSlot::is_near`), and a clip squeezed under a pixel leaves nothing beside its box
+  (`a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it`). A run of rectangles, circles or
+  glyphs that no rounded clip cuts takes the pipeline whose shader holds none, in the ordered pass
+  too (`an_unclipped_run_beside_a_clipped_one_takes_the_pipeline_without_a_clip`).
 - **A clip that contains its draws needs no mask.** Under a chain only a mask holds, none is
   resolved where every pixel the draws write lies in the clip's interior (`MaskInterior`,
   `a_clip_that_contains_its_draws_resolves_no_mask`). That verdict is kept with the clip's masks
@@ -773,15 +785,13 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   (`a_contained_clip_is_lowered_once_across_segment_barriers`,
   `integral_hard_rect_clip_needs_no_mask_texture`,
   `shared_clip_snapshot_survives_segment_barriers_with_one_mask_budget`).
-- **A draw carries its rounded clip only where its slot is the shape.** The per-draw slot of the
-  clip table holds each corner's radii, and a draw with no mask bound is clipped by its slot
-  alone. One function lays a shape out as a slot (`clip_geometry::rrect_slot`,
-  `rsuperellipse_slot`): a rounded rectangle with area takes the circular slot where every corner
-  is circular and no wider than half the shorter side and the elliptical slot otherwise, a
-  superellipse takes the circular slot under that bound, and neither answers for any other
-  superellipse or for a box without area. The state stack installs what it answers and `ClipForm`
-  asks it. A draw under any other rounded clip reads the chain's mask, or nothing where
-  the clip contains it (`a_rounded_clip_installs_the_slot_that_is_its_shape`,
+- **One value is the rounded clip a draw carries.** `ClipSlot` is the entry of a segment's clip table
+  and the uniform of a path batch, in the layout the shader's `ClipShape` has. It is made from the
+  shape and its mapping in one place (`ClipSlot::rrect`, `ClipSlot::rsuperellipse`): every rounded
+  rectangle and superellipse with area has one, whatever its corners. The state stack installs it
+  and `ClipForm` asks whether it is near the shape. A draw under any other rounded clip reads the
+  chain's mask, or nothing where the clip contains it
+  (`a_rounded_clip_installs_the_slot_of_its_shape`,
   `a_draw_a_rounded_clip_contains_keeps_every_pixel`,
   `a_rounded_clip_without_area_leaves_nothing_of_its_draw`).
 - **A scaled attachment resamples geometry** in its own sample domain instead of resizing a
@@ -874,7 +884,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `(BlendKey, Samples)`. A mode with a fixed-function state of its own is `BlendKey::Fixed`. On
   a device with `DUAL_SOURCE_BLENDING` the seven `FOLDED_MODES` share `BlendKey::Folded`, whose
   fragment stage reads the draw's mode: a gradient's from bits 8 to 12 of its instance flags
-  (`folded_mode_flags`), a shape's from the second word of its batch's clip uniform (ADR-0456
+  (`folded_mode_flags`), a shape's from the high bits of its batch's clip uniform (ADR-0456
   §2). A `GradientRun` carries the mode beside the scissor, and the fragment emits premultiplied
   colour.
 - **Stops are bounded.** Stops live in an `Rgba32Float` texture (GLES 3.0 and WebGL2 have no
@@ -908,21 +918,23 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   (`record/path_shape.rs`) answers the shape a path was constructed as and still is, from the
   path's hint, and its two readers are `FramePainter::draw_path`, for an antialiased `SrcOver`
   fill without a shader, and `FramePainter::clip_path_operation`. A rectangle becomes the
-  rectangle's draw, an oval the oval's, a rounded rectangle whose radii fit its box
-  (`BoxCorners::of_unbuilt`) the direct circular or elliptical SDF instance, and a rounded
-  superellipse with circular corners no wider than half its shorter side the direct superellipse
-  SDF instance: one draw in the frame's single-sample content pass, without tessellation. A
-  `Material` fills its surface and clips its child by the path of its shape, so a screen of them
-  is one single-sample pass without a mask
+  rectangle's draw, an oval the oval's, a rounded rectangle the direct circular or elliptical SDF
+  instance, and a rounded superellipse with circular corners no wider than half its shorter side
+  the direct superellipse SDF instance: one draw in the frame's single-sample content pass,
+  without tessellation. A `Material` fills its surface and clips its child by the path of its
+  shape, so a screen of them is one single-sample pass without a mask
   (`a_plain_fill_of_a_path_made_as_one_shape_is_the_draw_of_its_shape`,
   `a_screen_of_material_cards_reads_no_clip_mask`,
-  `a_screen_of_rectangular_materials_is_one_pass`). One answer serves both readers, so the fill
-  and the clip of a path end at one edge: on the grid for the three shapes whose draw fits it,
-  as recorded for an oval and for a rounded rectangle whose radii exceed its sides, whose fill
-  is tessellated into a four-sample pass (`a_path_made_as_one_shape_is_clipped_where_its_fill_ends`,
-  `a_material_clips_where_its_fill_ends_off_the_grid`). A rounded superellipse with an elliptical
-  or wider corner is no shape to either reader. Any other paint of such a path (a stroke, an
-  aliased fill, another blend, a shader) reads its curves
+  `a_screen_of_rectangular_materials_is_one_pass`, `a_screen_of_pill_materials_is_one_pass`).
+  The path fits the radii it is made with to its sides, and again where a move rounds a side
+  below them (`flui_painting`'s `ShapeHint`), so the engine asks nothing of them and a pill given
+  as a radius of 9999 is a direct instance. One answer serves both readers, so the fill and the
+  clip of a path end at one edge: on the grid for the three shapes whose draw fits it, as
+  recorded for an oval
+  (`a_path_made_as_one_shape_is_clipped_where_its_fill_ends`,
+  `a_material_clips_where_its_fill_ends_off_the_grid`, `a_moved_pill_clips_where_its_fill_ends`).
+  A rounded superellipse with an elliptical or wider corner is no shape to either reader. Any
+  other paint of such a path (a stroke, an aliased fill, another blend, a shader) reads its curves
   (`any_other_paint_of_a_path_made_as_one_shape_reads_its_curves`).
 - **The direct SDF route** draws rounded rectangles and superellipse path fills under
   antialiased `SrcOver` without a shader. A rounded rectangle's corners, fitted by
@@ -930,18 +942,16 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   are circular and at most half the shorter side, and `EllipticalRectInstance` otherwise, whose
   four corners are ellipse quarters under any affine
   (`elliptical_corners_are_ellipse_quarters_under_any_affine`). `draw_rrect` takes every finite
-  rounded rectangle this way. `draw_path` takes a rounded-rectangle path whose radii it needs
-  not fit (`BoxCorners::of_unbuilt`: each nonnegative, a corner zero on one axis zero on both,
-  the radii along each side no longer than it), and a superellipse path whose corners are
-  circular and at most half the shorter side (`is_direct_circular_box`). A solid `SrcOver`
-  stroke or `draw_drrect` ring of a rounded rectangle is one instance too: a concentric band on
-  circular corners a `RectInstance` (`bands.rs`), any other stroke on corners all rounded or
-  under a round join, and any other ring whose inner shape nests in the outer one, an
-  `EllipticalRectInstance`, whose field is the Euclidean distance on both sides of the contour
+  rounded rectangle this way, and `draw_path` every path made as one and a superellipse path
+  whose corners are circular and at most half the shorter side (`is_direct_circular_box`). A
+  solid `SrcOver` stroke or `draw_drrect` ring of a rounded rectangle is one instance too: a
+  concentric band on circular corners a `RectInstance` (`bands.rs`), any other stroke on corners
+  all rounded or under a round join, and any other ring whose inner shape nests in the outer one,
+  an `EllipticalRectInstance`, whose field is the Euclidean distance on both sides of the contour
   (`elliptical_rings.rs`, ADR-0427 §1; `elliptical_stroke_readback.rs`). Other paths, strokes
   and paints keep tessellation
   (`rounded_rect_route_quality`,
-  `degenerate_rounded_paths_preserve_contour_coverage`).
+  `a_path_of_radii_past_its_sides_draws_the_fitted_shape`).
 - **A pass with a tessellated edge draws at four samples.** `RenderTarget::begin_pass`
   (`replay/sample_pass.rs`) opens a pass at `Samples::Four` when its runs hold a tessellated
   batch or a gradient over a mesh (`DrawSegment::run_draws_tessellated_edges`), on an attachment
@@ -1164,10 +1174,11 @@ and a glyph run is a primitive family of the segment.
   shadow to the slots' unchanged positions: it rasterizes no glyph and drops none
   (`a_grow_to_4096_copies_every_slot_and_rasterizes_no_glyph`).
 - **A full glyph page grows before it evicts** (ADR-0480). A new glyph takes the page's free
-  space, else a grown page, else at the device limit the room of the least recently used slots
-  an earlier frame drew, else it is dropped for the frame. Below the limit nothing is evicted, so
-  windows sharing the atlas keep their glyphs and kept recordings across each other's frames
-  (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`,
+  space, else a grown page, else, at the device limit, the room of the least recently used slots
+  an earlier frame drew, else it is dropped for the frame
+  (`the_frame_that_brings_a_page_to_its_limit_keeps_what_it_drew`). Below the limit nothing is
+  evicted, so windows sharing the atlas keep their glyphs and kept recordings across each other's
+  frames (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`,
   `the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_page_limit`). The
   frame counter advances in each frame's memory pass, once per frame of any slot, and only
   protects the frame being recorded; the pages' age to the memory ledger is the ledger's draw tick

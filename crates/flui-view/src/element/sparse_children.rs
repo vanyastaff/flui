@@ -15,7 +15,7 @@ use smallvec::SmallVec;
 use std::any::TypeId;
 use std::collections::BTreeMap;
 
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{FirstPanic, catch};
 use flui_foundation::{ElementId, RenderId, SaltedKey, ViewKey};
 use flui_rendering::pipeline::PipelineCell;
 
@@ -26,10 +26,10 @@ use crate::owner::{LifecycleHook, RecoveredAt, RecoveredPanic};
 use crate::tree::ElementNode;
 use crate::tree::ElementTree;
 use crate::tree::ProvisionalOrder;
+use crate::tree::SeatedReplacement;
 use crate::tree::SubtreeRemoval;
 use crate::tree::contain_cleanup;
-use crate::view::View;
-use crate::view::recovery_view_for;
+use crate::view::{NoErrorViewAbove, View, recovery_view_for};
 
 /// Bookkeeping for a lazy sliver's on-demand children.
 ///
@@ -114,11 +114,6 @@ impl SparseChildren {
             .iter()
             .find_map(|(&index, &id)| (id == child).then_some(index))?;
         self.by_logical_index.remove(&index);
-        tracing::trace!(
-            logical_index = index,
-            ?child,
-            "SparseChildren forgot a child"
-        );
         Some(index)
     }
 
@@ -275,8 +270,8 @@ impl SparseChildren {
     ///    a keyless view claims the resident at its own index when the types
     ///    agree. A claimed resident is updated in place, relocated first if
     ///    its index changed ([`ElementTree::relocate_sparse_child`] re-slots
-    ///    it and re-derives the `sliver_slot` chain, then its render
-    ///    descendants are re-stamped); an unclaimed resident is evicted; an
+    ///    it, then its render descendants are re-stamped); an unclaimed
+    ///    resident is evicted; an
     ///    unclaimed view is mounted fresh. Keys are compared as the
     ///    residents carry them (a per-item wrapper carries the item's key
     ///    salted, and so does the freshly built wrapper); the callback sees
@@ -395,7 +390,7 @@ impl SparseChildren {
             .into_iter()
             .map(|index| {
                 let view = if index < item_count {
-                    build_item_or_report(builder, index, host, host_view_type_id, owner)
+                    build_item_or_report(builder, index, host, host_view_type_id, tree, owner)
                 } else {
                     None
                 };
@@ -444,45 +439,82 @@ impl SparseChildren {
             }
         }
 
-        // ── Apply into a fresh map: evict, relocate, update, mount ──
+        // A survivor may move to the index of a resident outside the band that
+        // was to be left to the band eviction: it takes the place, and the
+        // other one is evicted here.
+        for (index, _) in built
+            .iter()
+            .zip(&matched)
+            .filter_map(|(built, pos)| pos.map(|_| built))
+        {
+            if let Ok(at) = residents.binary_search_by_key(index, |r| r.index) {
+                residents[at].carried_over = false;
+            }
+        }
+
+        // ── Apply: evict, relocate, update, mount ──
+        //
+        // The map lists every resident at each step that runs code of the
+        // application, so a panic there strands none: the ids it may still
+        // name in vain are those a failed update took out of the tree.
         let mut any_work = false;
-        let mut next: BTreeMap<usize, ElementId> = BTreeMap::new();
-        for resident in residents.iter().filter(|r| r.carried_over) {
-            next.insert(resident.index, resident.id);
-        }
-        for resident in residents.iter().filter(|r| !r.claimed && !r.carried_over) {
-            tree.remove_subtree(resident.id, owner, SubtreeRemoval::DeactivateKeyed);
-            tracing::trace!(
-                logical_index = resident.index,
-                child = ?resident.id,
-                "SparseChildren evicted an unclaimed resident"
-            );
-            any_work = true;
-        }
-        for (k, (index, view)) in built.iter().enumerate() {
-            let Some(view) = view else {
-                continue;
+        let mut caught = FirstPanic::new();
+        caught.contain(|| {
+            for resident in residents.iter().filter(|r| !r.claimed && !r.carried_over) {
+                self.by_logical_index.remove(&resident.index);
+                tree.remove_subtree(resident.id, owner, SubtreeRemoval::DeactivateKeyed);
+                tracing::trace!(
+                    logical_index = resident.index,
+                    child = ?resident.id,
+                    "SparseChildren evicted an unclaimed resident"
+                );
+                any_work = true;
+            }
+
+            // Every survivor takes its index before the first one is updated,
+            // into a fresh map, so that a shift or a swap overwrites none.
+            self.by_logical_index = residents
+                .iter()
+                .filter(|resident| resident.carried_over)
+                .map(|resident| (resident.index, resident.id))
+                .collect();
+            let survivors = || {
+                let placed = built.iter().zip(&matched);
+                placed.filter_map(|((index, _), pos)| Some((*index, &residents[(*pos)?])))
             };
-            if let Some(pos) = matched[k] {
-                {
+            for (index, resident) in survivors() {
+                if resident.index != index {
+                    tree.relocate_sparse_child(resident.id, index);
+                }
+                self.by_logical_index.insert(index, resident.id);
+            }
+            // Stamped on EVERY reconcile, not only on a move. The host
+            // mints the slot from its current mapping, and that mapping
+            // changes without any child changing index: a list shrinking from
+            // 100 items to 40 leaves every resident where it is, and a
+            // resident that kept its old stamp goes on announcing "of 100".
+            // Stamped before the first update or mount, which may fail and end
+            // the pass: a layout may run before the pass is repeated, and it
+            // finds no two children under one index.
+            for (index, resident) in survivors() {
+                stamp_logical_index(tree, pipeline, host, resident.id, index);
+            }
+            for (index, resident) in survivors().filter(|(index, r)| r.index != *index) {
+                tracing::trace!(
+                    from = resident.index,
+                    to = index,
+                    child = ?resident.id,
+                    "SparseChildren relocated a keyed resident"
+                );
+                any_work = true;
+            }
+
+            for ((index, view), pos) in built.iter().zip(&matched) {
+                let Some(view) = view else {
+                    continue;
+                };
+                if let Some(pos) = *pos {
                     let resident = &residents[pos];
-                    if resident.index != *index {
-                        tree.relocate_sparse_child(resident.id, *index, owner);
-                        tracing::trace!(
-                            from = resident.index,
-                            to = *index,
-                            child = ?resident.id,
-                            "SparseChildren relocated a keyed resident"
-                        );
-                        any_work = true;
-                    }
-                    // Stamped on EVERY reconcile, not only on a move. The host
-                    // mints the slot from its current mapping, and that mapping
-                    // changes without any child changing index — a list
-                    // shrinking from 100 items to 40 leaves every resident
-                    // where it is, and a resident that kept its old stamp goes
-                    // on announcing "of 100".
-                    stamp_logical_index(tree, pipeline, host, resident.id, *index);
                     let live = match update_or_replace_resident(
                         resident.id,
                         *index,
@@ -494,6 +526,7 @@ impl SparseChildren {
                     ) {
                         Ok(()) => resident.id,
                         Err(replacement) => {
+                            self.by_logical_index.insert(*index, replacement);
                             any_work = true;
                             replacement
                         }
@@ -509,19 +542,22 @@ impl SparseChildren {
                         owner.schedule_build_for(live, depth, crate::RebuildReason::ParentUpdate);
                         any_work = true;
                     }
-                    next.insert(*index, live);
+                } else if in_band(*index) || kept.admits(*index) {
+                    let child = mount_sparse_child(*index, view, host, tree, owner, pipeline);
+                    self.by_logical_index.insert(*index, child);
+                    any_work = true;
                 }
-            } else if in_band(*index) || kept.admits(*index) {
-                let child = mount_sparse_child(*index, view, host, tree, owner, pipeline);
-                next.insert(*index, child);
-                any_work = true;
+                // Any other unclaimed view outside the band would be evicted by
+                // the band before it was ever laid out: not mounted. The kept
+                // index is spared by the eviction, so its view is mounted here,
+                // in the pass that built it, as an in-band one is.
             }
-            // Any other unclaimed view outside the band would be evicted by
-            // the band before it was ever laid out: not mounted. The kept
-            // index is spared by the eviction, so its view is mounted here, in
-            // the pass that built it, as an in-band one is.
+        });
+        if caught.is_held() {
+            self.by_logical_index
+                .retain(|_, resident| tree.get(*resident).is_some());
+            caught.resume();
         }
-        self.by_logical_index = next;
         ReconcileOutcome {
             did_work: any_work,
             end_reached_at,
@@ -656,13 +692,6 @@ fn mount_sparse_child(
     // child's own subtree (e.g. Padding(Text)) never expands.
     let child_depth = tree.get(child).map_or(0, ElementNode::depth);
     owner.schedule_build_for(child, child_depth, crate::RebuildReason::ChildListChange);
-
-    tracing::trace!(
-        logical_index,
-        ?child,
-        ?host,
-        "SparseChildren mounted lazy child"
-    );
     child
 }
 
@@ -719,13 +748,14 @@ fn update_or_replace_resident(
 ///
 /// Validation completes before mutation: the host is live with a registered
 /// manager, and `failed` is the resident at `logical_index`. The index is then
-/// vacated and the host marked for layout, the failed subtree finalized, the
-/// replacement mounted, seated at the index and stamped with it, and scheduled
-/// for its initial build.
+/// vacated, the failed subtree finalized, the replacement mounted, seated at
+/// the index and scheduled for its initial build, and the host marked for
+/// layout.
 ///
 /// A destructor of the failed subtree that panics is contained, as in the
 /// dense primitive. A panic while mounting the replacement propagates with the
-/// index vacant, so the layout the host waits for asks for the item again.
+/// index vacant, so the layout the host waits for asks for the item again. A
+/// panic of the wake the mark sends is in the answer.
 ///
 /// # Panics
 ///
@@ -739,7 +769,7 @@ pub(crate) fn replace_failed_resident(
     view: &BoxedView,
     tree: &mut ElementTree,
     owner: &mut ElementOwner<'_>,
-) -> ElementId {
+) -> SeatedReplacement {
     assert!(
         view.key().is_none(),
         "BUG: a failure replacement must be keyless",
@@ -769,20 +799,34 @@ pub(crate) fn replace_failed_resident(
     );
 
     manager.borrow_mut().forget_child(failed);
-    pipeline.with_mut(|pipeline_owner| pipeline_owner.mark_needs_layout(render_id));
     owner.forget_global_key_reservation(host, failed);
     contain_cleanup(|| tree.remove_subtree(failed, owner, SubtreeRemoval::Finalize));
-    let replacement = tree.insert(view, host, logical_index, owner);
-    manager
-        .borrow_mut()
-        .seat_resident(logical_index, replacement);
-    stamp_logical_index(tree, &pipeline, host, replacement, logical_index);
-    owner.schedule_build_for(
-        replacement,
-        host_depth + 1,
-        crate::RebuildReason::InitialMount,
-    );
-    replacement
+    let mut failure = FirstPanic::new();
+    let replacement = failure.contain(|| tree.insert(view, host, logical_index, owner));
+    if let Some(replacement) = replacement {
+        manager
+            .borrow_mut()
+            .seat_resident(logical_index, replacement);
+        owner.schedule_build_for(
+            replacement,
+            host_depth + 1,
+            crate::RebuildReason::InitialMount,
+        );
+    }
+    // Last, since the mark wakes the host of the window.
+    failure.contain(|| {
+        pipeline.with_mut(|pipeline_owner| pipeline_owner.mark_needs_layout(render_id));
+    });
+    match replacement {
+        Some(element) => SeatedReplacement {
+            element,
+            wake: failure,
+        },
+        None => failure
+            .into_caught()
+            .expect("BUG: an insert that returned no element holds its panic")
+            .raise(),
+    }
 }
 
 /// Whether `builder` yields an item at `index`, for `sliver_adaptor.rs`'s two
@@ -828,17 +872,24 @@ pub(crate) fn item_exists(builder: &dyn Fn(usize) -> Option<BoxedView>, index: u
 /// keyed item by `find_index_by_key`), and updates in place while the panic
 /// persists. Everything the caller had already done for other indices
 /// stands.
+///
+/// A list inside an error view gets no error view for its item: the builder's
+/// panic goes on, and the drain that serves the list takes the whole error
+/// view out (`BuildOwner::withdraw_error_view`).
 pub(crate) fn build_item_or_report(
     builder: &dyn Fn(usize) -> Option<BoxedView>,
     index: usize,
     host: ElementId,
     host_view_type_id: TypeId,
+    tree: &ElementTree,
     owner: &mut ElementOwner<'_>,
 ) -> Option<BoxedView> {
-    let mut caught = FirstPanic::new();
-    let built = caught.contain(|| builder(index));
-    let Some(payload) = caught.held() else {
-        return built.flatten();
+    let caught = match catch(|| builder(index)) {
+        Ok(built) => return built,
+        Err(caught) => caught,
+    };
+    let Some(place) = NoErrorViewAbove::over(tree, host) else {
+        caught.raise()
     };
     let panic = RecoveredPanic::from_payload(
         RecoveredAt::LazyDelegate {
@@ -847,13 +898,13 @@ pub(crate) fn build_item_or_report(
         },
         host_view_type_id,
         LifecycleHook::Build,
-        payload,
+        caught.payload(),
         format!("building lazy sliver child {index}"),
     );
     // Classified, the payload is destroyed under containment before the
     // error-view factory, which is user code, runs.
     drop(caught);
-    let substitute = recovery_view_for(&panic.error, owner.capabilities.error_view_builder);
+    let substitute = recovery_view_for(&panic.error, owner.capabilities.error_view_builder, place);
     owner.push_recovered_panic(panic);
     Some(substitute)
 }
@@ -909,14 +960,12 @@ fn resident_key(tree: &ElementTree, resident: ElementId) -> Option<&dyn ViewKey>
 /// render element — so the lazy sliver can map `logical -> dense slot` from
 /// parent-data alone.
 ///
-/// This is the *relocation* half of the stamp. A freshly-mounted render
-/// object is stamped at adoption by `RenderBehavior::on_mount`, reading the
-/// `sliver_slot` the slab seeded on insert; a
-/// subtree that arrives through GlobalKey relocation never re-mounts, so its
-/// already-built render descendants are found here and stamped explicitly.
-/// A fresh composite child (a bare `Text`, a `StatefulView`) has no render
-/// descendant yet at `ensure` time — the walk stamps nothing, and the
-/// adopt-time path covers it when the follow-up build expands the subtree.
+/// This is the *relocation* half of the stamp. A render object is stamped as
+/// it attaches (`render_custody::create`), from the slot its first build reads
+/// off the tree; a subtree that arrives through GlobalKey relocation brings
+/// its render objects along, so they are found here and stamped explicitly.
+/// A fresh child has no render descendant yet at `ensure` time: the walk
+/// stamps nothing, and its first build does.
 fn stamp_logical_index(
     tree: &ElementTree,
     pipeline: &PipelineCell,
@@ -929,13 +978,7 @@ fn stamp_logical_index(
         return;
     }
     // Minted by the HOST's mapping, not assembled here, so the relocation path
-    // and the mount path cannot disagree about a child's semantic position.
-    //
-    // `sliver_slot_for_child` rather than `child_sliver_slot`: the latter also
-    // encodes the INHERITANCE rules, under which a render element resets the
-    // slot to `None` for its children. This function is only ever reached from
-    // a sparse host, which is itself a render element, so asking the
-    // inheritance question here would answer about the wrong relationship.
+    // and the creation path cannot disagree about a child's semantic position.
     let slot = tree.get(host).map_or_else(
         || flui_rendering::parent_data::SliverSlot::identity(logical_index),
         |node| node.element().sliver_slot_for_child(logical_index),
@@ -988,7 +1031,7 @@ pub(crate) fn replace_failed_child(
     view: &BoxedView,
     tree: &mut ElementTree,
     owner: &mut ElementOwner<'_>,
-) -> ElementId {
+) -> SeatedReplacement {
     let sparse_parent = tree
         .get(parent)
         .is_some_and(|node| node.element().hosts_sparse_children());
@@ -997,4 +1040,32 @@ pub(crate) fn replace_failed_child(
     } else {
         tree.replace_child_with(parent, slot, view, owner)
     }
+}
+
+/// Take the error view `child` of `parent` out of the tree, since it failed too, and leave its
+/// place empty: `parent` mounts the child it declares there again, a lazy host at the layout it is
+/// marked for and every other parent at the build it is queued for.
+pub(crate) fn withdraw_failed_child(
+    parent: ElementId,
+    child: ElementId,
+    tree: &mut ElementTree,
+    owner: &mut ElementOwner<'_>,
+) {
+    let lazy_host = tree
+        .get(parent)
+        .map(ElementNode::element)
+        .filter(|element| element.hosts_sparse_children())
+        .and_then(|element| Some((element.render_id()?, element.pipeline_owner()?)));
+    let mut failure = FirstPanic::new();
+    if let Some((render_id, pipeline)) = lazy_host {
+        owner.forget_sparse_child(render_id, child);
+        // The mark wakes the host of the window, whose panic keeps no element here.
+        failure.contain(|| {
+            pipeline.with_mut(|pipeline_owner| pipeline_owner.mark_needs_layout(render_id));
+        });
+    } else {
+        tree.vacate_child(parent, child, owner);
+    }
+    failure.contain(|| tree.remove_subtree(child, owner, SubtreeRemoval::Finalize));
+    failure.resume();
 }

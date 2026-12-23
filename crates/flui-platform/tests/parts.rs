@@ -10,12 +10,12 @@ use flui_foundation::geometry::{
 use flui_platform::{
     AppTitleBar, Availability, Brightness, CapabilityAbsence, ColorGamut, DisplayColor,
     DisplayDescription, DisplayKey, DisplayRegistry, GesturePreferences, HourCycle,
-    KeyboardPlacement, Locale, MeasurementSystem, MotionPreference, NumberingSystem,
-    RegionOverride, RegionalFormats, ScrollBarPreferences, ScrollBarVisibility, ScrollTrackClick,
-    SizeConstraints, SoftKeyboard, SrgbColor, SystemPreferences, TextWeightPreference, Weekday,
-    WheelPreferences, WheelStep, WindowCapabilities, WindowCapability, WindowCommand,
-    WindowExecutionState, WindowExtent, WindowFocus, WindowFrame, WindowGeometry, WindowInsets,
-    WindowMaterial, WindowMode, WindowPosition, WindowState,
+    KeyboardPlacement, Locale, MeasurementSystem, MotionPreference, NormalGeometry,
+    NumberingSystem, RegionOverride, RegionalFormats, ScrollBarPreferences, ScrollBarVisibility,
+    ScrollTrackClick, SizeConstraints, SoftKeyboard, SrgbColor, SystemPreferences,
+    TextWeightPreference, Weekday, WheelPreferences, WheelStep, WindowCapabilities,
+    WindowCapability, WindowCommand, WindowExecutionState, WindowExtent, WindowFocus, WindowFrame,
+    WindowGeometry, WindowInsets, WindowMaterial, WindowMode, WindowPosition, WindowState,
 };
 
 fn preferences_round_trip_through_their_parts() {
@@ -124,9 +124,10 @@ fn a_window_state_round_trips_through_its_parts() {
     )
     .with_display(Some(display))
     .with_mode(WindowMode::Maximized)
-    .with_normal_geometry(Some(
+    .with_normal_geometry(Some(NormalGeometry::new(
         WindowGeometry::unplaced(extent(400.0, 300.0)).at(Some(at(-600.0, 40.0))),
-    ))
+        extent(380.0, 270.0),
+    )))
     .with_visible(true)
     .with_occluded(false)
     .with_focus(WindowFocus::Focused)

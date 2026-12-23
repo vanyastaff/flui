@@ -12,8 +12,8 @@
 //! A frame is one the window presented. Its frame time is the owner thread's work on it: its
 //! segment, from the start of build to the end of paint (compositing and freezing the scene
 //! included). The submit is not part of it: the instant the telemetry takes after the submit
-//! includes the wait for the next vsync on a backend whose present blocks (wgpu's Fifo on
-//! Vulkan and Wayland), and no instant separates that wait from the encoding and raster before
+//! includes the wait for the next vsync where the present blocks (a full `Fifo` swap chain whose
+//! host did not wait for room), and no instant separates that wait from the encoding and raster before
 //! it. So a frame time is comparable across backends and holds no vsync wait, and raster work,
 //! on the owner thread inside the submit or on a raster thread after the hand-off, is not
 //! counted; the `submit` phase of a worst frame reports the submit's span, vsync wait included.

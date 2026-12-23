@@ -18,6 +18,7 @@ use flui_driver::protocol::window::{CaptureSource, Pixels, Screenshot, Screensho
 use flui_driver::steps::OsEvent;
 use flui_driver::testing::{AfterLines, Reply, ScriptedAgent, ScriptedLane};
 use flui_driver::{Driver, Error, InputPath, InputPolicy, Isolation, Launch};
+use flui_foundation::sync::CrossThreadMutex;
 use serde_json::json;
 
 #[test]
@@ -1094,4 +1095,33 @@ fn captures_in_a_row_are_not_held_to_the_bytes_of_one() {
             .expect("a capture");
         assert_eq!(shot.pixels.as_rgba8().len(), 48 << 20);
     }
+}
+
+/// A drive session's hello lists what its own driver composes, and is asked for it whole. The answer
+/// has as long as the call itself holds past the budget that was set, and no longer: a gesture is
+/// not called unanswered while it plays.
+#[test]
+fn a_method_the_other_end_composes_is_sent_to_it_and_waited_for_as_long_as_it_plays() {
+    let asked = Arc::new(CrossThreadMutex::new(Vec::new()));
+    let heard = Arc::clone(&asked);
+    let agent = ScriptedAgent::start(
+        &[method::InputPerformActions::NAME, method::WindowList::NAME],
+        Box::new(move |name, _| {
+            heard.lock().push(name.to_owned());
+            std::thread::sleep(Duration::from_millis(400));
+            Reply::Result(json!({ "via": "synthetic", "effect": { "kind": "ran" } }))
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut driver = attach(&agent);
+    driver.set_reply_budget(Duration::from_millis(100));
+    let pause = json!({ "window": "w1", "actions": { "sources": [
+        { "type": "keys", "id": "keys", "actions": [{ "type": "pause", "duration_ms": 5000 }] },
+    ] } });
+    driver
+        .call_value(method::InputPerformActions::NAME, pause)
+        .expect("the other end plays it");
+    let late = driver.call_value(method::WindowList::NAME, json!({}));
+    assert!(matches!(late, Err(Error::Timeout { .. })), "{late:?}");
+    assert_eq!(*asked.lock(), ["input.perform_actions", "window.list"]);
 }

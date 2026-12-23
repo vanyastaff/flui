@@ -205,9 +205,7 @@ impl SwipeActions {
             }
             SwipeAlternative::PresentedMenu(presenter) => {
                 let menu = more.iter().fold(
-                    MenuSpec::new(first.command.clone(), move |ctx, request| {
-                        presenter(ctx, request);
-                    }),
+                    MenuSpec::presented(first.command.clone(), presenter),
                     |spec, action| spec.item(action.command.clone()),
                 );
                 Host::Alternatives(GestureAlternatives::try_new(Alternative::ContextMenu(

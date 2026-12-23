@@ -1,17 +1,35 @@
+//! `flui test`: cargo builds the project's test programs, and each test runs in a process of its
+//! own, those that failed last time first.
+
+mod harness_args;
 mod harness_report;
+mod host_runner;
+mod last_failed;
+mod narration;
+mod output_tail;
+mod pool;
+mod programs;
+mod run;
 
 use std::ffi::OsString;
-use std::io::Write as _;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
-use crate::error::CliResult;
+use crate::error::{CliError, CliResult, ResultExt};
+use crate::interrupt;
 use crate::runner::CargoCommand;
 use crate::ui;
 use console::style;
-use harness_report::{HarnessReport, Reported, Totals};
+use harness_args::HarnessArgs;
+use harness_report::Totals;
+use programs::{Project, Scope};
+use run::Run;
 use serde::Serialize;
 use serde_json::json;
+
+pub(crate) use programs::{COLLECT_VARIABLE, collect};
 
 /// The variable that names the root a scenario tester writes the capture of a failed step under
 /// (ADR-0406 §2).
@@ -20,112 +38,170 @@ const CAPTURE_ROOT: &str = "FLUI_TEST_CAPTURE";
 /// The variable that makes a scenario tester write the capture of every step that returns too.
 const CAPTURE_EVERY: &str = "FLUI_TEST_CAPTURE_EVERY";
 
+/// How long one test may run, unless `--timeout` says otherwise.
+pub(crate) const DEFAULT_TIMEOUT_SECS: NonZeroU64 = NonZeroU64::new(300).unwrap();
+
 /// Options of `flui test`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct TestOptions {
     /// Optional test name filter.
     pub(crate) filter: Option<String>,
-    /// Run only unit tests (`--lib`).
+    /// Run only the tests inside the library and the binaries.
     pub(crate) unit: bool,
-    /// Run only integration tests (`--tests`).
+    /// Run only the tests in `tests/`.
     pub(crate) integration: bool,
     /// Build the tests in release mode.
     pub(crate) release: bool,
+    /// Run only the tests that failed when they last ran.
+    pub(crate) failed: bool,
+    /// How many tests run at once; as many as the machine runs threads when `None`.
+    pub(crate) jobs: Option<NonZeroUsize>,
+    /// How long one test may run, in seconds.
+    pub(crate) timeout_secs: NonZeroU64,
+    /// How many more times a test that failed is run.
+    pub(crate) retries: u32,
+    /// Start no test after the first failure.
+    pub(crate) fail_fast: bool,
+    /// The part of the tests to run.
+    pub(crate) shard: Option<Shard>,
     /// Write the capture of every step that returns, not only of a failed one.
     pub(crate) capture: bool,
-    /// Arguments forwarded to the test harness after `--`.
+    /// Arguments of the test harness after `--`.
     pub(crate) harness_args: Vec<String>,
+}
+
+/// One part of the tests, so several machines run all of them: `2/3` is the second of three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Shard {
+    index: usize,
+    of: usize,
+}
+
+impl Shard {
+    fn takes(self, at: usize) -> bool {
+        at % self.of == self.index - 1
+    }
+}
+
+impl std::str::FromStr for Shard {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.split_once('/')
+            .and_then(|(index, of)| {
+                let (index, of) = (index.parse().ok()?, of.parse().ok()?);
+                (1..=of).contains(&index).then_some(Self { index, of })
+            })
+            .ok_or_else(|| "name a part as 1/3, the first of three".to_owned())
+    }
 }
 
 /// Execute the test command.
 ///
 /// # Errors
 ///
-/// Returns `CliError::TestsFailed` if any tests fail.
-pub(crate) fn execute(options: TestOptions) -> CliResult<()> {
-    let TestOptions {
-        filter,
-        unit,
-        integration,
-        release,
-        capture,
-        harness_args,
-    } = options;
-    ui::intro(style(" flui test ").on_yellow().black())?;
-
-    // Every target runs, so a run names every test that fails, not the first target's alone.
-    let mut cmd = CargoCommand::test().arg("--no-fail-fast");
-    // A root the caller set wins; otherwise the root is the project's, named for its commit.
-    let root = match std::env::var_os(CAPTURE_ROOT) {
-        Some(root) => Some(PathBuf::from(root)),
-        None => match crate::build::util::cargo::target_directory(Path::new(".")) {
-            Ok(target) => {
-                let root = capture_root(&target, revision(Path::new(".")).as_ref());
-                cmd = cmd.env(CAPTURE_ROOT, OsString::from(&root));
-                Some(root)
-            }
-            Err(error) => {
-                ui::warning(format!("Captures are off: {error}"))?;
-                None
-            }
-        },
+/// Returns `CliError::TestsFailed` if any test fails or the tests do not build.
+pub(crate) fn execute(options: &TestOptions) -> CliResult<()> {
+    let args = HarnessArgs::try_of(options.filter.as_deref(), &options.harness_args)
+        .map_err(CliError::Usage)?;
+    let scope = match (options.unit, options.integration) {
+        (true, _) => Scope::Unit,
+        (_, true) => Scope::Integration,
+        _ => Scope::All,
     };
-    if capture {
-        cmd = cmd.env(CAPTURE_EVERY, "1");
+    let directory = std::env::current_dir().context("failed to find the current directory")?;
+    if args.asks {
+        return ask(options, args, &Project::at(directory)?, scope);
     }
+    // Asked for at once: each starts a program.
+    let (project, revision) = std::thread::scope(|scope| {
+        let revision = scope.spawn(|| revision(&directory));
+        let project = Project::at(directory.clone());
+        (project, revision.join().unwrap_or_default())
+    });
+    interrupt::listen();
+    ui::intro(style(" flui test ").on_yellow().black())?;
+    let project = project?;
+    // A root the caller set wins; otherwise the root is the project's, named for its commit.
+    let (root, is_set) = match std::env::var_os(CAPTURE_ROOT) {
+        Some(root) => (PathBuf::from(root), true),
+        None => (
+            capture_root(project.target_directory(), revision.as_ref()),
+            false,
+        ),
+    };
     ui::emit(
         "test.start",
-        &json!({ "captures": root, "every_step": capture }),
+        &json!({ "captures": root, "every_step": options.capture }),
     );
-    if let Some(root) = &root {
-        ui::info(format!("Captures: {}", style(root.display()).cyan()))?;
-    }
-
-    if release {
-        cmd = cmd.release();
-    }
-    cmd = cmd.separator_args(harness_args);
-
-    if let Some(ref f) = filter {
-        cmd = cmd.filter(f);
-        ui::info(format!("Filter: {}", style(f).cyan()))?;
-    }
-
-    if unit {
-        cmd = cmd.lib_only();
-        ui::info("Running unit tests only")?;
-    } else if integration {
-        cmd = cmd.integration_only();
-        ui::info("Running integration tests only")?;
-    }
-
-    // Under `--json` standard output is the event stream, so the run is read: a test is an event, and
-    // the rest, a compiler's diagnostics among it, is a person's text for standard error.
-    let mut report = HarnessReport::default();
-    let ran = if ui::is_json() {
-        let ran = cmd
-            .arg("--color=never")
-            .run_lines(|line| report.read(line, &mut tell));
-        report.end(&mut tell);
-        ran
-    } else {
-        cmd.run()
+    ui::info(format!("Captures: {}", style(root.display()).cyan()))?;
+    let cargo = || {
+        let mut cargo = cargo_test(options);
+        if !is_set {
+            cargo = cargo.env(CAPTURE_ROOT, OsString::from(&root));
+        }
+        if options.capture {
+            cargo = cargo.env(CAPTURE_EVERY, "1");
+        }
+        cargo
     };
-    match ran {
-        Ok(_) => {
-            ui::emit("test.done", &Done::new(None, report.totals()));
-            ui::outro(style("All tests passed").green())?;
-            Ok(())
+
+    let mut run = Run::new(&project, options, args);
+    let ran = run.execute(scope, &cargo);
+    let exit_code = ran.as_ref().err().map(CliError::exit_code);
+    let totals = run.totals();
+    ui::emit(
+        "test.done",
+        &Done {
+            ok: ran.is_ok(),
+            exit_code,
+            duration_ms: millis(run.took()),
+            totals,
+        },
+    );
+    match &ran {
+        Ok(()) if totals.passed == 0 => ui::outro("No test ran")?,
+        Ok(()) => ui::outro(style("All tests passed").green())?,
+        // The user who stopped it is told so by the command line's end.
+        Err(CliError::Interrupted) => {}
+        Err(CliError::NoTestMatches { .. } | CliError::Usage(_)) => {
+            ui::outro_cancel("No test ran")?;
         }
-        Err(err) => {
-            ui::emit(
-                "test.done",
-                &Done::new(Some(err.exit_code()), report.totals()),
-            );
-            ui::outro_cancel("Tests failed")?;
-            Err(err)
-        }
+        Err(_) => ui::outro_cancel("Tests failed")?,
     }
+    ran
+}
+
+/// A `cargo test` of the profile `options` names.
+fn cargo_test(options: &TestOptions) -> CargoCommand {
+    let cargo = CargoCommand::test();
+    if options.release {
+        cargo.release()
+    } else {
+        cargo
+    }
+}
+
+/// Has the harness say what it is asked for, its list or its help, as `cargo test` does.
+fn ask(options: &TestOptions, args: HarnessArgs, project: &Project, scope: Scope) -> CliResult<()> {
+    if ui::is_json() || options.failed || options.shard.is_some() {
+        return Err(CliError::Usage(
+            "the harness answers `--list` and `--help` as text and of every test: they go without \
+             `--json`, `--failed` and `--shard`"
+                .to_owned(),
+        ));
+    }
+    let Some(takes) = project.arguments(scope) else {
+        return Ok(());
+    };
+    let cargo = takes
+        .into_iter()
+        .fold(cargo_test(options), CargoCommand::arg);
+    cargo.separator_args(args.all).run().map(drop)
+}
+
+fn millis(took: Duration) -> u64 {
+    u64::try_from(took.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// The `test.done` event: how the run ended.
@@ -135,30 +211,9 @@ struct Done {
     /// The code `flui` exits with, of a run that failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     exit_code: Option<i32>,
+    duration_ms: u64,
     #[serde(flatten)]
     totals: Totals,
-}
-
-impl Done {
-    fn new(exit_code: Option<i32>, totals: Totals) -> Self {
-        Self {
-            ok: exit_code.is_none(),
-            exit_code,
-            totals,
-        }
-    }
-}
-
-/// Emit the event of what one line of the run told.
-fn tell(reported: Reported) {
-    match reported {
-        Reported::Case(case) => ui::emit("test.case", &case),
-        Reported::Failure(failure) => ui::emit("test.failure", &failure),
-        Reported::Text(line) => {
-            // A consumer that closed standard error still gets its events.
-            let _ = writeln!(std::io::stderr().lock(), "{line}");
-        }
-    }
 }
 
 /// The commit a project's tree is at, and whether the tree differs from it.
@@ -208,6 +263,26 @@ fn capture_root(target: &Path, revision: Option<&Revision>) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_is_named_by_its_place_and_their_number() {
+        for (text, takes) in [
+            ("1/3", Some([true, false, false, true])),
+            ("3/3", Some([false, false, true, false])),
+            ("1/1", Some([true; 4])),
+            ("0/3", None),
+            ("4/3", None),
+            ("2", None),
+            ("-1/3", None),
+        ] {
+            let shard = text.parse::<Shard>().ok();
+            assert_eq!(
+                shard.map(|shard| [0, 1, 2, 3].map(|at| shard.takes(at))),
+                takes,
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn each_revision_has_its_own_root() {

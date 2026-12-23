@@ -41,7 +41,8 @@ use super::actions::{
     SelectAllTextIntent, ShowContextMenuIntent, chain_at, platform_at, resolve,
 };
 use super::focus::Focus;
-use crate::support::{command_modifiers, event_callback};
+use crate::support::command_modifiers;
+use flui_view::handler::event_callback;
 
 /// A callback bound to a [`SingleActivator`] in [`CallbackShortcuts`]: it
 /// receives the key event's [`EventContext`] (ADR-0086).
@@ -357,6 +358,7 @@ impl CallbackShortcuts {
     /// ignored. It runs inside the key event's dispatch and receives its
     /// `ctx`, so it writes signals like any other event callback (ADR-0086).
     #[must_use]
+    #[track_caller]
     pub fn binding<F, R>(mut self, activator: SingleActivator, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,

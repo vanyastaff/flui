@@ -934,6 +934,7 @@ unsafe fn receive(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> L
             }
             return LRESULT(0);
         }
+        super::room::release_held_paints();
         let _ask_again = ModalLoops::ask_again_after(&(*pointer).modal_loops);
         if message == WAKE {
             let signal = Arc::clone(&(*pointer).signal);

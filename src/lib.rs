@@ -284,6 +284,9 @@ pub mod foundation {
     }
 }
 pub use flui_foundation::geometry;
+/// A line that says the code reached it and what its values are, for a person or a development
+/// agent to add while following a program, and to take out again (ADR-0496).
+pub use flui_foundation::mark;
 /// The Material Design system (`flui-material`). Requires the `material`
 /// feature.
 #[cfg(feature = "material")]
@@ -385,24 +388,24 @@ pub mod platform {
         InvalidGeometry, InvalidHeadroom, InvalidInsets, InvalidLocale, InvalidPreference,
         InvalidRefreshPeriod, InvalidRegionalFormat, InvalidWindowOption, KeyboardPlacement,
         Launch, Locale, MAX_OPENED_URL_LEN, MAX_SURFACE_EXTENT, MeasurementSystem,
-        MotionPreference, NativeMouseGeometry, NativeTouchGeometry, NumberingSystem, OpenTarget,
-        Opened, OpenedFile, OpenedOverflow, OpeningGeometry, OsRelease, PlacementError,
-        PlacementOffset, PlatformFailure, PlatformInput, PlatformSystemChrome, PlatformTextInput,
-        PlatformWindow, PointerFrame, PortalParent, PortalParentAnswer, PreferenceParts,
-        PreferenceQueryError, PublicationMint, RedrawRequester, RefreshPeriod, RegionOverride,
-        RegionalFormats, RegionalParts, ResolvedPlacement, ScrollBarParts, ScrollBarPreferences,
-        ScrollBarVisibility, ScrollTrackClick, SessionEndAnswer, SessionEndBlock,
-        SessionEndBlockError, SessionEndRequest, SizeConstraints, SoftKeyboard, SrgbColor, Storage,
-        StorageError, StorageFuture, StorageName, Stored, StoredVersion, SubmitError,
-        SurfaceColorSpace, SurfaceTarget, SwapChainStatistics, SystemControls, SystemFailure,
-        SystemNotice, SystemPreferences, SystemUiOverlayStyle, TargetPlatform,
-        TextWeightPreference, Unsupported, UnsupportedReason, Weekday, WheelParts,
-        WheelPreferences, WheelStep, WindowAt, WindowCapabilities, WindowCapability, WindowCommand,
-        WindowDisplay, WindowExecutionState, WindowExtent, WindowFocus, WindowFrame,
-        WindowGeometry, WindowIcon, WindowIconError, WindowId, WindowInsets, WindowInteraction,
-        WindowLevel, WindowMaterial, WindowMode, WindowOption, WindowOptions, WindowPlacement,
-        WindowPosition, WindowReveal, WindowRevision, WindowRevisionExhausted, WindowState,
-        WindowStateParts, WriteMode,
+        MotionPreference, NativeMouseGeometry, NativeTouchGeometry, NewSwapChain, NormalGeometry,
+        NumberingSystem, OpenTarget, Opened, OpenedFile, OpenedOverflow, OpeningGeometry,
+        OsRelease, PlacementError, PlacementOffset, PlatformFailure, PlatformInput,
+        PlatformSystemChrome, PlatformTextInput, PlatformWindow, PointerFrame, PortalParent,
+        PortalParentAnswer, PreferenceParts, PreferenceQueryError, PublicationMint,
+        RedrawRequester, RefreshPeriod, RegionOverride, RegionalFormats, RegionalParts,
+        ResolvedPlacement, RoomSignal, ScrollBarParts, ScrollBarPreferences, ScrollBarVisibility,
+        ScrollTrackClick, SessionEndAnswer, SessionEndBlock, SessionEndBlockError,
+        SessionEndRequest, SizeConstraints, SoftKeyboard, SrgbColor, Storage, StorageError,
+        StorageFuture, StorageName, Stored, StoredVersion, SubmitError, SurfaceColorSpace,
+        SurfaceTarget, SwapChainStatistics, SystemControls, SystemFailure, SystemNotice,
+        SystemPreferences, SystemUiOverlayStyle, TargetPlatform, TextWeightPreference, Unsupported,
+        UnsupportedReason, Weekday, WheelParts, WheelPreferences, WheelStep, WindowAt,
+        WindowCapabilities, WindowCapability, WindowCommand, WindowDisplay, WindowExecutionState,
+        WindowExtent, WindowFocus, WindowFrame, WindowGeometry, WindowIcon, WindowIconError,
+        WindowId, WindowInsets, WindowInteraction, WindowLevel, WindowMaterial, WindowMode,
+        WindowOption, WindowOptions, WindowPlacement, WindowPosition, WindowReveal, WindowRevision,
+        WindowRevisionExhausted, WindowState, WindowStateParts, WriteMode,
     };
     /// Capabilities: what an application registers, and the contracts a provider and a host meet.
     pub mod capability {
@@ -429,9 +432,9 @@ pub mod platform {
     /// Data a drag or a paste carries, in the formats its source offers.
     pub mod data_transfer {
         pub use flui_platform::transfer::data::{
-            DataTransferOffer, DragTransport, DropFeedback, Mime, RepresentationDescriptor,
-            RepresentationIndex, TransferCompleter, TransferError, TransferFormat, TransferLimits,
-            TransferPayload, TransferRequest,
+            DataTransferOffer, DragTransport, DropConclusion, DropFeedback, Mime,
+            RepresentationDescriptor, RepresentationIndex, TransferCompleter, TransferError,
+            TransferFormat, TransferLimits, TransferPayload, TransferRequest,
         };
     }
     /// An operating-system drag session, as the host runs it.

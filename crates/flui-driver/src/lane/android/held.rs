@@ -11,8 +11,8 @@
 //! its `uinput` device.
 //!
 //! - **Recorded once taken.** [`HeldInput::plan`] turns an event into commands and changes only
-//!   what is held here alone (the keys, where each pointer is); what is held on the device changes
-//!   with [`HeldInput::took`], once the device took a command (a `motionevent` returns once the
+//!   the keys, which are held here alone; what is held on the device changes with
+//!   [`HeldInput::took`], once the device took a command (a `motionevent` returns once the
 //!   app finished with it), or [`HeldInput::unsure`] when its answer was lost and it may have
 //!   happened: a press that may have gone down is held, so it is released.
 //! - **Released on every exit, part by part.** [`HeldInput::release_plan_of`] is what releases a
@@ -39,9 +39,6 @@ use crate::steps::OsEvent;
 /// How many device pixels of a scroll turn the wheel one detent; the app turns a detent into a
 /// distance of its own, so a scroll's distance is not compared, only that it arrived.
 pub const WHEEL_STEP: f64 = 40.0;
-
-/// The most pointers one sequence names.
-pub const MAX_POINTERS: usize = 16;
 
 /// What `input motionevent` a contact goes through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,7 +261,6 @@ pub struct HeldInput {
     pen: Option<Pen>,
     /// Keys a timed-out command may have left down.
     unsure: Vec<String>,
-    positions: Vec<(String, DevicePoint)>,
     modifiers: Vec<Keycode>,
     pending: Option<Keycode>,
     modifier_used: bool,
@@ -298,7 +294,8 @@ impl HeldInput {
                 pointer,
                 device,
                 button,
-            } => self.pointer_down(pointer, *device, *button, abilities),
+                at,
+            } => self.pointer_down(pointer, *device, *button, *at, abilities),
             OsEvent::PointerUp {
                 pointer, device, ..
             } => Ok(self.pointer_up(pointer, *device)),
@@ -343,13 +340,13 @@ impl HeldInput {
     }
 
     fn pointer_move(
-        &mut self,
+        &self,
         pointer: &str,
         device: PointerDevice,
         to: DevicePoint,
         abilities: &Abilities,
     ) -> Result<Vec<Command>, Refusal> {
-        let commands = match device {
+        Ok(match device {
             PointerDevice::Pen => {
                 if !abilities.uinput {
                     return Err(Refusal::NeedsUinput {
@@ -366,7 +363,7 @@ impl HeldInput {
                 }]
             }
             PointerDevice::Touch | PointerDevice::Mouse => match &self.contact {
-                // A move while nothing is down only places the pointer: `input` has no hover.
+                // A move while nothing is down sends nothing: `input` has no hover.
                 Some(contact) if contact.pointer == pointer => vec![Command::Motion {
                     pointer: pointer.to_owned(),
                     source: contact.source,
@@ -376,16 +373,15 @@ impl HeldInput {
                 _ => Vec::new(),
             },
             other => return Err(unsent_device(other)),
-        };
-        self.place(pointer, to)?;
-        Ok(commands)
+        })
     }
 
     fn pointer_down(
-        &mut self,
+        &self,
         pointer: &str,
         device: PointerDevice,
         button: PointerButton,
+        at: DevicePoint,
         abilities: &Abilities,
     ) -> Result<Vec<Command>, Refusal> {
         self.refuse_held_keys("a press")?;
@@ -400,14 +396,6 @@ impl HeldInput {
                 what: "a second contact: `input` drives one pointer at a time".to_owned(),
             });
         }
-        let at = self
-            .positions
-            .iter()
-            .find(|(known, _)| known == pointer)
-            .map(|(_, at)| *at)
-            .ok_or_else(|| Refusal::UnsentInput {
-                what: format!("a press of {pointer} before it moved anywhere"),
-            })?;
         let display = abilities.display.ok_or(Refusal::WindowGone)?;
         // Every pointer: with three-button navigation the bottom edge is the bar's Home button, and
         // a mouse dragged down from the top pulls the shade as a finger does.
@@ -541,25 +529,6 @@ impl HeldInput {
         })
     }
 
-    /// Remember that `pointer` is at `at`.
-    fn place(&mut self, pointer: &str, at: DevicePoint) -> Result<(), Refusal> {
-        if let Some((_, known)) = self
-            .positions
-            .iter_mut()
-            .find(|(known, _)| known == pointer)
-        {
-            *known = at;
-            return Ok(());
-        }
-        if self.positions.len() >= MAX_POINTERS {
-            return Err(Refusal::UnsentInput {
-                what: format!("more than {MAX_POINTERS} pointers in one sequence"),
-            });
-        }
-        self.positions.push((pointer.to_owned(), at));
-        Ok(())
-    }
-
     /// The device took `command`.
     pub fn took(&mut self, command: &Command) {
         match command {
@@ -652,10 +621,8 @@ impl HeldInput {
         }
     }
 
-    /// Forget what is held here alone, the keys and where each pointer is, as the end of a
-    /// sequence does.
+    /// Forget what is held here alone, the keys, as the end of a sequence does.
     pub fn forget_plans(&mut self) {
-        self.positions.clear();
         self.modifiers.clear();
         self.pending = None;
         self.modifier_used = false;

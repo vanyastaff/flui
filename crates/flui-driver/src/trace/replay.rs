@@ -5,13 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use flui_protocol::error::Retry;
 use flui_protocol::input_recording::REDACTED;
 use flui_protocol::method::{
-    self, EventsSubscribe, Method as _, PerfStart, PerfStop, RecordingStart, RecordingStop,
-    SessionHolds,
+    self, AppTrail, EventsSubscribe, Method as _, PerfStart, PerfStop, RecordingStart,
+    RecordingStop, SessionHolds,
 };
 use flui_protocol::version::ProtocolVersion;
 use serde_json::Value;
 
-use super::format::{Positions, Privacy, TraceError};
+use super::format::{Positions, Privacy, TraceError, leave_out_trail};
 use super::handles::{HeldAs, Hold, WireSchema};
 use super::reader::Trace;
 use super::redact::{self, holds_redaction};
@@ -38,11 +38,20 @@ const HELD: [(&str, &str); 3] = [
 
 /// The fields of `method`'s answer that are the run's own and never compared: the number of what
 /// it left held, which is paired, the environment a recording starts in, which another host has
-/// otherwise, and what a recording or a perf span measured, which is the run's pace.
+/// otherwise, what a recording or a perf span measured, which is the run's pace, and the lines of the
+/// application that ran, which are its build's.
 fn of_the_run(method: &str) -> &'static [&'static str] {
     match method {
         RecordingStart::NAME => &["recording", "header"],
         RecordingStop::NAME => &["rows", "lost_rows", "native_lost_rows"],
+        AppTrail::NAME => &[
+            "entries",
+            "since",
+            "dropped",
+            "omitted",
+            "framework",
+            "marks_unseen",
+        ],
         EventsSubscribe::NAME => &["subscription"],
         PerfStop::NAME => &[
             "frame_time",
@@ -153,7 +162,8 @@ pub struct Divergence {
 /// - **Times and frames** (a field that ends with a unit of time, `frame`, `frames`) are left out of
 ///   the comparison, and so are a payload's number (`blob.id`), which counts what one connection
 ///   sent, and what a run measured: the environment a recording starts in, the rows it counted, and
-///   what a perf span reports.
+///   what a perf span reports. So is which code of the application ran, in `app.trail` as in an act,
+///   whose answer a trace keeps without it.
 /// - **Positions** (`rect`, `surface_rect`, `point`, `at`, `x`, `y`) are compared only when the
 ///   header's fidelity is exact.
 /// - **Text** in a redacted trace is compared redacted: the replay's result is redacted the same
@@ -270,6 +280,7 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
         // What the target says is compared, and reported, as the trace would keep it.
         let mut answered = match driver.call_value(row.name, params) {
             Ok(mut actual) => {
+                leave_out_trail(&mut actual);
                 if redacted {
                     redact::output(&schema, row.name, &mut actual);
                 }

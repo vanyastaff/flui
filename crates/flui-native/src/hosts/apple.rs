@@ -85,7 +85,7 @@ impl Host for Apple {
     type Displays = IOSLoop;
 
     #[cfg(target_os = "macos")]
-    type Input = Absent<position::Input>;
+    type Input = MacOSLoop;
     #[cfg(target_os = "ios")]
     type Input = Absent<position::Input>;
 

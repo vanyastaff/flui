@@ -1,6 +1,6 @@
 //! A controlled horizontal numeric slider with pointer, keyboard and assistive input.
 
-use crate::support::{ValueCallback, command_modifiers, retirement::Terminal, value_callback};
+use crate::support::{command_modifiers, retirement::Terminal};
 use crate::{
     CustomPaint, Directionality, DragSlot, Focus, GestureDetector, LayoutBuilder, Semantics,
 };
@@ -15,6 +15,7 @@ use flui_painting::{paint::Paint, styling::Color};
 use flui_platform::input::keyboard::ImeComposition;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_semantics::NumericRange;
+use flui_view::handler::{ValueCallback, value_callback};
 use flui_view::prelude::*;
 use std::{
     any::Any,
@@ -69,6 +70,7 @@ impl Slider {
     }
     /// Receives proposals inside the event's write context, without committing them.
     #[must_use]
+    #[track_caller]
     pub fn on_changed<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, f64) -> R + 'static,

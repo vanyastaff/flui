@@ -411,12 +411,11 @@ impl super::FramePainter {
     ///
     /// A plain fill (antialiased, `SrcOver`, no shader) of a path made as one
     /// shape is the draw of that shape (`record::path_shape::PathShape`): a
-    /// rectangle, an oval, a rounded rectangle whose radii fit its box
-    /// (`BoxCorners::of_unbuilt`), or a rounded superellipse with circular
-    /// corners. A gradient or solid shader fill (antialiased, `SrcOver`, no
-    /// mask filter) of a non-empty rectangle or fitted rounded rectangle also
-    /// dispatches through `draw_rect` or `draw_rrect`. Any other path, and any
-    /// other paint of such a path, takes the path route below.
+    /// rectangle, an oval, a rounded rectangle, or a rounded superellipse with
+    /// circular corners. A gradient or solid shader fill (antialiased,
+    /// `SrcOver`, no mask filter) of a non-empty rectangle or a rounded
+    /// rectangle also dispatches through `draw_rect` or `draw_rrect`. Any other
+    /// path, and any other paint of such a path, takes the path route below.
     ///
     /// The path is tessellated by lyon into a triangle mesh for filled paths or
     /// a stroke quad-mesh for stroked paths.  For `SrcOver` blend mode the mesh
@@ -474,10 +473,7 @@ impl super::FramePainter {
                         return self.draw_rsuperellipse(rse, paint);
                     }
                     Some(PathShape::Oval(bounds)) => return self.draw_oval(bounds, paint),
-                    // A rounded rectangle whose radii exceed its sides (or with no
-                    // area) stays on the path route: `BoxCorners::of_unbuilt` does
-                    // not normalize radii before fill.
-                    Some(PathShape::UnfittedRRect(_)) | None => {}
+                    None => {}
                 }
             } else if gradient_or_solid_shader && paint.mask_filter.is_none() {
                 match PathShape::of(path) {

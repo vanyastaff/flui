@@ -133,6 +133,15 @@ pub struct CommandRow {
     pub params: Value,
 }
 
+/// Takes from an act's answer which of the application's code ran (`trail`, ADR-0496): its lines are
+/// one build's, which a replay on the next would call a divergence, and a mark in it says whatever
+/// its author wrote. A trace holds what the application was asked and what it showed.
+pub(super) fn leave_out_trail(answer: &mut Value) {
+    if let Some(fields) = answer.as_object_mut() {
+        fields.remove("trail");
+    }
+}
+
 /// `result{seq, t_ms, ok | error, evidence[], withheld?}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -245,11 +254,8 @@ pub enum GapReason {
 #[non_exhaustive]
 pub struct EndRow {}
 
-/// Whether a count is left out of its row.
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde hands `skip_serializing_if` a reference"
-)]
-fn is_zero(count: &u64) -> bool {
-    *count == 0
+/// Whether a count is left out of its row. It takes what serde hands `skip_serializing_if`, a
+/// reference.
+fn is_zero<T: Default + PartialEq>(count: &T) -> bool {
+    *count == T::default()
 }

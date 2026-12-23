@@ -14,8 +14,8 @@
 use crate::{
     device::samples::SingleCoverage,
     record::{
-        command_ir::{DrawRun, DrawSegment, RecordedRun, ScissorRect},
-        ink::Reach,
+        command_ir::{DrawRun, DrawSegment, RecordedRun},
+        ink::PixelBox,
     },
 };
 use flui_painting::paint::BlendMode;
@@ -30,76 +30,6 @@ const MAX_BLOCKS: usize = 64;
 
 /// How many kinds of run there are ([`kind_index`]).
 const KINDS: usize = 13;
-
-/// A box in device pixels.
-#[derive(Clone, Copy, Debug)]
-struct PixelBox {
-    left: f32,
-    top: f32,
-    right: f32,
-    bottom: f32,
-}
-
-impl PixelBox {
-    const EMPTY: Self = Self {
-        left: f32::INFINITY,
-        top: f32::INFINITY,
-        right: f32::NEG_INFINITY,
-        bottom: f32::NEG_INFINITY,
-    };
-    /// The box of a run whose reach is not known: it meets every other.
-    const EVERYWHERE: Self = Self {
-        left: f32::NEG_INFINITY,
-        top: f32::NEG_INFINITY,
-        right: f32::INFINITY,
-        bottom: f32::INFINITY,
-    };
-
-    fn union(self, other: Self) -> Self {
-        Self {
-            left: self.left.min(other.left),
-            top: self.top.min(other.top),
-            right: self.right.max(other.right),
-            bottom: self.bottom.max(other.bottom),
-        }
-    }
-
-    /// The whole pixels the box touches.
-    fn rounded_out(self) -> Self {
-        Self {
-            left: self.left.floor(),
-            top: self.top.floor(),
-            right: self.right.ceil(),
-            bottom: self.bottom.ceil(),
-        }
-    }
-
-    /// The part of the box a draw under `scissor` may write.
-    fn within(self, scissor: ScissorRect) -> Self {
-        let Some(scissor) = scissor else {
-            return self;
-        };
-        let cut = Self {
-            left: self.left.max(scissor.x as f32),
-            top: self.top.max(scissor.y as f32),
-            right: self.right.min(scissor.right() as f32),
-            bottom: self.bottom.min(scissor.bottom() as f32),
-        };
-        if cut.left < cut.right && cut.top < cut.bottom {
-            cut
-        } else {
-            Self::EMPTY
-        }
-    }
-
-    /// Whether the two share a pixel.
-    fn meets(self, other: Self) -> bool {
-        self.left < other.right
-            && other.left < self.right
-            && self.top < other.bottom
-            && other.top < self.bottom
-    }
-}
 
 /// A run already in its place.
 #[derive(Clone, Copy, Debug)]
@@ -154,7 +84,11 @@ impl RunOrder {
         for index in 0..segment.runs.len() {
             let run = &segment.runs[index];
             let kind = kind_index(&run.kind);
-            let ink = ink(segment, &run.kind);
+            let ink = run.ink.unwrap_or_else(|| segment.ink_of(&run.kind));
+            debug_assert!(
+                segment.holds_ink(&run.kind, ink),
+                "BUG: a run kept a box its draws have outgrown"
+            );
             let joins = joins(segment, &run.kind);
             let joined = latest[kind].filter(|last| {
                 last.joins
@@ -167,6 +101,7 @@ impl RunOrder {
                 let first = &mut segment.runs[last.place];
                 first.kind = first.kind.with_range(first.kind.range().start..end);
                 first.single_coverage_steps += steps;
+                first.reach_further(Some(ink));
                 last.place
             } else {
                 latest[kind] = Some(Latest {
@@ -247,25 +182,6 @@ const fn kind_index(run: &DrawRun) -> usize {
     }
 }
 
-/// The pixels `run` may change.
-fn ink(segment: &DrawSegment, run: &DrawRun) -> PixelBox {
-    let mut held = PixelBox::EMPTY;
-    let known = segment.visit_boxes(
-        run,
-        Reach::Ink,
-        &mut |[left, top, right, bottom], scissor| {
-            let drawn = PixelBox {
-                left,
-                top,
-                right,
-                bottom,
-            };
-            held = held.union(drawn.within(scissor));
-        },
-    );
-    known.map_or(PixelBox::EVERYWHERE, |()| held.rounded_out())
-}
-
 /// Whether every draw of `run` composites source-over in the pass its
 /// neighbours share: another blend or an image's own filter may take a pass
 /// of its own, and the run it joined would follow it there.
@@ -316,12 +232,21 @@ mod tests {
         pixel_space::RootRect,
         record::{
             budget::RecordingBudget,
+            cache::{ChunkRecording, SpliceAmbient},
             clip_chain::{ClipChain, ClipOp},
             clip_geometry::{ValidatedAffine, ValidatedClip},
-            command_ir::{DrawRun, DrawSegment, ScissorRect, TessellatedBatch},
+            clip_slot::ClipSlot,
+            command_ir::{
+                DrawRun, DrawSegment, ResidentMeshBatch, ResidentMeshDraw, ScissorRect,
+                TessellatedBatch,
+            },
+            ink::PixelBox,
             instancing::{CircleInstance, GlyphInstance, GlyphPage, GlyphPageKind},
-            state_stack::ResolvedClip,
+            pixel_shift::PixelOrigin,
             vertex::Vertex,
+        },
+        resources::{
+            generation::GenerationMint, glyph_atlas::GlyphPlacements, recency::RecencyList,
         },
         shaders::keys::PipelineKey,
     };
@@ -332,6 +257,10 @@ mod tests {
         Glyph([u16; 4]),
         /// The largest circle at the box's top left corner.
         Circle([u16; 4]),
+        /// The triangle over the box's top left half, tessellated.
+        Path([u16; 4]),
+        /// A resident mesh, a unit square, scaled to the box.
+        Mesh([u16; 4]),
     }
 
     impl Draw {
@@ -342,7 +271,7 @@ mod tests {
 
         fn area(self) -> [u16; 4] {
             match self {
-                Self::Glyph(area) => area,
+                Self::Glyph(area) | Self::Path(area) | Self::Mesh(area) => area,
                 Self::Circle([x, y, width, height]) => {
                     let across = width.min(height);
                     [x, y, across, across]
@@ -382,6 +311,21 @@ mod tests {
                     scissor,
                 );
                 DrawRun::Circle(segment.circle_batch.len() - 1..segment.circle_batch.len())
+            }
+            Draw::Path(_) => {
+                let area = [x, y, width, height];
+                record_path(
+                    segment,
+                    area,
+                    scissor,
+                    BlendMode::SrcOver,
+                    &ClipChain::default(),
+                );
+                return;
+            }
+            Draw::Mesh(_) => {
+                record_mesh(segment, [x, y, width, height], scissor);
+                return;
             }
         };
         segment.record_run(run, &ClipChain::default());
@@ -497,11 +441,18 @@ mod tests {
         assert_eq!(segment.runs.len(), 3);
     }
 
-    /// A path at `x` in the row of `Draw`s, drawn with `mode` under `clip`.
-    fn record_path(segment: &mut DrawSegment, x: f32, mode: BlendMode, clip: &ClipChain) {
+    /// The triangle over the top left half of a box `[x, y, width, height]`,
+    /// drawn with `mode` under `scissor` and `clip`.
+    fn record_path(
+        segment: &mut DrawSegment,
+        [x, y, width, height]: [f32; 4],
+        scissor: ScissorRect,
+        mode: BlendMode,
+        clip: &ClipChain,
+    ) {
         let vertex = segment.vertices.len() as u32;
         let index = segment.indices.len() as u32;
-        for corner in [[x, 0.0], [x + 8.0, 0.0], [x, 8.0]] {
+        for corner in [[x, y], [x + width, y], [x, y + height]] {
             let corner = Vertex::new(corner, [1.0; 4], [0.0; 2]);
             segment.vertices.push(&mut segment.budget, corner);
         }
@@ -511,14 +462,262 @@ mod tests {
         segment.push_tess_batch(
             TessellatedBatch {
                 pipeline_key: PipelineKey::with_blend(mode),
-                scissor: None,
+                scissor,
                 index_start: index,
                 index_count: 3,
-                clip: ResolvedClip::NONE,
+                clip: ClipSlot::NONE,
                 single_coverage: SingleCoverage::NotNeeded,
             },
             clip,
+            None,
         );
+    }
+
+    /// A resident mesh, the unit square, scaled to a box `[x, y, width, height]`
+    /// and drawn under `scissor`. Every call draws the same mesh.
+    fn record_mesh(
+        segment: &mut DrawSegment,
+        [x, y, width, height]: [f32; 4],
+        scissor: ScissorRect,
+    ) {
+        let instance = segment.resident_mesh_instances.len() as u32;
+        segment.resident_mesh_instances.push(
+            &mut segment.budget,
+            ResidentMeshDraw {
+                affine: [width, 0.0, 0.0, height, x, y],
+                color: [1.0; 4],
+            },
+        );
+        segment.push_resident_mesh_batch(
+            ResidentMeshBatch {
+                slot: RecencyList::new().push_newest(()),
+                generation: GenerationMint::default().next().expect("a fresh mint"),
+                mesh_bounds: [0.0, 0.0, 1.0, 1.0],
+                pipeline_key: PipelineKey::with_blend(BlendMode::SrcOver),
+                scissor,
+                clip: ClipSlot::NONE,
+                instance_start: instance,
+                instance_count: 1,
+                single_coverage: SingleCoverage::NotNeeded,
+            },
+            &ClipChain::default(),
+            None,
+        );
+    }
+
+    /// A recording of `draws` under `scissor`, made at the origin after draws
+    /// of another chunk.
+    fn recording_of(draws: &[Draw], scissor: ScissorRect) -> ChunkRecording {
+        let others = [
+            Draw::Glyph([500, 500, 8, 8]),
+            Draw::Circle([500, 500, 8, 8]),
+        ];
+        recording_after(&others, |segment| {
+            for draw in draws {
+                record(segment, *draw, scissor);
+            }
+        })
+    }
+
+    /// A recording of what `chunk` draws, made at the origin after `before`.
+    fn recording_after(before: &[Draw], chunk: impl FnOnce(&mut DrawSegment)) -> ChunkRecording {
+        let mut segment = DrawSegment::new();
+        for draw in before {
+            record(&mut segment, *draw, None);
+        }
+        let mark = segment.mark();
+        chunk(&mut segment);
+        segment
+            .capture_since(
+                &mark,
+                ClipSlot::NONE,
+                PixelOrigin::from_bounded(0.0, 0.0),
+                GlyphPlacements::default(),
+            )
+            .expect("the draws replay alone")
+    }
+
+    fn splice(
+        segment: &mut DrawSegment,
+        recording: &ChunkRecording,
+        (x, y): (f64, f64),
+        scissor: ScissorRect,
+    ) {
+        let ambient = SpliceAmbient {
+            scissor,
+            clip: ClipSlot::NONE,
+            chain: &ClipChain::default(),
+            origin: PixelOrigin::from_bounded(x, y),
+        };
+        segment.splice(recording, &ambient, &mut Vec::new());
+    }
+
+    /// Every run of a spliced recording holds its box, so sealing the segment
+    /// measures none of them: the box is the one a measurement would find
+    /// where the run is drawn now, under the scissor it is drawn under now,
+    /// whatever scissor it was recorded under.
+    ///
+    /// Red-check: measure the recording's runs with `ink_of`, and one recorded
+    /// while an edge of the viewport cut it keeps the cut box where nothing
+    /// cuts it.
+    #[test]
+    fn a_spliced_run_holds_the_box_a_measurement_finds() {
+        let draws = [
+            Draw::Circle([10, 10, 20, 20]),
+            Draw::Glyph([12, 12, 8, 8]),
+            Draw::Path([40, 10, 8, 8]),
+            Draw::Mesh([50, 10, 8, 8]),
+            Draw::Circle([60, 12, 9, 9]),
+        ];
+        let across = Some(RootRect::new(15, 0, 60, 18));
+        for recorded_under in [None, across] {
+            let recording = recording_of(&draws, recorded_under);
+            for (at, scissor) in [
+                ((0.0, 0.0), None),
+                ((0.0, 0.0), across),
+                ((7.0, -3.0), None),
+                ((7.0, -3.0), across),
+            ] {
+                let mut segment = DrawSegment::new();
+                splice(&mut segment, &recording, at, scissor);
+                let row = format!("at {at:?} under {scissor:?}, recorded under {recorded_under:?}");
+                assert_eq!(segment.runs.len(), 5, "{row}");
+                for run in &segment.runs {
+                    let measured = segment.ink_of(&run.kind);
+                    assert_eq!(run.ink, Some(measured), "{:?} {row}", run.kind);
+                }
+            }
+        }
+    }
+
+    /// A recording whose first draws extended a batch of the chunk before it,
+    /// so that none of its own runs names them, holds their box too: the run
+    /// they join where they are spliced is measured again for none of it.
+    ///
+    /// Red-check: with `grown_batch` left `None` no run draws the paths, and with
+    /// `grown_resident_batch` left `None` none draws the meshes.
+    #[test]
+    fn a_spliced_run_holds_the_box_of_draws_that_grew_a_batch() {
+        for draw in [Draw::Path, Draw::Mesh] {
+            let recording = recording_after(&[draw([500, 500, 8, 8])], |segment| {
+                record(segment, draw([10, 10, 20, 20]), None);
+            });
+            let mut segment = DrawSegment::new();
+            for at in [(0.0, 0.0), (30.0, 5.0)] {
+                splice(&mut segment, &recording, at, None);
+                let [run] = &*segment.runs else {
+                    panic!("one run at {at:?}: {:?}", segment.runs.len());
+                };
+                assert_eq!(
+                    run.ink,
+                    Some(segment.ink_of(&run.kind)),
+                    "{:?} at {at:?}",
+                    run.kind,
+                );
+            }
+        }
+    }
+
+    /// A mesh that starts far from the target and ends inside it lands where
+    /// its far position rounds to, not where its near edge would, so a
+    /// recording that moves one keeps no box of it once it starts, before the
+    /// move or after it, 2^20 pixels out. Drawn where it was recorded it is
+    /// the mesh it was.
+    ///
+    /// Red-check: with every box moved, however far `farthest` is, or with
+    /// the bound at 2^21, or the move left out of it, a moved mesh keeps the
+    /// box of where it was recorded, moved.
+    #[test]
+    fn a_mesh_from_far_off_the_target_is_measured_where_it_lands() {
+        const BOUND: f32 = 1_048_576.0;
+        for (from, by, holds) in [
+            (20_000_000.0, 0.0, true),
+            (20_000_000.0, 3.0, false),
+            (BOUND, 3.0, false),
+            (BOUND - 10.0, 3.0, true),
+            (BOUND - 10.0, -20.0, false),
+        ] {
+            let recording = recording_after(&[], |segment| {
+                record_mesh(segment, [-from, 0.0, 100.0 + from, 8.0], None);
+            });
+            let row = format!("from {from} by {by}");
+            let mut segment = DrawSegment::new();
+            splice(&mut segment, &recording, (by, 0.0), None);
+            let [run] = &*segment.runs else {
+                panic!("one run {row}: {}", segment.runs.len());
+            };
+            let drawn = segment.ink_of(&run.kind);
+            assert!(drawn.right >= 80.0, "{drawn:?} ends in the target");
+            assert_eq!(run.ink, holds.then_some(drawn), "{row}");
+        }
+    }
+
+    /// A mesh whose last pixel has just left the top of its scissor still
+    /// reaches over it by what its bottom edge rounds by, less than any sample
+    /// lies in: the box it is spliced with is empty and holds what it draws.
+    ///
+    /// Red-check: compare the edges alone in `holds_ink`, and the debug check
+    /// of `RunOrder::join` refuses the empty box.
+    #[test]
+    fn a_run_that_rounds_over_the_edge_of_its_scissor_holds_nothing() {
+        let recording = recording_after(&[], |segment| {
+            record_mesh(segment, [0.0, 900.4, 8.0, 99.6], None);
+            record(segment, Draw::Glyph([0, 1000, 8, 8]), None);
+            record(segment, Draw::Mesh([20, 1000, 8, 8]), None);
+            record(segment, Draw::Glyph([40, 1000, 8, 8]), None);
+        });
+        let mut segment = DrawSegment::new();
+        let window = Some(RootRect::new(0, 0, 100, 100));
+        splice(&mut segment, &recording, (0.0, -1000.0), window);
+        let [mesh, ..] = &*segment.runs else {
+            panic!("no run is spliced");
+        };
+        assert_eq!(mesh.ink, Some(PixelBox::EMPTY));
+        assert_ne!(
+            segment.ink_of(&mesh.kind),
+            PixelBox::EMPTY,
+            "precondition: the bottom edge rounds over the scissor's"
+        );
+        RunOrder::default().join(&mut segment);
+        assert_eq!(segment.runs.len(), 2, "each kind is drawn once");
+    }
+
+    /// A draw added to a spliced run, by recording it or by splicing another
+    /// recording after it, moves nothing that meets it before it.
+    #[test]
+    fn a_spliced_run_that_grows_meets_what_its_new_draws_meet() {
+        for draw in [Draw::Glyph, Draw::Path, Draw::Mesh] {
+            for spliced in [false, true] {
+                let mut segment = DrawSegment::new();
+                record(&mut segment, Draw::Circle([0, 0, 8, 8]), None);
+                splice(
+                    &mut segment,
+                    &recording_of(&[draw([100, 0, 8, 8])], None),
+                    (0.0, 0.0),
+                    None,
+                );
+                let grown = draw([0, 0, 8, 8]);
+                if spliced {
+                    splice(
+                        &mut segment,
+                        &recording_of(&[grown], None),
+                        (0.0, 0.0),
+                        None,
+                    );
+                } else {
+                    record(&mut segment, grown, None);
+                }
+                record(&mut segment, Draw::Circle([0, 0, 8, 8]), None);
+                assert_eq!(segment.runs.len(), 3, "{grown:?} grows the run before it");
+
+                RunOrder::default().join(&mut segment);
+                assert_eq!(
+                    segment.runs.len(),
+                    3,
+                    "the last circle is drawn over {grown:?}, spliced: {spliced}",
+                );
+            }
+        }
     }
 
     /// Two paths apart, with a glyph apart from both between them, join under
@@ -542,9 +741,15 @@ mod tests {
             (BlendMode::Plus, &open, 3),
         ] {
             let mut segment = DrawSegment::new();
-            record_path(&mut segment, 0.0, BlendMode::SrcOver, &open);
+            record_path(
+                &mut segment,
+                [0.0, 0.0, 8.0, 8.0],
+                None,
+                BlendMode::SrcOver,
+                &open,
+            );
             record(&mut segment, Draw::Glyph([20, 0, 8, 8]), None);
-            record_path(&mut segment, 40.0, blend, clip);
+            record_path(&mut segment, [40.0, 0.0, 8.0, 8.0], None, blend, clip);
             RunOrder::default().join(&mut segment);
             assert_eq!(segment.runs.len(), runs, "{blend:?} under {clip:?}");
         }

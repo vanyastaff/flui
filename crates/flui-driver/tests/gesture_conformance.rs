@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_driver::coordinates::WindowGeometry;
+use flui_driver::coordinates::{DevicePoint, WindowGeometry};
 use flui_driver::protocol::geometry::{LogicalPoint, LogicalRect, LogicalSize};
 use flui_driver::protocol::input::gestures::{self, Aim, Defaults};
 use flui_driver::protocol::input::{
@@ -70,14 +70,9 @@ fn through_the_lane(sequence: &ActionSequence) -> Vec<Routed> {
         1.0,
     );
     let events = os_events(sequence, &geometry).expect("the lane sends it");
-    let mut at: Vec<(String, (i64, i64))> = Vec::new();
     let mut down: Vec<String> = Vec::new();
     let mut routed = Vec::new();
-    let place = |at: &Vec<(String, (i64, i64))>, pointer: &str| {
-        at.iter()
-            .find(|(id, _)| id == pointer)
-            .map(|(_, point)| *point)
-    };
+    let point_of = |at: DevicePoint| (i64::from(at.x), i64::from(at.y));
     for event in events {
         match event {
             OsEvent::PointerMove {
@@ -85,34 +80,37 @@ fn through_the_lane(sequence: &ActionSequence) -> Vec<Routed> {
                 device,
                 to,
             } => {
-                let point = (i64::from(to.x), i64::from(to.y));
-                at.retain(|(id, _)| *id != pointer);
-                at.push((pointer.clone(), point));
                 if device != PointerDevice::Touch || down.contains(&pointer) {
                     routed.push(Routed {
                         kind: InputKind::PointerMove,
                         device: class_of(device),
-                        at: Some(point),
+                        at: Some(point_of(to)),
                     });
                 }
             }
             OsEvent::PointerDown {
-                pointer, device, ..
+                pointer,
+                device,
+                at,
+                ..
             } => {
                 routed.push(Routed {
                     kind: InputKind::PointerDown,
                     device: class_of(device),
-                    at: place(&at, &pointer),
+                    at: Some(point_of(at)),
                 });
                 down.push(pointer);
             }
             OsEvent::PointerUp {
-                pointer, device, ..
+                pointer,
+                device,
+                at,
+                ..
             } => {
                 routed.push(Routed {
                     kind: InputKind::PointerUp,
                     device: class_of(device),
-                    at: place(&at, &pointer),
+                    at: Some(point_of(at)),
                 });
                 down.retain(|id| *id != pointer);
             }

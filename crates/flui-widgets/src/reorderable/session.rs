@@ -172,6 +172,7 @@ pub(super) struct Shared {
 }
 
 impl Shared {
+    #[track_caller]
     pub(super) fn write(&self, invoke: impl FnOnce(&mut EventContext<'_>)) {
         self.writer.write(invoke);
     }

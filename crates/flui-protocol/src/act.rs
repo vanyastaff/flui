@@ -5,6 +5,7 @@ use crate::geometry::{LogicalPoint, LogicalRect};
 use crate::input::InputPath;
 use crate::locator::Target;
 use crate::snapshot::{Snapshot, SnapshotReading};
+use crate::trail::Trail;
 use crate::tree::{ElementId, ElementRef, TreeRevision};
 use crate::wire::ActionName;
 
@@ -240,6 +241,16 @@ pub struct ActOutcome {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub element: Option<ElementRef>,
+    /// What the element that held the keyboard focus publishes as its value after an act that typed
+    /// into its target (`element.type_text`, `element.press_keys`), as the tree says it: the text
+    /// typed, or what the field made of it. Absent where it publishes none, as a password field
+    /// does not, once it has left the window, and over the `os` path; `readback_failed` says that
+    /// it could not be read.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub value: Option<String>,
     /// The input-journal entries the action produced.
     #[cfg_attr(
         feature = "serde",
@@ -252,12 +263,20 @@ pub struct ActOutcome {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub snapshot: Option<SnapshotReading>,
-    /// The action ran but the tree could not be read back afterwards (ADR-0080): a success.
+    /// The action ran but the tree could not be read back afterwards for the `snapshot` or the
+    /// `value` it owed (ADR-0080): a success.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "std::ops::Not::not")
     )]
     pub readback_failed: bool,
+    /// The application's code that ran in the window, or in none, from the act's first input to
+    /// this answer; absent when nothing records it, as over the operating system's input.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub trail: Option<Trail>,
 }
 
 impl ActOutcome {
@@ -268,9 +287,11 @@ impl ActOutcome {
             via,
             effect,
             element: None,
+            value: None,
             observed: None,
             snapshot: None,
             readback_failed: false,
+            trail: None,
         }
     }
 }
@@ -297,6 +318,11 @@ vocabulary! {
         Enabled => "enabled",
         /// The app's hit-test at the action point reaches it.
         Receives => "receives",
+        /// The window's keyboard focus is on it, on an element under it or on the field it is part
+        /// of. Asked by an act that types, once it gave the element the focus.
+        Focused => "focused",
+        /// The field that holds the focus takes text. Asked by `element.type_text`.
+        Editable => "editable",
     }
 }
 
@@ -324,6 +350,34 @@ impl ActionabilityParams {
             element,
             point: None,
         }
+    }
+}
+
+/// Where a window's keyboard focus is, seen from an element. A key goes to the node that holds the
+/// focus, so it reaches the element from the first two places.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a node is on the element or under it, above it, or neither: there is no fourth place"
+)]
+pub enum FocusPlace {
+    /// On the element, or on one under it.
+    Within,
+    /// On one the element lies under: a field, where the element is the text it shows.
+    Around,
+    /// On neither, or on nothing the tree shows.
+    Elsewhere,
+}
+
+impl FocusPlace {
+    /// Whether the focused node and the element are on one line, so a key reaches the element or
+    /// the control it is part of.
+    #[must_use]
+    pub const fn is_on_line(self) -> bool {
+        !matches!(self, Self::Elsewhere)
     }
 }
 
@@ -363,6 +417,17 @@ pub struct Actionability {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub covered_by: Option<String>,
+    /// Where the window's keyboard focus is, seen from it. `None` when it is not attached, and
+    /// while a move of the focus is not in the tree yet: the next frame says.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub focus: Option<FocusPlace>,
+    /// The focus is on it, under it or on the field it is part of, and what holds the focus takes
+    /// text.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub editable: bool,
     /// The revision the facts were read on.
     pub revision: TreeRevision,
 }
@@ -381,12 +446,14 @@ impl Actionability {
             receives: false,
             point: None,
             covered_by: None,
+            focus: None,
+            editable: false,
             revision,
         }
     }
 
-    /// The first check that fails, in the driver's order; `None` when the element is
-    /// actionable.
+    /// The first check a pointer's act asks that fails, in the driver's order; `None` when the
+    /// element is actionable. The focus is no part of it: only an act that types asks for that.
     #[must_use]
     pub fn first_failed(&self) -> Option<ActionabilityCheck> {
         [

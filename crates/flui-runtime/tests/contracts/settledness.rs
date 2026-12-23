@@ -12,6 +12,7 @@ use std::time::Duration;
 use flui_foundation::panic::payload_text;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::{CountingWaker, panicking_waker};
+use flui_foundation::trail::Trail;
 use flui_foundation::{ManualClock, MonotonicClock};
 use flui_platform::PlatformWindow;
 use flui_protocol::method::{WaitFrames, WaitSettled, WaitUntil};
@@ -155,7 +156,11 @@ fn mounted_runtime_built(
     runtime
         .attach_root_widget(&flui_widgets::SizedBox::square(10.0))
         .expect("the root mounts");
-    let agent = DevAgentHost::attach(AgentWindowSource::dev_agent(), [Box::new(Serving) as _]);
+    let agent = DevAgentHost::attach(
+        AgentWindowSource::dev_agent(),
+        Trail::new(),
+        [Box::new(Serving) as _],
+    );
     let window = agent
         .vend(&runtime, runtime.presentation_id())
         .expect("a serving hook is vended the window");

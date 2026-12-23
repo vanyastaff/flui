@@ -51,7 +51,7 @@ that needs every core row implemented and run on the environment.
 | Web | wasm32 canvas | WebGPU, WebGL2 with the `webgl2` feature |
 | Headless | test double for tests and CI | |
 
-The lowest OS version of each is in the [version map](docs/version-map.md). What each environment has and how far it has been run is scored row by row in
+The lowest OS version of each is in the [version map](docs/version-map.md). What each environment has and how far it has been run is marked row by row in
 [`docs/platform-parity.md`](docs/platform-parity.md#summary); the open holes, ranked, are in
 [`docs/gaps.md`](docs/gaps.md). Windows, macOS, the iOS Simulator and an Android emulator run
 every night on hosted runners

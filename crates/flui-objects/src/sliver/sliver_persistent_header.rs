@@ -298,7 +298,7 @@ impl PersistentHeaderCore {
     /// child).
     /// Attaches the build-during-layout mailbox this header publishes into.
     ///
-    /// Set once by the element that owns the delegate, at mount. A header with
+    /// Set once by the element that owns the delegate, in its first build. A header with
     /// a static child never calls this and publishes nothing.
     /// Record the core's fields shared by every header variant.
     fn inspect_core(&self, out: &mut Fields<'_>) {

@@ -31,10 +31,10 @@ use crate::events::{
 
 static NEXT_LANE_ID: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct LaneId(NonZeroU64);
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct TargetId(NonZeroU64);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -234,6 +234,23 @@ pub struct LocalPayloadTarget {
 }
 
 impl_lane_ticket!(LocalPayloadTarget, target_id);
+
+/// Which registration a [`LocalPayloadTarget`] names, without the lane it is reached through: a
+/// request made on the owner thread that ends on another one names its receiver by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LocalPayloadId {
+    lane: LaneId,
+    target: TargetId,
+}
+
+impl LocalPayloadTarget {
+    pub(crate) fn id(&self) -> LocalPayloadId {
+        LocalPayloadId {
+            lane: self.lane_id,
+            target: self.target_id,
+        }
+    }
+}
 
 /// Opaque key for an owner-local resolved route.
 ///
