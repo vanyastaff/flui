@@ -62,7 +62,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - 🟡 dominates every column of the parity summary.
 - Device checks exist for a handful of rows.
 - Display runs still owed:
-  - the macOS and iOS display sources (type-checked, never run)
+  - the macOS display source (type-checked, never run), and the iOS ProMotion period on an iPhone 13 Pro or later; the iOS source ran on the iPhone Duo Simulator (iOS 27.1, 2026-12-23): a window's display set and cleared, and the `Info.plist` key
   - the macOS window by hand: the AppKit window conformance kit passes on an M1, macOS 27.0,
     2026-10-27 (nextest flui-native 233/233; the fixture after review: appkit_window 3/3, nextest
     flui-native 237/237, 2026-10-27), and [#1736](https://github.com/vanyastaff/flui/issues/1736)
