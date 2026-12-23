@@ -2288,9 +2288,8 @@ jobs:
         env:
           RESULT: ${{ needs.ci.result }}
         run: |
-          tools/main-runs.sh verdict "$RESULT" > verdict
-          cat verdict
-          cat verdict >> "$GITHUB_OUTPUT"
+          set -o pipefail
+          tools/main-runs.sh verdict "$RESULT" | tee -a "$GITHUB_OUTPUT"
 
       - name: Open, update or close this run's issue
         uses: ./.github/actions/tracking-issue
