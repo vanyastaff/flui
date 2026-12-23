@@ -98,7 +98,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 | `flui perf views` | Name the views that build while you use an app started with `flui run --agent`, how often and why. See [What rebuilds, and why](#what-rebuilds-and-why). |
 | `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `flui build android --aab` also makes the app bundle Google Play takes, `flui build windows --msix` an MSIX package, and `flui build linux` an AppImage with `--appimage` and a Flatpak bundle with `--flatpak`. |
 | `flui upload ios` | Hands an `.ipa` to App Store Connect from any host and waits for its verdict. See [Uploading to App Store Connect](#uploading-to-app-store-connect). |
-| `flui test` | `cargo test` over every target, past one that fails, with `--unit`, `--integration`, `--release`, and harness args after `--`. |
+| `flui test` | Runs each test in a process of its own, those that failed last time first: one that hangs is stopped alone, one that aborts is named. `--failed`, `--timeout`, `--retries`, `--shard`, `--fail-fast`, `-j`, `--unit`, `--integration`, `--release`, and harness args after `--`. See [Testing](#testing). |
 | `flui analyze` | Lints the workspace's agent skills (`SKILL.md` under `.agents/skills`, `.claude/skills` and `skills` at the workspace root; a link to a directory is not followed, and a link target must stay inside its skill), then `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). `--skills <PATH>…` lints only the skills under those paths, and fails on a path that holds none. |
 | `flui skills sync` | Copies the agent skills the app's FLUI dependencies ship (`skills/<skill>/SKILL.md` beside a package's manifest; a FLUI package is one named `flui` or `flui-…`, or one depending on `flui` or `flui-sdk`) into `.agents/skills`, as `<package>-<skill>` where the skill is not named after its package, and removes the copies of packages the app no longer depends on. A copy holds a `.flui-dependency` file naming its package and version; a directory without one is the app's own and is never replaced. `flui analyze` fails on a copy that differs from what the app resolves now. |
 | `flui format` | `cargo fmt --all` (`--check` exits 4 when unformatted). |
@@ -490,6 +490,46 @@ It finds the session as `flui mcp` does and connects as an observer. `--top`
 names more views or fewer (20, at most 64), `--json` prints one `perf.views`
 event, and an agent reads the same from `perf_stop`. A release build of the app
 names no places and no fields.
+
+## Testing
+
+`flui test` builds the project's test programs with cargo and runs each test in a process of its
+own, as many at once as the machine runs threads.
+
+```bash
+flui test                       # every test, those that failed last time first
+flui test --failed              # only those that failed when they last ran
+flui test settings              # the tests whose names hold `settings`
+flui test --unit                # inside the library and the programs; --integration: in tests/
+flui test --timeout 30          # stop a test after 30 s (300 without it) and fail it
+flui test --retries 2           # run a failed test again, and name one that then passes
+flui test --fail-fast -j 4      # four at once, none after the first failure
+flui test --shard 1/3           # the first of three parts, one per machine
+flui test cart -- --nocapture   # what follows `--` goes to the test harness
+```
+
+- A test that hangs is stopped at its limit with the processes it started, and the rest go on. One
+  that aborts is named, with how its process ended. A program with `harness = false` has no limit.
+- A failure is printed as it comes, with the last 64 KiB the test printed. The failed tests are
+  listed again at the end.
+- Ctrl-C stops what runs, a build included, and says what ran.
+- A name that no test holds fails the run with exit code 4, so a misspelt one is not a pass. Of the
+  parts of a `--shard` the first says so. `--failed` lets it pass, since the test may be mended.
+- What follows `--` goes to the test harness: `--exact`, `--skip`, `--ignored` and
+  `--include-ignored` choose tests, `--test-threads` is `-j`, `--show-output` shows what a passed
+  test printed, and `--nocapture` runs one test at a time, so their output does not mix. `--list`
+  and `--help` print the harness's answer and run nothing. `--quiet`, `--format`, `--color`,
+  `--logfile` and `--shuffle` change nothing, since the report is the run's own. Any other flag goes
+  to the process of each test.
+- Documentation examples follow the tests, built and run by `rustdoc`: they have no limit and are
+  not retried, and `--fail-fast` ends them after the crate whose example failed.
+- Tests start through the runner cargo's configuration names (`target.<triple>.runner`). Where
+  `build.target` names another machine, cargo runs those tests itself: `--timeout`, `--retries`,
+  `--fail-fast` and `-j` are not for them, and `--failed` and `--shard` are refused.
+- A test reads no input: one that asks for the terminal, as a `sudo` runner that wants a password
+  does, is stopped and fails.
+- A test sees no global another test set. One that starts a server on a fixed port, or writes a
+  fixed file, still meets the tests beside it.
 
 ## Building
 
@@ -883,7 +923,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}` | `run --agent` (`forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |
 | `build.plan` | `build ios --dry-run` and `build macos --dry-run`: the signing plan, between `build.start` and a `build.done` with `"dry_run": true` |
-| `test.start`, `test.case {target, executable?, name, outcome, reason?}` (a test that ended: `"passed"`, `"failed"` or `"ignored"`, with the reason its attribute gives), `test.failure {target, executable?, name, output, truncated}` (what a failed test printed, its first 64 KiB), `test.done {ok, exit_code?, targets, passed, failed, ignored, filtered_out}` (`targets` is 0 when the tests did not build) | `test` |
+| `test.start {captures, every_step}`, `test.plan {tests, at_once}` (the programs are built; documentation examples are not among `tests`), `test.case {package?, target, executable?, name, outcome, reason?, duration_ms?, attempts?}` (a test that ended: `"passed"`, `"failed"`, `"timed_out"` or `"ignored"`, with the reason its attribute gives; `attempts` when it ran more than once; a documentation example and a test for another machine have no `package` and no `duration_ms`), `test.failure {package?, target, executable?, name, output, truncated}` (what a failed test printed, its last 64 KiB), `test.done {ok, exit_code?, duration_ms, targets, passed, failed, ignored, filtered_out}` (`targets` is 0 when the tests did not build) | `test` |
 | `analyze.skill`, `analyze.skill_not_copied`, `analyze.done`, `format.done` | `analyze`, `format` |
 | `skills.copied`, `skills.removed`, `skills.refused`, `skills.done` | `skills sync` |
 | `drive.answer {method, result, file?}` (`file`: where a screenshot went), `drive.error {method, error}` (the protocol's error object: `code`, `message`, `retry`, …) | `drive` |
@@ -893,8 +933,8 @@ object with an `event` field; human text, if any, goes to stderr.
 | `completions` | `completions` (the script travels inside the event) |
 | `error` | any command that fails (`message`, `code`) |
 
-Under `--json` `flui test` writes the rest of what cargo and the tests print, a
-compiler's diagnostics among it, to standard error.
+Under `--json` a compiler's diagnostics go to standard error, and so does what a test prints under
+`flui test -- --nocapture`.
 
 In `--json` mode `flui run` pipes both of the app's output streams and
 forwards each line as `run.app.log {stream: "stdout"|"stderr", line}` (a line
@@ -919,7 +959,7 @@ flui devices --json | jq -r 'select(.event=="device" and .platform=="ios") | .id
 | 5 | The requested device or emulator does not exist |
 | 6 | Not a FLUI project (wrong directory, or a library crate given to `run`) |
 | 7 | A prompt was needed but the session is non-interactive |
-| 130 | Interrupted with Ctrl-C, or with `SIGTERM` on Unix while `run` or `record` works |
+| 130 | Interrupted with Ctrl-C, or with `SIGTERM` on Unix or a closed terminal on Linux while `run`, `record` or `test` works |
 
 ## Configuration (`flui.toml`)
 

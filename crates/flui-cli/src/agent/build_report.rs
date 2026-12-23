@@ -13,13 +13,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use flui_protocol::method::{Method as _, OverlayShowBuildStatus, WindowList};
+use flui_driver::{Driver, Error};
+use flui_protocol::method::OverlayShowBuildStatus;
 use flui_protocol::overlay::{BuildState, BuildStatusParams, Diagnostics};
 use flui_protocol::session::ClientRole;
-use flui_protocol::window::Windows;
 
 use super::Credentials;
-use super::client::{Connection, Failure};
 
 /// How long a report waits for the app's endpoint to accept it: an app that is still starting
 /// binds it within this, and one that is gone is given up on.
@@ -61,22 +60,20 @@ pub(crate) fn finished<T>(built: &Result<T, Diagnostics>) -> BuildState {
 
 /// The reporter's thread: each report, or the latest of those that waited, to every window.
 fn send_reports(credentials: &Credentials, pending: &mpsc::Receiver<BuildState>) {
-    let mut connection: Option<Connection> = None;
+    let mut connection: Option<Driver> = None;
     while let Ok(mut state) = pending.recv() {
         // A connection to an app that has since exited breaks on first use: the run replaced
         // the app, so the report goes to its successor over a new connection, once.
         for _ in 0..2 {
             let open = match connection {
                 Some(ref mut open) => open,
-                None => {
-                    match Connection::connect(credentials, ClientRole::Observer, CONNECT_WAIT) {
-                        Ok(open) => connection.insert(open),
-                        Err(why) => {
-                            crate::ui::debug(format!("build report not shown: {why}"));
-                            continue;
-                        }
+                None => match credentials.connect(ClientRole::Observer, CONNECT_WAIT) {
+                    Ok(open) => connection.insert(open),
+                    Err(why) => {
+                        crate::ui::debug(format!("build report not shown: {why}"));
+                        continue;
                     }
-                }
+                },
             };
             // Folded once the connection is open: connecting waits for an app that is still
             // starting, and the reports made meanwhile are newer than `state`.
@@ -97,34 +94,21 @@ fn latest(state: BuildState, pending: &mpsc::Receiver<BuildState>) -> BuildState
     pending.try_iter().last().unwrap_or(state)
 }
 
-/// Show `state` in every window over `connection`.
-fn show(connection: &mut Connection, state: &BuildState) -> Result<(), String> {
-    let listed = connection
-        .request(WindowList::NAME, serde_json::json!({}), Duration::ZERO)
-        .map_err(|failure| describe(&failure))?;
-    let windows: Windows = serde_json::from_value(listed)
-        .map_err(|error| format!("`window.list` answered {error}"))?;
-    for window in windows.windows {
-        let params = serde_json::to_value(BuildStatusParams::new(window, state.clone()))
-            .map_err(|error| format!("the report did not serialize: {error}"))?;
-        match connection.request(OverlayShowBuildStatus::NAME, params, Duration::ZERO) {
+/// Show `state` in every window of `app`.
+fn show(app: &mut Driver, state: &BuildState) -> Result<(), Error> {
+    for window in app.windows()? {
+        let params = BuildStatusParams::new(window, state.clone());
+        match app.call::<OverlayShowBuildStatus>(params) {
             Ok(_) => {}
             // A window that closed since the list, or a build without the method: the other
             // windows still get the report.
-            Err(Failure::Wire(error)) => {
+            Err(error) if app.is_connected() => {
                 crate::ui::debug(format!("{window} did not show the build report: {error}"));
             }
-            Err(failure) => return Err(describe(&failure)),
+            Err(error) => return Err(error),
         }
     }
     Ok(())
-}
-
-fn describe(failure: &Failure) -> String {
-    match failure {
-        Failure::Wire(error) => error.to_string(),
-        Failure::Transport(why) | Failure::Unsent(why) => why.clone(),
-    }
 }
 
 #[cfg(test)]
@@ -176,11 +160,14 @@ mod conversation_tests {
         let mut lines = BufReader::new(stream.try_clone().expect("clone")).lines();
         let hello: Value =
             serde_json::from_str(&lines.next().expect("a hello").expect("a line")).expect("json");
-        writeln!(
-            out,
-            r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}","epoch":"0000001","run_tag":"1"}}}}"#
-        )
-        .expect("hello");
+        let answer = json!({ "hello": {
+            "protocol": PROTOCOL_VERSION, "epoch": "0000001", "run_tag": "1",
+            "capabilities": {
+                "paths": [], "pointers": [], "captures": [],
+                "methods": ["window.list", "overlay.show_build_status"],
+            },
+        } });
+        writeln!(out, "{answer}").expect("hello");
         (hello, lines)
     }
 

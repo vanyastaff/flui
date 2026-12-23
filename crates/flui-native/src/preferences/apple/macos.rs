@@ -47,7 +47,10 @@ use crate::owner::apple::macos::observation::Observation;
 use crate::{
     PlatformError,
     owner::sources::SystemPreferenceSource,
-    owner::{panic_boundary::contain_owner_callback, signal::OwnerSignal},
+    owner::{
+        panic_boundary::{AfterPanic, contain_owner_callback},
+        signal::OwnerSignal,
+    },
     preferences::{
         apple::regional,
         locales as preferred_locales,
@@ -158,26 +161,31 @@ impl PreferenceObservers {
                 Observation::new(
                     workspace,
                     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+                    AfterPanic::Answer(|()| ()),
                     source.notice_handler(),
                 ),
                 Observation::new(
                     center.clone(),
                     NSApplicationDidBecomeActiveNotification,
+                    AfterPanic::Answer(|()| ()),
                     source.notice_handler(),
                 ),
                 Observation::new(
                     center.clone(),
                     NSCurrentLocaleDidChangeNotification,
+                    AfterPanic::Answer(|()| ()),
                     source.notice_handler(),
                 ),
                 Observation::new(
                     center.clone(),
                     NSSystemColorsDidChangeNotification,
+                    AfterPanic::Answer(|()| ()),
                     source.notice_handler(),
                 ),
                 Observation::new(
                     center,
                     NSPreferredScrollerStyleDidChangeNotification,
+                    AfterPanic::Answer(|()| ()),
                     source.notice_handler(),
                 ),
                 // A switch between light and dark changes the accent the
@@ -187,6 +195,7 @@ impl PreferenceObservers {
                 Observation::new(
                     NSDistributedNotificationCenter::defaultCenter().into_super(),
                     ns_string!("AppleInterfaceThemeChangedNotification"),
+                    AfterPanic::Answer(|()| ()),
                     source.notice_handler(),
                 ),
             ]

@@ -299,7 +299,7 @@ fn a_reload_is_asked_of_the_run_that_builds_the_app() {
     assert!(
         said[1]["message"]
             .as_str()
-            .is_some_and(|it| it.contains("may have taken")),
+            .is_some_and(|it| it.contains("may have run")),
         "{}",
         said[1]
     );

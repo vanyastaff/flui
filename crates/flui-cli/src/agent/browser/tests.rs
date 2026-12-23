@@ -207,7 +207,7 @@ fn the_endpoint_admits_the_current_user() {
     let (_dir, address) = crate::agent::private_endpoint("relay-acl").expect("an endpoint");
     let listener = crate::agent::listener::bind(&address).expect("binds private endpoint");
     let _client =
-        Stream::connect(crate::agent::client::name(&address).expect("a name")).expect("admitted");
+        Stream::connect(flui_driver::local_name(&address).expect("a name")).expect("admitted");
     drop(listener);
     #[cfg(windows)]
     {
@@ -449,7 +449,7 @@ impl Client {
             panic!("a relayed session serves a local endpoint");
         };
         let stream =
-            Stream::connect(crate::agent::client::name(endpoint).expect("the endpoint is a name"))
+            Stream::connect(flui_driver::local_name(endpoint).expect("the endpoint is a name"))
                 .expect("the relay accepts");
         Self {
             stream: polled(stream).expect("non-blocking"),

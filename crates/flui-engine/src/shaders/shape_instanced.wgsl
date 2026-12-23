@@ -13,17 +13,8 @@ struct Viewport {
 @group(0) @binding(0)
 var<uniform> viewport: Viewport;
 
-struct ClipUniform {
-    bounds: vec4<f32>,
-    radii: vec4<f32>,
-    radii_y: vec4<f32>,
-    kind: vec4<u32>,
-    device_to_local: vec4<f32>,
-    local_origin: vec4<f32>,
-}
-
 @group(1) @binding(0)
-var<uniform> clip: ClipUniform;
+var<uniform> clip: ClipShape;
 
 struct VertexInput {
     @location(0) position: vec2<f32>,
@@ -64,20 +55,9 @@ fn vertexStage(input: VertexInput, instance: InstanceInput) -> VertexOutput {
 }
 
 fn shadeFragment(input: VertexOutput) -> ShadedFragment {
-    let world_derivatives = screenDerivatives(input.world_pos);
     var shaded: ShadedFragment;
     shaded.color = input.color;
-    shaded.coverage = clipAlpha(
-        input.clip_position.xy,
-        input.world_pos,
-        world_derivatives,
-        clip.bounds,
-        clip.radii,
-        clip.radii_y,
-        clip.kind.x | (clip.kind.z << 2u),
-        clip.device_to_local,
-        clip.local_origin,
-    );
+    shaded.coverage = clipAlpha(input.clip_position.xy, input.world_pos, clip);
     return shaded;
 }
 

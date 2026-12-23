@@ -325,33 +325,7 @@ fn create_image_isolation_pair(
     filtered: bool,
 ) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
     let device = gpu.device();
-    let mapping = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("Image isolation clip and mapping layout"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: std::num::NonZeroU64::new(
-                        crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
-                    ),
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: std::num::NonZeroU64::new(32),
-                },
-                count: None,
-            },
-        ],
-    });
+    let mapping = crate::pipelines::variants::create_isolation_bind_group_layout(device);
     let bind_group_layouts = [
         Some(layouts.viewport),
         Some(layouts.texture),

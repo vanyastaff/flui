@@ -8,8 +8,9 @@
 //! in their own directories and reach the owner thread through what this
 //! module re-exports. The loop holds the displays, the preference source, the
 //! notice channel and the notice sources through the hooks the table makes
-//! ([`MacosHost`]), and is the table's displays, preference and lifecycle
-//! position.
+//! ([`MacosHost`]), and is the table's displays, input, preference and
+//! lifecycle position; its input position, the keyboard layout, keeps its code
+//! in the input's directory (`input::apple::macos::keyboard_layout`).
 
 // `NSApplication.activateIgnoringOtherApps`, which the loop calls as the
 // application starts, is deprecated in favour of `activate`, a macOS 14 method.
@@ -110,7 +111,7 @@ pub(crate) trait HostDisplays: StaleOnWake {
     fn version(&self) -> crate::version::gate::apple::MacOSVersion;
 }
 
-use std::{rc::Rc, sync::Arc};
+use std::{cell::OnceCell, rc::Rc, sync::Arc};
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -118,7 +119,9 @@ use objc2_app_kit::{NSApplication, NSScreen};
 
 use crate::host;
 use crate::host_window::HostWindow;
+use crate::owner::layout_callback::LayoutCallback;
 use crate::owner::window_roster::WindowRoster;
+use observation::Observation;
 
 use crate::{
     error::PlatformError,
@@ -220,6 +223,15 @@ pub struct MacOSLoop {
     /// What each window's content view dispatches to, as the table made it.
     pub(crate) view_hooks: content_view::ViewHooks,
 
+    /// The observation of the selected keyboard input source that calls
+    /// `layout_changed`, made at the first registration
+    /// (`input::apple::macos::keyboard_layout`) and removed with the loop,
+    /// before the callback goes.
+    pub(crate) layout_observation: OnceCell<Observation>,
+
+    /// The keyboard layout callback of the table's input position.
+    pub(crate) layout_changed: Rc<LayoutCallback>,
+
     /// The proof that the loop is on the AppKit main thread, which made it:
     /// the loop is neither `Send` nor `Sync`, so whoever holds it is there,
     /// and every thread-affine AppKit call it makes takes this marker.
@@ -309,6 +321,8 @@ impl MacOSLoop {
                 _screen_observer: screen_observer,
                 notices,
                 view_hooks: H::view_hooks(),
+                layout_observation: OnceCell::new(),
+                layout_changed: Rc::default(),
                 main: mtm,
             };
             Ok(platform)
@@ -422,6 +436,11 @@ impl LifecycleHooks for MacOSLoop {
 impl Drop for MacOSLoop {
     fn drop(&mut self) {
         tracing::debug!("Dropping MacOSLoop");
+        // No change is heard once the observation goes, and the layout
+        // callback the application gave is dropped contained, not with the
+        // slot.
+        drop(self.layout_observation.take());
+        self.layout_changed.release();
         // NSApplication is a singleton, no need to release
     }
 }

@@ -1,6 +1,7 @@
 //! Capturing a chunk's slice of a [`DrawSegment`] into an immutable
 //! [`ChunkRecording`].
 
+use crate::record::clip_slot::ClipSlot;
 use crate::record::command_ir::{
     CachedImageDraw, DrawRun, DrawSegment, GradientRun, RecordedRun, ResidentMeshBatch,
     ResidentMeshDraw, ScissorRegion, TessellatedBatch,
@@ -11,7 +12,6 @@ use crate::record::instancing::{
     RadialGradientInstance, RectInstance, ShadowInstance, SweepGradientInstance,
 };
 use crate::record::pixel_shift::{GridExtent, PixelOrigin};
-use crate::record::state_stack::ResolvedClip;
 use crate::record::vertex::Vertex;
 use crate::resources::generation::Generation;
 use crate::resources::recency::EntryId;
@@ -99,7 +99,7 @@ pub(crate) struct ChunkRecording {
     pub(super) cached_images: Vec<CachedImageDraw>,
     pub(super) runs: Vec<DrawRun>,
     /// The SDF clip every instance and batch was recorded under.
-    pub(super) clip: ResolvedClip,
+    pub(super) clip: ClipSlot,
     /// The whole device pixels the chunk was recorded at, which every device
     /// position it holds is relative to.
     pub(super) origin: PixelOrigin,
@@ -522,7 +522,7 @@ impl DrawSegment {
     pub(crate) fn capture_since(
         &self,
         mark: &SegmentMark,
-        clip: ResolvedClip,
+        clip: ClipSlot,
         origin: PixelOrigin,
         glyph_placements: Vec<(flui_painting::glyphs::GlyphKey, Generation)>,
     ) -> Option<ChunkRecording> {

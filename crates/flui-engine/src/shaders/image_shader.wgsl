@@ -1,7 +1,7 @@
 // Tiled and affine-transformed `Shader::Image` over a rounded quad, a mesh's
 // triangles, or a textured mesh whose vertices name the point the image is
 // sampled at and a colour the sample is combined with (ADR-0457 §2).
-// Prepended with `include/clip.wgsl`, `include/clip_table.wgsl`,
+// Prepended with `include/clip_masked.wgsl`,
 // `include/coverage.wgsl`, `blend_math.wgsl`, `cubic.wgsl` and
 // `include/image_sample.wgsl`, whose range is bound at group 1, bindings 3 and 4.
 
@@ -30,7 +30,7 @@ struct ImageShaderUniforms {
     image_meta: vec4<f32>,
     // `[u0, v0, u1, v1]` in the backing GPU texture (sub-rect for atlas entries).
     atlas_uv: vec4<f32>,
-    // `[tile_x, tile_y, clip_id, bits]`: the `FLAG_*` bits below, and the
+    // `[tile_x, tile_y, 0, bits]`: the `FLAG_*` bits below, and the
     // vertex blend mode's `BLEND_*` number in bits 8 to 15, and in bits 16 to 23
     // how many levels of the trilinear chain are read (`FilterQuality::Medium`
     // and `High`), `0` or `1` for level zero alone. The host counts them: GLSL ES
@@ -257,13 +257,13 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
         img_u.inv_row0.x * canvas_pt.x + img_u.inv_row0.y * canvas_pt.y + img_u.inv_row0.z,
         img_u.inv_row1.x * canvas_pt.x + img_u.inv_row1.y * canvas_pt.y + img_u.inv_row1.z,
     );
-    // wgsl-uniformity: the derivatives are taken before `clipAlphaFromTable`,
+    // wgsl-uniformity: the derivatives are taken before `clipMaskAlpha`,
     // which branches on the fragment and may `discard`, before the box's field,
     // which branches per fragment, and before any branch below.
     let box_derivatives = screenDerivatives(centered_pos);
     let dpx_dx = dpdx(img_px);
     let dpx_dy = dpdy(img_px);
-    let clip_alpha = clipAlphaFromTable(in.clip_position.xy, in.world_pos, img_u.flags.z);
+    let clip_alpha = clipMaskAlpha(in.clip_position.xy);
     var box_alpha = 1.0;
     if ((img_u.flags.w & FLAG_MESH) == 0u) {
         box_alpha = ellipticalRoundedBoxCoverage(

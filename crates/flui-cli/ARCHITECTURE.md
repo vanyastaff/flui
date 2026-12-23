@@ -716,25 +716,26 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   protocol's own JSON, checked by the row's parameter type before a connection is
   opened; a locator, a point and a rectangle have a short form (`drive::notation`),
   every other value is JSON in place or from a file no longer than a call may be. The connection is
-  `flui_driver::Driver`'s, not `agent::client`'s: `Driver::observe` for a row an
+  `flui_driver::Driver`'s: `Driver::observe` for a row an
   observer may call, `Driver::attach` for the rest. A call that would only set,
   make or release a hold is refused before it is sent, since the hold ends with
   the connection (ADR-0421 §7). `drive::answer` reads each answer as its method's
   output type and says whether the check it answers passed; one it cannot read
   passes nothing. Elements are printed as the driver writes them (`Row::text`), with no budget.
   A row whose output is a `Screenshot` takes `-o`, the file its pixels go to as a PNG, and no other
-  row does; `agent::client`, which asks for no image, passes
-  over payloads, and the browser relay writes the page's base64 as the frame it spells.
+  row does; the browser relay writes the page's base64 as the frame it spells.
 - **Record.** `flui record` (`agent::record`) connects in the `observer` role
   (ADR-0288 §8), so it records beside the driver `flui mcp` is, and asks
   `recording.start` for the input layer (§11). The answer's header and every row
   of the `recording.row` events then go to the file as the input recording's JSON
   Lines, each line flushed as it is written, so a recording cut off keeps
-  what arrived. The connection hands events to whoever waits on it
-  (`Connection::next_event`, `request_seeing`); a request alone passes them
-  over. Ctrl-C (the flag `flui run` listens with) or the app's own `end` row
-  ends the loop, and `recording.stop` then answers what the recording came to,
-  the rows admitted before the stop and the `end` row arriving ahead of the
+  what arrived. The rows are written by the connection's sink
+  (`Driver::observe_events`, ADR-0421 §8) on the thread that reads them, so a
+  slow disk slows the reading and none waits where it could be dropped; one the
+  sink hears before the command has read the header waits for it. Ctrl-C (the
+  flag `flui run` listens with) or the app's own `end` row ends the wait, and
+  `recording.stop` then answers what the recording came to, the rows admitted
+  before the stop and the `end` row being written before the command has the
   answer. A recording whose `end` row never came fails the command. With
   `--native <dir>` it asks for the native layer too, and each stream's
   `recording.native_line` lines go to `flui_driver::trace::native::NativeFiles` (the writer a
@@ -905,11 +906,40 @@ never mixes human text into stdout.
 The alternative — a `Context` parameter threaded through every helper — was
 rejected as pure noise for commands that are free functions.
 
-`flui test --json` reads its events out of libtest's own text (`commands/test/harness_report.rs`):
-libtest's JSON output is unstable, and cargo names a test target only in its text. The child's
-standard output and error share one pipe (`CommandRunner::run_lines`), so a target's heading, which
-cargo prints to standard error, comes before the cases it heads. A line the report does not
-recognise goes to standard error as it came.
+### `flui test` runs each test in a process of its own
+
+A test that hangs is then stopped alone, with what it started, and one that aborts is named; in one
+process for all, both end the report. It costs nothing that can be measured: the 513 tests of
+`flui-widgets`' main program take 38.1 s in one process on four threads and 38.5 s in 513
+processes, four at once (an empty test process starts and ends in 6 ms). Workers that take a batch
+of tests each were measured too: batches of 8 take 36.9 s, of 32 take 68.5 s and of 128 take
+108.0 s, since the last batch runs on one core while the others wait.
+
+Cargo alone knows what a test program is started with: its directory, the package's `CARGO_*`
+variables, the path its dynamic libraries are found on. `commands/test/programs.rs` asks it. After
+the build a second `cargo test` finds `flui` named the runner of this machine's programs, by
+`CARGO_TARGET_<TRIPLE>_RUNNER`, which cargo reads before every file; `flui` started so writes down
+what it was started with and runs nothing. The runner the project configures is read by cargo's
+rules (`commands/test/host_runner.rs`), and each test starts through it. A program built for another
+target runs whole in that second `cargo test`, through its own runner, and its report is read as
+text.
+
+`commands/test/harness_args.rs` divides what follows `--` by who answers it: the program's list, the
+process of each test, or the run. `commands/test/run.rs` puts a run together: which tests, in what
+order, and what comes of them.
+
+`commands/test/pool.rs` starts each test through `src/process_tree.rs`: a kill-on-close job on
+Windows, a process group on Unix. The group takes the test out of the terminal's foreground, so
+Ctrl-C reaches it through `flui`, which stops what runs, says what ran and exits 130. The build
+stays in the foreground, where a credential helper may ask for a password.
+
+Libtest's own text is read (`commands/test/harness_report.rs`) where a program runs whole: the
+documentation examples, a program with `harness = false`, one of another target. Libtest's JSON
+output is unstable, and cargo names a target only in its text. The child's standard output and error
+share one pipe (`CommandRunner::run_lines`), so a target's heading, which cargo prints to standard
+error, comes before the cases it heads. A line the report does not recognise is shown under
+`--verbose`. Cargo's own end decides whether such a run failed: where the failed tests of the
+report do not account for it, the last 64 KiB of those lines are shown.
 
 ### Interactivity is decided once, up front
 

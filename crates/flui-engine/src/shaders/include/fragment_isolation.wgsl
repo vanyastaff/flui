@@ -5,6 +5,8 @@ struct IsolationMapping {
     padding: vec2<f32>,
 }
 
+@group(2) @binding(0) var<uniform> isolation_mapping: IsolationMapping;
+
 fn isolateVertex(input: VertexOutput) -> VertexOutput {
     var output = input;
     output.clip_position.x = (input.clip_position.x + 1.0) * isolation_mapping.viewport_size.x / isolation_mapping.extent.x - 1.0 - 2.0 * isolation_mapping.origin.x / isolation_mapping.extent.x;

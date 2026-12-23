@@ -115,6 +115,11 @@ pub trait DropReceiver {
 ///
 /// The slot wraps the receiver because the lane stores `dyn Any`, and a
 /// `Rc<dyn DropReceiver>` is not one.
+///
+/// Another receiver put under the ticket while a drag hovers it asks for the data itself. A request
+/// the one before it left unanswered may be shared between them, which the drag cannot see: where
+/// that one ends without its data after the drop, the drop fails unless the new receiver was given
+/// something it asked for as it took the drop.
 #[derive(Clone)]
 pub struct DropReceiverSlot(pub Rc<dyn DropReceiver>);
 

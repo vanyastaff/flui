@@ -472,7 +472,7 @@ fn serve_agent() {
             if lines.next().is_none() {
                 continue;
             }
-            let _ = writeln!(out, "{{\"hello\":{{\"protocol\":\"PROTOCOL\",\"epoch\":\"0000001\",\"run_tag\":\"{tag}\"}}}}");
+            let _ = writeln!(out, "{{\"hello\":{{\"protocol\":\"PROTOCOL\",\"epoch\":\"0000001\",\"run_tag\":\"{tag}\",\"capabilities\":{{\"paths\":[],\"pointers\":[],\"captures\":[],\"methods\":[\"window.list\",\"overlay.show_build_status\"]}}}}}}");
             for line in lines {
                 let id = line
                     .split("\"id\":")

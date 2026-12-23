@@ -1190,9 +1190,8 @@ fn a_screen_of_nested_material_clips_fits_the_clip_work_of_a_frame() {
 
 /// Three clips in one frame, each to the path of a circle or of an oval, cut
 /// at the contours of those paths, antialiased and hard, on the grid, off
-/// it, stretched and turned. A circle (the circular slot) and an oval (the
-/// elliptical slot, `clip_geometry::rrect_slot`) are carried in each draw's
-/// clip slot and read no mask, whether the frame takes the early-Z path
+/// it, stretched and turned. A circle and an oval are carried in each draw's
+/// clip slot (`ClipSlot`) and read no mask, whether the frame takes the early-Z path
 /// (ADR-0427 §3) or, turned, the ordered one.
 ///
 /// Red-check: with a clip to a path left at its contour, both circles and
