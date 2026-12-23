@@ -21,7 +21,8 @@
 //! one tells the other only while every cluster moves the pen on and the line
 //! fits. A letter spaced back over the ones before it can bring two ends to one
 //! length, and a letter wider than the box leaves no room for what has no width.
-//! Text that holds either is broken at every width.
+//! Nothing is looked for in text that holds either: while a line of it wraps it
+//! is broken at every width, and once all its lines fit a wider box keeps them.
 //!
 //! The search pays for itself only in a drag, so it looks the way the width
 //! moved and stops at the first line that moves before the width a drag at that

@@ -205,10 +205,11 @@ text of a left-to-right paragraph keeps its lines and its `ShapedParagraph`,
 the same `Arc`: that painting is as wide as its lines and not as the box. Text
 its alignment places by the box is broken once more for each box, since Parley
 aligns lines only as a breaking ends. Text with a letter spaced back by more
-than its own width has no such range, since the length of its line does not
-tell where the line ends. `text_rewrap_contract` holds how often a
-dragged paragraph is broken in each case, that a left-aligned one keeps its
-painting, and that every one lays out at every width what a fresh one does.
+than its own width, or wider than its box, has no such range while a line of it
+wraps, since the length of its line does not tell where the line ends.
+`text_rewrap_contract` holds how often a dragged paragraph is broken in each
+case, that a left-aligned one keeps its painting, and that every one lays out at
+every width what a fresh one does.
 
 `TextPainter::paint` records `DrawOp::Paragraph { paragraph, offset, color }`
 with the very `Arc<ShapedParagraph>` its cache holds (ADR-0065, ADR-0416 §4):
