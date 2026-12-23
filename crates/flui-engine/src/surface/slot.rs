@@ -479,16 +479,24 @@ impl WindowSlot {
         self.frame.surface_changed();
     }
 
+    /// Forget how the surface was configured and what its frames retained: the
+    /// next one repaints in full, and the window waits for nothing of the swap
+    /// chain.
+    fn unconfigure(&mut self) {
+        self.configured = None;
+        self.frame.release_target();
+        self.frame.surface_changed();
+        self.target.swap_chain_notify(None);
+    }
+
     /// Drop the surface; the target stays, and frames settle not shown until
     /// a [`Self::restore`].
     pub(crate) fn release(&mut self) {
         if self.lease.has_surface() {
             self.lease.release();
         }
-        self.configured = None;
+        self.unconfigure();
         self.background_downgrade_warned = false;
-        self.frame.release_target();
-        self.frame.surface_changed();
     }
 
     /// Update window visibility; the retained image stays valid while hidden
@@ -592,9 +600,7 @@ impl WindowSlot {
     /// the new device's limit, which leaves the surface unconfigured until a
     /// resize fits; a configuration error.
     pub(crate) fn rebuild(&mut self, gpu: &SlotDevice<'_>) -> Result<()> {
-        self.configured = None;
-        self.frame.release_target();
-        self.frame.surface_changed();
+        self.unconfigure();
         if !self.lease.has_surface() {
             return Ok(());
         }
@@ -676,6 +682,12 @@ impl WindowSlot {
         // Committed once the surface took it, as a resize is.
         self.latency = latency;
         self.commit(config, swap);
+        // At once, not only with the next present: a change back before that one
+        // would leave its host without word of what the chain gave meanwhile.
+        if let Some(surface) = self.lease.surface() {
+            let host_waits = self.lease.host_waits();
+            crate::surface::swap_chain::tell_host(&*self.target, surface, latency, host_waits);
+        }
     }
 
     /// Ask for `mode` from now on (ADR-0462 §1). The request is the slot's
@@ -950,18 +962,23 @@ impl WindowSlot {
         } = steps;
         let present_phase = Phase::Present.span().entered();
         let present_started = web_time::Instant::now();
-        // The platform's frame-pacing signal, strictly before the present and
-        // only for a frame that presents.
-        self.target.pre_present_notify(
-            frame,
-            crate::surface::present::swap_chain_statistics(surface, configured.presents),
-        );
-        configured.presents = configured.presents.saturating_add(1);
         tracing::trace!(
             target: "flui.gpu",
-            event = "pre_present_notified",
-            "platform notified before present"
+            event = "present_ready",
+            "a frame is drawn, its present follows"
         );
+        // The platform's frame-pacing signal, strictly before the present and only
+        // for a frame that presents, with no code of others between them: a host
+        // counts the present as made.
+        if configured.presents == 0 {
+            let host_waits = self.lease.host_waits();
+            crate::surface::swap_chain::tell_host(&*self.target, surface, self.latency, host_waits);
+        }
+        self.target.pre_present_notify(
+            frame,
+            crate::surface::swap_chain::swap_chain_statistics(surface, configured.presents),
+        );
+        configured.presents = configured.presents.saturating_add(1);
         #[cfg(feature = "testing")]
         self.presented_damage.push(damage);
         // A present's failure names no present mode, whatever mode the surface
@@ -1580,9 +1597,7 @@ impl WindowSlot {
     /// [`Self::rebuild`] without the support check, which wgpu's no-op adapter
     /// fails for every surface.
     pub(crate) fn rebuild_unchecked(&mut self, gpu: &SlotDevice<'_>) -> Result<()> {
-        self.configured = None;
-        self.frame.release_target();
-        self.frame.surface_changed();
+        self.unconfigure();
         self.configure(gpu)
     }
 

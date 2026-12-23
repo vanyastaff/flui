@@ -1039,6 +1039,9 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
     "objc2-core-foundation",
     "objc2-metal",
 ] }
+# The AppKit activation case finds its other application by process id
+# (`NSRunningApplication.runningApplicationWithProcessIdentifier:`).
+objc2-app-kit = { workspace = true, features = ["libc"] }
 
 # Tier H, the hosts: it programs the OS cycles directly, so the tier forbids
 # only the render spine above it (`reach-forbid`). The `flui-semantics` edge

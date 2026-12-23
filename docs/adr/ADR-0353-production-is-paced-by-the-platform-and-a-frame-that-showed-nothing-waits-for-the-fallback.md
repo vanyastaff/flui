@@ -17,6 +17,9 @@
 - **Superseded-by:** [ADR-0356](ADR-0356-a-surface-its-compositor-paces-presents-without-waiting-on-the-compositor.md)
   decision 0 only, its first sentence: a surface its compositor paces (Wayland) presents in
   `Mailbox`, else `Immediate`; the rest of the decision stands.
+- **Superseded-by:** [ADR-0495](ADR-0495-a-desktop-host-starts-a-windows-frame-once-its-swap-chain-has-room.md)
+  for the X11 and Windows row of "Per-backend facts" only: the host starts a frame once the
+  window's swap chain has room, and nothing in the frame waits for the display.
 - **Related:** [ADR-0044](ADR-0044-driver-loop-hybrid.md) §7 (the wake-deadline hook), [ADR-0045](ADR-0045-raster-lane.md)
   decision 3 (what paces production once the produce loop does not block),
   [ADR-0254](ADR-0254-window-contract.md) §5 (`SurfaceTarget`),
@@ -51,7 +54,7 @@ window. What paces a frame that follows one that showed nothing, and what may st
 
 - The frame path is synchronous and the event-loop thread never sleeps: input dispatches while a
   frame waits.
-- A frame's pacer is the platform's (the blocking `Fifo` acquire, a compositor frame callback,
+- A frame's pacer is the platform's (room in the swap chain, a compositor frame callback,
   AppKit's display pass, a display link); the framework's deadline is only the floor under the
   frames those do not pace.
 - A deadline source must be in the dirty predicate and self-clearing, or its wake is skipped.
@@ -173,7 +176,7 @@ are disabled.
 - **Wayland / Vulkan:** compositor-paced once decision 1 arms frame callbacks; a hidden surface
   gets no callbacks, so its tickers freeze (battery-correct).
 - **X11 / Windows:** redraws still arrive while occluded; decision 2's deadline bounds them. The
-  `Fifo` acquire does the pacing (measured acquire p90 just under the panel period).
+  host's wait for room in the window's swap chain does the pacing, before the frame (ADR-0495).
 - **macOS (AppKit / Metal):** `queue.present()` does not block; the period comes from AppKit's
   vsync-aligned display pass. The acquire blocks only when a frame arrives with no drawable free,
   which the frame-latency setting of decision 0 addresses.

@@ -81,7 +81,7 @@ pub use action::{
     SemanticsAction, SemanticsActionHandler, SemanticsActionRequest, TextSelection, UnroutedAction,
 };
 pub use agent::{
-    ActionabilityReading, Evaluation, EventSet, Placement, TreeSnapshot, WaitFacts,
+    ActionabilityReading, Evaluation, EventSet, FocusReading, Placement, TreeSnapshot, WaitFacts,
     WireActionError, WireLocateError, WireReadError, counts_frames, element_id_of,
 };
 pub use announce::{AnnounceError, Announcements, Announcer};

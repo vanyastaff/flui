@@ -581,6 +581,10 @@ mod grid {
             self.inner.pre_present_notify(frame, statistics);
         }
 
+        fn swap_chain_notify(&self, chain: Option<flui_platform::NewSwapChain>) {
+            self.inner.swap_chain_notify(chain);
+        }
+
         fn keep_past_close(&self) {
             self.inner.keep_past_close();
         }

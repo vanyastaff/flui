@@ -107,7 +107,12 @@ impl SurfaceFactory {
             .instance
             .create_surface(Arc::clone(&leased))
             .map_err(Error::surface_creation)?;
-        Ok(PendingSurface::new(leased, target, surface))
+        Ok(PendingSurface::new(
+            leased,
+            target,
+            surface,
+            self.parts.display.waits_for_room(),
+        ))
     }
 }
 
@@ -137,9 +142,10 @@ impl PendingSurface {
         leased: Arc<dyn WindowTarget>,
         target: Arc<dyn SurfaceTarget>,
         surface: wgpu::Surface<'static>,
+        host_waits: bool,
     ) -> Self {
         Self {
-            lease: SurfaceLease::from_parts(leased, surface, target.frame_pacing()),
+            lease: SurfaceLease::from_parts(leased, surface, target.frame_pacing(), host_waits),
             target,
         }
     }
@@ -182,7 +188,9 @@ mod tests {
         }
     }
 
-    struct Display(Option<Handle>);
+    /// A display connection, and whether its host waits for the room of a swap
+    /// chain.
+    struct Display(Option<Handle>, bool);
 
     impl HasDisplayHandle for Display {
         fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
@@ -192,7 +200,11 @@ mod tests {
         }
     }
 
-    impl DisplayConnection for Display {}
+    impl DisplayConnection for Display {
+        fn waits_for_room(&self) -> bool {
+            self.1
+        }
+    }
 
     /// A window on `display`; `None` for a window whose handle is gone.
     struct Window {
@@ -266,7 +278,7 @@ mod tests {
             ),
         ];
         for (name, display, target, expected) in cases {
-            let display: Arc<dyn DisplayConnection> = Arc::new(Display(display));
+            let display: Arc<dyn DisplayConnection> = Arc::new(Display(display, false));
             let factory = SurfaceFactory::new(
                 wgpu::Instance::new(wgpu::InstanceDescriptor {
                     backends: wgpu::Backends::empty(),
@@ -284,8 +296,35 @@ mod tests {
             assert_eq!(found, expected, "{name}");
         }
         assert!(
-            checked_target(&Display(Some(ours)), &window(ours, Some(7))).is_ok(),
+            checked_target(&Display(Some(ours), false), &window(ours, Some(7))).is_ok(),
             "a window on the factory's display passes the checks"
         );
+    }
+
+    /// One party waits for a chain's room: where the display's host does, its
+    /// instance makes chains that do not, and every surface made for it asks for
+    /// the chain's signal to hand over (ADR-0495); elsewhere the chain waits as a
+    /// frame takes its texture.
+    ///
+    /// Red-check: make the instance wait whatever the host says, and each present
+    /// of a Win32 window needs room twice.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_chains_room_is_waited_for_by_its_host_or_by_the_chain() {
+        use crate::device::recipe::dx12_options;
+        use wgpu::Dx12UseFrameLatencyWaitableObject::{DontWait, Wait};
+
+        let ours = Handle::Xlib(0);
+        for (host_waits, chain) in [(true, DontWait), (false, Wait)] {
+            let display: Arc<dyn DisplayConnection> = Arc::new(Display(Some(ours), host_waits));
+            assert_eq!(
+                dx12_options(display.waits_for_room()).latency_waitable_object,
+                chain
+            );
+            let surface = crate::testing::noop_surface_factory(display)
+                .create(window(ours, Some(7)))
+                .expect("a no-op surface");
+            assert_eq!(surface.lease.host_waits(), host_waits);
+        }
     }
 }

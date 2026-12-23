@@ -112,9 +112,12 @@ impl GpuContext {
             attempt,
         } = answered;
         let first_surface = match (first, surface) {
-            (Some((leased, target)), Some(surface)) => {
-                Some(PendingSurface::new(leased, target, surface))
-            }
+            (Some((leased, target)), Some(surface)) => Some(PendingSurface::new(
+                leased,
+                target,
+                surface,
+                display.waits_for_room(),
+            )),
             _ => None,
         };
         let factory = SurfaceFactory::new(instance.clone(), display);
@@ -163,7 +166,7 @@ async fn answer(
         display,
         attempt.backends,
         wgpu::BackendOptions {
-            dx12: dx12_options(),
+            dx12: dx12_options(display.waits_for_room()),
             ..Default::default()
         },
     ));

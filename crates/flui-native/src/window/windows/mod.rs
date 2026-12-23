@@ -34,6 +34,7 @@
 //! - `proc`: the window's context in its `GWLP_USERDATA` slot and the
 //!   window's own messages, the hook `WindowProc` the host registers on FLUI's
 //!   window class;
+//! - `frames`: when a window's frame is asked for and when it starts;
 //! - `close`: how a window ends, its retirement and the destruction or keep
 //!   of the native window after its handler let go;
 //! - `cloak`: the owner thread's one subscription to cloak changes, the hook
@@ -68,6 +69,8 @@ mod close;
 mod cursor;
 pub(crate) mod frame_timing;
 #[cfg(windows)]
+mod frames;
+#[cfg(windows)]
 mod geometry;
 #[cfg(windows)]
 mod holds;
@@ -100,6 +103,8 @@ mod window;
 mod app_bar_tests;
 #[cfg(all(test, target_os = "windows"))]
 mod delivery_tests;
+#[cfg(all(test, target_os = "windows"))]
+mod frame_tests;
 #[cfg(all(test, target_os = "windows"))]
 mod geometry_tests;
 

@@ -296,6 +296,7 @@ unsafe fn receive(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> L
                 // platform, and nothing borrowed from userdata survives user
                 // code.
                 let subscribers = Rc::clone(&(*context).subscribers);
+                super::room::release_held_paints();
                 let _ask_again = ModalLoops::ask_again_after(&(*context).modal_loops);
                 for subscriber in subscribers.iter() {
                     match contain_os_entry(PROCEDURE, || {
