@@ -2,8 +2,6 @@
 //! and McGuire-Bavoil Weighted Blended Order-Independent Transparency,
 //! scheduled through `RenderGraph`.
 
-use std::sync::Arc;
-
 use bytemuck::bytes_of;
 use flui_painting::scene3d::{CardScene3d, SurfaceContent};
 use smallvec::SmallVec;
@@ -11,9 +9,8 @@ use smallvec::SmallVec;
 use crate::{
     error::Result,
     graph::{CompiledPass, PassKind, TransientTextureDesc},
-    replay::GpuReplay,
-    replay::pipeline_set::PipelineSet,
-    resources::{GpuResources, texture_pool::PooledTexture},
+    replay::{GpuReplay, ReplayContext},
+    resources::texture_pool::PooledTexture,
 };
 
 use super::{
@@ -31,7 +28,7 @@ impl GpuReplay {
         card_surface_indices: &[Option<u16>],
         viewport: SpatialViewport,
         mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
-        ctx: &mut crate::replay::ReplayContext<'_>,
+        ctx: &mut ReplayContext<'_>,
     ) -> Result<PooledTexture> {
         let (vp_w, vp_h) = viewport.px;
         let logical_size = viewport.logical;
@@ -65,8 +62,8 @@ impl GpuReplay {
             }
         }
 
-        let surface_format = ctx.surface_format;
-        let crate::replay::ReplayContext {
+        let ReplayContext {
+            surface_format,
             device,
             queue,
             pipelines,
@@ -74,12 +71,7 @@ impl GpuReplay {
             replay_resources,
             encoder,
             ..
-        } = ctx;
-        let device: &Arc<wgpu::Device> = device;
-        let queue: &Arc<wgpu::Queue> = queue;
-        let pipelines: &mut PipelineSet = pipelines;
-        let resources: &mut GpuResources = resources;
-        let encoder: &mut crate::device::encoder::FrameEncoder = encoder;
+        } = ctx.reborrow();
 
         let Some(pipes_3d) = pipelines.ensure_scene3d(device) else {
             let pool = resources.layer_texture_pool_mut();

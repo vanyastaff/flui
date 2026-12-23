@@ -6,7 +6,7 @@
 //! footprint of the draws that read it: the bounding box of their scissors,
 //! clamped to the attachment. A partial frame's damage and a clip's enclosing
 //! rectangle are such scissors, so neither pays for pixels no draw writes.
-use super::GpuReplay;
+use super::{GpuReplay, ReplayContext};
 use crate::{
     device::domain::PreparedCost,
     error::{GeometryError, Result},
@@ -476,23 +476,16 @@ impl GpuReplay {
     }
 
     /// The binding through which the draws of `segment` under `clip` read
-    /// their coverage, resolved over `footprint`, the attachment pixels those
-    /// draws can write (see [`MaskFootprint`]).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "device, pipelines, resources and encoder are independent borrows of the frame's GPU state that the caller holds as separate locals"
-    )]
+    /// their coverage on an attachment of `ctx.viewport_size`, resolved over
+    /// `footprint`, the attachment pixels those draws can write (see
+    /// [`MaskFootprint`]).
     pub(crate) fn prepare_clip_binding(
         &mut self,
         segment: &DrawSegment,
         clip: &ClipChain,
         scissor_covers_clip: bool,
         footprint: Option<MaskFootprint>,
-        attachment_size: (u32, u32),
-        device: &wgpu::Device,
-        pipelines: &PipelineSet,
-        resources: &mut GpuResources,
-        encoder: &mut crate::device::encoder::FrameEncoder,
+        ctx: &mut ReplayContext<'_>,
     ) -> Result<wgpu::BindGroup> {
         self.prepare_clip_binding_with_mapping(
             segment.attachment_to_root,
@@ -500,18 +493,13 @@ impl GpuReplay {
             clip,
             scissor_covers_clip,
             footprint,
-            attachment_size,
-            device,
-            pipelines,
-            resources,
-            encoder,
+            ctx,
         )
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "device, pipelines, resources and encoder are independent borrows of the frame's GPU state that the caller holds as separate locals"
-    )]
+    /// [`Self::prepare_clip_binding`] for a draw outside any segment, mapped
+    /// to the root by `attachment_to_root`. `admit_work` charges the mask's
+    /// work to the frame.
     pub(crate) fn prepare_clip_binding_with_mapping(
         &mut self,
         attachment_to_root: [f64; 6],
@@ -519,12 +507,16 @@ impl GpuReplay {
         clip: &ClipChain,
         scissor_covers_clip: bool,
         footprint: Option<MaskFootprint>,
-        attachment_size: (u32, u32),
-        device: &wgpu::Device,
-        pipelines: &PipelineSet,
-        resources: &mut GpuResources,
-        encoder: &mut crate::device::encoder::FrameEncoder,
+        ctx: &mut ReplayContext<'_>,
     ) -> Result<wgpu::BindGroup> {
+        let ReplayContext {
+            viewport_size: attachment_size,
+            device,
+            pipelines,
+            resources,
+            encoder,
+            ..
+        } = ctx.reborrow();
         if clip.is_unclipped()
             || (scissor_covers_clip
                 && attachment_to_root == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]

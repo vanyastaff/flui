@@ -1335,10 +1335,10 @@ and a glyph run is a primitive family of the segment.
   clears and a window's present blit read it; a render or a test or bench blit with no scene's
   version clears to `ClearColor::default`, white. A partial frame clears each damage rect with
   one triangle over the attachment under the rect's scissor, blending off, so a transparent
-  background needs no dual-source blending, and every such clear is drawn into the image in a
-  one-sample pass of its own before any item (`GpuReplay::draw_background_clears`): the region's
-  rects are disjoint, so clearing them all before any content equals clearing each as its pass
-  opens, and no pass keeps its samples past its end (ADR-0454 §3), so a backdrop or a
+  background needs no dual-source blending. The clear runs just before the first pass that loads
+  the rect, in a one-sample pass of its own (`ReplayContext::clear_waiting_rect`), or is the load
+  of the rect's four-sample attachment when that pass comes first (ADR-0454 §3, ADR-0464 §4). The
+  region's rects are disjoint, so no clear reaches what another rect drew, and a backdrop or a
   destination-reading blend inside a cleared rect reads the background (`damage::begin_partial`,
   `replay::background_clear`; `a_frame_counts_the_gpu_work_it_encodes`,
   `transparent_background_clears_alpha_zero_on_full_and_partial_frames`,

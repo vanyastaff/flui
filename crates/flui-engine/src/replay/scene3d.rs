@@ -2,7 +2,7 @@
 //! and `2D-in-3D` perspective `Mat4` card groups ([`CardScene3d`](flui_painting::scene3d::CardScene3d)).
 //!
 //! Shader modules are compiled upfront and 3D render pipelines are built lazily
-//! on first 3D draw and cached for the lifetime of [`PipelineSet`].
+//! on first 3D draw and cached for the lifetime of [`PipelineSet`](crate::replay::pipeline_set::PipelineSet).
 
 mod ahead;
 mod batches;
@@ -36,8 +36,7 @@ use crate::{
         command_ir::{LayerFilterChain, PendingOpacityLayer},
         instancing::TextureInstance,
     },
-    replay::GpuReplay,
-    replay::pipeline_set::PipelineSet,
+    replay::{GpuReplay, GroupCompositeSpec, ReplayContext},
     resources::{GpuResources, texture_pool::PooledTexture},
 };
 
@@ -79,7 +78,7 @@ impl GpuReplay {
         &mut self,
         op: &mut SpatialOp,
         segment_pool: Option<&mut crate::record::batches::SegmentPool>,
-        ctx: &mut crate::replay::ReplayContext<'_>,
+        ctx: &mut ReplayContext<'_>,
     ) -> Result<Option<PreparedScene3d>> {
         if !op.draws_anything() {
             return Ok(None);
@@ -112,7 +111,7 @@ impl GpuReplay {
         op: &mut SpatialOp,
         prepared: Option<ResolvedImage>,
         segment_pool: Option<&mut crate::record::batches::SegmentPool>,
-        ctx: &mut crate::replay::ReplayContext<'_>,
+        ctx: &mut ReplayContext<'_>,
         target: RenderTarget<'_>,
     ) -> Result<()> {
         if !op.draws_anything() {
@@ -174,23 +173,6 @@ impl GpuReplay {
             )?),
         };
 
-        let viewport_size = ctx.viewport_size;
-        let surface_format = ctx.surface_format;
-        let crate::replay::ReplayContext {
-            device,
-            queue,
-            pipelines,
-            resources,
-            replay_resources,
-            encoder,
-            ..
-        } = ctx;
-        let device = *device;
-        let queue = *queue;
-        let pipelines: &mut PipelineSet = pipelines;
-        let resources: &mut GpuResources = resources;
-        let encoder: &mut crate::device::encoder::FrameEncoder = encoder;
-
         let is_axis_aligned = op.origin_and_x[3].abs() <= 1e-4
             && op.axis_y[0].abs() <= 1e-4
             && op.origin_and_x[2] > 0.0
@@ -203,9 +185,9 @@ impl GpuReplay {
                 f64::from(op.origin_and_x[2]),
                 f64::from(op.axis_y[1]),
             );
-            let composited = self.composite_group_texture_mapped(
+            let composited = self.composite_group_texture(
                 resolved_1x.view(),
-                crate::replay::GroupCompositeSpec {
+                GroupCompositeSpec {
                     bounds,
                     uv: [0.0, 0.0, 1.0, 1.0],
                     // On whole pixels at the image's size, each pixel takes its
@@ -223,26 +205,16 @@ impl GpuReplay {
                     scissor: op.scissor,
                     foreground_is_coverage: false,
                 },
-                &mut crate::replay::ReplayContext {
-                    viewport_size,
-                    surface_format,
-                    device,
-                    queue,
-                    pipelines,
-                    resources,
-                    replay_resources,
-                    path_cache: None,
-                    encoder,
-                },
+                ctx,
                 target,
             );
-            resolved_1x.give_back(resources.layer_texture_pool_mut());
+            resolved_1x.give_back(ctx.resources.layer_texture_pool_mut());
             return composited;
         }
 
         let unclipped = crate::record::clip_chain::ClipChain::default();
         let chain = op.clip.as_ref().map_or(&unclipped, |c| &c.chain);
-        let prev_size = std::mem::replace(&mut self.uniform_size, viewport_size);
+        let prev_size = std::mem::replace(&mut self.uniform_size, ctx.viewport_size);
         let binding = self.prepare_clip_binding_with_mapping(
             op.attachment_to_root,
             false,
@@ -250,20 +222,16 @@ impl GpuReplay {
             false,
             crate::replay::clip::MaskFootprint::from_scissor(
                 op.scissor,
-                viewport_size,
+                ctx.viewport_size,
                 self.attachment_origin,
             ),
-            viewport_size,
-            device,
-            pipelines,
-            resources,
-            encoder,
+            ctx,
         );
         self.uniform_size = prev_size;
         self.viewport_bind_group = match binding {
             Ok(bg) => bg,
             Err(err) => {
-                resolved_1x.give_back(resources.layer_texture_pool_mut());
+                resolved_1x.give_back(ctx.resources.layer_texture_pool_mut());
                 return Err(err);
             }
         };
@@ -290,21 +258,12 @@ impl GpuReplay {
                 scissor: op.scissor,
             },
             None,
-            &mut crate::replay::ReplayContext {
-                viewport_size,
-                surface_format,
-                device,
-                queue,
-                pipelines,
-                resources,
-                replay_resources,
-                path_cache: None,
-                encoder,
-            },
+            ctx,
         );
-        resolved_1x.give_back(resources.layer_texture_pool_mut());
+        resolved_1x.give_back(ctx.resources.layer_texture_pool_mut());
         if !chain.is_unclipped()
-            && let Ok(unclipped_bg) = self.prepare_unclipped_binding(device, pipelines, resources)
+            && let Ok(unclipped_bg) =
+                self.prepare_unclipped_binding(ctx.device, ctx.pipelines, ctx.resources)
         {
             self.viewport_bind_group = unclipped_bg;
         }
@@ -315,16 +274,9 @@ impl GpuReplay {
         &mut self,
         sub: IsolatedSurface,
         mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
-        ctx: &mut crate::replay::ReplayContext<'_>,
+        ctx: &mut ReplayContext<'_>,
     ) -> Result<PooledTexture> {
         let dim = (sub.width.max(1), sub.height.max(1));
-        let prev_origin = std::mem::replace(
-            &mut self.attachment_origin,
-            crate::pixel_space::AttachmentOrigin::ROOT,
-        );
-        let prev_size = std::mem::replace(&mut self.uniform_size, dim);
-        let prev_bg = self.viewport_bind_group.clone();
-
         let mut layer = PendingOpacityLayer {
             items: sub.items,
             final_segment: sub.final_segment,
@@ -339,23 +291,19 @@ impl GpuReplay {
             ctx.resources
                 .layer_texture_pool_mut()
                 .acquire(dim.0, dim.1, ctx.surface_format);
-        let out = self.render_layer_to_offscreen(
-            &mut layer,
-            RenderTarget::sampleable(surface.view(), surface.texture()),
+        let out = self.over_attachment(
+            crate::pixel_space::AttachmentOrigin::ROOT,
             dim,
-            ctx.surface_format,
-            ctx.device,
-            ctx.queue,
-            ctx.pipelines,
-            ctx.resources,
-            ctx.replay_resources,
-            ctx.path_cache,
-            ctx.encoder,
-            segment_pool.as_deref_mut(),
+            ctx,
+            |replay, ctx| {
+                replay.render_layer_to_offscreen(
+                    &mut layer,
+                    RenderTarget::sampleable(surface.view(), surface.texture()),
+                    ctx,
+                    segment_pool.as_deref_mut(),
+                )
+            },
         );
-        self.attachment_origin = prev_origin;
-        self.uniform_size = prev_size;
-        self.viewport_bind_group = prev_bg;
         if let Some(pool) = segment_pool {
             pool.park_segment(layer.final_segment.into_boxed());
         }

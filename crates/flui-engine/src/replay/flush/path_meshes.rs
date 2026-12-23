@@ -4,20 +4,16 @@
 
 use std::ops::Range;
 
-use super::{batch_clips::BatchClips, set_clamped_scissor};
+use super::{OpenPass, batch_clips::BatchClips, set_clamped_scissor};
 use crate::{
-    device::{
-        encoder::{CountedPass, FrameEncoder},
-        samples::PassDepth,
-    },
+    device::samples::PassDepth,
     error::Result,
     record::{
         command_ir::{DrawSegment, ResidentMeshBatch, TessellatedBatch},
         path_cache::{PathCache, ResidentMesh},
         vertex::Vertex,
     },
-    replay::{GpuReplay, pipeline_set::PipelineSet},
-    resources::GpuResources,
+    replay::{GpuReplay, ReplayContext},
     shaders::keys::PipelineKey,
 };
 
@@ -110,14 +106,18 @@ impl BoundPath {
         which: PathPipeline,
         key: PipelineKey,
         depth: PassDepth,
-        device: &wgpu::Device,
-        pipelines: &mut PipelineSet,
-        pass: &mut CountedPass<'_>,
+        open: &mut OpenPass<'_, '_>,
     ) {
         let wanted = Some((which, key, depth));
         if std::mem::replace(&mut self.pipeline, wanted) == wanted {
             return;
         }
+        let OpenPass {
+            pass,
+            device,
+            pipelines,
+            ..
+        } = open;
         let samples = pass.samples();
         pass.set_pipeline(match which {
             PathPipeline::Baked => pipelines.shape_pipeline(device, key, samples, depth),
@@ -132,10 +132,7 @@ impl GpuReplay {
     pub(super) fn prepare_tessellated_geometry(
         &mut self,
         segment: &DrawSegment,
-        device: &wgpu::Device,
-        encoder: &mut FrameEncoder,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
+        ctx: &mut ReplayContext<'_>,
     ) -> Result<Option<PreparedTess>> {
         if segment.vertices.is_empty() || segment.tess_batches.is_empty() {
             return Ok(None);
@@ -146,16 +143,17 @@ impl GpuReplay {
                 .iter()
                 .map(|batch| (batch.clip, batch.pipeline_key)),
             &mut self.unclipped_path_bind_group,
-            device,
-            pipelines.shape_cache_mut().clip_bind_group_layout(),
-            resources,
-            encoder,
+            ctx.device,
+            ctx.pipelines.shape_cache_mut().clip_bind_group_layout(),
+            ctx.resources,
+            ctx.encoder,
         )?;
-        let (vertex_buffer, index_buffer) = resources
+        let (vertex_buffer, index_buffer) = ctx
+            .resources
             .buffer_pool_mut()
             .acquire_vertex_and_index_buffers_with_belt(
-                device,
-                encoder.untallied(),
+                ctx.device,
+                ctx.encoder.untallied(),
                 "Shape Vertex Buffer",
                 bytemuck::cast_slice(&segment.vertices),
                 "Shape Index Buffer",
@@ -174,13 +172,9 @@ impl GpuReplay {
     pub(super) fn prepare_resident_meshes<'a>(
         &mut self,
         segment: &DrawSegment,
-        cache: Option<&'a PathCache>,
-        device: &wgpu::Device,
-        encoder: &mut FrameEncoder,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
+        ctx: &mut ReplayContext<'a>,
     ) -> Result<Option<PreparedResidentMeshes<'a>>> {
-        let Some(cache) = cache else {
+        let Some(cache) = ctx.path_cache else {
             return Ok(None);
         };
         if segment.resident_mesh_batches.is_empty() || segment.resident_mesh_instances.is_empty() {
@@ -192,10 +186,10 @@ impl GpuReplay {
                 .iter()
                 .map(|batch| (batch.clip, batch.pipeline_key)),
             &mut self.unclipped_path_bind_group,
-            device,
-            pipelines.shape_cache_mut().clip_bind_group_layout(),
-            resources,
-            encoder,
+            ctx.device,
+            ctx.pipelines.shape_cache_mut().clip_bind_group_layout(),
+            ctx.resources,
+            ctx.encoder,
         )?;
         let is_resident =
             |batch: &ResidentMeshBatch| cache.resident_mesh(batch.slot, batch.generation).is_some();
@@ -204,11 +198,11 @@ impl GpuReplay {
             .iter()
             .any(is_resident)
             .then(|| {
-                resources
+                ctx.resources
                     .buffer_pool_mut()
                     .acquire_vertex_buffer_with_belt(
-                        device,
-                        encoder.untallied(),
+                        ctx.device,
+                        ctx.encoder.untallied(),
                         "Resident Mesh Instance Buffer",
                         bytemuck::cast_slice(&segment.resident_mesh_instances),
                     )
@@ -217,7 +211,7 @@ impl GpuReplay {
         let baked = if segment.resident_mesh_batches.iter().all(is_resident) {
             None
         } else {
-            bake_batches(segment, cache, device, encoder, resources)
+            bake_batches(segment, cache, ctx)
         };
         Ok(Some(PreparedResidentMeshes {
             cache,
@@ -227,64 +221,53 @@ impl GpuReplay {
         }))
     }
 
-    /// Draws the baked batches of `range` over the `size` texels of `pass`,
-    /// those one draw can cover in one: runs joined at the seal bring batches
-    /// recorded apart next to each other (ADR-0488).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "device, pipelines and the pass are independent borrows of the frame's GPU state"
-    )]
+    /// Draws the baked batches of `range` in `open`, those one draw can cover
+    /// in one: runs joined at the seal bring batches recorded apart next to
+    /// each other (ADR-0488).
     pub(super) fn replay_tessellated_geometry(
         &self,
         segment: &DrawSegment,
         range: Range<usize>,
         prepared: &PreparedTess,
-        size: (u32, u32),
-        device: &wgpu::Device,
-        pipelines: &mut PipelineSet,
-        pass: &mut CountedPass<'_>,
+        open: &mut OpenPass<'_, '_>,
     ) {
-        pass.set_vertex_buffer(0, prepared.vertex_buffer.slice(..));
-        pass.set_index_buffer(prepared.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        open.pass
+            .set_vertex_buffer(0, prepared.vertex_buffer.slice(..));
+        open.pass
+            .set_index_buffer(prepared.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         let mut bound = BoundPath::default();
         let mut next = range.start;
         for joined in segment.tess_batches[range].chunk_by(TessellatedBatch::runs_on_into) {
             let index = next;
             next += joined.len();
             let [batch, ..] = joined else { continue };
-            if !set_clamped_scissor(pass, batch.scissor, size, self.attachment_origin) {
+            if !set_clamped_scissor(
+                &mut open.pass,
+                batch.scissor,
+                open.size,
+                self.attachment_origin,
+            ) {
                 continue;
             }
-            let depth = PassDepth::for_draw(pass.stroke_depth(), batch.single_coverage);
-            bound.pipeline(
-                PathPipeline::Baked,
-                batch.pipeline_key,
-                depth,
-                device,
-                pipelines,
-                pass,
-            );
-            prepared.clips.bind_after(&mut bound.clip, index, pass);
-            pass.step_single_coverage(depth, size);
+            let depth = PassDepth::for_draw(open.pass.stroke_depth(), batch.single_coverage);
+            bound.pipeline(PathPipeline::Baked, batch.pipeline_key, depth, open);
+            prepared
+                .clips
+                .bind_after(&mut bound.clip, index, &mut open.pass);
+            open.pass.step_single_coverage(depth, open.size);
             let count: u32 = joined.iter().map(|batch| batch.index_count).sum();
-            pass.draw_indexed(batch.index_start..batch.index_start + count, 0, 0..1);
+            open.pass
+                .draw_indexed(batch.index_start..batch.index_start + count, 0, 0..1);
         }
     }
 
-    /// Draws the resident batches of `range` over the `size` texels of `pass`.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "device, pipelines and the pass are independent borrows of the frame's GPU state"
-    )]
+    /// Draws the resident batches of `range` in `open`.
     pub(super) fn replay_resident_meshes(
         &self,
         segment: &DrawSegment,
         range: Range<usize>,
         prepared: &PreparedResidentMeshes<'_>,
-        size: (u32, u32),
-        device: &wgpu::Device,
-        pipelines: &mut PipelineSet,
-        pass: &mut CountedPass<'_>,
+        open: &mut OpenPass<'_, '_>,
     ) {
         let mut bound = BoundPath::default();
         let mut instances_bound = false;
@@ -294,26 +277,35 @@ impl GpuReplay {
             let Some(geometry) = prepared.geometry(index, batch) else {
                 continue;
             };
-            if !set_clamped_scissor(pass, batch.scissor, size, self.attachment_origin) {
+            if !set_clamped_scissor(
+                &mut open.pass,
+                batch.scissor,
+                open.size,
+                self.attachment_origin,
+            ) {
                 continue;
             }
-            let depth = PassDepth::for_draw(pass.stroke_depth(), batch.single_coverage);
+            let depth = PassDepth::for_draw(open.pass.stroke_depth(), batch.single_coverage);
             let pipeline = match geometry {
                 ResidentGeometry::Mesh { .. } => PathPipeline::Resident,
                 ResidentGeometry::Baked { .. } => PathPipeline::Baked,
             };
-            bound.pipeline(pipeline, batch.pipeline_key, depth, device, pipelines, pass);
-            prepared.clips.bind_after(&mut bound.clip, index, pass);
-            pass.step_single_coverage(depth, size);
+            bound.pipeline(pipeline, batch.pipeline_key, depth, open);
+            prepared
+                .clips
+                .bind_after(&mut bound.clip, index, &mut open.pass);
+            open.pass.step_single_coverage(depth, open.size);
             match geometry {
                 ResidentGeometry::Mesh { mesh, instances } => {
-                    pass.set_vertex_buffer(0, mesh.positions.slice(..));
+                    open.pass.set_vertex_buffer(0, mesh.positions.slice(..));
                     if !std::mem::replace(&mut instances_bound, true) {
-                        pass.set_vertex_buffer(1, instances.slice(..));
+                        open.pass.set_vertex_buffer(1, instances.slice(..));
                     }
-                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    open.pass
+                        .set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     baked_bound = false;
-                    pass.draw_indexed(0..mesh.index_count, 0, batch.instances());
+                    open.pass
+                        .draw_indexed(0..mesh.index_count, 0, batch.instances());
                 }
                 ResidentGeometry::Baked {
                     vertex_buffer,
@@ -321,10 +313,11 @@ impl GpuReplay {
                     indices,
                 } => {
                     if !std::mem::replace(&mut baked_bound, true) {
-                        pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-                        pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                        open.pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+                        open.pass
+                            .set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                     }
-                    pass.draw_indexed(indices, 0, 0..1);
+                    open.pass.draw_indexed(indices, 0, 0..1);
                 }
             }
         }
@@ -336,9 +329,7 @@ impl GpuReplay {
 fn bake_batches(
     segment: &DrawSegment,
     cache: &PathCache,
-    device: &wgpu::Device,
-    encoder: &mut FrameEncoder,
-    resources: &mut GpuResources,
+    ctx: &mut ReplayContext<'_>,
 ) -> Option<BakedBatches> {
     let mut vertices: Vec<Vertex> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
@@ -365,11 +356,12 @@ fn bake_batches(
     if indices.is_empty() {
         return None;
     }
-    let (vertex_buffer, index_buffer) = resources
+    let (vertex_buffer, index_buffer) = ctx
+        .resources
         .buffer_pool_mut()
         .acquire_vertex_and_index_buffers_with_belt(
-            device,
-            encoder.untallied(),
+            ctx.device,
+            ctx.encoder.untallied(),
             "Baked Resident Mesh Vertex Buffer",
             bytemuck::cast_slice(&vertices),
             "Baked Resident Mesh Index Buffer",

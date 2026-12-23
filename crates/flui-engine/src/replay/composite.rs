@@ -1,17 +1,14 @@
 //! Group coverage belongs to the finished effect, not its isolated input.
-use super::GpuReplay;
+use super::{GpuReplay, ReplayContext};
 use crate::{
     device::RenderTarget,
     error::{Error, Result},
     filters::advanced_blend::{AdvancedBlendOp, flush_advanced_layer},
     record::clip_chain::ClipChain,
-    record::command_ir::{DrawSegment, GroupClip},
-    replay::pipeline_set::PipelineSet,
-    resources::GpuResources,
+    record::command_ir::GroupClip,
 };
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::BlendMode;
-use std::sync::Arc;
 
 /// Geometry, sampling, tint, blend mode, and clip parameters for compositing
 /// an offscreen group texture onto a target.
@@ -30,65 +27,13 @@ pub(crate) struct GroupCompositeSpec<'a> {
 }
 
 impl GpuReplay {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the sampling, opacity and clip of one group composite are independent values, and the GPU handles are separate borrows of the frame state"
-    )]
+    /// Composites `texture` onto `target`, an attachment of
+    /// `ctx.viewport_size`, as `spec` places, blends and clips it.
     pub(crate) fn composite_group_texture(
         &mut self,
         texture: &wgpu::TextureView,
-        bounds: Rect<f64>,
-        uv: [f32; 4],
-        foreground_sampling: wgpu::FilterMode,
-        opacity: f32,
-        mode: BlendMode,
-        clip: Option<&GroupClip>,
-        context: &DrawSegment,
-        viewport_size: (u32, u32),
-        surface_format: wgpu::TextureFormat,
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        replay_resources: &mut crate::replay::ReplayResources,
-        encoder: &mut crate::device::encoder::FrameEncoder,
-        target: RenderTarget<'_>,
-        scissor: crate::record::command_ir::ScissorRect,
-    ) -> Result<()> {
-        self.composite_group_texture_mapped(
-            texture,
-            GroupCompositeSpec {
-                bounds,
-                uv,
-                foreground_sampling,
-                opacity,
-                tint: [1.0; 3],
-                mode,
-                clip,
-                attachment_to_root: context.attachment_to_root,
-                scissor,
-                foreground_is_coverage: false,
-            },
-            &mut crate::replay::ReplayContext {
-                viewport_size,
-                surface_format,
-                device,
-                queue,
-                pipelines,
-                resources,
-                replay_resources,
-                path_cache: None,
-                encoder,
-            },
-            target,
-        )
-    }
-
-    pub(crate) fn composite_group_texture_mapped(
-        &mut self,
-        texture: &wgpu::TextureView,
         spec: GroupCompositeSpec<'_>,
-        ctx: &mut crate::replay::ReplayContext<'_>,
+        ctx: &mut ReplayContext<'_>,
         target: RenderTarget<'_>,
     ) -> Result<()> {
         let GroupCompositeSpec {
@@ -103,22 +48,6 @@ impl GpuReplay {
             scissor,
             foreground_is_coverage,
         } = spec;
-        let viewport_size = ctx.viewport_size;
-        let surface_format = ctx.surface_format;
-        let crate::replay::ReplayContext {
-            device,
-            queue,
-            pipelines,
-            resources,
-            replay_resources,
-            encoder,
-            ..
-        } = ctx;
-        let device = *device;
-        let queue = *queue;
-        let pipelines: &mut PipelineSet = pipelines;
-        let resources: &mut GpuResources = resources;
-        let encoder: &mut crate::device::encoder::FrameEncoder = encoder;
         let (bounds, uv) = if let Some(scissor) = scissor {
             let cut = scissor.bounds();
             let Some(cropped) = bounds.intersect(&cut).filter(|rect| !rect.is_empty()) else {
@@ -151,7 +80,7 @@ impl GpuReplay {
         let chain = clip.map_or(&unclipped, |clip| &clip.chain);
         // Freeze the composite in its attachment coordinate system. A managed
         // resize can leave the recorder's viewport different from this target.
-        let previous_uniform_size = std::mem::replace(&mut self.uniform_size, viewport_size);
+        let previous_uniform_size = std::mem::replace(&mut self.uniform_size, ctx.viewport_size);
         // A group's chain already holds its inherited scissor (the damage
         // among it) as a leaf, so the chain's own bounds crop this mask.
         let binding = self.prepare_clip_binding_with_mapping(
@@ -159,12 +88,12 @@ impl GpuReplay {
             false,
             chain,
             false,
-            super::clip::MaskFootprint::from_scissor(None, viewport_size, self.attachment_origin),
-            viewport_size,
-            device,
-            pipelines,
-            resources,
-            encoder,
+            super::clip::MaskFootprint::from_scissor(
+                None,
+                ctx.viewport_size,
+                self.attachment_origin,
+            ),
+            ctx,
         );
         self.uniform_size = previous_uniform_size;
         self.viewport_bind_group = binding?;
@@ -180,10 +109,11 @@ impl GpuReplay {
                 let Some(destination) = target.texture else {
                     return Err(Error::CompositeBackdropUnavailable);
                 };
-                self.admit_filter_composite(viewport_size, resources)?;
+                self.admit_filter_composite(ctx.viewport_size, ctx.resources)?;
                 // The copy of the destination is a loan of the layer pool,
                 // which the memory ledger counts.
-                resources.reserve_prepared(crate::device::domain::PreparedCost::objects(2))?;
+                ctx.resources
+                    .reserve_prepared(crate::device::domain::PreparedCost::objects(2))?;
                 let op = AdvancedBlendOp {
                     foreground: texture,
                     foreground_sampling,
@@ -196,17 +126,17 @@ impl GpuReplay {
                     clip: None,
                     foreground_is_coverage,
                 };
-                pipelines.ensure_filters(device);
+                ctx.pipelines.ensure_filters(ctx.device);
                 flush_advanced_layer(
                     op,
                     destination,
                     target,
-                    surface_format,
-                    viewport_size,
-                    &pipelines.filters().advanced_blend,
-                    resources,
-                    device,
-                    encoder,
+                    ctx.surface_format,
+                    ctx.viewport_size,
+                    &ctx.pipelines.filters().advanced_blend,
+                    ctx.resources,
+                    ctx.device,
+                    ctx.encoder,
                     Some(&self.viewport_bind_group),
                     self.attachment_origin,
                 );
@@ -230,22 +160,13 @@ impl GpuReplay {
                     scissor,
                 },
                 None,
-                &mut crate::replay::ReplayContext {
-                    viewport_size,
-                    surface_format,
-                    device,
-                    queue,
-                    pipelines,
-                    resources,
-                    replay_resources,
-                    path_cache: None,
-                    encoder,
-                },
+                ctx,
             );
             Ok(())
         };
         if !chain.is_unclipped()
-            && let Ok(unclipped_bg) = self.prepare_unclipped_binding(device, pipelines, resources)
+            && let Ok(unclipped_bg) =
+                self.prepare_unclipped_binding(ctx.device, ctx.pipelines, ctx.resources)
         {
             self.viewport_bind_group = unclipped_bg;
         }

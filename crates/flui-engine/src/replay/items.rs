@@ -53,9 +53,6 @@ pub(crate) struct ItemRun<'t, 'p> {
     /// The frame's 3D scenes recorded on the encode worker, keyed by item
     /// index: only the frame's top-level run has them (ADR-0432).
     pub(crate) ahead: Option<&'p mut ScenesAhead>,
-    /// Present when replaying one damage rect of a partial frame into the
-    /// retained image (ADR-0454 §3, ADR-0464 §4).
-    pub(crate) partial_rect: Option<PartialRectState>,
 }
 
 impl GpuReplay {
@@ -70,68 +67,41 @@ impl GpuReplay {
         partial_rects: &[PartialRectRun],
         ctx: &mut ReplayContext<'_>,
         target: RenderTarget<'_>,
-        mut pool: Option<&mut SegmentPool>,
-        mut ahead: Option<&mut ScenesAhead>,
+        pool: Option<&mut SegmentPool>,
+        ahead: Option<&mut ScenesAhead>,
     ) -> Result<()> {
         let mut drained = items.drain(..).enumerate();
+        let mut run = ItemRun {
+            target,
+            first_load: wgpu::LoadOp::Load,
+            pool,
+            ahead,
+        };
         let mut cursor = 0_usize;
         for rect_run in partial_rects {
             // Replay any stray items preceding this rect's range without a
             // partial rect override (should be empty in practice).
             while cursor < rect_run.items.start {
                 if let Some((index, item)) = drained.next() {
-                    let mut run = ItemRun {
-                        target,
-                        first_load: wgpu::LoadOp::Load,
-                        pool: pool.as_deref_mut(),
-                        ahead: ahead.as_deref_mut(),
-                        partial_rect: None,
-                    };
                     self.replay_item(index, item, ctx, &mut run)?;
                 }
                 cursor += 1;
             }
-            let mut run = ItemRun {
-                target,
-                first_load: wgpu::LoadOp::Load,
-                pool: pool.as_deref_mut(),
-                ahead: ahead.as_deref_mut(),
-                partial_rect: Some(PartialRectState {
-                    rect: rect_run.rect,
-                    clear: rect_run.clear,
-                    needs_clear: true,
-                }),
+            let mut rect = PartialRectState {
+                rect: rect_run.rect,
+                clear: rect_run.clear,
+                needs_clear: true,
             };
+            let mut ctx = ctx.over_rect(&mut rect);
             while cursor < rect_run.items.end {
                 if let Some((index, item)) = drained.next() {
-                    self.replay_item(index, item, ctx, &mut run)?;
+                    self.replay_item(index, item, &mut ctx, &mut run)?;
                 }
                 cursor += 1;
             }
-            if let Some(pr) = run.partial_rect.as_mut()
-                && pr.needs_clear
-            {
-                self.draw_background_clear_for_rect(
-                    ctx.device,
-                    ctx.pipelines,
-                    ctx.resources,
-                    ctx.viewport_size,
-                    ctx.encoder,
-                    target,
-                    pr.rect,
-                    pr.clear,
-                );
-                pr.needs_clear = false;
-            }
+            ctx.clear_waiting_rect(target);
         }
         for (index, item) in drained {
-            let mut run = ItemRun {
-                target,
-                first_load: wgpu::LoadOp::Load,
-                pool: pool.as_deref_mut(),
-                ahead: ahead.as_deref_mut(),
-                partial_rect: None,
-            };
             self.replay_item(index, item, ctx, &mut run)?;
         }
         Ok(())
@@ -164,20 +134,7 @@ impl GpuReplay {
         if let Some(tail) = tail {
             let load = std::mem::replace(&mut run.first_load, wgpu::LoadOp::Load);
             ctx.in_debug_group(ItemGroup::Segment, |ctx| {
-                self.flush_segment(
-                    tail,
-                    ctx.viewport_size,
-                    ctx.device,
-                    ctx.queue,
-                    ctx.pipelines,
-                    ctx.resources,
-                    ctx.replay_resources,
-                    ctx.path_cache,
-                    ctx.encoder,
-                    run.target,
-                    load,
-                    run.partial_rect.as_mut(),
-                )
+                self.flush_segment(tail, ctx, run.target, load)
             })?;
         }
         Ok(())
@@ -204,85 +161,24 @@ impl GpuReplay {
         run: &mut ItemRun<'_, '_>,
     ) -> Result<()> {
         let target = run.target;
-        if !matches!(item, DrawItem::Segment(_))
-            && let Some(pr) = run.partial_rect.as_mut()
-            && pr.needs_clear
-        {
-            self.draw_background_clear_for_rect(
-                ctx.device,
-                ctx.pipelines,
-                ctx.resources,
-                ctx.viewport_size,
-                ctx.encoder,
-                target,
-                pr.rect,
-                pr.clear,
-            );
-            pr.needs_clear = false;
+        if !matches!(item, DrawItem::Segment(_)) {
+            ctx.clear_waiting_rect(target);
         }
         match item {
             DrawItem::Segment(segment) => {
                 let load = std::mem::replace(&mut run.first_load, wgpu::LoadOp::Load);
-                self.flush_segment(
-                    &segment,
-                    ctx.viewport_size,
-                    ctx.device,
-                    ctx.queue,
-                    ctx.pipelines,
-                    ctx.resources,
-                    ctx.replay_resources,
-                    ctx.path_cache,
-                    ctx.encoder,
-                    target,
-                    load,
-                    run.partial_rect.as_mut(),
-                )?;
+                self.flush_segment(&segment, ctx, target, load)?;
                 if let Some(pool) = run.pool.as_deref_mut() {
                     pool.park_segment(segment.into_boxed());
                 }
             }
-            DrawItem::Backdrop(op) => self.replay_backdrop(
-                &op,
-                ctx.viewport_size,
-                ctx.surface_format,
-                ctx.device,
-                ctx.queue,
-                ctx.pipelines,
-                ctx.resources,
-                ctx.replay_resources,
-                ctx.encoder,
-                target,
-            )?,
-            DrawItem::OpacityLayer(layer) => self.flush_opacity_layer(
-                layer,
-                ctx.viewport_size,
-                ctx.surface_format,
-                ctx.device,
-                ctx.queue,
-                ctx.pipelines,
-                ctx.resources,
-                ctx.replay_resources,
-                ctx.path_cache,
-                ctx.encoder,
-                target,
-                run.pool.as_deref_mut(),
-            )?,
+            DrawItem::Backdrop(op) => self.replay_backdrop(&op, ctx, target)?,
+            DrawItem::OpacityLayer(layer) => {
+                self.flush_opacity_layer(layer, ctx, target, run.pool.as_deref_mut())?;
+            }
             DrawItem::AdvancedShape(op) => {
-                if let Some(backdrop) = target.texture {
-                    self.flush_advanced_shape(
-                        &op,
-                        backdrop,
-                        target,
-                        ctx.viewport_size,
-                        ctx.surface_format,
-                        ctx.device,
-                        ctx.queue,
-                        ctx.pipelines,
-                        ctx.resources,
-                        ctx.replay_resources,
-                        ctx.path_cache,
-                        ctx.encoder,
-                    )?;
+                if target.texture.is_some() {
+                    self.flush_advanced_shape(&op, ctx, target)?;
                     tracing::trace!(
                         mode = ?op.mode,
                         bounds = ?op.device_bounds,
@@ -296,20 +192,7 @@ impl GpuReplay {
                         "an advanced shape blend reached a target it cannot read; \
                          drawn as SrcOver"
                     );
-                    self.flush_segment(
-                        &op.segment,
-                        ctx.viewport_size,
-                        ctx.device,
-                        ctx.queue,
-                        ctx.pipelines,
-                        ctx.resources,
-                        ctx.replay_resources,
-                        ctx.path_cache,
-                        ctx.encoder,
-                        target,
-                        wgpu::LoadOp::Load,
-                        run.partial_rect.as_mut(),
-                    )?;
+                    self.flush_segment(&op.segment, ctx, target, wgpu::LoadOp::Load)?;
                 }
                 if let Some(pool) = run.pool.as_deref_mut() {
                     pool.park_segment(op.segment.into_boxed());
@@ -329,20 +212,9 @@ impl GpuReplay {
                     .and_then(|ahead| ahead.take_prepared(index));
                 self.replay_spatial(&mut op, prepared, run.pool.as_deref_mut(), ctx, target)?;
             }
-            DrawItem::Filter(mut op) => self.replay_filter(
-                &mut op,
-                ctx.viewport_size,
-                ctx.surface_format,
-                ctx.device,
-                ctx.queue,
-                ctx.pipelines,
-                ctx.resources,
-                ctx.replay_resources,
-                ctx.path_cache,
-                ctx.encoder,
-                target,
-                run.pool.as_deref_mut(),
-            )?,
+            DrawItem::Filter(mut op) => {
+                self.replay_filter(&mut op, ctx, target, run.pool.as_deref_mut())?;
+            }
         }
         Ok(())
     }
