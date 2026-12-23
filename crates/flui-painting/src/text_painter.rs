@@ -123,8 +123,9 @@ pub(super) enum LayoutSlot {
     Stale(ParagraphLayout),
     /// Laid out at other widths than the next layout's, every other input
     /// unchanged: the dropped layout, whose shaping the next layout breaks
-    /// into lines again; no query reads it.
-    Resized(ParagraphLayout),
+    /// into lines again, with what it was painted as, which the next one is
+    /// too where the widths move nothing; no query reads it.
+    Resized(ParagraphLayout, Arc<ShapedParagraph>),
 }
 
 /// What a dropped layout gives the next one.
@@ -132,8 +133,8 @@ pub(super) enum Dropped {
     /// Its buffers, to shape into.
     Buffers(ParagraphLayout),
     /// Its shaping, of the text and styles the next layout lays out, to break
-    /// into lines at the new widths.
-    Shaping(ParagraphLayout),
+    /// into lines at the new widths, and what it was painted as.
+    Shaping(ParagraphLayout, Arc<ShapedParagraph>),
 }
 
 impl LayoutSlot {
@@ -141,7 +142,7 @@ impl LayoutSlot {
     pub(super) fn current(&self) -> Option<&TextLayoutCache> {
         match self {
             Self::Current(cache) => Some(cache),
-            Self::Empty | Self::Stale(_) | Self::Resized(_) => None,
+            Self::Empty | Self::Stale(_) | Self::Resized(..) => None,
         }
     }
 
@@ -149,7 +150,7 @@ impl LayoutSlot {
     pub(super) fn current_mut(&mut self) -> Option<&mut TextLayoutCache> {
         match self {
             Self::Current(cache) => Some(cache),
-            Self::Empty | Self::Stale(_) | Self::Resized(_) => None,
+            Self::Empty | Self::Stale(_) | Self::Resized(..) => None,
         }
     }
 
@@ -159,7 +160,7 @@ impl LayoutSlot {
     /// longer be what the next layout lays out.
     fn invalidate(&mut self) {
         match std::mem::take(self) {
-            Self::Current(TextLayoutCache { layout, .. }) | Self::Resized(layout) => {
+            Self::Current(TextLayoutCache { layout, .. }) | Self::Resized(layout, _) => {
                 *self = Self::Stale(layout);
             }
             kept @ (Self::Empty | Self::Stale(_)) => *self = kept,
@@ -174,7 +175,7 @@ impl LayoutSlot {
         if let Self::Current(_) = self
             && let Self::Current(cache) = std::mem::take(self)
         {
-            *self = Self::Resized(cache.layout);
+            *self = Self::Resized(cache.layout, cache.paragraph);
         }
     }
 
@@ -187,7 +188,7 @@ impl LayoutSlot {
             Self::Current(TextLayoutCache { layout, .. }) | Self::Stale(layout) => {
                 Some(Dropped::Buffers(layout))
             }
-            Self::Resized(layout) => Some(Dropped::Shaping(layout)),
+            Self::Resized(layout, painted) => Some(Dropped::Shaping(layout, painted)),
         }
     }
 }

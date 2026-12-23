@@ -11,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::caret::PlacedLine;
 use super::shape_cache::{HeldShaping, Shaping};
+use super::stable_widths::{StableWidths, break_lines};
 use crate::display_list::ShapedParagraph;
 use crate::display_list::{GenericFamily as Generic, ShapedFamily, SpanDescription};
 
@@ -78,6 +79,9 @@ pub struct ParagraphLayout {
     pub(super) line_height: f32,
     max_lines: Option<usize>,
     alignment_width: f32,
+    /// Whether the box's width places the lines, as it does for every
+    /// alignment but the left of left-to-right text.
+    placed_in_box: bool,
     content_widths: (f64, f64),
     /// Whether an ellipsis replaced dropped lines; the layout itself then
     /// holds only the kept ones.
@@ -99,6 +103,8 @@ pub struct ParagraphLayout {
     /// How many spans the paragraph was shaped from: the length a
     /// recolour's colours must have.
     source_spans: usize,
+    /// The widths that break the shaping into the lines it holds now.
+    stable_widths: StableWidths,
 }
 
 // A painter keeps its layout in its cache, and a render object holding the
@@ -188,6 +194,62 @@ impl ParagraphLayout {
         }
     }
 
+    /// Lays this paragraph out as `paragraph`, which differs from what it was
+    /// laid out from in its widths alone, both of them valid, when they move
+    /// nothing: the lines end where they do now, and none is placed by the
+    /// box's width. What it was painted as then paints it still. `false`, with
+    /// nothing changed, otherwise.
+    pub(crate) fn move_to_widths(&mut self, paragraph: &ParagraphSpec<'_>) -> bool {
+        let width = paragraph.min_width.max(self.content_width());
+        let stays_placed = !self.placed_in_box || width.to_bits() == self.alignment_width.to_bits();
+        if !stays_placed
+            || !self.holds_whole(paragraph)
+            || !self.stable_widths.move_to(break_width(paragraph))
+        {
+            return false;
+        }
+        self.alignment_width = width;
+        true
+    }
+
+    /// The width of the widest kept line.
+    fn content_width(&self) -> f32 {
+        content_width(&self.shaping.layout, self.kept())
+    }
+
+    /// The width a painting of the lines holds: the box's where it places
+    /// them, and their own where it moves none, so that a painting outlives
+    /// the box it was made in.
+    pub(super) fn painted_width(&self) -> f32 {
+        if self.placed_in_box {
+            self.alignment_width
+        } else {
+            self.content_width()
+        }
+    }
+
+    /// Whether the shaping holds the whole of `paragraph`'s spans, span by
+    /// span. An ellipsis takes the style of the span it follows, so a cut
+    /// layout does not even where its text and span lengths happen to be
+    /// `paragraph`'s.
+    fn holds_whole(&self, paragraph: &ParagraphSpec<'_>) -> bool {
+        !self.ellipsized
+            && self.shaping.spans.len() == paragraph.spans.len()
+            && self
+                .shaping
+                .spans
+                .iter()
+                .zip(paragraph.spans)
+                .all(|(shaped, (text, _))| shaped.len == text.len())
+            && paragraph
+                .spans
+                .iter()
+                .try_fold(&*self.shaping.text, |rest, (text, _)| {
+                    rest.strip_prefix(text.as_str())
+                })
+                .is_some_and(str::is_empty)
+    }
+
     /// The width and height of the kept lines.
     pub(super) fn kept_extent(&self) -> (f32, f32) {
         (self.kept_width(), self.kept_height())
@@ -266,7 +328,9 @@ impl ParagraphLayout {
     }
 
     /// The paragraph as the display list carries it: its kept lines' glyph
-    /// runs, each naming its face by blob, with the metrics' size.
+    /// runs, each naming its face by blob. It is as high as the metrics say, and
+    /// as wide unless the lines sit at the left of the box whatever its width:
+    /// then it is as wide as they are ([`ShapedParagraph::size`]).
     ///
     /// `root` is the colour the paragraph command paints with; a run whose
     /// span colour equals it carries none of its own, so a root-only recolour
@@ -516,6 +580,7 @@ impl ParagraphLayout {
             line_height: self.line_height,
             max_lines: self.max_lines,
             alignment_width: self.alignment_width,
+            placed_in_box: self.placed_in_box,
             content_widths: self.content_widths,
             ellipsized: self.ellipsized,
             kept_text: self.kept_text,
@@ -523,6 +588,7 @@ impl ParagraphLayout {
             line_layouts: OnceLock::new(),
             recolored: self.recolored.clone(),
             source_spans: self.source_spans,
+            stable_widths: self.stable_widths,
         }
     }
 }
@@ -683,10 +749,28 @@ impl fmt::Debug for ParagraphLayout {
     }
 }
 
+/// The width `spec`'s lines break at, as Parley takes it.
+fn break_width(spec: &ParagraphSpec<'_>) -> f32 {
+    spec.max_width.unwrap_or(f32::MAX)
+}
+
+/// The width of the widest of the first `kept` lines, from their metrics alone.
+fn content_width(layout: &Layout<SpanBrush>, kept: usize) -> f32 {
+    layout.lines().take(kept).fold(0.0_f32, |width, line| {
+        let metrics = line.metrics();
+        width.max(metrics.inline_min_coord + metrics.advance - metrics.hanging_advance)
+    })
+}
+
 /// Confines Parley's public line-width escape hatch to allocation alignment.
 /// The shaped clusters are reused; this repeats line breaking, not shaping.
 /// Parley aligns the lines when the breaker finishes, so the alignment is set first.
-fn align_allocated_lines(layout: &mut Layout<SpanBrush>, spec: &ParagraphSpec<'_>, width: f32) {
+/// `false` when `width` places none of them, whatever it is.
+fn align_allocated_lines(
+    layout: &mut Layout<SpanBrush>,
+    spec: &ParagraphSpec<'_>,
+    width: f32,
+) -> bool {
     let alignment = match spec.text_align.resolve(spec.direction) {
         TextAlign::Left | TextAlign::Start => Alignment::Left,
         TextAlign::Right | TextAlign::End => Alignment::Right,
@@ -698,10 +782,10 @@ fn align_allocated_lines(layout: &mut Layout<SpanBrush>, spec: &ParagraphSpec<'_
     // to `Start`, which is `Left` there: breaking again would move nothing. The base
     // direction is the spec's, which `shape_spans` sets.
     if alignment == Alignment::Left && !layout.is_rtl() {
-        return;
+        return false;
     }
     layout.set_alignment(alignment, AlignmentOptions::default());
-    let cap = spec.max_width.unwrap_or(f32::MAX);
+    let cap = break_width(spec);
     let mut breaker = layout.break_lines();
     breaker.state_mut().set_layout_max_advance(cap);
     breaker.state_mut().set_line_max_advance(cap);
@@ -709,6 +793,7 @@ fn align_allocated_lines(layout: &mut Layout<SpanBrush>, spec: &ParagraphSpec<'_
         breaker.set_prior_line_width(width);
     }
     breaker.finish();
+    true
 }
 
 /// The paint run a glyph run belongs to: an index into its layout's run
@@ -913,7 +998,8 @@ impl TextContext {
     /// holds the whole text it shaped (no ellipsis replaced its last line),
     /// that shaping is broken into lines at the new width instead of the
     /// spans being shaped again, as Skia's paragraph breaks its shaped runs
-    /// again at a new width; a shaping the shape cache still holds is copied
+    /// again at a new width, and keeps its lines where that width is one of
+    /// their [`StableWidths`]; a shaping the shape cache still holds is copied
     /// first, which costs far less than shaping it. Otherwise its buffers are
     /// kept for the shaping ([`recycle`](Self::recycle)).
     pub(crate) fn relayout_measured(
@@ -935,14 +1021,27 @@ impl TextContext {
             Err(miss) => miss,
         };
         let max_lines = paragraph.max_lines.filter(|&lines| lines > 0);
-        let mut shaped = match before.and_then(|before| self.shaped_whole(before, paragraph)) {
-            // `before` was aligned as `paragraph` is, which the alignment
-            // below sets again for the new lines.
-            Some(mut shaped) => {
-                shaped.layout.break_all_lines(paragraph.max_width);
-                shaped
+        let width = break_width(paragraph);
+        let broken = before.and_then(|before| {
+            let stable_widths = before.stable_widths;
+            Some((self.shaped_whole(before, paragraph)?, stable_widths))
+        });
+        // `before` was aligned as `paragraph` is, which the alignment below sets
+        // again for the new lines.
+        let (mut shaped, stable_widths) = if let Some((mut shaped, mut stable_widths)) = broken {
+            if !stable_widths.move_to(width) {
+                #[cfg(any(test, feature = "testing"))]
+                {
+                    self.rebroken += 1;
+                }
+                let (layout, em) = (&mut shaped.layout, paragraph.font_size);
+                stable_widths = break_lines(layout, stable_widths, width, em);
             }
-            None => self.shape_spans(paragraph, paragraph.spans, SpanSources::Own)?,
+            (shaped, stable_widths)
+        } else {
+            let shaped = self.shape_spans(paragraph, paragraph.spans, SpanSources::Own)?;
+            let stable_widths = StableWidths::of(&shaped.layout, width);
+            (shaped, stable_widths)
         };
         let mut ellipsized = false;
         let mut kept_text = shaped.text.len();
@@ -965,18 +1064,14 @@ impl TextContext {
             }
         }
         let kept = max_lines.map_or(shaped.layout.len(), |max| max.min(shaped.layout.len()));
-        let content_width = shaped
-            .layout
-            .lines()
-            .take(kept)
-            .fold(0.0_f32, |width, line| {
-                let metrics = line.metrics();
-                width.max(metrics.inline_min_coord + metrics.advance - metrics.hanging_advance)
-            });
-        let alignment_width = paragraph.min_width.max(content_width);
+        let alignment_width = paragraph.min_width.max(content_width(&shaped.layout, kept));
         let widths = shaped.layout.calculate_content_widths();
         let content_widths = (f64::from(widths.min), f64::from(widths.max));
-        align_allocated_lines(&mut shaped.layout, paragraph, alignment_width);
+        let placed_in_box = align_allocated_lines(&mut shaped.layout, paragraph, alignment_width);
+        #[cfg(any(test, feature = "testing"))]
+        {
+            self.rebroken += u64::from(placed_in_box);
+        }
         let mut layout = ParagraphLayout {
             shaping: HeldShaping::Own(Shaping {
                 layout: shaped.layout,
@@ -987,6 +1082,7 @@ impl TextContext {
             line_height: paragraph.line_height.unwrap_or(paragraph.font_size * 1.2),
             max_lines,
             alignment_width,
+            placed_in_box,
             content_widths,
             ellipsized,
             kept_text,
@@ -994,6 +1090,7 @@ impl TextContext {
             line_layouts: OnceLock::new(),
             recolored: None,
             source_spans: paragraph.spans.len(),
+            stable_widths,
         };
         let metrics = layout.metrics();
         validate_layout(&layout, &metrics)?;
@@ -1016,25 +1113,7 @@ impl TextContext {
         before: ParagraphLayout,
         paragraph: &ParagraphSpec<'_>,
     ) -> Option<Shaped> {
-        // An ellipsis takes the style of the span it follows, so a cut
-        // layout is not broken again even where its text and span lengths
-        // happen to be `paragraph`'s.
-        let whole = !before.ellipsized
-            && before.shaping.spans.len() == paragraph.spans.len()
-            && before
-                .shaping
-                .spans
-                .iter()
-                .zip(paragraph.spans)
-                .all(|(shaped, (text, _))| shaped.len == text.len())
-            && paragraph
-                .spans
-                .iter()
-                .try_fold(&*before.shaping.text, |rest, (text, _)| {
-                    rest.strip_prefix(text.as_str())
-                })
-                .is_some_and(str::is_empty);
-        if !whole {
+        if !before.holds_whole(paragraph) {
             self.recycle(before);
             return None;
         }

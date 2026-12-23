@@ -1193,6 +1193,10 @@ pub struct TextContext {
     /// held not counted; read by tests through `testing::text_context_shapings`.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) shaped: u64,
+    /// How many times this context has broken text it had shaped into lines
+    /// again; read by tests through `testing::text_context_rebreaks`.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) rebroken: u64,
 }
 
 impl TextContext {
@@ -1217,6 +1221,8 @@ impl TextContext {
             shape_cache: crate::parley_text::ShapeCache::default(),
             #[cfg(any(test, feature = "testing"))]
             shaped: 0,
+            #[cfg(any(test, feature = "testing"))]
+            rebroken: 0,
         }
     }
 

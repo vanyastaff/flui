@@ -155,9 +155,8 @@ impl ParagraphLayout {
             .collect::<SmallVec<[SpanDescription; INLINE_SPANS]>>();
         ShapedParagraph {
             text: Arc::clone(&self.shaping.text),
-            // The box `metrics` reports, without the walk its widest line takes.
             size: Size::new(
-                f64::from(self.alignment_width),
+                f64::from(self.painted_width()),
                 f64::from(self.kept_height()),
             ),
             baselines,

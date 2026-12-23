@@ -234,7 +234,9 @@ impl ShapedParagraph {
         &self.text
     }
 
-    /// The paragraph's laid-out box, in logical pixels.
+    /// The box of the paragraph's lines, in logical pixels: as wide as the
+    /// box they were laid out in where the alignment places them by it, and as
+    /// the widest of them otherwise.
     #[must_use]
     pub fn size(&self) -> Size<f64> {
         self.size
