@@ -663,7 +663,9 @@ impl AppConfig {
     /// application's graph. With one, the desktop and iOS runners attach the
     /// hook once per event loop and poll it at every UI runtime's frame
     /// boundary, and every native runner (the desktop, iOS and Android) lets
-    /// its scene plugin own a window's frame (ADR-0391). Every window opened
+    /// its scene plugin own a window's frame (ADR-0391). A hook that draws
+    /// scenes puts every window of the application on the thread that runs its
+    /// loop, where a raster thread draws them otherwise. Every window opened
     /// with a clone of this configuration shares the one hook, so a secondary
     /// window reloads only when opened with the application's configuration.
     /// The web runner drives no hook.

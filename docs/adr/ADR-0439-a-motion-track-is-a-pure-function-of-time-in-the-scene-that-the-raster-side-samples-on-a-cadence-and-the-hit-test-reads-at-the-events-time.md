@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
+- **Revised:** 2026-12-23: §3, a raster thread leaves a tick without room to the window's next frame.
 - **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   (the executor and the slot record this builds on),
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) (the
@@ -158,7 +159,11 @@ before its clock's reading. While a track of the frame still moves at that tick,
 the frame (`executor::tracks::TrackedScene`) and each later turn draws it again at the newest
 tick, once per tick, until the tick at or past `SceneVersion::tracks_settle_at()`. A raster thread
 waits for a ring or for the next tick, whichever is first, so it draws at the cadence while the
-owner sends nothing. A turn that comes several ticks late draws the newest one.
+owner sends nothing. A turn that comes several ticks late draws the newest one. A raster thread asks
+the slot's window before each tick but the last whether it has room
+(`RasterBackend::tick_has_room`), and leaves one without to the window's next frame, which draws the
+same tracks: on Win32 a tick would otherwise take the room in the swap chain that frame waits for
+(ADR-0495 §2). A tick that had room and presents nothing says so (`tick_not_presented`).
 
 A frame with no cadence, or with no track, is drawn at `TrackTime::REST` and asks for no tick.
 The executor reads its clock for a frame or a slot that has a track and for no other.

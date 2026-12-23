@@ -37,7 +37,8 @@
   §10 (the lent plugin scene is rendered inline)
 - **Revised:** 2026-11-23 — §1, §2, §5 and §7 point to ADR-0393 §3 for the event a hook reports,
   the record a loop keeps and the hook's restart and outcome methods, in place of the two-variant
-  `ReloadEvent`, the epoch and the restart event left to a code patcher.
+  `ReloadEvent`, the epoch and the restart event left to a code patcher. 2026-12-23, §4: an
+  application with a scene hook draws its windows on the owner thread on every host (ADR-0391 §2).
 - **Sources:** `DioxusLabs/dioxus@cb27832398e8a3fa30a0fc8d6917c6d8a86fa71a`
   (tag `v0.8.0-alpha.3`)
   [packages/cli/src/build/patch.rs:1036-1046](https://github.com/DioxusLabs/dioxus/blob/cb27832398e8a3fa30a0fc8d6917c6d8a86fa71a/packages/cli/src/build/patch.rs#L1036-L1046)
@@ -196,8 +197,9 @@ lent scene is rendered inline (ADR-0305 §10).
 
 A host that does not drive an installed hook never calls its factory and logs once, when its loop
 starts, that the hook is not driven there. Every native host asks the scene hook for each
-presentation's frame through one seam in `flui-app`, and a window whose executor turns on a raster
-thread asks it nothing ([ADR-0391](ADR-0391-every-native-host-drives-the-scene-frame.md) §1, §2).
+presentation's frame through one seam in `flui-app`, and an application with a scene hook draws its
+windows on the owner thread on every host
+([ADR-0391](ADR-0391-every-native-host-drives-the-scene-frame.md) §1, §2).
 Widget reload on Android and the web is a shortfall in `docs/gaps.md`, not part of this contract.
 
 §5. **A hook's failure costs hot reload, never the frame.** The factory and every hook method are

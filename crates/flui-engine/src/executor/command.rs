@@ -527,7 +527,8 @@ pub(crate) use flui_foundation::GpuFrameTime;
 /// Whether the executor still takes commands (ADR-0305 §9).
 ///
 /// An inline executor stops only by shutting down; a raster thread also
-/// dies, when it does not answer within [`DETACH_DEADLINE`].
+/// dies, when its owner waits for it and it gets nothing done for
+/// [`WEDGED_AFTER`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ExecutorHealth {
@@ -537,8 +538,9 @@ pub enum ExecutorHealth {
     /// [`FrameStatus::Failed`], and every send answers
     /// [`RasterSendError::Gone`].
     ShutDown,
-    /// Its raster thread did not answer within [`DETACH_DEADLINE`], or ended
-    /// without an executor: every send answers [`RasterSendError::Gone`], and
+    /// Its raster thread got nothing done for [`WEDGED_AFTER`] while its owner
+    /// waited, or ended without an executor: every send answers
+    /// [`RasterSendError::Gone`], and
     /// the owner's sender settles every frame still pending in an inbox
     /// [`FrameStatus::Failed`] at its next drain, since the thread no longer
     /// can; a frame queued behind a render the wedged thread holds settles
@@ -550,11 +552,17 @@ pub enum ExecutorHealth {
     Died,
 }
 
-/// How long an owner waits for a raster thread to answer an attach, a detach
-/// or a stop before it marks the executor [`ExecutorHealth::Died`]: above
-/// wgpu's one-second acquire timeout, so one slow acquire is not a wedge
-/// (ADR-0305 §9).
-pub const DETACH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a raster thread gets nothing done before an owner that waits for it
+/// (an attach, a detach, the stop) marks the executor [`ExecutorHealth::Died`]
+/// (ADR-0305 §9). A thread that draws for longer is slow: each call of the
+/// backend that returns, and each pipeline a frame builds or waits for, starts the
+/// time again.
+///
+/// Meant to be above what one call takes that still returns: a surface's acquire
+/// waits one second, and Windows resets a GPU that hangs once it finds one busy for
+/// two ([`TdrDelay`](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/tdr-registry-keys)),
+/// after which the call fails and the executor rebuilds the device.
+pub const WEDGED_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// What went wrong on a raster thread, for its owner to report as it reports
 /// a device's failure ([`RasterSender::take_executor_failure`]).
@@ -563,10 +571,11 @@ pub const DETACH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ExecutorFailure {
-    /// The thread did not answer within the deadline: the executor died.
-    #[error("the raster thread did not answer within {waited:?}; rendering stopped")]
+    /// The thread got nothing done while the owner waited for it: the executor
+    /// died.
+    #[error("the raster thread got nothing done in {waited:?}; rendering stopped")]
     Wedged {
-        /// How long the owner waited.
+        /// How long the owner waited since the last thing it got done.
         waited: std::time::Duration,
     },
     /// Code the executor does not own panicked outside a slot's own command

@@ -177,6 +177,8 @@ impl<'a> PipelineDevice<'a> {
             took = ?started.elapsed(),
             "created a render pipeline"
         );
+        // A frame may build dozens, each in a moment, and take seconds.
+        crate::pulse::beat();
         pipeline
     }
 }
@@ -241,6 +243,31 @@ mod tests {
     #[test]
     fn a_pipeline_whose_targets_blend_alike_is_built() {
         build_over_two_targets([wgpu::BlendState::REPLACE; 2]);
+    }
+
+    /// Each pipeline a raster thread builds shows its owner that it gets on: a
+    /// first frame on Direct3D 12 builds them for seconds.
+    ///
+    /// Red-check: leave the beat out of `create_render_pipeline`, and the wait
+    /// goes on from its start.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_pipeline_a_raster_thread_builds_is_a_beat() {
+        const BEFORE: std::time::Duration = std::time::Duration::from_millis(20);
+        let pulse = std::sync::Arc::new(crate::pulse::Pulse::default());
+        let asked = web_time::Instant::now();
+        std::thread::sleep(BEFORE);
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                pulse.is_of_this_thread();
+                build_over_two_targets([wgpu::BlendState::REPLACE; 2]);
+            });
+        });
+        let still = pulse.still_since(asked);
+        assert!(
+            asked.elapsed().saturating_sub(still) >= BEFORE,
+            "still for {still:?}"
+        );
     }
 
     /// The device here accepts targets that blend apart, as every desktop one

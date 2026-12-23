@@ -3868,6 +3868,16 @@ are one module, `owner::frame_hold`: `RoomWait` holds a frame back and lets it g
 `CountedRoom` counts a signal that takes room as it is waited for, and `deadline_wake` keeps a wake
 deadline asleep while no window can start a frame.
 
+A frame on its way to a raster thread's present keeps the room it started with, by its `FrameStamp`:
+the thread also presents what ends no frame, a tick of an animation it draws alone and a second
+present of one frame. It asks before a tick (`SurfaceTarget::tick_has_room`), which then holds room as
+a frame on its way does. `CountedRoom::tick_has_room` refuses it while a frame of the window comes, which
+shows the animation too, until that frame is late, by a tick once it started and by two after it last
+asked for room in vain: the window's thread is busy then, and the ticks go on with the room. While a step
+of a resize waits for the display it refuses too, or the chain would never be empty. A frame or a tick
+that ends without a present gives its room back with no signal, so the target sends the window a message,
+which ends the wait in its procedure.
+
 - **X11** counts the presents of the chain `SurfaceTarget::swap_chain_notify` named that the server has
   not completed (`presented::PresentsInFlight::has_room`). The redraw flag stays set, and the
   completion wakes the loop, which looks again.
@@ -3894,7 +3904,8 @@ as the chain is full.
 - `x11_presented::a_frame_starts_once_the_swap_chain_has_room_for_it` and
   `a_moving_deadline_sleeps_while_a_frame_waits_for_its_chain`, on a real X server.
 - `window::windows::frame_tests`, real windows over a semaphore in place of the chain's object.
-- `owner::frame_hold::tests` and `owner::windows::room::tests`.
+- `owner::frame_hold::tests`, where `the_ticks_of_an_animation_leave_a_frame_its_room` runs frames and
+  ticks over a display and a chain of its own, and `owner::windows::room::tests`.
 
 ### A Win32 window composes its swap chains from a thread of its own
 

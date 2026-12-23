@@ -800,8 +800,13 @@ impl RasterSender {
                 SendOutcome::Replaced(replaced.stamp.epoch)
             });
         // After the lock: a scene's destructor can be user code, and it may
-        // send to this slot again.
-        drop(superseded);
+        // send to this slot again. Its panic is the slot's failure, as at any
+        // scene the executor drops: the owner holds this frame by the receipt.
+        let mut caught = FirstPanic::new();
+        caught.contain(move || drop(superseded));
+        // Discarded here: what the destructor of a panic already held throws.
+        let mut behind = FirstPanic::new();
+        super::hold_panic(&inbox, caught, &mut behind);
         Ok(receipt)
     }
 

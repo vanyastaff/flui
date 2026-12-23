@@ -678,11 +678,14 @@ impl WindowDelivery {
         contain_owner_callback(|| drop(publisher));
     }
 
-    /// Queue `delivery` and, unless a drain already runs, drain the FIFO.
-    fn drain(&self, delivery: Delivery) {
-        if let Some(drain) = Drain::begin(&self.dispatch, delivery) {
-            let _ = self.run(drain);
-        }
+    /// Queue `delivery` and, unless a drain already runs, drain the FIFO: `false`
+    /// where one does, which delivers it.
+    fn drain(&self, delivery: Delivery) -> bool {
+        let Some(drain) = Drain::begin(&self.dispatch, delivery) else {
+            return false;
+        };
+        let _ = self.run(drain);
+        true
     }
 
     /// Ask the owner for a turn that delivers what is queued; `false` where
@@ -1049,10 +1052,11 @@ impl WindowDelivery {
 
     /// Deliver a frame request with what the platform reported for the frame,
     /// carrying the newest presentation the platform reported since the
-    /// window's last request.
-    pub(crate) fn dispatch_frame(&self, request: FrameRequest) {
+    /// window's last request. `false` where it waits behind a method of the
+    /// handler that runs now.
+    pub(crate) fn dispatch_frame(&self, request: FrameRequest) -> bool {
         let request = self.presented.carried_by(request);
-        self.drain(Delivery::Frame(request));
+        self.drain(Delivery::Frame(request))
     }
 
     /// Where the window's platform reports that its frames reached the

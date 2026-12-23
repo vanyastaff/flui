@@ -141,7 +141,8 @@ the window takes the size. The steps of a drag come at the display's rate and no
 Each of the two messages waits 50 ms at most, for room and for the display together. A chain may never
 answer, as one that lost a signal: after a wait in vain the next step goes without, after another the next
 three, and so on to 63, until the chain answers or another takes its place. What a step waits for is a
-present made before it asks, as it is where the thread that takes the message draws (ADR-0305 §10).
+present made before it asks: a host that draws on a raster thread waits for the frame first (ADR-0504),
+and that thread draws no tick of an animation meanwhile (ADR-0495 §2), or the chain would never be empty.
 
 ### Consequences
 

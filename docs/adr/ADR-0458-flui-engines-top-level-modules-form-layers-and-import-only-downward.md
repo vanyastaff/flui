@@ -79,7 +79,7 @@ each other. The crate root (`lib.rs`) sits above every row.
 
 | Row | Modules | What lives there |
 |---|---|---|
-| 0 | `error`, `pixel_space` | the error type and `BackendFailure`, pixel spaces |
+| 0 | `error`, `pixel_space`, `pulse` | the error type and `BackendFailure`, pixel spaces, the signs of life a thread gives an owner that waits for it (ADR-0305 §9) |
 | 1 | `shaders`, `device` | WGSL sources and the shader variant keys (`PipelineKey`, `CoverageShaderSources`); the device, queue, domain, adapter and backend choice, instance policy, GPU timers, phase clock (`Phase`, `PhaseClock`, `ContentPhases`), `ClearColor`, `Samples` (and `StrokeDepth` when added), device health and requests, and the encoding primitives (`FrameEncoder`, `CountedPass`, `DebugGroups`, `RenderTarget`, `EncodeWorker`, readback) |
 | 2 | `resources` | pools, the image texture cache and atlas, mipmaps, KTX2, external textures, the glyph atlas, memory admission |
 | 3 | `record` | the Command IR and every datum it names (stage ids, spatial ops, clip-chain masks, filter descriptors, the layer compositor), the state stack, batches, tessellation, the recording and path caches, and the stage geometry the lowering and replay share |

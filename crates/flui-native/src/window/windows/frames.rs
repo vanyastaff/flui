@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Duration;
 
+use flui_platform::FrameRequest;
 use web_time::Instant;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::InvalidateRect;
@@ -94,17 +95,24 @@ impl FrameRoom {
     /// What holds back a frame asked for at `now`: nothing where it `presents`
     /// none.
     fn hold(&self, presents: bool, now: Instant) -> FrameHold {
-        let room = !presents || self.chain.has_room();
+        let room = !presents || self.chain.has_room(now);
         self.wait.borrow_mut().hold(room, now)
     }
 
-    /// A frame starts: with room, or over a full chain once its grace is over.
-    fn starts(&self) {
+    /// A frame starts at `now`: with room, or over a full chain once its grace is
+    /// over.
+    fn starts(&self, now: Instant) {
         let overrun = self.wait.borrow_mut().starts();
-        if overrun {
-            self.chain.overrun();
-        }
+        self.chain.frame_starts(overrun, now);
     }
+}
+
+/// A frame request with the compositor's last and next refresh, where the desktop window manager
+/// reports them, and the event clock's reading otherwise.
+fn frame_request() -> FrameRequest {
+    compositor_refresh().map_or_else(crate::frame_request_now, |timing| {
+        crate::frame_request_timed(timing.since_refresh, Some(timing.until_refresh))
+    })
 }
 
 /// The compositor's last and next refresh around now, from the desktop window manager's timing
@@ -141,13 +149,24 @@ impl WindowContext {
     /// compositor's last and next refresh when DWM reports them, and the
     /// event clock's reading otherwise.
     pub(crate) fn request_frame(&self) {
-        match compositor_refresh() {
-            Some(timing) => self.delivery.dispatch_frame(crate::frame_request_timed(
-                timing.since_refresh,
-                Some(timing.until_refresh),
-            )),
-            None => self.delivery.dispatch_request_frame(),
+        self.dispatch_frame(frame_request());
+    }
+
+    fn dispatch_frame(&self, request: FrameRequest) {
+        // One that waits behind a handler, whose frame asked for it, runs before
+        // that frame's own dispatch returns. The chain takes the window's thread
+        // for idle once the first frame is sent, so a tick may be shown before the
+        // second.
+        if self.delivery.dispatch_frame(request) {
+            self.frame_room.chain.window_rests();
         }
+    }
+
+    /// [`Self::request_frame`] for a step of a live resize, which returns with
+    /// the frame presented: the window has its new size already, and Win32
+    /// waits for no content before it shows it.
+    pub(super) fn request_resize_step(&self) {
+        self.dispatch_frame(frame_request().resize_step());
     }
 
     /// The paint of `hwnd`, this context's window, where its frame may not
@@ -176,7 +195,7 @@ impl WindowContext {
             let presents = self.snapshot.presents_frames();
             let now = Instant::now();
             let FrameHold::Until(until) = self.frame_room.hold(presents, now) else {
-                self.frame_room.starts();
+                self.frame_room.starts(now);
                 return true;
             };
             if slice <= now {
@@ -201,7 +220,7 @@ impl WindowContext {
             return false;
         }
         let waited = began.elapsed();
-        self.request_frame();
+        self.request_resize_step();
         if !self.waits_until_shown(hwnd, ROOM_SLICE.saturating_sub(waited)) {
             self.frame_room.chain.step_skips_display();
         }
@@ -221,16 +240,20 @@ impl WindowContext {
     /// the application's code may run meanwhile and close the window.
     fn waits_until_shown(&self, hwnd: HWND, most: Duration) -> bool {
         let (chain, end) = (&self.frame_room.chain, Instant::now() + most);
-        while self.still_owns(hwnd) && self.snapshot.presents_frames() && !chain.is_empty() {
-            if !chain.awaits_display() {
-                return false;
+        let mut now = Instant::now();
+        while self.still_owns(hwnd) && self.snapshot.presents_frames() && !chain.is_empty(now) {
+            let due = chain.awaits_display();
+            let left = end.saturating_duration_since(now);
+            if due && !left.is_zero() {
+                chain.wait(left);
+                now = Instant::now();
+                continue;
             }
-            let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            chain.window_rests();
+            if due {
                 chain.display_is_silent();
-                break;
             }
-            chain.wait(left);
+            return due;
         }
         true
     }

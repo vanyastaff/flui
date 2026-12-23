@@ -81,7 +81,7 @@ the same row do not import each other.
 
 | Row | Modules | What lives there |
 |---|---|---|
-| 0 | `error`, `pixel_space` | Error taxonomy (`Error`, `BackendFailure`), root and attachment pixel spaces |
+| 0 | `error`, `pixel_space`, `pulse` | Error taxonomy (`Error`, `BackendFailure`), root and attachment pixel spaces, the signs of life a thread gives an owner that waits for it |
 | 1 | `shaders`, `device` | `shaders`: WGSL shader sources and `PipelineKey` / geometry constants. `device`: adapter and device negotiation (`GpuCapabilities`, `GpuBackend`, `BackendRefusal`, `DeviceRecipe`), `DeviceDomain`, `RenderTarget`, `FrameEncoder`, `PhaseClock`, `DebugGroups`, `EncodeWorker`, `GpuTimestamps`, `OutputEncoding`, `Samples`, `PipelineDevice`, `ShaderModules`, readback helpers, slot/request ids |
 | 2 | `resources` | `GpuResources`, `MemoryLedger`, texture/buffer/uniform pools, image `TextureCache`, KTX2 uploads, external textures and imported surfaces, glyph atlas, `SampleAttachments` |
 | 3 | `record` | Command IR (`DrawItem`, `DrawSegment`, `StageId`), `DrawBatcher`, `GpuStateStack` and `Ctm`, clip chains, `RecordingCache`, `PathCache`, `LayerCompositor`, backdrop and blur/shadow stage geometry, `IsolatedSurface` / `SpatialOp` |

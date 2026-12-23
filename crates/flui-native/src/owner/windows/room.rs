@@ -21,6 +21,7 @@ use std::os::windows::io::{AsRawHandle as _, OwnedHandle};
 use std::sync::Arc;
 use std::time::Duration;
 
+use flui_foundation::FrameStamp;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{NewSwapChain, RoomSignal};
 use smallvec::SmallVec;
@@ -86,34 +87,78 @@ impl SwapChainRoom {
                 return;
             }
         }
+        let mut count = std::mem::take(&mut kept.count);
+        count.starts_over();
         *kept = Kept {
             signal: signal.map(Arc::new),
             latency,
+            count,
             ..Kept::default()
         };
     }
 
-    /// The presenter makes a present.
-    pub(crate) fn presents(&self) {
+    /// The presenter makes a present, of `frame` where it shows one
+    /// ([`CountedRoom::presents`]).
+    pub(crate) fn presents(&self, frame: Option<FrameStamp>) {
         let mut kept = self.0.lock();
         let Kept { signal, count, .. } = &mut *kept;
         // A signal the system refuses is given up by the next frame's look at it.
-        count.presents(|| {
+        count.presents(frame, || {
             signal
                 .as_deref()
                 .is_some_and(|signal| takes_room(signal).unwrap_or(false))
         });
     }
 
-    /// Whether the chain takes the present of a frame started now.
-    pub(crate) fn has_room(&self) -> bool {
-        self.answers(|count, _, take| count.has_room(take))
+    /// `frame` of the window is on its way to the presenter
+    /// ([`CountedRoom::sent`]).
+    pub(crate) fn sent(&self, frame: FrameStamp) {
+        self.0.lock().count.sent(frame);
+    }
+
+    /// `frame` ended without a present, or none is on its way
+    /// ([`CountedRoom::settled`]): whether the next one has room by that.
+    pub(crate) fn settled(&self, frame: Option<FrameStamp>) -> bool {
+        self.0.lock().count.settled(frame)
+    }
+
+    /// The tick that had room ended without a present
+    /// ([`CountedRoom::tick_settled`]): whether the next frame has room by that.
+    pub(crate) fn tick_settled(&self) -> bool {
+        self.0.lock().count.tick_settled()
+    }
+
+    /// The window's thread is done with the frame it started, or with a wait
+    /// ([`CountedRoom::window_rests`]).
+    pub(crate) fn window_rests(&self) {
+        self.0.lock().count.window_rests();
+    }
+
+    /// Whether the chain takes the present of the window's next frame, which is
+    /// about to start at `now` if so.
+    pub(crate) fn has_room(&self, now: Instant) -> bool {
+        self.answers(|count, _, take| {
+            let answer = count.has_room(take);
+            count.frame_asks(answer, now);
+            answer
+        })
+    }
+
+    /// Whether the presenter may draw a tick of its own at `now`, one every
+    /// `interval` ([`CountedRoom::tick_has_room`]).
+    pub(crate) fn tick_has_room(&self, now: Instant, interval: Duration) -> bool {
+        self.answers(|count, _, take| count.tick_has_room(now, interval, take))
     }
 
     /// Whether the display took every present made, so the window shows the last
-    /// one. A chain that gives no signal cannot say, and holds nobody.
-    pub(crate) fn is_empty(&self) -> bool {
-        let empty = self.answers(|count, holds, take| count.is_empty(holds, take));
+    /// one, asked at `now` by a step of a resize that waits for it otherwise. A
+    /// chain that gives no signal cannot say, and holds nobody.
+    pub(crate) fn is_empty(&self, now: Instant) -> bool {
+        let empty = self.answers(|count, holds, take| {
+            let empty = count.is_empty(holds, take);
+            count.step_asks(empty, now);
+            empty
+        });
         if empty {
             self.0.lock().shown = ShownWait::default();
         }
@@ -183,9 +228,10 @@ impl SwapChainRoom {
         serve_sent_messages();
     }
 
-    /// A frame starts though the chain has no room for its present.
-    pub(crate) fn overrun(&self) {
-        self.0.lock().count.overrun();
+    /// A frame starts at `now`, as an `overrun` though the chain has no room for
+    /// its present ([`CountedRoom::frame_starts`]).
+    pub(crate) fn frame_starts(&self, overrun: bool, now: Instant) {
+        self.0.lock().count.frame_starts(overrun, now);
     }
 
     fn signal(&self) -> Option<Arc<OwnedHandle>> {
@@ -373,28 +419,28 @@ mod tests {
     #[test]
     fn a_resized_chain_keeps_what_was_taken_of_it() {
         let room = SwapChainRoom::default();
-        assert!(room.has_room(), "no chain holds nothing back");
+        assert!(room.has_room(Instant::now()), "no chain holds nothing back");
 
         let chain = StandInChain::new(Low);
         room.chain(Some(chain.told(Low)));
         // Its first present, of a frame that started before the chain.
-        room.presents();
-        assert!(!room.has_room());
+        room.presents(None);
+        assert!(!room.has_room(Instant::now()));
         chain.shows_one();
-        assert!(room.has_room());
+        assert!(room.has_room(Instant::now()));
         room.chain(Some(chain.told(Low)));
-        room.presents();
-        assert!(!room.has_room(), "the resized chain is full");
+        room.presents(None);
+        assert!(!room.has_room(Instant::now()), "the resized chain is full");
         chain.shows_one();
-        assert!(room.has_room(), "one present left it");
+        assert!(room.has_room(Instant::now()), "one present left it");
 
         room.chain(Some(StandInChain::new(Balanced).told(Balanced)));
-        room.presents();
-        assert!(room.has_room(), "another chain holds two");
-        room.presents();
-        assert!(!room.has_room());
+        room.presents(None);
+        assert!(room.has_room(Instant::now()), "another chain holds two");
+        room.presents(None);
+        assert!(!room.has_room(Instant::now()));
         room.chain(Some(NewSwapChain::new(Low)));
-        assert!(room.has_room(), "a chain without a signal");
+        assert!(room.has_room(Instant::now()), "a chain without a signal");
     }
 
     /// DXGI adds to the signal what a chain holds more than before, and takes
@@ -411,17 +457,17 @@ mod tests {
         room.chain(Some(chain.told(Low)));
         room.chain(Some(chain.told(Low)));
         for _frame in 0..3 {
-            assert!(room.has_room());
-            room.presents();
-            assert!(!room.has_room(), "one is in it");
+            assert!(room.has_room(Instant::now()));
+            room.presents(None);
+            assert!(!room.has_room(Instant::now()), "one is in it");
             chain.shows_one();
         }
 
         room.chain(None);
-        assert!(room.has_room(), "no chain holds nothing back");
+        assert!(room.has_room(Instant::now()), "no chain holds nothing back");
         let next = StandInChain::new(Low);
         room.chain(Some(next.told(Low)));
-        assert!(room.has_room());
+        assert!(room.has_room(Instant::now()));
     }
 
     /// A covered window's frames start without waiting for room, for as long as
@@ -436,14 +482,14 @@ mod tests {
         let chain = StandInChain::new(Balanced);
         room.chain(Some(chain.told(Balanced)));
         for _frame in 0..40 {
-            room.presents();
+            room.presents(None);
             chain.shows_one();
         }
-        assert!(room.has_room());
-        room.presents();
-        assert!(room.has_room(), "one of two is in it");
-        room.presents();
-        assert!(!room.has_room(), "both are");
+        assert!(room.has_room(Instant::now()));
+        room.presents(None);
+        assert!(room.has_room(Instant::now()), "one of two is in it");
+        room.presents(None);
+        assert!(!room.has_room(Instant::now()), "both are");
     }
 
     /// The wait in a window's procedure ends with the chain's room, which is
@@ -453,8 +499,8 @@ mod tests {
         let room = SwapChainRoom::default();
         let chain = StandInChain::new(Low);
         room.chain(Some(chain.told(Low)));
-        room.presents();
-        assert!(!room.has_room());
+        room.presents(None);
+        assert!(!room.has_room(Instant::now()));
 
         let started = Instant::now();
         room.wait(Duration::from_millis(30));
@@ -462,7 +508,7 @@ mod tests {
             started.elapsed() >= Duration::from_millis(29),
             "no room yet"
         );
-        assert!(!room.has_room());
+        assert!(!room.has_room(Instant::now()));
 
         std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -473,9 +519,9 @@ mod tests {
             room.wait(Duration::from_secs(20));
             assert!(started.elapsed() < Duration::from_secs(10));
         });
-        assert!(room.has_room(), "the room the wait took");
-        room.presents();
-        assert!(!room.has_room(), "taken once");
+        assert!(room.has_room(Instant::now()), "the room the wait took");
+        room.presents(None);
+        assert!(!room.has_room(Instant::now()), "taken once");
     }
 
     /// Whether a chain is empty goes by how many presents it holds now, and one
@@ -484,21 +530,21 @@ mod tests {
     #[test]
     fn a_chain_is_empty_by_the_depth_it_has() {
         let room = SwapChainRoom::default();
-        assert!(room.is_empty(), "no chain");
+        assert!(room.is_empty(Instant::now()), "no chain");
         let chain = StandInChain::new(Balanced);
         room.chain(Some(chain.told(Balanced)));
-        room.presents();
-        assert!(room.has_room());
-        assert!(!room.is_empty(), "one of two is in it");
+        room.presents(None);
+        assert!(room.has_room(Instant::now()));
+        assert!(!room.is_empty(Instant::now()), "one of two is in it");
         chain.shows_one();
-        assert!(room.is_empty());
+        assert!(room.is_empty(Instant::now()));
 
         room.chain(Some(chain.told(Low)));
-        assert!(room.is_empty(), "set to hold one");
-        room.presents();
-        assert!(!room.is_empty());
+        assert!(room.is_empty(Instant::now()), "set to hold one");
+        room.presents(None);
+        assert!(!room.is_empty(Instant::now()));
         room.chain(Some(NewSwapChain::new(Low)));
-        assert!(room.is_empty(), "a chain without a signal");
+        assert!(room.is_empty(Instant::now()), "a chain without a signal");
     }
 
     /// A chain whose display was silent is not waited for at the next step, and is
@@ -508,18 +554,18 @@ mod tests {
     fn a_display_that_answers_is_waited_for_again() {
         let (room, chain) = (SwapChainRoom::default(), StandInChain::new(Balanced));
         room.chain(Some(chain.told(Balanced)));
-        room.presents();
-        assert!(!room.is_empty());
+        room.presents(None);
+        assert!(!room.is_empty(Instant::now()));
         assert!(room.awaits_display());
         room.display_is_silent();
         assert!(!room.awaits_display());
         room.chain(Some(chain.told(Balanced)));
         assert!(!room.awaits_display(), "the same chain, resized");
         chain.shows_one();
-        assert!(room.is_empty());
+        assert!(room.is_empty(Instant::now()));
         assert!(room.awaits_display(), "it answered");
 
-        room.presents();
+        room.presents(None);
         room.display_is_silent();
         let another = StandInChain::new(Balanced);
         room.chain(Some(another.told(Balanced)));
@@ -535,8 +581,8 @@ mod tests {
         room.chain(Some(first.told(Low)));
         let held = HeldPaint::new(HWND::default(), Instant::now(), &room).expect("a signal");
         room.chain(Some(second.told(Low)));
-        room.presents();
+        room.presents(None);
         held.took();
-        assert!(!room.has_room());
+        assert!(!room.has_room(Instant::now()));
     }
 }

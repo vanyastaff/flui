@@ -423,6 +423,29 @@ impl SharedRasterHost {
         resume_unless_unwinding(self.take_deferred_panic());
     }
 
+    /// Wait until every frame `address`'s window sent is settled, at most
+    /// `bound`, and answer whether they are: at once where the owner draws them
+    /// itself. No borrow of the host is held, since the platform's wait may call
+    /// the application meanwhile ([`flui_platform::OwnerWait`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn await_frames(
+        &self,
+        address: PresentationAddress,
+        bound: std::time::Duration,
+    ) -> bool {
+        let drawing = self
+            .link
+            .try_borrow()
+            .ok()
+            .and_then(|link| link.drawing(address));
+        let settled =
+            drawing.is_none_or(|(thread, sender, slot)| thread.await_frames(&sender, slot, bound));
+        if !settled {
+            tracing::debug!(?address, ?bound, "a resized window's frame is late");
+        }
+        settled
+    }
+
     /// The platform gave `address`'s window a surface (`available`) or is
     /// taking it away ([`RasterHost::set_surface`]), now, or when the turn
     /// that holds the host ends; a release then lands after the platform's

@@ -14,8 +14,8 @@ use flui_engine::{
     Error, ExecutorHandle, RasterExecutor, RasterSender,
     device::DeviceHealth,
     executor::{
-        DETACH_DEADLINE, ExecutorFailure, ExecutorHealth, FrameOutcome, FrameStatus, RasterCommand,
-        RasterSendError, SendOutcome, SlotChange, SlotConfig, SlotId, SlotPhase, SlotTarget,
+        ExecutorFailure, ExecutorHealth, FrameOutcome, FrameStatus, RasterCommand, RasterSendError,
+        SendOutcome, SlotChange, SlotConfig, SlotId, SlotPhase, SlotTarget, WEDGED_AFTER,
     },
     testing::{ScriptedAnswer, ScriptedSlots, SlotCall},
 };
@@ -72,6 +72,22 @@ fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
     }
 }
 
+/// The attach of `slot` as an offscreen target for window `presentation`.
+fn attach_command(slot: SlotId, presentation: usize) -> RasterCommand {
+    RasterCommand::Attach {
+        slot,
+        address: PresentationAddress {
+            ui_runtime_id: UiRuntimeId::new(1),
+            presentation_id: PresentationId::new(presentation),
+        },
+        target: SlotTarget::Offscreen {
+            size: DeviceSize::new(8, 8),
+            format: wgpu::TextureFormat::Rgba8Unorm,
+        },
+        config: SlotConfig::new(),
+    }
+}
+
 /// A slot the thread attached, with what its frames are stamped with.
 #[derive(Clone, Copy)]
 struct Attached {
@@ -87,15 +103,7 @@ fn attach(sender: &RasterSender) -> Attached {
         presentation_id: PresentationId::new(1),
     };
     let receipt = sender
-        .send(RasterCommand::Attach {
-            slot,
-            address,
-            target: SlotTarget::Offscreen {
-                size: DeviceSize::new(8, 8),
-                format: wgpu::TextureFormat::Rgba8Unorm,
-            },
-            config: SlotConfig::new(),
-        })
+        .send(attach_command(slot, 1))
         .expect("the attach is accepted");
     let SendOutcome::Configured(generation) = receipt else {
         panic!("a positive size configures the slot: {receipt:?}");
@@ -165,7 +173,7 @@ fn a_send_wakes_the_raster_thread_and_its_frame_settles_for_the_owner() {
     assert_eq!(
         thread
             .handle
-            .shutdown(DETACH_DEADLINE)
+            .shutdown(WEDGED_AFTER)
             .map(|()| thread.handle.health()),
         Ok(ExecutorHealth::ShutDown)
     );
@@ -286,7 +294,7 @@ fn a_raster_thread_rebuilds_a_lost_device_when_its_backoff_ends() {
 /// Red-check: without `ExecutorHandle::die` the executor still reads
 /// `Running`; with the owner settling the queued frame while the render
 /// holds the slot, the queued frame settles first; with the handle's drop
-/// waiting again it takes another `DETACH_DEADLINE`.
+/// waiting again it takes another `WEDGED_AFTER`.
 #[test]
 fn a_raster_thread_that_does_not_answer_a_detach_dies_at_its_deadline() {
     let thread = spawn();
@@ -323,21 +331,19 @@ fn a_raster_thread_that_does_not_answer_a_detach_dies_at_its_deadline() {
     );
     let asked = Instant::now();
     assert_eq!(
-        thread
-            .handle
-            .detach(&thread.sender, at.slot, DETACH_DEADLINE),
+        thread.handle.detach(&thread.sender, at.slot, WEDGED_AFTER),
         Err(ExecutorFailure::Wedged { waited }),
         "a dead executor answers the cause it died of"
     );
     assert!(
-        asked.elapsed() < DETACH_DEADLINE / 2,
+        asked.elapsed() < WEDGED_AFTER / 2,
         "a dead executor answers at once"
     );
     let Thread { handle, sender, .. } = thread;
     let dropped = Instant::now();
     drop(handle);
     assert!(
-        dropped.elapsed() < DETACH_DEADLINE / 2,
+        dropped.elapsed() < WEDGED_AFTER / 2,
         "a dead executor's handle does not wait for its thread again"
     );
     // The render answers late and settles; the queued frame left with the
@@ -753,7 +759,7 @@ fn a_panic_in_the_stop_wakes_the_owner_and_reaches_it() {
     let mut thread = spawn();
     let _at = attach(&thread.sender);
     thread.backend.script_detach(ScriptedAnswer::Panic);
-    assert_eq!(thread.handle.shutdown(DETACH_DEADLINE), Ok(()));
+    assert_eq!(thread.handle.shutdown(WEDGED_AFTER), Ok(()));
     thread
         .woken
         .recv_timeout(PATIENCE)
@@ -802,7 +808,7 @@ fn a_failure_held_before_a_stop_that_comes_first_wakes_the_owner() {
         None,
     )
     .expect("the raster thread starts");
-    let stopping = std::thread::spawn(move || handle.shutdown(DETACH_DEADLINE));
+    let stopping = std::thread::spawn(move || handle.shutdown(WEDGED_AFTER));
     eventually("saw the stop", || {
         sender.health() == ExecutorHealth::ShutDown
     });
@@ -855,7 +861,7 @@ fn a_wake_whose_destructor_blocks_does_not_hold_the_stop_past_its_deadline() {
         Err(ExecutorFailure::Wedged { waited })
     );
     assert!(
-        asked.elapsed() < DETACH_DEADLINE,
+        asked.elapsed() < WEDGED_AFTER,
         "the stop keeps its deadline"
     );
     gate.store(true, Ordering::SeqCst);
@@ -889,18 +895,7 @@ fn the_owner_waits_for_the_threads_answer_to_an_attach() {
         let slot = thread.sender.mint_slot().expect("a slot id is left");
         thread
             .sender
-            .send(RasterCommand::Attach {
-                slot,
-                address: PresentationAddress {
-                    ui_runtime_id: UiRuntimeId::new(1),
-                    presentation_id: PresentationId::new(2),
-                },
-                target: SlotTarget::Offscreen {
-                    size: DeviceSize::new(8, 8),
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                },
-                config: SlotConfig::new(),
-            })
+            .send(attach_command(slot, 2))
             .expect("the attach is accepted");
         let release = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(50));
@@ -908,7 +903,7 @@ fn the_owner_waits_for_the_threads_answer_to_an_attach() {
         });
         thread
             .handle
-            .await_attach(&thread.sender, slot, DETACH_DEADLINE)
+            .await_attach(&thread.sender, slot, WEDGED_AFTER)
             .expect("the thread answers within the deadline");
         let phase = thread.sender.slot_status(slot).expect("held").phase;
         assert_eq!(
@@ -927,6 +922,65 @@ fn the_owner_waits_for_the_threads_answer_to_an_attach() {
         );
         release.join().expect("the release thread ends");
     }
+}
+
+/// The owner waits until its window's frames are settled, for as long as it says
+/// and no longer: a frame that takes longer is slow, and the thread draws on. A
+/// slot without a frame, or one the sender does not hold, is waited for by
+/// nobody.
+///
+/// Red-check: answer `ExecutorHandle::await_frames` at once, and the frame is
+/// still in flight when it returns; let its deadline mark the executor died,
+/// and the frame after it is refused.
+#[test]
+fn the_owner_waits_for_its_frames_no_longer_than_it_says() {
+    let thread = spawn();
+    let at = attach(&thread.sender);
+    assert!(
+        thread
+            .handle
+            .await_frames(&thread.sender, at.slot, Duration::ZERO),
+        "no frame is in flight"
+    );
+    let unknown = thread.sender.mint_slot().expect("a slot id is left");
+    assert!(
+        thread
+            .handle
+            .await_frames(&thread.sender, unknown, Duration::ZERO),
+        "no slot"
+    );
+
+    let held = thread.backend.hold_next_render();
+    thread
+        .sender
+        .send(frame(at, 1))
+        .expect("the frame is accepted");
+    assert!(held.has_begun_within(PATIENCE), "the thread renders it");
+    assert!(
+        !thread
+            .handle
+            .await_frames(&thread.sender, at.slot, Duration::from_millis(20)),
+        "the render is held"
+    );
+    assert_eq!(thread.handle.health(), ExecutorHealth::Running);
+
+    thread
+        .sender
+        .send(frame(at, 2))
+        .expect("the frame is accepted");
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        held.release();
+    });
+    assert!(
+        thread
+            .handle
+            .await_frames(&thread.sender, at.slot, PATIENCE),
+        "both frames settle"
+    );
+    let status = thread.sender.slot_status(at.slot).expect("held");
+    assert_eq!((status.in_flight, status.undrained), (0, 2));
+    release.join().expect("the release thread ends");
 }
 
 /// A frame whose render panicked settles marked so, and the frame after it
@@ -967,7 +1021,8 @@ fn a_frame_that_panicked_settles_marked_so() {
 /// frames would wait for an answer that may never come.
 ///
 /// Red-check: answer the deadline without the death and the executor is
-/// still running when the wait returns.
+/// still running when the wait returns; wait for the frames of a dead executor,
+/// and the one it held is still in flight.
 #[test]
 fn a_raster_thread_that_does_not_answer_an_attach_dies_at_its_deadline() {
     let thread = spawn();
@@ -981,18 +1036,7 @@ fn a_raster_thread_that_does_not_answer_an_attach_dies_at_its_deadline() {
     let slot = thread.sender.mint_slot().expect("a slot id is left");
     thread
         .sender
-        .send(RasterCommand::Attach {
-            slot,
-            address: PresentationAddress {
-                ui_runtime_id: UiRuntimeId::new(1),
-                presentation_id: PresentationId::new(2),
-            },
-            target: SlotTarget::Offscreen {
-                size: DeviceSize::new(8, 8),
-                format: wgpu::TextureFormat::Rgba8Unorm,
-            },
-            config: SlotConfig::new(),
-        })
+        .send(attach_command(slot, 2))
         .expect("the attach is accepted");
     let waited = Duration::from_millis(20);
     assert_eq!(
@@ -1000,7 +1044,115 @@ fn a_raster_thread_that_does_not_answer_an_attach_dies_at_its_deadline() {
         Err(ExecutorFailure::Wedged { waited })
     );
     assert_eq!(thread.handle.health(), ExecutorHealth::Died);
+    assert!(
+        thread
+            .handle
+            .await_frames(&thread.sender, first.slot, Duration::ZERO),
+        "no wait for the frame of a dead executor"
+    );
     held.release();
+}
+
+/// The answer to an attach reaches the owner as it is there, not with the end of a
+/// turn that goes on to draw another window.
+///
+/// Red-check: tell the owner of a turn's end alone, and the turn that took the
+/// attach has told it nothing while its frame is held.
+#[test]
+fn an_answered_attach_waits_for_no_frame_drawn_after_it() {
+    let backend = ScriptedSlots::new();
+    let owner_wait = Arc::new(flui_engine::testing::ScriptedOwnerWait::default());
+    let (handle, sender) = RasterExecutor::spawn(
+        backend.clone(),
+        Arc::new(ManualClock::new()),
+        || {},
+        Some(Arc::clone(&owner_wait) as Arc<dyn flui_platform::OwnerWait>),
+    )
+    .expect("the raster thread starts");
+    let window = attach(&sender);
+    let first = backend.hold_next_render();
+    sender.send(frame(window, 1)).expect("accepted");
+    assert!(first.has_begun_within(PATIENCE), "the thread draws");
+    let notified = owner_wait.notifications();
+    // The next turn takes both: the attach, then the frame.
+    let second = backend.hold_next_render();
+    let opened = sender.mint_slot().expect("a slot id is left");
+    sender
+        .send(attach_command(opened, 2))
+        .expect("the attach is accepted");
+    sender.send(frame(window, 2)).expect("accepted");
+    first.release();
+    assert!(second.has_begun_within(PATIENCE), "the frame is held");
+    assert_eq!(
+        owner_wait.notifications(),
+        notified + 2,
+        "the end of the first turn, and the answer in the second"
+    );
+    assert_eq!(handle.await_attach(&sender, opened, WEDGED_AFTER), Ok(()));
+    second.release();
+}
+
+/// A thread that draws for longer than the deadline is slow, not wedged: the
+/// owner that opens or closes a window meanwhile waits while the thread gets on
+/// from one window to the next, and rendering goes on.
+///
+/// Red-check: count the deadline from the start of the wait, and the executor is
+/// dead with the thread still drawing.
+#[test]
+fn a_raster_thread_that_gets_on_is_waited_for_past_the_deadline() {
+    const WINDOWS: usize = 8;
+    const DRAWS_FOR: Duration = Duration::from_millis(60);
+    // Several draws long, so that a loaded machine wedges none, and a part of them all.
+    const DEADLINE: Duration = Duration::from_millis(300);
+    let thread = spawn();
+    let windows: Vec<_> = (0..WINDOWS).map(|_| attach(&thread.sender)).collect();
+    let draw_all = |epoch| {
+        let first = thread.backend.hold_next_render();
+        for at in &windows {
+            // The thread holds a frame back while two settlements wait undrained.
+            thread.sender.drain_outcomes(at.slot, &mut Vec::new());
+            thread.sender.send(frame(*at, epoch)).expect("accepted");
+        }
+        assert!(first.has_begun_within(PATIENCE), "the thread draws");
+        thread.backend.slow_next_renders(WINDOWS, DRAWS_FOR);
+        first.release();
+    };
+
+    draw_all(1);
+    let opened = thread.sender.mint_slot().expect("a slot id is left");
+    thread
+        .sender
+        .send(attach_command(opened, 2))
+        .expect("the attach is accepted");
+    let asked = Instant::now();
+    assert_eq!(
+        thread.handle.await_attach(&thread.sender, opened, DEADLINE),
+        Ok(())
+    );
+    assert!(
+        asked.elapsed() > DEADLINE,
+        "the wait outlasted the deadline"
+    );
+
+    draw_all(2);
+    let asked = Instant::now();
+    assert_eq!(
+        thread.handle.detach(&thread.sender, opened, DEADLINE),
+        Ok(())
+    );
+    assert!(
+        asked.elapsed() > DEADLINE,
+        "the wait outlasted the deadline"
+    );
+
+    draw_all(3);
+    let Thread { mut handle, .. } = thread;
+    let asked = Instant::now();
+    assert_eq!(handle.shutdown(DEADLINE), Ok(()));
+    assert!(
+        asked.elapsed() > DEADLINE,
+        "the wait outlasted the deadline"
+    );
 }
 
 /// A value whose destructor panics: the user code a scene can carry.
@@ -1011,6 +1163,63 @@ impl Drop for PanicsOnDrop {
     fn drop(&mut self) {
         panic!("a scene's destructor panicked");
     }
+}
+
+/// A frame whose scene's destructor panics.
+fn frame_that_panics_on_drop(at: Attached, epoch: u64) -> RasterCommand {
+    let scene = Scene::new(LayerTree::new(Layer::from(
+        flui_layer::AnnotatedRegionLayer::new(
+            flui_foundation::geometry::Rect::from_ltrb(0.0, 0.0, 1.0, 1.0),
+            Arc::new(PanicsOnDrop),
+        ),
+    )));
+    RasterCommand::Frame {
+        slot: at.slot,
+        snapshot: SceneSnapshot::new(
+            FrameStamp::new(at.address, self::epoch(epoch), at.generation),
+            DamageRegion::Unchanged,
+            scene,
+        ),
+    }
+}
+
+/// A frame that takes the place of one waiting for the thread is accepted, and
+/// its owner told which it replaced, though the replaced scene's destructor
+/// panics: the panic is the slot's failure, held for the owner's next drain.
+///
+/// Red-check: drop the replaced scene uncontained in `RasterSender::frame`, and
+/// the send unwinds with the new frame in the slot and nobody told of it.
+#[test]
+fn a_replaced_scene_that_panics_leaves_the_send_its_answer() {
+    let thread = spawn();
+    let at = attach(&thread.sender);
+    let hold = thread.backend.hold_next_render();
+    thread.sender.send(frame(at, 1)).expect("accepted");
+    assert!(hold.has_begun_within(PATIENCE), "the first frame renders");
+    thread
+        .sender
+        .send(frame_that_panics_on_drop(at, 2))
+        .expect("accepted");
+    let receipt = thread.sender.send(frame(at, 3)).expect("accepted");
+    assert_eq!(receipt, SendOutcome::Replaced(epoch(2)));
+    hold.release();
+
+    let (mut settled, mut failure) = (Vec::new(), None);
+    eventually("settled both frames", || {
+        failure = failure.take().or(thread
+            .sender
+            .drain_outcomes_and_failure(at.slot, &mut settled));
+        settled.len() == 2
+    });
+    let epochs: Vec<_> = settled.iter().map(|outcome| outcome.epoch).collect();
+    assert_eq!(epochs, [epoch(1), epoch(3)]);
+    assert!(
+        matches!(
+            failure,
+            Some(flui_engine::executor::SlotFailure::Panicked(_))
+        ),
+        "the scene's panic is its slot's failure: {failure:?}"
+    );
 }
 
 /// When the executor dies, a frame it settles failed in a slot no render
@@ -1032,22 +1241,9 @@ fn a_scene_dropped_at_the_death_panics_into_its_own_slot() {
         hold.has_begun_within(PATIENCE),
         "the thread starts the render"
     );
-    let panicking = Scene::new(LayerTree::new(Layer::from(
-        flui_layer::AnnotatedRegionLayer::new(
-            flui_foundation::geometry::Rect::from_ltrb(0.0, 0.0, 1.0, 1.0),
-            Arc::new(PanicsOnDrop),
-        ),
-    )));
     thread
         .sender
-        .send(RasterCommand::Frame {
-            slot: idle.slot,
-            snapshot: SceneSnapshot::new(
-                FrameStamp::new(idle.address, epoch(1), idle.generation),
-                DamageRegion::Unchanged,
-                panicking,
-            ),
-        })
+        .send(frame_that_panics_on_drop(idle, 1))
         .expect("accepted");
     let waited = Duration::from_millis(50);
     assert_eq!(
@@ -1088,11 +1284,11 @@ fn a_scene_dropped_at_the_death_panics_into_its_own_slot() {
 /// A raster thread whose render waits on the owner thread (as a DXGI present
 /// waits for the window's thread to handle the message it sent) is answered
 /// when the owner waits through its platform's wait, which serves that
-/// message: the detach completes and the stop is told through the same wait,
-/// where a plain wait would hold the two threads on each other until the
-/// deadline (ADR-0305 §9).
+/// message: the wait for a window's frames ends, the detach completes and the
+/// stop is told through the same wait, where a plain wait would hold the two
+/// threads on each other until the deadline (ADR-0305 §9, ADR-0504 §2).
 ///
-/// Red-check: have `SharedState::wait_for_step` wait on the turns' condition
+/// Red-check: have `SharedState::wait_for_step` wait on its condition
 /// variable whatever the platform's wait, and the detach dies `Wedged`; have
 /// `ExecutorHandle::await_stop` wait on the stop channel alone, and the stop
 /// answers `Wedged`.
@@ -1116,7 +1312,18 @@ fn an_owner_that_waits_through_its_platforms_wait_serves_the_raster_thread() {
     );
     // The render answers only once the owner thread serves it.
     owner_wait.serve_next_wait(move || render.release());
-    assert_eq!(handle.detach(&sender, at.slot, DETACH_DEADLINE), Ok(()));
+    assert!(
+        handle.await_frames(&sender, at.slot, WEDGED_AFTER),
+        "the frame settles"
+    );
+    let render = backend.hold_next_render();
+    sender.send(frame(at, 2)).expect("accepted");
+    assert!(
+        render.has_begun_within(PATIENCE),
+        "the thread starts the render"
+    );
+    owner_wait.serve_next_wait(move || render.release());
+    assert_eq!(handle.detach(&sender, at.slot, WEDGED_AFTER), Ok(()));
     assert!(
         owner_wait.waits() > 0,
         "the owner waited through the platform"
@@ -1133,7 +1340,7 @@ fn an_owner_that_waits_through_its_platforms_wait_serves_the_raster_thread() {
         "the thread starts the render"
     );
     owner_wait.serve_next_wait(move || render.release());
-    assert_eq!(handle.shutdown(DETACH_DEADLINE), Ok(()));
+    assert_eq!(handle.shutdown(WEDGED_AFTER), Ok(()));
     assert!(
         owner_wait.notifications() > notified,
         "the stop is told through the platform's wait"
@@ -1173,7 +1380,7 @@ fn a_panic_in_the_platforms_wait_reaches_the_owner() {
         "{message}"
     );
     // The thread serves on.
-    assert_eq!(handle.detach(&sender, at.slot, DETACH_DEADLINE), Ok(()));
+    assert_eq!(handle.detach(&sender, at.slot, WEDGED_AFTER), Ok(()));
 }
 
 /// A clock an hour further on at each read, past any idle time between two

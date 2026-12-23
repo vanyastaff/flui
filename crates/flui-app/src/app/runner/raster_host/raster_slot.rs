@@ -353,7 +353,10 @@ impl RasterSlot {
     /// that the renderer settled without a present, holds nothing back. A
     /// host already turning is told after the next wake instead.
     #[cfg_attr(
-        any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+        any(
+            target_arch = "wasm32",
+            all(not(test), any(target_os = "android", target_os = "ios"))
+        ),
         expect(dead_code, reason = "only the desktop loop turns a raster thread")
     )]
     pub(crate) fn notify_if_settled(&self) {
@@ -363,7 +366,7 @@ impl RasterSlot {
             .try_read(|host| host.settled_target(address))
             .flatten();
         if let Some(target) = target {
-            target.frames_settled_notify();
+            target.frames_settled_notify(None);
         }
     }
 
@@ -387,13 +390,6 @@ impl RasterSlot {
             SlotVisibility::Hidden
         };
         self.host.set_visibility(self.address, visibility);
-    }
-
-    /// Whether the window's executor can draw a lent scene: one that turns
-    /// inline, which draws it within the call. A raster thread cannot.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn lends_scenes(&self) -> bool {
-        self.host.placement == RasterPlacement::Inline
     }
 
     /// Show the window and draw `scene`, lent for this call alone, into it
