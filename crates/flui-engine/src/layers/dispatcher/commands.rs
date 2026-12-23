@@ -399,18 +399,18 @@ impl LayerDispatcher<'_> {
         });
     }
 
-    /// Record an inner shadow clipped to `silhouette`.
-    pub(crate) fn render_inset_shadow(
+    /// Record the shadow of a box on `side` of its edge.
+    pub(crate) fn render_box_shadow(
         &mut self,
         silhouette: RRect,
+        side: flui_painting::BoxShadowSide,
         offset: Offset<f64>,
         sigma: flui_painting::BlurSigma,
-        spread: f64,
         color: Color,
         transform: &Matrix4,
     ) {
         self.with_transform(transform, |painter| {
-            painter.draw_inset_shadow(silhouette, offset, sigma, spread, color);
+            painter.draw_box_shadow(silhouette, side, offset, sigma, color);
         });
     }
 

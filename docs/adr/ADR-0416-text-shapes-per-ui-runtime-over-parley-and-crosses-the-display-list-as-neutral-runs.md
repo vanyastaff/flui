@@ -20,7 +20,9 @@
 - **Superseded-by:** [ADR-0451](ADR-0451-a-host-face-joins-the-bundled-family-at-a-heavier-weight-it-lacks.md)
   for §7's host copy of the bundled family, at SemiBold and heavier;
   [ADR-0492](ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)
-  for §1's rule that a buffer of several paragraphs is never one layout, which no code followed
+  for §1's rule that a buffer of several paragraphs is never one layout, which no code followed;
+  [ADR-0491](ADR-0491-the-lines-of-a-paragraph-at-a-width-are-added-up-from-its-shaping-and-placed-when-something-reads-them.md)
+  for §1's clause that one layout of Parley's answers a paragraph's size at every width
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md)
   (painting owns shaping; painted as measured), [ADR-0066](ADR-0066-display-list-command-representation.md)
   (the closed `DrawOp` vocabulary), [ADR-0067](ADR-0067-engine-owned-glyph-atlas.md) (the engine's
@@ -32,6 +34,8 @@
   (the GPU context whose painter owns the atlas), [ADR-0310](ADR-0310-a-text-decoration-is-drawn-where-its-font-puts-it.md)
   (decorations), [ADR-0393](ADR-0393-a-development-reload-applies-one-of-three-tiers-chosen-from-the-shape-of-the-edit.md)
   §4 (a restart renews the collection)
+- **Revised:** 2026-12-23: §1 says where the size at another width comes from (ADR-0491), and the cache's largest
+  entry is 36 KiB, with the table of where a paragraph's lines may end in it
 - **Sources:** `linebender/parley@v0.13.0` (the version `Cargo.lock` holds) and
   `linebender/parley@v0.14.0 CHANGELOG.md`; fontique at `linebender/parley@v0.13.0
   fontique/src/collection/mod.rs:585-599` (`sync_shared`) and `linebender/parley@v0.13.0
@@ -120,7 +124,9 @@ per paragraph, the defaults first, then each span's style over its byte range
 included, and a long text that is edited is cut into blocks with a layout each (ADR-0492). The resulting
 `ParagraphLayout` answers size, baselines and intrinsics, turns into the `ShapedParagraph` paint
 records (§4), and answers every caret, selection, word-boundary and hit query
-(`parley_text/caret.rs`); a query never shapes. No build feature selects another shaper or
+(`parley_text/caret.rs`); a query never shapes. Another width keeps the shaping: the size there comes from
+the sums Parley's breaker would make of it, and Parley places the lines when something reads where they
+stand (ADR-0491). No build feature selects another shaper or
 measurement.
 
 - A style's family is resolved by FLUI's rule (§7) before Parley sees it.
@@ -136,7 +142,7 @@ measurement.
   limit among them. A spec laid out once is remembered by its hash alone; the second time it is
   laid out the paragraph is kept, and later layouts of an equal spec share the kept layout and
   its painting without shaping. It remembers 16 384 hashes and holds at most 16 384 paragraphs
-  and 32 MiB by its estimate, none above 32 KiB, least recently used out: the labels of a page of
+  and 32 MiB by its estimate, none above 36 KiB, least recently used out: the labels of a page of
   a few thousand rows, so a page shown again is not shaped again, where Skia's 128 entries hold
   one screen. It drops them all on a collection generation change and on `reclaim`.
 

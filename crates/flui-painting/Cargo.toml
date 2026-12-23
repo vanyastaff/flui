@@ -17,7 +17,7 @@ exclude = ["/ARCHITECTURE.md", "/benches/", "/fuzz/"]
 # Single-binary integration-test consolidation: every root test file is a
 # module of `tests/main.rs` (one link of the full dep stack instead of 12
 # separate binaries). See the `[[test]] name = "painting_it"` target below.
-# No root test writes process-global state, so there are no isolated targets.
+# A test that writes process-global state is a target of its own (`decoration_warnings`).
 autotests = false
 
 [dependencies]
@@ -175,6 +175,12 @@ testing = ["dep:icu_properties"]
 [[test]]
 name = "painting_it"
 path = "tests/main.rs"
+
+# The warnings a decoration gives once in a process, heard by a test that has the process to
+# itself under `cargo test` too.
+[[test]]
+name = "decoration_warnings"
+path = "tests/decoration_warnings.rs"
 
 # The fuzz target of `Image::decode` (fuzz.yml's `image_decode`): an
 # example, so it shares this manifest's lock and dev-dependencies and builds on

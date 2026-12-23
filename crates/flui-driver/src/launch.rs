@@ -3,14 +3,12 @@
 //!
 //! A launched process gets a fresh endpoint, a token of [`MIN_TOKEN_LEN`] random bytes written as
 //! hex (twice the shortest an app takes) and [`EXIT_ON_DISCONNECT_ENV`], so it exits when the
-//! driver's connection closes, however the driver went. The driver also owns the child: dropping the session kills a process that is still
-//! running, on Windows with everything in its kill-on-close job and on Linux with its process
-//! group, where it also dies with the driver (`linux`). Building is not the driver's business,
-//! except [`Launch::cargo_example`], which builds one example of this workspace for host-desktop
-//! tests.
+//! driver's connection closes, however the driver went. The driver also owns the child with all it
+//! starts ([`tree`]): both end with the session, and with the driver's process. Building is not the
+//! driver's business, except [`Launch::cargo_example`], which builds one example of this workspace
+//! for host-desktop tests.
 
-#[cfg(target_os = "linux")]
-mod linux;
+pub(crate) mod tree;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -25,6 +23,7 @@ use flui_protocol::launch::{
 use flui_protocol::session::RunTag;
 
 use crate::error::{Error, Result};
+use crate::lane::tool;
 
 /// How long a launched app may take to bind its endpoint.
 const CONNECT_WAIT: Duration = Duration::from_secs(30);
@@ -286,17 +285,12 @@ pub(crate) struct Launched {
     pub(crate) token: String,
 }
 
-/// A process the session owns: killed when the session ends while it still runs. On Windows it
-/// runs in a kill-on-close job, so whatever it started ends with it, and so does the app when the
-/// driver's process ends without dropping the session. On Unix it leads a process group, which
-/// ends with it.
+/// A process the session owns with everything it starts ([`tree`]): ended when the session ends,
+/// and with the driver's process, however that goes.
 pub(crate) struct AppProcess {
     child: Child,
-    #[cfg(windows)]
-    _job: crate::lane::windows::job::KillOnCloseJob,
-    /// The thread it was started from, whose end kills it: dropped after the process ended.
-    #[cfg(target_os = "linux")]
-    _starter: linux::Starter,
+    /// `None` once it was ended.
+    tree: Option<tree::Tree>,
     /// Where its agent listens: the private directory its socket lives in (Unix), removed with the
     /// session, after the process ended; none for a process that serves no agent (ChromeDriver).
     _place: Option<EndpointPlace>,
@@ -305,43 +299,15 @@ pub(crate) struct AppProcess {
 impl AppProcess {
     /// Start `command` as a process the session owns (see [`AppProcess`]), keeping `place` until
     /// it ended.
-    pub(crate) fn spawn(command: Command, place: Option<EndpointPlace>) -> Result<Self> {
-        // Linux's starter takes the command whole; the other hosts configure it in place.
-        #[cfg(not(target_os = "linux"))]
-        let mut command = command;
-        let program = command.get_program().to_owned();
-        let started = |error: io::Error| {
-            Error::Io(io::Error::new(
-                error.kind(),
-                format!("could not start {}: {error}", Path::new(&program).display()),
-            ))
-        };
-        // The job comes first, and the app joins it before its first instruction: nothing it
-        // starts escapes the job.
-        #[cfg(windows)]
-        let job = crate::lane::windows::job::KillOnCloseJob::try_new()?;
-        #[cfg(windows)]
-        let child = job
-            .spawn_suspended(&mut command)
-            .map_err(|error| match error {
-                Error::Io(error) => started(error),
-                other => other,
-            })?
-            .resume()?;
-        // On Unix the app leads a process group of its own, which the session ends whole
-        // (`AppProcess::end`); on Linux it also dies with the session's starter thread.
-        #[cfg(target_os = "linux")]
-        let (child, starter) = linux::spawn(command).map_err(started)?;
-        #[cfg(all(unix, not(target_os = "linux")))]
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        #[cfg(not(any(windows, target_os = "linux")))]
-        let child = command.spawn().map_err(started)?;
+    pub(crate) fn spawn(mut command: Command, place: Option<EndpointPlace>) -> Result<Self> {
+        let (child, tree) = tree::spawn(&mut command).map_err(|why| {
+            let error = io::Error::from(why);
+            let program = Path::new(command.get_program()).display();
+            io::Error::new(error.kind(), format!("could not start {program}: {error}"))
+        })?;
         Ok(Self {
             child,
-            #[cfg(windows)]
-            _job: job,
-            #[cfg(target_os = "linux")]
-            _starter: starter,
+            tree: Some(tree),
             _place: place,
         })
     }
@@ -357,14 +323,8 @@ impl AppProcess {
         self.child.id()
     }
 
-    /// How the process is. On Linux it is left unreaped until [`Self::end`], so its id names its
-    /// group until the group is killed.
+    /// How the process is.
     fn state(&mut self) -> ProcessState {
-        #[cfg(target_os = "linux")]
-        {
-            linux::state(&self.child)
-        }
-        #[cfg(not(target_os = "linux"))]
         match self.child.try_wait() {
             Ok(Some(status)) => ProcessState::Ended(status.code()),
             Ok(None) => ProcessState::Running,
@@ -392,24 +352,11 @@ impl AppProcess {
         }
     }
 
-    /// End the process if it still runs, and reap it, with the process group it leads on Unix.
-    /// On Linux the group ends whether or not the app itself still runs, while `waitid` answers
-    /// for the unreaped app (`linux::kill_group`). On other Unix hosts it ends while the leader
-    /// runs unreaped, when the group's id is still its own, so the signal reaches nothing else; a
-    /// leader that already exited leaves its group to [`EXIT_ON_DISCONNECT_ENV`].
+    /// End the process if it still runs, with everything it started, and reap it.
     pub(crate) fn end(&mut self) {
-        // Before the app is reaped, while its id still names its group.
-        #[cfg(target_os = "linux")]
-        linux::kill_group(&self.child);
-        if self.state() == ProcessState::Running {
-            #[cfg(all(unix, not(target_os = "linux")))]
-            {
-                let group = rustix::process::Pid::from_child(&self.child);
-                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-            }
-            let _ = self.child.kill();
-        }
-        let _ = self.child.wait();
+        drop(self.tree.take());
+        // Itself too: it may have left its group.
+        tool::end(&mut self.child);
     }
 }
 
@@ -498,7 +445,7 @@ pub(crate) fn random_hex(bytes: usize) -> Result<String> {
 /// running at `wait` (one queued behind another cargo's lock on the package cache or the build
 /// directory among them) is ended and answers [`Error::Timeout`] awaiting the host.
 fn build_example(example: &str, package: Option<&str>, wait: Duration) -> Result<PathBuf> {
-    use crate::lane::tool::{self, Failure};
+    use crate::lane::tool::Failure;
 
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command = Command::new(cargo);
@@ -514,7 +461,7 @@ fn build_example(example: &str, package: Option<&str>, wait: Duration) -> Result
     let what = format!("`cargo build --example {example}`");
     let finished =
         tool::run(command, MAX_BUILD_MESSAGES, wait, "cargo").map_err(|failure| match failure {
-            Failure::Start(error) | Failure::Io(error) => Error::Io(error),
+            Failure::Start(error) | Failure::Kept(error) | Failure::Io(error) => Error::Io(error),
             Failure::Timeout => Error::Timeout {
                 awaited: crate::Awaited::Host,
                 effect: None,

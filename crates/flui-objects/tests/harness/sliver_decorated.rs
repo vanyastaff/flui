@@ -111,10 +111,12 @@ fn borders(list: &DrawList) -> Vec<Rect> {
 fn shadows(list: &DrawList) -> Vec<Rect> {
     list.iter()
         .filter_map(|command| match &command.op {
-            DrawOp::Shadow { path, .. } => Some(
+            DrawOp::BoxShadow {
+                silhouette, offset, ..
+            } => Some(
                 command
                     .transform
-                    .transform_rect(&command.payload(*path).rrect_hint()?.rect),
+                    .transform_rect(&command.payload(*silhouette).rect.translate_offset(*offset)),
             ),
             _ => None,
         })

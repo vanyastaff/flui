@@ -388,6 +388,8 @@ fn a_boundary_painted_alone_reads_the_anchor_its_parent_gave_it() {
     let tally = PaintTally::new();
     let (mut owner, registry) = mount(
         box_node(RenderFlex::row())
+            // The anchor is not where the content starts.
+            .child(leaf())
             .child(
                 box_node(RenderPaintAnchor::new()).child(
                     box_node(RenderFlex::row()).child(leaf()).child(
@@ -403,9 +405,10 @@ fn a_boundary_painted_alone_reads_the_anchor_its_parent_gave_it() {
     let mut scene = SceneHost::new();
     let _ = frame(&mut scene, &mut owner);
     let first_anchor = tally.anchor().expect("the tally sits under an anchor");
-    assert!(
-        first_anchor.offset.dx > 0.0,
-        "precondition: the tally is away from the anchor's origin"
+    assert_eq!(
+        first_anchor.offset,
+        flui_foundation::geometry::Offset::new(10.0, 0.0),
+        "one leaf stands between the anchor and the tally"
     );
     let paints = tally.paints();
 

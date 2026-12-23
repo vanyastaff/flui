@@ -14,6 +14,9 @@
   joins), [ADR-0149](ADR-0149-interpolation-contracts.md) (`TextStyle` interpolation),
   [ADR-0306](ADR-0306-display-list-commands-hold-local-geometry-under-interned-transforms.md) (the
   command representation the new op follows)
+- **Revised:** 2026-12-23: §4 is the rule of a box decoration's shadow too, whose blur radius was
+  an elevation until `DrawOp::BoxShadow` took a `BlurSigma`; the clamps it gives the engine are for
+  text.
 
 ## Context and problem statement
 
@@ -92,12 +95,12 @@ selection a render object paints before the paragraph stays beneath it.
 - its damage is the paragraph's box and ink at `offset`, grown by `3σ`.
 
 §4. **Blur bounds.** `BlurSigma` is a finite, non-negative sigma in logical pixels, at most
-`BlurSigma::MAX` (128). `from_blur_radius` converts a shadow's blur radius as Flutter does
-(`r · 0.57735 + 0.5` for `r > 0`, else 0), clamps a finite radius past the maximum and refuses a
-non-finite one; a refused shadow, or one whose offset sum is not finite, is not recorded. The
-engine converts sigma to device pixels with the transform's largest scale, clamps it to the
-renderer's maximum, draws it sharp when its square is not a normal float, and never turns it into
-a recording error.
+`BlurSigma::MAX` (128), of a text or a box shadow. `from_blur_radius`, the one conversion of a
+shadow's blur radius, takes it as Flutter does (`r · 0.57735 + 0.5` for `r > 0`, else 0), clamps a
+finite radius past the maximum and refuses a non-finite one; a refused shadow, or one whose offset
+sum is not finite, is not recorded. For text the engine converts sigma to device pixels with the
+transform's largest scale, clamps it to the renderer's maximum, draws it sharp when its square is
+not a normal float, and never turns it into a recording error.
 
 §5. **Icon opacity** multiplies the icon colour's alpha.
 

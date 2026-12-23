@@ -235,6 +235,33 @@ pub(crate) fn a_link_with_no_leader_gives_no_placement() {
     assert_eq!(placed, None);
 }
 
+/// A leader and a clip under two turns of 45° about Y are placed at half their
+/// width, where each layer drops the depth its matrix gives (ADR-0437): the
+/// product of the two turns would leave them none.
+pub(crate) fn nested_turns_place_the_leader_and_its_clip_where_they_are_drawn() {
+    let turned = || TransformLayer::at_rest(Matrix4::rotation_y(std::f64::consts::FRAC_PI_4));
+    let link = LayerLink::new();
+    let placed = placement(link, |w| {
+        w.open(turned())
+            .open(turned())
+            .open(clip(0.0, 0.0, 120.0, 30.0))
+            .open(leader(link, 100.0, 7.0))
+            .draw();
+    })
+    .expect("an attached leader");
+
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let (x, y) = at(&placed, 0.0, 0.0);
+    assert!(near(x, 50.0) && near(y, 7.0), "the leader at {x}, {y}");
+    let (x, _) = at(&placed, 20.0, 0.0);
+    assert!(near(x, 60.0), "its right edge at {x}");
+    let left = placed.clip.expect("a clip on the chain");
+    assert!(
+        near(left.left(), 0.0) && near(left.right(), 60.0) && near(left.bottom(), 30.0),
+        "the clip: {left:?}"
+    );
+}
+
 /// Clips that only touch along either axis leave `Rect::ZERO`, and clips
 /// that overlap by less than a pixel leave that sliver, along either axis.
 pub(crate) fn clips_cut_along_each_axis_alike() {

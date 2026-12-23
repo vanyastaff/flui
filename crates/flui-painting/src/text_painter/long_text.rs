@@ -262,8 +262,9 @@ impl LongTextPainter {
     /// Lays the text out within the given width constraints.
     ///
     /// A block keeps its layout while its text, the settings and `measurement`'s
-    /// fonts and sizing are the ones it was laid out with. At another width its
-    /// lines are broken again only where that moves them.
+    /// fonts and sizing are the ones it was laid out with. At another width the
+    /// lines it moves are added up from its shaping, and broken again where sums do
+    /// not tell them (ADR-0491).
     ///
     /// A failed layout leaves the painter without one, and the next lays every
     /// block out.
@@ -338,6 +339,7 @@ impl LongTextPainter {
         if placed {
             for (index, block) in self.blocks.all_mut().iter_mut().enumerate() {
                 shaper.bring(context, block, (box_width, most), index == last)?;
+                block.place_read_lines();
             }
         }
         self.blocks.place();
@@ -519,14 +521,11 @@ impl Shaper<'_> {
         widths: Widths,
         last: bool,
     ) -> Result<(), TextLayoutError> {
-        let mut before = block.laid.take();
-        if let Some(laid) = &mut before
-            && laid.layout.move_to_widths(widths.0, widths.1)
-        {
-            block.laid = before;
+        if block.move_to_widths(widths, last) {
             return Ok(());
         }
-        let layout = self.lay_out(context, block, widths, before.map(|laid| laid.layout))?;
+        let before = block.laid.take().map(|laid| laid.layout);
+        let layout = self.lay_out(context, block, widths, before)?;
         block.take(layout, last);
         Ok(())
     }

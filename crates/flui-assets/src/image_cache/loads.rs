@@ -93,7 +93,7 @@ use flui_painting::paint::{DecodedImage, Image, ImageRequest, MAX_ENCODED_IMAGE_
 use flui_platform::assets::{AssetAuthority, AssetBundle, AssetKey};
 use flui_platform::executor::{Executor, Lane, SpawnError};
 use flui_platform::file::read_bounded;
-use flui_platform::http::{Http, HttpAuthority, HttpRequest};
+use flui_platform::http::{Http, HttpAuthority, HttpRequest, HttpUrl};
 use tokio::sync::oneshot;
 
 use super::encoded::EncodedImage;
@@ -1571,8 +1571,9 @@ fn fetch(source: &ImageSource) -> Fetch {
 
 /// The body of a `GET` for `url`, within [`MAX_ENCODED_IMAGE_BYTES`].
 async fn fetch_over_http(url: Arc<str>, http: Http) -> Result<Vec<u8>> {
+    let url = HttpUrl::try_new(&url).map_err(ImageLoadErrorKind::Http)?;
     let response = http
-        .send(HttpRequest::get(url.as_ref()).body_limit(MAX_ENCODED_IMAGE_BYTES))
+        .send(HttpRequest::get(url).body_limit(MAX_ENCODED_IMAGE_BYTES))
         .await
         .map_err(ImageLoadErrorKind::Http)?;
     let status = response.status();

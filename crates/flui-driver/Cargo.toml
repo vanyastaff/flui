@@ -98,9 +98,11 @@ interprocess = { workspace = true }
 # The private directory a launched app's Unix socket lives in.
 [target.'cfg(unix)'.dependencies]
 tempfile = { workspace = true }
-# The user id that names the private directory of the OS-input lock; on Linux, the process group
-# and parent-death signal a launched app starts with.
+# The user id that names the private directory of the OS-input lock, and the process group a launched
+# app is in.
 rustix = { workspace = true, features = ["process"] }
+# The dispositions of the signals held back while OS input is out.
+libc = { workspace = true }
 
 # The Linux lanes. X11: the X server's own protocol in pure Rust (no libxcb), with XTEST for input,
 # XInput 2 for the guard's raw events, X-Resource for the process a window's client runs in, and
@@ -138,6 +140,7 @@ windows = { workspace = true, features = [
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
@@ -244,6 +247,7 @@ flui-native = { workspace = true, features = ["testing"] }
 [target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_System_Console",
     "Win32_System_StationsAndDesktops",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",

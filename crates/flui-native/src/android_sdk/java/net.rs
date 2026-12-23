@@ -15,6 +15,7 @@ bind_java_type! {
         fn get_error_stream() -> crate::android_sdk::java::io::InputStream,
         fn get_response_code() -> jint,
         fn set_fixed_length_streaming_mode(arg0: jlong),
+        fn set_instance_follow_redirects(arg0: jboolean),
         fn set_request_method(arg0: JString),
     },
     is_instance_of = {
@@ -43,6 +44,7 @@ bind_java_type! {
     },
     methods {
         fn add_request_property(arg0: JString, arg1: JString),
+        fn connect(),
         fn get_header_field(arg0: jint) -> JString,
         fn get_header_field_key(arg0: jint) -> JString,
         fn get_input_stream() -> crate::android_sdk::java::io::InputStream,
@@ -50,5 +52,6 @@ bind_java_type! {
         fn set_connect_timeout(arg0: jint),
         fn set_do_output(arg0: jboolean),
         fn set_read_timeout(arg0: jint),
+        fn set_use_caches(arg0: jboolean),
     },
 }

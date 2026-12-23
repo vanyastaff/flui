@@ -35,7 +35,7 @@ fn colored_box_snapshot() {
 /// and a background fill color.
 ///
 /// The snapshot must show:
-/// - a `DrawShadow` (or equivalent shadow command) before the fill/border,
+/// - a `DrawBoxShadow` before the fill/border,
 /// - a border command (`DrawDRRect` or `DrawRRect` stroke) and/or a fill `DrawRect`,
 /// - all in a sensible order consistent with CSS-style painting (shadow-behind-fill).
 ///

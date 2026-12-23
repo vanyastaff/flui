@@ -18,7 +18,7 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
 use crate::display_list::ShapedParagraph;
-use crate::parley_text::ParagraphLayout;
+use crate::parley_text::{Moved, ParagraphLayout};
 
 mod decor;
 mod decoration;
@@ -213,12 +213,6 @@ pub(super) struct TextLayoutCache {
     pub(super) max_width: f64,
     /// Computed size after layout.
     pub(super) size: Size<f64>,
-    /// Distance to alphabetic baseline.
-    pub(super) alphabetic_baseline: f64,
-    /// Distance to ideographic baseline.
-    pub(super) ideographic_baseline: f64,
-    /// Whether layout did overflow.
-    pub(super) did_exceed_max_lines: bool,
     /// The paragraph `paint` records, built from the layout that gave `size` the
     /// first time it is painted, so what is painted is, by identity, what was
     /// measured, and a paragraph nobody sees collects no glyph. A span recolour
@@ -244,19 +238,31 @@ pub(super) struct TextLayoutCache {
 
 impl TextLayoutCache {
     /// Takes the widths `min_width` and `max_width`, `shaped` as the shaper
-    /// takes them, when they move nothing: every line, what is painted of them
-    /// and the intrinsic widths stay. `false`, with nothing changed, otherwise.
+    /// takes them, where the layout's own shaping tells the lines they have. What
+    /// was painted of the lines goes with them where one moves; the intrinsic
+    /// widths stay. `false` where the text is to be laid out again
+    /// ([`LayoutSlot::resize`]).
     pub(super) fn move_to_widths(
         &mut self,
         (min_width, max_width): (f64, f64),
         shaped: (f32, Option<f32>),
     ) -> bool {
-        if !self.layout.move_to_widths(shaped.0, shaped.1) {
+        let moved = self.layout.move_to_widths(shaped.0, shaped.1);
+        if moved == Moved::Unknown {
             return false;
         }
+        let metrics = TextPainter::metrics_from(&self.layout.metrics(), min_width);
         self.min_width = min_width;
         self.max_width = max_width;
-        self.size = TextPainter::metrics_from(&self.layout.metrics(), min_width).size;
+        self.size = metrics.size;
+        if moved == Moved::Lines {
+            self.paragraph = OnceLock::new();
+            if let Some(decor) = &mut self.decor {
+                decor.lines_moved();
+            }
+            // Last, with everything said of the new widths: it runs Parley.
+            self.layout.place_read_lines();
+        }
         true
     }
 }
@@ -279,7 +285,6 @@ pub(super) struct LayoutMetrics {
     pub(super) size: Size<f64>,
     pub(super) alphabetic_baseline: f64,
     pub(super) ideographic_baseline: f64,
-    pub(super) did_exceed_max_lines: bool,
 }
 
 impl Default for TextPainter {

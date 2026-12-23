@@ -816,8 +816,9 @@ impl SceneWriter<'_> {
     /// `content`'s stream with the effects at the given entries replaced by
     /// new layers, the stream shared: how a composited-layer update
     /// republishes a boundary without repainting it. It costs the content's
-    /// effects, not its chunks, and is written into a content the owner
-    /// reclaimed when it holds one ([`SceneOwner::restock`]).
+    /// effects and the few siblings beside one that now draws otherwise, not its
+    /// chunks, and is written into a content the owner reclaimed when it holds
+    /// one ([`SceneOwner::restock`]).
     ///
     /// # Errors
     ///
@@ -830,15 +831,18 @@ impl SceneWriter<'_> {
         replaced: impl IntoIterator<Item = (EntryIndex, Effect)>,
     ) -> Result<Arc<BoundaryContent>, EntryIndex> {
         let owner = &mut *self.owner;
-        // A spare that kept only layer room, so the copy reuses its vector
-        // and no stream a repaint's builder would write into is let go: of
-        // the newest few, one with room for the layers, else the newest,
-        // whose vector grows. Only when none is held, one that kept a stream.
+        // A spare that kept only layer room, so the copy reuses its vectors and
+        // no stream a repaint's builder would write into is let go: of the
+        // newest few, the tightest that fits, so a small boundary leaves a large
+        // one the room it needs next; else the newest, whose vectors grow. Only
+        // when none is held, one that kept a stream.
         let held = owner.spare_layers.len();
-        let roomy = (held.saturating_sub(LAYER_SPARES_READ)..held)
+        let fitting = (held.saturating_sub(LAYER_SPARES_READ)..held)
             .rev()
-            .find(|&at| owner.spare_layers[at].layer_room() >= content.layer_count());
-        let spare = match roomy.or_else(|| held.checked_sub(1)) {
+            .filter_map(|at| Some((at, owner.spare_layers[at].room_beyond(content)?)))
+            .min_by_key(|&(_, left)| left)
+            .map(|(at, _)| at);
+        let spare = match fitting.or_else(|| held.checked_sub(1)) {
             Some(at) => Some(owner.spare_layers.swap_remove(at)),
             None => owner.spare_streams.pop(),
         };

@@ -273,7 +273,7 @@ fn the_lanes_check_refuses_typed_text_that_completes_a_system_shortcut() {
     }
 }
 
-/// A launched app leads a process group of its own, and ends with its session.
+/// A launched app is in a process group beside the test's, and ends with its session.
 #[test]
 fn a_launched_app_ends_with_its_session() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -287,14 +287,17 @@ fn a_launched_app_ends_with_its_session() {
         group.status.success(),
         "ps lists the running app: {group:?}"
     );
-    assert_eq!(
-        String::from_utf8_lossy(&group.stdout).trim(),
-        pid.to_string(),
-        "the app leads its own process group"
+    let of_test = Command::new("ps")
+        .args(["-o", "pgid=", "-p", &std::process::id().to_string()])
+        .output()
+        .expect("ps runs");
+    assert_ne!(
+        group.stdout, of_test.stdout,
+        "the app would end with a signal to the group of the test"
     );
     drop(driver);
     // `ps -p` fails when no process has the id: the app is gone (its group's grandchildren are
-    // `launch::a_launched_apps_process_group_ends_with_its_session`'s).
+    // `launch::what_a_launched_app_started_ends_with_its_session`'s).
     let gone = Command::new("ps")
         .args(["-o", "pid=", "-p", &pid.to_string()])
         .output()

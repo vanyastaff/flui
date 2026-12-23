@@ -16,5 +16,5 @@
 
 ### Changed
 
-- On Unix an app the driver launches leads a process group of its own, which ends with the
+- On Unix an app the driver launches is in a process group of its own, which ends with the
   session: what the app started does not outlive it.

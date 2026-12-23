@@ -128,6 +128,46 @@ const PROBE_SANS: &[u8] = include_bytes!("../assets/fonts/probe-sans-400.ttf");
 /// "FLUI Probe Mono" at weight 600: a second face of the probe family.
 const PROBE_MONO_600: &[u8] = include_bytes!("../assets/fonts/probe-mono-600.ttf");
 
+/// A paragraph names each face its text is set in, and a face it comes back to is the one it
+/// named before.
+#[test]
+fn every_run_names_the_face_its_text_is_set_in() {
+    let fonts = FontCollection::new();
+    for face in [PROBE_MONO, PROBE_SANS] {
+        fonts.register_font(face).expect("the probe face loads");
+    }
+    let set_in = |family: &'static str, weight: FontWeight| {
+        TextSpan::new("AAAA ").with_style(TextStyle {
+            font_family: Some(family.into()),
+            font_weight: Some(weight),
+            ..TextStyle::default()
+        })
+    };
+    let mono = || set_in("FLUI Probe Mono", FontWeight::W100);
+    let text = TextSpan::new("")
+        .with_child(mono())
+        .with_child(set_in("FLUI Probe Sans", FontWeight::W400))
+        .with_child(mono());
+    let mut painter = TextPainter::new()
+        .with_text(text)
+        .with_text_direction(TextDirection::Ltr);
+    painter
+        .layout(&mut TextContext::new(&fonts), 0.0, WIDTH)
+        .expect("valid fixture lays out");
+    let paragraph = painted_paragraph(&painter);
+    let bytes: Vec<&[u8]> = paragraph
+        .runs()
+        .map(|run| run.face().blob().bytes().as_ref().as_ref())
+        .collect();
+    assert!(
+        bytes == [PROBE_MONO, PROBE_SANS, PROBE_MONO],
+        "{:?}",
+        painted_faces(&paragraph)
+    );
+    let faces = painted_faces(&paragraph);
+    assert_eq!(faces[0], faces[2]);
+}
+
 /// The faces `fonts` paints `AAAA` in, styled `FLUI Probe Mono` at `weight`.
 fn probe_faces(fonts: &FontCollection, weight: FontWeight) -> Vec<FaceKey> {
     let style = TextStyle {

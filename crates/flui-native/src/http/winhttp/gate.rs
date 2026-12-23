@@ -39,6 +39,9 @@ struct State {
     /// The request's thread is inside a WinHTTP call on the handle.
     in_call: bool,
     step: Step,
+    /// The pending operation came to its next stage, which the request's
+    /// thread has not heard.
+    advanced: bool,
     /// What the last `SECURE_FAILURE` notification reported.
     secure_failure: u32,
 }
@@ -59,6 +62,7 @@ impl Gate {
                 closed: false,
                 in_call: false,
                 step: Step::Idle,
+                advanced: false,
                 secure_failure: 0,
             }),
             changed: CrossThreadCondvar::new(),
@@ -84,6 +88,17 @@ impl Gate {
     /// complete it. A start that fails reports its error code; the callback
     /// then reports nothing for it.
     pub(super) fn run(&self, start: impl FnOnce(usize) -> Result<(), u32>) -> Outcome {
+        self.run_telling(start, &|| ())
+    }
+
+    /// [`run`](Self::run), with `advanced` called on this thread as the
+    /// callback reports that the operation came to its next stage, unless it
+    /// has completed by then.
+    pub(super) fn run_telling(
+        &self,
+        start: impl FnOnce(usize) -> Result<(), u32>,
+        advanced: &dyn Fn(),
+    ) -> Outcome {
         let Some(handle) = self.enter(Step::Pending) else {
             return Outcome::Aborted;
         };
@@ -106,6 +121,13 @@ impl Gate {
             if state.aborted {
                 return Outcome::Aborted;
             }
+            if std::mem::take(&mut state.advanced) {
+                // Outside the lock: the call takes the exchange's.
+                drop(state);
+                advanced();
+                state = self.lock();
+                continue;
+            }
             self.changed.wait(&mut state);
         }
     }
@@ -119,6 +141,7 @@ impl Gate {
         state.in_call = true;
         if step == Step::Pending {
             state.step = Step::Pending;
+            state.advanced = false;
         }
         Some(state.handle)
     }
@@ -137,6 +160,13 @@ impl Gate {
         if close {
             self.close_once();
         }
+    }
+
+    /// The callback reported that the pending operation came to its next
+    /// stage.
+    pub(super) fn advance(&self) {
+        self.lock().advanced = true;
+        self.changed.notify_all();
     }
 
     /// The callback completed the pending operation with `result`.
@@ -309,6 +339,19 @@ mod tests {
             Outcome::Failed(12002),
             "a completion with no operation pending is not kept"
         );
+        let advanced = AtomicUsize::new(0);
+        let outcome = gate.run_telling(
+            |_| {
+                gate.advance();
+                Ok(())
+            },
+            &|| {
+                advanced.fetch_add(1, Ordering::SeqCst);
+                gate.complete(Ok(1));
+            },
+        );
+        assert_eq!(outcome, Outcome::Completed(1));
+        assert_eq!(advanced.load(Ordering::SeqCst), 1, "a stage is told once");
         gate.note_secure_failure(8);
         assert_eq!(gate.secure_failure(), 8);
         assert_eq!(closes(3), 0, "nothing aborted, nothing closed");

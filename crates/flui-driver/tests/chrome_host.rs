@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use flui_driver::Error;
+#[cfg(unix)]
+use flui_driver::testing::chrome::open_chromedriver;
 use flui_driver::testing::chrome::{
     CONNECTION_DEADLINE, Chrome, MAX_HEAD, PageServer, archive_url, chrome_args, executable_name,
     is_version, newest_version, page_file, place_without_links, platform, reported_port,
@@ -219,6 +221,11 @@ fn chromedriver_versions_ports_archives_and_arguments() {
     );
     assert!(args.contains(&"--window-size=800,600".to_owned()));
     assert!(args.contains(&"--force-device-scale-factor=1".to_owned()));
+    assert_eq!(
+        args.contains(&"--remote-debugging-pipe".to_owned()),
+        cfg!(unix),
+        "no port of its own that another process could drive it through"
+    );
 }
 
 /// A ChromeDriver archive holding `name` with `contents`.
@@ -517,4 +524,103 @@ fn where_links_are_refused_a_cache_file_is_created_in_place() {
         matches!(&unusable, Err(Error::Lane { unavailable: true, message, .. }) if message.contains("unusable")),
         "{unusable:?}"
     );
+}
+
+/// A stand-in for a ChromeDriver on a host without IPv6: told to pick a port it names none, the
+/// first port it is given was taken meanwhile, and on the next it serves once the test listens
+/// there. It writes down each time it is started.
+#[cfg(unix)]
+const WITHOUT_IPV6: &str = r#"#!/bin/sh
+echo "$@" >> "$0.starts"
+port="${1#--port=}"
+if [ "$port" != 0 ]; then
+  if [ ! -e "$0.taken" ]; then : > "$0.taken"; exit 1; fi
+  until [ -e "$0.listens" ]; do sleep 0.05; done
+fi
+echo "ChromeDriver was started successfully on port $port."
+exec sleep 600
+"#;
+
+/// The first line of a request to a ChromeDriver, answered with `value`.
+#[cfg(unix)]
+fn answer_one(listener: &TcpListener, value: &str) -> String {
+    let (mut stream, _) = listener.accept().expect("the driver connects");
+    let mut head = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).expect("a request");
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head).expect("a head in text");
+    let length = head
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .map_or(0, |(_, length)| length.trim().parse().expect("a length"));
+    stream
+        .read_exact(&mut vec![0_u8; length])
+        .expect("the request's body");
+    let body = format!("{{\"value\":{value}}}");
+    let answer = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(answer.as_bytes())
+        .expect("the driver reads");
+    let (line, _) = head.split_once(" HTTP/").expect("a request line");
+    line.to_owned()
+}
+
+/// Where a ChromeDriver does not say which port it took, it is started on one found free here,
+/// and on another when that one was taken meanwhile. It is asked under a path of its own each time,
+/// which only its command line names.
+#[cfg(unix)]
+#[test]
+fn a_chromedriver_that_names_no_port_is_started_on_one() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("chromedriver");
+    std::fs::write(&path, WITHOUT_IPV6).expect("the stand-in is written");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        .expect("the stand-in runs");
+    let served = std::thread::scope(|threads| {
+        let opened = threads.spawn(|| {
+            let (driver, web_socket) = open_chromedriver(&path).expect("a session");
+            drop(driver);
+            web_socket
+        });
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let starts = loop {
+            let starts = std::fs::read_to_string(dir.path().join("chromedriver.starts"));
+            let starts = starts.unwrap_or_default();
+            if starts.lines().count() == 3 {
+                break starts;
+            }
+            assert!(Instant::now() < deadline, "started so far: {starts}");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let of_starts: Vec<(&str, &str)> = starts
+            .lines()
+            .map(|start| start.split_once(' ').expect("two arguments"))
+            .collect();
+        assert_eq!(of_starts[0].0, "--port=0");
+        let port = of_starts[2].0.trim_start_matches("--port=");
+        let base = of_starts[2].1.trim_start_matches("--url-base=");
+        assert!(base.len() > 32 && base.starts_with('/'), "{base}");
+        let listener = TcpListener::bind(format!("127.0.0.1:{port}")).expect("the port is free");
+        std::fs::write(dir.path().join("chromedriver.listens"), "").expect("the stand-in goes on");
+        let session = r#"{"sessionId":"one","capabilities":{"webSocketUrl":"ws://its-socket"}}"#;
+        assert_eq!(
+            answer_one(&listener, session),
+            format!("POST {base}/session")
+        );
+        assert_eq!(
+            answer_one(&listener, "null"),
+            format!("DELETE {base}/session/one")
+        );
+        opened.join().expect("the launch")
+    });
+    assert_eq!(served, "ws://its-socket");
 }

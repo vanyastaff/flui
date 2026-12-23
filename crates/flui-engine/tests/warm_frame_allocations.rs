@@ -277,7 +277,8 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
     );
 
     // Scenario 1: warm repaint of a retained boundary holding effects and 24 chunks (> 16,
-    // exercising `ChunkBlocks` reuse, spare `BoundaryContent`/`Chunk` recycling, and walk).
+    // exercising the reuse of its blocks of siblings, spare `BoundaryContent`/`Chunk` recycling,
+    // and walk).
     let surface = SurfaceKey {
         size: (512, 512),
         generation: SurfaceGeneration::ZERO,

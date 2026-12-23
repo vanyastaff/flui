@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use flui_interaction::focus::FocusNode;
-use flui_painting::text_boundaries::{WordSegment, word_segments_from};
+use flui_painting::text_boundaries::{WordSegment, is_line_break, word_segments_from};
 use flui_platform::text::store::EditCommand;
 use flui_view::EventContext;
 
@@ -111,20 +111,14 @@ impl FieldCommands {
                     .chars()
                     .any(char::is_alphanumeric)
         };
-        // Each line break is a segment of its own; the segments start at the
-        // caret's line, past its last line feed, and a break before the
-        // caret that is not a line feed (a carriage return, a paragraph
-        // separator) starts the line again.
-        let is_line_break = |segment: &WordSegment| {
-            text[segment.start..segment.end].contains([
-                '\n', '\r', '\u{0B}', '\u{0C}', '\u{85}', '\u{2028}', '\u{2029}',
-            ])
-        };
-        // The line's words in order: the last that ends at or before the
-        // caret, and the first that starts at or after it.
+        // The line's words in order: the last that ends at or before the caret,
+        // and the first that starts at or after it. Each line break is a segment
+        // of its own; the segments start at the caret's line, past its last line
+        // feed, and a break before the caret that is not a line feed (a carriage
+        // return, a paragraph separator) starts the line again.
         let mut before: Option<WordSegment> = None;
         for segment in word_segments_from(&text, caret) {
-            if is_line_break(&segment) {
+            if text[segment.start..segment.end].contains(is_line_break) {
                 if segment.end > caret {
                     break;
                 }

@@ -1,11 +1,11 @@
-use std::f64::consts::{FRAC_PI_2, FRAC_PI_3};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_4};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::LayerId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_layer::{
     ClipRectLayer, FollowerLayer, Layer, LayerLink, LayerTree, LeaderClip, LeaderLayer,
-    OffsetLayer, TransformLayer, resolve_follower_transform,
+    OffsetLayer, TransformLayer, leader_origin, resolve_follower_transform,
 };
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
@@ -372,29 +372,65 @@ pub(crate) fn a_scaled_follower_parent_keeps_the_affine_shape() {
     assert_eq!(place(&tree, id, 0.0, 0.0), (2.0, 2.0));
 }
 
-/// The clip test projects the anchor through the whole chain below each
-/// clip: two opposite rotations about X cancel, so an anchor at y = 10 is
-/// inside a clip spanning 8 to 12. Flattening the point after each rotation
-/// would move it to 2.5 and hide the follower.
-pub(crate) fn the_clip_test_keeps_the_anchors_depth_through_the_chain() {
+/// The clip test reads the anchor where the turns below the clip show it:
+/// each layer drops the depth its matrix gives (ADR-0437), so of two opposite
+/// turns of 60° about X each halves the anchor's 10 and it is drawn at 2.5.
+/// The product of the two would cancel and leave it at 10.
+pub(crate) fn the_clip_test_reads_the_anchor_where_nested_turns_show_it() {
+    for (top, shown) in [(8.0, false), (1.0, true)] {
+        let link = LayerLink::new();
+        let mut tree = LayerTree::new(offset(0.0, 0.0));
+        let root = tree.root();
+        let clipped = tree.push_child(root, clip(Rect::from_xywh(-50.0, top, 100.0, 4.0)));
+        let tilted = tree.push_child(clipped, transform(Matrix4::rotation_x(FRAC_PI_3)));
+        let untilted = tree.push_child(tilted, transform(Matrix4::rotation_x(-FRAC_PI_3)));
+        tree.push_child(
+            untilted,
+            Layer::from(LeaderLayer::with_offset(
+                link,
+                Size::ZERO,
+                Offset::new(0.0, 10.0),
+            )),
+        );
+        let id = tree.push_child(
+            root,
+            Layer::from(follower(link).with_leader_clip(LeaderClip::Hide)),
+        );
+
+        assert_eq!(
+            resolve_follower_transform(&tree, id).is_some(),
+            shown,
+            "a clip from {top}"
+        );
+    }
+}
+
+/// A leader under two turns of 45° about Y is drawn at half its distance from
+/// their axis, and its follower stands there with half its width, whichever of
+/// the two the turns are above.
+pub(crate) fn a_follower_stands_where_nested_turns_show_its_leader() {
     let link = LayerLink::new();
     let mut tree = LayerTree::new(offset(0.0, 0.0));
     let root = tree.root();
-    let clipped = tree.push_child(root, clip(Rect::from_xywh(-50.0, 8.0, 100.0, 4.0)));
-    let tilted = tree.push_child(clipped, transform(Matrix4::rotation_x(FRAC_PI_3)));
-    let untilted = tree.push_child(tilted, transform(Matrix4::rotation_x(-FRAC_PI_3)));
-    tree.push_child(
-        untilted,
-        Layer::from(LeaderLayer::with_offset(
-            link,
-            Size::ZERO,
-            Offset::new(0.0, 10.0),
-        )),
-    );
-    let id = tree.push_child(
-        root,
-        Layer::from(follower(link).with_leader_clip(LeaderClip::Hide)),
-    );
+    let outer = tree.push_child(root, transform(Matrix4::rotation_y(FRAC_PI_4)));
+    let inner = tree.push_child(outer, transform(Matrix4::rotation_y(FRAC_PI_4)));
+    tree.push_child(inner, leader(link, 100.0, 7.0));
+    let beside = tree.push_child(root, Layer::from(follower(link)));
 
-    assert!(resolve_follower_transform(&tree, id).is_some());
+    let origin = leader_origin(&tree, link).expect("an attached leader");
+    assert!(
+        (origin.x - 50.0).abs() < 1e-9,
+        "the leader's own: {origin:?}"
+    );
+    assert_eq!(place(&tree, beside, 0.0, 0.0), (50.0, 7.0));
+    assert_eq!(place(&tree, beside, 10.0, 0.0), (55.0, 7.0));
+
+    let mut tree = LayerTree::new(offset(0.0, 0.0));
+    let root = tree.root();
+    tree.push_child(root, leader(link, 50.0, 7.0));
+    let outer = tree.push_child(root, transform(Matrix4::rotation_y(FRAC_PI_4)));
+    let inner = tree.push_child(outer, transform(Matrix4::rotation_y(FRAC_PI_4)));
+    let under = tree.push_child(inner, Layer::from(follower(link)));
+
+    assert_eq!(place(&tree, under, 0.0, 0.0), (100.0, 7.0));
 }

@@ -1,27 +1,103 @@
-//! A scripted network stack for the request-per-thread HTTP client
-//! (`http::blocking`), whose connections answer a test's body and block
+//! A scripted network stack for the blocking HTTP client (`http::blocking`):
+//! it answers each request what a test wrote for it, and its connections block
 //! until aborted where the test asks.
 
 use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::time::Duration;
 
-use flui_platform::http::{Headers, HttpError, HttpRequest, StatusCode};
+use flui_platform::http::{HeaderName, HeaderValue, Headers, HttpError, HttpRequest, StatusCode};
 
-use crate::http::blocking::{Abort, Connection, Head, Stack};
+use crate::http::blocking::coding::Decodes;
+use crate::http::blocking::{Abort, Connection, Head, Stack, Upload};
 
-/// What a scripted connection answers.
-#[derive(Clone, Copy)]
+/// The body a scripted connection answers.
+#[derive(Clone)]
 pub(crate) enum Body {
     /// This many 8-byte chunks, then the end.
     Chunks(usize),
     /// Chunks without end.
     Endless,
+    /// These chunks, then the end.
+    Sent(VecDeque<Vec<u8>>),
+    /// These chunks, then a connection that is lost.
+    Lost(VecDeque<Vec<u8>>),
+    /// These chunks, then nothing until the connection is aborted.
+    Stalled(VecDeque<Vec<u8>>),
 }
 
+/// What a scripted connection answers.
+#[derive(Clone)]
+pub(crate) struct Reply {
+    status: u16,
+    headers: Headers,
+    body: Body,
+    /// The connection is made.
+    reached: bool,
+    silent: bool,
+    /// How long the request's own body takes to go out.
+    upload: Duration,
+    multiplexes: bool,
+}
+
+impl Reply {
+    pub(crate) fn new(status: u16, body: Body) -> Self {
+        Self {
+            status,
+            headers: Headers::new(),
+            body,
+            reached: true,
+            silent: false,
+            upload: Duration::ZERO,
+            multiplexes: false,
+        }
+    }
+
+    /// No head until the connection is aborted.
+    pub(crate) fn silent() -> Self {
+        Self {
+            silent: true,
+            ..Self::new(200, Body::Endless)
+        }
+    }
+
+    /// No connection, and so no byte of the request's body on its way, until
+    /// it is aborted.
+    pub(crate) fn unreached() -> Self {
+        Self {
+            reached: false,
+            ..Self::new(200, Body::Endless)
+        }
+    }
+
+    /// The request's body takes `upload` to go out.
+    pub(crate) fn after_upload(mut self, upload: Duration) -> Self {
+        self.upload = upload;
+        self
+    }
+
+    /// It comes over a connection that carries many requests.
+    pub(crate) fn multiplexed(mut self) -> Self {
+        self.multiplexes = true;
+        self
+    }
+
+    pub(crate) fn header(mut self, name: &str, value: &str) -> Self {
+        self.headers.append(
+            HeaderName::try_new(name).expect("a token"),
+            HeaderValue::try_new(value).expect("a value"),
+        );
+        self
+    }
+}
+
+/// What happened to a scripted stack.
 #[derive(Default)]
 pub(crate) struct Counters {
+    /// The requests it was given, in order.
+    pub(crate) sent: CrossThreadMutex<Vec<HttpRequest>>,
     /// Chunks the stack read.
     pub(crate) read: AtomicUsize,
     /// Aborts the stack received.
@@ -30,30 +106,53 @@ pub(crate) struct Counters {
     pub(crate) closed: AtomicUsize,
 }
 
-/// A stack whose connections answer `200` with `body`, after a head the
-/// test may hold until the connection is aborted.
+impl Counters {
+    /// How many requests the stack was given.
+    pub(crate) fn opened(&self) -> usize {
+        self.sent.lock().len()
+    }
+}
+
+/// What a scripted stack answers to one hop of a request.
+type Script = dyn Fn(&HttpRequest) -> Result<Reply, HttpError> + Send + Sync;
+
+/// A stack that answers each request what the test's script says.
 pub(crate) struct Scripted {
-    body: Body,
-    /// The head waits for an abort.
-    pub(crate) silent: bool,
+    script: Box<Script>,
     /// An abort takes this long to reach the stack, as a real stack's
     /// shutdown can: what the request's thread does meanwhile shows.
     pub(crate) abort_delay: Duration,
-    pub(crate) headers: Headers,
     counters: Arc<Counters>,
 }
 
 impl Scripted {
+    /// A stack that answers every request `200` with `body`.
     pub(crate) fn new(body: Body) -> (Self, Arc<Counters>) {
+        let reply = Reply::new(200, body);
+        Self::answering(move |_| Ok(reply.clone()))
+    }
+
+    pub(crate) fn answering(
+        script: impl Fn(&HttpRequest) -> Result<Reply, HttpError> + Send + Sync + 'static,
+    ) -> (Self, Arc<Counters>) {
         let counters = Arc::new(Counters::default());
         let stack = Self {
-            body,
-            silent: false,
+            script: Box::new(script),
             abort_delay: Duration::ZERO,
-            headers: Headers::new(),
             counters: Arc::clone(&counters),
         };
         (stack, counters)
+    }
+}
+
+/// A scripted stack that says it decodes what its connections answer.
+pub(crate) struct Decoding(pub(crate) Scripted);
+
+impl Stack for Decoding {
+    const DECODES: Decodes = Decodes::System;
+
+    fn open(&self, request: &HttpRequest) -> Result<Box<dyn Connection>, HttpError> {
+        self.0.open(request)
     }
 }
 
@@ -62,6 +161,16 @@ impl Scripted {
 struct Line {
     aborted: CrossThreadMutex<bool>,
     changed: CrossThreadCondvar,
+}
+
+impl Line {
+    /// Blocks until the connection is aborted.
+    fn await_abort(&self) {
+        let mut aborted = self.aborted.lock();
+        while !*aborted {
+            self.changed.wait(&mut aborted);
+        }
+    }
 }
 
 struct LineAbort {
@@ -80,11 +189,9 @@ impl Abort for LineAbort {
 }
 
 struct ScriptedConnection {
-    body: Body,
-    silent: bool,
+    reply: Reply,
+    has_body: bool,
     abort_delay: Duration,
-    headers: Headers,
-    served: usize,
     line: Arc<Line>,
     counters: Arc<Counters>,
 }
@@ -102,18 +209,14 @@ impl Drop for ScriptedConnection {
 }
 
 impl Stack for Scripted {
+    const DECODES: Decodes = Decodes::Client;
+
     fn open(&self, request: &HttpRequest) -> Result<Box<dyn Connection>, HttpError> {
-        if !request.url.starts_with("https://") {
-            return Err(HttpError::InvalidUrl {
-                url: request.url.clone(),
-            });
-        }
+        self.counters.sent.lock().push(request.clone());
         Ok(Box::new(ScriptedConnection {
-            body: self.body,
-            silent: self.silent,
+            reply: (self.script)(request)?,
+            has_body: !request.body.is_empty(),
             abort_delay: self.abort_delay,
-            headers: self.headers.clone(),
-            served: 0,
             line: Arc::default(),
             counters: Arc::clone(&self.counters),
         }))
@@ -129,12 +232,18 @@ impl Connection for ScriptedConnection {
         })
     }
 
-    fn send(&mut self) -> Result<Head, HttpError> {
-        if self.silent {
-            let mut aborted = self.line.aborted.lock();
-            while !*aborted {
-                self.line.changed.wait(&mut aborted);
+    fn send(&mut self, upload: &dyn Fn(Upload)) -> Result<Head, HttpError> {
+        if self.reply.reached {
+            if self.has_body {
+                upload(Upload::Started);
             }
+            std::thread::sleep(self.reply.upload);
+            if self.has_body {
+                upload(Upload::Finished);
+            }
+        }
+        if self.reply.silent || !self.reply.reached {
+            self.line.await_abort();
         }
         if self.aborted() {
             return Err(HttpError::Connect {
@@ -142,8 +251,8 @@ impl Connection for ScriptedConnection {
             });
         }
         Ok(Head {
-            status: StatusCode::OK,
-            headers: self.headers.clone(),
+            status: StatusCode::try_new(self.reply.status)?,
+            headers: self.reply.headers.clone(),
         })
     }
 
@@ -153,13 +262,39 @@ impl Connection for ScriptedConnection {
                 detail: "aborted".to_owned(),
             });
         }
-        if let Body::Chunks(total) = self.body
-            && self.served == total
-        {
-            return Ok(None);
+        let chunk = match &mut self.reply.body {
+            Body::Endless => Some(vec![7; 8]),
+            Body::Chunks(0) => None,
+            Body::Chunks(left) => {
+                *left -= 1;
+                Some(vec![7; 8])
+            }
+            Body::Sent(chunks) => chunks.pop_front(),
+            Body::Lost(chunks) => match chunks.pop_front() {
+                None => {
+                    return Err(HttpError::Protocol {
+                        detail: "lost".to_owned(),
+                    });
+                }
+                chunk => chunk,
+            },
+            Body::Stalled(chunks) => match chunks.pop_front() {
+                None => {
+                    self.line.await_abort();
+                    return Err(HttpError::Protocol {
+                        detail: "aborted".to_owned(),
+                    });
+                }
+                chunk => chunk,
+            },
+        };
+        if chunk.is_some() {
+            self.counters.read.fetch_add(1, AtomicOrdering::SeqCst);
         }
-        self.served += 1;
-        self.counters.read.fetch_add(1, AtomicOrdering::SeqCst);
-        Ok(Some(vec![7; 8]))
+        Ok(chunk)
+    }
+
+    fn multiplexes(&self) -> bool {
+        self.reply.multiplexes
     }
 }

@@ -10,7 +10,7 @@ use std::f64::consts::{FRAC_PI_2, PI, SQRT_2};
 use flui_foundation::geometry::{Offset, RRect, RSuperellipse, Radius, Rect};
 use flui_layer::SceneBuilder;
 use flui_painting::{
-    BlurSigma, Canvas,
+    BlurSigma, BoxShadowSide, Canvas,
     paint::{BlurStyle, MaskFilter, Paint},
     styling::Color,
 };
@@ -801,11 +801,11 @@ fn an_inset_shadow_lights_its_hole_by_its_convolution() {
         let mut canvas = white_canvas();
         placement.apply(&mut canvas);
         canvas.draw_rrect(card.rrect(), &Paint::fill(Color::WHITE));
-        canvas.draw_inset_shadow(
+        canvas.draw_box_shadow(
             card.rrect(),
+            BoxShadowSide::Inset { spread },
             Offset::new(offset.0, offset.1),
             BlurSigma::try_new(sigma).expect("a finite positive sigma"),
-            spread,
             Color::BLACK,
         );
         let red = red_channel(&renderer, canvas);
@@ -825,6 +825,230 @@ fn an_inset_shadow_lights_its_hole_by_its_convolution() {
             red[centre] > 200,
             "precondition: the hole's middle is lit, {}",
             red[centre]
+        );
+    }
+}
+
+/// Paints `decoration` over `rect` on `canvas`, one device pixel to the unit.
+fn decorate(
+    canvas: &mut Canvas,
+    rect: Rect<f64>,
+    decoration: &flui_painting::styling::BoxDecoration,
+) {
+    decoration.paint(
+        canvas,
+        rect,
+        flui_foundation::geometry::DevicePixelRatio::ONE,
+        flui_painting::styling::DecorationPaintOptions::default(),
+    );
+}
+
+/// A box's outer shadow is its silhouette at the authored offset, blurred by
+/// 0.57735 times its blur radius plus a half (Flutter's and Skia's sigma) at
+/// the authored alpha, within [`TOLERANCE`] of the convolution at every
+/// pixel: a square box across its straight edges and its corners, and one
+/// with four different corners, unmoved and moved, upright, turned 30 degrees
+/// and turned under a scale of 1.5 by 0.75.
+///
+/// Red-check: the shadow lifted as an elevation of its blur radius fails
+/// every row: it falls by half the radius and keeps a third of the alpha.
+#[test]
+fn a_box_shadow_is_the_convolution_of_its_silhouette() {
+    use flui_painting::styling::{BorderRadius, BoxDecoration, BoxShadow};
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let blur_radius = 9.0;
+    let sigma = 0.577_35 * blur_radius + 0.5;
+    let turned = Placement {
+        turn: 30.0_f64.to_radians(),
+        ..UPRIGHT
+    };
+    let stretched = Placement {
+        scale: (1.5, 0.75),
+        ..turned
+    };
+    for shape in [
+        Shape::new(48.0, 40.0, SHARP),
+        Shape::corners(48.0, 40.0, MIXED_CORNERS),
+    ] {
+        let [tl, tr, br, bl] = shape.corners.map(|arc| Radius::elliptical(arc.rx, arc.ry));
+        for offset in [Offset::ZERO, Offset::new(6.0, -4.0)] {
+            let decoration = BoxDecoration::new()
+                .set_border_radius(Some(BorderRadius::new(tl, tr, br, bl)))
+                .set_box_shadow(Some(vec![BoxShadow::new(
+                    Color::BLACK,
+                    offset,
+                    blur_radius,
+                    0.0,
+                )]));
+            for placement in [UPRIGHT, turned, stretched] {
+                let mut canvas = white_canvas();
+                placement.apply(&mut canvas);
+                decorate(&mut canvas, shape.rect(), &decoration);
+                let red = red_channel(&renderer, canvas);
+                let (sx, sy) = placement.scale;
+                let far = departures(&red, TOLERANCE, |x, y| {
+                    let (qx, qy) = placement.unturned(x as f64, y as f64);
+                    let covered = shape.scaled(sx, sy).blurred_coverage(
+                        sigma * placement.sigma_scale(),
+                        0.0,
+                        qx - offset.dx * sx,
+                        qy - offset.dy * sy,
+                    );
+                    Some(255.0 * (1.0 - covered))
+                });
+                assert!(
+                    far.is_empty(),
+                    "{shape:?} at {offset:?}, {placement:?}: {} pixels past the tolerance, first \
+                     (x, y, drawn, convolution): {:?}",
+                    far.len(),
+                    &far[..far.len().min(4)]
+                );
+                let darkest = red.iter().min().copied().unwrap_or(255);
+                assert!(
+                    darkest < 64,
+                    "precondition: the shadow keeps its alpha, {darkest}"
+                );
+            }
+        }
+    }
+}
+
+/// A box's shadow without a blur is a solid shape: its colour in full on
+/// every pixel of the silhouette and nothing on any other, moved by the
+/// offset (the part under the box drawn too) or, by a spread, a ring around
+/// the box whose outer corners are as square as the box's. A box between two
+/// pixels casts a shadow with whole edges, as its own are.
+///
+/// Red-check: dropped as an elevation below 0.1 it draws nothing; its corners
+/// grown by `RRect::inflate`, the ring's four corner pixels stay white.
+#[test]
+fn a_box_shadow_without_blur_is_a_solid_shape() {
+    use flui_painting::styling::{BoxDecoration, BoxShadow};
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let side = SIDE as usize;
+    let (cast, fill) = (Color::rgb(200, 0, 0), Color::rgb(0, 0, 200));
+    let rect = Rect::from_xywh(30.0, 40.0, 48.0, 32.0);
+    let shadow =
+        |offset: Offset<f64>, spread: f64| Some(vec![BoxShadow::new(cast, offset, 0.0, spread)]);
+    let away = Offset::new(8.0, 6.0);
+    for (what, decoration, silhouette) in [
+        (
+            "an offset shadow of a box without a fill",
+            BoxDecoration::new().set_box_shadow(shadow(away, 0.0)),
+            rect.translate_offset(away),
+        ),
+        (
+            "an offset shadow",
+            BoxDecoration::with_color(fill).set_box_shadow(shadow(away, 0.0)),
+            rect.translate_offset(away),
+        ),
+        (
+            "a ring",
+            BoxDecoration::with_color(fill).set_box_shadow(shadow(Offset::ZERO, 4.0)),
+            rect.inflate(4.0, 4.0),
+        ),
+    ] {
+        let mut canvas = white_canvas();
+        decorate(&mut canvas, rect, &decoration);
+        let drawn = rgba(&renderer, canvas);
+        let expected: Vec<[u8; 4]> = (0..side * side)
+            .map(|index| {
+                let centre = flui_foundation::geometry::Point::new(
+                    (index % side) as f64 + 0.5,
+                    (index / side) as f64 + 0.5,
+                );
+                if decoration.color.is_some() && rect.contains(centre) {
+                    [0, 0, 200, 255]
+                } else if silhouette.contains(centre) {
+                    [200, 0, 0, 255]
+                } else {
+                    [255; 4]
+                }
+            })
+            .collect();
+        let far = rgba_departures(&drawn, &expected, 0);
+        assert!(
+            far.is_empty(),
+            "{what}: {} pixels differ, first (x, y, drawn, expected): {:?}",
+            far.len(),
+            &far[..far.len().min(4)]
+        );
+    }
+
+    let mut canvas = white_canvas();
+    decorate(
+        &mut canvas,
+        Rect::from_xywh(30.4, 40.3, 48.0, 32.0),
+        &BoxDecoration::new().set_box_shadow(shadow(Offset::ZERO, 4.0)),
+    );
+    let drawn = rgba(&renderer, canvas);
+    let blended = drawn
+        .iter()
+        .filter(|pixel| ![[200, 0, 0, 255], [255; 4]].contains(pixel))
+        .count();
+    assert_eq!(blended, 0, "a shadow between pixels has whole edges");
+    assert!(
+        drawn[side * 56 + 54] == [200, 0, 0, 255],
+        "precondition: the shadow is drawn"
+    );
+}
+
+/// A circle between two pixels keeps one centre with what surrounds it: the
+/// ring of its unblurred shadow, by the spread, and its border of uneven
+/// widths. Each edge covers the pixels it crosses as the circle about that
+/// centre does, which no fit to the device grid moves (ADR-0425 §4).
+///
+/// Red-check: recorded as a box shadow, the ring's edge is fitted to the grid
+/// and stands half a pixel to one side; recorded as a `draw_drrect`, the
+/// border's does.
+#[test]
+fn a_circle_keeps_one_centre_with_its_ring() {
+    use flui_painting::BoxShape;
+    use flui_painting::styling::{Border, BorderSide, BorderStyle, BoxDecoration, BoxShadow};
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let (red, blue) = (Color::rgb(200, 0, 0), Color::rgb(0, 0, 200));
+    let rect = Rect::from_xywh(30.5, 37.5, 48.0, 48.0);
+    let side = |width| Some(BorderSide::new(red, width, BorderStyle::Solid));
+    let circle = |fill: BoxDecoration| fill.set_shape(BoxShape::Circle);
+    let shadow = BoxShadow::new(red, Offset::ZERO, 0.0, 4.0);
+    let ringed = circle(BoxDecoration::with_color(blue)).set_box_shadow(Some(vec![shadow]));
+    let bordered = circle(BoxDecoration::new()).set_border(Some(Border {
+        left: side(3.0),
+        top: side(5.0),
+        right: side(8.0),
+        bottom: side(4.0),
+    }));
+    // The green channel is dark under either colour. An instance's edge is a ramp one pixel
+    // wide, a path's four samples a pixel.
+    for (what, decoration, radius, tolerance) in [
+        ("the shadow's ring", ringed, 28.0, 26.0),
+        ("the uneven border", bordered, 24.0, 96.0),
+    ] {
+        let mut canvas = white_canvas();
+        decorate(&mut canvas, rect, &decoration);
+        let green: Vec<u8> = rgba(&renderer, canvas)
+            .iter()
+            .map(|pixel| pixel[1])
+            .collect();
+        let far = departures(&green, tolerance, |x, y| {
+            let from_centre = (x as f64 + 0.5 - 54.5).hypot(y as f64 + 0.5 - 61.5);
+            let covered = (radius - from_centre + 0.5).clamp(0.0, 1.0);
+            (from_centre > radius - 2.0).then_some(255.0 * (1.0 - covered))
+        });
+        assert!(
+            far.is_empty(),
+            "{what}: {} pixels differ, first (x, y, drawn, expected): {:?}",
+            far.len(),
+            &far[..far.len().min(4)]
         );
     }
 }

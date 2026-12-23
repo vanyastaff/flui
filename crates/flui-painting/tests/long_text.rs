@@ -817,9 +817,9 @@ pub(crate) fn a_block_is_laid_out_into_the_buffers_of_one_that_went() {
 }
 
 /// Lines centred in a box as wide as the widest of them are placed again when an
-/// edit changes how wide that is, each block once. When it does not, only the
-/// block it touched is placed.
-pub(crate) fn a_new_widest_line_places_every_block_once() {
+/// edit changes how wide that is: every block stands where one paragraph has it, and
+/// Parley finds the lines of the block the edit touched alone.
+pub(crate) fn a_new_widest_line_breaks_the_touched_block_alone() {
     let widest = "the widest line of all, and by far";
     let mut lines = vec!["short"; 160];
     lines[70] = widest;
@@ -831,10 +831,10 @@ pub(crate) fn a_new_widest_line_places_every_block_once() {
     };
     let fonts = FontCollection::new();
     let at = text.find(widest).expect("the widest line");
-    for (name, range, with, placed) in [
-        ("a letter in a short line", 3..3, "x", 1),
-        ("a letter in the widest", at..at, "x", 10),
-        ("the widest gone", at..at + widest.len(), "", 10),
+    for (name, range, with) in [
+        ("a letter in a short line", 3..3, "x"),
+        ("a letter in the widest", at..at, "x"),
+        ("the widest gone", at..at + widest.len(), ""),
     ] {
         let mut context = TextContext::new(&fonts);
         let mut blocks = in_blocks(&text, &setting);
@@ -845,7 +845,7 @@ pub(crate) fn a_new_widest_line_places_every_block_once() {
         let _ = blocks.set_text(&edited);
         let before = text_context_rebreaks(&context);
         lay_out(&mut blocks, &mut context, setting.widths);
-        assert_eq!(text_context_rebreaks(&context) - before, placed, "{name}");
+        assert_eq!(text_context_rebreaks(&context) - before, 1, "{name}");
         let one = as_one(&edited, &setting, &mut context);
         differs(&blocks, &one).unwrap_or_else(|difference| panic!("{name}: {difference}"));
     }

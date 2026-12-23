@@ -29,6 +29,7 @@ use flui_protocol::error::ErrorCode;
 use super::LANE;
 use crate::error::{Error, Result};
 use crate::lane::tool::{self, end};
+use crate::launch::tree::{self, NotStarted, Tree};
 
 /// The most bytes one record of a stream may hold.
 pub const MAX_RECORD: usize = 4096;
@@ -213,7 +214,7 @@ pub enum RunFailure {
     NotStarted(Error),
     /// `adb` started and its answer was lost, so the device may have done the command: past the
     /// deadline ([`Error::Timeout`] with a `may_have_run` effect), past the bound on its output,
-    /// its output left open or its pipes failing.
+    /// its output left open, its pipes failing, or nothing left that would have ended it.
     Unanswered(Error),
 }
 
@@ -253,7 +254,8 @@ pub trait Adb: Send {
     ///
     /// # Errors
     ///
-    /// [`Error::Lane`] when `adb` cannot be started.
+    /// [`Error::Lane`] when `adb` cannot be started, [`Error::Io`] when nothing would end it with the
+    /// driver.
     fn open(&mut self, command: &AdbCommand, framing: Framing) -> Result<Box<dyn AdbStream>>;
 }
 
@@ -420,7 +422,9 @@ impl Adb for HostAdb {
         let finished = tool::run(self.command(command), limit, timeout, "adb").map_err(
             |failure| match failure {
                 tool::Failure::Start(error) => RunFailure::NotStarted(self.started(&error)),
-                tool::Failure::Io(error) => RunFailure::Unanswered(Error::Io(error)),
+                tool::Failure::Kept(error) | tool::Failure::Io(error) => {
+                    RunFailure::Unanswered(Error::Io(error))
+                }
                 tool::Failure::Timeout => RunFailure::Unanswered(timed_out(command, timeout)),
                 tool::Failure::OverLimit => RunFailure::Unanswered(over_limit(command, limit)),
                 tool::Failure::OutputLeftOpen => RunFailure::Unanswered(lane_error(format!(
@@ -441,24 +445,30 @@ impl Adb for HostAdb {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let mut child = process.spawn().map_err(|error| self.started(&error))?;
+        let (mut child, tree) = tree::spawn(&mut process).map_err(|why| match why {
+            NotStarted::Program(error) => self.started(&error),
+            NotStarted::Kept(error) => Error::Io(error),
+        })?;
         let stdout = child
             .stdout
             .take()
             .expect("BUG: the stream's output was piped");
-        let stdin = child.stdin.take();
         let (records, inbox) = mpsc::sync_channel(RECORD_ROOM);
-        let what = command.to_string();
-        let reader = thread::Builder::new()
-            .name("flui-driver-adb-stream".into())
-            .spawn(move || read_records(stdout, framing, &records, &what))?;
-        Ok(Box::new(HostStream {
+        let mut stream = HostStream {
+            stdin: child.stdin.take(),
             child,
-            stdin,
+            tree: Some(tree),
             inbox,
-            reader: Some(reader),
+            reader: None,
             ended: None,
-        }))
+        };
+        let what = command.to_string();
+        stream.reader = Some(
+            thread::Builder::new()
+                .name("flui-driver-adb-stream".into())
+                .spawn(move || read_records(stdout, framing, &records, &what))?,
+        );
+        Ok(Box::new(stream))
     }
 }
 
@@ -583,9 +593,11 @@ impl Splitter {
     }
 }
 
-/// A stream of the host's `adb`.
+/// A stream of the host's `adb`, which ends with it and with the driver's process.
 struct HostStream {
     child: Child,
+    /// `None` once it was ended.
+    tree: Option<Tree>,
     stdin: Option<ChildStdin>,
     inbox: Receiver<Incoming>,
     reader: Option<JoinHandle<()>>,
@@ -632,6 +644,7 @@ impl AdbStream for HostStream {
 impl Drop for HostStream {
     fn drop(&mut self) {
         drop(self.stdin.take());
+        drop(self.tree.take());
         end(&mut self.child);
         // The reader ends at the closed pipe, or at the dropped inbox once it sends. It is not
         // joined: a pipe a child of `adb` kept open would hold the drop.

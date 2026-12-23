@@ -1,8 +1,9 @@
-//! Path, vertices, line, and shadow record methods: draw_path, draw_vertices, line, draw_shadow.
+//! Path, vertices, line, and shadow record methods: draw_path, draw_vertices, line, draw_shadow,
+//! draw_box_shadow.
 
 use crate::shaders::keys::PipelineKey;
 use flui_foundation::geometry::{Offset, Point, Rect};
-use flui_painting::{paint::BlendMode, paint::Paint, paint::PaintStyle};
+use flui_painting::{BoxShadowSide, paint::BlendMode, paint::Paint, paint::PaintStyle};
 use flui_painting::{paint::Path, styling::Color};
 
 use super::{
@@ -214,7 +215,7 @@ impl DrawBatcher {
             if rrect.rect.width() == 0.0 || rrect.rect.height() == 0.0 {
                 return;
             }
-            if Self::try_draw_analytic_box_shadow(
+            if Self::try_draw_analytic_elevation(
                 target.segment,
                 state,
                 &rrect,
@@ -330,7 +331,7 @@ impl DrawBatcher {
     /// Emit an outer box/oval/superellipse drop shadow through `shadow.wgsl` under any
     /// invertible 2D affine CTM (`inv_linear`), preserving all four independent elliptical
     /// corner radii and `n = 4` superellipse silhouettes.
-    fn try_draw_analytic_box_shadow(
+    fn try_draw_analytic_elevation(
         segment: &mut DrawSegment,
         state: &GpuStateStack,
         rrect: &flui_foundation::geometry::RRect,
@@ -630,19 +631,38 @@ impl DrawBatcher {
         })
     }
 
-    /// Record an analytical single-pass inner shadow clipped to `silhouette` (`shadow.wgsl`).
-    pub(crate) fn draw_inset_shadow(
-        segment: &mut DrawSegment,
+    /// Record the shadow of a box (`DrawOp::BoxShadow`): one analytic instance of `shadow.wgsl`,
+    /// at `offset`, in `color` as authored, under any invertible 2D affine map. Outside, the
+    /// blurred silhouette; inside, what the blurred hole leaves of the silhouette it is cut to.
+    ///
+    /// An outer shadow with no blur is a fill of its silhouette, and is recorded as one, so its
+    /// edges land on the device grid as a rectangle's or a rounded rectangle's do (ADR-0425 §4).
+    /// A circle is not fitted, so `flui-painting` records its sharp shadow as a circle, not here.
+    pub(crate) fn draw_box_shadow(
+        &mut self,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
-        silhouette: flui_foundation::geometry::RRect,
+        (silhouette, side): (flui_foundation::geometry::RRect, BoxShadowSide),
         offset: Offset<f64>,
         sigma: flui_painting::BlurSigma,
-        spread: f64,
         color: Color,
     ) {
-        if segment.recording_result().is_err() || color.opacity() <= 0.0 {
+        if target.segment.recording_result().is_err() || color.opacity() <= 0.0 {
             return;
         }
+        if side == BoxShadowSide::Outer && sigma == flui_painting::BlurSigma::ZERO {
+            self.draw_rrect(
+                target,
+                state,
+                silhouette.translate_offset(offset),
+                &Paint::fill(color),
+            );
+            return;
+        }
+        let spread = match side {
+            BoxShadowSide::Outer => 0.0,
+            BoxShadowSide::Inset { spread } => spread,
+        };
         if ![offset.dx, offset.dy, spread]
             .into_iter()
             .all(f64::is_finite)
@@ -676,26 +696,44 @@ impl DrawBatcher {
         if !(sigma_dev.is_finite() && dev_offset.is_finite() && spread_f32.is_finite()) {
             return;
         }
-        if sigma_dev <= 1e-5
-            && dev_offset_x.abs() <= 1e-6
-            && dev_offset_y.abs() <= 1e-6
-            && spread <= 0.0
-        {
-            return;
-        }
 
-        // Inset shadows clip strictly inside `fitted.rect`, so `device_expand = 0.0`
-        // and `dev_offset = (0, 0)` size the quad tightly around the outer silhouette.
-        let Some(frame) = Self::shadow_affine_frame(&matrix, fitted.rect, 0.0, (0.0, 0.0)) else {
+        let (flags, inner_size, frame) = match side {
+            BoxShadowSide::Outer => (
+                0,
+                [0.0, 0.0],
+                Self::shadow_affine_frame(
+                    &matrix,
+                    fitted.rect,
+                    f64::from(sigma_dev) * 3.0,
+                    (dev_offset_x, dev_offset_y),
+                ),
+            ),
+            BoxShadowSide::Inset { .. } => {
+                if sigma_dev <= 1e-5
+                    && dev_offset_x.abs() <= 1e-6
+                    && dev_offset_y.abs() <= 1e-6
+                    && spread <= 0.0
+                {
+                    return;
+                }
+                let inner_w = (fitted.rect.width() - 2.0 * spread).max(0.0) as f32;
+                let inner_h = (fitted.rect.height() - 2.0 * spread).max(0.0) as f32;
+                if !(inner_w.is_finite() && inner_h.is_finite()) {
+                    return;
+                }
+                (
+                    crate::record::effects::shadow::SHADOW_FLAG_INSET,
+                    [inner_w, inner_h],
+                    // An inset shadow is cut to `fitted.rect`, so neither its blur nor its
+                    // offset widens the quad.
+                    Self::shadow_affine_frame(&matrix, fitted.rect, 0.0, (0.0, 0.0)),
+                )
+            }
+        };
+        let Some(frame) = frame else {
             return;
         };
         let (outer_radii_x, outer_radii_y) = Self::clean_shadow_radii(&fitted);
-        let inner_w = (fitted.rect.width() - 2.0 * spread).max(0.0) as f32;
-        let inner_h = (fitted.rect.height() - 2.0 * spread).max(0.0) as f32;
-        if !(inner_w.is_finite() && inner_h.is_finite()) {
-            return;
-        }
-
         let params = crate::record::effects::ShadowParams::new(dev_offset, sigma_dev, color);
         let instance = crate::record::instancing::ShadowInstance::with_affine(
             frame.bounds,
@@ -704,11 +742,12 @@ impl DrawBatcher {
             frame.inv_linear,
             outer_radii_x,
             outer_radii_y,
-            [inner_w, inner_h],
+            inner_size,
             spread_f32,
-            crate::record::effects::shadow::SHADOW_FLAG_INSET,
+            flags,
             &params,
         );
+        let segment = &mut *target.segment;
         let _ = segment
             .shadow_batch
             .add_budgeted(&mut segment.budget, instance);

@@ -17,12 +17,12 @@ pub(super) const RETIRING: usize = 2;
 /// The most emptied contents an owner keeps for the next repaint's boundaries
 /// and composited-layer updates: a repaint of a few hundred boundaries writes
 /// into none it allocates. Each holds at most `KEPT_STREAM_ROOM` stream and
-/// `KEPT_LAYER_ROOM` layer elements of room (`content.rs`), so the pool's
-/// room is bounded by this times their sum.
+/// `KEPT_LAYER_ROOM` layer elements and `KEPT_BLOCK_ROOM` blocks of room
+/// (`content.rs`), so the pool's room is bounded by this times their sum.
 pub(super) const SPARE_CONTENTS: usize = 512;
 
 /// How many of the newest spare contents that kept only layer room a
-/// composited-layer update reads for one with room for its layers: the cost of
+/// composited-layer update reads for the tightest that fits: the cost of
 /// finding one stays flat however many the owner holds.
 pub(super) const LAYER_SPARES_READ: usize = 16;
 

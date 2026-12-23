@@ -1,7 +1,7 @@
 ### Added
 
 - `flui_native::http::UrlSessionClient` (macOS, iOS): an `HttpClient` over an ephemeral
-  `NSURLSession`. Each request runs on a thread of its own; its task is suspended while 256 KiB of
+  `NSURLSession`. Each request runs on a thread of the client; its task is suspended while 256 KiB of
   its body wait unread, and dropping a request or its body, or its deadline, cancels the task.
 
 ### Changed

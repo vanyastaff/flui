@@ -24,41 +24,10 @@ pub(crate) enum PlaneMap {
 impl PlaneMap {
     /// The map `matrix` (column-major, `m[col * 4 + row]`) makes of the plane.
     pub(crate) fn of(matrix: &Matrix4) -> Self {
-        let m = &matrix.m;
         if !matrix.has_perspective_row() {
-            if m.iter().any(|value| !value.is_finite()) {
-                return Self::Affine(*matrix);
-            }
-            let planar = [m[2], m[6], m[8], m[9], m[11], m[14]]
-                .iter()
-                .all(|&value| value == 0.0)
-                && m[10] == 1.0
-                && m[15] == 1.0;
-            if planar {
-                return Self::Affine(*matrix);
-            }
-            let w = m[15];
-            return Self::Affine(Matrix4 {
-                m: [
-                    m[0] / w,
-                    m[1] / w,
-                    0.0,
-                    0.0,
-                    m[4] / w,
-                    m[5] / w,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    1.0,
-                    0.0,
-                    m[12] / w,
-                    m[13] / w,
-                    0.0,
-                    1.0,
-                ],
-            });
+            return Self::Affine(matrix.flattened());
         }
+        let m = &matrix.m;
         Self::Projective(glam::DMat3::from_cols(
             glam::DVec3::new(m[0], m[1], m[3]),
             glam::DVec3::new(m[4], m[5], m[7]),

@@ -353,6 +353,27 @@ pub(crate) fn crlf_is_one_break_for_carets() {
     assert_eq!(tops.len(), 2, "a box on each line: {tops:?}");
 }
 
+/// A vertical tab and a form feed end no line, though one may end after either: text
+/// that ends with one ends its line there, and so does its last kept line.
+pub(crate) fn a_vertical_tab_and_a_form_feed_are_text_of_their_line() {
+    for text in ["ab\u{b}", "ab\u{c}"] {
+        let painter = ltr(text);
+        let lines = painter.line_metrics();
+        assert_eq!(lines.len(), 1, "{text:?}");
+        assert_eq!(
+            (lines[0].end_index, lines[0].end_including_newline),
+            (3, 3),
+            "{text:?}"
+        );
+        let kept = laid_out(
+            self::painter(&format!("{text}cd ef"), TextDirection::Ltr).with_max_lines(Some(1)),
+            caret(&painter, 3).dx + 1.0,
+        );
+        let kept = &kept.line_metrics()[0];
+        assert_eq!((kept.start_index, kept.end_index), (0, 3), "{text:?} kept");
+    }
+}
+
 /// A selection on the second line of `"ab\ncd"` is one box on that line.
 pub(crate) fn multi_line_selection_boxes_follow_their_line() {
     let painter = ltr("ab\ncd");

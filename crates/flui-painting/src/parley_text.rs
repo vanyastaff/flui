@@ -16,17 +16,20 @@
 //!   keeps by their whole spec, shared with the next layout of the same one.
 //! - `caret` — the caret, selection, hit-test, line and word queries on a
 //!   [`ParagraphLayout`], in the painted box's coordinates.
+//! - `line_ends`: the lines of shaped text at a width, found by addition
+//!   (ADR-0491).
 //! - `stable_widths`: breaking shaped text into lines again, with the range of
 //!   widths that breaks the same ones.
 
 mod caret;
+mod line_ends;
 mod shape;
 mod shape_cache;
 mod stable_widths;
 
 #[cfg(test)]
 pub(crate) use shape::holds_exactly;
-pub(crate) use shape::{DecoratedStretch, LinePlacement, SpanBrush, span_paint_color};
+pub(crate) use shape::{DecoratedStretch, LinePlacement, Moved, SpanBrush, span_paint_color};
 pub use shape::{ParagraphLayout, ParagraphSpec};
 pub(crate) use shape_cache::ShapeCache;
 #[cfg(any(test, feature = "testing"))]
