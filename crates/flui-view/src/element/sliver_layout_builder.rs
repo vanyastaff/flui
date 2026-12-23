@@ -226,6 +226,10 @@ impl View for SliverLayoutBuilder {
     fn should_skip_rebuild(&self, previous: &Self) -> bool {
         self.builder.same(&previous.builder)
     }
+
+    fn uncompared(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// The sliver a panicking builder's error view is mounted in: the error view

@@ -48,7 +48,7 @@ pub(super) fn install_device_diagnostics(
             domain.mark_lost();
         }
         contain_os_entry("wgpu device lost", || {
-            tracing::error!(?reason, %message, "wgpu device lost: the GPU context is gone");
+            tracing::error!(reason.public = ?reason, detail.public = %message, "wgpu device lost: the GPU context is gone");
         });
         // A context already retired has no owner waiting on this loss.
         if let (Some(_), Some(wake)) = (&domain, &loss_wake) {
@@ -270,8 +270,7 @@ impl GpuContext {
         if let Some(report) = self.device_report() {
             tracing::info!(
                 target: "flui.gpu",
-                event = "gpu_device_installed",
-                %report,
+                { event.public = "gpu_device_installed", report.public = %report },
                 "GPU device installed"
             );
         }

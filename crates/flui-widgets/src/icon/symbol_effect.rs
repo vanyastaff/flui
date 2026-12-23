@@ -33,7 +33,7 @@ use flui_view::environment::VsyncScope;
 const LONGEST_RUN: Duration = Duration::from_hours(24);
 
 /// How fast an effect plays: a finite, positive multiplier.
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, ViewValue)]
 pub struct Speed(f64);
 
 impl Speed {
@@ -67,7 +67,7 @@ impl Default for Speed {
 }
 
 /// Which motion an effect plays.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ViewValue)]
 enum Motion {
     Bounce,
     Wiggle,
@@ -80,7 +80,7 @@ enum Motion {
 }
 
 /// What plays the motion.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ViewValue)]
 enum Trigger {
     /// Once each time the value changes.
     Change(u64),
@@ -126,7 +126,7 @@ impl Trigger {
 /// let _ = Icon::new(heart.clone()).symbol_effect(SymbolEffect::bounce().on_change(3));
 /// let _ = Icon::new(heart).symbol_effect(SymbolEffect::pulse().active(true));
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, ViewValue)]
 #[non_exhaustive]
 pub struct SymbolEffect {
     motion: Motion,

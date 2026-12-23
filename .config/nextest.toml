@@ -117,6 +117,12 @@ setup = 'build-hot-reload-fixture'
 filter = 'binary_id(flui::facade_it) & test(=facade_consumer::acceptance_app_runs_through_the_facade)'
 slow-timeout = { period = "600s", terminate-after = 3 }
 
+# The live device scenarios build their application for the device from cold, as the counter's
+# does (below), and then wait on the device's system.
+[[profile.default.overrides]]
+filter = 'binary_id(flui-cli::cli_it) & test(/^cli_live_device::/)'
+slow-timeout = { period = "600s", terminate-after = 6 }
+
 # The live counter scenarios build a generated app for a device and launch
 # it there (`FLUI_CLI_LIVE_DEVICE`, set only by the nightly platform
 # workflow): a cold Android build of the app, its APK and an emulator boot run
@@ -124,7 +130,7 @@ slow-timeout = { period = "600s", terminate-after = 3 }
 # dylib of their own on the desktop before their app starts. Without the
 # variable each returns at once.
 [[profile.default.overrides]]
-filter = 'binary_id(flui-cli::cli_it) & (test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll))'
+filter = 'binary_id(flui-cli::cli_it) & (test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll) | test(=cli_live_talkback::the_counter_is_used_by_ear_through_talkback))'
 slow-timeout = { period = "600s", terminate-after = 6 }
 
 # The store package scenarios each build a counter's release from cold, the app bundle's for two
@@ -212,10 +218,10 @@ slow-timeout = { period = "300s", terminate-after = 3 }
 priority = 100
 test-group = 'orca'
 
-# The real NVDA on the desktop that takes the user's input (`nvda::`), where the scenario app is
+# The real NVDA and Microsoft IME on the desktop that takes the user's input, where the scenario app is
 # built first and drawn by WARP.
 [[profile.default.overrides]]
-filter = 'binary_id(flui-driver::driver_it) & test(/^nvda::/)'
+filter = 'binary_id(flui-driver::driver_it) & test(/^(nvda|microsoft_ime)::/)'
 slow-timeout = { period = "300s", terminate-after = 3 }
 
 # GPU readback tests, each of which builds its own `wgpu::Device`, run one at

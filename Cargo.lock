@@ -2363,6 +2363,7 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "objc2-ui-kit 0.2.2",
  "objc2-ui-kit 0.3.2",
+ "png",
  "proptest",
  "raw-window-handle",
  "roxmltree 0.21.2",
@@ -2748,6 +2749,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trybuild",
+ "web-time",
 ]
 
 [[package]]

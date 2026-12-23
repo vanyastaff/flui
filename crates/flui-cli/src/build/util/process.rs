@@ -22,8 +22,10 @@
 //!   A dropped future kills the tool itself and leaves the processes it
 //!   started. A process group of the tool's own would let a dropped future
 //!   reach them, and would take the tool out of the foreground group Ctrl-C
-//!   reaches; no production path drops this future, so Ctrl-C is the
-//!   cancellation that matters there.
+//!   reaches, the cancellation that matters there. An iOS run asked to stop
+//!   is the one production path that drops this future: after Ctrl-C, or
+//!   `SIGTERM`, which reaches `flui` alone and leaves the processes the tool
+//!   started to finish.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;

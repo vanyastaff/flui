@@ -303,7 +303,10 @@ with `input` (`native` alone is `invalid_argument`):
   click thresholds, preferences, displays, a window's state) always in both.
 - **Joining.** `NativeLines` keeps each stream's header and its last 64 setup lines in both forms,
   so a recording started later begins each stream with them, after a `gap` counting the setup
-  lines the bound let go.
+  lines the bound let go, the oldest device rows first. Of the rows about one state (click
+  thresholds, preferences, displays, a window's state) it keeps the last of each kind, so none
+  counts against the bound twice however often it is sent; a read that failed replaces only one
+  that failed before it, and the last one observed stays.
 - **Bounds.** Native lines take at most 768 of a recording's 1024 places, so input always has
   room: a native line past that is counted against its stream, and the stream's next line that
   fits, or the recording's end, is preceded by a `gap` line naming them. `record.stop` counts the

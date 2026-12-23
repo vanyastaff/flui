@@ -71,9 +71,11 @@ by_partial_eq!(
     isize,
     f32,
     f64,
+    std::num::NonZeroU32,
     str,
     String,
     Duration,
+    flui_foundation::CreationSite,
     flui_foundation::geometry::Axis,
     flui_foundation::geometry::RRect,
     flui_painting::Alignment,
@@ -81,7 +83,9 @@ by_partial_eq!(
     flui_painting::AlignmentDirectional,
     flui_painting::BoxFit,
     flui_painting::BoxShape,
+    flui_painting::paint::FilterQuality,
     flui_painting::paint::Image,
+    flui_painting::paint::TextureId,
     flui_painting::styling::Color,
     flui_painting::styling::BorderStyle,
     flui_painting::styling::DecorationImage,
@@ -196,6 +200,15 @@ impl<T: ViewValue> ViewValue for Vec<T> {
     }
 }
 
+/// Compared item by item, as it is by its own `PartialEq`: a font's fallback families are a few
+/// names.
+impl<T: ViewValue> ViewValue for flui_painting::typography::SharedSlice<T> {
+    #[inline]
+    fn same(&self, other: &Self) -> bool {
+        self.as_slice().same(other.as_slice())
+    }
+}
+
 impl<T: ViewValue> ViewValue for Option<T> {
     #[inline]
     fn same(&self, other: &Self) -> bool {
@@ -242,6 +255,11 @@ where
     }
 }
 
+/// Whether this build of the program says what keeps a view from being compared
+/// ([`View::uncompared`](crate::View::uncompared)): the builds that keep creation sites do, and no
+/// other pays for the names.
+pub const NAMED: bool = flui_foundation::CreationSite::KEPT;
+
 /// The offered view and the held one.
 #[derive(Debug)]
 pub struct Pair<'a, V>(pub &'a V, pub &'a V);
@@ -250,6 +268,9 @@ pub struct Pair<'a, V>(pub &'a V, pub &'a V);
 pub trait ByPartialEq {
     /// `Some` with whether the two views are equal.
     fn whole(&self) -> Option<bool>;
+
+    /// Whether [`Self::whole`] compares, whatever the two views hold.
+    fn compares(&self) -> bool;
 }
 
 impl<V: PartialEq> ByPartialEq for Pair<'_, V> {
@@ -257,18 +278,31 @@ impl<V: PartialEq> ByPartialEq for Pair<'_, V> {
     fn whole(&self) -> Option<bool> {
         Some(self.0 == self.1)
     }
+
+    #[inline]
+    fn compares(&self) -> bool {
+        true
+    }
 }
 
 /// A view type without `PartialEq`: its fields decide.
 pub trait Uncompared {
     /// `None`: the type states no comparison of its own.
     fn whole(&self) -> Option<bool>;
+
+    /// Whether [`Self::whole`] compares, whatever the two views hold.
+    fn compares(&self) -> bool;
 }
 
 impl<V> Uncompared for &Pair<'_, V> {
     #[inline]
     fn whole(&self) -> Option<bool> {
         None
+    }
+
+    #[inline]
+    fn compares(&self) -> bool {
+        false
     }
 }
 
@@ -280,6 +314,9 @@ pub struct Field<'a, T: ?Sized>(pub &'a T, pub &'a T);
 pub trait ByViewValue {
     /// `Some` with whether the two values are the same.
     fn same(&self) -> Option<bool>;
+
+    /// Whether [`Self::same`] compares, whatever the two values are.
+    fn compares(&self) -> bool;
 }
 
 impl<T: ViewValue + ?Sized> ByViewValue for &Field<'_, T> {
@@ -287,18 +324,31 @@ impl<T: ViewValue + ?Sized> ByViewValue for &Field<'_, T> {
     fn same(&self) -> Option<bool> {
         Some(self.0.same(self.1))
     }
+
+    #[inline]
+    fn compares(&self) -> bool {
+        true
+    }
 }
 
 /// Any other field: nothing says two of its values build the same view.
 pub trait Opaque {
     /// `None`: the view rebuilds.
     fn same(&self) -> Option<bool>;
+
+    /// Whether [`Self::same`] compares, whatever the two values are.
+    fn compares(&self) -> bool;
 }
 
 impl<T: ?Sized> Opaque for Field<'_, T> {
     #[inline]
     fn same(&self) -> Option<bool> {
         None
+    }
+
+    #[inline]
+    fn compares(&self) -> bool {
+        false
     }
 }
 
