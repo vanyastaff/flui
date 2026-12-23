@@ -334,7 +334,7 @@ fn with_no_flag_the_core_methods_are_the_tools() {
                           "at": { "file": "src/lib.rs", "line": 46, "column": 26 } },
                         { "seq": 44, "kind": "write", "times": 2, "readers": 1,
                           "at": { "file": "src/lib.rs", "line": 47, "column": 19 } },
-                        { "seq": 45, "kind": "mark", "text": "text = \"a\nb\"",
+                        { "seq": 45, "kind": "mark", "text": "text = \"a\nb\u{1b}[2J\"",
                           "at": { "file": "src/lib.rs", "line": 48, "column": 9 } },
                         { "seq": 46, "kind": "key", "taken": true },
                         { "seq": 47, "kind": "build", "name": "notes::Home",
@@ -346,10 +346,10 @@ fn with_no_flag_the_core_methods_are_the_tools() {
              ran, up to entry 47:\n\
              - handler notes::Home::build at src/lib.rs:46:26\n\
              - write at src/lib.rs:47:19, 1 reader, 2 times\n\
-             - mark text = \"a\\nb\" at src/lib.rs:48:9\n\
+             - mark text = \"a\\nb\\u{1b}[2J\" at src/lib.rs:48:9\n\
              - key, taken\n\
              - build notes::Home at src/lib.rs:30:5\n\
-             (3 more entries: `app.trail` since 47)\n\
+             (3 more: `app.trail` since 47)\n\
              (no element appeared, went or changed)\n",
             ),
             (
@@ -367,7 +367,7 @@ fn with_no_flag_the_core_methods_are_the_tools() {
              ran, up to entry 50:\n\
              - key, not taken\n\
              (no handler of the app was seen to run, up to entry 50)\n\
-             (what ran is the framework's own, 2 entries: `app.trail` with `include_framework`)\n\
+             (the framework's own code ran: `app.trail` with `include_framework` has it)\n\
              (a `mark!` is no code in this build, without debug assertions)\n",
             ),
             (
@@ -398,7 +398,7 @@ fn with_no_flag_the_core_methods_are_the_tools() {
             ] }),
                 "ran, up to entry 60:\n\
              - handler flui_material::button::press (the framework's own)\n\
-             (9 earlier entries are gone)\n",
+             (9 earlier are gone)\n",
             ),
             "element_type_text",
             "wait_until",

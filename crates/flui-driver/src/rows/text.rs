@@ -109,13 +109,13 @@ fn act_trail(trail: &Trail, budget: usize) -> String {
     let mut text = ran(trail, budget);
     if trail.is_unhandled() {
         let last = last_number(trail);
-        let _ = writeln!(text, "(no handler of the app was seen to run, up to entry {last})");
+        let _ = writeln!(
+            text,
+            "(no handler of the app was seen to run, up to entry {last})"
+        );
         if trail.framework > 0 {
-            let framework = trail.framework;
-            let _ = writeln!(
-                text,
-                "(what ran is the framework's own, {framework} entries: `app.trail` with \
-                 `include_framework`)"
+            text.push_str(
+                "(the framework's own code ran: `app.trail` with `include_framework` has it)\n",
             );
         }
     }
@@ -129,7 +129,12 @@ fn ran(trail: &Trail, budget: usize) -> String {
     if !trail.entries.is_empty() {
         let last = last_number(trail);
         let _ = writeln!(lines.text, "ran, up to entry {last}:");
-        lines.all(trail.entries.iter().map(|entry| Line::from(entry_line(entry))));
+        lines.all(
+            trail
+                .entries
+                .iter()
+                .map(|entry| Line::from(entry_line(entry))),
+        );
     }
     lines.end()
 }
@@ -141,12 +146,21 @@ fn entry_line(entry: &TrailEntry) -> String {
         let _ = write!(line, " {}", name.trim_end_matches("::{{closure}}"));
     }
     if let Some(text) = &entry.text {
-        // On its own line whatever it says.
-        let text = text.replace('\n', "\\n").replace('\r', "\\r");
-        let _ = write!(line, " {text}");
+        // On its own line, and nothing to a terminal, whatever it says.
+        line.push(' ');
+        for char in text.chars() {
+            if char.is_control() {
+                let _ = write!(line, "{}", char.escape_default());
+            } else {
+                line.push(char);
+            }
+        }
     }
     if let Some(SourceLocation {
-        file, line: row, column, ..
+        file,
+        line: row,
+        column,
+        ..
     }) = &entry.at
     {
         let _ = write!(line, " at {file}:{row}:{column}");
@@ -183,11 +197,11 @@ fn untold(trail: &Trail) -> String {
     let last = last_number(trail);
     let mut text = String::new();
     if trail.dropped > 0 {
-        let _ = writeln!(text, "({} earlier entries are gone)", trail.dropped);
+        let _ = writeln!(text, "({} earlier are gone)", trail.dropped);
     }
     if trail.omitted > 0 {
         let omitted = trail.omitted;
-        let _ = writeln!(text, "({omitted} more entries: `app.trail` since {last})");
+        let _ = writeln!(text, "({omitted} more: `app.trail` since {last})");
     }
     if trail.gesture_waits {
         let _ = writeln!(
