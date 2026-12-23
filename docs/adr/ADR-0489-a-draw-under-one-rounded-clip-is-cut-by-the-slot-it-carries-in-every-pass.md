@@ -137,8 +137,8 @@ by a slot far from it: a circle of radius 1500 squeezed to 2 pixels is up to 100
 ends and covers 4% more than its area.
 
 Taking the area of a pixel in four quarters, each by its nearest side, is within 12 levels at every
-corner. It takes a full-screen gradient 1.36 times as long under a clip on an integrated GPU, and 1.46
-times as long under none, since the shader holds the code. One tangent without the sliver is 20 levels
+corner. It takes a full-screen gradient 1.5 times as long on an integrated GPU (Intel UHD 770), under
+a clip or under none, since the shader holds the code. One tangent without the sliver is 20 levels
 off at a radius of 1, and a linear ramp one pixel wide up to 11 off a side at 45 degrees.
 
 A path made as a rounded shape is read as one only where a mask could hold it too
