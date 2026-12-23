@@ -47,7 +47,9 @@ pub(super) fn storage_error(error: &io::Error) -> StorageError {
     }
     match error.kind() {
         ErrorKind::StorageFull | ErrorKind::QuotaExceeded => StorageError::Full,
-        ErrorKind::ResourceBusy => StorageError::Busy,
+        // `WouldBlock`: a value opened without waiting for a pipe is not waited for either while
+        // another process holds a lease or a mandatory lock on it.
+        ErrorKind::ResourceBusy | ErrorKind::WouldBlock => StorageError::Busy,
         kind => StorageError::Inaccessible { kind },
     }
 }
@@ -179,6 +181,12 @@ mod tests {
                 "busy resource",
                 storage,
                 ErrorKind::ResourceBusy.into(),
+                StorageError::Busy,
+            ),
+            (
+                "a leased file",
+                storage,
+                ErrorKind::WouldBlock.into(),
                 StorageError::Busy,
             ),
             (

@@ -1016,8 +1016,8 @@ path = "tests/main.rs"
 
 # Own target: installs a counting `#[global_allocator]`, which is process-wide.
 [[test]]
-name = "pointer_assembly_allocation"
-path = "tests/pointer_assembly_allocation.rs"
+name = "allocation"
+path = "tests/allocation/main.rs"
 
 # Deliberately its own process: these tests WRITE the process-wide
 # `FLUI_HEADLESS` env var (`unsafe env::set_var`/`remove_var`) to exercise

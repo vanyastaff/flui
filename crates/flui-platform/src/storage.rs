@@ -12,7 +12,7 @@
 //! machine and this running instance (a session).
 
 use std::future::Future;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{DefaultHasher, Hasher as _};
 use std::pin::Pin;
 
 use crate::Unsupported;
@@ -339,13 +339,13 @@ impl StoredVersion {
     pub const ABSENT: Self = Self(None);
 
     /// The version of a value holding `bytes`. A [`Storage`] reports this
-    /// for what it read or wrote.
+    /// for what it read or wrote. A value read a piece at a time gets the
+    /// same one from [`StoredVersionBuilder`].
     #[must_use]
     pub fn of_bytes(bytes: &[u8]) -> Self {
-        let mut hasher = DefaultHasher::new();
-        bytes.hash(&mut hasher);
-        let len = u64::try_from(bytes.len()).expect("BUG: a byte length fits in u64");
-        Self(Some((len, hasher.finish())))
+        let mut version = StoredVersionBuilder::default();
+        version.push(bytes);
+        version.finish()
     }
 
     /// The length in bytes of the value this version names; `None` for
@@ -362,6 +362,40 @@ impl StoredVersion {
     #[must_use]
     pub fn byte_len(&self) -> Option<u64> {
         self.0.map(|(len, _)| len)
+    }
+}
+
+/// The version of a value a [`Storage`] reads a piece at a time, so one of
+/// any length is versioned without being held whole: the pieces in order,
+/// however they are cut, give the version of all their bytes.
+///
+/// ```
+/// use flui_platform::{StoredVersion, StoredVersionBuilder};
+///
+/// let mut version = StoredVersionBuilder::default();
+/// version.push(b"no");
+/// version.push(b"tes");
+/// assert_eq!(version.finish(), StoredVersion::of_bytes(b"notes"));
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct StoredVersionBuilder {
+    len: u64,
+    /// Hashes the bytes as one stream wherever they are cut. `Hasher` leaves that to each hasher;
+    /// std's does so, as `a_value_read_in_pieces_has_the_version_of_its_bytes` holds.
+    hasher: DefaultHasher,
+}
+
+impl StoredVersionBuilder {
+    /// Take the next `piece` of the value.
+    pub fn push(&mut self, piece: &[u8]) {
+        self.len += u64::try_from(piece.len()).expect("BUG: a byte length fits in u64");
+        self.hasher.write(piece);
+    }
+
+    /// The version of every byte taken.
+    #[must_use]
+    pub fn finish(self) -> StoredVersion {
+        StoredVersion(Some((self.len, self.hasher.finish())))
     }
 }
 

@@ -650,7 +650,8 @@ public share. **The system information** is the system properties' release and A
   Android, which have no path to answer, is refused with `NotOnThisPlatform`. Access to a pick
   that outlasts the process is a grant (below).
 - The contents replace the chosen file whole or not at all: they go into a new file beside it,
-  synced, which takes its name, so a failed write leaves the chosen file as it was. A chosen link
+  synced, which takes its name, and the folder is synced after it (Unix), so a failed write leaves
+  the chosen file as it was and a finished one outlasts a power loss. A chosen link
   is written through: the new file is made beside the file the link leads to and takes that
   file's name, so the link stays a link. On Unix the new file is made with the mode of the file it
   replaces, before anything is written to it, so the contents are never readable by more users

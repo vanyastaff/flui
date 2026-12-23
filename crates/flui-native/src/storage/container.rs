@@ -253,7 +253,7 @@ pub(crate) fn migrate(from: &Path, to: &Path, lock: &Path) -> std::io::Result<Mi
                 .create_new(true)
                 .open(target)?;
             std::io::copy(&mut source, &mut copy)?;
-            copy.sync_all()
+            flui_foundation::durable::sync_file(&copy)
         },
         &mut |staging, root| std::fs::rename(staging, root),
     )
