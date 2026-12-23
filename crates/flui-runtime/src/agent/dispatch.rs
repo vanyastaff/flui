@@ -40,7 +40,7 @@ use flui_protocol::{
     error::HandleKind, error::Retry, events::Event, events::EventFilter, events::EventName,
     events::Subscription, events::SubscriptionNumber, method::METHODS, method::MethodRow,
     method::ServedBy, session::ClientRole, session::Empty, session::Holds, session::WindowHolds,
-    tree::WindowId, window::Windows,
+    tree::WindowId,
 };
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, QueuedCall, WindowLease, Withdrawal};
 use serde::Serialize;
@@ -301,9 +301,9 @@ pub(super) fn start(
             let trail = shared.registry.trail();
             Ok(trail.map_or_default(|trail| crate::ui_runtime::read_trail(&trail, asked)))
         })),
-        WindowList::NAME => Routed::done(serve::<WindowList>(params, |_| {
-            Ok(Windows::new(shared.registry.list()))
-        })),
+        WindowList::NAME => {
+            Routed::done(serve::<WindowList>(params, |_| Ok(shared.registry.list())))
+        }
         SessionHolds::NAME => match parse::<SessionHolds>(params) {
             Ok(Empty {}) => Routed {
                 work: Work::Holds(HoldsAsked::new(app, leases)),
@@ -693,7 +693,7 @@ fn window_gone(id: WindowId) -> ErrorObject {
 
 /// The app's only window, for a locator that names none.
 fn only_window(registry: &Registry) -> Result<AgentWindow, ErrorObject> {
-    match registry.list().as_slice() {
+    match registry.list().windows.as_slice() {
         [only] => window(registry, *only),
         [] => Err(
             ErrorObject::new(ErrorCode::NotFound, "the app has no window open")

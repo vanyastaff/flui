@@ -3142,7 +3142,7 @@ fn a_gesture_on_a_handle_never_given_is_unknown() {
     let (mut host, _agent, window, lease, _presses) = shown();
     let made_up = ElementRef::new(
         window.id(),
-        flui_protocol::tree::ElementId::from_u64(987_654_321).expect("an element id"),
+        flui_protocol::tree::ElementId::nth(987_654_321).expect("an element id"),
     );
     let mut tap = TapParams::new(Target::Element(made_up));
     tap.options = timeout(tap.options, 200);

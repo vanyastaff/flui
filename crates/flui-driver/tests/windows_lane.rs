@@ -1765,9 +1765,9 @@ fn an_absolute_move_lands_on_the_pixel_it_names() {
     assert_eq!(screen::normalized(0, 0, 0), None);
 }
 
-fn node(id: u64, role: Role, name: &str) -> Node {
+fn node(id: u32, role: Role, name: &str) -> Node {
     let mut node = Node::new(
-        ElementId::from_u64(id).expect("a nonzero handle"),
+        ElementId::nth(id).expect("a nonzero handle"),
         role,
         "native",
     );
@@ -1792,7 +1792,7 @@ fn the_projection_drops_what_one_backend_reports_and_names_the_differences() {
     os_like.automation_id = Some("like".into());
     os_like.class_name = Some("FluiWindow".into());
     let mut os_likes = likes;
-    os_likes.id = ElementId::from_u64(14).expect("a nonzero handle");
+    os_likes.id = ElementId::nth(14).expect("a nonzero handle");
     // The native host publishes the announcer's live regions, which a read reports as
     // announcements, not nodes.
     let mut announcer = node(15, Role::Label, "");

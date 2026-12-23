@@ -7,9 +7,11 @@
 //! read it.
 
 use std::fmt;
+use std::num::NonZeroU64;
 use std::str::FromStr;
 
 mod element_line;
+mod handle;
 mod outline;
 
 pub use element_line::{TextLimit, element_line, line_of_run};
@@ -39,63 +41,17 @@ impl fmt::Display for ParseHandleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "`{}` is not a handle of this kind; expected `{}` and a number from 1, such as `{}12`",
-            self.text, self.prefix, self.prefix
+            "`{}` is not a handle of this kind as the app writes one, such as `{}12`",
+            self.text, self.prefix
         )
     }
 }
 
 impl std::error::Error for ParseHandleError {}
 
-macro_rules! handle {
-    ($(#[$meta:meta])* $name:ident, $prefix:literal, $pattern:literal) => {
-        $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub struct $name(std::num::NonZeroU64);
-
-        impl $name {
-            /// The handle numbered `n`.
-            #[must_use]
-            pub const fn new(n: std::num::NonZeroU64) -> Self {
-                Self(n)
-            }
-
-            /// The handle numbered `n`, or `None` for zero, which no handle is.
-            #[must_use]
-            pub const fn from_u64(n: u64) -> Option<Self> {
-                match std::num::NonZeroU64::new(n) {
-                    Some(n) => Some(Self(n)),
-                    None => None,
-                }
-            }
-
-            /// The handle's number.
-            #[must_use]
-            pub const fn get(self) -> u64 {
-                self.0.get()
-            }
-        }
-
-        impl std::fmt::Display for $name {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                write!(f, concat!($prefix, "{}"), self.0)
-            }
-        }
-
-        impl std::str::FromStr for $name {
-            type Err = $crate::tree::ParseHandleError;
-
-            /// Only the spelling [`Display`](std::fmt::Display) writes: the
-            /// prefix, then a decimal number from 1 with no sign and no
-            /// leading zero.
-            fn from_str(text: &str) -> Result<Self, Self::Err> {
-                text.strip_prefix($prefix)
-                    .and_then($crate::version::canonical_decimal::<u64>)
-                    .and_then(Self::from_u64)
-                    .ok_or_else(|| $crate::tree::ParseHandleError::new(text, $prefix))
-            }
-        }
-
+/// How a handle is written on the wire: its `Display` and `FromStr`, as text.
+macro_rules! handle_text {
+    ($name:ident, $pattern:expr) => {
         #[cfg(feature = "serde")]
         impl serde::Serialize for $name {
             fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -127,22 +83,82 @@ macro_rules! handle {
     };
 }
 
-pub(crate) use handle;
+pub(crate) use handle_text;
 
-handle! {
-    /// An element's handle, `e12` on the wire.
-    ///
-    /// A handle names one element for as long as the backend can see it and is
-    /// never re-bound to another: an action on an element that has gone
-    /// answers `gone`. The desktop server numbers handles per session; the
-    /// in-process backend uses the element's generational accessibility id,
-    /// which is never reused.
-    ElementId, "e", "^e[1-9][0-9]*$"
+/// A handle that names a place and which of the things that stood in it is meant.
+macro_rules! place_handle {
+    ($(#[$meta:meta])* $name:ident, $prefix:literal, regions: $regions:literal, $pattern:literal) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(NonZeroU64);
+
+        impl $name {
+            /// The `n`th handle of a backend that counts from 1 and reuses no number, or `None` for
+            /// zero.
+            #[must_use]
+            pub const fn nth(n: u32) -> Option<Self> {
+                match handle::nth(n) {
+                    Some(packed) => Some(Self(packed)),
+                    None => None,
+                }
+            }
+
+            /// The handle whose [`as_u64`](Self::as_u64) is `packed`, or `None` where no handle has
+            /// that number: one whose generation is zero.
+            #[must_use]
+            pub const fn from_u64(packed: u64) -> Option<Self> {
+                match handle::admitted(packed, $regions) {
+                    Some(packed) => Some(Self(packed)),
+                    None => None,
+                }
+            }
+
+            /// The handle as one number, `(generation << 32) | slot`: the form of the generational id
+            /// a FLUI app keeps the thing under.
+            #[must_use]
+            pub const fn as_u64(self) -> u64 {
+                self.0.get()
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                handle::write(f, $prefix, self.0)
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = ParseHandleError;
+
+            /// Only the spelling [`Display`](fmt::Display) writes.
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                text.strip_prefix($prefix)
+                    .and_then(|place| handle::read(place, $regions))
+                    .map(Self)
+                    .ok_or_else(|| ParseHandleError::new(text, $prefix))
+            }
+        }
+
+        handle_text!($name, $pattern);
+    };
 }
 
-handle! {
-    /// A window's handle, `w3` on the wire.
-    WindowId, "w", "^w[1-9][0-9]*$"
+place_handle! {
+    /// An element's handle, `e12` on the wire.
+    ///
+    /// A handle names one element for as long as the backend can see it and is never re-bound to
+    /// another: an action on an element that has gone answers `gone`. `12` is the element's place in
+    /// the app's tree, counted from 1. The app gives a place that was left to a later element, whose
+    /// handle then says which one it is: `e12.3` is the third in its place, and `e12` the first. A
+    /// region a render object marks inside itself, such as a link in a text, has places of its own,
+    /// `e12r`. The desktop server counts the elements of a session and reuses no number.
+    ElementId, "e", regions: true, "^e[1-9][0-9]*r?(\\.[1-9][0-9]*)?$"
+}
+
+place_handle! {
+    /// A window's handle, `w3` on the wire, and `w3.2` for the second window in the place of a closed
+    /// one.
+    WindowId, "w", regions: false, "^w[1-9][0-9]*(\\.[1-9][0-9]*)?$"
 }
 
 /// A resolved element across windows, `w3/e12` on the wire (ADR-0238 §4).
@@ -210,7 +226,7 @@ impl schemars::JsonSchema for ElementRef {
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
             "type": "string",
-            "pattern": "^w[1-9][0-9]*/e[1-9][0-9]*$"
+            "pattern": "^w[1-9][0-9]*(\\.[1-9][0-9]*)?/e[1-9][0-9]*r?(\\.[1-9][0-9]*)?$"
         })
     }
 }
@@ -721,7 +737,7 @@ const SELECTION_ROLES: [Role; 5] = [
 /// ```
 /// use flui_protocol::{tree::ElementId, tree::Node, tree::normalized_outline, wire::Role};
 ///
-/// let id = |n| ElementId::from_u64(n).expect("the handle is nonzero");
+/// let id = |n| ElementId::nth(n).expect("the handle is nonzero");
 /// let mut window = Node::new(id(1), Role::Window, "Window");
 /// let mut button = Node::new(id(7), Role::Button, "Button");
 /// button.name = Some("Increment".to_owned());
@@ -792,36 +808,16 @@ fn count(roots: &[Node]) -> usize {
 mod tests {
     use super::*;
 
-    fn e(n: u64) -> ElementId {
-        ElementId::from_u64(n).expect("test handles are non-zero")
-    }
-
-    #[test]
-    fn handles_display_with_their_prefix_and_parse_only_that_spelling() {
-        assert_eq!(e(12).to_string(), "e12");
-        assert_eq!("e12".parse(), Ok(e(12)));
-        assert_eq!(
-            "w3".parse::<WindowId>().map(WindowId::get),
-            Ok(3),
-            "a window handle is `w`"
-        );
-        for refused in [
-            "", "e", "e0", "e012", "e+1", "E1", "12", "w12", " e1", "e1 ", "e-1",
-        ] {
-            assert!(
-                refused.parse::<ElementId>().is_err(),
-                "`{refused}` must not parse as an element handle"
-            );
-        }
-        assert!("e3".parse::<WindowId>().is_err());
+    fn e(n: u32) -> ElementId {
+        ElementId::nth(n).expect("test handles are non-zero")
     }
 
     #[cfg(feature = "serde")]
     #[test]
     fn element_ids_serialize_as_e_handles_and_refuse_other_spellings() {
         assert_eq!(
-            serde_json::to_value(e(4_294_967_303)).ok(),
-            Some(serde_json::json!("e4294967303"))
+            serde_json::to_value(e(7)).ok(),
+            Some(serde_json::json!("e7"))
         );
         assert_eq!(
             serde_json::from_value::<ElementId>(serde_json::json!("e7")).ok(),
@@ -996,7 +992,7 @@ mod tests {
         custom.omitted_children = Some(2);
         let mut root = Node::new(e(1), Role::Window, "Window");
         root.name = Some("Counter".into());
-        root.window = Some(WindowId::from_u64(3).expect("non-zero"));
+        root.window = Some(WindowId::nth(3).expect("non-zero"));
         root.children = vec![button, custom];
 
         assert_eq!(

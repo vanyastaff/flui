@@ -55,14 +55,14 @@ fn placement() -> Placement {
     Placement::new(window, LogicalSize::new(540.0, 1200.0), 2.0)
 }
 
-fn id(number: u64) -> ElementId {
-    ElementId::from_u64(number).expect("test handles are non-zero")
+fn id(number: u32) -> ElementId {
+    ElementId::nth(number).expect("test handles are non-zero")
 }
 
 /// An app node of `role`, published as the AccessKit role `accesskit`, named `name`, at `rect` on
 /// the surface.
 fn app_node(
-    number: u64,
+    number: u32,
     role: Role,
     accesskit: &str,
     name: Option<&str>,

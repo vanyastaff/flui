@@ -478,6 +478,11 @@ container's, and the folders a container does not hold none. The system's name i
 - A user folder is the one `user-dirs.dirs` names, answered only when it is there for the process:
   a Flatpak sees the user's folders only as its manifest exposes them, which nothing but the file
   system shows, and the layer names no folder the process cannot open.
+- The system information is what `os-release(5)` says, the host's file (`/run/host/os-release`)
+  before the sandbox's own, and the processor the kernel names. It needs no portal and is read
+  once for the process, on the owner thread: one small file, bounded, from the file system the
+  process itself was loaded from. A distribution that is updated without releases states no
+  version (`OsInfo::version` is `None`).
 
 ## Android (`android`)
 

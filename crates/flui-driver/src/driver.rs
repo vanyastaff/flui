@@ -1177,30 +1177,46 @@ impl Driver {
     ///
     /// When the app cannot answer.
     pub fn windows(&mut self) -> Result<Vec<WindowId>> {
+        self.listed().map(|Windows { windows, .. }| windows)
+    }
+
+    fn listed(&mut self) -> Result<Windows> {
         self.agent::<method::WindowList>(Empty {}, Duration::ZERO)
-            .map(|Windows { windows, .. }| windows)
     }
 
     /// The app's first window. An app that was just launched or attached to may still be starting, so the
-    /// first look holds out for its window, as long as the session may for the app itself; one that
-    /// has none later closed it.
+    /// first look holds out for its window, as long as the session may for the app itself.
     ///
     /// # Errors
     ///
     /// [`Error::NotFound`] when the app has no window with content; when the app cannot answer.
     pub fn main_window(&mut self) -> Result<Window<'_>> {
+        let first = self.windows_once_shown()?.into_iter().next();
+        first
+            .map(|first| Window::new(self, first))
+            .ok_or_else(|| Error::not_found("the app has no window with content"))
+    }
+
+    /// The app's windows, as [`Self::windows`] lists them, for a caller that goes on with one: the
+    /// first look of a session holds out for an app that has yet to show its first, as
+    /// [`Self::main_window`] does. One whose windows are closed has none at once.
+    ///
+    /// # Errors
+    ///
+    /// When the app cannot answer.
+    pub fn windows_once_shown(&mut self) -> Result<Vec<WindowId>> {
         let asked = Instant::now();
-        let first = loop {
-            let first = self.windows()?.into_iter().next();
-            if first.is_some() || asked.elapsed() >= self.window_wait {
-                break first;
+        let shown = loop {
+            let Windows {
+                windows, starting, ..
+            } = self.listed()?;
+            if !starting || asked.elapsed() >= self.window_wait {
+                break windows;
             }
             std::thread::sleep(WINDOW_RETRY);
         };
         self.window_wait = Duration::ZERO;
-        first
-            .map(|first| Window::new(self, first))
-            .ok_or_else(|| Error::not_found("the app has no window with content"))
+        Ok(shown)
     }
 
     /// The window `id`.

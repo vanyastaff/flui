@@ -34,7 +34,7 @@ fn run_child(action: bool) {
     *target.lock() = Arc::downgrade(&port);
     let request = || {
         ActParams::new(
-            ElementRef::new(window.id(), ElementId::from_u64(1).expect("non-zero")),
+            ElementRef::new(window.id(), ElementId::nth(1).expect("non-zero")),
             ActionName::Invoke,
         )
     };

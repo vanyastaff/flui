@@ -26,6 +26,7 @@ thiserror = { workspace = true }
 futures-util = { workspace = true }
 libc = { workspace = true }
 raw-window-handle = { workspace = true }
+rustix = { workspace = true, features = ["system"] }
 serde = { workspace = true }
 zbus = { workspace = true }
 zruntime = { version = "0.2", default-features = false, features = ["runtime", "event", "unblock"] }

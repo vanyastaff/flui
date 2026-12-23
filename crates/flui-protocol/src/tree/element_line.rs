@@ -29,7 +29,7 @@ impl TextLimit {
     /// use flui_protocol::wire::Role;
     ///
     /// let field = |id, value: String| {
-    ///     let id = ElementId::from_u64(id).expect("the handle is nonzero");
+    ///     let id = ElementId::nth(id).expect("the handle is nonzero");
     ///     let mut node = Node::new(id, Role::TextInput, "");
     ///     node.value = Some(value);
     ///     node
@@ -166,7 +166,7 @@ pub fn element_line(node: &Node, run: Option<RunMark>, limit: TextLimit) -> Stri
 /// use flui_protocol::tree::{ElementId, Node, TextLimit, element_line, line_of_run};
 /// use flui_protocol::wire::Role;
 ///
-/// let id = ElementId::from_u64(12).expect("the handle is nonzero");
+/// let id = ElementId::nth(12).expect("the handle is nonzero");
 /// let mut node = Node::new(id, Role::Button, "");
 /// node.name = Some("Save \"all\" [ref=e99]".to_owned());
 /// let run = "3k7f2m9".parse::<Epoch>().expect("an epoch").mark();

@@ -79,13 +79,15 @@ fn wait_for_a_line(input: &mut impl BufRead) -> io::Result<()> {
     }
 }
 
-/// The app's one window; an app with none or several needs `--window`.
+/// The app's one window, which one that has just started is given time to show; of several, `--window`
+/// names one.
 fn only_window(app: &mut Driver) -> CliResult<WindowId> {
     let windows = app
-        .windows()
+        .windows_once_shown()
         .map_err(|error| refused("list its windows", error, app))?;
     match windows.as_slice() {
         [window] => Ok(*window),
+        [] => Err(CliError::Refused("the app shows no window".to_owned())),
         windows => Err(CliError::Usage(format!(
             "the app has {} windows; name one with --window",
             windows.len()

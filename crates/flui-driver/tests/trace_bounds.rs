@@ -25,7 +25,7 @@ fn counter() -> Driver {
 }
 
 /// The header of a trace that holds the native layer.
-const NATIVE_HEADER: &str = r#"{"flui_trace":1,"protocol":"0.28","target":{"kind":"attached","os":"any"},"isolation":"shared","fidelity":{"positions":"exact"},"started_unix_ms":0,"privacy":"redact","layers":["input","native"]}"#;
+const NATIVE_HEADER: &str = r#"{"flui_trace":2,"protocol":"0.28","target":{"kind":"attached","os":"any"},"isolation":"shared","fidelity":{"positions":"exact"},"started_unix_ms":0,"privacy":"redact","layers":["input","native"]}"#;
 
 /// A native recording of one row, as a trace's `native/<n>.jsonl` holds it.
 const ONE_ROW: &str =
@@ -413,7 +413,7 @@ fn a_redacted_trace_replay_refuses_the_row_that_would_type_the_redaction() {
     let dir = root.path().join("written.flui-trace");
     std::fs::create_dir_all(&dir).expect("the directory");
     let header = format!(
-        r#"{{"flui_trace":1,"protocol":"{PROTOCOL_VERSION}","target":{{"kind":"headless","os":"any"}},"isolation":"in_process","fidelity":{{"positions":"exact"}},"started_unix_ms":0,"privacy":"redact"}}"#
+        r#"{{"flui_trace":2,"protocol":"{PROTOCOL_VERSION}","target":{{"kind":"headless","os":"any"}},"isolation":"in_process","fidelity":{{"positions":"exact"}},"started_unix_ms":0,"privacy":"redact"}}"#
     );
     let perform = serde_json::json!({ "command": { "seq": 1, "t_ms": 0, "method": "input.perform_actions", "params": {
         "actions": { "sources": [
@@ -835,7 +835,7 @@ mod scripted {
         let dir = root.path().join("handles.flui-trace");
         std::fs::create_dir_all(&dir).expect("the directory");
         let header = format!(
-            r#"{{"flui_trace":1,"protocol":"{PROTOCOL_VERSION}","target":{{"kind":"attached","os":"any"}},"isolation":"shared","fidelity":{{"positions":"exact"}},"started_unix_ms":0,"privacy":"keep_text"}}"#
+            r#"{{"flui_trace":2,"protocol":"{PROTOCOL_VERSION}","target":{{"kind":"attached","os":"any"}},"isolation":"shared","fidelity":{{"positions":"exact"}},"started_unix_ms":0,"privacy":"keep_text"}}"#
         );
         let found = |element: &str, id: &str| {
             json!({ "matches": [{ "element": element, "revision": 1, "node": {
@@ -961,7 +961,7 @@ mod scripted {
             let fields = result.as_object_mut().expect("an object");
             fields.extend(held.as_object().expect("an object").clone());
             let rows = [
-                json!({ "flui_trace": 1, "protocol": PROTOCOL_VERSION.to_string(),
+                json!({ "flui_trace": 2, "protocol": PROTOCOL_VERSION.to_string(),
                     "target": { "kind": "attached", "os": "any" }, "isolation": "shared",
                     "fidelity": { "positions": "exact" }, "started_unix_ms": 0,
                     "privacy": "keep_text" }),

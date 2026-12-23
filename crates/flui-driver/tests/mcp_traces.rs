@@ -535,7 +535,7 @@ fn a_trace_holds_out_for_the_window_of_an_app_that_starts() {
             "window.list"
                 if started.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(1) =>
             {
-                Reply::Result(json!({ "windows": [] }))
+                Reply::Result(json!({ "windows": [], "starting": true }))
             }
             "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
             _ => answer(name, params),

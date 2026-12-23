@@ -626,7 +626,7 @@ fn the_system_plugin_provides_the_shell_on_windows_the_portal_on_linux_and_refus
         (
             "system information",
             provided::<flui_system::os::OsCapability>(),
-            [Ok(()), not_yet, not_yet],
+            [Ok(()), Ok(()), not_yet],
         ),
     ];
     for (service, answered, [on_windows, on_linux, elsewhere]) in cases {

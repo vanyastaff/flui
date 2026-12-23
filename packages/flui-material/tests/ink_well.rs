@@ -620,14 +620,14 @@ pub fn a_disabled_ink_well_is_disabled_in_every_part() {
 /// the node, which follows the order the nodes were assembled in, not anything a platform reads
 /// of them: the node and the wrappers assemble one tree in a different order, and each test
 /// mounts its own window.
-fn canonical_ids(nodes: &mut [Node], seen: &mut u64) {
+fn canonical_ids(nodes: &mut [Node], seen: &mut u32) {
     use flui_protocol::tree::{ElementId, WindowId};
     for node in nodes {
         *seen += 1;
-        node.id = ElementId::from_u64(*seen).expect("the count starts at one");
+        node.id = ElementId::nth(*seen).expect("the count starts at one");
         node.window = node
             .window
-            .map(|_| WindowId::from_u64(1).expect("one is a handle"));
+            .map(|_| WindowId::nth(1).expect("one is a handle"));
         canonical_ids(&mut node.children, seen);
     }
 }

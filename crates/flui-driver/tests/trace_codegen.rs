@@ -26,7 +26,7 @@ fn written(app: &str, privacy: &str, rows: &[Value]) -> Trace {
 fn written_at(protocol: &str, app: &str, privacy: &str, rows: &[Value]) -> Trace {
     let root = tempfile::tempdir().expect("a temporary directory");
     let header = json!({
-        "flui_trace": 1, "protocol": protocol, "isolation": "in_process", "started_unix_ms": 0,
+        "flui_trace": 2, "protocol": protocol, "isolation": "in_process", "started_unix_ms": 0,
         "target": { "kind": "headless", "os": "any", "app": app },
         "fidelity": { "positions": "exact" }, "privacy": privacy,
     });
@@ -835,7 +835,7 @@ fn codegen_names_an_element_by_the_locator_its_trace_holds() {
     let of = |privacy: &str, row: Value| {
         let root = tempfile::tempdir().expect("a temporary directory");
         let header = json!({
-            "flui_trace": 1, "protocol": PROTOCOL_VERSION.to_string(), "isolation": "in_process",
+            "flui_trace": 2, "protocol": PROTOCOL_VERSION.to_string(), "isolation": "in_process",
             "started_unix_ms": 0, "target": { "kind": "headless", "os": "any", "app": "counter" },
             "window": { "id": "w5", "width": 800.0, "height": 600.0, "scale": 1.0 },
             "fidelity": { "positions": "exact" }, "privacy": privacy,
