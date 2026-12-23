@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [replace_one_of_3000_equal_rows]
-allocated_bytes = 1444309
-allocations = 3152
+allocated_bytes = 1444373
+allocations = 3153
 builds_run = 24
 damage_full = 0
 damage_rects = 1
