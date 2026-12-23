@@ -160,8 +160,6 @@ struct KeyControl {
     frame: AtomicBool,
     verification_phase: AtomicBool,
     fail_storage: AtomicBool,
-    fail_verification: AtomicBool,
-    verification_drops: AtomicUsize,
     events: Events,
 }
 impl KeyControl {
@@ -181,8 +179,6 @@ impl KeyControl {
             frame: AtomicBool::new(false),
             verification_phase: AtomicBool::new(false),
             fail_storage: AtomicBool::new(false),
-            fail_verification: AtomicBool::new(false),
-            verification_drops: AtomicUsize::new(0),
             events: events.clone(),
         })
     }
@@ -301,13 +297,7 @@ impl Drop for TestKey {
         }
         if self.control.frame.load(Ordering::SeqCst) {
             let (label, fail) = if self.verification {
-                self.control
-                    .verification_drops
-                    .fetch_add(1, Ordering::SeqCst);
-                (
-                    "verification",
-                    self.control.fail_verification.load(Ordering::SeqCst),
-                )
+                ("verification", false)
             } else {
                 ("storage", self.control.fail_storage.load(Ordering::SeqCst))
             };
@@ -613,13 +603,9 @@ fn row(keys: &[Arc<TestKey>]) -> super::dense_reconcile_containment::DenseRow {
             .collect(),
     }
 }
-fn reset_frame(key: &TestKey) {
-    key.control.verification_drops.store(0, Ordering::SeqCst);
-    key.control.verification_phase.store(true, Ordering::SeqCst);
-}
+
 fn disarm_frame(key: &TestKey) {
     key.control.fail_storage.store(false, Ordering::SeqCst);
-    key.control.fail_verification.store(false, Ordering::SeqCst);
     key.control
         .verification_phase
         .store(false, Ordering::SeqCst);
@@ -664,16 +650,12 @@ fn frame(kind: &str) {
     assert_eq!(children.len(), 2);
     events.lock().clear();
     for key in &keys {
-        reset_frame(key);
+        key.control.verification_phase.store(true, Ordering::SeqCst);
     }
     // One key fails: a second failing destructor in the same unwind aborts,
     // as in std (ADR-0281).
     match kind {
         "storage" => keys[0].control.fail_storage.store(true, Ordering::SeqCst),
-        "verification" => keys[0]
-            .control
-            .fail_verification
-            .store(true, Ordering::SeqCst),
         "healthy" | "incoming" | "displacement-healthy" => {}
         _ => panic!("unknown frame row"),
     }
@@ -697,24 +679,15 @@ fn frame(kind: &str) {
             panic_text(result.expect_err("frame retirement failure").as_ref()),
             match kind {
                 "incoming" => "incoming frame failure",
-                "verification" => "verification frame key retirement failed",
                 _ => "storage frame key retirement failed",
             }
         );
     }
+    // The copies the frame kept, each dropped once; the verification reads them and makes none
+    // of its own, so no "verification" is among them.
     let expected: &[&str] = match kind {
-        "storage" => &["storage", "storage", "verification"],
-        "healthy" | "verification" | "incoming" => {
-            &["storage", "storage", "verification", "verification"]
-        }
-        "displacement-healthy" => &[
-            "storage",
-            "storage",
-            "storage",
-            "storage",
-            "verification",
-            "verification",
-        ],
+        "storage" | "healthy" | "incoming" => &["storage", "storage"],
+        "displacement-healthy" => &["storage", "storage", "storage", "storage"],
         _ => panic!("unknown frame expectation"),
     };
     assert_eq!(&*events.lock(), expected);
@@ -746,9 +719,7 @@ pub(crate) fn reservation_verification_healthy_order() {
 pub(crate) fn reservation_storage_failure() {
     bounded("frame:storage");
 }
-pub(crate) fn verification_key_failure() {
-    bounded("frame:verification");
-}
+
 pub(crate) fn reservation_verification_incoming_failure() {
     bounded("frame:incoming");
 }

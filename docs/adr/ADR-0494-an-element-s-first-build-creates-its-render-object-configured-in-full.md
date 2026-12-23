@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-23)
 - **Date:** 2026-12-23
+- **Revised:** 2026-12-23: a failed creation withdraws the targets it registered, and a panic of the
+  host's wake is the host's
 - **Supersedes:** [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §4 only
   (that the render object of a stateful render view is created and adopted at mount, by a
   `create_render_object` that is not lent the state, that the first build runs
@@ -87,20 +89,24 @@ the nearest one above it that owns a render object, and answers the slot of a la
 child on the way. An element keeps no copy. The walk is as long as the run of composite elements
 between two render elements, and a parent is built before its child, so the answer exists.
 
-A panic of `create_render_object`, of the object's `attach`, or of the wake of the host its insertion
-sends, is staged like a panic of `update_render_object`: `build_scope` replaces the element with the
-error view and records one `RecoveredPanic` with `LifecycleHook::Mount`. The record is made once the
-error view stands in the place and the host has been woken for it. A panic of that wake is held until
-then and goes on afterwards, so it hides no failure. A `GlobalKey` the element had taken from a live element of another type goes back to it,
-as the registration of the key remembers the holders it displaced.
+A panic of `create_render_object` or of the object's `attach` is staged like a panic of
+`update_render_object`: `build_scope` replaces the element with the error view and records one
+`RecoveredPanic` with `LifecycleHook::Mount`. The record is made once the error view stands in the
+place and the host has been woken for it. A panic of that wake is held until then and goes on
+afterwards, so it hides no failure. A `GlobalKey` the element had taken from a live element of another
+type goes back to it, as the registration of the key remembers the holders it displaced.
 
-None of the three leaves an object in the render tree, so `did_unmount_render_object` does not run, and
-what `create_render_object` registered outside the object stays registered until the presentation
-closes ([#4299](https://github.com/vanyastaff/flui/issues/4299)).
+Neither leaves an object in the render tree, so `did_unmount_render_object` has nothing to run on. The
+framework withdraws what `create_render_object` registered in the interaction lane instead: a target's
+id is minted in order, so the targets of a failed creation are the ones of this presentation newer than
+the mark taken before it. No view guards its own registrations.
 
-When the place can give the new object no parent data, the panic is the ancestor's and goes on. The
-object leaves the render tree through `did_unmount_render_object`, as an unmounted element's does, so
-what its creation registered is released, and the element waits and creates another in its next build.
+The wake of the host that the insertion sends is the host's, and the parent data is an ancestor's. A
+panic of either is not the view's failure: the object stands in the tree, the insertion answers its id
+and the panic of the wake side by side, and the panic goes on with nothing recorded against the view.
+The object leaves the render tree through `did_unmount_render_object`, as an unmounted element's does,
+so what its creation registered is released, and the element waits and creates another in its next
+build.
 
 An application's error view stands inside a component of the framework, `FailureSubstitute`, and that
 is how a failure below it is known: whenever one happens, as the error view mounts, in its build, in
@@ -143,6 +149,9 @@ No list records which elements are error views. The one function that makes an e
   `a_list_inside_an_error_view_that_fails_takes_the_error_view_out` and
   `a_wake_that_panics_does_not_hide_what_the_error_view_stands_for`; without its parent data,
   `a_render_object_without_its_parent_data_is_created_again`.
+- The targets of a creation that failed, and of one whose wake did: `a_creation_that_fails_leaves_no_target`;
+  every kind of target the lane holds: `a_mark_withdraws_what_its_owner_registered_since`
+  (flui-interaction).
 
 ## Pros and cons of the options
 

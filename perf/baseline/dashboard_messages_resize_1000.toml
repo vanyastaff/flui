@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [dashboard_messages_resize_1000]
-allocated_bytes = 65476769
-allocations = 90933
+allocated_bytes = 65474565
+allocations = 90912
 builds_run = 600
 damage_full = 0
 damage_rects = 0

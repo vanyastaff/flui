@@ -12,8 +12,11 @@ use std::any::TypeId;
 
 use flui_foundation::RenderId;
 use flui_foundation::panic::FirstPanic;
+use flui_interaction::pointer::{InteractionDispatchHandle, TargetMark};
 use flui_rendering::{
-    RenderUpdateImpact, pipeline::PipelineCell, protocol::Protocol,
+    RenderUpdateImpact,
+    pipeline::{InsertedRenderObject, PipelineCell},
+    protocol::Protocol,
     traits::RenderObject as RenderObjectTrait,
 };
 
@@ -24,7 +27,7 @@ use super::{
 use crate::{
     RenderObjectContext,
     owner::LifecycleHook,
-    tree::{ElementTree, RenderPlace},
+    tree::{ElementTree, RenderPlace, contain_cleanup},
 };
 
 /// Creates the element's render object with `create`, configured in full, and
@@ -41,14 +44,17 @@ use crate::{
 /// meets what `create` registered, and then goes on with the panic. The next
 /// build of the element finds `slot` empty and creates another one.
 ///
-/// `create` is user code, and so are the `attach` of what it returns and the
-/// wake of the host its insertion sends. A panic of any of them is staged as
-/// [`push`] stages one of `update`, so the `build_scope` seam gives the
-/// element's place to the registered `ErrorView`. No object stands in the tree
-/// then, since the insertion takes back the one it refuses, and the release
-/// hook does not run. The parent data is an ancestor's (`Expanded`,
-/// `Positioned`), and a panic there is not this element's failure: it is not
-/// staged, and the element stays queued.
+/// `create` is user code, and so is the `attach` of what it returns. A panic of
+/// either is staged as [`push`] stages one of `update`, so the `build_scope`
+/// seam gives the element's place to the registered `ErrorView`. No object
+/// stands in the tree then, since the insertion takes back the one it refuses,
+/// and the release hook has nothing to run on: the targets `create` registered
+/// in the interaction lane are withdrawn here.
+///
+/// The wake of the host the insertion sends is the host's, and the parent data
+/// is an ancestor's (`Expanded`, `Positioned`). A panic there is not this
+/// element's failure: it is not staged, and the element stays queued. The wake
+/// comes first, so its panic is the one that goes on, whatever panics after it.
 ///
 /// An element with no `PipelineOwner` in scope (a render-less unit test tree)
 /// creates nothing.
@@ -71,12 +77,28 @@ where
     };
     let ctx = context(core.state(), owner);
     let tree = owner.build_view.map(|handle| handle.tree);
+    let lane = owner.interaction_dispatch.as_ref();
+    let registered = lane.and_then(InteractionDispatchHandle::target_mark);
     let mut caught = FirstPanic::new();
-    let place = caught.contain(|| {
+    let mut wake = FirstPanic::new();
+    let inserted = caught.contain(|| {
         let render_object: Box<dyn RenderObjectTrait<P>> = Box::new(create(&ctx));
-        insert(slot, core.state(), tree, pipeline_owner, render_object)
+        insert(
+            slot,
+            core.state(),
+            tree,
+            pipeline_owner,
+            render_object,
+            &mut wake,
+        )
     });
-    let Some(place) = place else {
+    let Some(place) = inserted else {
+        if wake.is_held() {
+            return Err(wake);
+        }
+        if slot.is_none() {
+            withdraw_targets(lane, registered);
+        }
         stage_hook_panic(
             core.state(),
             owner,
@@ -87,7 +109,20 @@ where
         );
         return Err(caught);
     };
-    take_parent_data(*slot, core.state(), tree, place)
+    take_parent_data(*slot, core.state(), tree, place, wake)
+}
+
+/// Withdraws what a creation that left no render object registered in the
+/// interaction lane since `registered`. The render object is what would have
+/// released it. A copy of a target the view keeps elsewhere, as in the state of
+/// the element above, answers from then on that the target is gone.
+#[inline(never)]
+#[cold]
+fn withdraw_targets(lane: Option<&InteractionDispatchHandle>, registered: Option<TargetMark>) {
+    if let (Some(lane), Some(registered)) = (lane, registered) {
+        // The captures of the handlers are dropped here.
+        contain_cleanup(|| lane.withdraw_targets_since(registered));
+    }
 }
 
 #[inline(never)]
@@ -97,24 +132,23 @@ fn created_without_pipeline_owner() {
 }
 
 /// Gives the created render object the parent data of the `ParentDataView` it
-/// stands under, if any.
+/// stands under, if any, and answers the first panic of what followed the
+/// insertion: `wake`, or one of the parent data.
 #[inline(never)]
 fn take_parent_data(
     created: Option<RenderId>,
     core: &CoreState,
     tree: Option<&ElementTree>,
     place: RenderPlace,
+    wake: FirstPanic,
 ) -> Result<(), FirstPanic> {
-    if place.parent_data.is_none() {
-        return Ok(());
+    let mut caught = wake;
+    if place.parent_data.is_some()
+        && let (Some(tree), Some(id), Some(render_id), Some(pipeline_owner)) =
+            (tree, core.self_id, created, core.pipeline_owner.as_ref())
+    {
+        caught.contain(|| tree.contribute_parent_data(id, render_id, place, pipeline_owner));
     }
-    let (Some(tree), Some(id), Some(render_id), Some(pipeline_owner)) =
-        (tree, core.self_id, created, core.pipeline_owner.as_ref())
-    else {
-        return Ok(());
-    };
-    let mut caught = FirstPanic::new();
-    caught.contain(|| tree.contribute_parent_data(id, render_id, place, pipeline_owner));
     if caught.is_held() {
         return Err(caught);
     }
@@ -123,7 +157,8 @@ fn take_parent_data(
 
 /// The view-independent half of [`create`], compiled once per protocol:
 /// inserts the created render object at its place in the render tree, which
-/// `tree` answers (`ElementTree::render_place`), and returns that place.
+/// `tree` answers (`ElementTree::render_place`), and returns that place. A panic
+/// of the host's wake is held in `wake`, where a later one does not reach it.
 #[inline(never)]
 fn insert<P>(
     slot: &mut Option<RenderId>,
@@ -131,6 +166,7 @@ fn insert<P>(
     tree: Option<&ElementTree>,
     pipeline_owner: &PipelineCell,
     render_object: Box<dyn RenderObjectTrait<P>>,
+    wake: &mut FirstPanic,
 ) -> RenderPlace
 where
     P: Protocol,
@@ -142,13 +178,17 @@ where
     let parent = place.parent.filter(|&parent| {
         pipeline_owner.with(|pipeline_owner| pipeline_owner.render_tree().contains(parent))
     });
-    let render_id = match parent {
+    let InsertedRenderObject {
+        id: render_id,
+        wake: woken,
+    } = match parent {
         Some(parent) => pipeline_owner
             .insert_child_render_object(parent, render_object)
             .expect("BUG: the render parent was found in the tree above"),
         None => pipeline_owner.insert(render_object),
     };
     *slot = Some(render_id);
+    wake.absorb(woken);
     if parent.is_none() {
         created_without_render_parent(core, tree, place, render_id);
     }

@@ -19,7 +19,7 @@
 //!
 //! # The mechanism
 //!
-//! Two ledgers, both per-frame, both cleared by [`verify`].
+//! Two ledgers, both per-frame, both read by [`verify`] and then cleared.
 //!
 //! **Reservations.** Every time a parent declares a child carrying a
 //! `GlobalKey` — a fresh mount, a graft, or an in-place update of a child it
@@ -71,10 +71,18 @@
 //! teardown cascade secondary failures. [`verify`] therefore repairs first
 //! — dropping the child from every parent that is not its real parent —
 //! and only then records the report.
+//!
+//! # Keys that panic
+//!
+//! The keys are the application's, and so is the subscriber told of a
+//! duplicate. A panic of either is held until the frame's ledger is verified
+//! and cleared, and costs what it interrupted at most: a key that cannot be
+//! hashed or compared makes no claim.
 
 use super::global_key_registry::OwnedGlobalKey;
 use rustc_hash::FxHashMap;
 
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ElementId, ViewKey};
 
 use crate::tree::ElementTree;
@@ -94,9 +102,11 @@ use crate::tree::ElementTree;
 pub struct DuplicateGlobalKey {
     /// `Debug` rendering of the offending key, captured at report time —
     /// the key itself is not carried because the diagnostic outlives the
-    /// element that declared it.
+    /// element that declared it. `<a key that panicked>` for a key whose
+    /// `Debug` or hash did.
     pub key: String,
-    /// The key's hash, for correlating with tracing output.
+    /// The key's hash, for correlating with tracing output; zero for a key
+    /// that panicked.
     pub key_hash: u64,
     /// The parent that declared the key **first**, and the element it named.
     pub first_parent: ElementId,
@@ -186,18 +196,24 @@ impl GlobalKeyReservations {
 
     /// Drop `parent`'s reservation on `child`.
     ///
-    /// Called when a parent gives a child up mid-frame (the reconciler
-    /// replacing or removing it), so a child the parent no longer declares
-    /// cannot make it look like a duplicate claimant.
+    /// Called when a child leaves the tree after its parent claimed its key in
+    /// this frame (its insert failed, or a hook of its build), so that the
+    /// claim cannot make the parent look like a duplicate claimant.
+    ///
+    /// The copy of the key is dropped last, with the ledger settled: it is the
+    /// application's, and its destructor may panic.
     pub(crate) fn forget(&mut self, parent: ElementId, child: ElementId) {
         let Some(entries) = self.by_parent.get_mut(&parent) else {
             return;
         };
-        entries.retain(|entry| entry.child != child);
+        let forgotten: Vec<Reservation> = entries
+            .extract_if(.., |entry| entry.child == child)
+            .collect();
         if entries.is_empty() {
             self.by_parent.remove(&parent);
             self.parents.retain(|&id| id != parent);
         }
+        drop(forgotten);
     }
 
     /// Record that `taken_by` grafted `child` — which carries `key` — out
@@ -249,13 +265,18 @@ impl GlobalKeyReservations {
     /// linger as a competing claim. Its displacements go because rebuilding
     /// is exactly how a parent consents to having lost a child: the tree it
     /// is about to produce is the one that will be checked.
+    ///
+    /// The copies of the keys are dropped last, as in [`Self::forget`].
     pub(crate) fn note_parent_rebuild(&mut self, parent: ElementId) {
-        if self.by_parent.remove(&parent).is_some() {
+        let reserved = self.by_parent.remove(&parent);
+        if reserved.is_some() {
             self.parents.retain(|&id| id != parent);
         }
-        if self.displaced.remove(&parent).is_some() {
+        let displaced = self.displaced.remove(&parent);
+        if displaced.is_some() {
             self.displaced_parents.retain(|&id| id != parent);
         }
+        drop((reserved, displaced));
     }
 
     /// Whether anything was recorded this frame.
@@ -263,12 +284,21 @@ impl GlobalKeyReservations {
         self.by_parent.is_empty() && self.displaced.is_empty()
     }
 
-    /// Forget everything recorded without verifying.
-    pub(crate) fn clear(&mut self) {
-        self.parents.clear();
-        self.by_parent.clear();
-        self.displaced_parents.clear();
-        self.displaced.clear();
+    /// Forget everything recorded.
+    ///
+    /// The copies of the keys are dropped one by one, in declaration order: a
+    /// map cleared whole leaks what stands behind a destructor that panics.
+    pub(crate) fn clear(&mut self, failure: &mut FirstPanic) {
+        for parent in self.parents.drain(..) {
+            for reservation in self.by_parent.remove(&parent).into_iter().flatten() {
+                failure.retire(reservation);
+            }
+        }
+        for parent in self.displaced_parents.drain(..) {
+            for displacement in self.displaced.remove(&parent).into_iter().flatten() {
+                failure.retire(displacement);
+            }
+        }
     }
 }
 
@@ -282,46 +312,46 @@ impl GlobalKeyReservations {
     clippy::disallowed_types,
     reason = "indexed by view-key hashes, which an application-defined global key may derive from its own data, so the table keeps SipHash's random seed against chosen collisions"
 )]
-struct SeenKeys {
-    buckets: std::collections::HashMap<u64, Vec<SeenKey>>,
+struct SeenKeys<'a> {
+    buckets: std::collections::HashMap<u64, Vec<SeenKey<'a>>>,
 }
 
 /// One key already claimed during this verification pass, and by whom for
 /// which child.
-struct SeenKey {
-    key: OwnedGlobalKey,
+struct SeenKey<'a> {
+    key: &'a dyn ViewKey,
     parent: ElementId,
     child: ElementId,
 }
 
-impl SeenKeys {
-    /// The `(parent, child)` that already claimed `key`, if any.
-    fn claimant(&self, key: &dyn ViewKey) -> Option<(ElementId, ElementId)> {
-        self.buckets
-            .get(&key.key_hash())?
-            .iter()
-            .find(|seen| seen.key.key_eq(key))
-            .map(|seen| (seen.parent, seen.child))
-    }
-
-    fn record(&mut self, key: &dyn ViewKey, parent: ElementId, child: ElementId) {
-        self.buckets
-            .entry(key.key_hash())
-            .or_default()
-            .push(SeenKey {
-                key: OwnedGlobalKey::new(key.clone_key()),
-                parent,
-                child,
-            });
+impl<'a> SeenKeys<'a> {
+    /// Claims `key` for `child` under `parent`, or answers the
+    /// `(parent, child)` that already did.
+    fn claim(
+        &mut self,
+        key: &'a dyn ViewKey,
+        parent: ElementId,
+        child: ElementId,
+    ) -> Option<(ElementId, ElementId)> {
+        let bucket = self.buckets.entry(key.key_hash()).or_default();
+        if let Some(seen) = bucket.iter().find(|seen| seen.key.key_eq(key)) {
+            return Some((seen.parent, seen.child));
+        }
+        bucket.push(SeenKey { key, parent, child });
+        None
     }
 }
 
-/// Verify the frame's reservations, repairing and reporting any duplicate,
-/// then clear them.
+/// Verify the frame's reservations, repairing any duplicate and adding its
+/// report to `reports`.
 ///
-/// Returns one [`DuplicateGlobalKey`] per conflicting *declaration* — a key
+/// One [`DuplicateGlobalKey`] per conflicting *declaration*: a key
 /// claimed by three parents yields two reports, each naming the first
 /// claimant and the newcomer, so no conflict is collapsed away.
+///
+/// The ledger is only read: the caller clears it once every report is made.
+/// `failure` holds the first panic of a key or of a subscriber, each of which
+/// stops at the declaration it came from.
 ///
 /// Two populations are skipped:
 ///
@@ -336,14 +366,15 @@ impl SeenKeys {
 /// this frame and not re-taken is already out of the tree by the time the
 /// walk starts, and one that *was* re-taken is active again.
 pub(crate) fn verify(
-    reservations: &mut GlobalKeyReservations,
+    reservations: &GlobalKeyReservations,
     tree: &mut ElementTree,
-) -> Vec<DuplicateGlobalKey> {
-    let mut reports = Vec::new();
+    reports: &mut Vec<DuplicateGlobalKey>,
+    failure: &mut FirstPanic,
+) {
     let mut seen = SeenKeys::default();
 
-    for parent in std::mem::take(&mut reservations.parents) {
-        let Some(entries) = reservations.by_parent.remove(&parent) else {
+    for &parent in &reservations.parents {
+        let Some(entries) = reservations.by_parent.get(&parent) else {
             continue;
         };
         if !tree.contains(parent) {
@@ -356,8 +387,8 @@ pub(crate) fn verify(
             if child_node.parent().is_none() {
                 continue;
             }
-            let Some((first_parent, first_child)) = seen.claimant(entry.key.as_ref()) else {
-                seen.record(entry.key.as_ref(), parent, entry.child);
+            let claimed = failure.contain(|| seen.claim(entry.key.as_ref(), parent, entry.child));
+            let Some((first_parent, first_child)) = claimed.flatten() else {
                 continue;
             };
             if first_parent == parent && first_child == entry.child {
@@ -380,24 +411,24 @@ pub(crate) fn verify(
                 entry.key.as_ref(),
                 (first_parent, first_child),
                 (parent, entry.child),
+                failure,
             ));
         }
     }
 
-    reports.extend(verify_displacements(reservations, tree));
-    reservations.clear();
-    reports
+    verify_displacements(reservations, tree, reports, failure);
 }
 
 /// Report every parent that was robbed of a keyed child and never rebuilt to
 /// consent to it — see [`Displacement`].
 fn verify_displacements(
-    reservations: &mut GlobalKeyReservations,
+    reservations: &GlobalKeyReservations,
     tree: &mut ElementTree,
-) -> Vec<DuplicateGlobalKey> {
-    let mut reports = Vec::new();
-    for losing_parent in std::mem::take(&mut reservations.displaced_parents) {
-        let Some(entries) = reservations.displaced.remove(&losing_parent) else {
+    reports: &mut Vec<DuplicateGlobalKey>,
+    failure: &mut FirstPanic,
+) {
+    for &losing_parent in &reservations.displaced_parents {
+        let Some(entries) = reservations.displaced.get(&losing_parent) else {
             continue;
         };
         if !tree.contains(losing_parent) {
@@ -420,10 +451,10 @@ fn verify_displacements(
                 entry.key.as_ref(),
                 (losing_parent, entry.child),
                 (entry.taken_by, entry.child),
+                failure,
             ));
         }
     }
-    reports
 }
 
 /// Repair both sides, then build and trace one report.
@@ -436,30 +467,35 @@ fn report_duplicate(
     key: &dyn ViewKey,
     first: (ElementId, ElementId),
     second: (ElementId, ElementId),
+    failure: &mut FirstPanic,
 ) -> DuplicateGlobalKey {
     let (first_parent, first_child) = first;
     let (second_parent, second_child) = second;
-    repair_losing_parent(tree, first_parent, first_child);
-    repair_losing_parent(tree, second_parent, second_child);
+    repair_losing_parent(tree, first_parent, first_child, failure);
+    repair_losing_parent(tree, second_parent, second_child, failure);
 
-    let key_hash = key.key_hash();
+    let (key, key_hash) = failure
+        .contain(|| (format!("{key:?}"), key.key_hash()))
+        .unwrap_or_else(|| ("<a key that panicked>".to_owned(), 0));
     let report = DuplicateGlobalKey {
-        key: format!("{key:?}"),
+        key,
         key_hash,
         first_parent,
         first_child,
         second_parent,
         second_child,
     };
-    tracing::error!(
-        key = %report.key,
-        key_hash,
-        ?first_parent,
-        ?first_child,
-        ?second_parent,
-        ?second_child,
-        "duplicate GlobalKey: one key was declared twice in one frame"
-    );
+    failure.contain(|| {
+        tracing::error!(
+            key = %report.key,
+            key_hash,
+            ?first_parent,
+            ?first_child,
+            ?second_parent,
+            ?second_child,
+            "duplicate GlobalKey: one key was declared twice in one frame"
+        );
+    });
     report
 }
 
@@ -469,7 +505,12 @@ fn report_duplicate(
 /// A no-op in the common case — the graft already unlinked the child when
 /// it moved it — but the check costs one lookup and closes the window in
 /// which a reservation outlives an edge the graft did not clean up.
-fn repair_losing_parent(tree: &mut ElementTree, parent: ElementId, child: ElementId) {
+fn repair_losing_parent(
+    tree: &mut ElementTree,
+    parent: ElementId,
+    child: ElementId,
+    failure: &mut FirstPanic,
+) {
     if tree
         .get(child)
         .and_then(super::super::tree::ElementNode::parent)
@@ -483,9 +524,11 @@ fn repair_losing_parent(tree: &mut ElementTree, parent: ElementId, child: Elemen
     if !parent_node.release_child(child) {
         return;
     }
-    tracing::warn!(
-        ?parent,
-        ?child,
-        "duplicate GlobalKey repair: dropped a child edge from a parent that no longer holds it"
-    );
+    failure.contain(|| {
+        tracing::warn!(
+            ?parent,
+            ?child,
+            "duplicate GlobalKey repair: dropped a child edge from a parent that no longer holds it"
+        );
+    });
 }

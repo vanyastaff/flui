@@ -349,6 +349,118 @@ fn withdrawing_a_dispatch_owner_in_its_lane_hands_back_its_captures() {
     assert!(closed.get(), "closing through the lane drops the capture");
 }
 
+/// Registers one target of every kind, and the axis of the scroll target, each
+/// with a clone of `captured` in what it holds. Answers how many hold one.
+fn register_every_kind(
+    owner: &InteractionDispatchHandle,
+    captured: &std::rc::Rc<()>,
+) -> Result<usize, InteractionDispatchError> {
+    use flui_foundation::geometry::Axis;
+    use flui_interaction::pointer::{EventPropagation, MouseRegionCallbacks};
+    use std::rc::Rc;
+
+    let before = Rc::strong_count(captured);
+    let capture = || Rc::clone(captured);
+    let held = capture();
+    owner.register_pointer(move |_| {
+        let _ = &held;
+    })?;
+    let held = capture();
+    let callbacks = MouseRegionCallbacks {
+        on_enter: Some(Rc::new(move |_, _| {
+            let _ = &held;
+        })),
+        ..MouseRegionCallbacks::default()
+    };
+    owner.register_mouse_region(callbacks)?;
+    let held = capture();
+    let scroll = owner.register_scroll(move |_| {
+        let _ = &held;
+        EventPropagation::Continue
+    })?;
+    let held = capture();
+    owner.declare_scroll_target_axis(scroll, Axis::Vertical, move || {
+        let _ = &held;
+        true
+    })?;
+    let held = capture();
+    owner.register_pan_zoom(move |_| {
+        let _ = &held;
+        EventPropagation::Continue
+    })?;
+    let held = capture();
+    owner.register_smart_zoom(move |_| {
+        let _ = &held;
+        EventPropagation::Continue
+    })?;
+    let held = capture();
+    owner.register_path_clipper(move |_| {
+        let _ = &held;
+        flui_painting::paint::Path::new()
+    })?;
+    let held = capture();
+    owner.register_shader_mask(move |_| {
+        let _ = &held;
+        unreachable!("no mask is resolved")
+    })?;
+    owner.register_local_payload(capture())?;
+    Ok(Rc::strong_count(captured) - before)
+}
+
+/// What an owner registered since a mark leaves the lane, whatever a destructor
+/// among it does: every kind of target, and what tells a scroll target's axis.
+/// What it registered before, and what another presentation's owner registered
+/// meanwhile, stays.
+#[test]
+fn a_mark_withdraws_what_its_owner_registered_since() {
+    use flui_interaction::__runtime::presentation_dispatch;
+    use std::rc::Rc;
+
+    struct PanicsWhenDropped;
+    impl Drop for PanicsWhenDropped {
+        fn drop(&mut self) {
+            panic!("the capture cannot be dropped");
+        }
+    }
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let owner = presentation_dispatch(&lane.dispatch_handle());
+    let other = presentation_dispatch(&lane.dispatch_handle());
+    let [before, since, beside]: [Rc<()>; 3] = std::array::from_fn(|_| Rc::default());
+    lane.enter(|| {
+        let kinds = register_every_kind(&owner, &before).expect("the lane is entered");
+        assert_eq!(kinds, 9);
+        let mark = owner.target_mark().expect("the lane lives");
+        let capture = PanicsWhenDropped;
+        owner
+            .register_pointer(move |_| {
+                let _ = &capture;
+            })
+            .expect("target");
+        for (owner, captured) in [(&other, &beside), (&owner, &since)] {
+            let registered = register_every_kind(owner, captured);
+            assert_eq!(registered, Ok(kinds));
+        }
+
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            owner.withdraw_targets_since(mark);
+        }))
+        .expect_err("the panic goes on");
+        assert_eq!(
+            flui_foundation::panic::payload_text(payload.as_ref()),
+            Some("the capture cannot be dropped")
+        );
+
+        assert_eq!(Rc::strong_count(&since) - 1, 0);
+        assert_eq!(Rc::strong_count(&before) - 1, kinds);
+        assert_eq!(Rc::strong_count(&beside) - 1, kinds);
+        owner.withdraw_targets_since(mark);
+        assert_eq!(Rc::strong_count(&beside) - 1, kinds);
+    });
+    drop(lane);
+    assert!(owner.target_mark().is_none(), "nothing registers there");
+}
+
 /// Asks its probe about its target from its `Drop`, which runs while the
 /// lane that holds it is being dropped, and records the answer.
 struct AsksOnDrop {

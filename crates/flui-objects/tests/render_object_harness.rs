@@ -2449,45 +2449,70 @@ fn harness_paragraph_cuts_its_runs_at_a_renamed_span() {
 fn harness_paragraph_tells_which_links_show_whenever_its_links_change() {
     use flui_objects::ShownLinksListener;
 
-    // The first word fits the line, and the last one is cut.
-    let text = |first: Option<&'static str>, last: Option<&'static str>| {
-        let word = |word: &'static str, link: Option<&'static str>| match link {
-            Some(link) => TextSpan::new(word).with_link(link),
-            None => TextSpan::new(word),
+    // The first two words fit the line, and the last one is cut.
+    let text =
+        |first: Option<&'static str>, second: Option<&'static str>, last: Option<&'static str>| {
+            let word = |word: &'static str, link: Option<&'static str>| match link {
+                Some(link) => TextSpan::new(word).with_link(link),
+                None => TextSpan::new(word),
+            };
+            TextSpan::new("")
+                .with_child(word("first", first))
+                .with_child(word(" an", second))
+                .with_child(TextSpan::new("d words that fill the only line there is "))
+                .with_child(word("last", last))
         };
-        TextSpan::new("")
-            .with_child(word("first", first))
-            .with_child(TextSpan::new(
-                " and words that fill the only line there is ",
-            ))
-            .with_child(word("last", last))
-    };
     let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let listener = {
         let heard = std::rc::Rc::clone(&heard);
         ShownLinksListener::new(move |shown| heard.borrow_mut().push(shown.to_vec()))
     };
-    let paragraph = RenderParagraph::new(text(Some("a"), Some("b")), TextDirection::Ltr)
+    let paragraph = RenderParagraph::new(text(Some("a"), None, Some("b")), TextDirection::Ltr)
         .with_max_lines(Some(1))
         .with_shown_links_listener(listener);
     let mut run = RenderTester::mount(box_node(paragraph).label("paragraph"))
         .with_constraints(loose(100.0))
         .run_frame();
     let id = run.id("paragraph");
-    let mut hears = |first, last| {
+    let mut hears = |first, second, last| {
         heard.borrow_mut().clear();
         update_render_object::<RenderParagraph>(run.owner_mut(), id, |paragraph| {
-            paragraph.set_text(text(first, last))
+            paragraph.set_text(text(first, second, last))
         });
         run.pump();
         heard.borrow().clone()
     };
 
     let silent: [Vec<bool>; 0] = [];
-    assert_eq!(hears(Some("a"), Some("b")), silent, "the same links");
-    assert_eq!(hears(Some("a"), Some("c")), [[true, false]], "a new target");
-    assert_eq!(hears(Some("a"), None), [[true]], "a link less");
-    assert_eq!(hears(None, Some("a")), [[false]], "the link on other words");
+    let (a, b, c) = (Some("a"), Some("b"), Some("c"));
+    assert_eq!(hears(a, None, b), silent, "the same links");
+    assert_eq!(hears(a, None, c), [[true, false]], "a new target");
+    assert_eq!(hears(a, None, None), [[true]], "a link less");
+    assert_eq!(
+        hears(None, a, None),
+        [[true]],
+        "the link on other words of the line"
+    );
+    assert_eq!(
+        hears(None, None, a),
+        [[false]],
+        "the link on words that are cut"
+    );
+}
+
+/// A paragraph given the same words in another size says its semantics changed with its layout: the
+/// text it reads is the same, and the boxes of its links are not.
+fn harness_paragraph_in_another_size_changes_its_semantics_too() {
+    use flui_painting::typography::TextStyle;
+    use flui_rendering::RenderUpdateImpact;
+
+    let text = |size| TextSpan::styled("words", TextStyle::default().with_font_size(size));
+    let mut paragraph = RenderParagraph::new(text(14.0), TextDirection::Ltr);
+    assert_eq!(paragraph.set_text(text(14.0)), RenderUpdateImpact::NONE);
+    assert_eq!(
+        paragraph.set_text(text(20.0)),
+        RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS
+    );
 }
 
 /// A paragraph's selection paints one box per selected line, behind the
@@ -17173,6 +17198,10 @@ fn family_text_and_image() {
             (
                 "paragraph_tells_which_links_show_whenever_its_links_change",
                 harness_paragraph_tells_which_links_show_whenever_its_links_change,
+            ),
+            (
+                "paragraph_in_another_size_changes_its_semantics_too",
+                harness_paragraph_in_another_size_changes_its_semantics_too,
             ),
             (
                 "paragraph_paints_its_selection_behind_the_glyphs",

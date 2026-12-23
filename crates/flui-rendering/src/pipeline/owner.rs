@@ -48,6 +48,7 @@ mod tree_edit;
 pub use cell::{PipelineCell, WeakPipelineCell};
 pub use counters::PipelineCounters;
 pub use hit_query::HitQuery;
+pub use insertion::InsertedRenderObject;
 pub(crate) use leader_watch::LeaderWatches;
 pub use leader_watch::{LeaderGeometry, LeaderWatch};
 pub use paint_panic::{PAINT_PANIC_REPORT_BOUND, PaintPanic, PaintPanicSite, TakenPaintPanics};
