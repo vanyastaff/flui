@@ -1,7 +1,7 @@
 //! A path made as one shape is drawn and clipped as that shape.
 
 use super::{
-    clip_frames::{FLATTENED, FOUR_SAMPLES, RAMP, Rendered, Stage, contour_of},
+    clip_frames::{FOUR_SAMPLES, RAMP, Rendered, SAMPLED, Stage, contour_of},
     *,
 };
 use crate::record::clip_chain::ClipOp;
@@ -225,104 +225,154 @@ fn a_path_made_as_one_shape_records_the_clip_of_its_shape() {
     painter.finish_frame();
 }
 
-/// A shape no mask node holds keeps the link of its path, which packs the
-/// contour's points and no extent or radius, so a frame that took the path
-/// before its shape was read still takes it: a box wider than the node's
-/// bound between two points inside it, an extent too thin for an `f32` where
-/// it stands, a corner below the smallest `f32`, and bounds that leave the
-/// bound only once they are fitted to the grid.
-///
-/// Red-check: with the shape clipped whatever its node holds, each row leaves
-/// the link of its shape, and the frame of the wide rounded box is refused
-/// (`Unrepresentable`, clip payload).
+/// A path made as a shape clips as the shape however large or small it is: a
+/// box far wider than an `f32` tells pixels apart in, a corner below the
+/// smallest `f32`, and a box recorded 2^20 units away, which leaves what the
+/// same box beside the origin does, its corners included. The frame draws what
+/// the shape leaves of it, under a hard clip and a soft one.
 #[test]
-fn a_path_made_as_a_shape_no_mask_node_holds_keeps_the_link_of_its_path() {
-    type Transform = fn(&mut FramePainter);
-    let wide = Rect::from_ltrb(-600_000.0, 10.0, 600_000.0, 54.0);
-    let thin = Rect::from_ltrb(1_000_000.0, 10.0, 1_000_000.01, 54.0);
-    // Under a scale of 1.1 its left edge fits to device -1 153 434, which is
-    // -1 048 576.36 in its own space: past the bound of 1 048 576.
-    let fitted_past = Rect::from_ltrb(-1_048_575.95, 10.0, -1_048_000.0, 50.0);
-    let scaled: Transform = |painter| painter.scale(1.1, 1.0);
-    let rows: [(&str, Transform, Path); 9] = [
-        ("a wide rectangle", |_| {}, Path::rectangle(wide)),
-        ("a wide oval", |_| {}, Path::oval(wide)),
+fn a_path_made_as_a_shape_clips_as_it_at_any_size() {
+    const AWAY: f64 = 1_048_060.0;
+    let wide = Rect::from_ltrb(-60_000_000.0, 10.0, 60_000_000.0, 54.0);
+    let card = |away: f64| Rect::from_ltrb(-515.95 - away, 10.0, 60.0 - away, 54.0);
+    let rrect = |rect, radius| Path::from_rrect(RRect::from_rect_circular(rect, radius));
+    let superellipse =
+        |rect, radius| Path::from_rsuperellipse(RSuperellipse::from_rect_circular(rect, radius));
+    // Each with the same box beside the origin, where there is one.
+    let rows: [(&str, Path, Option<Path>); 9] = [
+        ("a wide rectangle", Path::rectangle(wide), None),
+        ("a wide oval", Path::oval(wide), None),
+        ("a wide rounded rectangle", rrect(wide, 9.5), None),
+        ("a wide superellipse", superellipse(wide, 9.5), None),
+        ("a corner below an f32", rrect(BOUNDS, 1e-46), None),
         (
-            "a wide rounded rectangle",
-            |_| {},
-            Path::from_rrect(RRect::from_rect_circular(wide, 9.5)),
-        ),
-        ("a thin rectangle", |_| {}, Path::rectangle(thin)),
-        (
-            "a rounded rectangle with a corner below an f32",
-            |_| {},
-            Path::from_rrect(RRect::from_rect_circular(BOUNDS, 1e-46)),
+            "a superellipse corner below an f32",
+            superellipse(BOUNDS, 1e-46),
+            None,
         ),
         (
-            "a rounded superellipse with a corner below an f32",
-            |_| {},
-            Path::from_rsuperellipse(RSuperellipse::from_rect_circular(BOUNDS, 1e-46)),
+            "a far rectangle",
+            Path::rectangle(card(AWAY)),
+            Some(Path::rectangle(card(0.0))),
         ),
         (
-            "a rectangle fitted past the bound",
-            scaled,
-            Path::rectangle(fitted_past),
+            "a far rounded rectangle",
+            rrect(card(AWAY), 9.5),
+            Some(rrect(card(0.0), 9.5)),
         ),
         (
-            "a rounded rectangle fitted past the bound",
-            scaled,
-            Path::from_rrect(RRect::from_rect_circular(fitted_past, 9.5)),
-        ),
-        (
-            "a rounded superellipse fitted past the bound",
-            scaled,
-            Path::from_rsuperellipse(RSuperellipse::from_rect_circular(fitted_past, 9.5)),
+            "a far superellipse",
+            superellipse(card(AWAY), 9.5),
+            Some(superellipse(card(0.0), 9.5)),
         ),
     ];
-    let (device, queue) = test_device_and_queue();
-    let mut painter = FramePainter::with_shared_device(device, queue, READBACK_FORMAT, (256, 256));
-    painter.begin_frame().expect("the frame begins");
-    for (name, transform, path) in &rows {
+    let mut stage = Stage::new((SIZE, SIZE));
+    let mut frame = |name: &str, path: &Path, away: Option<f64>, clip: Clip| {
         assert!(
             crate::record::path_shape::PathShape::of(path).is_some(),
             "{name}: the path is one shape"
         );
+        let mut links = String::new();
+        let frame = stage
+            .frame(|painter| {
+                painter.save();
+                let upright = painter.ctm();
+                if let Some(away) = away {
+                    painter.scale(1.1, 1.0);
+                    painter.translate(Offset::new(away, 0.0));
+                }
+                painter.clip_path_operation(path, clip, ClipOp::Intersect);
+                links = painter.captured_group_clip().chain.describe();
+                painter.set_ctm(upright);
+                let window = Rect::from_ltrb(0.0, 0.0, 96.0, 96.0);
+                painter.draw_rect(window, &Paint::fill(Color::RED));
+                painter.restore();
+            })
+            .unwrap_or_else(|error| panic!("{name}, {clip:?}: {error}"));
+        assert!(!links.contains("Path("), "{name}, {clip:?}: {links}");
+        frame.pixels
+    };
+    for (name, path, beside) in &rows {
+        let away = beside.as_ref().map(|_| AWAY);
         for clip in [Clip::HardEdge, Clip::AntiAlias] {
-            painter.save();
-            transform(&mut painter);
-            painter.clip_path_operation(path, clip, ClipOp::Intersect);
-            let links = painter.captured_group_clip().chain.describe();
-            painter.restore();
-            assert!(links.starts_with("[Path("), "{name}, {clip:?}: {links}");
+            let pixels = frame(name, path, away, clip);
+            for (y, expected) in [(8, BLACK), (11, RED), (32, RED), (52, RED), (56, BLACK)] {
+                assert_eq!(
+                    pixel_at(&pixels, SIZE, 40, y),
+                    expected,
+                    "{name}, {clip:?}: row {y}"
+                );
+            }
+            let Some(beside) = beside else { continue };
+            let near = frame(name, beside, Some(0.0), clip);
+            assert_eq!(
+                pixel_at(&near, SIZE, 67, 32),
+                BLACK,
+                "{name}: past its side"
+            );
+            // A sample of 64 may fall the other way.
+            let off = pixels
+                .iter()
+                .zip(&near)
+                .map(|(far, near)| far.abs_diff(*near))
+                .max();
+            assert!(off <= Some(4), "{name}, {clip:?}: {off:?} levels");
         }
     }
-    painter.finish_frame();
+}
 
-    // Antialiased and rounded, so that the clip is a mask node and neither a
-    // scissor nor a slot: the node of the path packs the contour's points,
-    // each inside the bound.
-    let rounded = Path::from_rrect(RRect::from_rect_circular(wide, 9.5));
-    let mut stage = Stage::new((SIZE, SIZE));
-    let frame = stage
-        .frame(|painter| {
-            painter.clip_path_operation(&rounded, Clip::AntiAlias, ClipOp::Intersect);
-            painter.draw_rect(
-                Rect::from_ltrb(-100.0, -100.0, 200.0, 200.0),
-                &Paint::fill(Color::GREEN),
-            );
-        })
-        .expect("a frame clipped to the wide box renders");
-    assert_eq!(frame.work.clip_masks, 1, "{:?}", frame.work);
-    for x in [0, 40, 95] {
-        assert_eq!(pixel_at(&frame.pixels, SIZE, x, 9), BLACK, "above, {x}");
-        assert_eq!(
-            pixel_at(&frame.pixels, SIZE, x, 10),
-            GREEN,
-            "first row, {x}"
+/// A path clip whose curves are more edges than the masks of a frame may take
+/// is refused as they are laid out, with the memory they took given back, and
+/// the next frame draws under a clip that needs a mask.
+///
+/// Red-check: hand `ClipChain::contours_into` a `usize::MAX` in place of what
+/// `GpuResources::clip_work_left` leaves, and the refusal comes only once all
+/// of them are laid out, millions past the limit; or return the refusal from
+/// `ClipReplayState::work_out` and keep the contours.
+#[test]
+fn a_path_clip_past_the_work_of_a_frame_is_refused_and_the_next_draws() {
+    let window = Rect::from_ltrb(0.0, 0.0, 96.0, 96.0);
+    // Each curve crosses the window twice, some 200 pieces of it.
+    let mut scribble = Path::new();
+    scribble.move_to(Point::new(0.0, 0.0));
+    for _ in 0..20_000 {
+        scribble.cubic_to(
+            Point::new(300.0, 90.0),
+            Point::new(-200.0, 90.0),
+            Point::new(90.0, 0.0),
         );
-        assert_eq!(pixel_at(&frame.pixels, SIZE, x, 53), GREEN, "last row, {x}");
-        assert_eq!(pixel_at(&frame.pixels, SIZE, x, 54), BLACK, "below, {x}");
+        scribble.line_to(Point::new(0.0, 0.0));
     }
+    let mut triangle = Path::new();
+    triangle.move_to(Point::new(0.0, 0.0));
+    triangle.line_to(Point::new(96.0, 0.0));
+    triangle.line_to(Point::new(0.0, 96.0));
+    triangle.close();
+
+    let frame = |stage: &mut Stage, path: &Path| {
+        stage.frame(|painter| {
+            painter.save();
+            painter.clip_path_operation(path, Clip::AntiAlias, ClipOp::Intersect);
+            painter.draw_rect(window, &Paint::fill(Color::RED));
+            painter.restore();
+        })
+    };
+    let mut stage = Stage::new((SIZE, SIZE));
+    let refused = frame(&mut stage, &scribble).map(|frame| frame.clip_work);
+    // An edge past the limit at most: it was refused as it was laid out.
+    assert!(
+        matches!(
+            refused,
+            Err(crate::Error::PreparedResourceLimit { requested, limit, .. })
+                if requested - limit < 1000
+        ),
+        "{refused:?}"
+    );
+    assert!(stage.replay_scratch() < 1000, "the edges are given back");
+    let drawn = frame(&mut stage, &triangle).expect("a triangle is admitted");
+    assert_eq!(drawn.work.clip_masks, 1);
+    assert_eq!(pixel_at(&drawn.pixels, SIZE, 20, 20), RED);
+    assert_eq!(pixel_at(&drawn.pixels, SIZE, 80, 80), BLACK);
 }
 
 /// A clip to a path made as one shape covers the pixels the contour of that
@@ -440,15 +490,15 @@ fn a_path_made_as_one_shape_clips_the_pixels_its_contour_covers() {
                 let what = format!("{name}, {place}, pixel ({x}, {y})");
                 let expected = coverage(&reference, at);
                 assert!(
-                    coverage(&soft, at).abs_diff(expected) <= FLATTENED,
+                    coverage(&soft, at).abs_diff(expected) <= SAMPLED,
                     "{what}: antialiased {} for the contour's {expected}",
                     coverage(&soft, at),
                 );
-                if expected >= 255 - FLATTENED {
+                if expected >= 255 - SAMPLED {
                     assert_eq!(coverage(&hard, at), 255, "{what}: hard, covered");
                     covered += 1;
                 }
-                if expected <= FLATTENED {
+                if expected <= SAMPLED {
                     assert_eq!(coverage(&hard, at), 0, "{what}: hard, left");
                     left += 1;
                 }
@@ -629,7 +679,7 @@ fn a_plain_fill_of_a_path_made_as_one_shape_is_the_draw_of_its_shape() {
             let near = if *fits == Fits::Edges && upright {
                 0
             } else {
-                FLATTENED + RAMP
+                SAMPLED + RAMP
             };
             let (mut covered, mut left) = (0, 0);
             for at in 0..(SIZE * SIZE) as usize {
@@ -766,9 +816,9 @@ fn a_path_made_as_one_shape_is_clipped_where_its_fill_ends() {
     type Transform = fn(&mut FramePainter);
     /// A fill by the shape's own draw against its clip, where either has a
     /// curve or a turned edge.
-    const DRAWN: u8 = FLATTENED + RAMP;
+    const DRAWN: u8 = SAMPLED + RAMP;
     /// A fill by a four-sample tessellated pass against the clip of its shape.
-    const TESSELLATED: u8 = FOUR_SAMPLES + FLATTENED;
+    const TESSELLATED: u8 = FOUR_SAMPLES + SAMPLED;
     // The path, and how far the coverage of its clip may stand from the
     // coverage of its fill: on the axes, and turned.
     let shapes: [(&str, Path, u8, u8); 10] = [
@@ -1040,14 +1090,11 @@ fn device_edges(card: &Rect<f64>) -> [u32; 4] {
 
 /// A phone screen of twelve cards, each a `Material` with a rounded shape,
 /// is drawn in the frame's one content pass, reads no clip mask and admits
-/// no clip membership work: the path is a rounded rectangle with circular
+/// no work for one: the path is a rounded rectangle with circular
 /// corners, which each surface is an instance of and each child's draw
 /// carries in its own slot.
 ///
-/// Red-check: with the clip's path left a contour, a mask walks 64 samples
-/// of each of its edges for every pixel of a card, and the frame is refused
-/// at its third card (`PreparedResourceLimit`, cumulative clip membership
-/// work).
+/// Red-check: with the clip's path left a contour, a mask a card is drawn.
 #[test]
 fn a_screen_of_material_cards_reads_no_clip_mask() {
     let mut stage = Stage::new(SCREEN);
@@ -1060,7 +1107,7 @@ fn a_screen_of_material_cards_reads_no_clip_mask() {
         })
         .expect("a screen of cards renders");
     assert_eq!(frame.work.clip_masks, 0, "{:?}", frame.work);
-    assert_eq!(frame.clip_work, 0, "no mask, no membership work");
+    assert_eq!(frame.clip_work, 0, "no mask, no work");
     assert_eq!(
         frame.work.render_passes, 1,
         "one single-sample pass: {:?}",
@@ -1142,7 +1189,11 @@ fn a_screen_of_rectangular_materials_is_one_pass() {
         frame.work
     );
     assert_eq!(frame.work.clip_masks, 0, "{:?}", frame.work);
-    assert_eq!(frame.clip_work, 0, "no mask, no membership work");
+    assert_eq!(
+        frame.clip_work,
+        4 * 17 * CARDS,
+        "the edges of each card, laid out and looked at once, which hold its child"
+    );
     let at = |x: u32, y: u32| pixel_at(&frame.pixels, SCREEN.0, x, y);
     for (index, card) in cards().iter().enumerate() {
         // 0.2 logical pixels down is 0.4 device pixels: every row fits back.
@@ -1215,21 +1266,13 @@ fn a_screen_of_pill_materials_is_one_pass() {
 /// list nests them: a hard clip to the viewport above each `Material`, and a
 /// clip to the content inside it, 4 in from the card. Where the content's
 /// clip is hard, the scissor and the slot hold all three and no mask is
-/// resolved. Where it is antialiased, one mask a card is, within a fortieth
-/// of the clip membership work a frame admits
-/// (`GpuResources::admit_clip_work`, 1 000 000 000).
-///
-/// A mask that reads the shape samples only what the content's clip leaves
-/// of the four corner boxes, 48 by 48 device pixels each: 64 samples of each
-/// of the three clips there, and one for each other pixel of the content's
-/// 324 by 224.
-///
-/// Red-check: with the path left a contour the mask has no pixel it answers
-/// without sampling, and the frame is refused at its fourth card.
+/// resolved. Where it is antialiased, one mask a card is, worked out along
+/// the edges and the corners of the card: a screen of them takes under a
+/// six hundredth of what a frame may (`GpuResources::clip_work_left`).
 #[test]
 fn a_screen_of_nested_material_clips_fits_the_clip_work_of_a_frame() {
-    /// A fortieth of what a frame admits.
-    const WORK: usize = 25_000_000;
+    /// The work of the mask of a card.
+    const WORK: usize = 9000;
     let fill = Paint::fill(Color::RED);
     for (content, masks) in [(Clip::HardEdge, 0), (Clip::AntiAlias, CARDS)] {
         let mut stage = Stage::new(SCREEN);
@@ -1259,12 +1302,11 @@ fn a_screen_of_nested_material_clips_fits_the_clip_work_of_a_frame() {
             "{content:?}: {:?}",
             frame.work
         );
-        assert_eq!(
-            frame.clip_work,
-            masks * (4 * 48 * 48 * 64 * 3 + (324 * 224 - 4 * 48 * 48)),
-            "{content:?}: 64 samples of three clips in the corner boxes and one for each other pixel"
+        assert!(
+            frame.clip_work <= masks * WORK,
+            "{content:?}: a work of {} for {masks} masks",
+            frame.clip_work
         );
-        assert!(frame.clip_work <= WORK, "{} of {WORK}", frame.clip_work);
         let at = |x: u32, y: u32| pixel_at(&frame.pixels, SCREEN.0, x, y);
         for (index, card) in cards().iter().enumerate() {
             let [left, top, right, bottom] = device_edges(card);
@@ -1380,7 +1422,7 @@ fn several_circle_and_oval_path_clips_in_a_frame_cut_at_their_contours() {
             let what = format!("{name}, {place}");
             for frame in [&soft, &hard] {
                 assert_eq!(frame.work.clip_masks, 0, "{what}: {:?}", frame.work);
-                assert_eq!(frame.clip_work, 0, "{what}: no membership work");
+                assert_eq!(frame.clip_work, 0, "{what}: no work");
             }
             let coverage = |frame: &Rendered, at: usize| frame.pixels[at * 4];
             let (mut covered, mut left) = (0, 0);
@@ -1388,15 +1430,15 @@ fn several_circle_and_oval_path_clips_in_a_frame_cut_at_their_contours() {
                 let (x, y) = (at % SIZE.0 as usize, at / SIZE.0 as usize);
                 let expected = coverage(&reference, at);
                 assert!(
-                    coverage(&soft, at).abs_diff(expected) <= FLATTENED,
+                    coverage(&soft, at).abs_diff(expected) <= SAMPLED,
                     "{what}, pixel ({x}, {y}): antialiased {} for the contour's {expected}",
                     coverage(&soft, at),
                 );
-                if expected >= 255 - FLATTENED {
+                if expected >= 255 - SAMPLED {
                     assert_eq!(coverage(&hard, at), 255, "{what}, pixel ({x}, {y}): hard");
                     covered += 1;
                 }
-                if expected <= FLATTENED {
+                if expected <= SAMPLED {
                     assert_eq!(coverage(&hard, at), 0, "{what}, pixel ({x}, {y}): hard");
                     left += 1;
                 }

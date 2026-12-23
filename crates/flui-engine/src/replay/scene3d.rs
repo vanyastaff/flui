@@ -224,7 +224,6 @@ impl GpuReplay {
         let prev_size = std::mem::replace(&mut self.uniform_size, ctx.viewport_size);
         let binding = self.prepare_clip_binding_with_mapping(
             op.attachment_to_root,
-            false,
             chain,
             crate::replay::clip::MaskFootprint::from_scissor(
                 op.scissor,

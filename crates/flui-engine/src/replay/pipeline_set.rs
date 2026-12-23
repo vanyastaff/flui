@@ -110,7 +110,7 @@ pub(crate) struct PipelineSet {
     pub(super) path_shadow: Option<crate::replay::path_shadow::PathShadowPipeline>,
     /// A partial frame's clear of its damage, blending off (ADR-0469 §2).
     pub(super) background_clear: Option<crate::replay::background_clear::BackgroundClearPipeline>,
-    pub(super) clip_mask: Option<crate::replay::clip_mask::ClipMaskPipeline>,
+    pub(super) clip_mask: crate::replay::clip_mask::ClipMaskPipeline,
 
     pub(super) surface_format: wgpu::TextureFormat,
     /// What the pipelines this set builds later are created from.
@@ -163,8 +163,8 @@ impl PipelineSet {
         self.deferred_complete = true;
     }
 
-    pub(crate) fn clip_mask(&self) -> Option<&crate::replay::clip_mask::ClipMaskPipeline> {
-        self.clip_mask.as_ref()
+    pub(crate) fn clip_mask(&self) -> &crate::replay::clip_mask::ClipMaskPipeline {
+        &self.clip_mask
     }
 
     #[must_use]
@@ -874,10 +874,6 @@ impl PipelineSet {
             Some(translucent_depth_test()),
         );
 
-        let clip_mask = crate::replay::clip_mask::validate_device_limits(device)
-            .is_ok()
-            .then(|| crate::replay::clip_mask::ClipMaskPipeline::new(device));
-
         Self {
             shape_cache,
             resident_shape_cache,
@@ -909,7 +905,7 @@ impl PipelineSet {
             external_yuv: [[None, None], [None, None]],
             path_shadow: None,
             background_clear: None,
-            clip_mask,
+            clip_mask: crate::replay::clip_mask::ClipMaskPipeline::default(),
             surface_format,
             source: gpu.owned_source(),
             mid_frame_builds: Cell::new(0),

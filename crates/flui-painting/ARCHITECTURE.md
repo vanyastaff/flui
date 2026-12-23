@@ -124,8 +124,7 @@ circular with radii up to half its shorter side (the shapes
 records the offset instead of moving curves: the hint moved by the offset is the shape,
 its bounds are that box widened by the curve tolerance, and the GPU's analytic
 fill, shadow and clip routes read it, so a Material or Cupertino surface's shape is recorded,
-moved, filled, shadowed and clipped to without building curves (a clip to a shape wider than
-the engine's mask node holds, or too thin for it, reads them). The
+moved, filled, shadowed and clipped to without building curves. The
 first read builds the hint's curves where the
 constructor would have and then moves them by the offset, the same steps an eager path
 takes, so when a path is read never changes its elements, its equality or what

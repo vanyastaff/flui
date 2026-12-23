@@ -13,6 +13,7 @@
 use flui_foundation::geometry::{self, Offset, Point, RRect, Rect};
 
 use crate::pixel_space::RootRect;
+use crate::record::clip_chain::ClipForm;
 use crate::record::clip_slot::ClipSlot;
 use crate::record::ctm::Ctm;
 
@@ -45,8 +46,8 @@ pub(crate) struct GpuStateStack {
     /// `None` means no axis-aligned scissor clip is active.
     current_scissor: crate::record::command_ir::ScissorRect,
 
-    /// The slot a draw recorded now carries: that of the innermost rounded clip
-    /// around it, [`ClipSlot::NONE`] without one.
+    /// The slot of the innermost rounded clip around a draw recorded now,
+    /// [`ClipSlot::NONE`] without one ([`Self::active_clip`]).
     sdf_clip: ClipSlot,
 
     /// Whether a scissor, an SDF clip, a clip link or a clip group was
@@ -671,8 +672,7 @@ impl GpuStateStack {
     /// draw carries one slot, so the slot of a clip above is replaced.
     pub(crate) fn clip_rrect(&mut self, rrect: RRect, surface_size: (u32, u32), hard: bool) {
         self.clip_opened = true;
-        self.sdf_clip = ClipSlot::rrect(rrect, self.ctm.draw(), hard)
-            .map_or(ClipSlot::NONE, |fitted| fitted.slot);
+        self.sdf_clip = ClipSlot::rrect(rrect, self.ctm.draw(), hard).unwrap_or(ClipSlot::NONE);
 
         // The scissor is the clip's bounding box, covering every pixel the
         // clip touches (ADR-0098 §6): the slot, or the chain's mask where a
@@ -692,8 +692,8 @@ impl GpuStateStack {
         hard: bool,
     ) {
         self.clip_opened = true;
-        self.sdf_clip = ClipSlot::rsuperellipse(rse, self.ctm.draw(), hard)
-            .map_or(ClipSlot::NONE, |fitted| fitted.slot);
+        self.sdf_clip =
+            ClipSlot::rsuperellipse(rse, self.ctm.draw(), hard).unwrap_or(ClipSlot::NONE);
 
         // Covering, for the reason spelled out in `clip_rrect`.
         self.clip_rect_enclosing(rse.outer_rect(), surface_size);
@@ -701,19 +701,24 @@ impl GpuStateStack {
 
     /// Whether a draw recorded now carries a rounded clip in its slot.
     #[inline]
-    pub(crate) const fn has_sdf_clip(&self) -> bool {
-        !self.sdf_clip.is_none()
+    pub(crate) fn has_sdf_clip(&self) -> bool {
+        !self.active_clip().is_none()
     }
 
     /// The slot a draw recorded now carries, [`ClipSlot::NONE`] where no
-    /// rounded clip installed one.
+    /// rounded clip installed one and where a mask is what cuts the draw: a
+    /// draw the clip holds whole reads no mask, and a slot that is not the
+    /// clip would cut it.
     ///
     /// Instanced primitives intern it into the segment `ClipTable`;
     /// tessellated geometry, which has no instance slot, reads it directly for
     /// its batch uniform.
     #[inline]
-    pub(crate) const fn active_clip(&self) -> ClipSlot {
-        self.sdf_clip
+    pub(crate) fn active_clip(&self) -> ClipSlot {
+        match self.current_clip_chain.form() {
+            ClipForm::Mask => ClipSlot::NONE,
+            ClipForm::Unclipped | ClipForm::Scissor | ClipForm::Slot => self.sdf_clip,
+        }
     }
 }
 
@@ -788,10 +793,9 @@ mod tests {
         );
     }
 
-    /// A rounded clip installs the slot of its shape, whatever its corners. A
+    /// A rounded clip installs the slot of its shape where a slot is near it. A
     /// chain of one such link, hard rectangles on whole pixels aside, is the
-    /// chain whose draws need no mask, unless a mask is nearer the shape
-    /// (ADR-0489).
+    /// chain whose draws need no mask (ADR-0489).
     #[test]
     fn a_rounded_clip_installs_the_slot_of_its_shape() {
         use crate::record::clip_chain::{
@@ -998,7 +1002,7 @@ mod tests {
                     let alone = clipped(ClipOp::Intersect, None);
                     assert_eq!(
                         alone.active_clip(),
-                        slot.map_or(ClipSlot::NONE, |fitted| fitted.slot),
+                        slot.unwrap_or(ClipSlot::NONE),
                         "{what}: {kind}"
                     );
                     assert_eq!(alone.has_sdf_clip(), slot.is_some(), "{what}: {kind}");
@@ -1037,8 +1041,7 @@ mod tests {
     /// last alone, "two rounded shapes" is `Slot`; with a rectangle's edges
     /// not asked for, "a rectangle in motion between two pixels" is `Scissor`;
     /// with the slot taken wherever there is one, the rows squeezed to a pixel
-    /// and skewed by two are `Slot`; with a mask not asked what it holds, "a
-    /// rounded one squeezed past what a mask holds" is `Mask`.
+    /// and skewed by two are `Slot`.
     #[test]
     fn a_chain_is_cut_by_what_its_draws_carry() {
         use crate::record::{
@@ -1144,9 +1147,9 @@ mod tests {
                 Mask,
             ),
             (
-                "a rounded one squeezed past what a mask holds",
+                "a rounded one squeezed past what a slot is near to",
                 &[Scale(1.0e-7, 1.0), Rounded],
-                Slot,
+                Mask,
             ),
             (
                 "a rounded one scaled to nothing",
@@ -1231,9 +1234,10 @@ mod tests {
             }
             let form = stack.clip_chain_ref().form();
             assert_eq!(form, expected, "{name}");
-            assert!(
-                form != Slot || stack.has_sdf_clip(),
-                "{name}: its draws carry the slot"
+            assert_eq!(
+                form == Slot,
+                stack.has_sdf_clip(),
+                "{name}: its draws carry the slot that is the clip, and no other"
             );
         }
     }

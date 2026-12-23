@@ -41,7 +41,7 @@ struct InstanceInput {
     // unclipped), and RECT_FLAG_ALIASED | ELLIPTICAL_FLAG_RING. One location
     // for both keeps every location under 13, so the pipeline builds on a
     // device whose `max_vertex_attributes` is 13 (the painter's test
-    // `limited_fragment_uniforms_clip_refusal_recovers`).
+    // `a_device_of_two_fragment_uniforms_draws_under_a_clip_mask`).
     @location(8) clip_and_flags: vec2<u32>,
     @location(9) inner_insets: vec4<f32>,        // a ring's hole: [left, top, right, bottom] from bounds
     @location(10) inner_radii_x: vec4<f32>,      // the hole's horizontal semi-axes

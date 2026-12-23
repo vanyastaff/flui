@@ -144,7 +144,6 @@ mod tests {
             false,
         )
         .expect("a card has area")
-        .slot
     }
 
     #[test]
@@ -210,7 +209,7 @@ mod tests {
                 false,
             ),
         ]
-        .map(|clip| clip.expect("each has area").slot);
+        .map(|clip| clip.expect("each has a slot"));
 
         let mut table = ClipTable::default();
         for pass in 0..2 {

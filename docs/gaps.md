@@ -411,7 +411,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - Two reads on iOS are still made the way a lower floor needed, though the floor has what they look for: the pointer-lock notification names (`window/apple/ios/pointer_lock.rs`) are looked up at run time, and a picked file's type is read through the deprecated `NSURLTypeIdentifierKey` where `NSURLContentTypeKey` answers a `UTType`. Each becomes a linked symbol or its successor once a build links an iOS binary to prove it.
 - The GPU fallback is compiled everywhere and run where a runner has no GPU. Vulkan falls back to GLES 3.0 in the engine's pixel suites on llvmpipe. Direct3D 12 falls back to WARP for the readbacks of the engine's unit tests and of the facade every night; the goldens, whose pictures are one adapter's, and the engine's integration tests stay on Linux. WebGPU falls back to WebGL2 (where the application names `webgl2`, ADR-0404) under the nightly counter in Chrome and Firefox on Linux, which reads the page's tree and not its pixels.
 - A Windows machine without a GPU draws with the WARP of its Windows. The version of Windows Server 2025 passes those readbacks every night ([#3966](https://github.com/vanyastaff/flui/issues/3966)); no other has run it. The one Microsoft ships as the `Microsoft.Direct3D.WARP` package (1.0.23, 2026-12-22) loses the device where a glyph is drawn over an opaque rectangle and takes twice as long, so an application does not carry it beside its executable.
-- The first draw of a clip mask on WARP compiles its shader (`shaders/clip_mask.wgsl`) on the CPU, and the window stands still meanwhile. With a release build's shaders on a hosted runner (2026-12-22) that took 3 s for a rounded rectangle and 14 s for a path; the draws after it take 2 to 40 ms. The pipeline itself is made in 2 to 6 s, so the warm-up (ADR-0456), which makes pipelines and draws with none, does not hide the wait.
 
 ### No presentation feedback
 
@@ -853,7 +852,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
   - **ADR-0425, followers.** A follower under a moving leader is composed from true matrices, within one device pixel of its leader.
   - **ADR-0425, texture scopes.** A moving scope that is already a texture moves in whole pixels like any other.
 - **ADR-0098 §7 and §8.** `paint::Shader::with_color_space(GradientColorSpace)` supports `Oklab` and `Srgb`, while `styling::LinearGradient` carries no interpolation colour or alpha space (`crates/flui-painting/src/styling/gradient.rs`), and `Vec2`, `Bounds` and `Circle` are not pruned to their consumers.
-- **ADR-0102 §5 and ADR-0103.** The clip and coverage readbacks (`hard_clip_membership_scales_to_a_full_hd_frame`, `coverage_blend_reads_back_as_specified`) have run on native adapters only, not on a browser or a mobile GPU.
+- **ADR-0102 §5 and ADR-0103.** The clip and coverage readbacks (`a_mask_read_back_holds_the_coverage_of_its_tiles`, `coverage_blend_reads_back_as_specified`) have run on native adapters only, not on a browser or a mobile GPU.
 - **ADR-0142 item 4.** Built: the host contract, the owner's `complete_composition` with the `Abandoned` path, the field's commit on blur, on a pointer-down on it and on a paste, and the runtime's commit on a pointer-down anywhere in the presentation. The commits on an accepted close request, at the end of the session, on undo and on unmount, and the outgoing client's commit when an attach replaces it, land with the widget's composition handling.
 - **ADR-0151 §16.** `flui-driver` reads a native recording without linking the core host (`flui_driver::trace::native::read`, through `flui-protocol`). Scripted providers are not reachable from a driven app yet: nothing in the driver turns on `flui-platform/scripted` to substitute a dialog's or a permission's answer, so only a test through `flui-testing` scripts one (`a_dialog_a_tap_through_the_agent_opens_is_answered_by_the_script`, on the headless host).
 - **ADR-0153 item 3.** The release workflow's `contract semver report` compares `flui-platform` and `flui-foundation` with the previous published train on each `v*` tag and names which of the five contract items a `flui-foundation` finding touches (`.github/workflows/release.yml`). No train is published yet, so it has not compared one: the bullet closes with the first tag whose report reads a published baseline.
@@ -1222,7 +1221,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 ### The engine's limits its code does not lift yet
 
-> **Environments:** all · **Who it hurts:** An application with many clipped or filtered layers on a memory-constrained device, and one that clips a large area to a free-form path · **Parity:** none (the engine)
+> **Environments:** all · **Who it hurts:** An application with many clipped or filtered layers on a memory-constrained device · **Parity:** none (the engine)
 
 The limits of `flui-engine`, each stated where the code holds it:
 
@@ -1236,20 +1235,12 @@ The limits of `flui-engine`, each stated where the code holds it:
 - a box or path shadow, a fragment program and an image shader under one rounded clip read a
   coverage mask, where other draws are cut by the slot they carry (ADR-0489): a shadow's instance
   has no slot, and the recorded fill of the other two keeps none for the uniform their shaders read;
-- a mask node holds its shape in the shape's own coordinates and the way into them at no more than
-  2^20 (`GPU_CLIP_LIMIT`), so a card that grows from under a thousandth of its size a thousand
-  pixels across the screen refuses its frame while a draw under it reads a mask: a shadow, or a
-  draw under two nested rounded clips. A slot, held about the shape's centre, does not (ADR-0489);
-- a clip mask is not reused across frames: each takes a layer-pool texture and is resolved again by the frame that draws under its clip, and no atlas packs them. The memory ledger counts each as pinned while the frame holds it, within the budget (ADR-0461 §1), and the device domain admits it as a prepared object held until the GPU has run the submission that drew it. The ledger's hard limit refuses only a frame's foreground attachments (`GpuResources::admit_foreground_target`); a mask, a layer texture or a filter's scratch past it is still made;
+- a clip mask is reused by a later draw only where its contours are the same in the pixels of the mask (ADR-0499 §6): a clip that moved by a part of a pixel, or of which the damage takes another part, is cut and drawn again. Each takes a texture of its own, and no atlas packs them. The memory ledger counts it as pinned while the frame that draws it is open and as a cache after, and the device domain admits it as a prepared object held until the GPU has run the submission that drew it. The ledger's hard limit refuses only a frame's foreground attachments (`GpuResources::admit_foreground_target`); a mask, a layer texture or a filter's scratch past it is still made;
+- the masks of a frame share 2^26 units of work and hold at most 2^22 edges at once
+  ([ADR-0499](adr/ADR-0499-a-clip-mask-is-tiles-cut-on-the-cpu-along-its-contours.md) §4): a frame
+  that needs more, some 9300 small circles in one path clip, is refused whole, and one just under
+  the limit holds the encoding thread for 0.15 to 0.35 s. No perf scenario holds the time a mask takes;
 - no cap covers the engine's whole memory: `DrawItem` metadata and the segment pool are CPU scratch the ledger does not count;
-- an antialiased clip to a path that is no single shape is admitted as if each of 64 samples of
-  every pixel of its box were tested against every edge of the path, so one of 780 by 500 device
-  pixels with 40 edges asks for more than the clip membership work a frame admits
-  (`GpuResources::admit_clip_work`) and its frame is refused, though the shader samples only the
-  pixels an edge crosses;
-- the pipeline of a clip mask of paths builds in 4.3 s on Direct3D 12 (RTX 3070 Ti), where those
-  of its rectangles and curves build in 0.11 and 0.23 s, and a frame that clips to a free-form path
-  before the warm-up has reached it waits for that build;
 - a path made as a rectangle, a rounded rectangle, or a rounded superellipse with circular
   corners is drawn as that shape only by an antialiased `SrcOver` fill without a shader: its
   stroke, its aliased, blended or shaded fill stand where the path was recorded while a clip to

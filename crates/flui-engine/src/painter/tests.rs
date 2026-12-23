@@ -22,6 +22,7 @@ mod image_mip_chain;
 mod image_routes;
 mod image_sampling;
 mod image_tiles;
+mod kept_masks;
 mod mask_filter_miter_points;
 mod path_shape;
 mod projective;
@@ -74,9 +75,9 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
         });
     }
     let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (64, 64));
-    // A mask cannot hold a clip past the `f32` lattice; the scissor holds a
-    // hard one of whole pixels, cut to the target.
-    for (clip, is_refused) in [(Clip::AntiAlias, true), (Clip::HardEdge, false)] {
+    // A clip past the `f32` lattice holds the whole target: its draw needs no
+    // mask, whichever way its edge is cut.
+    for clip in [Clip::AntiAlias, Clip::HardEdge] {
         painter.begin_frame().expect("frame under a vast clip");
         painter.clip_rect(Rect::from_ltrb(-1.0e20, -1.0e20, 1.0e20, 1.0e20), clip);
         painter.draw_rect(
@@ -84,21 +85,11 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
             &Paint::fill(Color::BLUE),
         );
         let mut vast_encoder = crate::device::encoder::FrameEncoder::new(&device, None);
-        let rendered = painter.render_to_view(&view, &mut vast_encoder);
-        if is_refused {
-            assert!(
-                matches!(
-                    rendered,
-                    Err(crate::error::Error::InvalidGeometry(
-                        crate::error::GeometryError::Unrepresentable { .. }
-                    ))
-                ),
-                "{clip:?}: a mask refuses what it cannot represent: {rendered:?}"
-            );
-        } else {
-            rendered.expect("a hard clip past the lattice is its scissor");
-            assert_eq!(vast_encoder.work().draws, 1, "the draw stays");
-        }
+        painter
+            .render_to_view(&view, &mut vast_encoder)
+            .unwrap_or_else(|error| panic!("{clip:?}: {error}"));
+        let work = vast_encoder.work();
+        assert_eq!((work.draws, work.clip_masks), (1, 0), "{clip:?}");
         drop(vast_encoder);
         painter.finish_frame();
     }
@@ -964,7 +955,7 @@ fn painter_images_and_offscreen_results_read_back_as_specified() {
         ("view-only hard group blends", view_only_hard_group_blends),
         (
             "limited fragment uniforms clip recovery",
-            limited_fragment_uniforms_clip_refusal_recovers,
+            a_device_of_two_fragment_uniforms_draws_under_a_clip_mask,
         ),
         (
             "featureless direct AA refusal recovery",
@@ -1846,7 +1837,7 @@ fn advanced_sibling_segments_charge_one_frame_budget() {
     painter.finish_frame();
 }
 
-/// The clip membership and effect sampling work a frame admits is that
+/// The clip mask and effect sampling work a frame admits is that
 /// frame's: each frame, whichever way it begins, starts from none, so frames
 /// that each fit never add up to a refusal.
 ///
@@ -1860,24 +1851,22 @@ fn clip_and_effect_work_restart_each_frame() {
         READBACK_FORMAT,
         (64, 64),
     );
-    // Over half the per-frame cap of each, so two frames' work does not fit
-    // in one.
-    let most = 600_000_000;
+    // All the clip work a frame admits and over half of the effect work, so
+    // two frames' work does not fit in one.
+    let (clips, effects) = (painter.resources.clip_work_left(), 600_000_000);
     let admit = |painter: &mut FramePainter, frame: &str| {
+        assert_eq!(painter.resources.clip_work_left(), clips, "{frame}");
+        painter.resources.charge_clip_work(clips);
         painter
             .resources
-            .admit_clip_work(most)
-            .unwrap_or_else(|error| panic!("{frame}: clip work refused: {error}"));
-        painter
-            .resources
-            .admit_effect_work(most)
+            .admit_effect_work(effects)
             .unwrap_or_else(|error| panic!("{frame}: effect work refused: {error}"));
     };
     painter.begin_frame().expect("the first frame begins");
     admit(&mut painter, "first frame");
+    assert_eq!(painter.resources.clip_work_left(), 0);
     assert!(
-        painter.resources.admit_clip_work(most).is_err()
-            && painter.resources.admit_effect_work(most).is_err(),
+        painter.resources.admit_effect_work(effects).is_err(),
         "one frame's work is capped"
     );
     painter.finish_frame();
@@ -3099,9 +3088,9 @@ fn featureless_direct_aa_refusal_recovers() {
     assert_eq!(pixel_at(&pixels, 32, 8, 16), [0, 255, 0, 255]);
 }
 
-/// A legal custom device's smaller fragment uniform count is admitted before
-/// lazy mask layout creation; refusal leaves the reusable public painter valid.
-fn limited_fragment_uniforms_clip_refusal_recovers() {
+/// A device that binds two uniform buffers a fragment stage draws under a
+/// clip mask, which takes none of its own to resolve.
+fn a_device_of_two_fragment_uniforms_draws_under_a_clip_mask() {
     use flui_painting::{paint::Clip, paint::Paint, styling::Color};
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
@@ -3178,25 +3167,20 @@ fn limited_fragment_uniforms_clip_refusal_recovers() {
                 Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
                 &Paint::fill(Color::BLUE).with_anti_alias(false),
             );
-            let mut failed = crate::device::encoder::FrameEncoder::new(&device, None);
-            assert!(
-                matches!(
-                    painter.render_to_view(&view, &mut failed),
-                    Err(crate::Error::PreparedResourceLimit {
-                        resource: "clip fragment uniform buffers",
-                        requested: 3,
-                        limit: 2
-                    })
-                ),
-                "mask layout requirement returns typed refusal before wgpu validation"
-            );
-            drop(failed);
+            let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+            painter
+                .render_to_view(&view, &mut encoder)
+                .expect("a clip mask draws with no uniform of its own");
+            assert_eq!(encoder.work().clip_masks, 1);
+            painter
+                .submit_encoder(encoder)
+                .expect("the clipped frame submits");
             painter.finish_frame();
             let frame = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
             assert_eq!(
-                pixel_at(&frame, 32, 16, 16),
-                [255, 0, 0, 255],
-                "refused clipped frame preserves prior target"
+                [4, 16, 28].map(|x| pixel_at(&frame, 32, x, 16)),
+                [[255, 0, 0, 255], [0, 0, 255, 255], [255, 0, 0, 255]],
+                "the draw is cut to what both clips leave"
             );
         }
     }

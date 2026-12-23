@@ -457,12 +457,12 @@ of the ledger with a target:
 | Trigger | Call | What goes |
 |---------|------|-----------|
 | A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache class down to half the budget, oldest first, what the last draw used kept. `Critical`: the transient and cache classes whole, the glyph atlas, the pipelines of fragment programs nobody registered, batch and segment scratch, clip masks, and the blit's bind groups and pipelines. The painter's built-in pipelines, the pipelines of registered programs (ADR-0456 §1), the external textures and a shown window's single retained target stay (ADR-0464 §1); a hidden window released its retained image when it was hidden |
-| No slot is shown | `FramePainter::release_transient`, from `GpuContext::set_visibility` and `detach` | The transient class: pooled buffers and uniform rings, idle layer targets, the idle multisample attachments, early-Z and 3D attachments, the frame graph's and replay's transients, clip masks, batch and segment scratch |
+| No slot is shown | `FramePainter::release_transient`, from `GpuContext::set_visibility` and `detach` | The transient class: pooled buffers and uniform rings, idle layer targets, the idle multisample attachments, early-Z and 3D attachments, the frame graph's and replay's transients, batch and segment scratch |
 | No slot drew for `IDLE_RECLAIM_AFTER` on the executor's clock | `RasterBackend::reclaim_transient`, once per idle stretch (`executor/idle.rs`) | The same transient class; each shown window keeps its single retained image (ADR-0464 §1) |
 
 - **The transient release keeps what a frame would rebuild**: recordings, the glyph atlas, the
-  pipelines and the image textures, so the next frame refills the pools and records nothing again
-  (`an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays`). The idle trigger is
+  pipelines, the image textures and the clip masks, so the next frame refills the pools and records
+  nothing again (`an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays`). The idle trigger is
   not a `Moderate` reclaim, which may evict images and so make the recordings over them record
   again, making a caret blink after an idle stretch record and upload what the scene draws.
 - **A draw is one that reached the painter** (`Drawn::painted`): shown, panicked, or refused with
@@ -484,7 +484,8 @@ of the ledger with a target:
   unused as long, are evicted. The offscreen texture pool keeps the most recently returned
   allocations and evicts the oldest when full, so a resized working set replaces the old
   dimensions (`offscreen_pool_reuses_a_resized_working_set`); returning an allocation never
-  touches a texture a submitted command references.
+  touches a texture a submitted command references. A clip mask goes back to it at the end of the
+  ninth draw in a row without a use (`replay::clip_mask::kept`, ADR-0499 §6).
 - **The image texture cache evicts by age, under the budget.** The ledger's order drops the
   textures the oldest draws used first; a texture the current draw used is never dropped, an
   atlas entry gives its slot back to its page, and a page goes with its last entry.
@@ -702,58 +703,47 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
 - **A clip is an immutable expression.** Its geometry captures the validated `f64` affine
   transform at record time and keeps ordered `Intersect` and `Difference` operations. A singular
   `Intersect` is empty and a singular `Difference` leaves membership intact. Non-finite geometry,
-  negative extents or radii, unsupported transforms and, in a mask, coordinates past
-  `GPU_CLIP_LIMIT` (2²⁰) return typed errors, never a clamped shape
+  negative extents or radii and unsupported transforms return typed errors, never a clamped shape
   (`clip_failures_and_singular_membership_recover`).
-- **Bounded expressions.** An expression lowers to fixed uniforms of at most `MAX_CLIP_DEPTH`
-  nodes and `MAX_CLIP_EDGES` edges. Membership is Boolean on a common 8×8 sample grid before one
-  `R8` coverage resolve; an all-hard expression tests the pixel centre once. Cumulative membership
-  work is admitted per frame against a ceiling of 10⁹ units (`GpuResources::admit_clip_work`).
+- **A chain is bounded, and so is what its masks cost.** A chain holds `MAX_CLIP_DEPTH` links and a
+  path `MAX_PATH_COMMANDS` commands. The masks of a frame may take 2²⁶ units of work, one for an
+  edge looked at (`GpuResources::clip_work_left`), and the mask that would pass that is refused on
+  the way: its curves as they are laid out
+  (`a_path_clip_past_the_work_of_a_frame_is_refused_and_the_next_draws`), its tiles as they are cut
+  (`the_work_of_a_mask_follows_its_contours`).
+- **A mask is tiles cut on the CPU along its contours**
+  ([ADR-0499](../../docs/adr/ADR-0499-a-clip-mask-is-tiles-cut-on-the-cpu-along-its-contours.md)).
+  `record/clip_contour.rs` lays the links of a chain out as closed contours of straight edges, in
+  mask pixels and `f64`, a curve to within 1/128 of a pixel. `replay/clip_mask/tiles.rs` halves
+  the mask until each cell is out of a link, in all of them, or 4×4 pixels on a contour, and hands
+  a half only the edges near it. In a tile on a contour each row of 32 samples is a word that an
+  edge parts at one place. Every link is asked on one 8×8 grid a pixel, a hard one at the pixel's
+  centre, so a pixel holds the share of its samples the whole chain lets through
+  (`a_pixel_of_a_mask_holds_the_share_of_its_samples_that_pass`,
+  `a_sample_on_an_edge_counts_for_one_side_of_it`). The GPU draws the tiles as instanced quads
+  that carry their coverage, with one pipeline and no bind group
+  (`a_mask_read_back_holds_the_coverage_of_its_tiles`). No size is refused for how it is stored
+  (`a_path_clip_of_any_size_cuts_its_frame`).
 - **A clip to a path made as one shape is the clip of that shape** (`PathShape`, under
   [Shapes and paths](#shapes-and-paths)), whichever widget or command brought the path. A
   rectangle, and a rounded rectangle or superellipse the direct fill draws, leave what the clip
   of that shape leaves, bounds fitted to the grid. An oval leaves a rounded link at its bounds
   as recorded, where its fill
-  stands. Such a mask tests a sample against the shape's curve, not against every edge of a
-  contour; a box on the axes answers the pixels clear of its corners from two host-made boxes, which
-  an oval has none of; and a draw carries the clip in its slot where the slot is the shape. The
-  shape is read only where a mask node holds it (`clip_chain::node_holds`): a box wider than
-  `GPU_CLIP_LIMIT` between two points inside it, or an extent or radius an `f32` loses, keeps the
-  link of its path, so reading the shape refuses no frame the path would draw
+  stands. A draw carries the clip in its slot where the slot is the shape, and no size or
+  thinness of a shape keeps it from being read
   (`a_path_made_as_one_shape_records_the_clip_of_its_shape`,
-  `a_path_made_as_a_shape_no_mask_node_holds_keeps_the_link_of_its_path`,
+  `a_path_made_as_a_shape_clips_as_it_at_any_size`,
   `a_path_made_as_one_shape_clips_the_pixels_its_contour_covers`,
   `several_circle_and_oval_path_clips_in_a_frame_cut_at_their_contours`).
-- **Any other path clip** lowers through Lyon into a bounded edge tape; the GPU evaluates the
-  fill rule against every edge, at every sample of a pixel one of them crosses and at one point of
-  any other, and the bounding box only limits work
-  (`a_path_clip_lets_through_what_lies_inside_the_box_but_outside_the_shape` asserts the exterior
-  keeps the backdrop; `an_empty_clip_path_clips_everything`).
-- **Superellipse clips** evaluate the n=4 curve at the membership samples with independent
-  elliptical radii (`the_squircle_sdf_agrees_with_the_cpu_path_across_the_whole_boundary`,
+- **Any other path clip** is its own contours under its fill rule, open ones closed; its bounding
+  box only limits work (`a_path_clip_lets_through_what_lies_inside_the_box_but_outside_the_shape`
+  asserts the exterior keeps the backdrop; `an_empty_clip_path_clips_everything`).
+- **Superellipse clips** follow the n=4 curve with independent elliptical radii
+  (`the_squircle_sdf_agrees_with_the_cpu_path_across_the_whole_boundary`,
   `nested_exact_clip_geometry_and_coverage`).
 - **`Difference` is the exact complement** within the inherited clip
   (`every_canvas_clip_shape_refuses_difference_rather_than_inverting` asserts kept exterior and
   removed interior for every shape).
-- **Membership pipelines specialise on geometry only**: rectangles, curves with rectangles, or
-  the general case, sharing one layout and module, with pipeline constants removing unreachable
-  evaluation. No key holds coordinates or counts. The warm-up builds all three; one a frame
-  builds is admitted as a prepared object first.
-- **A uniform interior is not sampled.** `uniform_interior` finds, from the tape and mapping in
-  the shader's `f32` values, the mask pixels each of whose samples lies inside every intersected
-  node and outside every subtracted node's bounds by more than `f32` rounding; the shader returns
-  full coverage there and admission charges one unit each. Caller and pipeline derive the work
-  from `membership_work`, so the interior admitted is the interior skipped
-  (`the_uniform_interior_is_where_every_sample_is_inside`,
-  `an_antialiased_clip_resolves_its_interior_without_sampling`).
-- **A pixel no edge crosses takes no sample.** Outside the interior the shader first places the box
-  of a pixel's samples against each node: inside it, outside it, or across its edge. Every shape
-  but a path is convex, so the near and the far corner of the box answer for a curve. A pixel that
-  misses a node (outside it, or inside one that subtracts) is zero at once, one that passes every
-  node is full, and only a pixel an edge crosses tests its 64 samples, each node that crosses it in
-  turn. A node is read from the uniform ahead of its samples and not at each: a shader that read it
-  at each took 2 to 25 times as long on Direct3D 12
-  (`a_pixel_of_a_mask_holds_the_share_of_its_samples_that_pass`).
 - **A mask covers only its readers.** It resolves over the clip's bounds cut to the footprint of
   the draws that read it, clamped as replay clamps them (`MaskFootprint`, `mask_crop`); a
   footprint no draw reaches fails closed to the empty mask, and a cached mask answers only crops
@@ -777,13 +767,13 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   origin costs a side its precision (`a_rounded_clip_far_from_the_origin_cuts_where_it_stands`,
   `a_rounded_clip_of_any_size_cuts_where_its_corners_are`); a corner is held to the `f32` of its
   radius, 3 levels of 255 at 10^5 pixels. A corner far longer than wide, a square corner whose sides
-  lean and opposite corners past each other both ways take a mask where a mask holds them
-  (`FittedSlot::is_near`), and a clip squeezed under a pixel leaves nothing beside its box
+  lean and opposite corners past each other both ways have no slot (`ClipSlot::placed`) and take a
+  mask, which leaves nothing beside a clip squeezed to a line
   (`a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it`). A run of rectangles, circles or
   glyphs that no rounded clip cuts takes the pipeline whose shader holds none, in the ordered pass
   too (`an_unclipped_run_beside_a_clipped_one_takes_the_pipeline_without_a_clip`).
 - **A clip that contains its draws needs no mask.** Under a chain only a mask holds, none is
-  resolved where every pixel the draws write lies in the clip's interior (`MaskInterior`,
+  drawn where its tiles cover every pixel the draws write (`contains_its_draws`,
   `a_clip_that_contains_its_draws_resolves_no_mask`). That verdict is kept with the clip's masks
   (`CropBinding::Contained`), so a later segment under the same clip is not lowered again
   (`a_contained_clip_is_lowered_once_across_segment_barriers`,
@@ -791,10 +781,10 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   `shared_clip_snapshot_survives_segment_barriers_with_one_mask_budget`).
 - **One value is the rounded clip a draw carries.** `ClipSlot` is the entry of a segment's clip table
   and the uniform of a path batch, in the layout the shader's `ClipShape` has. It is made from the
-  shape and its mapping in one place (`ClipSlot::rrect`, `ClipSlot::rsuperellipse`): every rounded
-  rectangle and superellipse with area has one, whatever its corners. The state stack installs it
-  and `ClipForm` asks whether it is near the shape. A draw under any other rounded clip reads the
-  chain's mask, or nothing where the clip contains it
+  shape and its mapping in one place (`ClipSlot::rrect`, `ClipSlot::rsuperellipse`), which answers
+  for every rounded rectangle and superellipse it is near. The state stack holds that answer and
+  `ClipForm` asks for it. A draw under any other chain has no slot
+  (`GpuStateStack::active_clip`): it reads the chain's mask, or nothing where the clip contains it
   (`a_rounded_clip_installs_the_slot_of_its_shape`,
   `a_draw_a_rounded_clip_contains_keeps_every_pixel`,
   `a_rounded_clip_without_area_leaves_nothing_of_its_draw`).

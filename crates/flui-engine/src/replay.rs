@@ -395,7 +395,7 @@ impl GpuReplay {
         self.image_bindings.atlas_page_count()
     }
 
-    /// Returns the frame's clip masks to `pool` and drops every binding and
+    /// Returns the clip masks only an open frame reads to `pool` and drops every binding and
     /// scratch capacity the replay keeps between frames; the next frame
     /// builds them again. The memory ledger decides when (ADR-0461 §4).
     pub(crate) fn reclaim(&mut self, pool: &mut crate::resources::texture_pool::TexturePool) {
@@ -783,7 +783,6 @@ impl GpuReplay {
                 let prev_size = std::mem::replace(&mut self.uniform_size, ctx.viewport_size);
                 let binding = self.prepare_clip_binding_with_mapping(
                     op.attachment_to_root,
-                    false,
                     &op.clip,
                     clip::MaskFootprint::from_scissor(
                         op.scissor,

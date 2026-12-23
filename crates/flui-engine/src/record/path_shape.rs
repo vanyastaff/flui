@@ -13,10 +13,8 @@ use flui_painting::paint::Path;
 /// (`FramePainter::draw_path`): an analytic instance in the single-sample
 /// pass of its neighbours, where the path route tessellates the contour into
 /// a four-sample pass. A clip to it is the shape's own clip
-/// (`FramePainter::clip_path_operation`): one test of a sample against the
-/// curve, and none for the pixels of an upright box clear of its corners,
-/// where the node of a path walks every flattened edge for every sample of
-/// every pixel (`replay::clip_mask::membership_work`).
+/// (`FramePainter::clip_path_operation`): a slot of its draws, where a
+/// contour is a mask of its own (`replay::clip_mask`).
 ///
 /// Both routes read the shape here, so the fill and the clip of one path end
 /// at one edge: on the device grid for a rectangle and for a rounded shape
@@ -49,7 +47,7 @@ impl PathShape {
     /// The shape `path` still is.
     ///
     /// `None` where the path was edited after its constructor, and where the
-    /// shape's draw and mask node would not resolve the contour `Path`
+    /// shape's draw and clip would not resolve the contour `Path`
     /// builds for it: a rectangle that runs right to left or bottom to top,
     /// a value that is not finite and an oval with no area. `None` as well
     /// for a rounded superellipse the direct fill does not draw, which has

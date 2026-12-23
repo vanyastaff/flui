@@ -294,7 +294,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
     }
 
     fn committed(&mut self) {
-        self.painter.commit_scene_images();
+        self.painter.commit_frame();
     }
 
     fn unwound(&mut self) {

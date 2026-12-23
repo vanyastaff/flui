@@ -69,7 +69,7 @@ fn plain_scene() -> Scene {
 }
 
 /// A square under two anti-aliased rounded clips, which no slot holds
-/// together: the clip mask's pipeline for curved geometry.
+/// together: the clip mask's pipeline.
 fn clipped_scene() -> Scene {
     picture(|canvas| {
         canvas.save();
@@ -471,13 +471,13 @@ fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
 /// twelve of those a 3D scene draws with.
 const FIRST_SET_PIPELINES: u32 = 23;
 /// Deferred pipelines on a two-source device.
-const DEFERRED_PIPELINES: u32 = 371;
+const DEFERRED_PIPELINES: u32 = 369;
 const SCENE3D_PIPELINES: u32 = 12;
 /// Deferred pipelines on a one-source device, where no Porter-Duff modes fold into
 /// one pipeline; unclipped `Clear` and `Src` are idempotent there and clipped ones
 /// divert to `isolation_pass`, so their four-sample `SingleCoverage` shape pipelines
 /// are unreachable (ADR-0456 §2, ADR-0466, ADR-0481 §4).
-const ONE_SOURCE_DEFERRED_PIPELINES: u32 = 391;
+const ONE_SOURCE_DEFERRED_PIPELINES: u32 = 389;
 /// The background clear of a partial frame (ADR-0469): the scenes here are drawn whole.
 const PARTIAL_FRAME: u32 = 1;
 /// The shapes other than `SrcOver` at one sample: a tessellated shape draws
@@ -613,7 +613,7 @@ fn a_format_a_frame_drew_in_is_warmed_from_the_set_the_context_holds() {
     assert_eq!(
         builds_of(&mut context, slot, &clipped_scene()),
         1,
-        "the frame built the clip mask pipeline of rounded shapes"
+        "the frame built the clip mask pipeline"
     );
 
     context.warm_every_key(FORMAT);
@@ -641,7 +641,7 @@ fn a_frame_reports_the_clip_mask_and_3d_pipelines_it_builds() {
     assert_eq!(
         builds_of(&mut context, slot, &clipped_scene()),
         1,
-        "the frame built the clip mask pipeline of rounded shapes"
+        "the frame built the clip mask pipeline"
     );
     assert_eq!(
         builds_of(&mut context, slot, &clipped_scene()),

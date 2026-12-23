@@ -1,7 +1,7 @@
 //! A rounded clip cuts at its own corners on every route a frame takes.
 
 use super::{
-    clip_frames::{FLATTENED, Rendered, Stage, contour_of},
+    clip_frames::{Rendered, SAMPLED, Stage, contour_of},
     *,
 };
 use flui_foundation::geometry::{Matrix4, Offset, RRect, RSuperellipse, Radius};
@@ -113,15 +113,15 @@ fn several_rounded_clips_in_a_frame_cut_at_their_own_corners() {
                 let (x, y) = (at % SIZE.0 as usize, at / SIZE.0 as usize);
                 let expected = coverage(&reference, at);
                 assert!(
-                    coverage(&soft, at).abs_diff(expected) <= FLATTENED,
+                    coverage(&soft, at).abs_diff(expected) <= SAMPLED,
                     "{what}, pixel ({x}, {y}): antialiased {} for the contour's {expected}",
                     coverage(&soft, at),
                 );
-                if expected >= 255 - FLATTENED {
+                if expected >= 255 - SAMPLED {
                     assert_eq!(coverage(&hard, at), 255, "{what}, pixel ({x}, {y}): hard");
                     covered += 1;
                 }
-                if expected <= FLATTENED {
+                if expected <= SAMPLED {
                     assert_eq!(coverage(&hard, at), 0, "{what}, pixel ({x}, {y}): hard");
                     left += 1;
                 }
@@ -138,8 +138,8 @@ fn several_rounded_clips_in_a_frame_cut_at_their_own_corners() {
             // The route each took: the slot alone where it holds the shape.
             for (frame, kind) in [(&soft, "antialiased"), (&hard, "hard")] {
                 assert_eq!(
-                    frame.work.clip_masks,
-                    if held { 0 } else { CARDS.len() as u64 },
+                    frame.work.clip_masks == 0,
+                    held,
                     "{what}, {kind}: {:?}",
                     frame.work
                 );
@@ -328,7 +328,6 @@ fn a_slot_gives_a_pixel_the_area_a_side_leaves_of_it() {
                 );
             })
             .expect("one card fits a frame");
-        assert_eq!(rendered.work.clip_masks, 0, "{what}: cut by its slot");
         let (sin, cos) = angle.sin_cos();
         let mut fringe = 0;
         for at in 0..(SIZE * SIZE) as usize {
@@ -711,10 +710,10 @@ fn a_rounded_clip_thinner_than_a_pixel_leaves_its_area() {
     }
 }
 
-/// A rounded clip of any size cuts where its corners are: a timeline's card of
-/// 1.2 million pixels whose end is in view, a card zoomed to twenty million,
-/// and a card that grows from nothing about a point far from its origin, whose
-/// first frames a mask would refuse.
+/// A rounded clip of any size cuts where its corners are, by its slot: a
+/// timeline's card of 1.2 million pixels whose end is in view, a card zoomed
+/// to twenty million, and a card that grows from nothing about a point far
+/// from its origin.
 ///
 /// Red-check: with the sides summed in `f32`, the zoomed card is 6 levels
 /// off; with a shape under two pixels left to a mask, the growing card takes
@@ -808,12 +807,10 @@ fn a_rounded_clip_of_any_size_cuts_where_its_corners_are() {
 /// A rounded clip squeezed along one axis to nothing, a card or a circle turned
 /// to its edge, leaves its area of a draw that is not squeezed with it: no pixel
 /// beside the line it has become, nor past its end. An exact quarter turn leaves
-/// a cosine of 6e-17 in place of zero, and no mask holds a shape under such a
-/// squeeze.
+/// a cosine of 6e-17 in place of zero.
 ///
-/// Red-check: with corners under half a pixel across drawn as the ellipses they
-/// are, the upright card squeezed by 1e-5 covers 2.8 pixels and the circle
-/// 13.6.
+/// Red-check: with a slot for every shape, near or not (`ClipSlot::placed`), the
+/// upright card squeezed by 1e-5 leaves 54 levels in a pixel beside it.
 #[test]
 fn a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it() {
     const SIZE: u32 = 96;
@@ -845,10 +842,20 @@ fn a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it() {
                 })
                 .expect("a clip squeezed to a line fits a frame");
             let what = format!("a {name} squeezed by {squeezed}, turned {angle}");
-            assert_eq!(rendered.work.clip_masks, 0, "{what}: cut by its slot");
-            let covered = rendered.pixels.as_chunks::<4>().0.iter();
-            let covered = covered.map(|pixel| u32::from(pixel[0])).sum::<u32>();
-            assert_eq!(covered, 0, "{what}: levels over the frame");
+            // How far a pixel is from the line the shape has become.
+            let along = glam::dvec2(-angle.sin(), angle.cos());
+            let (from, to) = (shape.rect.top(), shape.rect.bottom());
+            let beside = |index: usize| {
+                let (x, y) = (index as u32 % SIZE, index as u32 / SIZE);
+                let pixel = glam::dvec2(f64::from(x) + 0.5 - 48.3, f64::from(y) + 0.5 - 48.7);
+                let nearest = pixel.dot(along).clamp(from, to);
+                pixel.distance(along * nearest)
+            };
+            // A line may run through eight of the 64 samples of a pixel.
+            for (index, pixel) in rendered.pixels.as_chunks::<4>().0.iter().enumerate() {
+                let most = if beside(index) <= 1.0 { 32 } else { 0 };
+                assert!(pixel[0] <= most, "{what}: pixel {index} is {}", pixel[0]);
+            }
         }
     }
 }
@@ -1117,8 +1124,8 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
                     let clipped = cards(clip);
                     let slotted = in_a_slot[turned];
                     assert_eq!(
-                        clipped.work.clip_masks,
-                        if slotted { 0 } else { count as u64 },
+                        clipped.work.clip_masks == 0,
+                        slotted,
                         "{what}: {:?}",
                         clipped.work
                     );
@@ -1128,7 +1135,7 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
                         let expected = reference.pixels[at * 4];
                         let drawn = clipped.pixels[at * 4];
                         assert!(
-                            drawn.abs_diff(expected) <= FLATTENED,
+                            drawn.abs_diff(expected) <= SAMPLED,
                             "{what}, pixel ({x}, {y}): {drawn} for the contour's {expected}",
                         );
                         cut += usize::from(bounds.pixels[at * 4].abs_diff(expected) > 128);

@@ -90,6 +90,11 @@ impl PooledTexture {
         self.gpu_texture.desc.height
     }
 
+    /// The bytes of its texels.
+    pub(crate) fn size_bytes(&self) -> u64 {
+        self.gpu_texture.desc.size_bytes()
+    }
+
     /// Get the underlying wgpu texture
     pub(crate) fn texture(&self) -> &wgpu::Texture {
         &self.gpu_texture.texture
