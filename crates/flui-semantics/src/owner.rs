@@ -21,6 +21,7 @@ use crate::{
     identity::AccessibilityNodeId,
     node::SemanticsNode,
     relation::SemanticsAnchor,
+    stamped::{Stamp, Stamped},
     tree::SemanticsTree,
 };
 
@@ -269,7 +270,7 @@ impl SemanticsActionInvocation {
 /// ```
 pub struct SemanticsOwner {
     /// The semantics tree.
-    tree: SemanticsTree,
+    tree: Stamped<SemanticsTree>,
 
     /// Platform callback for sending updates.
     callback: Option<SemanticsUpdateCallback>,
@@ -355,6 +356,9 @@ pub struct SemanticsOwner {
     /// What publications found wrong with what authors declared and the frame
     /// driver has not yet reported, oldest first.
     diagnostics: std::collections::VecDeque<SemanticsDiagnostic>,
+
+    /// The tree agents read, as the last publication left it.
+    agent_tree: crate::agent::KeptTree,
 
     /// How many publications have changed what the platform was told (see
     /// [`Self::revision`]).
@@ -773,7 +777,7 @@ impl RelationIndex {
 impl std::fmt::Debug for SemanticsOwner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SemanticsOwner")
-            .field("tree", &self.tree)
+            .field("tree", &*self.tree)
             .field("callback", &self.callback.as_ref().map(|_| "<callback>"))
             .field("enabled", &self.enabled)
             .field(
@@ -790,7 +794,7 @@ impl SemanticsOwner {
     /// Creates a new SemanticsOwner with a platform callback.
     pub fn new(callback: SemanticsUpdateCallback) -> Self {
         Self {
-            tree: SemanticsTree::new(),
+            tree: Stamped::new(SemanticsTree::new()),
             callback: Some(callback),
             enabled: true,
             published: None,
@@ -803,6 +807,7 @@ impl SemanticsOwner {
             examined_last_flush: 0,
             diagnostics: std::collections::VecDeque::new(),
             revision: TreeRevision::ZERO,
+            agent_tree: crate::agent::KeptTree::default(),
             #[cfg(debug_assertions)]
             reported_clashes: Vec::new(),
             announcements: None,
@@ -820,7 +825,7 @@ impl SemanticsOwner {
     #[cfg(any(test, feature = "testing"))]
     pub fn new_without_callback() -> Self {
         Self {
-            tree: SemanticsTree::new(),
+            tree: Stamped::new(SemanticsTree::new()),
             callback: None,
             enabled: true,
             published: None,
@@ -833,6 +838,7 @@ impl SemanticsOwner {
             examined_last_flush: 0,
             diagnostics: std::collections::VecDeque::new(),
             revision: TreeRevision::ZERO,
+            agent_tree: crate::agent::KeptTree::default(),
             #[cfg(debug_assertions)]
             reported_clashes: Vec::new(),
             announcements: None,
@@ -844,7 +850,7 @@ impl SemanticsOwner {
     /// Creates a SemanticsOwner with pre-allocated capacity.
     pub fn with_capacity(capacity: usize, callback: SemanticsUpdateCallback) -> Self {
         Self {
-            tree: SemanticsTree::with_capacity(capacity),
+            tree: Stamped::new(SemanticsTree::with_capacity(capacity)),
             callback: Some(callback),
             enabled: true,
             published: None,
@@ -857,6 +863,7 @@ impl SemanticsOwner {
             examined_last_flush: 0,
             diagnostics: std::collections::VecDeque::new(),
             revision: TreeRevision::ZERO,
+            agent_tree: crate::agent::KeptTree::default(),
             #[cfg(debug_assertions)]
             reported_clashes: Vec::new(),
             announcements: None,
@@ -901,6 +908,7 @@ impl SemanticsOwner {
             let mut mirror = PublishedState::mirror_of(update);
             mirror.record_offers(&self.tree);
             self.published = Some(mirror);
+            self.agent_tree.replace();
             self.full_publish_pending = false;
             // Same wholesale reset a full publish performs: claimants
             // re-seeded from the tree, stale removal notices discarded.
@@ -928,6 +936,7 @@ impl SemanticsOwner {
             // The new adapter was told nothing; schedule a full publish once
             // enabled if a tree exists.
             self.published = None;
+            self.agent_tree.replace();
             self.full_publish_pending = self.tree.root().is_some();
             self.routes.forget();
         }
@@ -1577,6 +1586,7 @@ impl SemanticsOwner {
             announcements.set_listening(false);
         }
         self.published = None;
+        self.agent_tree.replace();
         self.full_publish_pending = false;
         self.focus_claimants.clear();
     }
@@ -1606,6 +1616,44 @@ impl SemanticsOwner {
             && (self.tree.has_dirty_nodes()
                 || self.full_publish_pending
                 || self.has_pending_announcements())
+    }
+
+    /// Whether the tree is what the last publication delivered: nothing in it waits for the next
+    /// flush. A message that waits to be announced is no part of the tree an agent reads.
+    pub(crate) fn is_delivered(&self) -> bool {
+        self.enabled
+            && !self.tree.has_dirty_nodes()
+            && !self.full_publish_pending
+            && self
+                .published
+                .as_ref()
+                .is_some_and(|delivered| self.current_root_id() == Some(delivered.root))
+    }
+
+    /// The trees kept for agents' reads.
+    pub(crate) const fn agent_trees(&self) -> &crate::agent::KeptTree {
+        &self.agent_tree
+    }
+
+    /// Drops the tree kept for agents' reads; the next read builds one.
+    ///
+    /// The UI runtime calls it when a lease on the window ends: a window that publishes nothing
+    /// more would hold the copy for a reader that left.
+    pub fn release_agent_tree(&self) {
+        self.agent_tree.release();
+    }
+
+    /// Whether a tree is kept for agents' reads: the oracle for when the copy goes.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn keeps_agent_tree(&self) -> bool {
+        self.agent_tree.is_kept()
+    }
+
+    /// The state the tree is in, delivered or not. Two equal stamps read the same tree, with the
+    /// same regions in a pointer's reach: every step of a flush that settles either borrows the
+    /// tree to do it.
+    pub(crate) fn tree_stamp(&self) -> Stamp {
+        self.tree.stamp()
     }
 
     // ========== Announcements ==========
@@ -2010,6 +2058,7 @@ impl SemanticsOwner {
         let mut mirror = PublishedState::mirror_of(update);
         mirror.record_offers(&self.tree);
         self.published = Some(mirror);
+        self.agent_tree.replace();
         self.retain_reach();
         self.full_publish_pending = false;
         self.focus_claimants = Self::scan_focus_claimants(&self.tree);
@@ -2439,6 +2488,7 @@ impl SemanticsOwner {
                 changed,
                 offers: offer_updates,
             };
+            self.agent_tree.settle();
             self.tree.mark_all_clean();
             self.queue_diagnostics(findings);
             return Some(0);
@@ -2469,6 +2519,7 @@ impl SemanticsOwner {
         // callback leaves the dirty nodes available to retry unchanged input.
         // Delivered, the nodes move into the mirror: the adapter read them by
         // reference, so the update has no further use for them.
+        self.agent_tree.publish(&update);
         let delivered = update.nodes.len();
         state.nodes.extend(update.nodes.drain(..));
         let _ = self.tree.take_removed_accessibility_ids();
@@ -2543,6 +2594,7 @@ impl SemanticsOwner {
     /// re-seeding the assembly pass so a flush actually runs.
     pub fn schedule_full_publish(&mut self) {
         self.published = None;
+        self.agent_tree.replace();
         self.full_publish_pending = true;
     }
 

@@ -674,10 +674,18 @@ fn release_lease(
 /// `gone`, and a reading an action owes without the reading, since the action ran. Every one is
 /// taken off the window before the first answer's delivery, user code, runs; each delivery is
 /// contained, and the first panic is returned after the last.
+///
+/// The tree the window keeps for its readers goes too: an idle window publishes nothing that would
+/// drop it, and another lease's next read builds one.
 fn answer_parked(state: &PresentationState, lease: LeaseId) -> FirstPanic {
     let waits = super::agent_wait::take_waits_of(state, lease);
     let readings = UiRuntime::take_act_reads_of(state, lease);
     let layers = state.take_agent_layer_reads_of(lease);
+    state.pipeline().with(|pipeline| {
+        if let Some(owner) = pipeline.semantics_owner() {
+            owner.release_agent_tree();
+        }
+    });
     let mut first = deliver_each(waits, super::agent_wait::PendingWait::lease_ended);
     first.absorb(deliver_each(readings, |read: PendingActRead| {
         read.abandon(state);

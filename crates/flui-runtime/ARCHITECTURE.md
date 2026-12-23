@@ -1448,20 +1448,23 @@ events, counted apart as `native_lost_rows`.
 
 **Waits.** `wait.until`, `wait.settled` (`Condition::Settled`) and `wait.frames`
 (`Condition::Frames`) park a condition on the presentation (`agent_waits`) instead of polling it.
-A condition that holds without reading settledness is evaluated when it arrives, so one that holds
-already answers at the drain; after each frame `drive_frame` ran, which also counts that frame
-for `Frames`; and at every owner wake that ran none (`drain_owner_inbox`). The tree part of a
-condition is a pure function of the committed tree (`SemanticsOwner::evaluate_wait`). A condition
-that contains `Settled`, every wait's timeout and the idle end are answered only from the list of
-what keeps the application from being idle (ADR-0400 §3, below), so no host's answer can be made
-from a half it does not see. A condition that counts frames asks for a redraw while it is parked,
-because an idle window presents none. The deadline is on the presentation's clock (a manual clock
-expires it deterministically) and is a wake of the list (`Unsettled::wake_at`), so a window that
-draws nothing still times out; a timeout is an answer, ending `unsatisfied` with the last
-observation and the causes, and the window closing answers `gone`. A presentation holds 256
-waits: the next is refused with `TooManyWaits` (`busy`, retry `soon`), never dropped and never in
-place of an older one. A condition on an event holds once the window emitted an event of that kind
-after the wait began (see Events). Pinned by `src/ui_runtime/tests/agent_wait.rs`,
+A condition that holds without reading settledness is evaluated when it arrives, so one that
+holds already answers at the drain; after each frame `drive_frame` ran, which also counts that
+frame for `Frames`; and at every owner wake that ran none (`drain_owner_inbox`). The tree part
+of a condition is a pure function of the committed tree, read once for each state the tree is
+in (`flui_semantics::Watch`), so a wait parked on an idle window costs its turns no walk of
+it. A condition that contains `Settled`, every wait's timeout and the idle end are answered
+only from the list of what keeps the application from being idle (ADR-0400 §3, below), so
+no host's answer can be made from a half it does not see. A condition that counts frames asks
+for a redraw while it is parked, because an idle window presents none. The deadline is on the
+presentation's clock (a manual clock expires it deterministically) and is a wake of the list
+(`Unsettled::wake_at`), so a window that draws nothing still times out; a timeout is an answer,
+ending `unsatisfied` with the last observation and the causes, and the window closing answers
+`gone`. A tree that cannot be read keeps its waits parked for the frame that mends it, and
+a wait that ends on one still broken answers `platform`. A presentation holds 256 waits:
+the next is refused with `TooManyWaits` (`busy`, retry `soon`), never dropped and never in
+place of an older one. A condition on an event holds once the window emitted an event of
+that kind after the wait began (see Events). Pinned by `src/ui_runtime/tests/agent_wait.rs`,
 `tests/contracts/settledness.rs` and `crates/flui-semantics/tests/wait.rs`.
 
 **Settledness** (ADR-0400 §3). The host that runs the runtime's turns owns one list

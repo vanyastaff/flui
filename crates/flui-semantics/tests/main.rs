@@ -7,6 +7,8 @@
 )]
 #[path = "actionability.rs"]
 mod actionability;
+#[path = "agent_tree.rs"]
+mod agent_tree;
 #[path = "announce.rs"]
 mod announce;
 #[path = "assistive_focus.rs"]

@@ -101,7 +101,7 @@ pub(super) enum Readiness {
     /// Ready: the element (none for a point) and where the act lands (none for an element with
     /// no visible part, which only an act that needs no point can take).
     Ready(Option<ElementRef>, Option<Aim>),
-    /// Not yet: why, which a timeout answers.
+    /// Not yet, a tree that the next frame may mend among it: why, which a timeout answers.
     NotYet(AgentError),
     /// Never: the answer.
     Failed(AgentError),
@@ -114,7 +114,7 @@ pub(super) fn readiness(ctx: &mut AttemptContext<'_>, aimed: &Aimed, checks: Che
         Aimed::Element(element) => (*element, false),
         Aimed::Locator(locator) => match agent::resolve(ctx.state, ctx.window, locator) {
             Ok(element) => (ElementRef::new(ctx.window, element), true),
-            Err(error @ (AgentError::NoMatch | AgentError::NoTreeYet)) => {
+            Err(error @ (AgentError::NoMatch | AgentError::NoTreeYet | AgentError::Malformed)) => {
                 return Readiness::NotYet(error);
             }
             Err(error) => return Readiness::Failed(error),
@@ -131,7 +131,10 @@ pub(super) fn readiness(ctx: &mut AttemptContext<'_>, aimed: &Aimed, checks: Che
     ) {
         Ok(read) => (read.reading.facts, read.reading.shown, read.compared),
         Err(
-            error @ (AgentError::NoTreeYet | AgentError::RenderTreeBusy | AgentError::TreeBusy(_)),
+            error @ (AgentError::NoTreeYet
+            | AgentError::Malformed
+            | AgentError::RenderTreeBusy
+            | AgentError::TreeBusy(_)),
         ) => return Readiness::NotYet(error),
         Err(error) => return Readiness::Failed(error),
     };
