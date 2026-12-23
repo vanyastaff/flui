@@ -3,11 +3,17 @@
 //!
 //! Its own harness: AppKit windows are built on the main thread, which a
 //! libtest worker is not. The cases build wherever the macOS target is
-//! type-checked; they run only on a Mac.
+//! type-checked; they run only on a Mac. Started with
+//! `FLUI_APPKIT_ACTIVATION_PEER` set, the binary is instead the other
+//! application of the activation case.
 
 fn main() {
     #[cfg(target_os = "macos")]
     {
+        if std::env::var_os(cases::ACTIVATION_PEER).is_some() {
+            cases::activation_peer();
+            return;
+        }
         let mut arguments = libtest_mimic::Arguments::from_args();
         // One thread: the cases run on the main thread.
         arguments.test_threads = Some(1);
@@ -39,8 +45,8 @@ mod cases {
     use objc2::MainThreadMarker;
     use objc2::rc::Retained;
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSView, NSVisualEffectMaterial,
-        NSVisualEffectView, NSWindow, NSWindowOcclusionState,
+        NSApplication, NSApplicationActivationPolicy, NSRunningApplication, NSView,
+        NSVisualEffectMaterial, NSVisualEffectView, NSWindow, NSWindowOcclusionState,
     };
 
     pub(super) const CASES: &[(&str, fn())] = &[
@@ -100,6 +106,13 @@ mod cases {
         (
             "each_display_reports_the_colour_appkit_reports",
             each_display_reports_the_colour_appkit_reports,
+        ),
+        // Last: one that fails before the other application yields leaves
+        // this one behind, where a later case in the same process would
+        // start.
+        (
+            "an_activation_from_behind_asks_for_attention_and_takes_no_keyboard",
+            an_activation_from_behind_asks_for_attention_and_takes_no_keyboard,
         ),
     ];
 
@@ -627,6 +640,172 @@ mod cases {
         let state = fixture.window.state();
         assert_eq!(state.mode, Minimized);
         assert!(state.visible, "a minimized window reads as shown");
+    }
+
+    /// `Activate` while the application is in front makes the window key and
+    /// asks for no attention. While another application is in front, one that
+    /// handed this one no turn, it asks AppKit to bring the application
+    /// forward and is refused: the window takes no keyboard, the other
+    /// application keeps the front, and the Dock icon asks for the user's
+    /// attention once. Red-check: leave out the attention (the refusal asks
+    /// for none).
+    ///
+    /// The grant after the application in front yields is not checked: a
+    /// yield between two unbundled processes is not honoured (macOS 27.0: the
+    /// other application's `yieldActivationToApplication:` left even a direct
+    /// `activate` refused), so it needs both to be bundled applications.
+    fn an_activation_from_behind_asks_for_attention_and_takes_no_keyboard() {
+        use objc2::sel;
+        use objc2_app_kit::NSApplicationActivationOptions;
+        use objc2_foundation::NSObjectProtocol as _;
+
+        let mut fixture = open("activated from behind");
+        let asked = attention_requests(|| activate(&mut fixture));
+        assert!(fixture.app.isActive(), "the application is in front");
+        assert!(
+            fixture.ns_window.isKeyWindow(),
+            "the window took the keyboard"
+        );
+        assert_eq!(asked, 0, "an application in front asks for no attention");
+
+        let current = NSRunningApplication::currentApplication();
+        if !current.respondsToSelector(sel!(activateFromApplication:options:)) {
+            eprintln!("CANNOT_VERIFY: cooperative activation is macOS 14 on");
+            return;
+        }
+        let peer = Peer::start();
+        // The front goes to the peer as a click on it would give it.
+        peer.app
+            .activateFromApplication_options(&current, NSApplicationActivationOptions::empty());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (fixture.app.isActive() || !peer.app.isActive()) && Instant::now() < deadline {
+            appkit::run_for(Duration::from_millis(50));
+        }
+        if fixture.app.isActive() || !peer.app.isActive() {
+            eprintln!("CANNOT_VERIFY: the other application did not take the front");
+            return;
+        }
+
+        let asked = attention_requests(|| activate(&mut fixture));
+        assert!(
+            !fixture.app.isActive() && peer.app.isActive(),
+            "a refused activation took the front from the application in front"
+        );
+        assert!(
+            !fixture.ns_window.isKeyWindow(),
+            "a refused activation took the keyboard"
+        );
+        assert_eq!(
+            asked, 1,
+            "a refused activation asks for the user's attention once"
+        );
+    }
+
+    /// `Activate` on the fixture's window, settled.
+    fn activate(fixture: &mut AppKitFixture) {
+        fixture
+            .window
+            .admit_and_apply(WindowCommand::Activate)
+            .unwrap_or_else(|refusal| panic!("Activate was refused: {refusal:?}"));
+        fixture.settle();
+    }
+
+    /// How many times the window asked for the user's attention while `body`
+    /// ran on this thread: the lines `flui.window.activation` writes
+    /// (`window::apple::macos::activation`).
+    fn attention_requests(body: impl FnOnce()) -> usize {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+
+        struct Count(Arc<AtomicUsize>);
+        impl<S: tracing::Subscriber> Layer<S> for Count {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                if event.metadata().target() == "flui.window.activation" {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }
+
+        let count = Arc::new(AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(Count(Arc::clone(&count)));
+        tracing::subscriber::with_default(subscriber, body);
+        count.load(Ordering::SeqCst)
+    }
+
+    /// The environment variable that starts this binary as the other
+    /// application of the activation case ([`activation_peer`]).
+    pub(super) const ACTIVATION_PEER: &str = "FLUI_APPKIT_ACTIVATION_PEER";
+
+    /// The other application of the activation case: a regular application
+    /// with no window. It says `ready` once launched and runs until its input
+    /// closes, which its starter's exit closes.
+    pub(super) fn activation_peer() {
+        use std::io::{Read as _, Write as _};
+        use std::sync::mpsc::{self, TryRecvError};
+
+        let mtm = MainThreadMarker::new().expect("the peer runs on the main thread");
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        app.finishLaunching();
+        let (closed, input_closed) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let _ = std::io::stdin().lock().read_to_end(&mut Vec::new());
+            let _ = closed.send(());
+        });
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "ready")
+            .and_then(|()| out.flush())
+            .expect("the starter reads the peer");
+        while matches!(input_closed.try_recv(), Err(TryRecvError::Empty)) {
+            appkit::run_for(Duration::from_millis(20));
+        }
+    }
+
+    /// This binary started again as [`activation_peer`]; killed when dropped.
+    struct Peer {
+        child: std::process::Child,
+        app: Retained<NSRunningApplication>,
+    }
+
+    impl Peer {
+        fn start() -> Self {
+            use std::io::BufRead as _;
+            use std::process::{Command, Stdio};
+
+            let mut child = Command::new(std::env::current_exe().expect("this test binary"))
+                .env(ACTIVATION_PEER, "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("the other application starts");
+            let mut output =
+                std::io::BufReader::new(child.stdout.take().expect("the peer's output is piped"));
+            let mut ready = String::new();
+            output
+                .read_line(&mut ready)
+                .expect("the peer's output reads");
+            assert_eq!(ready.trim_end(), "ready", "the other application launched");
+            let pid = i32::try_from(child.id()).expect("a process id fits a pid_t");
+            let mut app = None;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while app.is_none() && Instant::now() < deadline {
+                appkit::run_for(Duration::from_millis(50));
+                app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid);
+            }
+            Self {
+                child,
+                app: app.expect("the other application registers with the system"),
+            }
+        }
+    }
+
+    impl Drop for Peer {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 
     /// A size outside the window's constraints is held to them, as a resize

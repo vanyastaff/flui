@@ -24,6 +24,7 @@
     reason = "the few objc2 sends marked `unsafe` (an initializer, `setReleasedWhenClosed:`) and the raw pointers handed to other features have no safe form"
 )]
 
+mod activation;
 pub(crate) mod backdrop;
 pub(crate) mod cursor;
 pub(crate) mod delegate;
@@ -1864,13 +1865,25 @@ impl MacOSWindow {
         }
     }
 
+    /// Bring the window to the front with the keyboard: an application not in
+    /// front asks AppKit to bring it forward and, when the system refuses,
+    /// asks for the user's attention instead (`activation`). The window is
+    /// ordered front within the application either way.
     fn activate_window(&self) {
         let reveal = self.take_pending_first_reveal();
         if let Some(alpha) = reveal {
             self.ns_window.setAlphaValue(alpha.get());
         }
+        let app = NSApplication::sharedApplication(self.main);
+        let behind = !app.isActive();
+        if behind {
+            activation::request(&app, self.displays.get().map(|displays| displays.version()));
+        }
         self.ns_window.makeKeyAndOrderFront(None);
         self.enter_mode_when_shown();
+        if behind && let Some(redraw) = self.redraw.get() {
+            activation::ask_attention_unless_activated(Arc::clone(&redraw.window));
+        }
     }
 
     /// Hold the pointer in place for the key window: detach the mouse from

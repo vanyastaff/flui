@@ -260,8 +260,8 @@ evidence = "Windows reports `Critical` when the system's low-memory event fires 
 [[group.section.row]]
 id = "bring-the-app-forward-request-attention"
 feature = 'Bring the app forward, request attention'
-status = { windows = "partial", macos = "missing", wayland = "partial", x11 = "missing", ios = "na", android = "na", web = "na", headless = "missing" }
-note = 'Windows: `WindowCommand::Activate` brings the window forward where the foreground rules allow and flashes its taskbar button where they refuse, run against a second process; attention has no request of its own. Wayland asks with an `xdg-activation` token (sway marks the window urgent), run under a headless sway ([which compositor runs which case](testing.md#which-compositor-runs-which-wayland-case)).'
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "missing", ios = "na", android = "na", web = "na", headless = "missing" }
+note = 'Windows: `WindowCommand::Activate` brings the window forward where the foreground rules allow and flashes its taskbar button where they refuse, run against a second process. macOS: `WindowCommand::Activate` of an application not in front asks AppKit to bring it forward (`activate` from macOS 14, `activateIgnoringOtherApps:` with `NO` before it) and, still behind 250 ms later, asks for attention (the Dock icon bounces once); the refusal ran against a second process in front (`an_activation_from_behind_asks_for_attention_and_takes_no_keyboard`, macOS 27.0), the grant after a yield has not ([gaps](gaps.md#activation-ignores-the-os-focus-rules)). On both, attention has no request of its own. Wayland asks with an `xdg-activation` token (sway marks the window urgent), run under a headless sway ([which compositor runs which case](testing.md#which-compositor-runs-which-wayland-case)).'
 
 [[group.section.row]]
 id = "single-instance-forward-arguments"
