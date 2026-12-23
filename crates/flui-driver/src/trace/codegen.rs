@@ -43,7 +43,7 @@ impl CodegenOptions {
 /// - A gesture on a locator becomes `driver.main_window()?.locate(…).tap()?`, the gesture's own
 ///   arguments (text, keys) as written, when the locator's criteria have builders: required
 ///   states and two of the criteria a locator starts from have none.
-/// - A wait becomes the [`expect`](crate::expect) assertion that sends it. One no assertion sends
+/// - A wait becomes the [`expect`](crate::expect()) assertion that sends it. One no assertion sends
 ///   (`wait.settled`, `wait.frames`, another condition) and `audit.accessibility` are sent as
 ///   recorded, and the test asserts that they held.
 /// - Any other command that does not repeat (ADR-0421 §4: an act, the start or the stop of a
