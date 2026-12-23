@@ -63,7 +63,8 @@ impl Project {
 
     /// Writes `app` into the session file, as the run that started it does.
     fn names(&self, app: &TcpListener) {
-        let session = json!({ "endpoint": endpoint(app), "token": TOKEN, "pid": 1 });
+        let session =
+            json!({ "endpoint": endpoint(app), "token": TOKEN, "pid": std::process::id() });
         std::fs::write(self.target("flui-agent.json"), session.to_string())
             .expect("the session file");
     }
@@ -542,7 +543,7 @@ fn a_session_of_another_version_is_named_as_that() {
     let other = app();
     let named = json!({
         "app": endpoint(&project.app),
-        "session": { "endpoint": endpoint(&other), "token": TOKEN, "pid": 1 },
+        "session": { "endpoint": endpoint(&other), "token": TOKEN, "pid": std::process::id() },
     });
     std::fs::write(project.file(), named.to_string()).expect("the session's file");
     let listed = project.drive(&["--json", "window", "list"]);

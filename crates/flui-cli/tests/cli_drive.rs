@@ -246,7 +246,7 @@ fn a_reload_is_asked_of_the_run_that_builds_the_app() {
     let session = json!({
         "endpoint": { "local": socket("agent.sock") },
         "token": TOKEN,
-        "pid": 1,
+        "pid": std::process::id(),
         "run": socket("run.sock"),
     });
     std::fs::write(socket("session.json"), session.to_string()).expect("the session file");
