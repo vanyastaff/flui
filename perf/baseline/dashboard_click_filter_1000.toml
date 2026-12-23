@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [dashboard_click_filter_1000]
-allocated_bytes = 1875269
-allocations = 3200
+allocated_bytes = 1904369
+allocations = 3206
 builds_run = 104
 damage_full = 0
 damage_rects = 1

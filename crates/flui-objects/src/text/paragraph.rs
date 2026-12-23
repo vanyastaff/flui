@@ -51,6 +51,7 @@ use flui_rendering::{
 };
 use flui_semantics::{SemanticsAnchor, SemanticsConfiguration, SemanticsRegions, TextContent};
 
+use crate::text::runs::{LaidLines, text_runs};
 use links::SpanRuns;
 
 /// Render object that lays out and paints a styled text span.
@@ -331,9 +332,16 @@ impl RenderParagraph {
         if !self.painter.has_layout() {
             return None;
         }
-        let runs = crate::text::runs::text_runs(
+        let laid = LaidLines {
             text,
-            self.painter.line_layouts(),
+            lines: self.painter.line_layouts(),
+            start: 0,
+            first_line: 0,
+        };
+        let mut runs = Vec::new();
+        let described = text_runs(
+            &mut runs,
+            laid,
             self.painter.text_direction().unwrap_or(TextDirection::Ltr),
             Offset::ZERO,
             |start, line| {
@@ -349,7 +357,7 @@ impl RenderParagraph {
             },
             cuts,
         );
-        match runs.and_then(TextContent::try_new) {
+        match described.and_then(|()| TextContent::try_new(runs)) {
             Ok(content) => Some(content),
             Err(error) => {
                 tracing::error!(%error, "BUG: a paragraph's layout described a run the semantics model refuses");

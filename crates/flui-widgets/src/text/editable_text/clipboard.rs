@@ -138,7 +138,7 @@ impl ClipboardTextAction {
     ) -> impl FnMut(Result<ClipboardWritten, Abandoned>) + 'static {
         let authority = self.clone();
         let edits = self.edits.clone();
-        let text = controller.text();
+        let text = controller.shared_text();
         let selection = controller.selection();
         move |written| {
             // Taken, or kept by the application alone: a paste in it returns
@@ -148,7 +148,7 @@ impl ClipboardTextAction {
             }
             let unchanged = authority.still_edits(&controller)
                 && controller.selection() == selection
-                && controller.text() == text;
+                && controller.shared_text() == text;
             if unchanged {
                 // Replacing the selection with nothing deletes it and leaves
                 // the caret at its start.

@@ -9,6 +9,7 @@ mod rich_text;
 mod selection_area;
 mod selection_menu;
 mod selection_style;
+mod shared_text;
 mod text;
 
 mod controller;

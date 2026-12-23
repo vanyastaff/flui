@@ -480,14 +480,9 @@ fn repair_losing_parent(tree: &mut ElementTree, parent: ElementId, child: Elemen
     let Some(parent_node) = tree.get_mut(parent) else {
         return;
     };
-    let Some(position) = parent_node
-        .child_ids
-        .iter()
-        .position(|&existing| existing == child)
-    else {
+    if !parent_node.release_child(child) {
         return;
-    };
-    parent_node.child_ids.remove(position);
+    }
     tracing::warn!(
         ?parent,
         ?child,

@@ -84,7 +84,9 @@ impl FieldSemanticsActions {
     ) {
         self.edit(ctx, true, |controller| {
             let source = |offset: usize| match obscuring {
-                Some(mask) => source_offset_for_masked_offset(&controller.text(), offset, mask),
+                Some(mask) => {
+                    source_offset_for_masked_offset(&controller.shared_text(), offset, mask)
+                }
                 None => offset,
             };
             controller.set_selection(source(selection.anchor), source(selection.focus));

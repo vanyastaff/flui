@@ -2099,8 +2099,15 @@ pub struct FakeWindow {
     id: std::ffi::c_ulong,
     kept_past_close: std::sync::atomic::AtomicUsize,
     frames_settled: std::sync::atomic::AtomicUsize,
-    announced: flui_foundation::sync::CrossThreadMutex<Vec<Option<flui_foundation::FrameStamp>>>,
+    announced: flui_foundation::sync::CrossThreadMutex<Vec<AnnouncedPresent>>,
     pacing: flui_platform::FramePacing,
+}
+
+/// A present a renderer announced to a [`FakeWindow`].
+#[derive(Debug, Clone, Copy)]
+struct AnnouncedPresent {
+    frame: Option<flui_foundation::FrameStamp>,
+    statistics: flui_platform::SwapChainStatistics,
 }
 
 impl FakeWindow {
@@ -2146,7 +2153,22 @@ impl FakeWindow {
     /// pass that reached its present.
     #[must_use]
     pub fn announced_presents(&self) -> Vec<Option<flui_foundation::FrameStamp>> {
-        self.announced.lock().clone()
+        self.announced
+            .lock()
+            .iter()
+            .map(|present| present.frame)
+            .collect()
+    }
+
+    /// What the renderer said of its swap chain with each of those presents,
+    /// in the same order.
+    #[must_use]
+    pub fn announced_statistics(&self) -> Vec<flui_platform::SwapChainStatistics> {
+        self.announced
+            .lock()
+            .iter()
+            .map(|present| present.statistics)
+            .collect()
     }
 }
 
@@ -2177,9 +2199,11 @@ impl flui_platform::SurfaceTarget for FakeWindow {
     fn pre_present_notify(
         &self,
         frame: Option<flui_foundation::FrameStamp>,
-        _statistics: flui_platform::SwapChainStatistics,
+        statistics: flui_platform::SwapChainStatistics,
     ) {
-        self.announced.lock().push(frame);
+        self.announced
+            .lock()
+            .push(AnnouncedPresent { frame, statistics });
     }
 
     fn frame_pacing(&self) -> flui_platform::FramePacing {

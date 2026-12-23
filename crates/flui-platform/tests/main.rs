@@ -51,6 +51,8 @@ mod unsupported;
 #[path = "surface_target.rs"]
 mod surface_target;
 
+#[path = "text_change.rs"]
+mod text_change;
 #[path = "transfer_limits.rs"]
 mod transfer_limits;
 

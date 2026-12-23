@@ -13,7 +13,7 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use flui_foundation::geometry::{Rect, Size};
+use flui_foundation::geometry::{Offset, Rect, Size};
 use smallvec::SmallVec;
 
 use crate::glyphs::{FaceKey, FontBytes, GlyphKey, PlacedGlyph, RunKey, SubpixelBin, Synthesis};
@@ -286,6 +286,23 @@ impl ShapedParagraph {
             paragraph: self,
             data,
         })
+    }
+
+    /// The paragraph with its lines `by` further down its box, which is that much
+    /// taller.
+    pub(crate) fn lowered(mut self, by: f32) -> Self {
+        let far = f64::from(by);
+        self.size.height += far;
+        self.ink = self
+            .ink
+            .map(|ink| ink.translate_offset(Offset::new(0.0, far)));
+        for baseline in &mut self.baselines {
+            *baseline += by;
+        }
+        for run in &mut self.runs {
+            run.baseline += by;
+        }
+        self
     }
 }
 

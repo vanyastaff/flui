@@ -75,7 +75,8 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
     /// `statistics` is what the presenter read from its swap chain about the
     /// frames it presented before this one, for a host whose platform reports
     /// presentation there and nowhere the host can reach on its own (DXGI on
-    /// Windows): the host turns it into the window's
+    /// Windows), or names a shown present by its number alone (X11): the host
+    /// turns it into the window's
     /// [`FrameRequest::presented`](crate::FrameRequest::presented). A presenter
     /// that reads nothing passes [`SwapChainStatistics::None`].
     fn pre_present_notify(&self, frame: Option<FrameStamp>, statistics: SwapChainStatistics);
@@ -173,6 +174,12 @@ pub enum SwapChainStatistics {
     /// The presenter read nothing.
     #[default]
     None,
+    /// How many presents the swap chain made before this one, as the presenter
+    /// counted them, for a system that tells nothing of the kind: the present
+    /// about to be made is number `made + 1` of its swap chain, and a count
+    /// lower than the one before is a new swap chain. The X server names a
+    /// shown present by that number (its Present extension).
+    Presents(u64),
     /// A DXGI swap chain's counters.
     Dxgi(DxgiStatistics),
 }

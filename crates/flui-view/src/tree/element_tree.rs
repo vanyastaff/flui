@@ -304,7 +304,7 @@ impl ElementTree {
     /// that catches and substitutes.
     pub fn update(&mut self, id: ElementId, view: &dyn View, owner: &mut crate::ElementOwner<'_>) {
         if let Err(panic) = self.try_update(id, view, owner) {
-            std::panic::resume_unwind(panic.payload);
+            panic.resume();
         }
     }
 
@@ -332,7 +332,7 @@ impl ElementTree {
         };
         if let Err(payload) = update_result {
             return Err(ChildHookPanic {
-                inserted: None,
+                withdrawn: None,
                 hook: LifecycleHook::Update,
                 staged: None,
                 payload,
@@ -726,14 +726,16 @@ mod tests {
         });
 
         let _guard = tree.begin_reconcile(destination);
-        let moved = tree.mount_or_substitute(
-            &keyed.boxed(),
-            destination,
-            1,
-            &mut owner.element_owner_mut(),
-            ProvisionalOrder::during_reconcile(&[prefix], &[Some(suffix)]),
-            "retaking child during reconcile test",
-        );
+        let moved = tree
+            .mount_or_substitute(
+                &keyed.boxed(),
+                destination,
+                1,
+                &mut owner.element_owner_mut(),
+                ProvisionalOrder::during_reconcile(&[prefix], &[Some(suffix)]),
+                "retaking child during reconcile test",
+            )
+            .id();
         assert_eq!(moved, candidate);
         assert!(
             owner.take_recovered_panics().is_empty(),

@@ -1327,9 +1327,25 @@ trait depends on `flui-platform` instead.
     `DxgiShown::Disjoint` forgets the last refresh, and each present's frame
     is kept by its DXGI number until the statistics name it or a later one
     shown, per surface generation, since a present number is a swap chain's
-    and a replaced surface numbers from the start again). Every reporting
+    and a replaced surface numbers from the start again). The X11 window
+    selects its own Present events (`present_events::PresentEvents`): the
+    server completes each present by the number the GPU driver gave it, which
+    is its place in its swap chain, the count the renderer hands over
+    (`SwapChainStatistics::Presents`). `presented::PresentsInFlight` keeps each
+    present's frame by that number, and a completion is of the oldest one: the
+    server takes a window's presents in order, and completes one another
+    replaced as that one arrives, so a skipped present ends itself alone. A
+    completion with a number no present has had shows that the driver counts its
+    own way, and the window then hears no more of it. A present taken while the
+    window is unmapped puts nothing on the screen and is not reported. The time
+    comes on `CLOCK_MONOTONIC` and is held between the hand-over and the
+    reading; no refresh period comes with it, since the server's refresh
+    counter counts presents under Xwayland. Under a compositing manager
+    the refresh is the one the frame was copied into the window's picture at, so
+    the capability is `Emulated`. Every other reporting
     host forgets what it kept of a surface at a present of another surface
-    generation.
+    generation; the X11 window keeps those presents, which complete before the
+    new surface's, and their reports are refused by the generation they name.
     The AppKit window reports from its view's backing layer, not the target:
     `owner::apple::metal_layer::FluiMetalLayer` (from `makeBackingLayer`)
     is the `CAMetalLayer` wgpu takes as the view's root layer and gets every
@@ -1358,9 +1374,10 @@ trait depends on `flui-platform` instead.
     pass there, and no host judges a stamp's lead itself: the Win32 window
     hands on the swap chain's stamp and its counter reading as they are. The headless window reports the presents a test has its
     simulated window system show (`HeadlessHostWindow::simulate_presented`,
-    `simulate_discarded`). The web and X11 windows answer
-    `NotOnThisPlatform` (a browser names the frame's start, never its showing;
-    an X11 present completes on the GPU driver's connection),
+    `simulate_discarded`). The web's window answers
+    `NotOnThisPlatform` (a browser names the frame's start, never its showing),
+    an X11 window `NotOnThisDevice` until a window of the platform reported a
+    frame (`WindowManagerSupport::names_presents`),
     and UIKit and the Activity
     `NotYetOnThisHost` (`window::capabilities::PRESENTATION`: a UIKit view
     backed by its own `CAMetalLayer` showed nothing on the iOS Simulator, and
@@ -4953,8 +4970,8 @@ a panic included; under a window manager that lists `_NET_WM_FRAME_DRAWN` the
 extended counter is odd while each frame draws, and never rests above
 `i64::MAX - 1`. Each write is flushed at once, since the GPU driver may present
 on a connection of its own. The answer follows the frame's hand-over to the
-GPU, not its presentation: the host hears no presentation (Present's
-completion goes to the driver's connection), a FIFO swap chain presents at a
+GPU, not its presentation, which the window hears later (`presented`): a FIFO
+swap chain presents at a
 later refresh and a raster thread may still be drawing, so a window manager
 may draw the new size once around content of the old size
 ([gaps](../../docs/gaps.md#live-resize-is-unaudited-and-unscheduled);

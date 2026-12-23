@@ -77,6 +77,9 @@ struct Configured {
     /// this configuration's: one derived again from the surface's
     /// capabilities starts unanswered, and a released surface leaves none.
     suboptimal: SuboptimalEpisode,
+    /// The presents the swap chain of this configuration made: each configure
+    /// makes a new one.
+    presents: u64,
     /// Who paces the surface and the present modes it offers, which the
     /// slot's mode is resolved against again when a mode is refused or the
     /// application asks for another.
@@ -289,6 +292,7 @@ impl WindowSlot {
                 color,
                 supports_copy_src: false,
                 suboptimal: SuboptimalEpisode::default(),
+                presents: 0,
                 modes: ModeOffer {
                     pacing: FramePacing::Display,
                     offered: vec![wgpu::PresentMode::Fifo],
@@ -347,6 +351,7 @@ impl WindowSlot {
                 color,
                 supports_copy_src,
                 suboptimal: SuboptimalEpisode::default(),
+                presents: 0,
                 modes: ModeOffer {
                     pacing: FramePacing::Display,
                     offered: vec![wgpu::PresentMode::Fifo],
@@ -463,12 +468,13 @@ impl WindowSlot {
     }
 
     /// Hold `config` and `swap` as what the surface took; the next frame
-    /// repaints in full, since a reconfigured swapchain may hold none of the
-    /// pixels shown.
+    /// repaints in full, since a reconfigured swapchain is a new one, which has
+    /// made no present and may hold none of the pixels shown.
     fn commit(&mut self, config: wgpu::SurfaceConfiguration, swap: SwapChoice) {
         self.swap = swap;
         if let Some(configured) = self.configured.as_mut() {
             configured.config = config;
+            configured.presents = 0;
         }
         self.frame.surface_changed();
     }
@@ -864,6 +870,7 @@ impl WindowSlot {
             &mut Acquire {
                 surface,
                 config: &mut configured.config,
+                presents: &mut configured.presents,
                 swap: &mut self.swap,
                 modes: &configured.modes,
                 frame: &mut self.frame,
@@ -947,8 +954,9 @@ impl WindowSlot {
         // only for a frame that presents.
         self.target.pre_present_notify(
             frame,
-            crate::surface::present::swap_chain_statistics(surface),
+            crate::surface::present::swap_chain_statistics(surface, configured.presents),
         );
+        configured.presents = configured.presents.saturating_add(1);
         tracing::trace!(
             target: "flui.gpu",
             event = "pre_present_notified",
@@ -988,6 +996,7 @@ impl WindowSlot {
         let configured_again = after_present.settle(&mut Acquire {
             surface,
             config: &mut configured.config,
+            presents: &mut configured.presents,
             swap: &mut self.swap,
             modes: &configured.modes,
             frame: &mut self.frame,
@@ -1112,6 +1121,7 @@ impl WindowSlot {
             config,
             color,
             supports_copy_src,
+            presents: 0,
             suboptimal: SuboptimalEpisode::default(),
             modes,
         });
@@ -1403,6 +1413,8 @@ impl SwapchainTexture {
 struct Acquire<'a, 'g> {
     surface: &'a wgpu::Surface<'static>,
     config: &'a mut wgpu::SurfaceConfiguration,
+    /// The presents made since the last configure, which starts them again.
+    presents: &'a mut u64,
     /// The slot's mode choice and what the surface offers, which a
     /// reconfigure the surface refuses falls through.
     swap: &'a mut SwapChoice,
@@ -1453,6 +1465,7 @@ impl SurfaceAcquireBackend for Acquire<'_, '_> {
     }
 
     fn reconfigure(&mut self) {
+        *self.presents = 0;
         #[cfg(feature = "testing")]
         if self.scripted_only_surface {
             self.frame.surface_changed();

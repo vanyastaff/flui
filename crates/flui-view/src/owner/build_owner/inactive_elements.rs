@@ -260,11 +260,10 @@ impl BuildOwner {
         // we've already given mid-frame state migration its chance —
         // anything still in the inactive queue is genuinely going away,
         // so we slab-remove + unregister the GlobalKey directly.
-        for id in elements_to_unmount.iter().rev() {
-            tree.remove_finalized(*id, &mut element_owner);
-        }
+        let failure = tree.remove_finalized_in_reverse(&elements_to_unmount, &mut element_owner);
 
         tracing::debug!("Inactive-element sweep complete");
+        failure.resume();
     }
 
     /// Iteratively collect all element IDs to unmount, parent before

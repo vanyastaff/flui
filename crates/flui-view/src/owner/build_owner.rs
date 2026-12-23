@@ -2,7 +2,7 @@
 //!
 //! The BuildOwner is responsible for:
 //! - Tracking dirty elements that need rebuilding
-//! - Processing rebuilds in depth-first order
+//! - Processing rebuilds shallowest first, and a first build depth first
 //! - Managing GlobalKey registry
 //! - Coordinating InheritedElement lookups
 //!
@@ -48,6 +48,7 @@ mod build_report;
 mod build_scope_guard;
 mod child_requests;
 mod external_scheduler;
+mod first_build;
 mod global_keys;
 mod inactive_elements;
 mod layout_scopes;
@@ -67,7 +68,8 @@ pub(crate) use layout_scopes::{BuildScopeQueues, BuildScopeTarget};
 /// Manages the build phase of the element lifecycle.
 ///
 /// BuildOwner tracks which elements need rebuilding and processes them
-/// in the correct order (depth-first, shallowest first).
+/// in the correct order: rebuilds shallowest first, so that a parent is built before
+/// its children, and the first build of a subtree depth first.
 ///
 /// # Responsibilities
 ///
@@ -217,8 +219,12 @@ pub struct BuildOwner {
     /// dependency bookkeeping allocates nothing.
     dependent_records: Vec<crate::context::DependentRecord>,
 
-    /// Remaining RE-ENTRY mid-drain absorb budget for the current frame
-    /// ([`MAX_MID_DRAIN_ABSORBS`]). Reset at every
+    /// The kept path of the first build of a subtree, empty between builds,
+    /// so mounting one row at a time allocates no path a row.
+    growing_path: first_build::GrowingPath,
+
+    /// Remaining mid-drain absorb budget of the current frame, for elements
+    /// that re-enter it more than once ([`MAX_MID_DRAIN_ABSORBS`]). Reset at every
     /// [`Self::build_scope`] entry and shared by every drain that frame
     /// runs — including the layout-builder fixpoint's own
     /// `drain_prepared_build_target` calls AND
@@ -227,7 +233,8 @@ pub struct BuildOwner {
     /// [`Self::build_scope_impl`], and every one of those mid-frame
     /// re-entrant callers reaches `build_scope_impl` directly instead of
     /// `build_scope`, so none of them re-runs the reset. See
-    /// [`Self::built_this_frame`] for what counts as a re-entry.
+    /// [`Self::built_this_frame`] for what counts as a re-entry and
+    /// [`Self::reentered_this_frame`] for the one that is free.
     pub(crate) mid_drain_absorbs_left: usize,
 
     /// Whether the mid-drain absorb budget ran out at some point since the
@@ -250,9 +257,21 @@ pub struct BuildOwner {
     /// RE-ENTRY — it built, its `dirty_reasons` entry was removed, and it
     /// landed in the inbox again before the next pop, whether from itself
     /// (a self-reschedule), from a child it just built notifying it back,
-    /// or from the other half of an A↔B ping-pong — and spends one unit of
-    /// [`Self::mid_drain_absorbs_left`].
+    /// from the other half of an A↔B ping-pong, or from an element built after
+    /// it that changed what it listens to. [`Self::reentered_this_frame`] says
+    /// which re-entries are charged.
     pub(crate) built_this_frame: SlotSet<ElementId>,
+
+    /// Element ids whose one free re-entry of the current `build_scope` call
+    /// is spent. Cleared with [`Self::built_this_frame`].
+    ///
+    /// A mount builds a subtree whole before the next one, so an element that
+    /// changes a shared listenable while it mounts reaches every listener the
+    /// mount built before it, each of them once. Rebuilding each once is the
+    /// frame's work, not a loop, and leaving some for the next frame would
+    /// show two values of one listenable side by side. A later re-entry of the
+    /// same id spends one unit of [`Self::mid_drain_absorbs_left`].
+    reentered_this_frame: SlotSet<ElementId>,
     /// How many elements this frame's drain rebuilt for each cause — the
     /// per-frame telemetry ADR-0074 §8 measures against (`FrameStats` has no
     /// rebuild figure). Reset with `built_this_frame` at every `build_scope`,
@@ -453,9 +472,11 @@ impl BuildOwner {
             external_inbox: Arc::new(ExternalBuildInbox::default()),
             landed_builds: Vec::new(),
             dependent_records: Vec::new(),
+            growing_path: first_build::GrowingPath::default(),
             mid_drain_absorbs_left: MAX_MID_DRAIN_ABSORBS,
             mid_drain_cap_streak: false,
             built_this_frame: SlotSet::new(),
+            reentered_this_frame: SlotSet::new(),
             frame_builds: Box::default(),
             element_counts: ElementCounts::default(),
             build_profiles: BuildProfiles::default(),
@@ -579,6 +600,17 @@ impl BuildOwner {
             reactive: &self.reactive,
             lifecycle_panic_handoff: &self.lifecycle_panic_handoff,
         }
+    }
+
+    /// The handle a build pass lends to one step: a frame that step owes is
+    /// noted in `owed_frame` and requested once the pass ends.
+    fn element_owner_in_pass<'a>(
+        &'a mut self,
+        owed_frame: &'a mut bool,
+    ) -> super::ElementOwner<'a> {
+        let mut owner = self.element_owner_mut();
+        owner.frame_wake = super::element_owner::FrameWake::AfterPass(owed_frame);
+        owner
     }
 
     /// Number of elements queued in the out-of-frame inbox, awaiting the next
@@ -1587,13 +1619,15 @@ mod tests {
         // An otherwise-irrelevant already-mounted element stands in for "the
         // id this drain already built once and capped a re-entry for" —
         // only its presence in `built_this_frame` and the inbox matters,
-        // not anything about its own view. The three writes below fake the
+        // not anything about its own view. The four writes below fake the
         // invariant a real frame establishes (`victim ∈ built_this_frame` ⇔
-        // it completed a build this `build_scope`; budget exhausted; a fresh
-        // schedule for it pending) so the test reaches the capped path
+        // it completed a build this `build_scope`; its free re-entry spent;
+        // budget exhausted; a fresh schedule for it pending) so the test
+        // reaches the capped path
         // without grinding through sixteen genuine re-entries.
         let victim = insert_child(&mut tree, &mut owner, root, 0);
         owner.built_this_frame.insert(victim);
+        owner.reentered_this_frame.insert(victim);
         owner.mid_drain_absorbs_left = 0;
         owner.external_inbox.merge_transport(
             victim,
@@ -1655,9 +1689,9 @@ mod tests {
 
         assert_eq!(
             build_calls.load(Ordering::Relaxed) - after_mount,
-            1 + MAX_MID_DRAIN_ABSORBS,
-            "one direct build plus MAX_MID_DRAIN_ABSORBS re-entries, then the cap stops \
-             the drain"
+            2 + MAX_MID_DRAIN_ABSORBS,
+            "one direct build, one free re-entry and MAX_MID_DRAIN_ABSORBS charged ones, then \
+             the cap stops the drain"
         );
         assert_eq!(
             owner.pending_external_builds(),

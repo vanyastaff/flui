@@ -130,7 +130,8 @@ pub use text_layout::{
     SystemFallback, TextContext, TextLayoutError, TextLayoutResult,
 };
 pub use text_painter::{
-    Invalidation, RetiredTextSizingCohort, TextMeasurement, TextMeasurementError, TextPainter,
-    TextPreparationPendingError, TextResolvedSize, TextSizing, TextSizingAdmission,
-    TextSizingAdmissionError, TextSizingCohort, TextSizingConflict, TextSizingSource,
+    Invalidation, LineLayouts, LongTextPainter, RetiredTextSizingCohort, TextMeasurement,
+    TextMeasurementError, TextPainter, TextPreparationPendingError, TextResolvedSize, TextSizing,
+    TextSizingAdmission, TextSizingAdmissionError, TextSizingCohort, TextSizingConflict,
+    TextSizingSource,
 };
