@@ -3652,15 +3652,16 @@ after the last delivery (AGENTS.md "Current forms", `FirstPanic`; ADR-0281
 callback, or a field's text store. Where a Rust frame waits on the loop (the
 headless platform's caller, the X11 and Wayland `run`), the panic then unwinds
 out of it. Where the operating system called, an unwind cannot leave the
-entry (ADR-0258 §4, ADR-0151 §16): Win32's window procedure and the AppKit and
-UIKit entries deliver the rest of what they were handed (a window's FIFO) and
-then end the process through `os_entry`'s `AfterPanic::Abort`. That is the
-one difference, and the operating system forces it. A panic reaching the
-platform at all is a defect of `flui-app`'s handlers, which contain every
-application panic (ADR-0258 §4), so the rule decides how such a defect ends,
-not whether an application survives one. The keyboard layout callback's panic
-on X11 and Wayland and a Wayland field's text store's follow
-the rule, like every other handler's.
+entry (ADR-0258 §4, ADR-0151 §16): the entry delivers the rest of what it
+was handed (a window's FIFO), and then Win32's window procedure ends the
+process through `os_entry`'s `AfterPanic::Abort`, while the AppKit and UIKit
+entries that run a handler log the panic and answer the operating system
+through `AfterPanic::Answer`, so the next event is delivered as before. A
+panic reaching the platform at all is a defect of `flui-app`'s handlers, which
+contain every application panic (ADR-0258 §4), so the rule decides how such a
+defect ends, not whether an application survives one. The keyboard layout
+callback's panic on X11, Wayland and macOS and a Wayland field's text store's
+follow the rule, like every other handler's.
 
 - X11: `dispatch_events` hears every event of the turn in its own containment
   and raises the first panic after the last (`hear_all`); a feature's
