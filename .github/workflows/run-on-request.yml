@@ -1,0 +1,55 @@
+name: Run on request
+
+# A pull request asks for a run it does not get by itself: the label `run:<workflow>` starts that
+# workflow on the pull request's branch, once, and is taken off again. What can be asked for:
+#
+#   run:ci                         every job of ci.yml, as on main
+#   run:nightly-platforms          every platform leg
+#   run:nightly-platforms:<lane>   one of them, the workflow's `lane` input
+#   run:store-packages             the packages a store takes
+#   run:perf                       the perf counts and instruction baselines
+#   run:fuzz, run:android-dex
+#
+# It is `gh workflow run <workflow>.yml --ref <branch>` for a token that may label a pull request
+# and may not start a workflow. A later push starts nothing: put the label on again. A label of
+# another name leaves the job skipped, on no runner, and a fork's branch cannot be asked for.
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: dispatch
+    if: startsWith(github.event.label.name, 'run:') && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: write # starts the run
+      pull-requests: write # takes the label off
+    steps:
+      # The label goes first, so a request that fails can be made again.
+      - name: Start the run the label names
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.head_ref }}
+          LABEL: ${{ github.event.label.name }}
+        run: |
+          set -euo pipefail
+          gh api -X DELETE "repos/$REPO/issues/$PR/labels/$(jq -rn --arg label "$LABEL" '$label | @uri')" > /dev/null
+          IFS=: read -r _ workflow lane <<< "$LABEL"
+          case "$workflow" in
+            android-dex | ci | fuzz | nightly-platforms | perf | store-packages) ;;
+            *)
+              echo "::error::no run is called '$workflow' (.github/workflows/run-on-request.yml lists them)"
+              exit 1
+              ;;
+          esac
+          jq -n --arg ref "$BRANCH" --arg lane "$lane" \
+            '{ref: $ref} + if $lane == "" then {} else {inputs: {lane: $lane}} end' \
+            | gh api -X POST "repos/$REPO/actions/workflows/$workflow.yml/dispatches" --input -
+          echo "started $workflow.yml on $BRANCH${lane:+, lane $lane}" | tee -a "$GITHUB_STEP_SUMMARY"

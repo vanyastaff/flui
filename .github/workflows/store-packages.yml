@@ -3,8 +3,9 @@ name: Store packages
 # The packages `flui build` makes for a store, installed with the platform's
 # own tools and started, on GitHub's hosted runners. The CLI's tests hold what
 # the build writes; this workflow holds that a device takes it. It runs weekly on
-# main, by hand, and on a pull request that edits this file, the scenario, or
-# the code that writes the package, never on any other.
+# main, by hand, and on the branch of a pull request that asks for it with the label
+# `run:store-packages` (run-on-request.yml): one that edits this file, the scenario or the
+# code that writes a package asks once, before it merges.
 #
 #   app-bundle: `flui build android --release --aab` of a `flui create`
 #               counter, signed with an upload key. Google's `bundletool`
@@ -37,32 +38,13 @@ on:
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
-  pull_request:
-    paths:
-      - ".github/workflows/store-packages.yml"
-      - "crates/flui-cli/tests/cli_live_package.rs"
-      - "crates/flui-cli/src/build/android.rs"
-      - "crates/flui-cli/src/build/android_*.rs"
-      - "crates/flui-cli/src/build/app_floor.rs"
-      - "crates/flui-cli/src/build/app_icon.rs"
-      - "crates/flui-cli/src/build/app_version.rs"
-      - "crates/flui-cli/src/build/apple_icon.rs"
-      - "crates/flui-cli/src/build/assets.rs"
-      - "crates/flui-cli/src/build/desktop.rs"
-      - "crates/flui-cli/src/build/ios_*.rs"
-      - "crates/flui-cli/src/build/ipa.rs"
-      - "crates/flui-cli/src/build/linux_*.rs"
-      - "crates/flui-cli/src/build/staging.rs"
-      - "crates/flui-cli/src/build/util/png.rs"
-      - "crates/flui-cli/src/build/msix/**"
-      - "crates/flui-cli/src/templates/**"
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -268,7 +250,7 @@ jobs:
   report:
     name: report
     needs: [app-bundle, ios-archive, linux-packages, msix]
-    if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-26.04
     permissions:
       issues: write

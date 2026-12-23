@@ -206,7 +206,9 @@ conversation:
   [testing](docs/testing.md) lists beside the `size` job) or that changes the steps of a job only
   main runs ("Before each push" item 14) is run on its branch with
   `gh workflow run CI --ref <branch>`. The perf scenarios run in `perf.yml` on request only, and a change
-  that moves a perf count runs `gh workflow run Perf --ref <branch>`. A red
+  that moves a perf count runs `gh workflow run Perf --ref <branch>`. A session whose token may not
+  start a workflow puts the label `run:ci` or `run:perf` on the pull request instead
+  ([A run on request](docs/testing.md#a-run-on-request)): once, at the head that merges. A red
   `main` is fixed forward within the hour or reverted.
 - No process markers (`Cycle N`, `PR #NNN review`, `Phase B`, slice labels) in code or docs.
   Archival roots are exempt (`docs/plans`). That root holds the live specs, and their task IDs

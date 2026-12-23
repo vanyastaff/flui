@@ -966,7 +966,7 @@ naming a directory, each scenario writes its counts there; `perf.yml`'s `perf-co
 the perf binaries with `check` and then fails on a baseline file no scenario
 wrote a record for, and prints each record that moved, which is where a cost
 that fell shows. No pull request and no push to `main` runs it: it runs on
-request (`gh workflow run Perf --ref <branch>`). The files are blessed with the `test`
+request (`gh workflow run Perf --ref <branch>` or the label `run:perf`). The files are blessed with the `test`
 job's features and opt-level, the command
 `flui_testing::perf::BLESS_COMMAND` names: other features change what a frame
 builds, and the optimizer can remove an allocation, so a run with either
@@ -1777,8 +1777,7 @@ the rest of the full lane (the table above; ADR-0370 and ADR-0375 have the
 measurements): of those, `wasm-check` and `cross-typecheck` are the ones
 that fail alone, so a change to the web or a native backend is the one to
 check by hand before its pull request. Native application
-Windows/macOS and GPU runtime checks are local commands; no labels enable
-them in CI. `tools/test-desktop` and flui-system's Win32 providers are Windows-only, and their tests run in the Windows leg of
+Windows/macOS and GPU runtime checks are local commands. `tools/test-desktop` and flui-system's Win32 providers are Windows-only, and their tests run in the Windows leg of
 `nightly-platforms.yml`. Native cache-key,
 host-lock and platform driver regressions are not covered per pull request, and this
 does not replace application or device runtime validation.
@@ -1839,10 +1838,26 @@ night ([Fuzzing](#fuzzing)).
 
 A change cannot be merged if any of these fail. If you encounter a flaky test, file a fix issue rather than retrying CI.
 
+### A run on request
+
+A pull request starts `ci.yml`'s gate, and `docs.yml` or `android-dex.yml` when it edits what they
+build. Every other run is asked for, once, at the head that merges, by whoever knows the change
+needs it: `gh workflow run <workflow>.yml --ref <branch>`, or, with a token that may not start a
+workflow, the label `run:<workflow>` on the pull request, which `run-on-request.yml` turns into the
+same run and takes off again:
+
+```sh
+gh api -X POST repos/vanyastaff/flui/issues/<number>/labels -f 'labels[]=run:ci'
+```
+
+The labels are `run:ci` (every job main runs), `run:nightly-platforms`, `run:store-packages`,
+`run:perf`, `run:fuzz` and `run:android-dex`. A push after it starts nothing, so a pull request
+that needs the run again asks again.
+
 ### Runtime and native compilation coverage
 
 Pull-request CI validates at run time on Linux only, and
-plan does not read PR labels. The other
+`plan` does not read a pull request's labels. The other
 environments run every night on main, on GitHub's hosted runners, in
 `nightly-platforms.yml`: on `windows-latest` and `macos-latest`,
 `cargo nextest run -p flui-native` (Win32, AppKit; default features, then all) and the test of
@@ -1856,8 +1871,8 @@ booted iOS Simulator and on an x86_64 Android emulator under KVM, the counter
 scenario `an_agent_presses_the_counter_on_a_live_device` (`flui-cli`'s
 `tests/cli_live_agent.rs`), which `FLUI_CLI_LIVE_DEVICE` points at a device
 and which fails as the device's `docs/gaps.md` entry where FLUI cannot drive
-it yet. A pull request runs it only when it edits the workflow, the
-scenario, the files of the image session `flui run` drives it with or the reader of code ranges, which the workflow's `pull_request.paths` list. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
+it yet. No pull request starts it: one that changes what a leg runs asks for it once, before it
+merges ([A run on request](#a-run-on-request)). It saves no cache, so ci.yml's entries keep the repository's 10 GB,
 and a red run on main keeps the "Nightly platforms are red on main" issue
 open. A parity row these runs pass names its run in its `nightly` table
 (`crates/flui-native/platform-parity.toml`), rendered as ✅ᴺ.
@@ -1867,7 +1882,8 @@ in the engine and facade readback suites into a failure instead of successful
 skips.
 
 The packages `flui build` makes for a store are installed and started by `store-packages.yml`, every
-Monday on main and on a pull request that edits it, its scenario or the code that writes the package.
+Monday on main and for a pull request that asks: one that edits it, its scenario or the code that
+writes a package does, once, before it merges ([A run on request](#a-run-on-request)).
 Its `app-bundle` job builds a signed release bundle of the counter, has `bundletool` validate it and
 install the APKs Google Play would serve an x86_64 emulator with 16 KB pages, and presses Increment
 there (`a_release_bundle_runs_on_a_device_with_16_kb_pages` in `tests/cli_live_package.rs` of
