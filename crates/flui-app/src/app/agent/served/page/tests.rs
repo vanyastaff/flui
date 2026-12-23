@@ -18,7 +18,7 @@ use flui_foundation::{ManualClock, MonotonicClock};
 use flui_protocol::framing::{BlobId, Frame, MAX_PAYLOAD};
 use flui_protocol::session::{AppDescription, Epoch, RunTag};
 use flui_protocol::version::{PROTOCOL_VERSION, ProtocolVersion};
-use flui_runtime::agent::{Limits, Service, ServiceConfig};
+use flui_runtime::agent::{Limits, Refused, Service, ServiceConfig};
 use flui_runtime::snapshot::{WindowSnapshotFormat, WindowSnapshotPixels};
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::dev_agent::{AgentWindow, DevAgentHook};
@@ -438,6 +438,28 @@ fn a_refused_page_conversation_lingers_from_the_line_it_refused() {
         "the refusal is its one line"
     );
     assert_eq!(gone.load(Ordering::SeqCst), 0, "no driver was admitted");
+}
+
+/// A connection the service refuses gets no conversation, and the refusal is handed back for
+/// the transport to close the connection unread: when as many conversations live as the service
+/// takes, and once it has stopped.
+#[test]
+fn a_page_connection_the_service_refuses_gets_its_refusal() {
+    let (service, _gone) = service(Limits {
+        max_connections: 1,
+        ..Limits::default()
+    });
+    let _served = Connection::accept(&service);
+    let accept = || Conversation::accept(&service, Rc::new(ManualClock::new()));
+    assert!(
+        matches!(accept(), Err(Refused::Full)),
+        "the service is full"
+    );
+    service.stop();
+    assert!(
+        matches!(accept(), Err(Refused::Stopped)),
+        "the service has stopped"
+    );
 }
 
 /// A line that arrives while the session runs (sent by code the session ran, such as a trace's
