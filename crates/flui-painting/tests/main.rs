@@ -1161,6 +1161,10 @@ fn damage_extent_contract() {
                 damage_extent::a_mask_filter_extent_spreads_by_its_blur,
             ),
             (
+                "a_text_shadow_extent_spreads_by_its_blur",
+                damage_extent::a_text_shadow_extent_spreads_by_its_blur,
+            ),
+            (
                 "fill_style_lines_and_points_reach_their_stroke_width",
                 damage_extent::fill_style_lines_and_points_reach_their_stroke_width,
             ),

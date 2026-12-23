@@ -535,6 +535,47 @@ pub(crate) fn a_mask_filter_extent_spreads_by_its_blur() {
     );
 }
 
+/// The shadow of a text changes what its glyphs change, and three sigmas and a pixel
+/// past them where it is blurred.
+pub(crate) fn a_text_shadow_extent_spreads_by_its_blur() {
+    use flui_foundation::geometry::Offset;
+    use flui_painting::typography::{TextSpan, TextStyle};
+    use flui_painting::{BlurSigma, DamageExtent, FontCollection, TextPainter};
+
+    let mut context = flui_painting::TextContext::new(&FontCollection::new());
+    let mut painter = TextPainter::new()
+        .with_text(TextSpan::styled("cast", TextStyle::new()))
+        .with_text_direction(flui_foundation::TextDirection::Ltr)
+        .with_text_sizing(Some(flui_painting::TextSizing::fixed()));
+    painter
+        .layout(&mut context, 0.0, f64::INFINITY)
+        .expect("lays out");
+    let text =
+        flui_painting::testing::record(|canvas| painter.paint(canvas, Offset::new(5.0, 7.0)));
+    let glyphs = bounded(&text);
+    let paragraph = text
+        .iter()
+        .find_map(|command| match &command.op {
+            DrawOp::Paragraph { paragraph, .. } => Some(std::sync::Arc::clone(paragraph)),
+            _ => None,
+        })
+        .expect("a paragraph");
+    for (sigma, spread) in [(0.0, 0.0), (0.25, 1.75), (2.0, 7.0)] {
+        let sigma = BlurSigma::try_new(sigma).expect("in range");
+        let shadow = flui_painting::testing::record(|canvas| {
+            canvas.draw_paragraph_shadow(&paragraph, Offset::new(5.0, 7.0), Color::RED, sigma);
+        });
+        assert_eq!(
+            shadow.damage_extent(),
+            Some(DamageExtent::Bounded {
+                rect: glyphs,
+                spread
+            }),
+            "{sigma:?}"
+        );
+    }
+}
+
 /// A line and a point are stroked whatever the paint's style: the renderer
 /// draws a fill-style `draw_line` at its raw `stroke_width`, and a point as a
 /// circle of half of it, so their extents reach that far too rather than

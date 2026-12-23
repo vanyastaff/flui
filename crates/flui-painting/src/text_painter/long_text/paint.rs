@@ -31,7 +31,7 @@ const INLINE_BLOCKS: usize = 8;
 /// glyphs. Within the first of these lengths every line lands where it does in one
 /// paragraph.
 ///
-/// A baseline is an `f32`, which up to twice this length tells 128ths of a pixel
+/// A baseline is an `f32`, which up to twice this length tells a 128th of a pixel
 /// apart; a view that shows more takes the next place there.
 const PLACES: f64 = 65_536.0;
 

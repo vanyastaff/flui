@@ -4,7 +4,6 @@
 
 use flui_foundation::geometry::{Matrix4, Rect, Size};
 
-use super::blur::BlurSigma;
 use super::command::{DrawCommand, DrawOp};
 use super::payload::{StoredPayload, resolve};
 
@@ -406,9 +405,6 @@ impl DrawOp {
                 let size = paragraph.size();
                 let layout_box = Rect::from_xywh(offset.dx, offset.dy, size.width, size.height);
                 match paragraph.ink_bounds() {
-                    Some(ink) if *sigma == BlurSigma::ZERO => {
-                        bounded(layout_box.union(&ink.translate_offset(*offset)))
-                    }
                     Some(ink) => Some(DamageExtent::Bounded {
                         rect: layout_box.union(&ink.translate_offset(*offset)),
                         spread: sigma.reach(),
