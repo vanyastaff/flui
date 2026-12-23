@@ -347,10 +347,8 @@ mod lane {
 
         fn send(&mut self, event: &OsEvent) -> Result<()> {
             match event {
-                OsEvent::Pause(duration) => {
-                    std::thread::sleep(*duration);
-                    Ok(())
-                }
+                // `send_guarded` waits it out.
+                OsEvent::Pause(_) => Ok(()),
                 OsEvent::PointerMove { to, .. } => self.motion(*to),
                 // A client is not told where the pointer is, so it is put back at the point: a scroll
                 // elsewhere in the sequence, or the person, moves the compositor's one pointer.

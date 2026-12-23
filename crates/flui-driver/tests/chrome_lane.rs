@@ -142,7 +142,7 @@ fn each_event_is_one_command_of_one_instant_action() {
     assert_eq!(
         actions::perform_actions(&OsEvent::Pause(Duration::from_millis(16)), 1.0).expect("a pause"),
         None,
-        "a pause is the lane's own wait"
+        "`send_guarded` waits a pause out"
     );
     let refused = actions::perform_actions(&OsEvent::KeyDown("CapsLock".into()), 1.0);
     assert!(

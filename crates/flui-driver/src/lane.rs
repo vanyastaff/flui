@@ -5,9 +5,10 @@
 //! [`LaneWorker`], a thread of its own, since the platforms' input and accessibility APIs bind to
 //! the thread that set them up (UI Automation's apartment, AppKit's main thread). The rule that
 //! ends a run when the user takes the desktop back is held here, at the seam, not by each lane:
-//! [`send_guarded`] asks the lane's [`ActivityGuard`] before every event, and on the first foreign
-//! one stops before the next event, releases everything and fails the run with
-//! [`Error::InterruptedByUser`], which a report records as cannot-verify.
+//! [`send_guarded`] asks the lane's [`ActivityGuard`] before every event and all through a pause, and
+//! on the first foreign input stops, releases everything and fails the run with
+//! [`Error::InterruptedByUser`], which a report records as cannot-verify. A process asked to end stops
+//! it the same way (`ending`), with [`Error::AskedToEnd`].
 //!
 //! What a lane cannot send at all (a key it has no code for, a shell hotkey, a device it lacks) is
 //! refused by [`Lane::check`] before the guard is armed and before any event goes out. A lane also
@@ -31,6 +32,7 @@ pub(crate) mod ax;
 #[cfg(feature = "chrome")]
 pub mod chrome;
 mod delivered;
+mod ending;
 pub mod ios_simulator;
 pub mod macos;
 pub mod pacing;
@@ -245,7 +247,8 @@ pub trait Lane: Send {
         Ok(())
     }
 
-    /// Send one event; a pause waits. Said on its own, a failure is the lane's: what of a run went
+    /// Send one event. A pause is the run's to wait out ([`send_guarded`]) and never comes here; handed
+    /// one, a lane does nothing. Said on its own, a failure is the lane's: what of a run went
     /// out before it is the run's to say ([`send_guarded`], through [`Self::send_counted`]).
     ///
     /// # Errors
@@ -412,12 +415,14 @@ pub fn admit(lane: &mut dyn Lane) -> Result<()> {
     crate::os_input::admit(isolation, guarded)
 }
 
-/// Send `events` through `lane`, asking its guard before each and after one that failed: on foreign
-/// input, stop before the next event, release everything and fail with
-/// [`Error::InterruptedByUser`]. Everything the lane pressed is released on every exit, a failed
-/// send included. When the release leaves input held, the run names it in
-/// [`Error::ReleaseFailed`]: the failure that ended the run is its `first`, and the run's effect and
-/// verdict are that failure's ([`Error::effect`], [`Error::is_cannot_verify`]).
+/// Send `events` through `lane`, asking its guard before each, after one that failed and in the
+/// middle of a pause, which is waited out here: on foreign input, stop there, release everything and
+/// fail with [`Error::InterruptedByUser`]. A process asked to end meanwhile (`ending`) stops the
+/// same way with [`Error::AskedToEnd`], and ends once the input is let go. Everything the lane
+/// pressed is released on every exit, a failed send and a panic of the lane or its guard included.
+/// When the release leaves input held, the run names it in [`Error::ReleaseFailed`]: the failure that
+/// ended the run is its `first`, and the run's effect and verdict are that failure's
+/// ([`Error::effect`], [`Error::is_cannot_verify`]).
 ///
 /// Whatever ends the run once an input of it reached the device ([`Lane::send_counted`]), a
 /// refusal, an interruption, a failed command or a release that fails after the last event, the
@@ -435,7 +440,7 @@ pub fn admit(lane: &mut dyn Lane) -> Result<()> {
 /// `os_ime_composition` for a composition a lane that does not compose was handed;
 /// [`Error::PartlySent`] around what ended a run some of which went out;
 /// [`Error::ReleaseFailed`] naming what stays held, with the run's own failure as its `first`
-/// when there was one; [`Error::InterruptedByUser`]; the lane's own failure.
+/// when there was one; [`Error::InterruptedByUser`]; [`Error::AskedToEnd`]; the lane's own failure.
 pub fn send_guarded(lane: &mut dyn Lane, events: &[OsEvent]) -> Result<()> {
     admit(lane)?;
     let composes = lane.capabilities().compositions;
@@ -448,20 +453,36 @@ pub fn send_guarded(lane: &mut dyn Lane, events: &[OsEvent]) -> Result<()> {
     }
     lane.check(events)?;
     let name = lane.name().to_owned();
+    let ending = ending::hold_back();
     if let Some(guard) = lane.guard() {
         guard.arm()?;
     }
-    let (delivered, sent) = send_each(lane, &name, events);
-    if let Some(guard) = lane.guard() {
-        guard.disarm();
+    // Each step of the end runs whatever the one before it did, and `ending` drops after the last:
+    // nothing is down when the process may end.
+    let mut panicked = FirstPanic::new();
+    let sent = panicked.contain(|| send_each(lane, &name, events, &ending));
+    panicked.contain(|| lane.guard().map(ActivityGuard::disarm));
+    let mut released = panicked.contain(|| lane.release_all());
+    if (panicked.is_held() || ending.is_asked()) && !matches!(released, Some(Ok(()))) {
+        // The process may end, or the panic go on, before anyone is answered what stays held.
+        released = panicked.contain(|| release_at_end(lane));
     }
+    drop(ending);
+    panicked.resume();
+    let (Some((delivered, sent)), Some(released)) = (sent, released) else {
+        // A panic of the run's was discarded for one that is unwinding already.
+        return Err(Error::Lane {
+            lane: name,
+            unavailable: false,
+            message: "the lane panicked".to_owned(),
+        });
+    };
     // Once an input of the run reached the device, whatever ends it says how much went out.
     let partly = |failure: Error| match delivered.effect(events.len()) {
         Some(effect) => failure.after_partly_sent(effect),
         None => failure,
     };
     let sent = sent.map_err(partly);
-    let released = lane.release_all();
     match (sent, released) {
         // The error names what stays down whatever ended the run, and keeps that first failure,
         // which the verdict is read from: a run the person interrupted stays cannot-verify, since
@@ -510,55 +531,78 @@ pub(crate) fn uninterrupted(lane: &str, guard: &mut dyn ActivityGuard) -> Result
     }
 }
 
-/// Send `events` one at a time, asking the guard before each, after the last and after one that
-/// failed: what the device took of them, and what ended the run.
-fn send_each(lane: &mut dyn Lane, name: &str, events: &[OsEvent]) -> (Delivered, Result<()>) {
-    let undisturbed = |lane: &mut dyn Lane| match lane.guard() {
+/// Send `events` one at a time, waiting its pauses out, and ask the guard and `ending` before each,
+/// in the middle of a pause and after the last, and the guard after one that failed: what the device
+/// took of them, and what ended the run.
+fn send_each(
+    lane: &mut dyn Lane,
+    name: &str,
+    events: &[OsEvent],
+    ending: &ending::HeldBack,
+) -> (Delivered, Result<()>) {
+    let no_person = |lane: &mut dyn Lane| match lane.guard() {
         Some(guard) => uninterrupted(name, guard),
         None => Ok(()),
     };
+    let undisturbed = |lane: &mut dyn Lane| {
+        if ending.is_asked() {
+            return Err(Error::AskedToEnd {
+                lane: name.to_owned(),
+            });
+        }
+        no_person(lane)
+    };
     let mut delivered = Delivered::default();
-    for event in events {
-        if let Err(interruption) = undisturbed(lane) {
-            return (delivered, Err(interruption));
-        }
+    let mut send = |lane: &mut dyn Lane, event: &OsEvent| {
+        undisturbed(&mut *lane)?;
         delivered.begin_event();
-        let sent = lane.send_counted(event, &mut delivered);
-        delivered.end_event(sent.is_ok());
-        let Err(failure) = sent else {
-            continue;
+        let sent = if let OsEvent::Pause(pause) = event {
+            pacing::slices(*pause).try_for_each(|slice| {
+                undisturbed(&mut *lane)?;
+                thread::sleep(slice);
+                Ok(())
+            })
+        } else {
+            lane.send_counted(event, &mut delivered).map_err(|failure| {
+                // What a person did during the event is why its checks failed: they moved the window
+                // or the mouse, or hold a key. An effect the failure names itself is said nowhere
+                // else, so it stays.
+                if failure.effect().is_none()
+                    && let Err(interruption) = no_person(&mut *lane)
+                {
+                    tracing::debug!("a person's input ended the run, after which: {failure}");
+                    return interruption;
+                }
+                failure
+            })
         };
-        // What a person did during the event is why its checks failed: they moved the window or the
-        // mouse, or hold a key. An effect the failure names itself is said nowhere else, so it
-        // stays.
-        if failure.effect().is_none()
-            && let Err(interruption) = undisturbed(lane)
-        {
-            tracing::debug!("a person's input ended the run, after which: {failure}");
-            return (delivered, Err(interruption));
-        }
-        return (delivered, Err(failure));
-    }
+        delivered.end_event(sent.is_ok());
+        sent
+    };
     // Input that came during the last event still ends the run: it may have changed what the
     // last event did.
-    let last = undisturbed(lane);
-    (delivered, last)
+    let sent = events
+        .iter()
+        .try_for_each(|event| send(&mut *lane, event))
+        .and_then(|()| undisturbed(lane));
+    (delivered, sent)
 }
 
-/// Release what `lane` holds where no caller is left to retry (the worker ending, a job that
-/// panicked): once, and once more if that failed. What a second failure leaves held is logged at
-/// error level with the lane's error, which names it; nothing waits.
-fn release_at_end(lane: &mut dyn Lane) {
+/// Release what `lane` holds where no caller may be left to retry (the worker ending, a job that
+/// panicked, a process asked to end): once, and once more if that failed. What a second failure
+/// leaves held is logged at error level with the lane's error, which names it, and answered for a
+/// caller there is after all; nothing waits.
+fn release_at_end(lane: &mut dyn Lane) -> Result<()> {
     let Err(first) = lane.release_all() else {
-        return;
+        return Ok(());
     };
-    if let Err(last) = lane.release_all() {
+    lane.release_all().inspect_err(|last| {
         tracing::error!(
             lane = lane.name(),
             first = %first,
             "input stays held after the lane let go of it: {last}"
         );
-    }
+    })
 }
 
 /// A job for the lane's thread.

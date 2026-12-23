@@ -4,10 +4,10 @@
 //! - **Input.** BiDi `input.performActions`, which Chrome delivers as trusted input through its
 //!   own input pipeline (the page sees the events a person's devices make, with user activation):
 //!   the mouse, touch and pen pointers, the wheel and keys, one command per event ([`actions`]), so
-//!   every move is a single step and every pause the lane's own wait. Text is typed a grapheme
-//!   cluster at a time ([`keys`]). An input method's composition goes through Chrome's DevTools
-//!   input domain over ChromeDriver's `goog:cdp.sendCommand` ([`ime`]), the path an OS input
-//!   method's text takes; it is the one lane that sends compositions.
+//!   every move is a single step. Text is typed a grapheme cluster at a time ([`keys`]). An input
+//!   method's composition goes through Chrome's DevTools input domain over ChromeDriver's
+//!   `goog:cdp.sendCommand` ([`ime`]), the path an OS input method's text takes; it is the one lane
+//!   that sends compositions.
 //! - **Held input.** A key, a button or a contact is recorded as held once the browser answered
 //!   the command that pressed it, and an open composition once the browser showed it; a command
 //!   the browser did not answer in time (a text's included) leaves what it pressed recorded as
@@ -393,11 +393,9 @@ impl Lane for ChromeLane {
 
     fn send(&mut self, event: &OsEvent) -> Result<()> {
         let sent = match event {
-            OsEvent::Pause(duration) => {
-                std::thread::sleep(*duration);
-                return Ok(());
-            }
             OsEvent::Composition(action) => self.compose(action),
+            // The run waits it out.
+            OsEvent::Pause(_) => return Ok(()),
             other => {
                 let Some(actions) = actions::perform_actions(other, self.canvas()?.ratio)? else {
                     return Ok(());

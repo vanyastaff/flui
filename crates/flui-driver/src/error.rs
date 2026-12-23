@@ -256,6 +256,14 @@ pub enum Error {
         /// What it saw.
         event: String,
     },
+    /// The process was asked to end (Ctrl-C, `SIGTERM`) during an OS-input run, and has a handler of
+    /// its own that let it go on: the lane stopped there and released everything it held. The run
+    /// cannot be verified.
+    #[error("the process was asked to end while the {lane} lane sent input")]
+    AskedToEnd {
+        /// The lane that stopped.
+        lane: String,
+    },
     /// A lane failed, or cannot run on this host (no device, a locked desktop, a refused portal).
     #[error("the {lane} lane failed: {message}")]
     Lane {
@@ -676,6 +684,7 @@ impl Error {
             Self::NotDriver { .. } => ErrorCode::NotDriver,
             Self::Platform { .. } => ErrorCode::Platform,
             Self::InterruptedByUser { .. }
+            | Self::AskedToEnd { .. }
             | Self::Lane { .. }
             | Self::ReleaseFailed { .. }
             | Self::PartlySent { .. }
@@ -692,6 +701,7 @@ impl Error {
         match self {
             Self::PartlySent { first, .. } => first.own_failure(),
             Self::InterruptedByUser { .. } => "interrupted_by_user",
+            Self::AskedToEnd { .. } => "asked_to_end",
             Self::Lane { .. } => "lane",
             Self::ReleaseFailed { .. } => "release_failed",
             Self::Protocol { .. } => "protocol",
@@ -729,6 +739,7 @@ impl Error {
             | Self::Platform { retry, .. }
             | Self::PartlySent { retry, .. } => *retry,
             Self::InterruptedByUser { .. }
+            | Self::AskedToEnd { .. }
             | Self::Lane { .. }
             | Self::ReleaseFailed { .. }
             | Self::Protocol { .. }
@@ -781,6 +792,7 @@ impl Error {
                 self,
                 Self::NotSupported { .. }
                     | Self::InterruptedByUser { .. }
+                    | Self::AskedToEnd { .. }
                     | Self::Lane {
                         unavailable: true,
                         ..
@@ -800,7 +812,9 @@ impl Error {
             Self::NotSupported { capability, .. } => {
                 Some(capability.clone().unwrap_or_else(|| "unnamed".to_owned()))
             }
-            Self::InterruptedByUser { .. } => Some("uninterrupted_os_input".to_owned()),
+            Self::InterruptedByUser { .. } | Self::AskedToEnd { .. } => {
+                Some("uninterrupted_os_input".to_owned())
+            }
             Self::Lane {
                 lane,
                 unavailable: true,

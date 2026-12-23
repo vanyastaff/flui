@@ -528,8 +528,8 @@ fn a_foreign_motion_mid_run_ends_it_and_releases_its_button() {
 }
 
 /// A launched app ends with its session, and lives as long as the session even when the thread
-/// that launched it ended first: the parent-death signal that ends it with the driver is tied to
-/// a thread the session keeps, not to the caller's.
+/// that launched it ended first: what ends it with the driver is tied to the driver's process, not
+/// to a thread.
 #[test]
 fn a_launched_app_lives_as_long_as_its_session_whatever_thread_launched_it() {
     let Some(desktop) = Desktop::start() else {

@@ -130,6 +130,16 @@ app's trees, frames and input, and this crate composes that with what only the O
   part of it went out (`Effect::partial`, in events; Android's commands taken and unanswered in
   its detail), and no retry is invited, which would send them again; a failure with an effect of
   its own that invites no retry (a timed-out command) stays as it is.
+- **A process asked to end lets go of its input first** (`lane::ending`). What a lane pressed stays
+  down in the X server, in Windows and on a device when the driver's process goes, and a signal ends
+  it where no destructor runs. While `send_guarded` has a sequence out, and at no other time,
+  `SIGINT`, `SIGTERM` and `SIGHUP` (a console's events on Windows) are noted and held back: the
+  sequence stops, in the middle of a pause too, with `AskedToEnd`, the lane releases what it
+  holds, and the signal is then given back to what the process had set for it, its default end or a
+  host's own handler. Asked again meanwhile the process is asked once, since a closing terminal and
+  `timeout` ask twice by themselves; a lane whose call hangs holds it back for 3 s at most. A process
+  that is killed is told nothing, and its input stays down. A panic of the lane or its guard goes on
+  once the input is let go.
 - **A person's interruption followed by a failed release is cannot-verify, the held input
   named.** When the guard sees the person's input, the run stops and is cannot-verify: the input
   that reached the app is no longer the scenario's, so neither a pass nor a failure of the app can
@@ -178,7 +188,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   `lane::walk` (the bounded accessibility walk), `lane::ax` (the macOS accessibility API's rules,
   such as an element's label, on every host, and its client on macOS, which the macOS lane and
   the iOS Simulator lane read through),
-  `lane::pacing` (the guard-watched slices of a pause and the echo deadline), `lane::screen` (a
+  `lane::pacing` (the slices of a pause and the echo deadline), `lane::screen` (a
   window's geometry from its device origin) and `lane::tool` (a host tool, `adb` or `xcrun`, run
   to its end within a deadline and a bound on what it prints).
 - **A lane's OS code builds on its OS only; its tables build everywhere.** `lane::windows` keeps
@@ -369,13 +379,15 @@ app's trees, frames and input, and this crate composes that with what only the O
   `lane::atspi::client` on the accessibility bus the session bus names, finding the app by the
   process owning its bus connection; AT-SPI off in the session is a lane the host cannot run, and
   the lane leaves the person's setting alone.
-- **A launched Linux app dies with its session.** It leads a process group of its own, which the
-  session kills when it ends, what the app started included even after the app exited: the app
-  is read without being reaped (`waitid` with `WNOWAIT`) until then, so its id names its group and
-  no other process's, and the group is killed only while `waitid` still answers for the app (a
-  driver that ignores `SIGCHLD` has its children reaped by the kernel, and kills no group then). It also dies when the thread that started it ends
-  (`PR_SET_PDEATHSIG`): that thread is the session's own (`launch::linux::Starter`), so a driver
-  moved to another thread keeps its app.
+- **What the driver starts ends with it, however it goes** (`launch::tree`). On Unix a launched
+  app, ChromeDriver with its Chrome and a host tool each join a process group that a small process
+  of the system's shell leads, the keeper. It reads a pipe only the driver holds the other end of,
+  and kills its group at the pipe's end, which the system brings with the driver's process, a killed
+  one's too. The group's id is the keeper's, taken while the keeper is not reaped, so the session
+  ends the group whether or not the app still runs, and reaches nothing else. A daemon that made a
+  session of its own (`adb`'s server) is outside it. A tool that ended by itself leaves what it
+  started; one that is ended takes it along, a stream of `adb` too. A parent-death signal (`PR_SET_PDEATHSIG`) reaches one
+  process, on Linux only, and fires at the end of a thread, so it is not used.
 - **The macOS lane posts to the app's process from a private, tagged source.** Every event goes
   out through `CGEventPostToPid` from a `kCGEventSourceStatePrivate` source whose user data is the
   lane's tag, and carries the modifiers the lane holds as its flags (a modifier is a flags-changed
@@ -430,7 +442,8 @@ app's trees, frames and input, and this crate composes that with what only the O
   provider that timed out (`timeout`), an element that went away (`gone`) and a pattern the
   element does not offer (`action_unsupported`) from each other; a timeout or a gone element
   during an invoke carries `may_have_run`.
-- **A pause is waited out whole,** in slices with the guard looked at between them; a guard whose
+- **A pause is the run's, not the lane's.** `send_guarded` waits it out in slices with the guard and
+  `ending` looked at between them, and a lane is never handed one. A guard whose
   watcher is gone, or whose hook no longer sees the lane's own input, ends the run, never reads as
   a quiet desktop.
 - **No trampoline for the guard.** A low-level hook procedure gets no context, and a process-global
@@ -442,8 +455,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   call on the lane's thread.
 - **A launched Windows app runs in a kill-on-close job.** The app starts suspended and joins the
   job before its first instruction, and the job's handle closes with the session or with the
-  driver's process, however that ends. On Unix a launched app leads a process group of its own,
-  which the session ends whole while its leader runs unreaped.
+  driver's process, however that ends.
 - **The Chrome lane's browser is one session's, headless, behind one socket owner.**
   `lane::chrome::bidi::Session` is the only owner of the BiDi WebSocket: a thread of its own writes
   each command with a fresh id and hands each answer to the caller whose id it carries, so a late

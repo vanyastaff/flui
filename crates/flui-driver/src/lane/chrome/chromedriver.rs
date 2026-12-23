@@ -31,16 +31,18 @@
 
 use std::fs::OpenOptions;
 use std::io::{BufRead as _, BufReader, Cursor, Read as _, Write as _};
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::error::{Error, Result};
-use crate::launch::AppProcess;
+use crate::lane::tool;
+use crate::launch::{AppProcess, random_hex};
 
 /// Where Chrome for Testing publishes its archives, and the newest release of each build.
 const ARCHIVES: &str = "https://storage.googleapis.com/chrome-for-testing-public";
@@ -100,6 +102,12 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long ChromeDriver gets to report its port, and to open a session in a starting Chrome.
 const STARTUP: Duration = Duration::from_secs(60);
+
+/// How long Chrome gets to print its version.
+const VERSION_WITHIN: Duration = Duration::from_secs(30);
+
+/// How many ports are tried where ChromeDriver does not say which one it took.
+const PORT_TRIES: u32 = 3;
 
 /// How long a session's end may take.
 const END_TIMEOUT: Duration = Duration::from_secs(10);
@@ -187,13 +195,12 @@ fn version_of(binary: &Path) -> Result<String> {
         return newest_version(&versions)
             .ok_or_else(|| unreadable("no version directory beside it".to_owned()));
     }
-    // A headless start never opens a window; `--version` alone does not start a browser.
-    let output = Command::new(binary)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| unreadable(error.to_string()))?;
-    let text = String::from_utf8_lossy(&output.stdout);
+    let mut command = Command::new(binary);
+    // It starts no browser.
+    command.arg("--version");
+    let finished = tool::run(command, tool::MAX_STDERR, VERSION_WITHIN, "chrome")
+        .map_err(|failure| unreadable(failure.to_string()))?;
+    let text = String::from_utf8_lossy(&finished.stdout);
     text.split_whitespace()
         .find(|word| is_version(word))
         .map(str::to_owned)
@@ -632,64 +639,91 @@ pub fn extract(archive: &[u8]) -> Result<Vec<u8>> {
 pub(crate) struct ChromeDriver {
     /// Ended, with whatever it started, as it drops after the session ended.
     _process: AppProcess,
-    port: u16,
+    /// Where it answers: its port on the loopback, and a path only this launch is told.
+    address: String,
     session: Option<String>,
 }
 
 impl ChromeDriver {
     /// Start the ChromeDriver at `path` on a free loopback port.
     ///
+    /// ChromeDriver picks the port, so nothing takes it first. On a host without IPv6, as many a
+    /// container is, it then says that it listens on port 0 and does not say where; it is started
+    /// again on a port found free here.
+    ///
+    /// It asks no one who connects for a secret, and lists its sessions to whoever does. So it
+    /// answers its commands under a path picked at random alone, which a process that finds the port
+    /// is not told; its command line names it, to whoever may read that. The path does not cover its
+    /// WebSocket: `/session` still opens a new session, of a browser of the caller's choice, to any
+    /// process of the machine (`docs/gaps.md`).
+    ///
     /// # Errors
     ///
     /// When it cannot be started, or reports no port within its startup bound.
     pub(crate) fn start(path: &Path) -> Result<Self> {
+        let base = random_hex(16)?;
+        if let Some(started) = Self::start_on(path, &base, 0)? {
+            return Ok(started);
+        }
+        for _ in 0..PORT_TRIES {
+            let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+                .local_addr()?
+                .port();
+            if let Some(started) = Self::start_on(path, &base, free)? {
+                return Ok(started);
+            }
+        }
+        Err(not_started(path, "listens on no port it names".to_owned()))
+    }
+
+    /// Start it on `port`, 0 for one it picks, answering under `base`; `None` when it does not say
+    /// where a client reaches it.
+    fn start_on(path: &Path, base: &str, port: u16) -> Result<Option<Self>> {
         let mut command = Command::new(path);
         command
-            .arg("--port=0")
+            .arg(format!("--port={port}"))
+            .arg(format!("--url-base=/{base}"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let mut process = AppProcess::spawn(command, None)?;
-        let stdout = process.take_stdout().ok_or_else(|| Error::Lane {
-            lane: "chrome".to_owned(),
-            unavailable: false,
-            message: "ChromeDriver's output is not piped".to_owned(),
-        })?;
-        let (port, reported) = mpsc::sync_channel::<u16>(1);
+        let stdout = process
+            .take_stdout()
+            .ok_or_else(|| not_started(path, "has no output to read".to_owned()))?;
+        let (says, said) = mpsc::sync_channel::<Option<u16>>(1);
         // The rest of its output is read and dropped, so it never blocks on a full pipe.
         std::thread::Builder::new()
             .name("flui-driver-chromedriver".into())
             .spawn(move || {
                 let mut reader = BufReader::new(stdout);
-                let mut port = Some(port);
                 let mut line = String::new();
                 loop {
                     line.clear();
                     match (&mut reader).take(MAX_OUTPUT_LINE).read_line(&mut line) {
                         Ok(0) | Err(_) => return,
+                        Ok(_) if line.contains(STARTED) => {
+                            let _ = says.try_send(reported_port(&line));
+                        }
                         Ok(_) => {}
-                    }
-                    if let Some(found) = reported_port(&line)
-                        && let Some(port) = port.take()
-                    {
-                        let _ = port.try_send(found);
                     }
                 }
             })?;
-        let port = reported.recv_timeout(STARTUP).map_err(|_| Error::Lane {
-            lane: "chrome".to_owned(),
-            unavailable: false,
-            message: format!(
-                "ChromeDriver at {} reported no port within {} s",
-                path.display(),
-                STARTUP.as_secs()
-            ),
-        })?;
-        Ok(Self {
-            _process: process,
-            port,
-            session: None,
-        })
+        match said.recv_timeout(STARTUP) {
+            Ok(port) => Ok(port.map(|port| Self {
+                _process: process,
+                address: format!("http://127.0.0.1:{port}/{base}"),
+                session: None,
+            })),
+            // It ended: another process may have taken the port it was given.
+            Err(RecvTimeoutError::Disconnected) if port != 0 => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(not_started(path, "ended as it started".to_owned()))
+            }
+            Err(RecvTimeoutError::Timeout) => Err(not_started(
+                path,
+                format!("reported no port within {} s", STARTUP.as_secs()),
+            )),
+        }
     }
 
     /// Open a WebDriver session in headless Chrome (`chrome`'s binary when given, else the one
@@ -750,7 +784,7 @@ impl ChromeDriver {
 
     /// `body` posted to ChromeDriver's `path`, answered as JSON within [`MAX_ANSWER`] bytes.
     fn post(&self, path: &str, body: &Value) -> Result<Value> {
-        let url = format!("http://127.0.0.1:{}{path}", self.port);
+        let url = format!("{}{path}", self.address);
         let failed = |why: String| Error::Lane {
             lane: "chrome".to_owned(),
             unavailable: false,
@@ -781,7 +815,7 @@ impl Drop for ChromeDriver {
         // Chrome quits with its session; ChromeDriver, and whatever it left, end with the process,
         // which `AppProcess` ends as it drops after this.
         if let Some(session) = self.session.take() {
-            let url = format!("http://127.0.0.1:{}/session/{session}", self.port);
+            let url = format!("{}/session/{session}", self.address);
             let agent: ureq::Agent = ureq::Agent::config_builder()
                 .timeout_global(Some(END_TIMEOUT))
                 .build()
@@ -791,22 +825,33 @@ impl Drop for ChromeDriver {
     }
 }
 
-/// The port in ChromeDriver's startup line, `… started successfully on port 9515.`.
+fn not_started(path: &Path, why: String) -> Error {
+    Error::Lane {
+        lane: "chrome".to_owned(),
+        unavailable: false,
+        message: format!("ChromeDriver at {} {why}", path.display()),
+    }
+}
+
+/// What stands before the port in ChromeDriver's startup line.
+const STARTED: &str = "started successfully on port ";
+
+/// The port in ChromeDriver's startup line, `… started successfully on port 9515.`; `None` for port
+/// 0, which no client reaches.
 #[must_use]
 pub fn reported_port(line: &str) -> Option<u16> {
-    let (_, rest) = line.split_once("started successfully on port ")?;
-    // Port 0 is no port a client can reach: ChromeDriver reports the one it bound.
-    rest.trim()
-        .trim_end_matches('.')
-        .parse::<u16>()
-        .ok()
-        .filter(|port| *port != 0)
+    let (_, port) = line.split_once(STARTED)?;
+    let port = port.trim().trim_end_matches('.').parse::<u16>().ok()?;
+    (port != 0).then_some(port)
 }
 
 /// The arguments the session's Chrome starts with: always headless, so no window of it reaches
 /// the desktop; a `width` by `height` window at a device pixel ratio of one; WebGL on the
 /// software rasterizer where the host has no GPU, which Chrome no longer falls back to unasked;
-/// and without its sandbox only when run as root, which Chrome refuses otherwise.
+/// without its sandbox only when run as root, which Chrome refuses otherwise; and on Unix driven over
+/// two pipes that ChromeDriver alone holds, where it would else listen on a port of its own that any
+/// process of the machine could drive the page through, the session's token in it. It ends with its
+/// pipes.
 #[must_use]
 pub fn chrome_args(width: u32, height: u32) -> Vec<String> {
     let mut args = vec![
@@ -817,6 +862,9 @@ pub fn chrome_args(width: u32, height: u32) -> Vec<String> {
         "--no-default-browser-check".to_owned(),
         "--enable-unsafe-swiftshader".to_owned(),
     ];
+    if cfg!(unix) {
+        args.push("--remote-debugging-pipe".to_owned());
+    }
     if runs_as_root() {
         args.push("--no-sandbox".to_owned());
     }
