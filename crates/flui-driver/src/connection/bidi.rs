@@ -226,7 +226,7 @@ impl Transport for BidiConnection {
             let line = match self.receive(deadline) {
                 Ok(Some(line)) => line,
                 Ok(None) => return Err(super::unanswered(&call)),
-                Err(why) => return Err(Error::process_gone(why, None)),
+                Err(why) => return Err(super::broken_off(&call, why)),
             };
             match awaited.hear(line)? {
                 Heard::Answer(answer) => return answer,
@@ -239,6 +239,10 @@ impl Transport for BidiConnection {
                 Heard::Other => {}
             }
         }
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.broken.is_none()
     }
 
     fn take_events(&mut self) -> (Vec<Event>, u64) {

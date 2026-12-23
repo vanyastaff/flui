@@ -388,6 +388,12 @@ impl Driver {
         self.hello().protocol
     }
 
+    /// Whether the conversation with the app still goes on, as far as is known without asking the
+    /// app: false once the app closed it or went, and a call then fails before anything is sent.
+    pub fn is_connected(&mut self) -> bool {
+        self.connection.is_open()
+    }
+
     /// The process id of a launched app.
     #[must_use]
     pub fn app_pid(&self) -> Option<u32> {

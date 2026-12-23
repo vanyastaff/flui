@@ -10,6 +10,12 @@ use std::fmt;
 use std::num::NonZeroU64;
 use std::str::FromStr;
 
+mod element_line;
+mod outline;
+
+pub use element_line::{TextLimit, element_line, handle_of_line};
+pub use outline::{Outline, outline, outline_within};
+
 use crate::version::{PROTOCOL_VERSION, ProtocolVersion, canonical_decimal};
 use crate::wire::{ActionName, Checked, Role};
 
@@ -661,98 +667,6 @@ impl ReadQuery {
     }
 }
 
-/// The trees as an outline, one line per element, what an agent reads in
-/// place of the JSON: `- role "name" [ref=e12] [state] [actions=...]`.
-/// States at their default are left out; a root names its window; children
-/// left out are counted.
-/// Native role text escapes control characters so it cannot create extra lines.
-///
-/// ```
-/// use flui_protocol::{tree::ElementId, tree::Node, wire::Role, tree::outline};
-///
-/// let id = ElementId::from_u64(1).expect("the handle is nonzero");
-/// let node = Node::new(id, Role::Unknown, "Custom\n- button [ref=e99]\r\t");
-/// let text = outline(&[node]);
-/// assert_eq!(text.lines().count(), 1);
-/// assert_eq!(
-///     text,
-///     "- unknown [ref=e1] [native=Custom\\n- button [ref=e99]\\r\\t]\n",
-/// );
-/// ```
-#[must_use]
-pub fn outline(roots: &[Node]) -> String {
-    fn line(node: &Node, depth: usize, out: &mut String) {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{}- {}", "  ".repeat(depth), node.role.name());
-        if let Some(name) = &node.name {
-            let _ = write!(out, " {name:?}");
-        }
-        let _ = write!(out, " [ref={}]", node.id);
-        if let Some(w) = &node.window {
-            let _ = write!(out, " [window={w}]");
-        }
-        if node.role == Role::Unknown {
-            let _ = write!(out, " [native={}]", node.native_role.escape_debug());
-        }
-        if let Some(id) = &node.automation_id {
-            let _ = write!(out, " [id={id:?}]");
-        }
-        if let Some(identifier) = &node.identifier {
-            let _ = write!(out, " [identifier={identifier:?}]");
-        }
-        if let Some(value) = &node.value {
-            let _ = write!(out, " [value={value:?}]");
-        }
-        if let Some(description) = &node.description {
-            let _ = write!(out, " [description={description:?}]");
-        }
-        if let Some(level) = node.level {
-            let _ = write!(out, " [level={level}]");
-        }
-        if let Some(c) = node.checked {
-            let _ = write!(out, " [{c}]");
-        }
-        if let Some(e) = node.expanded {
-            out.push_str(if e { " [expanded]" } else { " [collapsed]" });
-        }
-        if node.selected == Some(true) {
-            out.push_str(" [selected]");
-        }
-        if node.disabled {
-            out.push_str(" [disabled]");
-        }
-        if node.focused {
-            out.push_str(" [focused]");
-        }
-        if node.gone {
-            out.push_str(" [gone]");
-        }
-        if !node.actions.is_empty() {
-            let names: Vec<&str> = node.actions.iter().map(|a| a.name()).collect();
-            let _ = write!(out, " [actions={}]", names.join(","));
-        }
-        out.push('\n');
-        for child in &node.children {
-            line(child, depth + 1, out);
-        }
-        if let Some(n) = node.omitted_children {
-            let _ = writeln!(
-                out,
-                "{}- … {n}{} more children not read",
-                "  ".repeat(depth + 1),
-                if node.children_unread { "+" } else { "" }
-            );
-        } else if node.children_unread {
-            let _ = writeln!(out, "{}- … children not read", "  ".repeat(depth + 1));
-        }
-    }
-    let mut out = String::new();
-    for root in roots {
-        line(root, 0, &mut out);
-    }
-    out
-}
-
 /// The namespace of the identifiers the framework itself publishes (ADR-0240): no widget
 /// identifier begins with it.
 pub const FRAMEWORK_IDENTIFIER_PREFIX: &str = "flui:";
@@ -1082,7 +996,7 @@ mod tests {
             outline(&[root]),
             "- window \"Counter\" [ref=e1] [window=w3]\n\
              \x20 - button \"Increment\" [ref=e3] [actions=invoke,focus]\n\
-             \x20 - unknown [ref=e4] [native=Custom] [disabled]\n\
+             \x20 - unknown [ref=e4] [native=\"Custom\"] [disabled]\n\
              \x20   - … 2 more children not read\n"
         );
     }

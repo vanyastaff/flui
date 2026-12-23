@@ -498,3 +498,38 @@ app's trees, frames and input, and this crate composes that with what only the O
   check failed, else `cannot_verify` when a check could not be made or nothing was checked, else
   `pass`.
   `Error::is_cannot_verify` decides which failures cannot be verified.
+- **The method table is the one list of methods.** `rows` reads each method's names, effect, hold
+  and schemas from `flui_protocol::for_each_method!`, for a front end that takes a method by name:
+  `flui drive`'s commands and the MCP server's tools have no list of their own.
+- **The MCP server keeps sockets, not state** (`mcp`, feature `mcp`, ADR-0421 §7 to §10). What a
+  call leaves is the app's, under the lease of the connection that made it, so a server that is
+  killed leaves nothing. It holds two connections, an observer's and a driver's, each opened by the
+  first call that needs its role and replaced when it broke: the call goes again only when
+  `call_repeats`. A process numbers its windows and elements from the start, so once a hello names
+  another `pid` the server sends a call only with handles the client was sent from the process that
+  answers, before it asked for the call (`mcp::process`): one read beside the call, cut from an answer
+  or in the answer of a cancelled call is not known to be the new one. A page names no `pid`: it is the
+  same one while the server's other connection to its endpoint still stands. Both connections are to
+  one process: one that reaches another
+  closes the one beside it, which would go on answering for the app before. An idle connection
+  closes only when `session.holds` says it holds nothing.
+- **A call holds up no other request** (`mcp::calls`). One thread makes the calls in the order they
+  came and owns the connections; the serving loop answers the rest, keeps the calls that wait (64,
+  the next is refused `busy`), and says what a lost connection held on the first result it sends,
+  which the call that found out may not be: its client may have cancelled it. The loop ends
+  5 seconds after its input at most, whatever the thread is at, as long as the client takes the lines
+  written to it.
+- **A tool's parameters are the method's schema, shortened for a model** (`mcp::schema`): a
+  description keeps its first sentence, alternatives of one kind are joined, and a definition over
+  640 bytes is written once and referred to. `with_no_flag_the_core_methods_are_the_tools` holds
+  the size of the core list. A call is checked against the whole schema, so the short one
+  only describes.
+- **An answer that holds elements has one text** (`rows::Row::text`, ADR-0486 §1), which the MCP
+  server sends a model and `flui drive` prints. It is found by the output type (`Tree`, `Matches`,
+  `ActOutcome`, `WaitOutcome`), so a new method that answers with one needs no code here. The
+  server gives it a budget (`mcp::budget`). `flui_protocol::tree::TextLimit` first cuts the longest
+  texts to one length, so a document in a field hides nothing beside it; what then does not fit
+  `outline_within` leaves out level by level.
+- **An image is sent in the window's points** (`mcp::image`, ADR-0486 §2): the capture's rows averaged
+  down to the logical size and to what a model reads whole, encoded once, and announced with the
+  size, scale and length of what is sent.
