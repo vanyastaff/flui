@@ -558,8 +558,11 @@ mod crossing {
         ];
         for (native, format) in formats {
             match decode(&native, &format, bytes) {
-                Ok(TransferPayload::Text(text) | TransferPayload::Html(text)) => {
+                Ok(TransferPayload::Text(text)) => {
                     assert!(text.len() <= bytes.len() / 2 * 3, "{native:?} {bytes:?}");
+                }
+                Ok(TransferPayload::Html(markup)) => {
+                    assert!(markup.len() <= bytes.len(), "{native:?} {bytes:?}");
                 }
                 Ok(TransferPayload::Custom { bytes: made, .. }) => {
                     let grown = if native == NativeFormat::FileDrop {
