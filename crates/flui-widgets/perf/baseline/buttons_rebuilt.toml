@@ -2,6 +2,6 @@
 # counts, not timings.
 
 [buttons_rebuilt]
-allocated_bytes = 656236
-allocations = 5452
+allocated_bytes = 401076
+allocations = 4252
 reallocations = 20

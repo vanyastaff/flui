@@ -237,8 +237,11 @@ the rebuild) for any other, a `Copy + PartialEq` type included, since `&Cell<T>`
 ([ADR-0448](../../docs/adr/ADR-0448-a-derived-view-without-partialeq-compares-field-by-field.md)).
 An enum or union view without `PartialEq` takes the rebuild. `#[derive(ViewValue)]` writes the
 trait for a struct or enum whose every field is `ViewValue`, and refuses a union.
-`#[view(always_rebuild)]` on the type writes no method, for a view whose comparison does not
-see everything its `build` reads
+Beside it the derives write `View::uncompared`, for a measurement of the builds (ADR-0448 §4): the
+name of the first field that is `Opaque`, or `enum` or `always_rebuild` where the type itself is not
+compared.
+`#[view(always_rebuild)]` on the type writes no comparison, for a view whose fields do not
+show everything its `build` reads
 (`a_derived_view_skips_an_equal_rebuild_by_its_partial_eq`,
 `a_derived_view_without_partial_eq_compares_field_by_field`,
 `a_field_nothing_can_compare_takes_the_rebuild`,

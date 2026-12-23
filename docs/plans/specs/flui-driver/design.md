@@ -398,7 +398,9 @@ Between `perf.start` and `perf.stop` the agent keeps, per presented frame, its `
 - input-to-present latency: the input's routing to the platform's showing of the frame that carried it, split into
   input delay (routing to the start of that frame), processing (that frame's build, layout
   and paint) and presentation delay (submit to showing), INP's three phases;
-- the worst N frames with their phases and the `perf.tag` states active during them.
+- the worst N frames with their phases and the `perf.tag` states active during them;
+- the N views whose own builds took the longest: builds, skips, causes, place of creation and what
+  keeps each from being skipped (ADR-0448 §4).
 
 `perf.expect` on a real device runs the span `iterations` times (default 5) and judges the median
 of the per-iteration percentiles.

@@ -46,6 +46,12 @@
 //! [`MAX_LATENCIES`] inputs are kept, and a span waits on the showing of its last
 //! [`MAX_AWAITING_SHOWN`] frames with input.
 //!
+//! # What a view cost
+//!
+//! A span also counts what each view built, why and for how long, unless it was asked for no
+//! views ([`view_costs`]). It counts from `perf.start` to `perf.stop`, in the frames the window
+//! presented and in those it did not: a build is work whether or not a frame shows it.
+//!
 //! # Whose a span is
 //!
 //! A span is a hold of the lease the call was asked through (ADR-0421 §1): the lease's
@@ -75,10 +81,13 @@ use flui_protocol::session::{Empty, WindowParams};
 use flui_scheduler::{FrameId, FrameSnapshot, PresentOutcome};
 use web_time::Duration;
 
+mod view_costs;
+
 use super::UiRuntime;
 use super::agent::AgentError;
 use super::agent_serve::{Answer, Serve, ServeContext};
 use crate::presentation::PresentationState;
+use view_costs::ViewCosts;
 
 /// How many frame times a span keeps for its percentiles: a minute at 60 Hz.
 pub(super) const MAX_SAMPLES: usize = 3600;
@@ -162,6 +171,8 @@ pub(super) struct PerfSpan {
     awaiting_shown: VecDeque<FrameEpoch>,
     /// The latencies of the last [`MAX_LATENCIES`] inputs counted, oldest first.
     inputs: VecDeque<InputLatency>,
+    /// What each view built since the span began; `None` for a span that reports none.
+    pub(super) views: Option<ViewCosts>,
 }
 
 /// One input's latency and its phases, in milliseconds.
@@ -221,6 +232,7 @@ impl PerfSpan {
             periods: PeriodsSeen::NoFrame,
             awaiting_shown: VecDeque::new(),
             inputs: VecDeque::with_capacity(MAX_LATENCIES),
+            views: None,
         }
     }
 
@@ -326,6 +338,9 @@ impl PerfSpan {
             .iter()
             .map(frame_sample)
             .collect::<Vec<FrameSample>>();
+        if let Some(views) = &self.views {
+            report.views = views.report();
+        }
         report
     }
 }
@@ -416,7 +431,9 @@ fn start_span(
         .frames_since(None)
         .last()
         .map(|snapshot| snapshot.frame_id);
-    Ok(PerfSpan::new(cursor, jank_multiplier, worst_kept))
+    let mut span = PerfSpan::new(cursor, jank_multiplier, worst_kept);
+    span.views = ViewCosts::start(presentation, params.views);
+    Ok(span)
 }
 
 impl UiRuntime {

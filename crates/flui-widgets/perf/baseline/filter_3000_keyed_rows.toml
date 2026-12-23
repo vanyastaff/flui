@@ -3,13 +3,13 @@
 # counts, not timings.
 
 [filter_3000_keyed_rows]
-allocated_bytes = 2372702
-allocations = 10649
-builds_run = 6020
+allocated_bytes = 1413257
+allocations = 6149
+builds_run = 3020
 damage_full = 0
 damage_rects = 1
 elements_mounted = 0
-elements_rebuilt = 6020
+elements_rebuilt = 3020
 elements_unmounted = 6000
 frames_produced = 1
 hit_test_nodes_visited = 0

@@ -3,13 +3,13 @@
 # counts, not timings.
 
 [dashboard_click_compare_1000]
-allocated_bytes = 1472664
-allocations = 2681
-builds_run = 118
+allocated_bytes = 1464396
+allocations = 2642
+builds_run = 92
 damage_full = 0
 damage_rects = 1
 elements_mounted = 13
-elements_rebuilt = 118
+elements_rebuilt = 92
 elements_unmounted = 0
 frames_produced = 16
 hit_test_nodes_visited = 704

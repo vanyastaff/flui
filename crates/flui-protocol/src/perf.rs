@@ -34,6 +34,14 @@ pub struct PerfStartParams {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub worst: Option<u32>,
+    /// How many of the views that took the longest to build to report; 10 when absent, at most
+    /// 64: a larger number reports 64. Each build is timed for it, which its frame's time then holds:
+    /// a span that measures frames alone asks for 0, and times none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub views: Option<u32>,
 }
 
 impl PerfStartParams {
@@ -44,6 +52,7 @@ impl PerfStartParams {
             window,
             jank_multiplier: None,
             worst: None,
+            views: None,
         }
     }
 }
@@ -207,6 +216,117 @@ impl FrameSample {
     }
 }
 
+vocabulary! {
+    /// Why a view built: what asked for it. One build can have several causes.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(
+        feature = "serde",
+        derive(serde::Serialize, serde::Deserialize),
+        serde(rename_all = "snake_case")
+    )]
+    #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+    pub enum BuildCause {
+        /// It entered the tree.
+        InitialMount => "initial_mount",
+        /// Its parent built and handed it a view that is not known to equal the one before, or an
+        /// equal one while it was to build for another cause.
+        ParentUpdate => "parent_update",
+        /// Its state changed.
+        StateChange => "state_change",
+        /// A value it inherits changed.
+        DependencyChange => "dependency_change",
+        /// An animation it listens to moved.
+        AnimationTick => "animation_tick",
+        /// A future or a stream gave it a value.
+        AsyncCompletion => "async_completion",
+        /// Its constraints changed.
+        LayoutChange => "layout_change",
+        /// A list built its children on demand.
+        ChildListChange => "child_list_change",
+        /// The window's root view was replaced.
+        RootChange => "root_change",
+        /// A hot reload replaced the code.
+        HotReload => "hot_reload",
+        /// A signal it read was written.
+        SignalChange => "signal_change",
+        /// A cause this vocabulary has no name for. One a newer schema added reads as this one.
+        #[cfg_attr(feature = "serde", serde(other))]
+        Unknown => "unknown",
+    }
+}
+
+/// How many builds of a view had one cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct CauseCount {
+    /// The cause.
+    pub cause: BuildCause,
+    /// The builds that had it.
+    pub builds: u64,
+}
+
+impl CauseCount {
+    /// `builds` builds for `cause`.
+    #[must_use]
+    pub const fn new(cause: BuildCause, builds: u64) -> Self {
+        Self { cause, builds }
+    }
+}
+
+/// What every element of one view, created at one place, built over the span.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct ViewCost {
+    /// The view, as `inspect.widget_tree` names it (`TodoRow`).
+    pub view: String,
+    /// The view's whole type (`todo::list::TodoRow`).
+    pub type_name: String,
+    /// Where the view is created (`src/list.rs:41:9`), for a view that records it, in a build of
+    /// the app that keeps it. The same view created at two places is two entries then.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub created_at: Option<String>,
+    /// Builds, first ones included.
+    pub builds: u64,
+    /// Times its parent built and handed it an equal view, and it built nothing.
+    pub skips: u64,
+    /// The time its builds took, in milliseconds, without what its children built. Comparing views,
+    /// `did_update_view` and render objects are in no view's time.
+    pub ms: f64,
+    /// Why it built.
+    pub causes: Vec<CauseCount>,
+    /// Why the view builds whenever its parent does, though nothing it shows changed: the field
+    /// whose type has no comparison, `enum` for an enum without `PartialEq`, `always_rebuild`
+    /// for a view that declines, `hand_written` for one that implements `View` by hand and
+    /// compares nothing. `#[derive(ViewValue)]` on the field's type, or `PartialEq` on a view that
+    /// derives, lets it be skipped; a view that implements `View` by hand says so in
+    /// `should_skip_rebuild`. Absent for a view that is compared, and in a build of the app that
+    /// keeps no places of creation.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub uncompared: Option<String>,
+}
+
+impl ViewCost {
+    /// The view named `view`, of the type `type_name`, with nothing counted yet.
+    #[must_use]
+    pub fn new(view: impl Into<String>, type_name: impl Into<String>) -> Self {
+        Self {
+            view: view.into(),
+            type_name: type_name.into(),
+            ..Self::default()
+        }
+    }
+}
+
 /// What `perf.stop` answers for the span since `perf.start`.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -260,6 +380,13 @@ pub struct PerfReport {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub worst: Vec<FrameSample>,
+    /// The views whose builds took the most time, longest first: at most as many as
+    /// `perf.start` asked for.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub views: Vec<ViewCost>,
 }
 
 /// A time limit, absolute or in refresh periods.

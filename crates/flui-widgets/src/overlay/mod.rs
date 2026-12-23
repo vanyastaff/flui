@@ -940,6 +940,10 @@ impl View for OverlayEntryView {
     fn should_skip_rebuild(&self, previous: &Self) -> bool {
         self.entry.is_same(&previous.entry) && self.overlay.is_same(&previous.overlay)
     }
+
+    fn uncompared(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 impl StatefulView for OverlayEntryView {

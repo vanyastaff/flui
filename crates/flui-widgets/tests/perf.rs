@@ -899,9 +899,9 @@ fn edit_frame(rows: Rows, edit: Edit) -> (FrameReport, Cost) {
 /// search field makes. The column drops the odd rows and keeps the even ones
 /// by key, and a kept row's size does not change, so layout stops at the
 /// column. The rows are of a type that does not compare, so each kept row is
-/// handed a new view by the rebuilt parent and rebuilds with everything below
-/// it, as a Flutter widget that is not `const` does; the file holds that
-/// work.
+/// handed a new view by the rebuilt parent and rebuilds with the box it returns,
+/// as a Flutter widget that is not `const` does; the text in the box is equal to
+/// the one before and is not built. The file holds that work.
 #[test]
 fn perf_filtering_3000_keyed_rows_keeps_the_rows_that_stay() {
     let (report, cost) = edit_frame(Rows::Uncompared, Edit::KeepEven);
@@ -914,8 +914,12 @@ fn perf_filtering_3000_keyed_rows_keeps_the_rows_that_stay() {
         "a kept row keeps its size, so its layout is not redone: {report:#?}"
     );
     assert!(
-        report.build.elements_built as u64 >= kept,
-        "a kept row that does not compare is built again: {report:#?}"
+        report.build.elements_built as u64 >= 2 * kept,
+        "a kept row that does not compare is built again with its box: {report:#?}"
+    );
+    assert!(
+        (report.build.elements_built as u64) < 3 * kept,
+        "the text in it is equal, so it is not: {report:#?}"
     );
     assert_eq!(
         report.build.builds_run, report.build.elements_built,

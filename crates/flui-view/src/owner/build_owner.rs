@@ -43,6 +43,7 @@ pub(crate) use super::external_build_inbox::ExternalBuildInbox;
 use super::presentation_capabilities::PresentationCapabilities;
 
 mod build_pass;
+mod build_profile;
 mod build_report;
 mod build_scope_guard;
 mod child_requests;
@@ -54,6 +55,8 @@ mod presentation_handles;
 mod reclaim;
 
 use build_pass::MAX_MID_DRAIN_ABSORBS;
+pub(crate) use build_profile::BuildProfiles;
+pub use build_profile::{BuildProfile, ViewBuilds};
 pub(crate) use build_report::ElementCounts;
 use build_report::FrameBuildCounts;
 pub use build_report::{BuildTotals, FrameBuildReport};
@@ -259,6 +262,8 @@ pub struct BuildOwner {
     /// The elements the tree has mounted and unmounted, bumped at its slab
     /// through the `ElementOwner` every insert and removal takes.
     element_counts: ElementCounts,
+    /// Who counts what each view builds, while somebody measures it.
+    build_profiles: BuildProfiles,
 
     /// Registry of live lazy-sliver [`ChildManager`](crate::element::child_manager::ChildManager)s, one per live adaptor
     /// element. Keyed by the sliver's `RenderId`; populated at mount and
@@ -453,6 +458,7 @@ impl BuildOwner {
             built_this_frame: SlotSet::new(),
             frame_builds: Box::default(),
             element_counts: ElementCounts::default(),
+            build_profiles: BuildProfiles::default(),
             child_manager_registry: RefCell::new(FxHashMap::default()),
             frame_arena: flui_foundation::arena::FrameArena::new(),
             layout_builder_registry: LayoutBuilderRegistry::default(),
@@ -566,6 +572,7 @@ impl BuildOwner {
             tree_observer: &mut self.tree_observer,
             recovered_panics: &mut self.recovered_panics,
             element_counts: &self.element_counts,
+            build_profiles: &self.build_profiles,
             #[cfg(any(flui_dev_reload, feature = "testing"))]
             kept_image: &mut self.kept_image,
             build_recovered: None,

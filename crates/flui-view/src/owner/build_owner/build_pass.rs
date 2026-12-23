@@ -493,6 +493,8 @@ impl BuildOwner {
             let build_recovered = std::cell::Cell::new(false);
             let partitioned_dirty_count = self.partitioned_dirty_count();
             let mut caught = FirstPanic::new();
+            // Its own time alone: what it builds is built by later turns of this loop.
+            let build_started = self.build_profiles.start();
             let build_outcome = caught.contain(|| {
                 let mut element_owner = super::super::ElementOwner {
                     global_keys: &mut self.global_keys,
@@ -532,6 +534,7 @@ impl BuildOwner {
                     tree_observer: &mut self.tree_observer,
                     recovered_panics: &mut self.recovered_panics,
                     element_counts: &self.element_counts,
+                    build_profiles: &self.build_profiles,
                     #[cfg(any(flui_dev_reload, feature = "testing"))]
                     kept_image: &mut self.kept_image,
                     build_recovered: Some(&build_recovered),
@@ -571,6 +574,7 @@ impl BuildOwner {
             // build onto their provider nodes; recording in the SAME iteration
             // (before the next dirty pop) preserves the record-before-notify
             // ordering.
+            let build_time = build_started.map(|started| started.elapsed());
             tree.put_element(id, element);
 
             let Some(new_views): Option<ChildViews> = build_outcome else {
@@ -624,6 +628,11 @@ impl BuildOwner {
             // an A↔B ping-pong — see `Self::absorb_mid_drain_inbox`.
             self.built_this_frame.insert(id);
             self.frame_builds.record_build(reasons);
+            if let Some(time) = build_time
+                && let Some(node) = tree.get(id)
+            {
+                self.build_profiles.built(node.element(), reasons, time);
+            }
 
             // ADR-0040: the build ran to completion (the resume_unwind branch
             // can no longer take it) and the slot is restored — safe window
@@ -786,6 +795,7 @@ impl BuildOwner {
                     tree_observer: &mut self.tree_observer,
                     recovered_panics: &mut self.recovered_panics,
                     element_counts: &self.element_counts,
+                    build_profiles: &self.build_profiles,
                     #[cfg(any(flui_dev_reload, feature = "testing"))]
                     kept_image: &mut self.kept_image,
                     build_recovered: None,
