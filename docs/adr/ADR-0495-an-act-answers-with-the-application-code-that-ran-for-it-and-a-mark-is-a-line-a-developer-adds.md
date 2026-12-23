@@ -86,7 +86,7 @@ release without the `driver` feature) has no such code: `CreationSite::KEPT` is 
 
 The framework's widgets give each other callbacks and write signals too. An entry of the framework's
 own code, told by the package its type or its file names, is counted and left out unless the reader
-asks for it.
+asks for it. The read that goes past it counts it, and no other.
 
 ### §2. How it is read
 
@@ -101,15 +101,16 @@ fails has no trail in its error for the same reason: `app.trail` has it.
 
 Entries that are alike in one answer are one entry with `times`, at the place of the last, so a drag
 of 60 moves is four entries and not 180, and the last `seq` is still the next `since`. An act carries
-at most 32 of them and says how many it left out.
+at most 32 of them and says how many it left out. A text that the budget of a model cut (ADR-0486) may
+have lost an entry that ran before one it wrote, so it gives the number the part began after, and how
+many entries to ask for.
 
 An act with no handler and no key taken is called unhandled (`Trail::is_unhandled`) only when that is
 known: not when entries were dropped or left out, nor while input of the window still waits, a gesture
 for its time or for a double tap's second tap, a wheel for its end, a pointer's event for the frame it
-is for. What the
-trail does not see is a callback the framework calls without an `EventContext` (a recognizer used
-without a widget, a timer, a future): one shows by the write it opens, or by a mark. The text of an
-answer (ADR-0486) therefore says that no handler of the application *was seen to run*:
+is for. What the trail does not see is a callback the framework calls without an `EventContext` (a
+recognizer used without a widget, a timer, a future): one shows by the write it opens, or by a mark.
+The text of an answer (ADR-0486) therefore says that no handler of the application *was seen to run*:
 
 ```text
 ran, up to entry 47, 6 of the framework's own left out:
@@ -147,8 +148,9 @@ withheld: a developer adds the line to read the value, and no released build say
 ### §4. In the terminal
 
 The entries other than marks are events of the target `flui.trail` as well, at `DEBUG`, the
-framework's own at `TRACE`. `flui run --trail` shows them, by adding the target to `RUST_LOG`. A
-subscriber that panics keeps no handler from running and no entry from the trail.
+framework's own at `TRACE`. `flui run --trail` shows them, by adding the target to `RUST_LOG`, in a build
+with debug assertions and in one an agent drives. A subscriber that panics keeps no handler from running
+and no entry from the trail.
 
 ### Consequences
 

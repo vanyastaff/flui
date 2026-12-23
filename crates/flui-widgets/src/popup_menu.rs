@@ -842,7 +842,7 @@ impl SelectionPopup for PlainPopup {
             offset: Offset::ZERO,
             name: "ContextMenuArea",
         };
-        Rc::new(move |_ctx, request| presenter.present(request))
+        MenuPresenter::new(move |_ctx, request| presenter.present(request))
     }
 
     fn close(&self) {

@@ -252,7 +252,7 @@ impl MenuHost {
         if items.is_empty() {
             return false;
         }
-        presenter(ctx, MenuRequest::new(items, cause, position));
+        presenter.present(ctx, MenuRequest::new(items, cause, position));
         true
     }
 

@@ -18,3 +18,5 @@
 
 - **`flui-app`**: the `driver` feature keeps creation sites, so a release build an agent drives names
   the application's lines.
+- **`flui-widgets`**: `MenuPresenter` is a type, not an `Rc` of a closure: `MenuPresenter::new(|ctx,
+  request| ..)` makes one, and `present` shows a request through it.

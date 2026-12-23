@@ -87,16 +87,17 @@ pub(crate) fn execute(
     let release = crate::build::Profile::of_run(release, profile.as_deref())
         == crate::build::Profile::Release;
     let profile = profile.filter(|_| !release);
-    if asks.trail && release {
-        return Err(CliError::Usage(
-            "--trail names the lines of the app that ran, which a release build does not keep: run it \
-             without --release"
-                .into(),
-        ));
-    }
+    let trail_unseen = if asks.trail && !agent {
+        trail_unseen(release, profile.as_deref())?
+    } else {
+        None
+    };
     let mode = if release { "release" } else { "debug" };
     ui::intro(style(" flui run ").on_green().black())?;
     ui::info(format!("Mode: {}", style(mode).cyan()))?;
+    if let Some(why) = trail_unseen {
+        ui::warning(why)?;
+    }
 
     let selected = application_target()?;
     crate::config::sync_app_id_env_for_current_project()?;
@@ -138,8 +139,7 @@ pub(crate) fn execute(
     }
 
     // The overlay is the agent's, which a build keeps only with debug assertions: `dev`'s.
-    let build_overlay =
-        build_overlay && !release && profile.as_deref().is_none_or(|profile| profile == "dev");
+    let build_overlay = build_overlay && !is_optimized(release, profile.as_deref());
     let result = run_session(
         selected,
         &target,
@@ -375,10 +375,8 @@ fn start_agent_session(
                 .into(),
         });
     }
-    // Cargo's `dev` profile is the one known to keep debug assertions; any
-    // other may drop them, and the feature costs nothing where they stay.
-    let optimized = release || profile.is_some_and(|profile| profile != "dev");
-    let driver_feature = if optimized {
+    // The feature costs nothing where a profile keeps debug assertions.
+    let driver_feature = if is_optimized(release, profile) {
         let Some(feature) = selected.framework().feature(agent::DRIVER_FEATURE) else {
             return Err(CliError::Unsupported {
                 what: "`flui run --agent` on an optimized build of this package".into(),
@@ -554,6 +552,32 @@ impl AppAsks {
             );
         }
     }
+}
+
+/// Whether the build may have no debug assertions: cargo's `dev` profile is the one known to keep
+/// them.
+fn is_optimized(release: bool, profile: Option<&str>) -> bool {
+    release || profile.is_some_and(|profile| profile != "dev")
+}
+
+/// Why `--trail` may print nothing in a run without an agent, whose `driver` feature keeps the lines of
+/// the application in any build.
+///
+/// # Errors
+///
+/// It is a release run, whose ceiling (ADR-0398 §2) leaves every line out.
+fn trail_unseen(release: bool, profile: Option<&str>) -> CliResult<Option<&'static str>> {
+    if release {
+        return Err(CliError::Usage(
+            "--trail prints the lines of the app that ran, which a release build leaves out: run it \
+             without --release, or with --agent"
+                .into(),
+        ));
+    }
+    Ok(is_optimized(release, profile).then_some(
+        "--trail prints nothing where this profile turns debug assertions off: run it without \
+         --profile, or with --agent",
+    ))
 }
 
 /// The log filter that shows the trail and the marks beside what `asked` for, or beside what is worth
@@ -3293,6 +3317,21 @@ mod tests {
         );
     }
 
+    /// `--trail` is refused where the build surely prints none of it, and said to be doubtful where a
+    /// profile of the project's own may turn debug assertions off.
+    fn a_trail_no_build_prints_is_told_before_the_build() {
+        assert!(super::trail_unseen(true, None).is_err());
+        assert_eq!(super::trail_unseen(false, None).ok(), Some(None));
+        assert_eq!(super::trail_unseen(false, Some("dev")).ok(), Some(None));
+        for profile in ["bench", "profiling"] {
+            let told = super::trail_unseen(false, Some(profile)).expect("it runs");
+            assert!(
+                told.is_some_and(|why| why.contains("--profile")),
+                "{profile}"
+            );
+        }
+    }
+
     /// A desktop run names the project's root, absolute, as the directory the
     /// application reads its assets from (ADR-0384 §4), from the project's
     /// root or a directory under it, and outside a project names none.
@@ -3363,6 +3402,10 @@ mod tests {
             (
                 "what a run asks of the application is in its environment",
                 what_a_run_asks_of_the_application_is_in_its_environment,
+            ),
+            (
+                "a trail no build prints is told before the build",
+                a_trail_no_build_prints_is_told_before_the_build,
             ),
             (
                 "a desktop run reads assets from the project",

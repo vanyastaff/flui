@@ -970,7 +970,7 @@ fn a_report_names_what_each_view_built_and_what_asked_for_it() {
 fn a_span_reports_as_many_views_as_it_was_asked_for() {
     let ui_runtime = UiRuntime::for_test();
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .dev_agent_window(ui_runtime.presentation_id(), &Trail::new())
         .expect("the ui_runtime hosts its primary presentation");
     let spans = [64, 2, 1, 0].map(|asked| {
         let lease = lease_on(&ui_runtime, &window);

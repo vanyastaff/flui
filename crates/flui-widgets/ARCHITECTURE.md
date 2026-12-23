@@ -3310,7 +3310,7 @@ and the drag's own unmount takes the proxy with it in the same frame. Rows
 `scroll` and `navigator`. They compose `AnchoredDrag` (in `scroll`), so they could not stay in
 `interaction` below it; above `context_menu`, a swipe row composes the theme-free menu as a
 `ContextMenuArea` around itself (`SwipeAlternative::ContextMenu`), while a design package
-passes its own presenter (`SwipeAlternative::PresentedMenu`, as a `MenuSpec` takes one). No
+passes its own `MenuPresenter` (`SwipeAlternative::PresentedMenu`). No
 presenter is injected downward and `interaction` names no menu.
 
 A row's stops are an `AnchoredDragController` over a closed set: closed, the leading and the

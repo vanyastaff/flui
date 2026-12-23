@@ -20,7 +20,8 @@ use flui_view::dev_agent::{AgentWindow, DevAgentHook, WindowLease};
 use flui_view::prelude::*;
 use flui_widgets::{
     ActivateIntent, Alternative, Column, Focus, GestureAlternatives, GestureCommand,
-    GestureDetector, ListView, MenuSpec, RawButton, SizedBox, Text,
+    GestureDetector, ListView, MenuPresenter, MenuSpec, RawButton, SizedBox, SwipeAction,
+    SwipeActions, SwipeAlternative, Text,
 };
 
 /// Buttons, a label and a field whose handlers' lines the tests look up by the comments on them.
@@ -283,24 +284,34 @@ fn a_scroll_answers_its_trail() {
     }
 }
 
-/// A context menu's presenter is a callback of the application's as any other: the act that opens
-/// the menu names it, though it writes nothing.
+/// A context menu's presenter is a callback of the application's as any other, whichever way a widget
+/// takes it: the act that opens the menu names it, though it writes nothing.
 #[test]
 fn a_context_menus_presenter_is_named() {
-    let menu = MenuSpec::new(
-        GestureCommand::new("Delete", ActivateIntent),
-        |_ctx, _request| {}, // presenter
-    );
-    let row = GestureAlternatives::try_new(Alternative::ContextMenu(menu))
+    let delete = || GestureCommand::new("Delete", ActivateIntent);
+    let child = || SizedBox::new(100.0, 50.0).child(Text::new("Alice"));
+    let menu = MenuSpec::new(delete(), |_ctx, _request| {}); // spec's
+    let menu = GestureAlternatives::try_new(Alternative::ContextMenu(menu))
         .expect("one labelled command")
         .target("Alice")
-        .child(SizedBox::new(100.0, 50.0).child(Text::new("Alice")));
-    let mut shown = Shown::of(&row);
-    let asked = ActParams::new(named("Alice"), ActionName::ShowContextMenu);
-    let trail = shown.act::<method::ElementPerformAction>(asked);
-    assert_eq!(
-        lines(&trail).first(),
-        Some(&(TrailKind::Handler, line_of("presenter") - 2)),
-        "{trail:?}"
-    );
+        .child(child());
+    let presenter = MenuPresenter::new(|_ctx, _request| {}); // one of its own
+    let swiped = SwipeActions::try_new(
+        child(),
+        [],
+        [SwipeAction::new(delete(), Text::new("Delete"))],
+        SwipeAlternative::PresentedMenu(presenter),
+    )
+    .expect("one labelled action")
+    .target("Alice");
+    for (row, tag) in [
+        (menu.into_view().boxed(), "spec's"),
+        (swiped.into_view().boxed(), "one of its own"),
+    ] {
+        let mut shown = Shown::of(&row);
+        let asked = ActParams::new(named("Alice"), ActionName::ShowContextMenu);
+        let trail = shown.act::<method::ElementPerformAction>(asked);
+        let presenter = (TrailKind::Handler, line_of(tag));
+        assert_eq!(lines(&trail), [presenter], "{tag}: {trail:?}");
+    }
 }

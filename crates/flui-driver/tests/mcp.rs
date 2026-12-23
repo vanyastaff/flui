@@ -948,20 +948,22 @@ fn elements_are_read_as_lines() {
     }
 }
 
-/// What does not fit leaves whole lines out, and the number is of the last one written, so the rest is
-/// read from it.
+/// What does not fit leaves whole lines out. Entries that are alike are one line where they last ran,
+/// so the third of these ran before the second too: no number of a line that is written has the rest
+/// after it, and the part is read again from its start.
 #[test]
-fn a_trail_is_numbered_by_the_last_line_that_fits() {
+fn a_trail_that_is_cut_is_read_again_from_its_start() {
     let row = Row::find("app.trail").expect("its row");
-    let trail = json!({ "entries": [
-        { "seq": 1, "kind": "mark", "text": "the first of three" },
-        { "seq": 2, "kind": "mark", "text": "the second of three" },
-        { "seq": 3, "kind": "mark", "text": "the third of three" },
+    let trail = json!({ "since": 40, "entries": [
+        { "seq": 41, "kind": "mark", "text": "the first of three" },
+        { "seq": 43, "kind": "mark", "text": "the second of three" },
+        { "seq": 44, "kind": "mark", "text": "the third of three", "times": 2 },
     ] });
-    let two = "ran, up to entry 2:\n\
+    let two = "ran after entry 40:\n\
                - mark the first of three\n\
                - mark the second of three\n\
-               - … 1 more\n";
+               - … 1 more\n\
+               (read it in parts: `app.trail`, a `control` tool, since 40 with `max_entries` 2)\n";
     assert_eq!(row.text(&trail, 60).as_deref(), Some(two));
 }
 

@@ -112,32 +112,44 @@ fn trail(trail: &Trail, budget: usize) -> String {
 fn act_trail(trail: &Trail, budget: usize) -> String {
     let (mut text, last) = ran(trail, budget);
     if trail.is_unhandled() {
+        let reached = trail.entries.last().map_or(trail.since, |entry| entry.seq);
         let _ = writeln!(
             text,
-            "(no handler of the app was seen to run, up to entry {last})"
+            "(no handler of the app was seen to run, up to entry {reached})"
         );
     }
     text.push_str(&untold(trail, last));
     text
 }
 
-/// The entries, a line for each, `- write at src/lib.rs:47:19, 1 reader`, and the number of the
-/// last one written: the next `since`, whatever the budget cut.
+/// The entries, a line for each, `- write at src/lib.rs:47:19, 1 reader`, and the number to read on
+/// from.
+///
+/// Those alike are one line where they last ran, so one the budget cut may have run before one that is
+/// written: a part that was cut is read again from its start, in shorter answers.
 fn ran(trail: &Trail, budget: usize) -> (String, u64) {
     let entries = &trail.entries;
-    if entries.is_empty() {
+    let Some(last) = entries.last() else {
         return (String::new(), trail.since);
-    }
+    };
     let mut lines = Lines::within(budget, TextLimit::WHOLE);
     let written = lines.all(entries.iter().map(|entry| Line::from(entry_line(entry))));
-    let last = written.checked_sub(1).and_then(|last| entries.get(last));
-    let last = last.map_or(trail.since, |entry| entry.seq);
+    let text = lines.end();
     let left_out = match trail.framework {
         0 => String::new(),
         framework => format!(", {framework} of the framework's own left out"),
     };
-    let text = lines.end();
-    (format!("ran, up to entry {last}{left_out}:\n{text}"), last)
+    if written == entries.len() {
+        let last = last.seq;
+        return (format!("ran, up to entry {last}{left_out}:\n{text}"), last);
+    }
+    let since = trail.since;
+    let shorter = written.max(1);
+    let text = format!(
+        "ran after entry {since}{left_out}:\n{text}(read it in parts: {APP_TRAIL} since {since} with \
+         `max_entries` {shorter})\n"
+    );
+    (text, since)
 }
 
 fn entry_line(entry: &TrailEntry) -> String {

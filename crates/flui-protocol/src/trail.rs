@@ -184,16 +184,16 @@ pub struct Trail {
         serde(default, skip_serializing_if = "crate::skip::is_default")
     )]
     pub omitted: u64,
-    /// Entries of the framework's own code left out: `app.trail` with `include_framework` has
-    /// them.
+    /// Entries of the framework's own code left out up to the last one here, or every one when
+    /// `entries` is empty: `app.trail` with `include_framework` has them.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "crate::skip::is_default")
     )]
     pub framework: u64,
     /// In an act's answer: input of the window still waits, a gesture for its time or for a double
-    /// tap's second tap, or a pointer's event for the frame it is for, and its handler may run
-    /// after this answer. `app.trail` has it then.
+    /// tap's second tap, a wheel for its end, a pointer's event for the frame it is for, and its
+    /// handler may run after this answer. `app.trail` has it then.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "crate::skip::is_default")

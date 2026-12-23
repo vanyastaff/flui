@@ -255,8 +255,8 @@ pub struct Reading {
     pub entries: Vec<Entry>,
     /// How many after `since` the trail no longer holds, of any window.
     pub dropped: u64,
-    /// How many of the framework's own code ran among them and were left out by
-    /// [`Query::framework`].
+    /// How many of the framework's own code ran before the last one here, or at all when there is none,
+    /// and were left out by [`Query::framework`].
     pub framework: u64,
     /// How many ran after the last one here and were left out by `max_entries`.
     pub omitted: u64,
@@ -356,22 +356,33 @@ impl Trail {
         let (asked, dropped) = self.0.journal.lock().asked(query);
         // Those alike, by what makes them so: the last one's number and how many there are.
         let mut read: FxHashMap<_, (u64, u64)> = FxHashMap::default();
-        let (mut framework, mut omitted): (u64, u64) = (0, 0);
+        // The framework's after the last entry read are the next read's to count.
+        let (mut framework, mut since_last): (u64, u64) = (0, 0);
+        let mut omitted: u64 = 0;
         for entry in &asked {
             let alike = (entry.window, &entry.place, &entry.ran);
+            if omitted > 0 {
+                omitted =
+                    omitted.saturating_add(u64::from(query.framework || !entry.is_framework()));
+                continue;
+            }
             if !query.framework && entry.is_framework() {
-                // One after the cut is the next read's to count.
-                framework = framework.saturating_add(u64::from(omitted == 0));
-            } else if omitted > 0 {
-                omitted = omitted.saturating_add(1);
-            } else if let Some((seq, times)) = read.get_mut(&alike) {
+                since_last = since_last.saturating_add(1);
+                continue;
+            }
+            if let Some((seq, times)) = read.get_mut(&alike) {
                 *seq = entry.seq;
                 *times = times.saturating_add(1);
             } else if read.len() < query.max_entries {
                 read.insert(alike, (entry.seq, 1));
             } else {
                 omitted = 1;
+                continue;
             }
+            framework = framework.saturating_add(std::mem::take(&mut since_last));
+        }
+        if read.is_empty() {
+            framework = since_last;
         }
         let read = read.into_iter();
         let mut entries: Vec<Entry> = read
@@ -620,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn the_frameworks_entries_are_counted_apart_until_the_cut() {
+    fn the_frameworks_entries_are_counted_apart_and_by_one_read() {
         let trail = Trail::new();
         let own = handler("flui_material::button::Button::build::{{closure}}");
         for ran in [
@@ -653,12 +664,15 @@ mod tests {
             ..asked
         });
         assert_eq!(seen(&cut), [(2, 1, &handler("a"))]);
-        assert_eq!(
-            (cut.framework, cut.omitted),
-            (2, 2),
-            "the last one is past the cut"
-        );
-        assert_eq!(trail.read(&all(0, 10)).entries.len(), 4);
+        assert_eq!((cut.framework, cut.omitted), (1, 2));
+
+        // The next read has the rest, and none twice.
+        trail.add(None, None, own);
+        let rest = trail.read(&Query { since: 2, ..asked });
+        assert_eq!((rest.framework, rest.omitted), (2, 0));
+        let last = trail.read(&Query { since: 6, ..asked });
+        assert_eq!((seen(&last).len(), last.framework), (0, 1));
+        assert_eq!(trail.read(&all(0, 10)).entries.len(), 4, "alike as one");
     }
 
     #[test]

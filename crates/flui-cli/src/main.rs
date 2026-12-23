@@ -257,8 +257,9 @@ enum Commands {
 
         /// Print in the terminal what of the app's code runs, a line for each: the
         /// handler a click or a key reached, the signals it wrote, the views built
-        /// again. A debug run on this desktop; it adds `flui.trail=debug` to
-        /// RUST_LOG. A `flui::mark!` prints without it, unless RUST_LOG hides `flui.mark`
+        /// again. On this desktop, in a build with debug assertions or one with
+        /// `--agent`; it adds `flui.trail=debug` to RUST_LOG. A `flui::mark!` prints
+        /// without it, unless RUST_LOG hides `flui.mark`
         #[arg(long, conflicts_with = "scene")]
         trail: bool,
     },

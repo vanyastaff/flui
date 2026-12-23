@@ -56,9 +56,9 @@ impl ActTrail {
 }
 
 /// Whether input of `state`'s window has code of the application still to reach: a gesture waits for
-/// its deadline, a pointer's move for the next frame, its event for the commit of the frame that
-/// shows the tree it is for.
-/// Read from what the owner last found, so no recognizer is asked and none can panic here.
+/// its deadline, a wheel for its end, a pointer's move for the next frame, its event for the commit of
+/// the frame that shows the tree it is for. Read from what the owner last found, so no recognizer is
+/// asked and none can panic here.
 pub(super) fn input_waits(state: &PresentationState) -> bool {
     flui_interaction::__runtime::has_pending_deadlines_snapshot(state.gestures())
         || state.gestures().has_pending_motion()
