@@ -35,7 +35,9 @@ versioned header (ADR-0215 §3).
    `{"flui_trace": 1, "protocol", "target": {kind, backend, os, app, profile}, "window": {width, height, scale}, "isolation", "fidelity": {positions: "exact" | "order"}, "seed"?, "started_unix_ms", "privacy"}`.
    Rows are tagged objects:
    - `command{seq, t_ms, method, params}`, with params as the caller wrote them, locators included;
-   - `result{seq, t_ms, ok | error, evidence[]}`;
+   - `result{seq, t_ms, ok | error, evidence[], withheld?}`, `withheld` counting the captures the
+     trace left out (item 4) and `error` being `{code | failure, message}`: the wire's code, or the
+     name of the driver's own failure (`interrupted_by_user`, `lane`, `expectation`);
    - `event{t_ms, name, params}`;
    - `gap{rows, reason}`;
    - `end{}`.
@@ -49,30 +51,47 @@ versioned header (ADR-0215 §3).
 4. Privacy follows ADR-0215 §5: unless the session sets `keep_text`, recorded in the header, a
    trace holds no text the app showed or was given, the text matches the caller wrote aside, which
    a replay resolves again.
-   - Typed text and the text-bearing fields of commands, results and events are replaced by the
-     redaction mark. A key is named by the character it types, so a key or a chord that may have
-     typed one is replaced too; a key that types nothing (`Enter`) and a shortcut (`Control+a`)
-     are kept.
+   - A value is read along the protocol's own schema of its method or event. A string the schema
+     closes (a word of the vocabulary, a handle, a pattern) is kept, and so is free text the
+     protocol itself writes, field by field; free text of the app or the person, and a string the
+     schema has no place for, become the redaction mark. A command whose parameters its method does
+     not read is refused by the app, so nothing says what they hold: every string and number in it
+     is replaced.
+   - A key is named by the character it types, so a key or a chord that may have typed one is
+     replaced; a key that types nothing (`Enter`) and a shortcut (`Control+a`) are kept. The caret
+     of a composition counts its characters, so it goes with the text.
    - A capture shows the app's text, so it is taken, compared and not kept: the command's result
      carries `withheld`, how many it left out. `keep_captures` keeps the captures alone, for an
      app whose screen shows nothing to withhold while what is typed into it is.
    - Captures cover the target's windows only.
 5. The format version is `flui_trace`. A change that is not additive bumps it and names its ADR. A
    reader refuses a newer major version with the version it found.
-6. A replay re-issues commands and compares results modulo volatile fields (handles renumbered by
-   first appearance, times, frame ids). It compares input positions only when the header's
-   `fidelity.positions` is `exact`, and otherwise only order and kinds. It refuses a target whose
-   window size differs from the header's, and it never sends redacted text: a redacted row ends
-   the replay, refused at that row. It matches only a complete trace that holds a command, each
-   sent, answered and equal, and it counts the redacted texts it could not compare. An
-   exploration trace carries its `seed`.
+6. A replay re-issues commands and compares results modulo volatile fields (times, frame ids).
+   - The names a run mints are paired by first appearance: handles, and the numbers of recordings
+     and subscriptions, so a stop names the recording the replay's own start answered.
+   - It compares input positions only when the header's `fidelity.positions` is `exact`, and
+     otherwise only order and kinds. A failure is compared by its code or its name, never by its
+     message. Events and captures are not compared.
+   - It refuses a target whose window size differs from the header's, and it never sends redacted
+     text: a redacted row ends the replay, refused at that row. A command the trace holds no answer
+     to is sent and ends it too, since the app may be anywhere after it.
+   - It matches only a complete trace that holds a command, each sent, answered and equal. It counts
+     the redacted texts it could not compare, and the difference it reports is redacted as the
+     trace is.
+
+   An exploration trace carries its `seed`.
 7. Codegen emits a Rust test that claims what the trace shows and nothing more.
-   - A command that succeeded and a wait that was met become statements, and every wait asserts:
-     the `expect` that sends it, or the recorded condition with its end checked.
+   - A command that succeeded and a check that held become statements. A check is asserted: a wait
+     by the `expect` that sends it or by its recorded condition and its end, a wait for the app to
+     settle or for frames by its end, an accessibility audit by its verdict. Any other call that
+     repeats (ADR-0421 §4) is left out, since the test reads what it asserts.
    - Anything else is a `// not generated:` comment with its reason, counted in the file's header:
-     a command that failed or was not answered and a wait that was not met (each quoting the
-     statement it would be), text the trace redacted, an element or a second window named by a
-     handle of the recorded run.
+     a command that failed or was not answered and a check that did not hold (each quoting the
+     statement it would be when that is one line), text the trace redacted, an element or a second
+     window named by a handle of the recorded run, the stop of what the test does not start,
+     parameters too deep for `serde_json::json!`.
+   - The header also says how many commands the trace sent through the operating system's input,
+     which the test sends to the app itself.
    - What a trace holds reaches the test only inside a literal or, escaped, inside a comment: a
      trace may come from elsewhere, and none of its text becomes code.
    - Neither codegen nor a replay reads raw coordinates when a locator is present.
@@ -97,17 +116,34 @@ The driver crate's `trace` and `trace_bounds` tests:
 - the header and row golden;
 - an incomplete trace detected;
 - the budget producing a `gap`, and lost events a `gap` in every recording file;
-- redaction by default, of keys and captures too
-  (`a_key_that_types_a_character_is_redacted_and_a_named_key_is_kept`,
-  `a_redacted_trace_keeps_no_capture_unless_asked`), and a replay refusing a redacted row;
-- a passing run that keeps no trace removing only what the trace made
-  (`a_passing_run_removes_only_what_its_trace_made`);
-- replay of a recorded headless session reporting no divergence, a deliberately changed app
-  diverging at the expected `seq`, and a trace cut short, unanswered or empty never matching
-  (`a_trace_cut_short_unanswered_or_empty_never_matches_its_replay`).
+- a passing run that keeps no trace removing only what the trace made, and saying what it could
+  not remove (`a_passing_run_removes_only_what_its_trace_made`,
+  `a_trace_that_cannot_be_removed_is_reported`), and no evidence written through a link
+  (`evidence_is_never_written_through_a_link`).
+
+Every free string of the protocol stands on one side of the redaction's rule
+(`trace::every_text_field_of_the_wire_is_redacted_or_named_as_kept`). Its `trace_privacy` tests
+hold keys and captures
+(`a_key_that_types_a_character_is_redacted_and_a_named_key_is_kept`,
+`a_redacted_trace_keeps_no_capture_unless_asked`), what an audit quotes
+(`what_an_audit_says_of_a_text_is_redacted_with_it`), a call the app does not read
+(`text_put_where_the_protocol_has_none_is_redacted`) and a composition's caret
+(`a_compositions_caret_goes_with_its_text`).
+
+Its `trace` and `trace_replay` tests: a replay of a recorded headless session reporting no
+divergence and a deliberately changed app diverging at the expected `seq`; a replay refusing a
+redacted row; a trace cut short, unanswered or empty never matching
+(`a_trace_cut_short_unanswered_or_empty_never_matches_its_replay`,
+`a_replay_stops_at_a_command_that_was_never_answered`); the run's own numbers
+(`a_replay_sends_its_own_number_of_a_recording_and_a_subscription`) and failures
+(`a_replay_tells_the_drivers_own_failures_apart`); a report without the app's text
+(`a_replay_of_a_redacted_trace_reports_no_text`).
 
 Its `trace_codegen` tests: codegen output compiling and passing
 (`codegen_writes_the_checked_in_test_from_a_trace`), and each rule of item 7
 (`codegen_writes_no_statement_the_trace_does_not_bear_out`, `codegen_asserts_every_wait_it_writes`,
+`codegen_asserts_every_check_that_held`, `codegen_stops_what_the_test_started`,
 `codegen_does_not_type_what_a_trace_redacted`, `codegen_sends_no_handle_of_the_recorded_run`,
+`codegen_marks_a_call_nested_deeper_than_the_macro_takes`,
+`a_generated_test_says_when_the_trace_sent_input_through_the_system`,
 `a_traces_text_never_becomes_code_of_the_test`).

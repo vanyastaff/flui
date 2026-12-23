@@ -178,7 +178,7 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
 }
 
 /// A command that did not do in the trace what its statement would claim is a comment that quotes
-/// the statement: one that failed, one the trace ends before the answer of, and a wait that ended
+/// the statement: one that failed, one the trace holds no answer to, and a wait that ended
 /// any way but satisfied.
 #[test]
 fn codegen_writes_no_statement_the_trace_does_not_bear_out() {
@@ -213,28 +213,35 @@ fn codegen_writes_no_statement_the_trace_does_not_bear_out() {
             "element.tap",
             &tap,
             None,
-            "the trace ends before its answer",
+            "the trace holds no answer to it",
             statement,
         ),
         (
             "wait.until",
             &named,
             Some(ok(2, json!({ "end": "unsatisfied" }))),
-            "it ended `unsatisfied` in the trace",
+            "its `end` was `unsatisfied` in the trace, not `satisfied`",
             assertion,
         ),
         (
             "wait.until",
             &named,
             Some(ok(2, json!({ "end": "idle" }))),
-            "it ended `idle` in the trace",
+            "its `end` was `idle` in the trace, not `satisfied`",
             assertion,
         ),
         (
             "wait.until",
             &named,
             Some(ok(2, json!({ "end": "some day" }))),
-            "its answer does not say that it was met",
+            "its `end` was `some day` in the trace, not `satisfied`",
+            assertion,
+        ),
+        (
+            "wait.until",
+            &named,
+            Some(ok(2, json!({}))),
+            "its answer in the trace has no `end`",
             assertion,
         ),
     ];
@@ -329,19 +336,179 @@ fn codegen_asserts_every_wait_it_writes() {
         let lines = code(&test);
         assert_eq!(lines[2], "let window = driver.main_window()?.id();");
         assert!(
-            lines[3].starts_with("let waited = driver.call_value(\"wait.until\", "),
+            lines[3].starts_with("let answer = driver.call_value(\"wait.until\", "),
             "{condition}: {test}"
         );
         assert_eq!(
             lines[4..],
             [
-                "assert_eq!(waited[\"end\"], \"satisfied\", \"{waited}\");",
+                "assert_eq!(answer[\"end\"], \"satisfied\", \"{answer}\");",
                 "Ok(())",
                 "}"
             ],
             "{condition}: {test}"
         );
     }
+}
+
+/// A call that repeats and says whether something held is an assertion too, though a read is left
+/// out: a wait for the app to settle, one for its frames and an audit.
+#[test]
+fn codegen_asserts_every_check_that_held() {
+    let checks = [
+        (
+            "wait.settled",
+            json!({ "window": "w5" }),
+            "end",
+            "satisfied",
+            "idle",
+        ),
+        (
+            "wait.frames",
+            json!({ "window": "w5", "frames": 2 }),
+            "end",
+            "satisfied",
+            "unsatisfied",
+        ),
+        (
+            "audit.accessibility",
+            json!({ "window": "w5" }),
+            "verdict",
+            "pass",
+            "cannot_verify",
+        ),
+    ];
+    for (method, params, field, held, other) in checks {
+        let test = once(method, params.clone(), json!({ field: held }));
+        let lines = code(&test);
+        assert_eq!(lines[2], "let window = driver.main_window()?.id();");
+        assert!(
+            lines[3].starts_with(&format!("let answer = driver.call_value({method:?}, ")),
+            "{test}"
+        );
+        assert_eq!(
+            lines[4],
+            format!("assert_eq!(answer[{field:?}], {held:?}, \"{{answer}}\");"),
+            "{test}"
+        );
+        let test = once(method, params, json!({ field: other }));
+        assert_eq!(code(&test), LAUNCH_ALONE, "{test}");
+        assert!(
+            test.contains(&format!(
+                "// not generated: {method} (seq 2): its `{field}` was `{other}` in the trace, \
+                 not `{held}`"
+            )),
+            "{test}"
+        );
+    }
+}
+
+/// A recording and a subscription have the number their start answered, which another run answers
+/// anew: a stop names the one the test's own start answered, and nothing when it started none.
+#[test]
+fn codegen_stops_what_the_test_started() {
+    let [list, listed] = windows();
+    let subscribe = json!({ "events": [{ "event": "window.frame", "window": "w5" }] });
+    let test = generate(&[
+        list,
+        listed,
+        command(
+            2,
+            "recording.start",
+            json!({ "window": "w5", "layers": ["input"] }),
+        ),
+        ok(2, json!({ "window": "w5", "recording": 7 })),
+        command(3, "events.subscribe", subscribe.clone()),
+        ok(3, json!({ "window": "w5", "subscription": 7 })),
+        command(4, "events.subscribe", subscribe),
+        ok(4, json!({ "window": "w5", "subscription": 8 })),
+        command(
+            5,
+            "recording.stop",
+            json!({ "window": "w5", "recording": 7 }),
+        ),
+        ok(5, json!({})),
+        command(
+            6,
+            "events.unsubscribe",
+            json!({ "window": "w5", "subscription": 7 }),
+        ),
+        ok(6, json!({})),
+        // One that started before the trace did.
+        command(
+            7,
+            "recording.stop",
+            json!({ "window": "w5", "recording": 1 }),
+        ),
+        ok(7, json!({})),
+    ]);
+    let calls: Vec<&str> = code(&test)
+        .into_iter()
+        .filter(|line| line.contains("call_value"))
+        .collect();
+    let starts = [
+        "let recording_2 = driver.call_value(\"recording.start\", ",
+        "let subscription_3 = driver.call_value(\"events.subscribe\", ",
+        "driver.call_value(\"events.subscribe\", ",
+    ];
+    for (call, start) in calls.iter().zip(starts) {
+        assert!(call.starts_with(start), "{start}: {test}");
+    }
+    assert_eq!(
+        calls[starts.len()..],
+        [
+            "driver.call_value(\"recording.stop\", serde_json::json!({\"recording\": \
+             recording_2[\"recording\"], \"window\": window}))?;",
+            "driver.call_value(\"events.unsubscribe\", serde_json::json!({\"subscription\": \
+             subscription_3[\"subscription\"], \"window\": window}))?;",
+        ],
+        "{test}"
+    );
+    assert!(
+        test.contains(
+            "// not generated: recording.stop (seq 7): it names a recording or a subscription \
+             the test does not start"
+        ),
+        "{test}"
+    );
+}
+
+/// The generated test sends its input to the app, so it says when the trace's went through the
+/// operating system.
+#[test]
+fn a_generated_test_says_when_the_trace_sent_input_through_the_system() {
+    let tapped = |via: &str| {
+        once(
+            "element.tap",
+            json!({ "target": { "locator": { "identifier": "save" } } }),
+            json!({ "via": via, "effect": { "kind": "ran" } }),
+        )
+    };
+    let note = "//! In the trace 1 command(s) went through the operating system's input";
+    assert!(tapped("os").contains(note), "{}", tapped("os"));
+    assert!(!tapped("synthetic").contains("operating system"));
+}
+
+/// The main window is known from the first list of windows, also for a command before it.
+#[test]
+fn a_window_named_before_the_first_list_is_the_main_one() {
+    let [list, listed] = windows();
+    let release = json!({ "window": "w5" });
+    let test = generate(&[
+        command(0, "input.release_actions", release),
+        ok(0, json!({})),
+        list,
+        listed,
+    ]);
+    assert_eq!(
+        code(&test)[2..4],
+        [
+            "let window = driver.main_window()?.id();",
+            "driver.call_value(\"input.release_actions\", \
+             serde_json::json!({\"window\": window}))?;",
+        ],
+        "{test}"
+    );
 }
 
 /// What a trace holds reaches the test only inside a literal or, escaped, inside a comment: a name
@@ -419,6 +586,21 @@ fn codegen_does_not_type_what_a_trace_redacted() {
     assert_eq!(
         code(&test)[2..3],
         ["driver.main_window()?.locate(Locator::named(\"Increment\")).press_keys(&[\"Enter\"])?;"],
+        "{test}"
+    );
+}
+
+/// Where text is kept, the redaction mark is a character someone typed.
+#[test]
+fn codegen_types_the_mark_a_trace_kept() {
+    let typed = flui_driver::protocol::input_recording::REDACTED;
+    let test = once(
+        "element.type_text",
+        json!({ "target": { "locator": { "identifier": "save" } }, "text": typed }),
+        json!({}),
+    );
+    assert!(
+        code(&test)[2].ends_with(&format!(".type_text({typed:?})?;")),
         "{test}"
     );
 }
@@ -646,6 +828,38 @@ fn codegen_writes_a_long_drag_and_a_large_number_as_rust_that_compiles() {
     }
 }
 
+/// Parameters nested past what `json!` takes would not compile, so the call is marked.
+#[test]
+fn codegen_marks_a_call_nested_deeper_than_the_macro_takes() {
+    let tap = |depth: usize| {
+        // A state has no builder, so the locator is sent as recorded.
+        let innermost = json!({ "state": { "checked": true } });
+        let locator = (0..depth).fold(
+            innermost,
+            |within, _| json!({ "role": "button", "within": within }),
+        );
+        once(
+            "element.tap",
+            json!({ "target": { "locator": locator } }),
+            json!({}),
+        )
+    };
+    let test = tap(4);
+    assert!(
+        code(&test)[2].starts_with("driver.call_value(\"element.tap\", "),
+        "{test}"
+    );
+    let test = tap(16);
+    assert_eq!(code(&test), LAUNCH_ALONE, "{test}");
+    assert!(
+        test.contains(
+            "// not generated: element.tap (seq 2): its parameters are nested deeper or wider \
+             than `serde_json::json!` takes"
+        ),
+        "{test}"
+    );
+}
+
 /// Codegen reads a row's parameters before it writes the call (ADR-0421 §4): a recorded read whose
 /// parameters this protocol no longer reads is left out, as any read is, and a recorded start or
 /// wait whose parameters it does not read is marked, never sent as recorded to fail on them.
@@ -693,7 +907,17 @@ fn codegen_does_not_send_a_call_whose_recorded_parameters_are_not_this_protocols
 #[test]
 fn a_generated_tests_name_is_one_a_function_can_have() {
     let trace = written("counter", "keep_text", &[]);
-    for name in ["not a name", "", "1st", "_", "fn", "try", "gen", "naïve"] {
+    for name in [
+        "not a name",
+        "",
+        "1st",
+        "_",
+        "fn",
+        "try",
+        "gen",
+        "naïve",
+        "expect",
+    ] {
         let refused = trace::codegen(&trace, &CodegenOptions::new(name, "x"));
         assert!(
             matches!(refused, Err(Error::InvalidArgument { .. })),
@@ -746,6 +970,27 @@ fn codegen_writes_the_checked_in_test_from_a_trace() {
                 .expect_err("the count is 2");
             // A pixel command, which codegen marks rather than drops.
             driver.main_window()?.capture(CaptureSource::Os)?;
+            // A recording the run starts and stops, whose number is the run's own.
+            let window = driver.main_window()?.id();
+            let recorded = driver.call_value(
+                "recording.start",
+                json!({ "window": window, "layers": ["input"] }),
+            )?;
+            // A path longer than `json!` takes in one list.
+            let moves: Vec<Value> = (0..20)
+                .map(|x| json!({ "type": "move", "to": { "x": x, "y": 1.5 } }))
+                .collect();
+            driver.call_value(
+                "input.perform_actions",
+                json!({ "window": window, "actions": { "sources": [
+                    { "type": "pointer", "id": "mouse", "actions": moves },
+                ] } }),
+            )?;
+            driver.call_value(
+                "recording.stop",
+                json!({ "window": window, "recording": recorded["recording"] }),
+            )?;
+            driver.call_value("wait.settled", json!({ "window": window }))?;
             // Text with a control character, sent as recorded: the generated literal compiles.
             driver
                 .main_window()?

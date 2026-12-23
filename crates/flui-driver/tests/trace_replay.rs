@@ -1,0 +1,253 @@
+//! What a replay compares, and what it says of a trace it cannot compare whole.
+
+use flui_driver::protocol::input::InputPath;
+use flui_driver::protocol::input_recording::REDACTED;
+use flui_driver::testing::ScriptedLane;
+use flui_driver::trace::{self, Trace, TraceOptions};
+use flui_driver::{Driver, InputPolicy, Isolation, Launch, Locator};
+use flui_widgets::{Column, RawButton, Text};
+use serde_json::json;
+
+use crate::trace::{record, rewrite, stepper, tap_once, trace_dir};
+
+/// A replay matches a whole trace only: one cut short, one with a command it holds no answer to
+/// and one that holds no command show nothing of what the app did.
+#[test]
+fn a_trace_cut_short_unanswered_or_empty_never_matches_its_replay() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "whole");
+    record(&mut stepper(1), &dir, TraceOptions::new(&dir), tap_once);
+    let text = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
+    let lines: Vec<&str> = text.lines().collect();
+    let replayed = |lines: &[&str]| {
+        std::fs::write(dir.join("trace.jsonl"), lines.join("\n") + "\n").expect("the rows");
+        let trace = Trace::open(&dir).expect("it reads");
+        let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+        assert_eq!(report.divergence, None, "{report:?}");
+        (
+            report.matched(),
+            report.complete,
+            report.unanswered,
+            report.replayed,
+        )
+    };
+    let [.., answer, end] = lines[..] else {
+        panic!("a trace ends with an answer and its end: {text}");
+    };
+    assert!(answer.contains("\"result\"") && end.contains("\"end\""));
+    let whole = lines.len();
+    assert_eq!(replayed(&lines), (true, true, None, 4));
+    assert_eq!(
+        replayed(&lines[..whole - 1]),
+        (false, false, None, 4),
+        "every answer matched, and the trace has no end"
+    );
+    assert_eq!(
+        replayed(&lines[..whole - 2]),
+        (false, false, Some(4), 4),
+        "the last command is sent, its answer compared with nothing"
+    );
+    assert_eq!(
+        replayed(&[&lines[..whole - 2], &[end]].concat()),
+        (false, true, Some(4), 4),
+        "an end does not make up for an answer"
+    );
+    assert_eq!(
+        replayed(&[lines[0], end]),
+        (false, true, None, 0),
+        "nothing was replayed"
+    );
+}
+
+/// A redacted trace does not hold the app's text, so a replay cannot see it change; it says how
+/// many texts it passed over, and a trace that keeps text passes over none.
+#[test]
+fn a_replay_counts_the_texts_it_cannot_compare() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let reads = |driver: &mut Driver| driver.main_window()?.read().map(drop);
+    let dir = trace_dir(&root, "redacted");
+    let redacted = record(&mut stepper(1), &dir, TraceOptions::new(&dir), reads);
+    // The same layout with other texts of the same size: a redacted trace holds neither.
+    let mut renamed = Driver::launch(Launch::headless(|| {
+        Column::new((
+            Text::new("Count: 7"),
+            RawButton::new(Text::new("Incremetn"))
+                .identifier("increment")
+                .on_pressed(|_| {}),
+        ))
+    }))
+    .expect("the headless app starts");
+    let report = trace::replay(&redacted, &mut renamed).expect("the replay runs");
+    assert!(report.matched(), "{report:?}");
+    let names = std::fs::read_to_string(dir.join("trace.jsonl"))
+        .expect("the rows")
+        .matches(REDACTED)
+        .count();
+    assert_eq!(report.redacted_texts, names as u64, "{report:?}");
+    assert!(names >= 2, "the count and the button's name");
+
+    let dir = trace_dir(&root, "kept");
+    let options = TraceOptions::new(&dir).keep_text(true);
+    let kept = record(&mut stepper(1), &dir, options, reads);
+    let same = trace::replay(&kept, &mut stepper(1)).expect("the replay runs");
+    assert!(same.matched(), "{same:?}");
+    assert_eq!(same.redacted_texts, 0);
+    let report = trace::replay(&kept, &mut renamed).expect("the replay runs");
+    assert!(report.divergence.is_some(), "{report:?}");
+}
+
+/// The app may show the redaction mark itself, which is a text like any other where text is kept.
+#[test]
+fn a_mark_the_app_shows_is_compared_when_the_trace_keeps_text() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let showing = |text: &'static str| {
+        Driver::launch(Launch::headless(move || Text::new(text))).expect("the headless app starts")
+    };
+    let dir = trace_dir(&root, "mark");
+    let options = TraceOptions::new(&dir).keep_text(true);
+    let trace = record(&mut showing(REDACTED), &dir, options, |driver| {
+        driver.main_window()?.read().map(drop)
+    });
+    let report = trace::replay(&trace, &mut showing(REDACTED)).expect("the replay runs");
+    assert!(report.matched(), "{report:?}");
+    assert_eq!(report.redacted_texts, 0);
+    let report = trace::replay(&trace, &mut showing("?")).expect("the replay runs");
+    assert!(report.divergence.is_some(), "{report:?}");
+}
+
+/// A command that broke in the middle of a trace has no answer; the replay stops there, and says
+/// so, whatever came after it.
+#[test]
+fn a_replay_stops_at_a_command_that_was_never_answered() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "broken");
+    record(&mut stepper(1), &dir, TraceOptions::new(&dir), tap_once);
+    let path = dir.join("trace.jsonl");
+    let text = std::fs::read_to_string(&path).expect("the rows");
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.starts_with(r#"{"result":{"seq":2,"#))
+        .collect();
+    assert_eq!(kept.len() + 1, text.lines().count(), "one answer went");
+    std::fs::write(&path, kept.join("\n") + "\n").expect("the rows");
+    let trace = Trace::open(&dir).expect("it reads");
+    let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+    assert!(report.complete && !report.matched(), "{report:?}");
+    assert_eq!((report.unanswered, report.replayed), (Some(2), 2));
+}
+
+/// A recording and a subscription are named by a number of their window, one of which the trace's
+/// own recording took: each stands for the replay's, as a handle does.
+#[test]
+fn a_replay_sends_its_own_number_of_a_recording_and_a_subscription() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "numbers");
+    let trace = record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
+        let window = driver.main_window()?.id();
+        let subscribed = driver.call_value(
+            "events.subscribe",
+            json!({ "events": [{ "event": "window.frame", "window": window }] }),
+        )?;
+        let recorded = driver.call_value(
+            "recording.start",
+            json!({ "window": window, "layers": ["input"] }),
+        )?;
+        driver.call_value("session.holds", json!({}))?;
+        driver.call_value(
+            "recording.stop",
+            json!({ "window": window, "recording": recorded["recording"] }),
+        )?;
+        driver
+            .call_value(
+                "events.unsubscribe",
+                json!({ "window": window, "subscription": subscribed["subscription"] }),
+            )
+            .map(drop)
+    });
+    let numbers: Vec<serde_json::Value> = trace
+        .steps()
+        .iter()
+        .filter_map(|step| step.command.params.get("recording").cloned())
+        .collect();
+    assert_eq!(
+        numbers,
+        [json!(3)],
+        "the trace's own recording is the first"
+    );
+    let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+    assert!(report.matched(), "{report:?}");
+}
+
+/// Two of the driver's own failures are two causes, though neither has a wire code.
+#[test]
+fn a_replay_tells_the_drivers_own_failures_apart() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let interrupted = || {
+        let (lane, _) = ScriptedLane::new(Isolation::Shared);
+        stepper(1)
+            .with_os_input_lock(root.path().join("os-input.lock"))
+            .with_input_policy(InputPolicy::require(InputPath::Os))
+            .with_lane(lane.foreign_input_after(1, "a mouse move"))
+            .expect("the lane starts")
+    };
+    let dir = trace_dir(&root, "interrupted");
+    let trace = record(
+        &mut interrupted(),
+        &dir,
+        TraceOptions::new(&dir),
+        |driver| {
+            let tapped = driver
+                .main_window()?
+                .locate(Locator::identifier("increment"))
+                .tap();
+            assert_eq!(tapped.expect_err("the user interrupts it").code(), None);
+            Ok(())
+        },
+    );
+    let report = trace::replay(&trace, &mut interrupted()).expect("the replay runs");
+    assert!(report.matched(), "{report:?}");
+
+    rewrite(&dir, |row| {
+        if let Some(failure) = row.pointer_mut("/result/error/failure") {
+            assert_eq!(*failure, "interrupted_by_user");
+            *failure = "lane".into();
+        }
+    });
+    let trace = Trace::open(&dir).expect("it reads");
+    let report = trace::replay(&trace, &mut interrupted()).expect("the replay runs");
+    let divergence = report.divergence.expect("another failure");
+    assert_eq!(
+        (divergence.expected, divergence.actual),
+        (json!("lane"), json!("interrupted_by_user"))
+    );
+}
+
+/// What the target answers is reported as the trace would keep it, where a failure was recorded
+/// as anywhere else.
+#[test]
+fn a_replay_of_a_redacted_trace_reports_no_text() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "failed");
+    record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
+        driver.main_window()?.read().map(drop)
+    });
+    rewrite(&dir, |row| {
+        if row.pointer("/result/ok/roots").is_some() {
+            let result = row["result"].as_object_mut().expect("a result");
+            result.remove("ok");
+            result.insert(
+                "error".into(),
+                json!({ "code": "busy", "message": REDACTED }),
+            );
+        }
+    });
+    let trace = Trace::open(&dir).expect("it reads");
+    let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+    let divergence = report.divergence.expect("the read succeeds now");
+    assert_eq!(divergence.expected["error"]["code"], "busy");
+    let actual = divergence.actual.to_string();
+    assert!(
+        actual.contains("roots") && !actual.contains("Count"),
+        "{actual}"
+    );
+}

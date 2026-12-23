@@ -12,10 +12,19 @@ fn a_generated_test_taps_the_counter() -> flui_driver::Result<()> {
     expect(driver.main_window()?.locate(Locator::role(Role::Button).name("Increment"))).timeout(std::time::Duration::from_millis(5000)).to_be_enabled()?;
     driver.main_window()?.locate(Locator::role(Role::Button).name("Increment").within(Locator::root())).tap()?;
     let window = driver.main_window()?.id();
-    let waited = driver.call_value("wait.until", serde_json::json!({"condition": {"appears": {"name": {"ignore_case": true, "match": "prefix", "text": "count: 2"}}}, "timeout_ms": 1000, "window": window}))?;
-    assert_eq!(waited["end"], "satisfied", "{waited}");
-    // not generated: wait.until (seq 12): it ended `idle` in the trace, so what it waited for never showed; it would be `expect(driver.main_window()?.locate(Locator::default().name_matching(TextMatch::prefix("Count:")))).timeout(std::time::Duration::from_millis(100)).to_have_name("Count: 9")?;`
+    let answer = driver.call_value("wait.until", serde_json::json!({"condition": {"appears": {"name": {"ignore_case": true, "match": "prefix", "text": "count: 2"}}}, "timeout_ms": 1000, "window": window}))?;
+    assert_eq!(answer["end"], "satisfied", "{answer}");
+    // not generated: wait.until (seq 12): its `end` was `idle` in the trace, not `satisfied`; it would be `expect(driver.main_window()?.locate(Locator::default().name_matching(TextMatch::prefix("Count:")))).timeout(std::time::Duration::from_millis(100)).to_have_name("Count: 9")?;`
     // not generated: os.screenshot (seq 14): not a method of the protocol's table yet, which a replay skips too
+    let window = driver.main_window()?.id();
+    let recording_16 = driver.call_value("recording.start", serde_json::json!({"layers": ["input"], "window": window}))?;
+    let window = driver.main_window()?.id();
+    driver.call_value("input.perform_actions", serde_json::json!({"actions": {"sources": [{"actions": vec![serde_json::json!({"to": {"x": 0, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 1, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 2, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 3, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 4, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 5, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 6, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 7, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 8, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 9, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 10, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 11, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 12, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 13, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 14, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 15, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 16, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 17, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 18, "y": 1.5}, "type": "move"}), serde_json::json!({"to": {"x": 19, "y": 1.5}, "type": "move"})], "id": "mouse", "type": "pointer"}]}, "window": window}))?;
+    let window = driver.main_window()?.id();
+    driver.call_value("recording.stop", serde_json::json!({"recording": recording_16["recording"], "window": window}))?;
+    let window = driver.main_window()?.id();
+    let answer = driver.call_value("wait.settled", serde_json::json!({"window": window}))?;
+    assert_eq!(answer["end"], "satisfied", "{answer}");
     let window = driver.main_window()?.id();
     driver.call_value("input.perform_actions", serde_json::json!({"actions": {"sources": [{"text": "\u{1}", "type": "text"}]}, "window": window}))?;
     Ok(())

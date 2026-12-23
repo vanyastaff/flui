@@ -83,12 +83,7 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
         args.output.display().to_string()
     };
 
-    let mut native = args
-        .native
-        .as_deref()
-        .map(NativeFiles::create)
-        .transpose()
-        .map_err(|e| CliError::context(e, "could not create the native directory"))?;
+    let mut native = args.native.map(NativeFiles::new);
 
     let interrupted = super::run::install_interrupt_flag();
     interrupted.store(false, Ordering::SeqCst);
@@ -97,16 +92,26 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
         interrupted.load(Ordering::SeqCst)
     });
     drop(out);
-    // What arrived of the native streams is written whichever way the recording ended, once it
-    // started.
+    // What arrived of the native streams is written whichever way the recording ended, once
+    // something of it was kept.
     if let Some(native) = native
-        && !matches!(outcome, Err(RecordFailure::Start(_)))
+        && !matches!(
+            outcome,
+            Err(RecordFailure::Start(_) | RecordFailure::Create(_))
+        )
     {
         let dir = native.dir().display().to_string();
-        let streams = native
-            .finish()
-            .map_err(|e| CliError::context(e, "could not write the native streams"))?;
-        report_native(&dir, &streams)?;
+        match native.finish() {
+            Ok(streams) => report_native(&dir, &streams)?,
+            Err(error) if outcome.is_ok() => {
+                return Err(CliError::context(
+                    error,
+                    "could not write the native streams",
+                ));
+            }
+            // How the recording itself ended is the first failure, and the one to answer.
+            Err(error) => ui::warning(format!("could not write the native streams: {error}"))?,
+        }
     }
     match outcome {
         Ok(Recorded { summary, ending }) => {
@@ -140,7 +145,7 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
              so a replay refuses it",
             describe(&why)
         ))),
-        Err(RecordFailure::Write(error)) => Err(CliError::context(
+        Err(RecordFailure::Create(error) | RecordFailure::Write(error)) => Err(CliError::context(
             error,
             format!("could not write the recording to {shown}"),
         )),

@@ -1,7 +1,8 @@
 //! A window's captures, stable captures, masks and baseline comparisons, as [`Window`] methods.
 //!
 //! Each is a command of a trace: `capture.<source>` for a capture, `pixels.expect_baseline` and
-//! `pixels.check` for the comparisons, the pixels compared kept as the trace's evidence.
+//! `pixels.check` for the comparisons. The trace keeps the pixels compared as its evidence when it
+//! keeps captures (`TraceOptions::keep_captures`, `keep_text`), and counts them when it does not.
 
 use std::time::Duration;
 

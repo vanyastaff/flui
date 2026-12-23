@@ -2,12 +2,14 @@
 //! text and every text-bearing field the app reports with
 //! [`REDACTED`].
 //!
-//! The rule is by field name, over the JSON a row carries: every string under one of
-//! [`TEXT_FIELDS`], however deep, is replaced, and so is a key under one of [`KEY_FIELDS`] that
-//! may have typed a character. A command's [`TextMatch`] (an object with a `match` field) is the
-//! caller's own selector or expectation, as written in the test, and is kept, so a replay
-//! re-resolves it. The protocol's schema test holds every string field of the wire to one side: a
-//! new one that carries text fails it until it joins a list.
+//! The rule goes along the protocol's own schema of the row, over the JSON it carries. A string the
+//! protocol closes (a word of a vocabulary, a handle) is kept. One it leaves open is replaced under
+//! [`TEXT_FIELDS`], however deep, and under [`KEY_FIELDS`] when the key may have typed a character;
+//! the protocol's schema test holds every open field to one side, so a new one that carries text
+//! fails it until it joins a list. One the protocol does not have (a field another version's app
+//! sent, a caller's mistake) is replaced, since nothing says what it is. A command's [`TextMatch`]
+//! (an object with a `match` field) is the caller's own selector or expectation, as written in the
+//! test, and is kept, so a replay re-resolves it.
 //!
 //! [`TextMatch`]: flui_protocol::locator::TextMatch
 
@@ -15,13 +17,16 @@ use flui_protocol::input::gestures::chord_keys;
 use flui_protocol::input_recording::REDACTED;
 use serde_json::Value;
 
+use super::handles::{Place, WireSchema, WireString};
+
 /// The fields whose strings a trace redacts: the names, values, descriptions and titles the app
 /// shows, the text typed into it (a key's character, an input method's commit, as ADR-0215 §5
 /// redacts them), its announcements, the outline lines that quote them, the token a session is
 /// admitted with, the source file a build or reload report names (absolute for a file outside the
 /// workspace, so it can name the author's home directory), the item or body of the author's code
 /// a reload report names, the element path a log entry names (it holds the keys the author
-/// gave, which can quote the app's data), and the lines a process wrote to its standard error,
+/// gave, which can quote the app's data), what an audit found and why it could not judge (they quote
+/// the text on screen), and the lines a process wrote to its standard error,
 /// which can quote anything the app held.
 pub const TEXT_FIELDS: &[&str] = &[
     "body",
@@ -30,6 +35,7 @@ pub const TEXT_FIELDS: &[&str] = &[
     "commit",
     "covered_by",
     "description",
+    "detail",
     "file",
     "item",
     "label",
@@ -37,6 +43,7 @@ pub const TEXT_FIELDS: &[&str] = &[
     "name",
     "outline",
     "path",
+    "reason",
     "stderr",
     "text",
     "title",
@@ -115,14 +122,30 @@ pub const NAMED_KEYS: &[&str] = &[
     "Undo",
 ];
 
-/// Redact what an app answered or sent: see the [module docs](self).
-pub(crate) fn output(value: &mut Value) {
-    walk(value, Field::Plain, false);
+/// Redact what `method` answered: see the [module docs](self).
+pub(crate) fn output(schema: &WireSchema, method: &str, value: &mut Value) {
+    let walk = Walk { selectors: false };
+    walk.over(value, schema.method(method, true).as_ref(), Field::Plain);
 }
 
-/// Redact a command's parameters, keeping its text matches: see the [module docs](self).
-pub(crate) fn params(value: &mut Value) {
-    walk(value, Field::Plain, true);
+/// Redact an event line, its name and its parameters: see the [module docs](self).
+pub(crate) fn event(schema: &WireSchema, value: &mut Value) {
+    let walk = Walk { selectors: false };
+    walk.over(value, Some(&schema.event()), Field::Plain);
+}
+
+/// Redact the parameters of a call to `method`, keeping its text matches: see the
+/// [module docs](self). Parameters the method does not read are refused before anything of them
+/// means anything, so what each of their strings and numbers is is not known, and all are
+/// redacted.
+pub(crate) fn params(schema: &WireSchema, method: &str, value: &mut Value) {
+    let place = schema.method(method, false);
+    if place.is_some() && crate::connection::parsed_call_repeats(method, value).is_none() {
+        every_leaf(value);
+        return;
+    }
+    let walk = Walk { selectors: true };
+    walk.over(value, place.as_ref(), Field::Plain);
 }
 
 /// Whether `value` holds the redaction mark anywhere: text a trace replaced.
@@ -135,6 +158,16 @@ pub(crate) fn holds_redaction(value: &Value) -> bool {
     }
 }
 
+/// Replace every string and number of `value`.
+fn every_leaf(value: &mut Value) {
+    match value {
+        Value::Object(fields) => fields.values_mut().for_each(every_leaf),
+        Value::Array(items) => items.iter_mut().for_each(every_leaf),
+        Value::String(_) | Value::Number(_) => *value = Value::String(REDACTED.to_owned()),
+        Value::Null | Value::Bool(_) => {}
+    }
+}
+
 /// What the field a value stands under says of its strings.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
@@ -144,34 +177,65 @@ enum Field {
     Keys,
     /// They are text, however deep.
     Text,
+    /// They are the caller's selector.
+    Selector,
 }
 
-fn walk(value: &mut Value, field: Field, keep_matches: bool) {
-    match value {
-        Value::Object(fields) => {
-            if keep_matches && fields.contains_key("match") {
-                return;
+/// A redaction of one value.
+#[derive(Clone, Copy)]
+struct Walk {
+    /// Whether a text match is the caller's own, which is kept.
+    selectors: bool,
+}
+
+impl Walk {
+    /// Redact `value`, which stands at `place` of the wire under `field`; at no place when it is
+    /// not of a row (a pixel check's command, whose fields are the driver's own).
+    fn over(self, value: &mut Value, place: Option<&Place<'_>>, field: Field) {
+        match value {
+            Value::Object(fields) => {
+                if self.selectors && fields.contains_key("text") {
+                    // A composition's caret counts the characters of the text it stands in.
+                    fields.remove("cursor");
+                }
+                let selector = self.selectors && fields.contains_key("match");
+                for (name, child) in fields.iter_mut() {
+                    let field = if selector || field == Field::Selector {
+                        Field::Selector
+                    } else if field == Field::Text || TEXT_FIELDS.contains(&name.as_str()) {
+                        Field::Text
+                    } else if KEY_FIELDS.contains(&name.as_str()) {
+                        Field::Keys
+                    } else {
+                        Field::Plain
+                    };
+                    self.over(child, place.map(|place| place.field(name)).as_ref(), field);
+                }
             }
-            for (name, child) in fields.iter_mut() {
-                let field = if field == Field::Text || TEXT_FIELDS.contains(&name.as_str()) {
-                    Field::Text
-                } else if KEY_FIELDS.contains(&name.as_str()) {
-                    Field::Keys
-                } else {
-                    Field::Plain
+            Value::Array(items) => {
+                let place = place.map(Place::item);
+                for item in items {
+                    self.over(item, place.as_ref(), field);
+                }
+            }
+            Value::String(text) => {
+                let private = match place.map(Place::string) {
+                    // A word of the protocol's is not the app's, whatever field it is in.
+                    Some(Some(WireString::Closed)) => false,
+                    // The protocol has no string here, so nothing says what it is.
+                    Some(None) => true,
+                    Some(Some(WireString::Free)) | None => match field {
+                        Field::Plain | Field::Selector => false,
+                        Field::Keys => may_type(text),
+                        Field::Text => true,
+                    },
                 };
-                walk(child, field, keep_matches);
+                if private {
+                    REDACTED.clone_into(text);
+                }
             }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
         }
-        Value::Array(items) => {
-            for item in items {
-                walk(item, field, keep_matches);
-            }
-        }
-        Value::String(text) if field == Field::Text || (field == Field::Keys && may_type(text)) => {
-            REDACTED.clone_into(text);
-        }
-        _ => {}
     }
 }
 

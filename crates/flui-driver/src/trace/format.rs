@@ -2,10 +2,13 @@
 //! ignored and an unknown row tag is an error, as in ADR-0215.
 
 use flui_protocol::error::ErrorCode;
+use flui_protocol::input_recording::REDACTED;
 use flui_protocol::record::RecordLayer;
 use flui_protocol::session::Isolation;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::error::Error;
 
 /// The format's major version, `flui_trace` in the header: a change that is not additive bumps
 /// it and names its ADR, and a reader refuses a newer one.
@@ -130,7 +133,7 @@ pub struct CommandRow {
     pub params: Value,
 }
 
-/// `result{seq, t_ms, ok | error, evidence[]}`.
+/// `result{seq, t_ms, ok | error, evidence[], withheld?}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ResultRow {
@@ -160,8 +163,38 @@ pub struct TraceError {
     /// The wire code; none for the driver's own failures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<ErrorCode>,
+    /// The driver's own failure, by name (`lane`, `io`); none when `code` says what it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
     /// For people; redacted unless the trace keeps text.
     pub message: String,
+}
+
+impl TraceError {
+    /// `error`, its message only when the trace keeps text: a failure can quote what the app
+    /// shows.
+    pub(crate) fn of(error: &Error, keeps_text: bool) -> Self {
+        Self {
+            code: error.code(),
+            failure: error
+                .code()
+                .is_none()
+                .then(|| error.own_failure().to_owned()),
+            message: if keeps_text {
+                error.to_string()
+            } else {
+                REDACTED.to_owned()
+            },
+        }
+    }
+
+    /// What failed, as a replay compares it: the wire code, or the driver's own failure by name.
+    pub(crate) fn cause(&self) -> Value {
+        match (&self.code, &self.failure) {
+            (None, Some(failure)) => Value::from(failure.as_str()),
+            (code, _) => serde_json::to_value(code).unwrap_or(Value::Null),
+        }
+    }
 }
 
 /// `event{t_ms, name, params}`.

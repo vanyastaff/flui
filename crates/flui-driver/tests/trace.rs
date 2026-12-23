@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flui_driver::pixels::{CaptureSource, Image};
-use flui_driver::protocol::input::{ActionSequence, InputSource, KeyAction};
 use flui_driver::protocol::input_recording::REDACTED;
 use flui_driver::protocol::report::Report;
 use flui_driver::protocol::verdict::Verdict;
@@ -54,7 +53,7 @@ impl ViewState<Stepper> for StepperState {
     }
 }
 
-fn stepper(step: u32) -> Driver {
+pub(crate) fn stepper(step: u32) -> Driver {
     Driver::launch(Launch::headless(move || Stepper { step }).name("stepper"))
         .expect("the headless app starts")
 }
@@ -421,60 +420,6 @@ fn evidence_is_kept_once_and_past_the_budget_becomes_a_gap() {
     assert!(!dir.join("evidence").exists());
 }
 
-/// A capture shows the text a trace redacts, so a trace that keeps neither text nor captures
-/// holds none, and the result of the command that took one says how many it left out.
-#[test]
-fn a_redacted_trace_keeps_no_capture_unless_asked() {
-    let root = tempfile::tempdir().expect("a temporary directory");
-    let traced = |name: &str, options: fn(TraceOptions) -> TraceOptions| {
-        let dir = trace_dir(&root, name);
-        let (lane, _) = ScriptedLane::new(Isolation::InProcess);
-        let mut driver = counter()
-            .with_lane(lane.screen(flat_screen))
-            .expect("the lane");
-        driver
-            .start_trace(options(TraceOptions::new(&dir)))
-            .expect("the trace starts");
-        let mut window = driver.main_window().expect("a window");
-        window.capture(CaptureSource::Os).expect("a capture");
-        window.read().expect("a read, which takes no capture");
-        let summary = driver
-            .finish_trace(&mut Report::new())
-            .expect("the trace finishes");
-        let trace = Trace::open(&dir).expect("it reads");
-        let results: Vec<(usize, u64)> = trace
-            .steps()
-            .into_iter()
-            .map(|step| step.result.expect("an answer"))
-            .map(|result| (result.evidence.len(), result.withheld))
-            .collect();
-        let read = std::fs::read_to_string(dir.join("trace.jsonl"))
-            .expect("the rows")
-            .contains("Count: ");
-        (
-            results,
-            summary.withheld,
-            dir.join("evidence").exists(),
-            read,
-        )
-    };
-    assert_eq!(
-        traced("redacted", |options| options),
-        (vec![(0, 0), (0, 1), (0, 0)], 1, false, false),
-        "the capture is counted where it was taken and written nowhere"
-    );
-    assert_eq!(
-        traced("captures", |options| options.keep_captures(true)),
-        (vec![(0, 0), (1, 0), (0, 0)], 0, true, false),
-        "the captures are kept and the rows' text is not"
-    );
-    assert_eq!(
-        traced("text", |options| options.keep_text(true)),
-        (vec![(0, 0), (1, 0), (0, 0)], 0, true, true),
-        "a trace that keeps text keeps the captures that show it"
-    );
-}
-
 #[test]
 fn text_is_redacted_unless_the_session_keeps_it() {
     let secret = "correct-horse-battery-staple";
@@ -523,89 +468,6 @@ fn text_is_redacted_unless_the_session_keeps_it() {
     let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
     assert!(rows.contains(secret), "typed text is kept: {rows}");
     assert!(rows.contains("Count: "), "the app's text is kept: {rows}");
-}
-
-/// A key that types a character is named by it, so a password pressed key by key is redacted as
-/// one typed whole is; a key that types nothing and a shortcut are kept.
-#[test]
-fn a_key_that_types_a_character_is_redacted_and_a_named_key_is_kept() {
-    // Each chord, and whether a trace keeps it.
-    const CHORDS: [(&str, bool); 16] = [
-        ("h", false),
-        ("é", false),
-        (" ", false),
-        ("Shift+u", false),
-        ("Alt+l", false),
-        ("Control+Alt+e", false),
-        ("AltGraph+Control+q", false),
-        // A name the app refuses, and what does not read as a chord: text put where a key goes.
-        ("Hunter2", false),
-        ("Control+Hunter2", false),
-        ("hunter2", false),
-        ("", false),
-        ("Enter", true),
-        ("Shift+Tab", true),
-        ("Control+a", true),
-        ("Meta+Shift+z", true),
-        ("Control++", true),
-    ];
-    let root = tempfile::tempdir().expect("a temporary directory");
-    let dir = trace_dir(&root, "keys");
-    let trace = record(&mut counter(), &dir, TraceOptions::new(&dir), |driver| {
-        for (chord, _) in CHORDS {
-            // A chord the app refuses is a command of the trace all the same.
-            let _ = driver
-                .main_window()?
-                .locate(Locator::identifier("increment"))
-                .press_keys(&[chord, "Escape"]);
-        }
-        let down = |key: &str| KeyAction::Down { key: key.into() };
-        driver
-            .main_window()?
-            .perform(ActionSequence::new(vec![InputSource::Keys {
-                id: "keys".into(),
-                actions: vec![down("Shift"), down("p")],
-            }]))?;
-        driver.call_value("session.holds", serde_json::json!({}))?;
-        driver.main_window()?.release_input().map(drop)
-    });
-    let steps = trace.steps();
-    let pressed: Vec<&serde_json::Value> = steps
-        .iter()
-        .filter(|step| step.command.method == "element.press_keys")
-        .map(|step| &step.command.params["keys"])
-        .collect();
-    let expected: Vec<serde_json::Value> = CHORDS
-        .iter()
-        .map(|&(chord, kept)| serde_json::json!([if kept { chord } else { REDACTED }, "Escape"]))
-        .collect();
-    assert_eq!(pressed, expected.iter().collect::<Vec<_>>());
-
-    let sent = |method: &str| {
-        let step = steps.iter().find(|step| step.command.method == method);
-        *step.unwrap_or_else(|| panic!("`{method}` was sent"))
-    };
-    assert_eq!(
-        sent("input.perform_actions").command.params["actions"]["sources"][0]["actions"],
-        serde_json::json!([
-            { "type": "down", "key": "Shift" },
-            { "type": "down", "key": REDACTED },
-        ])
-    );
-    let held = sent("session.holds").result.expect("an answer");
-    let held = held.ok.as_ref().expect("it succeeded").to_string();
-    assert!(
-        held.contains(&format!("[\"Shift\",\"{REDACTED}\"]"))
-            || held.contains(&format!("[\"{REDACTED}\",\"Shift\"]")),
-        "the app says which keys are held, by the same names: {held}"
-    );
-
-    for name in trace::NAMED_KEYS {
-        assert!(
-            *name == "Dead" || flui_platform::input::keyboard::NamedKey::from_w3c(name).is_some(),
-            "`{name}` is a key the app knows"
-        );
-    }
 }
 
 #[test]
@@ -734,12 +596,51 @@ fn a_passing_run_removes_only_what_its_trace_made() {
     let dir = trace_dir(&root, "made");
     passing(&dir, &|| {
         std::fs::write(dir.join("log.txt"), b"theirs").expect("a file");
+        std::fs::write(dir.join("evidence/theirs.png"), b"theirs").expect("a file");
     });
-    assert_eq!(files(&dir), ["log.txt"]);
+    assert_eq!(files(&dir), ["evidence", "log.txt"]);
+    assert_eq!(files(&dir.join("evidence")), ["theirs.png"]);
 
     let dir = trace_dir(&root, "alone");
     passing(&dir, &|| {});
     assert!(!dir.exists(), "a directory it made goes with it");
+}
+
+/// A passing run says when it could not remove its trace, and one whose files went already has
+/// nothing left to remove.
+#[test]
+fn a_trace_that_cannot_be_removed_is_reported() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let finish = |dir: &Path| {
+        let mut driver = counter();
+        driver
+            .start_trace(TraceOptions::new(dir).mode(TraceMode::RetainOnFailure))
+            .expect("the trace starts");
+        // The file the trace closed goes, as a tool beside the run may take it.
+        let input = dir.join("input.jsonl");
+        let taken = trace_dir(&root, "taken.jsonl");
+        std::fs::rename(&input, &taken).expect("the file is moved");
+        (driver, input)
+    };
+    let passed = |mut driver: Driver| {
+        let mut report = Report::new();
+        report
+            .check("the run", || -> flui_driver::Result<()> { Ok(()) })
+            .expect("it passes");
+        driver.finish_trace(&mut report)
+    };
+
+    let dir = trace_dir(&root, "gone");
+    let (driver, _) = finish(&dir);
+    passed(driver).expect("nothing is left to remove");
+    assert!(!dir.exists());
+
+    let dir = trace_dir(&root, "stuck");
+    let (driver, input) = finish(&dir);
+    std::fs::create_dir(&input).expect("a directory of its name");
+    let error = passed(driver).expect_err("no file is there to remove");
+    assert!(error.to_string().contains("input.jsonl"), "{error}");
+    assert!(!dir.join("trace.jsonl").exists(), "the rest is removed");
 }
 
 /// A capture's file that is there already stands when it holds the capture, and is another's,
@@ -792,7 +693,43 @@ fn evidence_is_never_written_over_a_file_of_its_name() {
     let (dir, file) = there("other", b"theirs");
     let refused = capture(&dir).expect_err("the capture could not be written");
     assert!(matches!(refused, Error::Io(_)), "{refused:?}");
+    assert!(
+        refused
+            .to_string()
+            .contains(&*evidence.file_name().to_string_lossy()),
+        "{refused}"
+    );
     assert_eq!(std::fs::read(file).expect("the file"), b"theirs");
+}
+
+/// A link in the place of the evidence would take the captures where no reader follows it.
+#[cfg(unix)]
+#[test]
+fn evidence_is_never_written_through_a_link() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let elsewhere = root.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).expect("the directory");
+    let dir = trace_dir(&root, "linked");
+    std::fs::create_dir(&dir).expect("the directory");
+    std::os::unix::fs::symlink(&elsewhere, dir.join("evidence")).expect("the link");
+    let (lane, _) = ScriptedLane::new(Isolation::InProcess);
+    let mut driver = counter()
+        .with_lane(lane.screen(flat_screen))
+        .expect("the lane");
+    driver
+        .start_trace(TraceOptions::new(&dir).keep_captures(true))
+        .expect("the trace starts");
+    driver
+        .main_window()
+        .expect("a window")
+        .capture(CaptureSource::Os)
+        .expect("a capture");
+    let refused = driver
+        .finish_trace(&mut Report::new())
+        .expect_err("the capture could not be written");
+    assert!(refused.to_string().contains("evidence"), "{refused}");
+    let there = std::fs::read_dir(&elsewhere).expect("the directory");
+    assert_eq!(there.count(), 0, "nothing was written through the link");
 }
 
 #[test]
@@ -821,94 +758,8 @@ fn a_headless_replay_has_no_divergence_and_a_changed_app_diverges_at_its_wait() 
     );
 }
 
-/// A replay matches a whole trace only: one cut short, one with a command it holds no answer to
-/// and one that holds no command show nothing of what the app did.
-#[test]
-fn a_trace_cut_short_unanswered_or_empty_never_matches_its_replay() {
-    let root = tempfile::tempdir().expect("a temporary directory");
-    let dir = trace_dir(&root, "whole");
-    record(&mut stepper(1), &dir, TraceOptions::new(&dir), tap_once);
-    let text = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
-    let lines: Vec<&str> = text.lines().collect();
-    let replayed = |lines: &[&str]| {
-        std::fs::write(dir.join("trace.jsonl"), lines.join("\n") + "\n").expect("the rows");
-        let trace = Trace::open(&dir).expect("it reads");
-        let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
-        assert_eq!(report.divergence, None, "{report:?}");
-        (
-            report.matched(),
-            report.complete,
-            report.unanswered,
-            report.replayed,
-        )
-    };
-    let [.., answer, end] = lines[..] else {
-        panic!("a trace ends with an answer and its end: {text}");
-    };
-    assert!(answer.contains("\"result\"") && end.contains("\"end\""));
-    let whole = lines.len();
-    assert_eq!(replayed(&lines), (true, true, None, 4));
-    assert_eq!(
-        replayed(&lines[..whole - 1]),
-        (false, false, None, 4),
-        "every answer matched, and the trace has no end"
-    );
-    assert_eq!(
-        replayed(&lines[..whole - 2]),
-        (false, false, Some(4), 4),
-        "the last command is sent, its answer compared with nothing"
-    );
-    assert_eq!(
-        replayed(&[&lines[..whole - 2], &[end]].concat()),
-        (false, true, Some(4), 4),
-        "an end does not make up for an answer"
-    );
-    assert_eq!(
-        replayed(&[lines[0], end]),
-        (false, true, None, 0),
-        "nothing was replayed"
-    );
-}
-
-/// A redacted trace does not hold the app's text, so a replay cannot see it change; it says how
-/// many texts it passed over, and a trace that keeps text passes over none.
-#[test]
-fn a_replay_counts_the_texts_it_cannot_compare() {
-    let root = tempfile::tempdir().expect("a temporary directory");
-    let reads = |driver: &mut Driver| driver.main_window()?.read().map(drop);
-    let dir = trace_dir(&root, "redacted");
-    let redacted = record(&mut stepper(1), &dir, TraceOptions::new(&dir), reads);
-    // The same layout with other texts of the same size: a redacted trace holds neither.
-    let mut renamed = Driver::launch(Launch::headless(|| {
-        Column::new((
-            Text::new("Count: 7"),
-            RawButton::new(Text::new("Incremetn"))
-                .identifier("increment")
-                .on_pressed(|_| {}),
-        ))
-    }))
-    .expect("the headless app starts");
-    let report = trace::replay(&redacted, &mut renamed).expect("the replay runs");
-    assert!(report.matched(), "{report:?}");
-    let names = std::fs::read_to_string(dir.join("trace.jsonl"))
-        .expect("the rows")
-        .matches(REDACTED)
-        .count();
-    assert_eq!(report.redacted_texts, names as u64, "{report:?}");
-    assert!(names >= 2, "the count and the button's name");
-
-    let dir = trace_dir(&root, "kept");
-    let options = TraceOptions::new(&dir).keep_text(true);
-    let kept = record(&mut stepper(1), &dir, options, reads);
-    let same = trace::replay(&kept, &mut stepper(1)).expect("the replay runs");
-    assert!(same.matched(), "{same:?}");
-    assert_eq!(same.redacted_texts, 0);
-    let report = trace::replay(&kept, &mut renamed).expect("the replay runs");
-    assert!(report.divergence.is_some(), "{report:?}");
-}
-
 /// The trace in `dir` with `edit` applied to each line's JSON.
-fn rewrite(dir: &Path, mut edit: impl FnMut(&mut serde_json::Value)) {
+pub(crate) fn rewrite(dir: &Path, mut edit: impl FnMut(&mut serde_json::Value)) {
     let path = dir.join("trace.jsonl");
     let text = std::fs::read_to_string(&path).expect("the rows");
     let edited = text.lines().fold(String::new(), |mut out, line| {
@@ -1033,11 +884,10 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "token_file",
         "tree",
         // Names from a vocabulary: methods, capabilities, actions, kinds, roles, media types,
-        // the driver's own reasons and details.
+        // the reasons of a performance verdict.
         "action",
         "capability",
         "client",
-        "detail",
         "kind",
         "kind_args",
         "links",
@@ -1048,7 +898,6 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "mime",
         "native_role",
         "provenance",
-        "reason",
         "reasons",
         // The lifecycle hook, frame step or sampling stage a log entry names.
         "site",

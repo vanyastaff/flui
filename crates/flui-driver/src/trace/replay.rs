@@ -9,15 +9,23 @@ use flui_protocol::version::ProtocolVersion;
 use serde_json::Value;
 
 use super::format::{Positions, Privacy, TraceError};
-use super::handles::WireSchema;
+use super::handles::{HoldNumber, RecordedHold, WireSchema};
 use super::reader::Trace;
 use super::redact::{self, holds_redaction};
 use crate::driver::Driver;
 use crate::error::{Error, Result};
 use crate::scenario::WindowSpec;
 
-/// Fields a replay never compares: the times and frame counts of a run.
-const VOLATILE: &[&str] = &["t_ms", "frame", "frames"];
+/// Fields a replay never compares: the times and frame counts of a run, and the numbers
+/// `session.holds` lists, one of which was the recording the trace itself held.
+const VOLATILE: &[&str] = &[
+    "t_ms",
+    "frame",
+    "frames",
+    "recordings",
+    "subscriptions",
+    "app_subscriptions",
+];
 
 /// Fields a replay compares only at exact fidelity: where things were.
 const POSITIONS: &[&str] = &["rect", "surface_rect", "point", "at", "x", "y"];
@@ -35,8 +43,9 @@ pub struct ReplayReport {
     pub refused: Option<Skipped>,
     /// The first result that differed; none when every compared result matched.
     pub divergence: Option<Divergence>,
-    /// The command the trace ends before the answer of: it was sent, which may bring back what
-    /// cut the trace short, with nothing to compare its answer with.
+    /// The command the trace holds no answer to, since the app or the call broke at it: the replay
+    /// sent it, which may bring back what broke, had no answer to compare with, and stopped
+    /// there.
     pub unanswered: Option<u64>,
     /// Whether the trace ends with its `end` row: one that does not was cut short, and what the
     /// app did after its last row was never replayed.
@@ -47,8 +56,9 @@ pub struct ReplayReport {
 }
 
 impl ReplayReport {
-    /// Whether the target did what the whole trace holds: it is complete and holds a command, and
-    /// each command was sent, answered and matched. Texts the trace redacted are not compared
+    /// Whether the target answered as the whole trace did: it is complete and holds a command, and
+    /// each command was sent, answered and matched. The events, the captures and the app's own
+    /// recording a trace holds are not compared, and neither are the texts it redacted
     /// ([`Self::redacted_texts`]).
     #[must_use]
     pub fn matched(&self) -> bool {
@@ -97,7 +107,8 @@ pub struct Divergence {
 ///   names stands for the one the replay's result names in its place, and a later command's
 ///   parameters are sent with the replay's handle. Only the positions the method's own schema
 ///   types as a handle are read as handles (`handles`): a text, a locator's name or an input
-///   source's id that looks like one (`e1`) is text. Locators are sent as written, so the replay
+///   source's id that looks like one (`e1`) is text. The number of a recording or a subscription
+///   stands for the replay's the same way. Locators are sent as written, so the replay
 ///   resolves them again.
 /// - **Redacted text** is never sent: a command of a redacted trace whose parameters hold the
 ///   redaction mark ends the replay there, refused (ADR-0215 §5, ADR-0241 §4); the trace does not
@@ -107,7 +118,7 @@ pub struct Divergence {
 ///   header's fidelity is exact.
 /// - **Text** in a redacted trace is compared redacted: the replay's result is redacted the same
 ///   way first, and the report counts the texts it could not compare.
-/// - A failure compares by its wire code.
+/// - A failure compares by its wire code, or by the name of the driver's own failure.
 ///
 /// The first result that differs ends the replay with a [`Divergence`]; a command the trace holds no
 /// answer to is sent and ends it too. A command whose method is not in the protocol's table (a
@@ -193,12 +204,34 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             &mut params,
             &schema.handles(row.name, false, &command.params),
         );
-        let answered = driver.call_value(row.name, params);
+        if let Some(hold) = HoldNumber::named_by(row.name)
+            && let Some(named) = hold.read(&command.params)
+            && let Some(number) = handles.holds.get(&named)
+        {
+            params[hold.field] = Value::from(*number);
+        }
+        // What the target says is compared, and reported, as the trace would keep it.
+        let answered = match driver.call_value(row.name, params) {
+            Ok(mut actual) => {
+                if redacted {
+                    redact::output(&schema, row.name, &mut actual);
+                }
+                Ok(actual)
+            }
+            Err(error) => Err(TraceError::of(&error, !redacted)),
+        };
         report.replayed += 1;
         let Some(recorded) = step.result else {
             report.unanswered = Some(command.seq);
             break;
         };
+        let minted = HoldNumber::minted_by(row.name);
+        if let Some(hold) = minted
+            && let Some(recorded) = recorded.ok.as_ref().and_then(|ok| hold.read(ok))
+            && let Some((.., number)) = answered.as_ref().ok().and_then(|ok| hold.read(ok))
+        {
+            handles.holds.insert(recorded, number);
+        }
         let mut compare = Compare {
             positions,
             handles: &mut handles,
@@ -206,30 +239,27 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
                 .ok
                 .as_ref()
                 .map_or_default(|ok| schema.handles(row.name, true, ok)),
+            minted: minted.map(|hold| hold.field),
             redacted_texts: 0,
         };
         let divergence = match (&recorded.ok, &recorded.error, answered) {
-            (Some(expected), _, Ok(mut actual)) => {
-                if redacted {
-                    redact::output(&mut actual);
-                }
-                compare.values(expected, &actual)
-            }
+            (Some(expected), _, Ok(actual)) => compare.values(expected, &actual),
             (_, Some(expected), Err(actual)) => {
-                (expected.code != actual.code()).then(|| Mismatch {
-                    at: "/error/code".into(),
-                    expected: serde_json::to_value(expected.code).unwrap_or(Value::Null),
-                    actual: serde_json::to_value(actual.code()).unwrap_or(Value::Null),
+                let (expected, actual) = (expected.cause(), actual.cause());
+                (expected != actual).then(|| Mismatch {
+                    at: "/error".into(),
+                    expected,
+                    actual,
                 })
             }
             (Some(expected), _, Err(actual)) => Some(Mismatch {
                 at: String::new(),
                 expected: expected.clone(),
-                actual: error_value(&actual, redacted),
+                actual: serde_json::json!({ "error": actual }),
             }),
             (_, Some(expected), Ok(actual)) => Some(Mismatch {
                 at: String::new(),
-                expected: serde_json::to_value(expected).unwrap_or(Value::Null),
+                expected: serde_json::json!({ "error": expected }),
                 actual,
             }),
             (None, None, _) => None,
@@ -252,25 +282,14 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
     Ok(report)
 }
 
-/// `error` as a trace would keep it.
-fn error_value(error: &Error, redacted: bool) -> Value {
-    let kept = TraceError {
-        code: error.code(),
-        message: if redacted {
-            REDACTED.to_owned()
-        } else {
-            error.to_string()
-        },
-    };
-    serde_json::json!({ "error": kept })
-}
-
 /// A recorded handle and the replay's in its place, each way, so two recorded handles never
 /// stand for one of the replay's.
 #[derive(Debug, Default)]
 struct Handles {
     recorded_to_actual: BTreeMap<String, String>,
     actual_to_recorded: BTreeMap<String, String>,
+    /// The replay's number of each recording and subscription the trace names.
+    holds: BTreeMap<RecordedHold, u64>,
 }
 
 impl Handles {
@@ -341,6 +360,8 @@ struct Compare<'a> {
     handles: &'a mut Handles,
     /// Where the recorded result holds handles, as JSON pointers.
     handle_positions: BTreeSet<String>,
+    /// The field of the result that holds the number of what the call left held, paired already.
+    minted: Option<&'static str>,
     /// The strings that are the redaction mark on both sides.
     redacted_texts: u64,
 }
@@ -363,7 +384,9 @@ impl Compare<'_> {
                 let keys: std::collections::BTreeSet<&String> =
                     left.keys().chain(right.keys()).collect();
                 for key in keys {
-                    if VOLATILE.contains(&key.as_str())
+                    let paired = at.is_empty() && self.minted == Some(key.as_str());
+                    if paired
+                        || VOLATILE.contains(&key.as_str())
                         || (!self.positions && POSITIONS.contains(&key.as_str()))
                     {
                         continue;

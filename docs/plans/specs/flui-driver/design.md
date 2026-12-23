@@ -409,7 +409,7 @@ virtual time has no latency.
 `recording.start{layers}` installs the ADR-0215 recording tap (input layer) and, where the build
 carries `flui-native`'s `native-capture`, the native capture hook (native layer). Rows stream to
 the driver as `recording.row` events. `recording.stop` ends the recording with its `End` row. Privacy
-follows ADR-0215 §5: text is redacted unless `keep_text` is set.
+follows ADR-0215 §5: text, and the keys that spell it, are redacted unless `keep_text` is set.
 
 ### Transports and launch contract
 
@@ -701,13 +701,17 @@ with `end`, and a crash leaves an incomplete trace that readers report as such (
 Modes: `off`, `on`, `retain_on_failure` (written in place, removed when the report passes; a
 `cannot_verify` run keeps it).
 
-- `trace.replay(trace, target)` re-issues the commands and compares each result with the recorded
-  one modulo volatile fields: handles renumbered by first appearance, times, frame ids. Evidence is
-  compared through `pixels` with the trace's recorded tolerances. It answers a divergence report
-  (first divergent seq, expected against actual).
-- `trace.codegen(trace)` emits a Rust test using the API above: locators become `Locator`
-  builders, waits become `expect`/`wait`, and captures become `expect_baseline` with the trace's
-  evidence as the new baseline.
+Text is redacted unless `keep_text` is set, and the captures that show it are left out and counted
+(`withheld`) unless `keep_captures` keeps them alone (ADR-0241 §4).
+
+- `trace::replay(trace, target)` re-issues the commands and compares each result with the recorded
+  one modulo volatile fields: times and frame ids. The names a run mints (handles, the numbers of
+  recordings and subscriptions) are paired by first appearance. It answers a divergence report
+  (first divergent seq, expected against actual); captures and events are not compared
+  (ADR-0241 §6).
+- `trace::codegen(trace)` emits a Rust test using the API above: locators become `Locator`
+  builders, checks become assertions, and what cannot be written, a capture among it, is a marked
+  comment (ADR-0241 §7).
 
 ### Accessibility audit
 

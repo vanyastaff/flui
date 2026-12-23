@@ -580,7 +580,7 @@ impl Driver {
                 Ok(output) => Ok(serde_json::to_value(output).unwrap_or(Value::Null)),
                 Err(error) => Err(error),
             };
-            trace.result(seq, outcome, now);
+            trace.result(seq, method, outcome, now);
         }
         result
     }

@@ -270,7 +270,7 @@ fn a_recording_the_app_refuses_says_why_and_leaves_an_earlier_one_as_it_was() {
     for args in [
         &["out.jsonl", "--native", "native"][..],
         // Nothing is there yet, and nothing is made.
-        &["new.jsonl"],
+        &["new.jsonl", "--native", "fresh"],
     ] {
         let child = flui_record(tmp.path(), args);
         let mut peer = Peer::accept(&listener);
@@ -291,7 +291,36 @@ fn a_recording_the_app_refuses_says_why_and_leaves_an_earlier_one_as_it_was() {
             "{name}"
         );
     }
-    assert!(!tmp.path().join("new.jsonl").exists());
+    for name in ["new.jsonl", "fresh"] {
+        assert!(!tmp.path().join(name).exists(), "{name}");
+    }
+}
+
+/// An output that cannot be made is found when the app has started the recording: nothing of it was
+/// kept, so the native recording beside it is left as it was.
+#[test]
+fn a_recording_with_nowhere_to_go_leaves_the_native_one_as_it_was() {
+    let tmp = TempDir::new().unwrap();
+    std::fs::create_dir(tmp.path().join("native")).unwrap();
+    let index = tmp.path().join("native/index.json");
+    std::fs::write(&index, "an earlier recording").unwrap();
+    let listener = UnixListener::bind(tmp.path().join("agent.sock")).unwrap();
+    let child = flui_record(tmp.path(), &["missing/out.jsonl", "--native", "native"]);
+    let mut peer = Peer::accept(&listener);
+    started(&mut peer);
+
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    let said = stderr(&output);
+    assert!(
+        said.contains("could not write the recording to missing/out.jsonl"),
+        "{said}"
+    );
+    assert!(!said.contains("native"), "{said}");
+    assert_eq!(
+        std::fs::read_to_string(&index).unwrap(),
+        "an earlier recording"
+    );
 }
 
 /// The `recording.native_line` event carrying `line` of native `stream` of recording `recording`.
