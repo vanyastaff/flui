@@ -1,0 +1,452 @@
+//! The room in the swap chains of the owner's windows, and the paints the loop
+//! holds back until a chain has some (ADR-0495).
+//!
+//! A DXGI swap chain says with its frame-latency waitable object that it takes
+//! another present. [`SwapChainRoom`] counts what was taken of it against the
+//! presents made. The main loop waits for the signals of the windows whose
+//! paint has no room beside its messages and its deadlines, so no window's
+//! frame waits on the owner thread while the loop could take input or draw
+//! another window.
+//!
+//! What a window still has to paint is the system's to keep, as its invalid
+//! region, so that every loop on the thread finds it: a move or a resize, a
+//! menu, a drag, a message box of the application's. The main loop hides one
+//! from the system ([`HeldPaints::hold`]) for as long as it asks for its next
+//! message, to be handed what is behind it, and for as long as it waits, and
+//! gives it back before any other code runs. In another loop the window's
+//! procedure waits for the room itself ([`SwapChainRoom::wait`]).
+
+use std::cell::RefCell;
+use std::os::windows::io::{AsRawHandle as _, OwnedHandle};
+use std::sync::Arc;
+use std::time::Duration;
+
+use flui_foundation::sync::CrossThreadMutex;
+use flui_platform::{NewSwapChain, RoomSignal};
+use smallvec::SmallVec;
+use web_time::Instant;
+use windows::Win32::Foundation::{CompareObjectHandles, HANDLE, HWND, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Graphics::Gdi::{GetUpdateRect, InvalidateRect, ValidateRect};
+use windows::Win32::System::Threading::WaitForSingleObject;
+
+use super::deadline_wait::{serve_sent_messages, wait_until_sent_message};
+use crate::owner::frame_hold::CountedRoom;
+
+/// The room in the swap chain of one window: told of the chain and its presents
+/// by the thread that presents, read by the window's.
+#[derive(Debug, Default)]
+pub(crate) struct SwapChainRoom(CrossThreadMutex<Kept>);
+
+#[derive(Debug, Default)]
+struct Kept {
+    /// The chain's signal; `None` while there is no chain, or one that gives
+    /// none, whose room nobody waits for.
+    signal: Option<Arc<OwnedHandle>>,
+    /// How many presents the chain holds.
+    latency: u32,
+    count: CountedRoom,
+}
+
+/// The handle of `signal`, to wait on while `signal` is kept.
+fn handle(signal: &OwnedHandle) -> HANDLE {
+    HANDLE(signal.as_raw_handle())
+}
+
+/// Take the room of one present from `signal`, without a wait: whether it had
+/// some.
+fn takes_room(signal: &OwnedHandle) -> windows::core::Result<bool> {
+    // SAFETY: `signal` keeps the handle open for the call.
+    match unsafe { WaitForSingleObject(handle(signal), 0) } {
+        WAIT_OBJECT_0 => Ok(true),
+        WAIT_TIMEOUT => Ok(false),
+        _ => Err(windows::core::Error::from_thread()),
+    }
+}
+
+impl SwapChainRoom {
+    /// The window's presenter has another swap chain, or none. A chain it only
+    /// resized keeps its signal, and what was taken of it: the count starts over
+    /// for another chain alone.
+    pub(crate) fn chain(&self, chain: Option<NewSwapChain>) {
+        let latency = chain.as_ref().map_or(0, |chain| chain.latency.frames());
+        let signal = chain
+            .and_then(|chain| chain.room)
+            .map(RoomSignal::into_waitable);
+        let mut kept = self.0.lock();
+        if let (Some(new), Some(old)) = (&signal, &kept.signal) {
+            // SAFETY: compares the objects behind two handles, both open for
+            // the call.
+            if unsafe { CompareObjectHandles(handle(new), handle(old)) }.as_bool() {
+                let before = std::mem::replace(&mut kept.latency, latency);
+                // A deeper chain gives its new room by the signal; what a
+                // shallower one gave before it does not take back.
+                kept.count.holds_fewer(before.saturating_sub(latency));
+                return;
+            }
+        }
+        *kept = Kept {
+            signal: signal.map(Arc::new),
+            latency,
+            count: CountedRoom::default(),
+        };
+    }
+
+    /// The presenter makes a present.
+    pub(crate) fn presents(&self) {
+        let mut kept = self.0.lock();
+        let Kept { signal, count, .. } = &mut *kept;
+        // A signal the system refuses is given up by the next frame's look at it.
+        count.presents(|| {
+            signal
+                .as_deref()
+                .is_some_and(|signal| takes_room(signal).unwrap_or(false))
+        });
+    }
+
+    /// Whether the chain takes the present of a frame started now.
+    pub(crate) fn has_room(&self) -> bool {
+        let mut kept = self.0.lock();
+        let Kept { signal, count, .. } = &mut *kept;
+        let Some(waited) = signal else {
+            return true;
+        };
+        let mut refused = None;
+        let room = count.has_room(|| {
+            takes_room(waited).unwrap_or_else(|error| {
+                refused = Some(error);
+                false
+            })
+        });
+        let Some(error) = refused else {
+            return room;
+        };
+        *signal = None;
+        // A subscriber is told with nothing held.
+        drop(kept);
+        tracing::warn!(%error, "a window starts its frames without waiting for its swap chain");
+        true
+    }
+
+    /// Wait at most `timeout` for the chain's room, handling the messages other
+    /// threads send to this thread's windows meanwhile, which ends the wait too:
+    /// the caller asks [`Self::has_room`] again.
+    pub(crate) fn wait(&self, timeout: Duration) {
+        let Some(signal) = self.signal() else {
+            return;
+        };
+        if wait_until_sent_message(handle(&signal), timeout) {
+            // Kept before a message is handled, whose code may start a frame.
+            self.took(&signal);
+        }
+        serve_sent_messages();
+    }
+
+    /// A frame starts though the chain has no room for its present.
+    pub(crate) fn overrun(&self) {
+        self.0.lock().count.overrun();
+    }
+
+    fn signal(&self) -> Option<Arc<OwnedHandle>> {
+        self.0.lock().signal.clone()
+    }
+
+    /// A wait on `signal` took room for one present, unless another chain
+    /// replaced the one it is of.
+    fn took(&self, signal: &Arc<OwnedHandle>) {
+        let mut kept = self.0.lock();
+        if kept
+            .signal
+            .as_ref()
+            .is_some_and(|kept| Arc::ptr_eq(kept, signal))
+        {
+            kept.count.took();
+        }
+    }
+}
+
+/// A window's paint that waits for room in its swap chain.
+#[derive(Debug, Clone)]
+pub(crate) struct HeldPaint {
+    window: HWND,
+    /// When it goes ahead without room.
+    until: Instant,
+    room: Arc<SwapChainRoom>,
+    signal: Arc<OwnedHandle>,
+}
+
+impl HeldPaint {
+    /// The paint of `window`, which waits until `until` or until `room` has
+    /// some. `None` where the chain gives no signal: nothing would end the wait.
+    pub(crate) fn new(window: HWND, until: Instant, room: &Arc<SwapChainRoom>) -> Option<Self> {
+        Some(Self {
+            window,
+            until,
+            signal: room.signal()?,
+            room: Arc::clone(room),
+        })
+    }
+
+    /// The window it is of.
+    pub(crate) fn window(&self) -> HWND {
+        self.window
+    }
+
+    /// When it goes ahead without room.
+    pub(crate) fn until(&self) -> Instant {
+        self.until
+    }
+
+    /// What tells that its chain has room, open while `self` is held.
+    pub(crate) fn signal(&self) -> HANDLE {
+        handle(&self.signal)
+    }
+
+    /// The loop's wait ended with [`Self::signal`], which took the room.
+    pub(crate) fn took(&self) {
+        self.room.took(&self.signal);
+    }
+}
+
+/// Paints without room, one per window.
+pub(crate) type HeldPaintList = SmallVec<[HeldPaint; 4]>;
+
+/// The paints the main loop of a thread hides from the system just now, one per
+/// window. A window procedure gives them back before it runs the application's
+/// code ([`release_held_paints`]), so none is hidden from a loop that code
+/// starts.
+#[derive(Debug, Default)]
+pub(crate) struct HeldPaints(RefCell<HeldPaintList>);
+
+impl HeldPaints {
+    /// Hide `paint`: the system asks its window for none until
+    /// [`Self::release`]. `false`, with nothing hidden, when the system refuses.
+    pub(crate) fn hold(&self, paint: HeldPaint) -> bool {
+        // SAFETY: a call on a window of this thread, with no pointer.
+        if !unsafe { ValidateRect(Some(paint.window), None) }.as_bool() {
+            return false;
+        }
+        let mut held = self.0.borrow_mut();
+        held.retain(|earlier| earlier.window != paint.window);
+        held.push(paint);
+        true
+    }
+
+    /// Hide those of `paints` whose windows still have something to paint.
+    pub(crate) fn hold_again(&self, paints: HeldPaintList) {
+        for paint in paints {
+            // SAFETY: a query of a window of this thread that writes nothing; a
+            // window closed meanwhile has nothing to paint.
+            if unsafe { GetUpdateRect(paint.window, None, false) }.as_bool() {
+                let _hidden = self.hold(paint);
+            }
+        }
+    }
+
+    /// Give every hidden paint back to the system, which asks for it again:
+    /// which they were.
+    pub(crate) fn release(&self) -> HeldPaintList {
+        let held = self.0.take();
+        for paint in &held {
+            // SAFETY: as in `hold`; a window closed meanwhile fails the call.
+            let _ = unsafe { InvalidateRect(Some(paint.window), None, false) };
+        }
+        held
+    }
+
+    /// The paints hidden now, for the loop to wait on.
+    pub(crate) fn held(&self) -> HeldPaintList {
+        self.0.borrow().clone()
+    }
+}
+
+/// Give the system back the paints the main loop of this thread hides from it.
+/// The procedures of the owner's own windows call this before they run a
+/// subscriber or a hook, and FLUI's window class does the same for each message:
+/// one is sent while the loop looks for its next message, and what it runs may
+/// be a loop, which paints what the system asks of it.
+pub(super) fn release_held_paints() {
+    super::thread_held_paints().release();
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    //! A semaphore in place of a swap chain's waitable object, which is one, and
+    //! a look at what the main loop hides.
+
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+
+    use flui_foundation::FrameLatency;
+    use flui_platform::{NewSwapChain, RoomSignal};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Threading::{CreateSemaphoreW, ReleaseSemaphore};
+    use windows::core::PCWSTR;
+
+    /// Whether the main loop of this thread hides a paint from the system now.
+    pub(crate) fn hides_a_paint() -> bool {
+        !super::super::thread_held_paints().held().is_empty()
+    }
+
+    /// A swap chain that holds as many presents as its latency and lets go of one
+    /// when the test says so.
+    pub(crate) struct StandInChain(OwnedHandle);
+
+    impl StandInChain {
+        pub(crate) fn new(latency: FrameLatency) -> Self {
+            let room = i32::try_from(latency.frames()).expect("a few presents");
+            // SAFETY: an unnamed semaphore, made without pointers.
+            let semaphore =
+                unsafe { CreateSemaphoreW(None, room, 16, PCWSTR::null()) }.expect("a semaphore");
+            // SAFETY: the call above handed over this unique handle.
+            Self(unsafe { OwnedHandle::from_raw_handle(semaphore.0) })
+        }
+
+        /// What its window is told as it is configured to hold `latency` presents:
+        /// its signal is, as DXGI's, another handle of the one object.
+        pub(crate) fn told(&self, latency: FrameLatency) -> NewSwapChain {
+            let signal = self.0.try_clone().expect("another handle");
+            NewSwapChain::new(latency).room(RoomSignal::from_waitable(signal))
+        }
+
+        /// One present leaves the chain.
+        pub(crate) fn shows_one(&self) {
+            // SAFETY: the semaphore is open for the call.
+            unsafe { ReleaseSemaphore(HANDLE(self.0.as_raw_handle()), 1, None) }
+                .expect("the present leaves");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::FrameLatency::{Balanced, Low};
+
+    use super::testing::StandInChain;
+    use super::*;
+
+    /// A chain takes its presents and no more, and one again for each that
+    /// leaves; a resize hands out another handle of the same signal and changes
+    /// nothing, while another chain starts over. Red-check: start over at each
+    /// handle, and the frame that resized its window forgets the room it took,
+    /// so the next one waits its grace out.
+    #[test]
+    fn a_resized_chain_keeps_what_was_taken_of_it() {
+        let room = SwapChainRoom::default();
+        assert!(room.has_room(), "no chain holds nothing back");
+
+        let chain = StandInChain::new(Low);
+        room.chain(Some(chain.told(Low)));
+        // Its first present, of a frame that started before the chain.
+        room.presents();
+        assert!(!room.has_room());
+        chain.shows_one();
+        assert!(room.has_room());
+        room.chain(Some(chain.told(Low)));
+        room.presents();
+        assert!(!room.has_room(), "the resized chain is full");
+        chain.shows_one();
+        assert!(room.has_room(), "one present left it");
+
+        room.chain(Some(StandInChain::new(Balanced).told(Balanced)));
+        room.presents();
+        assert!(room.has_room(), "another chain holds two");
+        room.presents();
+        assert!(!room.has_room());
+        room.chain(Some(NewSwapChain::new(Low)));
+        assert!(room.has_room(), "a chain without a signal");
+    }
+
+    /// DXGI adds to the signal what a chain holds more than before, and takes
+    /// nothing from it when the chain holds less (read off a real one): the
+    /// window takes that itself, once, so a chain set from two presents to one
+    /// has one in it at a time. One that went and came back is another chain.
+    /// Red-check: keep the count as it was, and the second frame starts with the
+    /// first still in the chain.
+    #[test]
+    fn a_chain_set_to_hold_fewer_presents_gives_no_more_room_than_that() {
+        let room = SwapChainRoom::default();
+        let chain = StandInChain::new(Balanced);
+        room.chain(Some(chain.told(Balanced)));
+        room.chain(Some(chain.told(Low)));
+        room.chain(Some(chain.told(Low)));
+        for _frame in 0..3 {
+            assert!(room.has_room());
+            room.presents();
+            assert!(!room.has_room(), "one is in it");
+            chain.shows_one();
+        }
+
+        room.chain(None);
+        assert!(room.has_room(), "no chain holds nothing back");
+        let next = StandInChain::new(Low);
+        room.chain(Some(next.told(Low)));
+        assert!(room.has_room());
+    }
+
+    /// A covered window's frames start without waiting for room, for as long as
+    /// it is covered. Each present takes its room of the signal all the same, or
+    /// the signal would reach the most it counts, sixteen here, and lose what
+    /// comes after.
+    /// Red-check: count the present alone, and the seventeenth has no room to
+    /// give back.
+    #[test]
+    fn a_present_nobody_waited_for_takes_its_room() {
+        let room = SwapChainRoom::default();
+        let chain = StandInChain::new(Balanced);
+        room.chain(Some(chain.told(Balanced)));
+        for _frame in 0..40 {
+            room.presents();
+            chain.shows_one();
+        }
+        assert!(room.has_room());
+        room.presents();
+        assert!(room.has_room(), "one of two is in it");
+        room.presents();
+        assert!(!room.has_room(), "both are");
+    }
+
+    /// The wait in a window's procedure ends with the chain's room, which is
+    /// then the frame's, or at its timeout.
+    #[test]
+    fn a_wait_takes_the_room_it_ends_with() {
+        let room = SwapChainRoom::default();
+        let chain = StandInChain::new(Low);
+        room.chain(Some(chain.told(Low)));
+        room.presents();
+        assert!(!room.has_room());
+
+        let started = Instant::now();
+        room.wait(Duration::from_millis(30));
+        assert!(
+            started.elapsed() >= Duration::from_millis(29),
+            "no room yet"
+        );
+        assert!(!room.has_room());
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(30));
+                chain.shows_one();
+            });
+            let started = Instant::now();
+            room.wait(Duration::from_secs(20));
+            assert!(started.elapsed() < Duration::from_secs(10));
+        });
+        assert!(room.has_room(), "the room the wait took");
+        room.presents();
+        assert!(!room.has_room(), "taken once");
+    }
+
+    /// The room a wait took of a chain replaced meanwhile is not the new
+    /// chain's.
+    #[test]
+    fn a_replaced_chains_room_is_not_the_next_ones() {
+        let room = Arc::new(SwapChainRoom::default());
+        let [first, second] = [Low, Low].map(StandInChain::new);
+        room.chain(Some(first.told(Low)));
+        let held = HeldPaint::new(HWND::default(), Instant::now(), &room).expect("a signal");
+        room.chain(Some(second.told(Low)));
+        room.presents();
+        held.took();
+        assert!(!room.has_room());
+    }
+}
