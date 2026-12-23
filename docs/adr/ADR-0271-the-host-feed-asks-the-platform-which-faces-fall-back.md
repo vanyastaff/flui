@@ -2,6 +2,8 @@
 
 - **Status:** Implemented (2026-10-30)
 - **Date:** 2026-10-30
+- **Revised:** 2026-12-23 (§1: a script is asked about with its letters where its Unicode block begins with something
+  else; §3: fontconfig ranks for a script the faces that draw it, not all of the host's)
 - **Supersedes:** [ADR-0092](ADR-0092-per-realm-text-over-parley.md) §7 only for its clause that
   FLUI's tables are the whole fallback order: the platform's answer now comes first, and the
   tables follow it.
@@ -95,8 +97,10 @@ pub enum FaceRef {
 ```
 
 `SystemFallback::none(locale)` means the host gave no answer. `SystemFallback::queries()` lists
-every script a list is kept for, with the sample text to ask the platform about; that is fontique's
-`SCRIPT_SAMPLES`. `SystemFallback::EMOJI_SAMPLE` is the emoji to ask about.
+every script a list is kept for, with the sample text to ask the platform about: fontique's
+`SCRIPT_SAMPLES`, which are the first characters of each block, or, for the scripts of its table `LETTERS`, the basic
+letters of the script's main languages. Those are scripts whose block begins with signs, archaic letters or ones
+Unicode added late, which many of their faces lack. `SystemFallback::EMOJI_SAMPLE` is the emoji to ask about.
 `HostFonts::scan_with(ask)` calls `ask` once with the host's locale. `HostFonts::scan()` is
 `scan_with(SystemFallback::none)`.
 
@@ -135,7 +139,7 @@ emoji faces:
 |--------|------------|--------|-------|
 | Windows | `IDWriteFontFallback::MapCharacters` over the sample, with the locale; one face per script | none | `MapCharacters("😀")` |
 | macOS, iOS | `CTFontCreateForStringWithLanguage`, looked up at run time since macOS 10.13 and 10.14 lack it, else `CTFontCreateForString`; the face's file, or its family where the file is a collection, whose index CoreText does not give | `CTFontCopyDefaultCascadeListForLanguages` for the locale | the same call with `😀` |
-| Linux, BSD | `FcFontSort` with the script's charset and the locale's langset; files whose charset covers the sample, in fontconfig's order | none | `FcFontSort` with `color=true` and the emoji charset |
+| Linux, BSD | `FcFontSetSort` with the script's charset and the locale's langset, over the files the host's font scan reads whose charset covers the sample; the first four families in fontconfig's order | none | the same with `color=true` and the emoji charset |
 | Android, API 23 to 28 | `fonts.xml` fallback families whose `lang` names the script or implies it (`ja`, `ko`, `zh`), as files, in file order; among the Han families the locale's own first | untagged fallback families | the `und-Zsye` family |
 | Android, `Since<Api29>` | `AFontMatcher_match` over the sample, with the locale | none | `AFontMatcher_match("😀")` |
 | wasm32, other | `SystemFallback::none(locale)` | | |
@@ -208,7 +212,10 @@ fallback order is FLUI's tables alone, as today. A test that needs a host answer
   among them) apply.
 - Good, because `flui-painting` keeps no host edge and the frame path makes no platform call.
 - Bad, because the feed does about 170 platform queries. DirectWrite and CoreText take
-  microseconds each; `FcFontSort` takes up to a few milliseconds each. That cost lands on the
+  microseconds each; fontconfig takes a quarter of a millisecond, most of it to apply the
+  configuration's rules, which may ask for a script's characters and so run for each script. With 228
+  faces of which some draw nearly every script, a locale takes 40 to 60 ms. fontconfig adds the languages
+  of the process (`LANG`, `FC_LANG`) to the locale's own, as it does for every program. That cost lands on the
   feed thread, which the first frame does not wait for.
 - Bad, because four platform implementations need device runs: Windows, macOS, iOS and Android
   are type-checked on CI, and only Linux runs there.
@@ -239,7 +246,12 @@ fallback order is FLUI's tables alone, as today. A test that needs a host answer
   drives the API 29 path against callable stand-ins for the seven NDK functions: the locale, one
   query per script and one for an emoji, the file and collection index, and every font released.
 - `fontconfig_answers_latin` (flui-native, Linux CI) gives a non-empty Latin list of existing files
-  on the CI image. Where fontconfig is absent, it gets no answer.
+  on the CI image. Where fontconfig is absent, it gets no answer. `a_scripts_list_follows_the_users_rules`
+  runs under a configuration of its own: a rule for a script's characters and one for the locale's
+  language each change the order, and a file the scan passes over is in no list.
+  `a_script_gets_the_first_families_ranked` covers the four families.
+- `a_script_is_asked_about_with_its_letters` (flui-painting) holds the letters: each script of `LETTERS`
+  is asked about without a character its block begins with and its faces lack.
 - A device run on Windows, macOS, iOS and Android renders Arabic, Devanagari, Han in ja-JP and
   zh-CN, and emoji with no missing-glyph box (`docs/platform-parity.md`, [Locale edge](../gaps.md#locale-edge-layout-direction-per-app-language-system-fonts-and-fallback)).
 
@@ -283,7 +295,7 @@ fallback order is FLUI's tables alone, as today. A test that needs a host answer
   <https://learn.microsoft.com/windows/win32/api/dwrite_2/nf-dwrite_2-idwritefontfallback-mapcharacters>.
 - CoreText `CTFontCopyDefaultCascadeListForLanguages`:
   <https://developer.apple.com/documentation/coretext/1509992-ctfontcopydefaultcascadelistforla>.
-- fontconfig `FcFontSort`: <https://www.freedesktop.org/software/fontconfig/fontconfig-devel/fcfontsort.html>.
+- fontconfig `FcFontSetSort`: <https://www.freedesktop.org/software/fontconfig/fontconfig-devel/fcfontsetsort.html>.
 - Android NDK `AFontMatcher_match` (API 29):
   <https://developer.android.com/ndk/reference/group/font#afontmatcher_match>.
 - Revisit if Parley gains a per-character fallback hook that runs off the frame path.
