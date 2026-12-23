@@ -22,7 +22,7 @@ use crate::text_boundaries::is_line_break;
 use crate::typography::{FontStyle, OpenTypeTag, TextAlign, TextOverflow, TextStyle};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Rect;
-use parley::fontique::Collection;
+use parley::fontique::{Collection, FamilyId};
 use parley::layout::PositionedLayoutItem;
 use parley::setting::{FontFeature, FontVariation, Tag};
 use parley::style::{
@@ -32,7 +32,7 @@ use parley::style::{
 use parley::{Alignment, AlignmentOptions, BaseDirection, Layout, Run};
 use smallvec::SmallVec;
 
-use crate::text_layout::font_resolve::{Family, resolve_family_name};
+use crate::text_layout::font_resolve::{Family, resolve_families};
 use crate::text_layout::{TextContext, TextLayoutError, TextLayoutResult, paint_color};
 
 mod cutting;
@@ -538,6 +538,26 @@ impl ParagraphLayout {
     /// painted as the root is, whose style no span of the text need have.
     fn ellipsis_span(&self) -> usize {
         self.shaping.spans.len()
+    }
+
+    /// How much lower than the line's baseline the first glyph has it in a line of its own face,
+    /// in pixels: nothing where the first family of the text draws it.
+    ///
+    /// A line is the first family's, with its ascent and its descent centred in the line's height,
+    /// whichever face a character comes from (ADR-0505).
+    pub(crate) fn first_glyph_drop(&self) -> f32 {
+        // The shaping's own lines: which face draws a glyph is the same at every width.
+        let layout = &self.shaping.layout;
+        // A line has its runs as they are seen; the first of the text may be another.
+        let first = layout
+            .lines()
+            .find_map(|line| line.runs().min_by_key(|run| run.text_range().start));
+        first
+            .zip(layout.root_span_metrics())
+            .map_or(0.0, |(run, line)| {
+                let face = run.font_metrics();
+                ((face.ascent - face.descent) - (line.ascent - line.descent)) / 2.0
+            })
     }
 
     /// The stretches of the kept lines a decoration is drawn along
@@ -1497,7 +1517,7 @@ impl TextContext {
         let breaks = one_break_per_crlf(&text);
 
         // Families are resolved against the collection before the builder
-        // borrows it (`resolve_family_name`).
+        // borrows it (`resolve_families`).
         // The properties go into the context's scratch, so a shaping allocates
         // for them only past what an earlier one grew it to.
         let mut style_scratch = std::mem::take(&mut self.style_scratch);
@@ -1507,7 +1527,9 @@ impl TextContext {
             .into_iter()
             .chain(spans.iter().filter_map(|(_, style)| style.as_ref()))
         {
-            if let Some(name) = style.font_family.as_deref() {
+            let listed = style.font_family_fallback.iter();
+            for name in style.font_family.iter().chain(listed) {
+                let name = &**name;
                 self.fonts.report_missing_icon_face(name, || {
                     holds_exactly(&mut self.font_ctx.collection, name)
                 });
@@ -1515,7 +1537,7 @@ impl TextContext {
         }
         let collection = &mut self.font_ctx.collection;
         let default_family = family(collection, None);
-        let default_family_name = ShapedFamily::of(collection, None);
+        let default_family_name = ShapedFamily::of(collection, paragraph.default_style);
         if let Some(style) = paragraph.default_style {
             properties(
                 collection,
@@ -1855,31 +1877,75 @@ fn shaped_span(
     }
 }
 
-/// The one family a style is shaped with: FLUI's family rule
-/// (`resolve_family_name`) over the families `collection` holds, so an absent
-/// name never reaches Parley's fallback walk (flui-painting `ARCHITECTURE.md`,
-/// mapping decision 8). Nothing follows it in the list: past that family,
-/// Parley walks the collection's fallback families, which a collection fed
-/// from the host takes from FLUI's lists for it
+/// The families text styled `style`, merged over its ancestors, is shaped with, in order
+/// (`resolve_families`).
+fn families_of<'a, 'c>(
+    collection: &'c mut Collection,
+    style: Option<&'a TextStyle>,
+) -> impl Iterator<Item = Family<'a>> + use<'a, 'c> {
+    let requested = style.and_then(|style| style.font_family.as_ref());
+    let fallback = style.map(|style| style.font_family_fallback.as_slice());
+    resolve_families(requested, fallback.unwrap_or_default(), |name| {
+        holds_exactly(collection, name)
+    })
+}
+
+/// The families of [`families_of`] as Parley takes them: each cluster is set in the first that maps
+/// it, so a listed family supplies the glyphs those before it lack, and only then in one of the
+/// collection's fallback order, which a collection fed from the host takes from FLUI's lists for it
 /// (`FontCollection::with_host_fonts`).
+///
+/// A family that adds no face is left out: a name given twice, or a generic bound to families
+/// the list has.
 fn family(
     collection: &mut Collection,
     style: Option<&TextStyle>,
 ) -> StyleProperty<'static, SpanBrush> {
-    let name = match resolve_family_name(style, |name| holds_exactly(collection, name)) {
-        Family::Name(name) => FontFamilyName::Named(Cow::Owned(name.as_str().to_owned())),
-        Family::Serif => FontFamilyName::Generic(GenericFamily::Serif),
-        Family::SansSerif => FontFamilyName::Generic(GenericFamily::SansSerif),
-        Family::Cursive => FontFamilyName::Generic(GenericFamily::Cursive),
-        Family::Fantasy => FontFamilyName::Generic(GenericFamily::Fantasy),
-        Family::Monospace => FontFamilyName::Generic(GenericFamily::Monospace),
-    };
-    StyleProperty::FontFamily(FontFamily::Single(name))
+    let families: SmallVec<[Family<'_>; 4]> = families_of(collection, style).collect();
+    let mut faces: SmallVec<[FamilyId; 4]> = SmallVec::new();
+    let mut names: SmallVec<[FontFamilyName<'static>; 1]> = SmallVec::new();
+    for family in families {
+        let held = faces.len();
+        let name = match family {
+            Family::Name(name) => {
+                if let Some(id) = collection.family_id(name)
+                    && !faces.contains(&id)
+                {
+                    faces.push(id);
+                }
+                FontFamilyName::Named(Cow::Owned(name.as_str().to_owned()))
+            }
+            generic => {
+                let generic = match generic {
+                    Family::Serif => GenericFamily::Serif,
+                    Family::Cursive => GenericFamily::Cursive,
+                    Family::Fantasy => GenericFamily::Fantasy,
+                    Family::Monospace => GenericFamily::Monospace,
+                    Family::SansSerif | Family::Name(_) => GenericFamily::SansSerif,
+                };
+                for id in collection.generic_families(generic) {
+                    if !faces.contains(&id) {
+                        faces.push(id);
+                    }
+                }
+                FontFamilyName::Generic(generic)
+            }
+        };
+        if faces.len() > held || names.is_empty() {
+            names.push(name);
+        }
+    }
+    StyleProperty::FontFamily(match names.into_inner() {
+        Ok([only]) => FontFamily::Single(only),
+        Err(names) => FontFamily::List(Cow::Owned(names.into_vec())),
+    })
 }
 
 impl ShapedFamily {
+    /// The first family text styled `style` is shaped with ([`families_of`]).
     fn of(collection: &mut Collection, style: Option<&TextStyle>) -> Self {
-        let generic = match resolve_family_name(style, |name| holds_exactly(collection, name)) {
+        let first = families_of(collection, style).next();
+        let generic = match first.unwrap_or(Family::SansSerif) {
             Family::Name(name) => {
                 return Self {
                     name: Some(name.clone()),
@@ -2047,7 +2113,7 @@ fn properties(
     properties: &mut Vec<StyleProperty<'static, SpanBrush>>,
 ) {
     let adjusted = adjusted_weight(Some(style), default, adjustment);
-    if style.font_family.is_some() {
+    if style.font_family.is_some() || !style.font_family_fallback.is_empty() {
         properties.push(family(collection, Some(style)));
     }
     if let Some(weight) = adjusted {

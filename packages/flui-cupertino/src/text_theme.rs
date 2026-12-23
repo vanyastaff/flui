@@ -2,12 +2,12 @@
 //!
 //! Implementation notes: the chain's two leading entries, `"-apple-system"`
 //! and `"system-ui"`, are deliberately not mapped to a generic family.
-//! `flui_painting`'s family resolution walks the style's own family and then
-//! each `font_family_fallback` entry in order, and a generic terminates the
-//! walk, so mapping `"-apple-system"` would resolve to sans-serif on every
-//! non-Apple host and `"Segoe UI"` would never be reached. Left as ordinary
-//! names the host does not carry, they fall through and the rest of the chain
-//! does its job.
+//! `flui_painting` looks for each character in the style's own family and then
+//! in each `font_family_fallback` entry, in order, and a generic holds every
+//! letter of ordinary text, so mapping `"-apple-system"` would draw it in
+//! sans-serif on every non-Apple host and `"Segoe UI"` would never be reached.
+//! Left as ordinary names the host does not carry, they are passed over and the
+//! rest of the chain does its job.
 //!
 //! Each default role's constant cites, by line, its counterpart in
 //! `flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/text_theme.dart`.

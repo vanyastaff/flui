@@ -230,7 +230,11 @@ pub struct TextStyle {
     pub height: Option<f64>,
     /// Font family name.
     pub font_family: Option<FontFamilyName>,
-    /// Font families to fall back to.
+    /// The families a character `font_family` lacks is looked for in, in order. Each is a
+    /// family the collection holds, spelled as its font names it, or a generic such as
+    /// `sans-serif`; one it does not hold is passed over. What none of them has comes from the
+    /// platform's own fallback faces. A style that names no `font_family` is set in sans-serif
+    /// first.
     pub font_family_fallback: SharedSlice<FontFamilyName>,
     /// Font features.
     pub font_features: SharedSlice<FontFeature>,

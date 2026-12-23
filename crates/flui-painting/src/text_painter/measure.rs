@@ -245,6 +245,30 @@ impl TextPainter {
         }
     }
 
+    /// How much lower a text of one style has to stand for its first glyph to be where a line of the face
+    /// that draws it has it: nothing where the first family of the text draws it, less than
+    /// nothing where that one sits lower.
+    ///
+    /// Characters of several faces share the baseline of the first family's line, as words do. A
+    /// symbol that is shown alone, such as an icon, has no neighbour to line up with, and is
+    /// centred by its own face.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](Self::layout) has not been called.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "documented precondition: `layout()` must be called first"
+    )]
+    pub fn first_glyph_drop(&self) -> f64 {
+        let cache = self
+            .layout_cache
+            .current()
+            .expect("layout() must be called before accessing first_glyph_drop");
+        f64::from(cache.layout.first_glyph_drop())
+    }
+
     /// Whether some of the text is not shown: lines past the most it keeps, or what
     /// an ellipsis stands for ([`hidden_text`](Self::hidden_text)).
     ///

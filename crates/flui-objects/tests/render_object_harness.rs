@@ -183,6 +183,8 @@ mod flutter_corpus;
 mod frame_contracts;
 #[path = "harness/grid.rs"]
 mod grid;
+#[path = "harness/icon.rs"]
+mod icon;
 #[path = "harness/image_paint.rs"]
 mod image_paint;
 #[path = "harness/layout_geometry.rs"]
@@ -15207,6 +15209,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     flutter_corpus,
     frame_contracts,
     grid,
+    icon,
     image_paint,
     layout_geometry,
     live_paint,
@@ -17201,6 +17204,14 @@ fn family_text_and_image() {
             (
                 "icon_pending_layout_withdraws_old_glyph_geometry",
                 harness_icon_pending_layout_withdraws_old_glyph_geometry,
+            ),
+            (
+                "icon_takes_a_colour_over_the_glyph_it_has",
+                icon::harness_icon_takes_a_colour_over_the_glyph_it_has,
+            ),
+            (
+                "icon_of_a_listed_family_stands_as_one_of_its_own",
+                icon::harness_icon_of_a_listed_family_stands_as_one_of_its_own,
             ),
             (
                 "editable_lays_out_and_paints_collapsed_caret",

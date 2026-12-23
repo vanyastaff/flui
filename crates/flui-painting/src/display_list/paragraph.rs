@@ -131,7 +131,7 @@ pub(crate) struct SpanDescription {
     pub(crate) color: Option<Color>,
 }
 
-/// The family a span was shaped in, by the family rule (`resolve_family_name`). A paragraph
+/// The first of the families a span was shaped with (`resolve_families`). A paragraph
 /// records one per span every time it is shaped, so it holds the style's own shared name or
 /// a one-byte generic, and its text is made only when a snapshot prints it.
 #[derive(Clone, Debug, PartialEq, Eq)]

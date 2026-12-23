@@ -1084,7 +1084,8 @@ impl FontCollection {
             tracing::warn!(
                 family,
                 feature,
-                "no face for the icon family {family:?} in this font collection: its icons draw as .notdef; \
+                "no face for the icon family {family:?} in this font collection: an icon no other family \
+                 of its style has draws as .notdef; \
                  turn on the `{feature}` feature, or register the face with `register_font`"
             );
         }
@@ -2204,15 +2205,15 @@ mod tests {
         }
     }
 
-    /// The family rule (`resolve_family_name`) over what a collection holds,
-    /// and what it keeps out of a shaped run (ADR-0416 §7, "One family rule").
+    /// The family rule (`resolve_families`) over what a collection holds,
+    /// and what it keeps out of a shaped run (ADR-0505).
     mod family_resolution {
         use std::sync::Arc;
 
         use parley::fontique::{Blob, Collection, CollectionOptions};
 
         use super::super::super::fallback_chain::FallbackChain;
-        use super::super::super::font_resolve::{Family, resolve_family_name};
+        use super::super::super::font_resolve::{Family, resolve_families};
         use super::super::super::host::{HostData, HostFaces, HostSource};
         use super::super::{FontCollection, FontCollectionInner, Registration, TextContext};
         use super::ROBOTO;
@@ -2246,52 +2247,58 @@ mod tests {
             }
         }
 
-        /// Each style resolves to one family: a held primary; the first held
-        /// or generic entry of its chain past absent ones; the sans-serif
-        /// degrade; and a held family spelled in another case, which the
-        /// rule does not match and so degrades too. A held family that sets
-        /// no Latin (Material Icons) still stops the chain, since fallback is
-        /// per style and not per glyph; an absent primary with the same chain
-        /// reaches Roboto.
+        /// The families each style is shaped with, in order: those of its own name and its chain
+        /// that are held or generic. A held family that sets no Latin (Material Icons) keeps its
+        /// chain behind it, and so does a generic; absent names, and a held family spelled in
+        /// another case, are left out. A style of which nothing is held has the sans-serif
+        /// generic, and one that names no family has it ahead of its chain.
         fn a_style_resolves_by_the_family_rule() {
             let mut collection = holding(&[ROBOTO, MATERIAL_ICONS]);
             let (roboto, icons) = (
                 FontFamilyName::from("Roboto"),
                 FontFamilyName::from("Material Icons"),
             );
-            let rows = [
-                (TextStyle::default(), Family::SansSerif),
-                (chained("Roboto", &[]), Family::Name(&roboto)),
-                (chained("roboto", &[]), Family::SansSerif),
-                (
-                    chained("material icons", &["Material Icons"]),
-                    Family::Name(&icons),
-                ),
+            let (roboto, icons) = (Family::Name(&roboto), Family::Name(&icons));
+            let unnamed = TextStyle {
+                font_family: None,
+                ..chained("", &["Absent", "Material Icons"])
+            };
+            let rows: [(TextStyle, &[Family<'_>]); 11] = [
+                (TextStyle::default(), &[Family::SansSerif]),
+                (unnamed, &[Family::SansSerif, icons]),
+                (chained("Roboto", &[]), &[roboto]),
+                (chained("roboto", &[]), &[Family::SansSerif]),
+                (chained("material icons", &["Material Icons"]), &[icons]),
                 (
                     chained("CupertinoSystemText", &["-apple-system", "Material Icons"]),
-                    Family::Name(&icons),
+                    &[icons],
                 ),
                 (
                     chained(
                         "CupertinoSystemText",
                         &["-apple-system", "monospace", "Roboto"],
                     ),
-                    Family::Monospace,
+                    &[Family::Monospace, roboto],
                 ),
                 (
                     chained("Nothing Carries This", &["system-ui"]),
-                    Family::SansSerif,
+                    &[Family::SansSerif],
                 ),
-                (chained("Material Icons", &["Roboto"]), Family::Name(&icons)),
+                (chained("Material Icons", &["Roboto"]), &[icons, roboto]),
                 (
-                    chained("Nothing Carries This", &["Roboto"]),
-                    Family::Name(&roboto),
+                    chained("serif", &["Material Icons"]),
+                    &[Family::Serif, icons],
                 ),
+                (chained("Nothing Carries This", &["Roboto"]), &[roboto]),
             ];
-            for (style, expected) in &rows {
-                let got =
-                    resolve_family_name(Some(style), |name| holds_exactly(&mut collection, name));
-                assert_eq!(got, *expected, "{style:?}");
+            for (style, expected) in rows {
+                let got: Vec<_> = resolve_families(
+                    style.font_family.as_ref(),
+                    style.font_family_fallback.as_slice(),
+                    |name| holds_exactly(&mut collection, name),
+                )
+                .collect();
+                assert_eq!(got, expected, "{style:?}");
             }
         }
 
