@@ -80,7 +80,7 @@ impl ViewState<SignUp> for SignUpState {
 # t.expect(&find::text("An email address has an @"), exists());
 # t.expect(&find::text("Not signed up"), exists());
 # // Correcting it clears the error as the user types; submitting saves it.
-# t.type_text(&find::id("email"), "@example.com");
+# t.type_text(&find::id("email"), "ada@example.com");
 # t.expect(&find::text("An email address has an @"), gone());
 # t.tap(&find::button("Sign up"));
 # t.expect(&find::text("Signed up as ada@example.com"), exists());

@@ -36,7 +36,9 @@ applies too; [`AGENTS.md`](../../AGENTS.md) says what "Rules a reader holds" are
   (ADR-0153 item 5): each such name widens the surface that has to version with the contract.
 - **The development agent** is reached from a runtime path (the drain, a frame, an owner turn, input,
   settlement, a close, the runtime's drop) only through `ui_runtime::agent_side::AgentSide`, and only
-  `AgentWindowSource::dev_agent` names `UiRuntime::dev_agent_window`: a direct call links the agent
+  `AgentWindowSource::dev_agent` names `UiRuntime::dev_agent_window`. State an agent's read leaves
+  with a lower crate (the tree `flui-semantics` keeps) is held there behind a trait object the read
+  makes. A direct call, or a field of the concrete type a runtime path updates, links the agent
   into every release binary (ADR-0402).
 - **Tests of `flui-native`.** The tests of a feature's model and of a platform file's pure part sit
   beside them as `pub(crate)` modules, so they run on Linux; its `tests/` keeps the conformance table
