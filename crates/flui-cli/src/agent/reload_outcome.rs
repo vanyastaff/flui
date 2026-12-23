@@ -17,15 +17,14 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use flui_protocol::events::{Event, EventFilter, EventName, ReloadEvent};
-use flui_protocol::method::{EventsSubscribe, Method as _};
+use flui_driver::{Driver, Error};
+use flui_protocol::events::{Event, EventFilter, EventName, ReloadEvent, SubscribeParams};
+use flui_protocol::method::EventsSubscribe;
 use flui_protocol::reload::{
     ProcessFallback, ProcessOutcome, ReloadTier, Reloaded, RestartFailureKind,
 };
-use flui_protocol::session::ClientRole;
 
 use super::Credentials;
-use super::client::{Connection, Failure};
 
 /// How long a build handed to the running app may go without an outcome before the run restarts
 /// the process instead (ADR-0393 §5).
@@ -159,46 +158,49 @@ fn watch(credentials: &Credentials, sender: &mpsc::Sender<Message>, stop: &Atomi
         // The watch may be gone already, which leaves nobody to tell.
         let _ = sender.send(Message::Ended(why));
     };
-    let connection = match subscribe(credentials) {
-        Ok(connection) => connection,
-        Err(why) => return ended(why),
+    let (heard, outcomes) = mpsc::channel();
+    let mut app = match subscribe(credentials, heard) {
+        Ok(app) => app,
+        Err(error) => return ended(error.to_string()),
     };
     if sender.send(Message::Subscribed).is_err() {
         return;
     }
     while !stop.load(Ordering::SeqCst) {
-        match connection.next_event(Instant::now() + STOP_POLL) {
-            Ok(Some(Event::AppReloaded(event))) => {
+        match outcomes.recv_timeout(STOP_POLL) {
+            Ok(event) => {
                 if sender.send(Message::Outcome(event)).is_err() {
                     return;
                 }
             }
-            // A gap, or an event this subscription did not ask for.
-            Ok(Some(_) | None) => {}
-            Err(failure) => return ended(describe_failure(failure)),
+            Err(RecvTimeoutError::Timeout) => {}
+            // The sink went with the conversation, after the last event of it.
+            Err(RecvTimeoutError::Disconnected) => {
+                let why = app.ended();
+                return ended(why.map_or_default(|error| error.to_string()));
+            }
         }
     }
 }
 
-/// A connection to the app as an observer, so the driver's seat stays free, subscribed to its
-/// `app.reloaded` events.
-fn subscribe(credentials: &Credentials) -> Result<Connection, String> {
-    let mut connection = Connection::connect(credentials, ClientRole::Observer, CONNECT_WAIT)?;
-    let params = serde_json::json!({ "events": [EventFilter::new(EventName::AppReloaded)] });
-    connection
-        .request(EventsSubscribe::NAME, params, Duration::ZERO)
-        .map_err(|failure| match failure {
-            Failure::Wire(error) => format!("the app refused the subscription: {error}"),
-            failure => describe_failure(failure),
-        })?;
-    Ok(connection)
-}
-
-fn describe_failure(failure: Failure) -> String {
-    match failure {
-        Failure::Wire(error) => error.to_string(),
-        Failure::Transport(why) | Failure::Unsent(why) => why,
-    }
+/// The app, watched as an observer, so the driver's seat stays free, and subscribed to its
+/// `app.reloaded` events, each of which goes to `heard`.
+fn subscribe(credentials: &Credentials, heard: mpsc::Sender<ReloadEvent>) -> Result<Driver, Error> {
+    let mut app = Driver::observe_events(
+        &credentials.endpoint.clone().into(),
+        &credentials.token,
+        CONNECT_WAIT,
+        move |event| {
+            if let Event::AppReloaded(event) = event {
+                // The watch may be gone already, which leaves nobody to tell.
+                let _ = heard.send(event);
+            }
+        },
+    )?;
+    app.call::<EventsSubscribe>(SubscribeParams::new(vec![EventFilter::new(
+        EventName::AppReloaded,
+    )]))?;
+    Ok(app)
 }
 
 /// The first event `next` yields for `revision` or a later one; `None` once `next` yields none.

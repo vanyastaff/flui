@@ -60,7 +60,7 @@ mod window;
 
 pub use connection::call_repeats;
 #[cfg(any(unix, windows))]
-pub use connection::socket::Endpoint;
+pub use connection::socket::{Endpoint, local_name};
 pub use driver::Driver;
 pub use error::{Awaited, Error, Result};
 pub use expect::{Expect, SoftExpect, expect, expect_soft};

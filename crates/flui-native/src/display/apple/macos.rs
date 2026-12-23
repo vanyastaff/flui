@@ -58,6 +58,7 @@ use crate::display::source::DisplaySource;
 use crate::error::PlatformError;
 use crate::owner::apple::macos::bounds_of;
 use crate::owner::apple::macos::observation::Observation;
+use crate::owner::panic_boundary::AfterPanic;
 use crate::owner::signal::OwnerSignal;
 use crate::owner::watch::Watch;
 use crate::version::gate::{
@@ -389,6 +390,7 @@ impl DisplayObservers {
             Some(Ok(name)) => Some(Observation::new(
                 center.clone(),
                 name,
+                AfterPanic::Answer(|()| ()),
                 mark_stale_and_wake(),
             )),
             Some(Err(error)) => {
@@ -405,7 +407,12 @@ impl DisplayObservers {
         };
         Self {
             _power_state: power_state,
-            _screen_parameters: Observation::new(center, screen_parameters, mark_stale_and_wake()),
+            _screen_parameters: Observation::new(
+                center,
+                screen_parameters,
+                AfterPanic::Answer(|()| ()),
+                mark_stale_and_wake(),
+            ),
         }
     }
 }
