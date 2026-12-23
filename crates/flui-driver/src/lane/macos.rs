@@ -8,7 +8,7 @@
 //!   host reads a pen's tablet events as the mouse, so neither is sent. Positions are global
 //!   display points; the lane posts inside the device pixel the driver aimed at and inside the
 //!   window, on every display ([`screen`]). An input-method composition goes through the app's own
-//!   input path (`input.inject`). A pause is waited out whole, watching the guard as it waits.
+//!   input path (`input.inject`).
 //! - **One path for keys.** A key event and typed text alike become keystrokes planned against
 //!   what the lane holds ([`held`]): the system-shortcut rule reads those strokes before a
 //!   sequence, and the lane posts them, reading the desktop again before each one. Every event
@@ -120,7 +120,6 @@ mod lane {
     use crate::coordinates::{DevicePoint, WindowGeometry};
     use crate::error::{Error, Result};
     use crate::lane::aim;
-    use crate::lane::pacing::slices;
     use crate::lane::{
         AccessibilityApi, ActingInput, ActivityGuard, Delivered, Lane, LaneCapabilities,
         PositionFidelity, uninterrupted,
@@ -457,16 +456,6 @@ mod lane {
                 .deliver(&events, delivered, |event| quartz::mouse(pid, event, flags))
         }
 
-        /// Wait out `pause` whole, looking at the guard between slices: the person's input ends
-        /// the run before the next event, never a pause cut short.
-        fn pause(&mut self, pause: Duration) -> Result<()> {
-            for slice in slices(pause) {
-                uninterrupted(safety::LANE, &mut self.guard)?;
-                std::thread::sleep(slice);
-            }
-            Ok(())
-        }
-
         /// Refuse a call that needs `permission` when the system has not granted it.
         fn permitted(permission: Permission) -> Result<()> {
             safety::permitted(permission, quartz::granted(permission)).map_err(Refusal::into_error)
@@ -554,8 +543,9 @@ mod lane {
             if matches!(event, OsEvent::Composition(_)) {
                 return Err(crate::lane::no_composition(self.name()));
             }
-            if let OsEvent::Pause(duration) = event {
-                return self.pause(*duration);
+            // `send_guarded` waits it out.
+            if matches!(event, OsEvent::Pause(_)) {
+                return Ok(());
             }
             let target = self.target()?;
             if let Some(input) = Self::key_input(event)? {

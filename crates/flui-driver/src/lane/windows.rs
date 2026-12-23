@@ -8,8 +8,7 @@
 //!   aware and maps with [`screen`]. A scroll of `n` device pixels turns the wheel by `n` wheel
 //!   units (120 a notch), which the app turns into a distance of its own, so a scroll's distance
 //!   is not compared, only that it arrived. An input-method composition goes through the app's own
-//!   input path (`input.inject`): a text service's composition is out of the lane's reach. A pause
-//!   is waited out whole, watching the guard as it waits.
+//!   input path (`input.inject`): a text service's composition is out of the lane's reach.
 //! - **One path for keys.** A key event and typed text alike become keystrokes planned against
 //!   what the lane holds ([`held`]): the shell-hotkey rule reads those strokes before a sequence,
 //!   and the lane sends them, reading the desktop again before each one.
@@ -115,7 +114,7 @@ mod lane {
     use crate::coordinates::{DevicePoint, WindowGeometry};
     use crate::error::{Error, Result};
     use crate::lane::aim::{self, Desktop, WindowFrame};
-    use crate::lane::pacing::{ECHO_WITHIN, slices};
+    use crate::lane::pacing::ECHO_WITHIN;
     use crate::lane::{
         AccessibilityApi, ActingInput, ActivityGuard, Delivered, Lane, LaneCapabilities,
         PositionFidelity, SendFailure, uninterrupted,
@@ -476,16 +475,6 @@ mod lane {
             };
             (&mut self.contacts, slot)
         }
-
-        /// Wait out `pause` whole, looking at the guard between slices: the person's input ends
-        /// the run before the next event, never a pause cut short.
-        fn pause(&mut self, pause: std::time::Duration) -> Result<()> {
-            for slice in slices(pause) {
-                uninterrupted(safety::LANE, &mut self.guard)?;
-                std::thread::sleep(slice);
-            }
-            Ok(())
-        }
     }
 
     /// Send one keystroke through `SendInput`: a character Windows took in part (its press without
@@ -602,8 +591,9 @@ mod lane {
             if matches!(event, OsEvent::Composition(_)) {
                 return Err(crate::lane::no_composition(self.name()));
             }
-            if let OsEvent::Pause(duration) = event {
-                return self.pause(*duration);
+            // `send_guarded` waits it out.
+            if matches!(event, OsEvent::Pause(_)) {
+                return Ok(());
             }
             let _units = DeviceUnits::enter();
             let (window, _) = self.target()?;

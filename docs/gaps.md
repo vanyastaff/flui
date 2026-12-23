@@ -691,8 +691,17 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 > **Environments:** Web (Chromium and Firefox started by `flui run --agent`) · **Who it hurts:** A developer whose machine runs something hostile while an agent's browser is open · **Parity:** none yet (the driver agent has no row)
 
 - `flui run --agent` starts a Chromium on Linux and macOS with `--remote-debugging-pipe`, over two pipes only the command holds. On Windows the browser takes its pipes as inherited handles named by `--remote-debugging-io-pipes`, which `std::process` cannot pass, so it is started with `--remote-debugging-port=0`: any process of the machine that finds the port can drive that browser, which runs in a profile of its own with no sign-ins, until the run ends. Firefox has no pipes on any system; it takes one session, the command's, and refuses the next. A message of a page longer than 96 MiB, which the pipes skip, ends the link over the WebSocket of either.
+- `flui-driver`'s Chrome lane does the same through ChromeDriver, which passes the pipes on Linux and macOS alone: on Windows its Chrome listens on a debugging port of its own.
 - The likely shape is `CreateProcessW` with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` in the CLI, or `std::os::windows::process::ProcThreadAttributeList` once it is stable, and the pipes read through `flui_protocol::endpoint::PolledStream`'s Windows half.
 - The check is `chromium_is_driven_over_the_devtools_protocol` on Windows over `Reach::Pipes`: `a_browser_is_started_on_pipes_or_on_a_port_it_picks_and_names` holds that such a command line names no port, and the first ends by seeing the browser go with its pipes.
+
+### ChromeDriver starts a program for any process of the machine
+
+> **Environments:** Web (Chrome driven by `flui-driver`'s Chrome lane) · **Who it hurts:** Who runs browser tests on a machine that others use or that runs something hostile · **Parity:** none yet (the driver agent has no row)
+
+- ChromeDriver listens on a loopback port and asks for no secret. The lane starts it with a `--url-base` picked at random, so its commands and the list of its sessions are out of reach, but its WebSocket does not follow that path: `/session` takes `session.new` from any process that finds the port, and starts the program the request names, as the user who runs the tests, until the run ends (seen with ChromeDriver 159). It has no option that closes the WebSocket.
+- The likely shape is the lane over the browser's own pipes, as `flui run --agent` has it on Linux and macOS, with the few BiDi commands it sends written as the DevTools protocol's, and no ChromeDriver.
+- The check is that no process of a run of the Chrome lane listens on a port but the server of the app's own page.
 
 ### On Windows a session file is read whoever wrote it
 
@@ -766,6 +775,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 > **Environments:** Linux, macOS, the BSDs · **Who it hurts:** Authors who close the terminal on a running test, and scripts that end `flui` with `SIGKILL` · **Parity:** none (a tool)
 
 - Each test runs in a process group of its own, which `flui` ends. Killed itself, `flui` ends none, and the limit of the test goes with it. On macOS and the BSDs a closed terminal kills it so: `flui` cannot tell there whether `nohup` started it, and does not listen for the closed terminal (`crates/flui-cli/src/interrupt.rs`). A cargo that builds is stopped by `SIGTERM` alone, and the compilers it started end by themselves.
+- The likely shape is the driver's: what `flui-driver` starts joins the group of a small process that kills it when the driver's process goes (`launch::tree`), and `crates/flui-cli/src/process_tree.rs` would run its commands through it.
 - The check is a terminal closed on macOS that leaves no test process.
 
 ### The trail of an act misses what runs without an event context

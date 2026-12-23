@@ -331,7 +331,7 @@ impl HeldInput {
                     })
                     .collect())
             }
-            // The lane waits a pause out itself (`AndroidLane::send_counted`).
+            // `send_guarded` waits it out.
             OsEvent::Pause(_) => Ok(Vec::new()),
             // `send_guarded` refuses it first; a caller that plans or sends directly hears the
             // same.

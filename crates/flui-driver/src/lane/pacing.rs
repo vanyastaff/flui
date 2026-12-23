@@ -1,10 +1,10 @@
-//! How long a lane waits, in the slices it can watch its guard between: the pause of a sequence
-//! and the echo of the lane's own first event.
+//! How long a run waits, in the slices its guard is asked between: the pause of a sequence, and the
+//! echo of a lane's own first event.
 
 use std::time::Duration;
 
-/// How long a pause waits between two looks at the guard: a pause is waited out whole, never
-/// cut short, and the person's input during it ends the run before its next event.
+/// How long a pause waits between two looks at the guard and at whether the process is asked to
+/// end, either of which ends the run there.
 pub const WATCH_SLICE: Duration = Duration::from_millis(50);
 
 /// How long a lane waits for its guard to see an event it sent. A guard that stopped seeing the

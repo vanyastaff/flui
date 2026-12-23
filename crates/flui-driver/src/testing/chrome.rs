@@ -14,7 +14,7 @@ pub use crate::lane::chrome::page::{
 };
 
 use crate::error::Result;
-use crate::lane::chrome::chromedriver::{self, Fetcher};
+use crate::lane::chrome::chromedriver::{self, ChromeDriver, Fetcher};
 
 /// The ChromeDriver for `chrome`, as a launch resolves it: `named` when given, else the one kept
 /// in `cache` once its hash matches its record, else, when `archives` names stand-in hosts on the
@@ -32,6 +32,18 @@ pub fn resolve_chromedriver(
 ) -> Result<PathBuf> {
     let fetcher = archives.map(Fetcher::loopback).transpose()?;
     chromedriver::resolve(chrome, cache, named, fetcher.as_ref())
+}
+
+/// Start the ChromeDriver at `path` and open a session in it, as a launch does: what ends both as
+/// it drops, and the address of the session's BiDi WebSocket.
+///
+/// # Errors
+///
+/// As the launch's start of its browser.
+pub fn open_chromedriver(path: &Path) -> Result<(Box<dyn std::any::Any>, String)> {
+    let mut driver = ChromeDriver::start(path)?;
+    let web_socket = driver.open_session(None, (800, 600))?;
+    Ok((Box::new(driver), web_socket))
 }
 
 /// Put `bytes` at `dir/name` as a fetch puts a cache file, on a filesystem that refuses hard links

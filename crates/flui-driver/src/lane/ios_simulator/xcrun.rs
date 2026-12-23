@@ -388,7 +388,7 @@ impl Xcrun for HostXcrun {
         let finished =
             tool::run(process, limit, timeout, "xcrun").map_err(|failure| match failure {
                 tool::Failure::Start(error) => self.started(&error),
-                tool::Failure::Io(error) => Error::Io(error),
+                tool::Failure::Kept(error) | tool::Failure::Io(error) => Error::Io(error),
                 tool::Failure::Timeout => Error::Timeout {
                     awaited: crate::error::Awaited::Host,
                     effect: Some(Effect::new(EffectKind::MayHaveRun).detail(format!(

@@ -3,7 +3,7 @@
 //!
 //! - **Input.** None: every touch, key, text, scroll and button is refused as `not_supported`
 //!   naming [`xcode::HID_CAPABILITY`], with the Xcode and runtime the simulator runs, before
-//!   anything is sent ([`xcode`] says why no channel qualifies). A pause alone is waited out. The
+//!   anything is sent ([`xcode`] says why no channel qualifies). The
 //!   app's own input path (`input.inject`, the synthetic path) reaches it as on any target.
 //! - **Isolation.** The simulator itself: nothing the lane does touches the host's desktop, so it
 //!   has no guard and takes no permission.
@@ -532,14 +532,12 @@ impl Lane for IosSimulatorLane {
     }
 
     fn send(&mut self, event: &OsEvent) -> Result<()> {
-        // `check` refuses it first; a caller that sends directly hears the same.
-        let OsEvent::Pause(pause) = event else {
-            return Err(self.refusal());
-        };
-        for slice in crate::lane::pacing::slices(*pause) {
-            std::thread::sleep(slice);
+        match event {
+            // `send_guarded` waits it out.
+            OsEvent::Pause(_) => Ok(()),
+            // `check` refuses it first; a caller that sends directly hears the same.
+            _ => Err(self.refusal()),
         }
-        Ok(())
     }
 
     fn release_all(&mut self) -> Result<()> {

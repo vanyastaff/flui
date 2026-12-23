@@ -9,7 +9,7 @@
 //!   turns into a distance of its own, so a scroll's distance is not compared, only that it
 //!   arrived. XTEST fakes a core pointer and keyboard only: touch and pen are refused before any
 //!   event, as is an input-method composition, which goes through the app's own input path
-//!   (`input.inject`). A pause is waited out whole, watching the guard as it waits.
+//!   (`input.inject`).
 //! - **One path for keys.** A key event and typed text alike become keystrokes planned against
 //!   the keymap and what the lane holds ([`held::HeldInput`]): the shell-shortcut rule reads those
 //!   strokes before a sequence, and the lane sends them, reading the server again before each.
@@ -26,8 +26,8 @@
 //!   input, ends the run.
 //! - **Reading.** The window's AT-SPI tree, projected onto the wire's nodes
 //!   ([`atspi`](crate::lane::atspi)), and its pixels through `GetImage` ([`image`]).
-//! - **Process.** A launched app leads a process group of its own and dies with the driver's
-//!   thread that started it (`PR_SET_PDEATHSIG`); the session ends the group.
+//! - **Process.** A launched app and what it starts end with the session, and with the driver's
+//!   process, however that goes (`launch::tree`).
 //!
 //! The pure parts (the keys, the safety rules, the held input and keymap, the activity count and
 //! the image layout) build on every host, so their tables run on any CI; the parts that call the X
@@ -65,7 +65,6 @@ mod lane {
     use crate::error::{Error, Result};
     use crate::lane::aim::{self, Desktop, WindowFrame};
     use crate::lane::atspi::client::{A11yBus, WindowTarget};
-    use crate::lane::pacing;
     use crate::lane::screen;
     use crate::lane::{
         AccessibilityApi, ActivityGuard, Delivered, Lane, LaneCapabilities, PositionFidelity,
@@ -374,15 +373,6 @@ mod lane {
             }
             Ok(())
         }
-
-        /// Wait out `pause` whole, looking at the guard between slices.
-        fn pause(&mut self, pause: std::time::Duration) -> Result<()> {
-            for slice in pacing::slices(pause) {
-                uninterrupted(safety::LANE, &mut self.guard)?;
-                std::thread::sleep(slice);
-            }
-            Ok(())
-        }
     }
 
     /// Send one keystroke to `server`.
@@ -500,8 +490,9 @@ mod lane {
             if matches!(event, OsEvent::Composition(_)) {
                 return Err(crate::lane::no_composition(self.name()));
             }
-            if let OsEvent::Pause(duration) = event {
-                return self.pause(*duration);
+            // `send_guarded` waits it out.
+            if matches!(event, OsEvent::Pause(_)) {
+                return Ok(());
             }
             if let Some(input) = Self::key_input(event)? {
                 return self.type_keys(&input, delivered);

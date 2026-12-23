@@ -10,6 +10,8 @@ mod android_lane;
 mod android_rules;
 mod android_tree;
 mod apps;
+#[cfg(any(unix, windows))]
+mod asked_to_end;
 mod chrome_browser;
 mod chrome_host;
 mod chrome_lane;
