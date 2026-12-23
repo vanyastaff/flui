@@ -56,7 +56,7 @@ impl Pulse {
     }
 
     /// Whether the thread stands still for the one of `other`.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn lives_by(&self, other: &Arc<Self>) -> bool {
         let awaited = self.awaited.lock();
         awaited
