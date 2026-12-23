@@ -1,6 +1,7 @@
 //! Cached intermediate-to-surface presentation blit.
 //! Layer masks and backdrops use ordered painter IR, not this helper.
 use crate::device::domain::{DeviceDomain, PreparedCost};
+use crate::device::pipeline_device::PipelineSource;
 use crate::error::Result;
 use std::sync::Arc;
 mod copy;
@@ -30,8 +31,8 @@ pub struct SurfaceBlitter {
     /// Shared nearest-neighbour sampler reused across all swapchain formats
     /// and both presentation blit pipeline kinds.
     sampler: Option<wgpu::Sampler>,
-    /// The driver's pipeline cache both kinds of pipeline are created through.
-    driver_cache: Option<wgpu::PipelineCache>,
+    /// What both kinds of pipeline are created from.
+    source: PipelineSource,
     /// The pipelines a frame built because no attach had built them for its
     /// format, until [`Self::take_pipeline_builds`] reports them.
     demanded: std::cell::Cell<u32>,
@@ -61,7 +62,7 @@ impl SurfaceBlitter {
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn new(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>) -> Self {
-        Self::with_domain(DeviceDomain::new(device, queue), None)
+        Self::on_domain(DeviceDomain::new(device, queue))
     }
 
     /// Construct the presentation helper on `painter`'s device, sharing its
@@ -69,14 +70,19 @@ impl SurfaceBlitter {
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn beside(painter: &crate::painter::FramePainter) -> Self {
-        Self::with_domain(Arc::clone(painter.domain()), None)
+        Self::on_domain(Arc::clone(painter.domain()))
     }
+
+    /// The presentation helper on `domain`'s device, without a pipeline cache.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn on_domain(domain: Arc<DeviceDomain>) -> Self {
+        let source = PipelineSource::new(None, domain.shader_modules());
+        Self::with_domain(domain, source)
+    }
+
     /// The presentation helper on `domain`'s device, its pipelines created
-    /// through `driver_cache`, one the device created.
-    pub(crate) fn with_domain(
-        domain: Arc<DeviceDomain>,
-        driver_cache: Option<wgpu::PipelineCache>,
-    ) -> Self {
+    /// from `source`, which is of that device.
+    pub(crate) fn with_domain(domain: Arc<DeviceDomain>, source: PipelineSource) -> Self {
         let device = Arc::clone(domain.device());
         Self {
             domain,
@@ -89,7 +95,7 @@ impl SurfaceBlitter {
             #[cfg(feature = "testing")]
             refuse_next_overlay: false,
             sampler: None,
-            driver_cache,
+            source,
             demanded: std::cell::Cell::new(0),
         }
     }
@@ -177,15 +183,13 @@ enum Asked {
 /// (ADR-0456 §5).
 fn creator<'a>(
     device: &'a wgpu::Device,
-    cache: Option<&'a wgpu::PipelineCache>,
+    source: &'a PipelineSource,
     demanded: &'a std::cell::Cell<u32>,
     asked: Asked,
 ) -> crate::device::pipeline_device::PipelineDevice<'a> {
     match asked {
-        Asked::ByFrame => {
-            crate::device::pipeline_device::PipelineDevice::on_frame(device, cache, demanded)
-        }
-        Asked::Ahead => crate::device::pipeline_device::PipelineDevice::ahead(device, cache),
+        Asked::ByFrame => source.on_frame(device, demanded),
+        Asked::Ahead => source.ahead(device),
     }
 }
 

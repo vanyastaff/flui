@@ -211,7 +211,6 @@ pub(crate) struct FragmentProgramPipelines {
     surface_format: wgpu::TextureFormat,
     pub(crate) image_shader_layout: wgpu::BindGroupLayout,
     image_shader_pipe_layout: wgpu::PipelineLayout,
-    image_shader_module: wgpu::ShaderModule,
     image_shader_pipelines:
         FxHashMap<(BlendMode, ShaderGeometryKind, StrokeDepth), wgpu::RenderPipeline>,
     /// The sampler of a filtered image shader: [`super::samplers::TRILINEAR_IMAGE`],
@@ -269,6 +268,10 @@ pub(crate) fn shader_fill_draw_mode(mode: BlendMode) -> BlendMode {
 /// partial coverage does not fold into its alpha.
 pub(crate) fn shader_fill_draws_isolated(mode: BlendMode) -> bool {
     mode.is_advanced() || crate::pipelines::variants::coverage_must_not_fold(mode)
+}
+
+fn image_shader_module(gpu: PipelineDevice<'_>) -> wgpu::ShaderModule {
+    gpu.shader_module("FLUI ImageShader Module", crate::shaders::IMAGE_SHADER)
 }
 
 impl FragmentProgramPipelines {
@@ -330,20 +333,13 @@ impl FragmentProgramPipelines {
                 immediate_size: 0,
             });
 
-        let image_shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("FLUI ImageShader Module"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(
-                crate::shaders::IMAGE_SHADER,
-            )),
-        });
-
         let mut image_shader_pipelines = FxHashMap::default();
         for mode in [BlendMode::SrcOver, BlendMode::Src, BlendMode::Plus] {
             let pipe = Self::build_pipeline(
                 gpu,
                 "FLUI ImageShader Pipeline",
                 &image_shader_pipe_layout,
-                &image_shader_module,
+                &image_shader_module(gpu),
                 surface_format,
                 mode,
                 ShaderGeometryKind::Quad,
@@ -434,7 +430,6 @@ impl FragmentProgramPipelines {
             surface_format,
             image_shader_layout,
             image_shader_pipe_layout,
-            image_shader_module,
             image_shader_pipelines,
             image_sampler,
             nearest_sampler,
@@ -504,7 +499,6 @@ impl FragmentProgramPipelines {
     ) -> &wgpu::RenderPipeline {
         let format = self.surface_format;
         let layout = &self.image_shader_pipe_layout;
-        let module = &self.image_shader_module;
         self.image_shader_pipelines
             .entry((mode, geometry, stroke_depth))
             .or_insert_with(|| {
@@ -512,7 +506,7 @@ impl FragmentProgramPipelines {
                     gpu,
                     "FLUI ImageShader Pipeline",
                     layout,
-                    module,
+                    &image_shader_module(gpu),
                     format,
                     mode,
                     geometry,
@@ -595,6 +589,10 @@ impl FragmentProgramPipelines {
         let full_wgsl = host_module_source(program);
         #[cfg(not(target_arch = "wasm32"))]
         validate_host_module(&full_wgsl, program.label())?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0456 §5: an application's program is evicted and unregistered with its module"
+        )]
         let shader = gpu
             .device()
             .create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -713,7 +711,6 @@ impl FragmentProgramPipelines {
             surface_format: _,
             image_shader_layout: _,
             image_shader_pipe_layout: _,
-            image_shader_module: _,
             image_sampler: _,
             nearest_sampler: _,
             host_layout: _,
@@ -876,7 +873,7 @@ mod tests {
         FragmentProgramPipelines, ImageShaderFlags, MAX_FRAGMENT_PIPELINES, ProgramGeometry,
         ProgramUse,
     };
-    use crate::device::pipeline_device::PipelineDevice;
+    use crate::device::pipeline_device::PipelineSource;
     use crate::replay::pipeline_set::PipelineSet;
 
     /// The value of `const name: u32 = <value>u;` in `source`.
@@ -933,7 +930,8 @@ mod tests {
     #[test]
     fn fragment_program_cache_evicts_least_recently_used_and_counts_builds() {
         let (device, _queue) = crate::tests::support::test_device_and_queue("FragLRU");
-        let gpu = PipelineDevice::uncached(&device);
+        let source = PipelineSource::default();
+        let gpu = source.ahead(&device);
         let set = PipelineSet::new(gpu, wgpu::TextureFormat::Rgba8Unorm);
         let mut cache = FragmentProgramPipelines::new(
             gpu,
@@ -943,7 +941,7 @@ mod tests {
         );
         // From here the cache is asked as a frame asks it.
         let builds = Cell::new(0);
-        let gpu = PipelineDevice::on_frame(&device, None, &builds);
+        let gpu = source.on_frame(&device, &builds);
 
         let programs: Vec<FragmentProgram> = (0..=MAX_FRAGMENT_PIPELINES)
             .map(|i| {

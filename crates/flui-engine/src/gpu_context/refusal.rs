@@ -60,8 +60,8 @@ impl GpuContext {
                 // The blitter first: once the painter is out of `self`, a
                 // panic here would drop it with the ledger it holds.
                 let blit = this.blit.take().unwrap_or_else(|| {
-                    let cache = this.driver_cache().cloned();
-                    SurfaceBlitter::with_domain(std::sync::Arc::clone(&this.domain), cache)
+                    let source = this.pipeline_source();
+                    SurfaceBlitter::with_domain(std::sync::Arc::clone(&this.domain), source)
                 });
                 let painter = this.take_painter(format, size, warmup);
                 (painter, blit)
@@ -145,8 +145,9 @@ impl GpuContext {
     /// theirs may be what the device refused, and a frame out of memory also
     /// gives back what the ledger's order takes under `Critical` pressure
     /// (`GpuContext::give_back_memory`): the blitter's pipelines and sampler,
-    /// and what the device holds for work it finished (ADR-0464 §1: a shown
-    /// window holds one retained image with no spare to drop).
+    /// what the device holds for work it finished (ADR-0464 §1: a shown
+    /// window holds one retained image with no spare to drop), and the compiled
+    /// shaders, one of which may be what it had no memory for.
     fn after_fault(&mut self, slot: SlotId, fault: GpuFault) {
         if let Some(kept) = self
             .slots
@@ -156,6 +157,7 @@ impl GpuContext {
             kept.leave_device(Some(slot));
         }
         if fault == GpuFault::OutOfMemory {
+            self.domain.shader_modules().forget();
             self.give_back_memory(MemoryPressureLevel::Critical);
         }
     }

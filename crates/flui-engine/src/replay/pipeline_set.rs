@@ -25,13 +25,13 @@
 //! declares identical entries so `GpuReplay`'s viewport and glyph-atlas bind
 //! groups remain valid across format switches (WebGPU group equivalence).
 
-use std::cell::Cell;
+use std::{borrow::Cow, cell::Cell};
 
 use flui_painting::paint::BlendMode;
 
 use crate::{
     device::{
-        pipeline_device::PipelineDevice,
+        pipeline_device::{PipelineDevice, PipelineSource},
         samples::{PassDepth, Samples, StrokeDepth},
     },
     filters::pass_set::PassSet,
@@ -41,7 +41,7 @@ use crate::{
         runs::{FourSamplePipelines, RunLayouts, RunPipelines},
         textures::{TextureBasePipelines, TextureCompositePipelines, TextureLayouts},
         unit_quad::{
-            QuadPipelineSpec, create_unit_quad_pipeline_with_depth, opaque_depth_write,
+            QuadPipelineSpec, blended_target, create_unit_quad_pipeline, opaque_depth_write,
             translucent_depth_test,
         },
         variants::PipelineVariants,
@@ -110,7 +110,8 @@ pub(crate) struct PipelineSet {
     pub(super) clip_mask: Option<crate::replay::clip_mask::ClipMaskPipeline>,
 
     pub(super) surface_format: wgpu::TextureFormat,
-    pub(super) driver_cache: Option<wgpu::PipelineCache>,
+    /// What the pipelines this set builds later are created from.
+    pub(super) source: PipelineSource,
     pub(super) mid_frame_builds: Cell<u32>,
     /// Whether every entry of [`Self::deferred`] has been built for the
     /// current [`Self::programs`] list, so [`crate::GpuContext::step_warmup`]
@@ -130,21 +131,18 @@ impl PipelineSet {
     /// this set's pipeline cache and counted as that frame's build
     /// (ADR-0456 §5).
     pub(crate) fn frame_device<'a>(&'a self, device: &'a wgpu::Device) -> PipelineDevice<'a> {
-        PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds)
+        self.source.on_frame(device, &self.mid_frame_builds)
     }
 
     /// The set for `surface_format`, built by the frame that draws with it:
     /// every pipeline of it counts as that frame's build.
     pub(crate) fn on_frame(
         device: &wgpu::Device,
-        cache: Option<&wgpu::PipelineCache>,
+        source: &PipelineSource,
         surface_format: wgpu::TextureFormat,
     ) -> Self {
         let built = Cell::new(0);
-        let set = Self::new(
-            PipelineDevice::on_frame(device, cache, &built),
-            surface_format,
-        );
+        let set = Self::new(source.on_frame(device, &built), surface_format);
         set.mid_frame_builds.set(built.get());
         set
     }
@@ -194,11 +192,7 @@ impl PipelineSet {
     ) -> Option<&mut crate::pipelines::fragment_program::FragmentProgramPipelines> {
         if self.fragment_programs.is_none() && draws_fragment_programs(device) {
             let mut cache = crate::pipelines::fragment_program::FragmentProgramPipelines::new(
-                PipelineDevice::on_frame(
-                    device,
-                    self.driver_cache.as_ref(),
-                    &self.mid_frame_builds,
-                ),
+                self.source.on_frame(device, &self.mid_frame_builds),
                 self.surface_format,
                 self.shape_cache.viewport_bind_group_layout(),
                 &self.clip_table_bind_group_layout,
@@ -270,11 +264,7 @@ impl PipelineSet {
             && device.limits().max_color_attachments >= 2
         {
             self.scene3d = crate::replay::scene3d::Scene3dPipelines::try_new(
-                PipelineDevice::on_frame(
-                    device,
-                    self.driver_cache.as_ref(),
-                    &self.mid_frame_builds,
-                ),
+                self.source.on_frame(device, &self.mid_frame_builds),
                 self.surface_format,
             );
         }
@@ -286,8 +276,7 @@ impl PipelineSet {
         device: &wgpu::Device,
         filtered: bool,
     ) -> &(wgpu::BindGroupLayout, wgpu::RenderPipeline) {
-        let gpu =
-            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let gpu = self.source.on_frame(device, &self.mid_frame_builds);
         let layouts = TextureLayouts {
             viewport: self.shape_cache.viewport_bind_group_layout(),
             texture: &self.texture_bind_group_layout,
@@ -302,8 +291,7 @@ impl PipelineSet {
         &mut self,
         device: &wgpu::Device,
     ) -> &crate::replay::portable_coverage::PortableCoveragePipeline {
-        let gpu =
-            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let gpu = self.source.on_frame(device, &self.mid_frame_builds);
         let format = self.surface_format;
         self.portable_coverage.get_or_insert_with(|| {
             crate::replay::portable_coverage::PortableCoveragePipeline::new(gpu, format)
@@ -323,14 +311,14 @@ impl PipelineSet {
             external_yuv,
             shape_cache,
             clip_table_bind_group_layout,
-            driver_cache,
+            source,
             mid_frame_builds,
             surface_format,
             ..
         } = self;
         external_yuv[samples.index()][stroke_depth.index()].get_or_insert_with(|| {
             crate::pipelines::external_yuv::ExternalYuvPipeline::new(
-                PipelineDevice::on_frame(device, driver_cache.as_ref(), mid_frame_builds),
+                source.on_frame(device, mid_frame_builds),
                 *surface_format,
                 shape_cache.viewport_bind_group_layout(),
                 clip_table_bind_group_layout,
@@ -356,8 +344,7 @@ impl PipelineSet {
         &mut self,
         device: &wgpu::Device,
     ) -> &crate::replay::path_shadow::PathShadowPipeline {
-        let gpu =
-            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let gpu = self.source.on_frame(device, &self.mid_frame_builds);
         let format = self.surface_format;
         self.path_shadow
             .get_or_insert_with(|| crate::replay::path_shadow::PathShadowPipeline::new(gpu, format))
@@ -369,8 +356,7 @@ impl PipelineSet {
         &mut self,
         device: &wgpu::Device,
     ) -> &crate::replay::background_clear::BackgroundClearPipeline {
-        let gpu =
-            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let gpu = self.source.on_frame(device, &self.mid_frame_builds);
         let format = self.surface_format;
         self.background_clear.get_or_insert_with(|| {
             crate::replay::background_clear::BackgroundClearPipeline::new(gpu, format)
@@ -384,8 +370,7 @@ impl PipelineSet {
         if self.filters.is_some() {
             return;
         }
-        let gpu =
-            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let gpu = self.source.on_frame(device, &self.mid_frame_builds);
         self.filters = Some(PassSet::new(
             gpu,
             self.surface_format,
@@ -433,11 +418,7 @@ impl PipelineSet {
             (Samples::One, StrokeDepth::Absent) => {}
             (Samples::One, StrokeDepth::Present) => {
                 if self.runs_stroke_depth.is_none() {
-                    let gpu = PipelineDevice::on_frame(
-                        device,
-                        self.driver_cache.as_ref(),
-                        &self.mid_frame_builds,
-                    );
+                    let gpu = self.source.on_frame(device, &self.mid_frame_builds);
                     self.runs_stroke_depth = Some(RunPipelines::new(
                         gpu,
                         self.surface_format,
@@ -474,8 +455,7 @@ impl PipelineSet {
         if self.four_sample[slot].is_some() {
             return;
         }
-        let gpu =
-            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let gpu = self.source.on_frame(device, &self.mid_frame_builds);
         self.four_sample[slot] = Some(FourSamplePipelines::new(
             gpu,
             self.surface_format,
@@ -494,8 +474,7 @@ impl PipelineSet {
         samples: Samples,
         depth: PassDepth,
     ) -> &wgpu::RenderPipeline {
-        let gpu =
-            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let gpu = self.source.on_frame(device, &self.mid_frame_builds);
         self.shape_cache.get_or_create(gpu, key, samples, depth)
     }
 
@@ -508,8 +487,7 @@ impl PipelineSet {
         samples: Samples,
         depth: PassDepth,
     ) -> &wgpu::RenderPipeline {
-        let gpu =
-            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let gpu = self.source.on_frame(device, &self.mid_frame_builds);
         self.resident_shape_cache
             .get_or_create(gpu, key, samples, depth)
     }
@@ -521,8 +499,7 @@ impl PipelineSet {
         device: &wgpu::Device,
         stroke_depth: StrokeDepth,
     ) {
-        let gpu =
-            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let gpu = self.source.on_frame(device, &self.mid_frame_builds);
         self.shape_cache.ensure_isolation(gpu, stroke_depth);
     }
 
@@ -533,8 +510,7 @@ impl PipelineSet {
         device: &wgpu::Device,
         stroke_depth: StrokeDepth,
     ) {
-        let gpu =
-            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let gpu = self.source.on_frame(device, &self.mid_frame_builds);
         self.resident_shape_cache
             .ensure_isolation(gpu, stroke_depth);
     }
@@ -549,8 +525,7 @@ impl PipelineSet {
         samples: Samples,
         depth: PassDepth,
     ) {
-        let gpu =
-            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let gpu = self.source.on_frame(device, &self.mid_frame_builds);
         self.gradients.ensure(gpu, kind, mode, samples, depth);
     }
 
@@ -562,8 +537,7 @@ impl PipelineSet {
         kind: crate::pipelines::effects::GradientKind,
         stroke_depth: StrokeDepth,
     ) {
-        let gpu =
-            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let gpu = self.source.on_frame(device, &self.mid_frame_builds);
         self.gradients.ensure_isolation(gpu, kind, stroke_depth);
     }
 
@@ -580,12 +554,12 @@ impl PipelineSet {
         self.ensure_fragment_programs(device)?;
         let Self {
             fragment_programs,
-            driver_cache,
+            source,
             mid_frame_builds,
             ..
         } = self;
         Some((
-            PipelineDevice::on_frame(device, driver_cache.as_ref(), mid_frame_builds),
+            source.on_frame(device, mid_frame_builds),
             fragment_programs.as_mut()?,
         ))
     }
@@ -607,8 +581,7 @@ impl PipelineSet {
             self.ensure_runs_for(device, samples, stroke_depth);
             return;
         }
-        let gpu =
-            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let gpu = self.source.on_frame(device, &self.mid_frame_builds);
         self.textures
             .ensure_composite(gpu, self.surface_format, mode, samples, stroke_depth);
     }
@@ -645,8 +618,7 @@ impl PipelineSet {
         device: &wgpu::Device,
         mode: BlendMode,
     ) -> &wgpu::RenderPipeline {
-        let gpu =
-            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let gpu = self.source.on_frame(device, &self.mid_frame_builds);
         let layouts = TextureLayouts {
             viewport: self.shape_cache.viewport_bind_group_layout(),
             texture: &self.texture_bind_group_layout,
@@ -720,61 +692,65 @@ impl PipelineSet {
                 immediate_size: 0,
             });
 
-        let instanced_rect_opaque_z = create_unit_quad_pipeline_with_depth(
+        let instanced_rect_opaque_z = create_unit_quad_pipeline(
             gpu,
-            surface_format,
             &instanced_shape_layout,
-            &QuadPipelineSpec {
+            &blended_target(surface_format, wgpu::BlendState::REPLACE),
+            QuadPipelineSpec {
                 shader_label: "Instanced Rect Opaque Early-Z Shader",
                 pipeline_label: "Instanced Rect Opaque Early-Z Pipeline",
-                shader_source: crate::shaders::RECT_OPAQUE_Z,
+                shader_source: Cow::Borrowed(crate::shaders::RECT_OPAQUE_Z),
+                vertex_entry: "vs_main",
                 instance_layout: crate::record::instancing::CompactOpaqueRectInstance::layout(),
-                blend: wgpu::BlendState::REPLACE,
                 constants: &[],
             },
-            opaque_depth_write(),
+            Samples::One,
+            Some(opaque_depth_write()),
         );
-        let instanced_rrect_unclipped_z = create_unit_quad_pipeline_with_depth(
+        let instanced_rrect_unclipped_z = create_unit_quad_pipeline(
             gpu,
-            surface_format,
             &instanced_shape_layout,
-            &QuadPipelineSpec {
+            &blended_target(surface_format, wgpu::BlendState::ALPHA_BLENDING),
+            QuadPipelineSpec {
                 shader_label: "Instanced Rounded Rect Early-Z Shader",
                 pipeline_label: "Instanced Rounded Rect Early-Z Pipeline",
-                shader_source: crate::shaders::RECT_ROUNDED_Z,
+                shader_source: Cow::Borrowed(crate::shaders::RECT_ROUNDED_Z),
+                vertex_entry: "vs_main",
                 instance_layout: crate::record::instancing::CompactRoundedRectInstance::layout(),
-                blend: wgpu::BlendState::ALPHA_BLENDING,
                 constants: &[],
             },
-            translucent_depth_test(),
+            Samples::One,
+            Some(translucent_depth_test()),
         );
-        let instanced_rrect_clipped_z = create_unit_quad_pipeline_with_depth(
+        let instanced_rrect_clipped_z = create_unit_quad_pipeline(
             gpu,
-            surface_format,
             &instanced_shape_clipped_layout,
-            &QuadPipelineSpec {
+            &blended_target(surface_format, wgpu::BlendState::ALPHA_BLENDING),
+            QuadPipelineSpec {
                 shader_label: "Instanced Rounded Rect Clipped Early-Z Shader",
                 pipeline_label: "Instanced Rounded Rect Clipped Early-Z Pipeline",
-                shader_source: crate::shaders::RECT_ROUNDED_Z_CLIPPED,
+                shader_source: Cow::Borrowed(crate::shaders::RECT_ROUNDED_Z_CLIPPED),
+                vertex_entry: "vs_main",
                 instance_layout: crate::record::instancing::CompactRoundedRectInstance::layout(),
-                blend: wgpu::BlendState::ALPHA_BLENDING,
                 constants: &[],
             },
-            translucent_depth_test(),
+            Samples::One,
+            Some(translucent_depth_test()),
         );
-        let instanced_circle_unclipped_z = create_unit_quad_pipeline_with_depth(
+        let instanced_circle_unclipped_z = create_unit_quad_pipeline(
             gpu,
-            surface_format,
             &instanced_shape_layout,
-            &QuadPipelineSpec {
+            &blended_target(surface_format, wgpu::BlendState::ALPHA_BLENDING),
+            QuadPipelineSpec {
                 shader_label: "Instanced Circle Compact Early-Z Shader",
                 pipeline_label: "Instanced Circle Compact Early-Z Pipeline",
-                shader_source: crate::shaders::CIRCLE_COMPACT_Z,
+                shader_source: Cow::Borrowed(crate::shaders::CIRCLE_COMPACT_Z),
+                vertex_entry: "vs_main",
                 instance_layout: crate::record::instancing::CompactCircleInstance::layout(),
-                blend: wgpu::BlendState::ALPHA_BLENDING,
                 constants: &[],
             },
-            translucent_depth_test(),
+            Samples::One,
+            Some(translucent_depth_test()),
         );
         let (
             textures,
@@ -808,33 +784,35 @@ impl PipelineSet {
                 ],
                 immediate_size: 0,
             });
-        let instanced_glyph_unclipped_z = create_unit_quad_pipeline_with_depth(
+        let instanced_glyph_unclipped_z = create_unit_quad_pipeline(
             gpu,
-            surface_format,
             &glyph_pipeline_layout,
-            &QuadPipelineSpec {
+            &blended_target(surface_format, wgpu::BlendState::ALPHA_BLENDING),
+            QuadPipelineSpec {
                 shader_label: "Instanced Glyph Compact Early-Z Shader",
                 pipeline_label: "Instanced Glyph Compact Early-Z Pipeline",
-                shader_source: crate::shaders::GLYPH_COMPACT_Z,
+                shader_source: Cow::Borrowed(crate::shaders::GLYPH_COMPACT_Z),
+                vertex_entry: "vs_main",
                 instance_layout: crate::record::instancing::CompactGlyphInstance::layout(),
-                blend: wgpu::BlendState::ALPHA_BLENDING,
                 constants: &[],
             },
-            translucent_depth_test(),
+            Samples::One,
+            Some(translucent_depth_test()),
         );
-        let instanced_glyph_clipped_z = create_unit_quad_pipeline_with_depth(
+        let instanced_glyph_clipped_z = create_unit_quad_pipeline(
             gpu,
-            surface_format,
             &glyph_clipped_pipeline_layout,
-            &QuadPipelineSpec {
+            &blended_target(surface_format, wgpu::BlendState::ALPHA_BLENDING),
+            QuadPipelineSpec {
                 shader_label: "Instanced Glyph Compact Clipped Early-Z Shader",
                 pipeline_label: "Instanced Glyph Compact Clipped Early-Z Pipeline",
-                shader_source: crate::shaders::GLYPH_COMPACT_Z_CLIPPED,
+                shader_source: Cow::Borrowed(crate::shaders::GLYPH_COMPACT_Z_CLIPPED),
+                vertex_entry: "vs_main",
                 instance_layout: crate::record::instancing::CompactGlyphInstance::layout(),
-                blend: wgpu::BlendState::ALPHA_BLENDING,
                 constants: &[],
             },
-            translucent_depth_test(),
+            Samples::One,
+            Some(translucent_depth_test()),
         );
 
         let run_layouts = RunLayouts {
@@ -870,39 +848,44 @@ impl PipelineSet {
                 ],
                 immediate_size: 0,
             });
-        let linear_gradient_unclipped_z = create_unit_quad_pipeline_with_depth(
+        let linear_gradient_unclipped_z = create_unit_quad_pipeline(
             gpu,
-            surface_format,
             &linear_gradient_z_layout,
-            &QuadPipelineSpec {
+            &blended_target(
+                surface_format,
+                wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            ),
+            QuadPipelineSpec {
                 shader_label: "Linear Gradient Unclipped Early-Z Shader",
                 pipeline_label: "Linear Gradient Unclipped Early-Z Pipeline",
-                shader_source: crate::shaders::LINEAR_GRADIENT_UNCLIPPED,
+                shader_source: Cow::Borrowed(crate::shaders::LINEAR_GRADIENT_UNCLIPPED),
+                vertex_entry: "vs_main",
                 instance_layout: crate::record::effects::LinearGradientInstance::layout(),
-                blend: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
                 constants: &[],
             },
-            translucent_depth_test(),
+            Samples::One,
+            Some(translucent_depth_test()),
         );
 
-        let shadow_z = create_unit_quad_pipeline_with_depth(
+        let shadow_z = create_unit_quad_pipeline(
             gpu,
-            surface_format,
             &instanced_shape_layout,
-            &QuadPipelineSpec {
+            &blended_target(surface_format, wgpu::BlendState::ALPHA_BLENDING),
+            QuadPipelineSpec {
                 shader_label: "Shadow Early-Z Shader",
                 pipeline_label: "Shadow Early-Z Pipeline",
-                shader_source: crate::shaders::SHADOW,
+                shader_source: Cow::Borrowed(crate::shaders::SHADOW),
+                vertex_entry: "vs_main",
                 instance_layout: crate::record::instancing::ShadowInstance::layout(),
-                blend: wgpu::BlendState::ALPHA_BLENDING,
                 constants: &[],
             },
-            translucent_depth_test(),
+            Samples::One,
+            Some(translucent_depth_test()),
         );
 
         let clip_mask = crate::replay::clip_mask::validate_device_limits(device)
             .is_ok()
-            .then(|| crate::replay::clip_mask::ClipMaskPipeline::new(gpu));
+            .then(|| crate::replay::clip_mask::ClipMaskPipeline::new(device));
 
         Self {
             shape_cache,
@@ -937,7 +920,7 @@ impl PipelineSet {
             background_clear: None,
             clip_mask,
             surface_format,
-            driver_cache: gpu.owned_cache(),
+            source: gpu.owned_source(),
             mid_frame_builds: Cell::new(0),
             deferred_complete: false,
         }

@@ -34,7 +34,7 @@ impl SurfaceBlitter {
         asked: super::Asked,
     ) -> &mut TransformPipeline {
         let device = &self.device;
-        let gpu = super::creator(device, self.driver_cache.as_ref(), &self.demanded, asked);
+        let gpu = super::creator(device, &self.source, &self.demanded, asked);
         self.transform_pipelines.entry(format).or_insert_with(|| {
             tracing::debug!(?format, "Creating colour-converting presentation pipeline");
             let bind_group_layout =
@@ -74,12 +74,10 @@ impl SurfaceBlitter {
                 bind_group_layouts: &[Some(&bind_group_layout)],
                 immediate_size: 0,
             });
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Present Transform Shader"),
-                source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(
-                    crate::shaders::PRESENT_TRANSFORM,
-                )),
-            });
+            let module = gpu.shader_module(
+                "Present Transform Shader",
+                crate::shaders::PRESENT_TRANSFORM,
+            );
             let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("Present Transform Pipeline"),
                 layout: Some(&layout),

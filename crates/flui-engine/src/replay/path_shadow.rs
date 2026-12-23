@@ -119,12 +119,7 @@ impl PathShadowPipeline {
                 },
             ],
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Path Shadow Shader"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(
-                crate::shaders::PATH_SHADOW,
-            )),
-        });
+        let shader = gpu.shader_module("Path Shadow Shader", crate::shaders::PATH_SHADOW);
         let layout_of = |layout: &wgpu::BindGroupLayout| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Path Shadow Pipeline Layout"),
