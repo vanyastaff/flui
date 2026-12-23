@@ -607,7 +607,7 @@ impl ImageFilter {
 | `Transform`, and `Blur` with `Clamp`, `Repeat` or `Mirror` | none | |
 
 The renderer's reach is not linear in the sigma: it is `2^h · r + 3 · (2^h - 1)` device pixels for
-the `h` halvings and the `r` texels of kernel `BlurAxis` gives it (ADR-0504 §4). For a `Decal`
+the `h` halvings and the `r` texels of kernel `BlurAxis` gives it (ADR-0506 §4). For a `Decal`
 blur it is at most `BLUR_REACH_PER_SIGMA · σ + 1` device pixels on each axis, the pixel for a sigma under
 one, whose kernel is rounded up to whole pixels. A morphology reaches its radius, rounded up,
 at most `MAX_MORPHOLOGY_RADIUS`.
@@ -780,7 +780,7 @@ since its halo may reach in. Where the edge has no measure the reach is `Unbound
   `RootRect::in_attachment` converts between them. A group's texels are the surface's pixels.
   Content inside a group lands on the device pixels it would land on without the group, and a
   group is never resampled. The texels a blur halves to are counted from the root's origin, so
-  they survive a move by whole pixels (ADR-0504 §3).
+  they survive a move by whole pixels (ADR-0506 §3).
 - **Motion.** A filtered subtree under a moving translation is carried in whole device pixels
   (ADR-0425 §3), and a viewport lays out at a whole device pixel of its scroll offset
   (ADR-0425 §6), so a blur over scrolled content reads the same texels on every frame of the
@@ -808,7 +808,7 @@ where a pixel of the output reads the input at another pixel:
   footprint of its content under the filter, read and written whole
   (`filter_closure`). A stage of it that colours transparent pixels adds nothing: outside that
   footprint its input is transparent and its output is one colour, which the damage alone
-  redraws. A blur's texels are the same in a partial frame and a full one (ADR-0504 §3), which is
+  redraws. A blur's texels are the same in a partial frame and a full one (ADR-0506 §3), which is
   what shrinking such a closure to the damage grown by the kernel's reach needs; this record does
   not claim it.
 - **A filter that holds a tiled blur has the closure of its clips.** Its output at a pixel
@@ -1458,7 +1458,7 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   `damage_that_meets_a_tiled_blur_takes_its_clips`, and `patch_damage_covers_diff_damage`
   over random scenes that now hold a `DstIn` group, a tint that colours transparent pixels
   and a tiled blur, each under a clip. In `flui-engine`:
-  `the_renderer_kernel_stays_inside_read_closure` over maps that scale,
+  `a_blurs_reach_stays_inside_its_read_closure` over maps that scale,
   `a_partial_frame_beside_a_tint_matches_a_full_frame` (damage inside and beside a clipped
   tint that colours transparent pixels, the pair option 16 rests on),
   `a_moved_icon_under_a_clamp_blur_leaves_no_smear` (a partial frame against a full one),

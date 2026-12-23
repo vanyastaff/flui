@@ -1,4 +1,4 @@
-//! What each pass of a blur reads and writes (ADR-0504 §3).
+//! What each pass of a blur reads and writes (ADR-0506 §3).
 //!
 //! A blur halves its input, blurs it along each axis and doubles the result
 //! back. The passes are planned from the last to the first, each writing the
@@ -607,38 +607,46 @@ mod tests {
         }
     }
 
-    /// A panel that slides over its content draws into textures of the same
-    /// sizes wherever it lies, as the pool that keeps them between frames
-    /// matches a size exactly.
+    /// A blur that slides over its content, or with it, draws into textures of
+    /// the same sizes wherever it lies, as the pool that keeps them between
+    /// frames matches a size exactly.
     #[test]
-    fn a_sliding_panels_passes_keep_their_sizes() {
+    fn a_sliding_blurs_passes_keep_their_sizes() {
+        let around = |inner: FilterFrame, reach: i64| FilterFrame {
+            origin: AttachmentOrigin::new(inner.origin.x - reach, inner.origin.y - reach),
+            dim: (
+                inner.dim.0 + 2 * reach as u32,
+                inner.dim.1 + 2 * reach as u32,
+            ),
+        };
         for tile_mode in TILE_MODES {
             for sigma in [2.0_f32, 5.0, 10.0, 30.0, 60.0] {
                 let reach = BlurAxis::of(f64::from(sigma)).reach() as i64;
-                for dim in [(300, 57), (301, 80)] {
-                    let at = |place: i64| {
-                        let output = frame(1000 + place, 500 + place, dim);
-                        let copy = FilterFrame {
-                            origin: AttachmentOrigin::new(
-                                output.origin.x - reach,
-                                output.origin.y - reach,
-                            ),
-                            dim: (dim.0 + 2 * reach as u32, dim.1 + 2 * reach as u32),
+                for dim in [(300, 57), (301, 80), (24, 9)] {
+                    let at = |place: i64, is_panel: bool| {
+                        let inner = frame(1000 + place, 500 + place, dim);
+                        // A panel reads its reach around what it shows, and a
+                        // layer shows its content's reach around it.
+                        let (input, output) = if is_panel {
+                            (around(inner, reach), inner)
+                        } else {
+                            (inner, around(inner, reach))
                         };
                         sizes(&BlurPlan::new(
                             [sigma; 2],
                             tile_mode,
-                            &step(copy, output, BlurTerminal::Reduced),
+                            &step(input, output, BlurTerminal::Reduced),
                             LIMIT,
                         ))
                     };
-                    let first = at(0);
-                    for place in 1..64 {
-                        assert_eq!(
-                            at(place),
-                            first,
-                            "{tile_mode:?} sigma {sigma}, {dim:?} moved by {place}"
-                        );
+                    for is_panel in [true, false] {
+                        for place in 1..64 {
+                            assert_eq!(
+                                at(place, is_panel),
+                                at(0, is_panel),
+                                "{tile_mode:?} sigma {sigma}, {dim:?} moved by {place}, a panel: {is_panel}"
+                            );
+                        }
                     }
                 }
             }

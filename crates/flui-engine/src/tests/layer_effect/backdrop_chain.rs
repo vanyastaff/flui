@@ -353,10 +353,11 @@ pub(super) fn moving_steps_draw_on_the_backdrop_as_on_the_layer(renderer: &Headl
     }
 }
 
-/// Transform steps whose source lies wholly past the attachment carry
-/// nothing, and a colour step after them that colours transparency still
-/// draws over the whole output, on the backdrop as on the layer.
-pub(super) fn a_flooding_step_after_an_empty_transform_still_draws(renderer: &HeadlessRenderer) {
+/// A colour step that colours transparency draws over all that is asked of
+/// it, on the backdrop as on the layer: after transforms whose source lies
+/// wholly past the attachment, which carry nothing, after a blur, and before
+/// a step that reads past the output.
+pub(super) fn a_flooding_step_draws_all_that_is_asked_of_it(renderer: &HeadlessRenderer) {
     let away = || ImageFilter::Transform {
         transform: ImageTransform::try_new(1.0, 0.0, 0.0, 1.0, 1000.0, 1000.0)
             .expect("an invertible translation"),
@@ -374,6 +375,11 @@ pub(super) fn a_flooding_step_after_an_empty_transform_still_draws(renderer: &He
         let table: [u8; 1024] = std::array::from_fn(|at| [255, 0, 0, 255][at % 4]);
         flui_painting::paint::ColorLut::try_from_1d_rgba8(table).expect("a 256-entry table")
     };
+    let shift = || ImageFilter::Transform {
+        transform: ImageTransform::try_new(1.0, 0.0, 0.0, 1.0, 9.0, 0.0)
+            .expect("an invertible translation"),
+        sampling: ImageSampling::Linear,
+    };
     for (case, step) in [
         ("matrix", ImageFilter::Matrix(flood)),
         ("lut", ImageFilter::ColorLut(red_lut)),
@@ -382,16 +388,23 @@ pub(super) fn a_flooding_step_after_an_empty_transform_still_draws(renderer: &He
             ("backdrop", as_backdrop as fn(ImageFilter) -> LayerTree),
             ("layer", as_layer),
         ] {
-            for steps in 1..=2 {
-                let mut chain = vec![away(); steps];
-                chain.push(step.clone());
-                let drawn = capture(renderer, &scene(ImageFilter::Compose(chain)));
-                for (x, y) in [(2, 2), (32, 32), (61, 40)] {
-                    assert_eq!(
-                        pixel(&drawn, x, y),
-                        [255, 0, 0, 255],
-                        "{case} on the {path} at ({x}, {y}), after {steps} empty transforms"
-                    );
+            for before in [
+                vec![],
+                vec![away()],
+                vec![away(), away()],
+                vec![ImageFilter::blur(1.0)],
+            ] {
+                for after in [vec![], vec![ImageFilter::blur(6.0)], vec![shift()]] {
+                    let chain = [before.clone(), vec![step.clone()], after].concat();
+                    let name = format!("{chain:?}");
+                    let drawn = capture(renderer, &scene(ImageFilter::Compose(chain)));
+                    for (x, y) in [(0, 0), (2, 2), (32, 32), (61, 40), (SIDE - 1, SIDE - 1)] {
+                        assert_eq!(
+                            pixel(&drawn, x, y),
+                            [255, 0, 0, 255],
+                            "{case} on the {path} at ({x}, {y}): {name}"
+                        );
+                    }
                 }
             }
         }

@@ -627,10 +627,11 @@ mod tests {
 
     /// The unparenthesized operator mixes of `text` that WGSL's grammar has no
     /// rule for: `&`, `|` or `^` beside any other operator, a shift beside
-    /// arithmetic, `&&` beside `||`. A word right before a `<` opens a
-    /// template, as the shaders are formatted.
+    /// arithmetic, one comparison beside another, `&&` beside `||`. A word
+    /// right before a `<` opens a template, as the shaders are formatted.
     fn ungrouped_mixes(text: &str) -> Vec<String> {
-        const COMPARISONS_AND_LOGIC: [&str; 8] = ["&&", "||", "<=", ">=", "==", "!=", "<", ">"];
+        const LOGIC: [&str; 2] = ["&&", "||"];
+        const COMPARISONS: [&str; 6] = ["<=", ">=", "==", "!=", "<", ">"];
         // The longest first.
         const OPERATORS: [&str; 28] = [
             "<<=", ">>=", "&&", "||", "<<", ">>", "<=", ">=", "==", "!=", "->", "+=", "-=", "*=",
@@ -643,8 +644,11 @@ mod tests {
                 .any(|op| bitwise.contains(op) && run.iter().any(|other| other != op))
                 || (has("&&") && has("||"))
                 || run
-                    .split(|op| COMPARISONS_AND_LOGIC.contains(op))
+                    .split(|op| LOGIC.contains(op) || COMPARISONS.contains(op))
                     .any(|part| part.len() > 1 && part.iter().any(|op| ["<<", ">>"].contains(op)))
+                || run
+                    .split(|op| LOGIC.contains(op))
+                    .any(|part| part.iter().filter(|op| COMPARISONS.contains(op)).count() > 1)
         }
 
         let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
@@ -683,7 +687,7 @@ mod tests {
                 let token = &rest[..length];
                 let is_binary = operator.is_some()
                     && token != "->"
-                    && (!token.ends_with('=') || COMPARISONS_AND_LOGIC.contains(&token));
+                    && (!token.ends_with('=') || COMPARISONS.contains(&token));
                 if is_binary {
                     if after_operand && let Some(run) = open.last_mut() {
                         run.push(token);
@@ -724,6 +728,8 @@ mod tests {
             ("return -x * f(&p, 1u | y);", false),
             ("let a = f(1u | y & z);", true),
             ("let a = b & !z == c;", true),
+            ("let a = b < c == d;", true),
+            ("let a = b < c && d != e;", false),
         ] {
             assert_eq!(!ungrouped_mixes(text).is_empty(), mixed, "{text}");
         }

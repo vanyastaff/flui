@@ -1,4 +1,4 @@
-//! Readbacks of the blur (ADR-0504): what it draws is the Gaussian of its
+//! Readbacks of the blur (ADR-0506): what it draws is the Gaussian of its
 //! sigma over its input as the tile mode extends it, on a layer and on a
 //! backdrop, whatever route its passes take.
 //!
@@ -222,7 +222,7 @@ mod gpu_tests {
     /// How far a drawn channel may lie from the exact Gaussian, in 8-bit
     /// levels: each pass rounds its texels to 8 bits, and the shape of the
     /// drawn kernel differs from a Gaussian's by up to 0.6 of a level at the
-    /// edge between black and white, and by up to 2 under a sigma of 2.
+    /// edge between black and white, for every sigma from 2 on.
     const DRAWN_WITHIN: f64 = 2.5;
 
     #[test]

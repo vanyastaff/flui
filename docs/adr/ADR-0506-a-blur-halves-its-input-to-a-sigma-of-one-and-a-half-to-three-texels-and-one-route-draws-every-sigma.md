@@ -1,4 +1,4 @@
-# ADR-0504: A blur halves its input to a sigma of 1.5 to 3.3 texels, and one route draws every sigma
+# ADR-0506: A blur halves its input to a sigma of 1.5 to 3.3 texels, and one route draws every sigma
 
 - **Status:** Accepted (2026-12-23)
 - **Date:** 2026-12-23
@@ -105,10 +105,12 @@ reads. `Span` holds them by level and place, counted from the root's origin:
   shape's size.
 - **A pass is as many texels long wherever its output lies.** Which texels it needs depends on where the output falls
   between them, by one more or less at each level; it writes the larger number. A panel that slides draws into
-  textures of the sizes the frame before used, which the pool gives back (`texture_pool::MAX_IDLE`).
+  textures of the sizes the frame before used, which the pool gives back (`texture_pool::MAX_IDLE`), while its reach
+  lies inside the attachment: nearer to an edge the edge cuts what it reads, and that changes with each pixel.
 
 A backdrop's blur writes a frame of its own like any other step that moves pixels, cut to what the steps after it
-show, up to the next blur, and to the device's texture limit around the output (`record::backdrop_plan`).
+show, up to the next blur. A frame that another blur reads is cut to the device's texture limit around what that blur
+draws, which then draws as if the backdrop ended there; any other past the limit is refused (`record::backdrop_plan`).
 
 ### 4. The reach is the passes' own
 
@@ -131,8 +133,8 @@ times its sigma.
 - Good, because a blur costs 5.5 or 7.5 fetches a pixel at sigma 3.3 to 6.6, 3.4 or 3.9 to 13.2 and under 3 past it,
   where it cost 22 to 66 and then 12.
 - Good, because the largest error of a step is under 0.6 of a code for every sigma past 2, and moving a step across the
-  reduced grid changes a pixel by under 0.9 of a code. Below it the kernel has too few texels for a Gaussian's shape and
-  is 1.1 to 2 codes off, as it was.
+  reduced grid changes a pixel by under 0.9 of a code. Below it whole texels are too few for a Gaussian's shape: a step
+  is 2 codes off at a sigma of 1 and 9 at 0.5.
 - Good, because one rule holds the picture, the damage and the paint walk's reach: `ImageFilter`'s
   `desired_kawase_levels`, `kawase_tap_offset`, `blur_kernel_sigma`, `blur_kernel_radius`, `blur_downsample_levels`,
   `blur_reduced_sigma` and `blur_renderer_reach`, and `MAX_BLUR_RADIUS`, are gone.
@@ -143,7 +145,8 @@ times its sigma.
 - Bad, because each pass rounds to the format of its target: in an 8-bit target a blur of sigma 100 rounds 12 times.
 - Bad, because the passes of one blur share few textures: each level has a size of its own, and the halving to it is
   read while the doubling from it is written. Seven panels of sigma 20 to 60 hold more than sixty. While a sigma
-  animates the sizes change with it, and the textures of the frame before wait for their eviction.
+  animates or a panel changes its size the textures change with it, and those of the frame before are held until the
+  memory budget or 120 draws end them (ADR-0461).
 - Neutral, because a sigma up to 3.24 draws at full size as before, with fewer instructions.
 - Neutral, because a path's shadow keeps its own rule for the size of its texel (`ShadowTile::plan`): its mask is
   drawn at the reduced size and never halved.
@@ -155,7 +158,7 @@ times its sigma.
 - `flui-engine`, `record::blur_plan`: `a_blur_weighs_its_reach_and_no_more` over every place on the levels' texels,
   `a_blur_costs_what_it_shows` (at most eight fetches a pixel past sigma 3.24 and `2 · l + 2` passes, a strip under a
   sixth of its frame), `a_pass_stops_at_the_first_texel_of_nothing_new`,
-  `a_sliding_panels_passes_keep_their_sizes`, `a_reduced_result_is_read_where_a_doubling_would_read_it` and
+  `a_sliding_blurs_passes_keep_their_sizes`, `a_reduced_result_is_read_where_a_doubling_would_read_it` and
   `a_blurs_reach_stays_inside_its_read_closure`; `record::backdrop_plan`:
   `a_blur_before_a_wide_one_stays_within_the_devices_textures`.
 - `flui-engine`, `tests::blur_filter`, against a plain `f64` convolution and within 2.5 codes: each tile mode at each
@@ -164,7 +167,7 @@ times its sigma.
   viewport, and a step at sigma 100 on 10; `an_animated_sigma_draws_one_width_across_each_halving` and
   `a_panel_sliding_over_still_content_draws_the_same_pixels`.
 - `flui-engine`, `sliding_panels_draw_into_the_textures_of_the_frame_before`: no texture is created while blurred
-  panels slide.
+  panels slide inside the attachment.
 - GPU time on Direct3D 12 on an integrated and a discrete GPU, before and after: "More information".
 
 ## Pros and cons of the options

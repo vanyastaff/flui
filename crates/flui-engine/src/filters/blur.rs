@@ -1,4 +1,4 @@
-//! The passes of a Gaussian blur over an offscreen (ADR-0504).
+//! The passes of a Gaussian blur over an offscreen (ADR-0506).
 //!
 //! `record::blur_plan` decides what each pass reads and writes, and
 //! `flui_painting::paint::BlurAxis` how often an axis is halved and what
@@ -51,7 +51,7 @@ impl Kernel {
     /// The kernel that adds the variance of `axis`'s sigma: a Gaussian over
     /// the texels of its radius, wider than that sigma by what cutting it
     /// there and summing it over whole texels takes from its variance, so
-    /// that the blur draws the sigma asked for (ADR-0504 §2).
+    /// that the blur draws the sigma asked for (ADR-0506 §2).
     fn of(axis: BlurAxis) -> Self {
         let mut kernel = Self {
             centre: 1.0,

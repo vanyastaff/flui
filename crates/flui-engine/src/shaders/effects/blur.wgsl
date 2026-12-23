@@ -1,6 +1,6 @@
 // blur.wgsl
 //
-// The three passes of a Gaussian blur (ADR-0504): `fs_halve` averages its
+// The three passes of a Gaussian blur (ADR-0506): `fs_halve` averages its
 // source down to half the size along each axis `u.scale` doubles, `fs_gauss`
 // weighs a row or a column, and `fs_double` enlarges by one bilinear read.
 // Every read is bilinear, so one fetch weighs two texels of an axis.

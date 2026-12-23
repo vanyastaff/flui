@@ -1806,7 +1806,7 @@ fn layer_effects_capture_as_specified() {
         ),
         (
             "flooding step after an empty transform",
-            backdrop_chain::a_flooding_step_after_an_empty_transform_still_draws,
+            backdrop_chain::a_flooding_step_draws_all_that_is_asked_of_it,
         ),
         (
             "magnified backdrop",
