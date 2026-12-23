@@ -341,13 +341,12 @@ For the accepted part:
   `the_desktop_node_is_a_protocol_node` (the desktop server's node JSON reads as
   `flui_protocol::tree::Node`, writes back unchanged, and outlines the same) and
   `every_code_is_a_protocol_error_code`.
-- **The CLI half of §3.** `cargo nextest run -p flui-cli`: `agent::mcp` tests
-  (`a_read_forwards_its_bounds_as_the_endpoints_query`,
-  `an_act_wraps_the_action_request_the_endpoint_reads`,
-  `a_missing_window_is_the_only_one_and_ambiguity_is_an_error_naming_them`,
-  `the_apps_error_object_reaches_the_agent_whole`), `agent::tests` (the session's token, private
-  directory and file, and its removal) and, in `cli_it`, `cli_agent`:
-  `agent_is_refused_in_release_and_without_the_apps_feature`,
+- **The CLI half of §3.** `cargo nextest run -p flui-driver --features mcp`: `mcp` tests
+  (`every_tool_is_described_by_its_method`, `what_a_call_leaves_out_is_filled_in`,
+  `an_app_of_several_windows_is_asked_which`, `a_refusal_is_the_apps_error_object`);
+  `cargo nextest run -p flui-cli`: `agent::tests` (the session's token, private directory and
+  file, and its removal) and, in `cli_it`, `cli_agent`:
+  `an_optimized_agent_build_is_refused_where_no_crate_keeps_the_agent`,
   `mcp_without_a_running_app_says_how_to_start_one` and
   `an_agent_reads_and_taps_the_app_run_with_agent_through_mcp` (`flui run --agent`, `flui mcp`
   and a fixture app on a Unix socket; the Windows pipe is not run by the CLI's tests).

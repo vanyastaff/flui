@@ -10,10 +10,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use flui_driver::lane::x11::X11Lane;
-use flui_driver::os_input::OsDevice;
-use flui_driver::{Driver, InputPath, InputPolicy, Isolation, Launch, Scenario, WindowSpec};
 
-use crate::scenarios;
+use flui_driver::{Driver, Isolation, Launch};
 
 /// Where distributions put `at-spi-bus-launcher`.
 const LAUNCHERS: &[&str] = &[
@@ -334,37 +332,4 @@ pub fn give_keyboard(display: &str) {
         .expect("request")
         .reply()
         .expect("a round trip");
-}
-
-/// Presses `chords` through the X server, for whatever holds the focus.
-pub fn press_keys(driver: &mut Driver, chords: &[&str]) {
-    let window = driver.main_window().expect("the app's window").id();
-    driver
-        .call_value(
-            "element.press_keys",
-            serde_json::json!({ "window": window, "keys": chords }),
-        )
-        .expect("the keys reach the app");
-}
-
-/// A certification run of `scenario` named `name`, taking `devices`, on `driver`.
-pub fn certify(driver: &mut Driver, name: &str, devices: &[OsDevice]) {
-    let scale = driver
-        .main_window()
-        .and_then(|mut window| window.placement())
-        .expect("a placement")
-        .scale;
-    driver
-        .declare(
-            Scenario::new(name)
-                .window(WindowSpec::new(
-                    f64::from(scenarios::WINDOW.0),
-                    f64::from(scenarios::WINDOW.1),
-                    scale,
-                ))
-                .takes(devices.iter().copied(), Duration::from_secs(20))
-                .certification(),
-        )
-        .expect("the window is the scenario's");
-    assert_eq!(driver.input_policy(), InputPolicy::require(InputPath::Os));
 }

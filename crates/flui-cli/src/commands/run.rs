@@ -2427,7 +2427,7 @@ fn describe_behind(behind: &ViewsBehind) -> Option<String> {
     };
     Some(format!(
         "These views keep running the code of an earlier build until a restart (R, or a \
-         `flui_reload` at least at `restart`): {views}"
+         `flui drive app reload --at-least restart`): {views}"
     ))
 }
 
@@ -2935,7 +2935,7 @@ mod tests {
             super::describe_behind(&two).as_deref(),
             Some(
                 "These views keep running the code of an earlier build until a restart (R, or a \
-                 `flui_reload` at least at `restart`): \
+                 `flui drive app reload --at-least restart`): \
                  Column<(Text,)>, Row<(Text,)>"
             )
         );

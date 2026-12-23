@@ -3092,7 +3092,6 @@ pub(in crate::app::runner) fn unattached_threaded_host() -> (SharedRasterHost, S
 /// answers and `second`'s through none. For the wake tests that read the
 /// in-flight floors of a window the raster thread settled beside one it
 /// renders.
-#[cfg(not(target_os = "android"))]
 pub(in crate::app::runner) fn attach_two(
     shared: &SharedRasterHost,
     first: PresentationAddress,

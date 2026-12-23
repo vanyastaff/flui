@@ -248,15 +248,11 @@ pub(super) fn filtered_image_preparation_failure_recovers() {
 }
 
 pub(super) fn filtered_image_independent_clip_coverage() {
-    use flui_foundation::geometry::RRect;
-    use flui_painting::paint::{Clip, ColorFilter};
+    use flui_painting::paint::ColorFilter;
     let source = Image::from_rgba8(4, 4, [255, 0, 0, 0].repeat(16));
     let filtered = |p: &mut FramePainter, mode, color| {
         p.save();
-        p.clip_rrect(
-            RRect::from_rect_circular(Rect::from_xywh(6.25, 6.25, 12.0, 12.0), 3.0),
-            Clip::AntiAlias,
-        );
+        clip_by_a_mask(p);
         p.draw_image_region(
             &source,
             Rect::from_xywh(0.0, 0.0, 4.0, 4.0),
@@ -289,6 +285,18 @@ pub(super) fn filtered_image_independent_clip_coverage() {
         }
     }
     assert!(partial > 0, "the oracle must exercise fractional coverage");
+}
+
+/// Clips `p` to a rounded square inside a wider one. Two rounded shapes take a
+/// coverage mask whatever the draw's mode, so the coverage one mode is read
+/// by is, to the sample, the coverage another blends by; the slot of a lone
+/// one gives the area, and an isolated mode still counts samples.
+fn clip_by_a_mask(p: &mut FramePainter) {
+    use flui_foundation::geometry::RRect;
+    use flui_painting::paint::Clip;
+    let square = RRect::from_rect_circular(Rect::from_xywh(6.25, 6.25, 12.0, 12.0), 3.0);
+    p.clip_rrect(square.inflate(4.0), Clip::AntiAlias);
+    p.clip_rrect(square, Clip::AntiAlias);
 }
 
 fn draw(size: u32, draw: impl FnOnce(&mut FramePainter)) -> Vec<u8> {
@@ -436,14 +444,9 @@ pub(super) fn src_transparency() {
 }
 
 pub(super) fn feathered_src_transparency() {
-    use flui_foundation::geometry::RRect;
-    use flui_painting::paint::Clip;
     let clipped = |p: &mut FramePainter, source: &Image, mode: BlendMode| {
         p.save();
-        p.clip_rrect(
-            RRect::from_rect_circular(Rect::from_xywh(6.25, 6.25, 12.0, 12.0), 3.0),
-            Clip::AntiAlias,
-        );
+        clip_by_a_mask(p);
         p.draw_image(source, Rect::from_xywh(4.0, 4.0, 20.0, 20.0), mode);
         p.restore();
     };

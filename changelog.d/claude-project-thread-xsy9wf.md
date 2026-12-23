@@ -64,7 +64,7 @@
 - **`flui-cli`**: `flui run --json` reports `run.watch {paths}` once the sources are watched; a
   save made after it is a change the run sees.
 
-- **`flui-cli`**: `flui mcp` gains `flui_reload`, which rebuilds the app and applies the build
+- **`flui-cli`**: `flui mcp` gains `app_reload`, which rebuilds the app and applies the build
   through the `flui run --agent` that started it, and answers what the reload came to: applied
   at a tier, or failed with the compiler's errors and their `file:line:column`, with the time it
   took. A `flui run --agent` that rebuilds on saves (hot reload, not `--release`) serves it at a
@@ -107,7 +107,7 @@
   reads as `Unknown`.
 - **`flui-cli`**: `flui run` prints each reload's outcome, reason and time from the save
   (`Reassembled in 0.9s: only function bodies changed (logic/src/lib.rs)`), and `run.reload` and
-  `flui_reload` answer the reason, a file named relative to the directory the run runs in.
+  `app_reload` answer the reason, a file named relative to the directory the run runs in.
 - **`flui-protocol`**, **`flui-view`**, **`flui-runtime`**, **`flui-app`**: protocol 0.36 adds the
   `reload` event, `{"version": {"layout", "revision"}, "outcome": {"kind": …}}`, what the app's
   process did with each version of the code (ADR-0393 §5): `reassembled` once per UI runtime,
@@ -127,7 +127,7 @@
   whose elements a reassemble left on an earlier build's code when its frame ended
   (`ViewsBehind`). At most `MAX_VIEWS_BEHIND` are named, the rest are counted, and a longer list
   is refused while it is decoded. The app sends them. `flui run` prints them with the restart
-  that brings them onto the build, and answers them in `run.reload` and `flui_reload`
+  that brings them onto the build, and answers them in `run.reload` and `app_reload`
   (ADR-0394 §4). The wire stays additive, but `ProcessOutcome::Reassembled` is now a
   `#[non_exhaustive]` struct variant, built with `ProcessOutcome::reassembled(behind)`.
 
@@ -199,7 +199,7 @@
   `target/<profile>/flui-run/`, named by its content (a hard link on Linux and macOS), so a build
   never writes the file it runs, which Windows refuses (ADR-0393 §2); the build overlay now shows
   on Windows too.
-- **`flui-cli`**: `flui run --json`'s `run.reload` event is the report `flui_reload` answers
+- **`flui-cli`**: `flui run --json`'s `run.reload` event is the report `app_reload` answers
   with, `{"outcome": {"applied": {"tier": …}} | "unchanged" | {"failed": {"diagnostics": […], "omitted": n}},
   "elapsed_ms": …, "reason": {"kind": …}}`, for every reload whatever started it, in place of
   `{"kind": …, "ok": …}`.
@@ -207,7 +207,7 @@
   the library path `cargo run` sets (not its `CARGO_*` variables, `[env]` or runner), instead of
   running `cargo run`, which checked the sources again and could start a build nobody reported.
   A rebuild of the content the app already runs leaves the app running, so a save and a
-  `flui_reload` of the same edit restart it once, and an edit that builds the same bytes (on
+  `app_reload` of the same edit restart it once, and an edit that builds the same bytes (on
   Linux, one to a comment alone) leaves it running. The reload's outcome
   is `"unchanged"` (protocol 0.34, which refuses older clients), and the `r` key
   reads "Rebuild, and restart if it changed".
@@ -253,7 +253,7 @@
   `adb` forward; not yet a Windows named pipe),
   so `flui mcp` reconnecting to a restarted app, and `flui run`'s build reports, no longer leave
   the old connection's socket and reader thread open until the app closes its end.
-- **`flui-cli`**: `flui mcp` no longer loses a call that acts (`flui_act`, `flui_motion`) on the
+- **`flui-cli`**: `flui mcp` no longer loses a call that acts (`element_perform_action`, `clock_set`) on the
   first try after the app restarted: a connection whose app closed its end sends nothing and the
   call goes on a new one, where it used to fail with the closed connection's error.
 - **`flui-app`**: a development restart ends the earlier application's tasks and workers. Each

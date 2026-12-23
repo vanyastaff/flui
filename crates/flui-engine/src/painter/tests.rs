@@ -73,28 +73,34 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
         });
     }
     let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (64, 64));
-    painter.begin_frame().expect("unrepresentable clip frame");
-    painter.clip_rect(
-        Rect::from_ltrb(-1.0e20, -1.0e20, 1.0e20, 1.0e20),
-        Clip::HardEdge,
-    );
-    painter.draw_rect(
-        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
-        &Paint::fill(Color::BLUE),
-    );
-    let mut refused_encoder = crate::device::encoder::FrameEncoder::new(&device, None);
-    let refusal = painter.render_to_view(&view, &mut refused_encoder);
-    assert!(
-        matches!(
-            refusal,
-            Err(crate::error::Error::InvalidGeometry(
-                crate::error::GeometryError::Unrepresentable { .. }
-            ))
-        ),
-        "an unrepresentable clip must refuse without overflowing its scissor: {refusal:?}"
-    );
-    drop(refused_encoder);
-    painter.finish_frame();
+    // A mask cannot hold a clip past the `f32` lattice; the scissor holds a
+    // hard one of whole pixels, cut to the target.
+    for (clip, is_refused) in [(Clip::AntiAlias, true), (Clip::HardEdge, false)] {
+        painter.begin_frame().expect("frame under a vast clip");
+        painter.clip_rect(Rect::from_ltrb(-1.0e20, -1.0e20, 1.0e20, 1.0e20), clip);
+        painter.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+            &Paint::fill(Color::BLUE),
+        );
+        let mut vast_encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+        let rendered = painter.render_to_view(&view, &mut vast_encoder);
+        if is_refused {
+            assert!(
+                matches!(
+                    rendered,
+                    Err(crate::error::Error::InvalidGeometry(
+                        crate::error::GeometryError::Unrepresentable { .. }
+                    ))
+                ),
+                "{clip:?}: a mask refuses what it cannot represent: {rendered:?}"
+            );
+        } else {
+            rendered.expect("a hard clip past the lattice is its scissor");
+            assert_eq!(vast_encoder.work().draws, 1, "the draw stays");
+        }
+        drop(vast_encoder);
+        painter.finish_frame();
+    }
     painter.begin_frame().expect("frame");
     painter.save();
     painter.clip_rect(
@@ -346,18 +352,21 @@ fn rounded_rect_route_quality() {
     }
 }
 
-/// One rounded clip over sixteen segments that reach its corners resolves one
-/// mask, which every segment reads: the mask budget holds one.
+/// Two nested rounded clips over sixteen segments that reach their corners
+/// resolve one mask, which every segment reads: the mask budget holds one.
 #[test]
 fn shared_clip_snapshot_survives_segment_barriers_with_one_mask_budget() {
     use flui_foundation::geometry::RRect;
     use flui_painting::paint::Clip;
     let (work, pixels) = segments_under_one_clip(
         |painter| {
-            painter.clip_rrect(
-                RRect::from_rect_circular(Rect::from_xywh(4.0, 4.0, 56.0, 56.0), 12.0),
-                Clip::AntiAlias,
-            );
+            for inset in [4.0, 6.0] {
+                let side = 64.0 - 2.0 * inset;
+                painter.clip_rrect(
+                    RRect::from_rect_circular(Rect::from_xywh(inset, inset, side, side), 12.0),
+                    Clip::AntiAlias,
+                );
+            }
         },
         1000,
     )
@@ -3113,14 +3122,16 @@ fn limited_fragment_uniforms_clip_refusal_recovers() {
         assert_eq!(pixel_at(&frame, 32, 16, 16), expected);
         if color == Color::RED {
             painter.begin_frame().expect("clipped frame begins");
-            // A rounded clip's corners keep an analytic mask wherever its edges land (ADR-0425 §4).
-            painter.clip_rrect(
-                flui_foundation::geometry::RRect::from_rect_circular(
-                    Rect::from_xywh(8.25, 0.0, 16.0, 32.0),
-                    4.0,
-                ),
-                Clip::AntiAlias,
-            );
+            // Two rounded clips need a coverage mask: a draw carries one slot (ADR-0489).
+            for left in [8.25, 6.25] {
+                painter.clip_rrect(
+                    flui_foundation::geometry::RRect::from_rect_circular(
+                        Rect::from_xywh(left, 0.0, 16.0, 32.0),
+                        4.0,
+                    ),
+                    Clip::AntiAlias,
+                );
+            }
             painter.draw_rect(
                 Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
                 &Paint::fill(Color::BLUE).with_anti_alias(false),

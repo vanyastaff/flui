@@ -413,8 +413,7 @@ mod tests {
     // `RenderingBinding` is no longer singleton-backed — each test
     // below constructs its own, independent instance instead of sharing a
     // process-wide one, so there is nothing left for a test lock to
-    // serialize (the retired semantics-binding test lock guarded exactly
-    // this shared-singleton hazard; see AGENTS.md's "Testing quirks").
+    // serialize.
 
     /// The gate withholds frames while any deferral is held, lifts when the
     /// last is released, and once a frame has been sent stays open: a later

@@ -246,9 +246,9 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
 - **R28.** One protocol, three front ends: the Rust API (`flui_testing::Tester`), the `flui drive` CLI and the `flui mcp`
   server. All three expose the same operations, with the same names, parameters, results and
   errors, generated from one method table. None can do what the others cannot.
-- **R28a.** MCP lists a **core tool set** by default, 13 tools enough to launch, read,
+- **R28a.** MCP lists a **core tool set** by default, 13 tools enough to read a window and its log,
   locate, act, type, wait, take a screenshot and audit a screen. The other methods are grouped
-  into capability sets the client enables with `--caps <group>`: `control` (attach,
+  into capability sets the client enables with `--caps <group>`: `control` (launch, attach,
   capabilities, reload, window placement, frame and settle waits, the animation clock, the
   build status), `input`, `inspect`, `pixels`, `record`, `perf`, `audit`, `explore`, `vision`,
   `layout`. Every method stays reachable from MCP; tiering only changes what is listed by

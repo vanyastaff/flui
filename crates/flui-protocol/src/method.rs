@@ -87,7 +87,7 @@ impl MethodEffect {
 
 vocabulary! {
     /// Where MCP lists a method: the core set by default, or a capability group the client
-    /// enables with `--caps` (ADR-0238 §9). Every method stays callable; the tier only decides what
+    /// enables with `--caps` (ADR-0421 §9). Every method stays callable; the tier only decides what
     /// a model is shown.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     #[cfg_attr(
@@ -97,11 +97,11 @@ vocabulary! {
     )]
     #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
     pub enum Tier {
-        /// Listed by default: at most [`MAX_CORE`] methods, enough to launch, read, locate,
-        /// act, type, wait, capture and audit a screen.
+        /// Listed by default: at most [`MAX_CORE`] methods, enough to read a window and its log,
+        /// locate, act, type, wait, capture and audit a screen.
         Core => "core",
-        /// Control beyond the core: attach, capabilities, placement, the reload, the build status,
-        /// frame and settle waits and the animation clock.
+        /// Control beyond the core: launch, attach, capabilities, placement, the reload, the build
+        /// status, frame and settle waits and the animation clock.
         Control => "control",
         /// Raw input, the other gestures, actionability and the journal.
         Input => "input",
@@ -152,7 +152,7 @@ vocabulary! {
     }
 }
 
-/// The most methods [`Tier::Core`] may hold: the set MCP lists by default (ADR-0238 §9).
+/// The most methods [`Tier::Core`] may hold: the set MCP lists by default (ADR-0421 §9).
 pub const MAX_CORE: usize = 13;
 
 /// What a group of the method table is for (ADR-0403 §1).
@@ -607,7 +607,7 @@ macro_rules! __method_table {
         $($callback)+! {
             $($prefix)*
             /// Start an app with the agent attached.
-            AppLaunch = "app.launch", Driver, Acts, leaves nothing needs launch, Core,
+            AppLaunch = "app.launch", Driver, Acts, leaves nothing needs launch, Control,
                 $crate::session::LaunchParams => $crate::session::Attached;
             /// The application's current or last process, as the run that started it sees it:
             /// whether it runs, how it ended and the tail of its standard error.
@@ -646,13 +646,13 @@ macro_rules! __method_table {
             /// Press and hold.
             ElementLongPress = "element.long_press", Agent(window), Acts, plays input, Input,
                 $crate::input::LongPressParams => $crate::act::ActOutcome;
-            /// One semantics action on one element.
+            /// Perform one semantics action on one element: one of those its node lists.
             ElementPerformAction = "element.perform_action", Agent(window), Acts, leaves nothing, Core,
                 $crate::act::ActParams => $crate::act::ActOutcome;
             /// Two contacts spreading or closing.
             ElementPinch = "element.pinch", Agent(window), Acts, plays input, Input,
                 $crate::input::PinchParams => $crate::act::ActOutcome;
-            /// Key chords, in turn.
+            /// Press key chords, one after another.
             ElementPressKeys = "element.press_keys", Agent(window), Acts, plays input, Core,
                 $crate::input::PressKeysParams => $crate::act::ActOutcome;
             /// Scroll until the element is visible.
@@ -664,7 +664,7 @@ macro_rules! __method_table {
             /// A stroke that ends below the fling velocity.
             ElementSwipe = "element.swipe", Agent(window), Acts, plays input, Input,
                 $crate::input::SwipeParams => $crate::act::ActOutcome;
-            /// Locate, check actionability, tap, observe.
+            /// Tap an element or a point once the target can be acted on, and read what changed.
             ElementTap = "element.tap", Agent(window), Acts, plays input, Core,
                 $crate::input::TapParams => $crate::act::ActOutcome;
             /// Focus the element and commit text into it.
@@ -740,7 +740,8 @@ macro_rules! __method_table {
             /// Hold out until a window settles.
             WaitSettled = "wait.settled", Agent(window), ReadOnly, leaves nothing, Control,
                 $crate::wait::SettledParams => $crate::wait::WaitOutcome;
-            /// Hold out for a condition on the frame and event timeline.
+            /// Hold out until a condition holds: an element appears, goes or shows a state, an event
+            /// is emitted, the window settles.
             WaitUntil = "wait.until", Agent(window), ReadOnly, leaves nothing, Core,
                 $crate::wait::WaitParams => $crate::wait::WaitOutcome;
             /// The announcements spoken since a sequence number.
@@ -750,7 +751,7 @@ macro_rules! __method_table {
             WindowList = "window.list", Agent, ReadOnly, leaves nothing, Core,
                 $crate::session::Empty => $crate::window::Windows;
             /// The entries of the window's log since a sequence number: the failures it contained.
-            WindowLog = "window.log", Agent(window), ReadOnly, leaves nothing, Record,
+            WindowLog = "window.log", Agent(window), ReadOnly, leaves nothing, Core,
                 $crate::log::LogParams => $crate::log::LogJournal;
             /// A window's size, scale, position and focus.
             WindowPlacement = "window.placement", Agent(window), ReadOnly, leaves nothing, Control,

@@ -21,7 +21,7 @@ use flui_protocol::method::{
     ElementScrollUntilVisible, ElementTap, ElementTypeText, InputInject, WindowMethod,
     WindowSnapshot,
 };
-use flui_protocol::tree::{Node, ReadParams, Tree, WindowId, outline};
+use flui_protocol::tree::{Node, ReadParams, TextLimit, Tree, WindowId, element_line, outline};
 use flui_protocol::verdict::Verdict;
 use flui_protocol::wait::{SettleScope, UnsettledCause, UnsettledReason, WaitEnd};
 use flui_protocol::wire::ActionName;
@@ -1565,11 +1565,7 @@ impl<C: Connection> Settled<'_, C> {
 
 /// `node` as one outline line.
 fn line_of(node: &Node) -> String {
-    outline(std::slice::from_ref(node))
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .to_owned()
+    element_line(node, TextLimit::WHOLE).trim_end().to_owned()
 }
 
 /// The window's outline, cut to its first lines.

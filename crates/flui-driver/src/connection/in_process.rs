@@ -213,8 +213,8 @@ impl Transport for InProcess {
             if let Some(answer) = answer {
                 return answer;
             }
-            if let Some(gone) = self.gone() {
-                return Err(gone);
+            if let Some(why) = &self.ended {
+                return Err(super::broken_off(&call, why.clone()));
             }
             if waited >= call.budget {
                 return Err(super::unanswered(&call));
@@ -222,6 +222,10 @@ impl Transport for InProcess {
             waited += self.frame;
             frames = 1;
         }
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.ended.is_none()
     }
 
     fn take_events(&mut self) -> (Vec<Event>, u64) {

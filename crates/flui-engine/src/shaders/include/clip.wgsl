@@ -23,6 +23,71 @@ fn finalClipCoverage(attachment_pos: vec2<f32>) -> f32 {
 // Evaluates the attachment-space `final_clip_mask` and per-instance analytic `ClipRRect` /
 // `ClipRSuperellipse` coverage in clip-local space.
 
+/// Distance and unit outward normal `(d, n.x, n.y)` of a clip's shape of `kind`
+/// at `p` from its centre.
+fn clipField(
+    kind: u32,
+    p: vec2<f32>,
+    half_size: vec2<f32>,
+    radii: vec4<f32>,
+    radii_y: vec4<f32>,
+) -> vec3<f32> {
+    var field = vec3<f32>(0.0);
+    if kind == 1u {
+        field = vec3<f32>(
+            sdRoundedBox(p, half_size, radii),
+            sdRoundedBoxNormal(p, half_size, radii),
+        );
+    } else if kind == 2u {
+        field = vec3<f32>(
+            sdRoundedSuperellipse(p, half_size, radii),
+            sdRoundedSuperellipseNormal(p, half_size, radii),
+        );
+    } else {
+        field = ellipticalRoundedBoxField(p, half_size, radii, radii_y);
+    }
+    return field;
+}
+
+/// The area a clip's shape covers of the pixel whose centre is `p` from the
+/// shape's and whose sides are `pixel`, in the shape's space.
+///
+/// Each quarter of the pixel takes the area the nearest side leaves of it, and
+/// no more than the four sides of the box leave: exact along a straight side,
+/// at a square corner on the axes and for a band thinner than a pixel. At a
+/// round corner the side stands for the curve, and over half a pixel's width it
+/// leaves a quarter of the error it would over a whole one. The nearest side is
+/// found in the shape's space, so where a mapping squeezes a corner sharp the
+/// chain takes a mask (`ClipSlotLayout::is_as_near_as_a_mask`).
+fn clipShapeArea(
+    kind: u32,
+    p: vec2<f32>,
+    half_size: vec2<f32>,
+    radii: vec4<f32>,
+    radii_y: vec4<f32>,
+    pixel: ScreenDerivatives,
+) -> f32 {
+    let quarter = ScreenDerivatives(0.5 * pixel.dx, 0.5 * pixel.dy);
+    var area = 0.0;
+    for (var index = 0u; index < 4u; index++) {
+        let side = vec2<f32>(f32(index & 1u), f32(index >> 1u)) - 0.5;
+        let at = p + side.x * quarter.dx + side.y * quarter.dy;
+        let field = clipField(kind, at, half_size, radii, radii_y);
+        // The part of the quarter between the box's two sides on each axis.
+        let nearer = abs(at) - half_size;
+        let farther = -abs(at) - half_size;
+        let across = edgeArea(nearer.x, quarter, vec2<f32>(1.0, 0.0))
+            + edgeArea(farther.x, quarter, vec2<f32>(1.0, 0.0)) - 1.0;
+        let down = edgeArea(nearer.y, quarter, vec2<f32>(0.0, 1.0))
+            + edgeArea(farther.y, quarter, vec2<f32>(0.0, 1.0)) - 1.0;
+        area += min(
+            edgeArea(field.x, quarter, field.yz),
+            max(across, 0.0) * max(down, 0.0),
+        );
+    }
+    return 0.25 * area;
+}
+
 /// Coverage from the SDF clip; 1.0 when no clip is attached.
 ///
 /// `clip_bounds` is `[x, y, w, h]` and `clip_radii` is `[tl, tr, br, bl]`, both
@@ -37,9 +102,9 @@ fn finalClipCoverage(attachment_pos: vec2<f32>) -> f32 {
 ///
 /// AA survives the change: the caller takes `world_derivatives`
 /// (`screenDerivatives(world_pos)`) in uniform control flow before branching,
-/// and `device_to_local` maps those derivatives into clip-local space for
-/// `sdfToAlpha` (which takes no derivatives of its own), keeping the band
-/// about one device pixel wide.
+/// and `device_to_local` maps them into clip-local space, so an edge feathers
+/// across the device pixels it crosses, each by the area the shape covers of it
+/// (`clipShapeArea`): what the samples of a coverage mask count.
 ///
 /// `clip_kind` selects the distance function: 0 = none, 1 = circular rounded
 /// rect, 2 = rounded superellipse, 3 = elliptical rounded rect.
@@ -79,43 +144,47 @@ fn clipAlpha(
     } else if clip_kind != 0u && clip_bounds.z > 0.0 && clip_bounds.w > 0.0 {
         let clip_hard = (clip_kind_packed & CLIP_HARD_BIT) != 0u;
 
-        // `world_derivatives` was taken in uniform control flow at entry, and
-        // `sdfToAlpha` takes no derivatives of its own, so inactive clips skip
-        // this branch and active clips evaluate only their own `clip_kind` field.
         let to_local = mat2x2<f32>(device_to_local.xy, device_to_local.zw);
-        let local = to_local * world_pos + local_origin.xy;
         let clip_half = clip_bounds.zw * 0.5;
-        let clip_p = local - (clip_bounds.xy + clip_half);
+        let clip_p = to_local * world_pos + local_origin.xy - (clip_bounds.xy + clip_half);
+        // The pixel's sides in the shape's space, taken from derivatives of
+        // uniform control flow, and how far it reaches from its centre there.
+        let pixel = ScreenDerivatives(
+            to_local * world_derivatives.dx,
+            to_local * world_derivatives.dy,
+        );
+        let reach = 0.5 * (abs(pixel.dx) + abs(pixel.dy));
 
-        var clip_dist = 0.0;
-        var clip_normal = vec2<f32>(0.0);
-        if clip_kind == 1u {
-            clip_dist = sdRoundedBox(clip_p, clip_half, clip_radii);
-            if !clip_hard {
-                clip_normal = sdRoundedBoxNormal(clip_p, clip_half, clip_radii);
+        // A pixel inside the box and level with no corner is inside the shape,
+        // as nearly all of a large one are, and pays for no field.
+        let beyond = abs(clip_p) - clip_half;
+        let radii_y = select(clip_radii, clip_radii_y, clip_kind == 3u);
+        let corner = vec2<f32>(
+            max(max(clip_radii.x, clip_radii.y), max(clip_radii.z, clip_radii.w)),
+            max(max(radii_y.x, radii_y.y), max(radii_y.z, radii_y.w)),
+        );
+        let level = beyond > -(corner + reach);
+        if any(beyond > -reach) || all(level) {
+            let dist = clipField(clip_kind, clip_p, clip_half, clip_radii, clip_radii_y).x;
+            // Past this distance no point of the pixel is on the edge. The
+            // distance to a superellipse is one of first order, up to a fifth
+            // longer than the true one inside it.
+            let clear = 1.2 * length(reach);
+            if clip_hard || abs(dist) >= clear {
+                // `Clip::HardEdge`, or a pixel clear of the edge: inside or
+                // out, no partial coverage. The half-open rule matches the
+                // SDF's own sign convention: a centre on the boundary is inside.
+                coverage = select(0.0, 1.0, dist <= 0.0);
+            } else {
+                coverage = clipShapeArea(
+                    clip_kind,
+                    clip_p,
+                    clip_half,
+                    clip_radii,
+                    clip_radii_y,
+                    pixel,
+                );
             }
-        } else if clip_kind == 2u {
-            clip_dist = sdRoundedSuperellipse(clip_p, clip_half, clip_radii);
-            if !clip_hard {
-                clip_normal = sdRoundedSuperellipseNormal(clip_p, clip_half, clip_radii);
-            }
-        } else {
-            let elliptical_field = ellipticalRoundedBoxField(clip_p, clip_half, clip_radii, clip_radii_y);
-            clip_dist = elliptical_field.x;
-            clip_normal = elliptical_field.yz;
-        }
-
-        // `Clip::HardEdge`: inside or out, no partial coverage. The half-open
-        // rule matches the SDF's own sign convention: a fragment on the boundary
-        // is inside. `Clip::AntiAlias` feathers the boundary.
-        if clip_hard {
-            coverage = select(0.0, 1.0, clip_dist <= 0.0);
-        } else {
-            let clip_derivatives = ScreenDerivatives(
-                to_local * world_derivatives.dx,
-                to_local * world_derivatives.dy,
-            );
-            coverage = sdfToAlpha(clip_dist, clip_derivatives, clip_normal);
         }
     }
 
@@ -133,7 +202,7 @@ fn clipAlpha(
     // corners included.
     //
     // The threshold is zero, not "small". At any partial coverage
-    // the fragment must still reach the blender: `sdfToAlpha` feathers the
+    // the fragment must still reach the blender: `edgeArea` feathers the
     // edge, and discarding a fringe fragment because its coverage is
     // merely low would harden every anti-aliased clip.
     if coverage <= 0.0 {

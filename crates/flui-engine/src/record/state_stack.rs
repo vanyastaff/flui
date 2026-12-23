@@ -724,15 +724,16 @@ impl GpuStateStack {
         // shape without one, does the exact work, so the scissor must not cut
         // the feathered fringe on either side. Snapping the edges here
         // instead drops a half-covered edge column the clip would have
-        // feathered. Text does not read the slot yet, so a glyph can show in
-        // a partly covered edge pixel until it does.
+        // feathered.
         self.clip_rect_enclosing(rrect.rect, surface_size);
     }
 
     /// The slot a draw carries for a rounded shape of this `layout` under the
-    /// current transform, and [`ResolvedClip::NONE`] for a shape without one.
+    /// current transform, and [`ResolvedClip::NONE`] for a shape without one
+    /// or a transform a slot cannot be mapped by
+    /// (`ClipSlotLayout::mapped`).
     ///
-    /// The layout is in the shape's LOCAL space and the mapping places it: a
+    /// The layout is in the shape's own space and the mapping places it: a
     /// corner a non-uniform CTM makes elliptical stays circular in this space
     /// and the mapping produces the ellipse, which is exact.
     fn slot(
@@ -741,7 +742,12 @@ impl GpuStateStack {
         kind: u32,
         hard: bool,
     ) -> ResolvedClip {
-        layout.map_or(ResolvedClip::NONE, |layout| ResolvedClip {
+        let Some((layout, device_to_local)) =
+            layout.and_then(|layout| Some((layout, layout.mapped(self.ctm.draw())?)))
+        else {
+            return ResolvedClip::NONE;
+        };
+        ResolvedClip {
             rrect: layout.rrect,
             radii_y: layout.radii_y,
             kind: [
@@ -754,45 +760,7 @@ impl GpuStateStack {
                 u32::from(hard),
                 0,
             ],
-            device_to_local: Self::device_to_local(self.current_transform()),
-        })
-    }
-
-    /// Invert the CTM's 2D affine part into the `[a, b, c, d, tx, ty]` column
-    /// form `current_clip_inv` holds.
-    ///
-    /// The fallback is keyed on the arithmetic actually breaking down, not on
-    /// the determinant clearing a threshold. An absolute epsilon rejects
-    /// matrices that ARE invertible: `f32::EPSILON` is ~1.19e-7, so
-    /// `scale(1e-4, 1e-4)` has determinant 1e-8 and would be declared
-    /// singular — and a scale animation starting near zero passes through
-    /// exactly those frames. With the clip silently identity-mapped there, its
-    /// local bounds get compared against device coordinates and the draw can
-    /// vanish for a frame or two at the start of every such animation.
-    ///
-    /// A genuinely singular matrix — `scale(0, …)` collapses geometry to a
-    /// line — yields infinities, which the finiteness check catches along with
-    /// NaN and any overflow the reciprocal produces. The identity is returned
-    /// there, which leaves the clip evaluated in device space; nothing is drawn
-    /// through a singular CTM anyway, so the choice is unobservable. It exists
-    /// so the shader never compares against a non-finite mapping.
-    fn device_to_local(transform: glam::Mat4) -> [f32; 6] {
-        let a = transform.x_axis.x;
-        let b = transform.x_axis.y;
-        let c = transform.y_axis.x;
-        let d = transform.y_axis.y;
-        let tx = transform.w_axis.x;
-        let ty = transform.w_axis.y;
-
-        let inv_det = 1.0 / (a * d - b * c);
-        let (ia, ib, ic, id) = (d * inv_det, -b * inv_det, -c * inv_det, a * inv_det);
-        // local = M⁻¹ · (p − t)
-        let inv = [ia, ib, ic, id, -(ia * tx + ic * ty), -(ib * tx + id * ty)];
-
-        if inv.iter().all(|v| v.is_finite()) {
-            inv
-        } else {
-            CLIP_INV_IDENTITY
+            device_to_local,
         }
     }
 
@@ -882,6 +850,18 @@ mod tests {
         scaled.scale(2.0, 2.0);
         scaled.clip_rect(Rect::from_ltrb(0.3, 0.3, 5.3, 5.3), surface);
         assert_eq!(scaled.current_scissor(), Some(RootRect::new(1, 1, 10, 10)));
+        // Off the grid, a scale of 1.1 puts the edge at 100 on 110.00000000000001:
+        // the scissor ends at column 110 all the same.
+        let mut moving = identity_stack();
+        moving.concat(
+            &flui_foundation::geometry::Matrix4::scaling(1.1, 1.1, 1.0),
+            flui_layer::Motion::Moving,
+        );
+        moving.clip_rect(Rect::from_ltrb(10.0, 10.0, 100.0, 100.0), surface);
+        assert_eq!(
+            moving.current_scissor(),
+            Some(RootRect::new(11, 11, 99, 99))
+        );
         let mut outside = identity_stack();
         outside.clip_rect(Rect::from_ltrb(-12.0, -8.0, 72.0, 80.0), surface);
         assert_eq!(
@@ -896,14 +876,13 @@ mod tests {
     }
 
     /// A rounded clip installs a per-draw slot where the slot is its shape:
-    /// one circular radius a corner, no wider than half the shorter side
-    /// once the radii are fitted. Any other shape installs none, and a box
-    /// without area none. A chain of one such intersecting link is the chain
-    /// whose draws need no mask (ADR-0427 §3), and no other chain of a
-    /// rounded rectangle is.
+    /// any rounded rectangle with area, and a superellipse of one circular
+    /// radius a corner, no wider than half the shorter side once the radii are
+    /// fitted. A chain of one such intersecting link, hard rectangles on whole
+    /// pixels aside, is the chain whose draws need no mask (ADR-0489).
     #[test]
     fn a_rounded_clip_installs_the_slot_that_is_its_shape() {
-        use crate::record::clip_chain::ClipOp;
+        use crate::record::clip_chain::{ClipForm, ClipOp};
         use crate::record::clip_geometry::ValidatedClip;
         use flui_foundation::geometry::{RSuperellipse, Radius};
 
@@ -1040,8 +1019,8 @@ mod tests {
             for hard in [false, true] {
                 let make_slot = |kind: u32, rx: [f32; 4], ry: [f32; 4]| ResolvedClip {
                     rrect: [
-                        bounds.left() as f32,
-                        bounds.top() as f32,
+                        -0.5 * bounds.width() as f32,
+                        -0.5 * bounds.height() as f32,
                         bounds.width() as f32,
                         bounds.height() as f32,
                         rx[0],
@@ -1051,7 +1030,15 @@ mod tests {
                     ],
                     radii_y: ry,
                     kind: [kind, 0, u32::from(hard), 0],
-                    device_to_local: CLIP_INV_IDENTITY,
+                    // About the shape's centre.
+                    device_to_local: [
+                        1.0,
+                        0.0,
+                        0.0,
+                        1.0,
+                        -bounds.center().x as f32,
+                        -bounds.center().y as f32,
+                    ],
                 };
                 let rrect = RRect::from_rect_and_corners(bounds, tl, tr, br, bl);
                 let expected_rrect_slot = if bounds.width() > 0.0 && bounds.height() > 0.0 {
@@ -1121,30 +1108,48 @@ mod tests {
                 assert_eq!(alone.active_clip(), expected_rrect_slot, "{what}");
                 assert_eq!(alone.has_sdf_clip(), expected_rrect_has_slot, "{what}");
                 assert_eq!(alone.current_scissor(), scissor, "{what}");
+                let form = |has_slot: bool| {
+                    if has_slot {
+                        ClipForm::Slot
+                    } else {
+                        ClipForm::Mask
+                    }
+                };
                 assert_eq!(
-                    alone.clip_chain_ref().is_one_rounded_link(),
-                    expected_rrect_has_slot,
+                    alone.clip_chain_ref().form(),
+                    form(expected_rrect_has_slot),
                     "{what}: its chain alone"
                 );
-                assert!(
-                    !clipped(ClipOp::Difference, None)
-                        .clip_chain_ref()
-                        .is_one_rounded_link(),
+                assert_eq!(
+                    clipped(ClipOp::Difference, None).clip_chain_ref().form(),
+                    ClipForm::Mask,
                     "{what}: cut out, which a slot cannot say"
                 );
-                let under = Some(Rect::from_ltrb(0.0, 0.0, 80.0, 80.0));
-                assert!(
-                    !clipped(ClipOp::Intersect, under)
-                        .clip_chain_ref()
-                        .is_one_rounded_link(),
-                    "{what}: under another clip"
+                let under = clipped(
+                    ClipOp::Intersect,
+                    Some(Rect::from_ltrb(0.0, 0.0, 80.0, 80.0)),
                 );
-
+                assert_eq!(
+                    under.clip_chain_ref().form(),
+                    form(expected_rrect_has_slot),
+                    "{what}: under a rectangle its scissor holds"
+                );
                 let mut squircle = identity_stack();
-                squircle.clip_rsuperellipse(
-                    RSuperellipse::from_rect_and_corners(bounds, tl, tr, br, bl),
-                    SURFACE,
-                    hard,
+                let mut budget = crate::record::budget::RecordingBudget::new(1 << 20, 1 << 20);
+                let rse = RSuperellipse::from_rect_and_corners(bounds, tl, tr, br, bl);
+                squircle
+                    .append_clip(
+                        ValidatedClip::rsuperellipse(rse).expect("a finite superellipse"),
+                        ClipOp::Intersect,
+                        hard,
+                        &mut budget,
+                    )
+                    .expect("the link records");
+                squircle.clip_rsuperellipse(rse, SURFACE, hard);
+                assert_eq!(
+                    squircle.clip_chain_ref().form(),
+                    form(expected_squircle_slot != ResolvedClip::NONE),
+                    "{what}: the superellipse's chain"
                 );
                 assert_eq!(
                     squircle.active_clip(),
@@ -1157,6 +1162,223 @@ mod tests {
                     "{what}: the superellipse"
                 );
             }
+        }
+    }
+
+    /// A chain is cut by what its draws carry, whichever order its links come
+    /// in: a scissor holds hard upright rectangles on whole pixels, one slot
+    /// holds one rounded shape among them, and every other chain needs a mask.
+    ///
+    /// A clip over itself is one clip.
+    ///
+    /// Red-check: with a second rounded link left to the slot, which holds the
+    /// last alone, "two rounded shapes" is `Slot`; with a rectangle's edges
+    /// not asked for, "a rectangle in motion between two pixels" is `Scissor`;
+    /// with the mapping of the slot not asked for, "a rounded one scaled to
+    /// nothing" is `Slot`; with the slot taken wherever there is one, the rows
+    /// past an eighth of a pixel, squeezed to one and skewed by two are; with a
+    /// mask not asked what it holds, the one squeezed past it is `Mask`.
+    #[test]
+    fn a_chain_is_cut_by_what_its_draws_carry() {
+        use crate::record::{
+            clip_chain::{
+                ClipForm::{self, Mask, Scissor, Slot, Unclipped},
+                ClipOp,
+            },
+            clip_geometry::ValidatedClip,
+        };
+        use flui_foundation::geometry::{RSuperellipse, Radius};
+
+        enum Link {
+            Upright(f64),
+            /// A scale in motion, which leaves the device grid and stays upright.
+            Moving(f64),
+            SoftRect,
+            Rounded,
+            Squircle,
+            Scale(f32, f32),
+            Turn(f32),
+            /// A horizontal skew by this many pixels a pixel.
+            Skew(f64),
+        }
+        use Link::{Moving, Rounded, Scale, Skew, SoftRect, Squircle, Turn, Upright};
+        const SURFACE: (u32, u32) = (96, 96);
+        let rows: [(&str, &[Link], ClipForm); 29] = [
+            ("nothing", &[], Unclipped),
+            ("a rectangle", &[Upright(4.0)], Scissor),
+            ("two rectangles", &[Upright(4.0), Upright(8.0)], Scissor),
+            ("a turned rectangle", &[Turn(0.3), Upright(4.0)], Mask),
+            (
+                "a rectangle in motion between two pixels",
+                &[Moving(1.1), Upright(4.0)],
+                Mask,
+            ),
+            (
+                "a rectangle in motion on whole pixels",
+                &[Moving(2.0), Upright(4.0)],
+                Scissor,
+            ),
+            ("an antialiased rectangle", &[SoftRect], Mask),
+            ("a rounded rectangle", &[Rounded], Slot),
+            ("a squircle", &[Squircle], Slot),
+            (
+                "a rounded one in a rectangle",
+                &[Upright(4.0), Rounded],
+                Slot,
+            ),
+            (
+                "a rectangle in a rounded one",
+                &[Rounded, Upright(4.0)],
+                Slot,
+            ),
+            (
+                "a rounded one between rectangles",
+                &[Upright(4.0), Rounded, Upright(8.0)],
+                Slot,
+            ),
+            ("a rounded one repeated", &[Rounded, Rounded], Slot),
+            ("a rectangle repeated", &[SoftRect, SoftRect], Mask),
+            ("two rounded shapes", &[Rounded, Squircle], Mask),
+            (
+                "two rounded shapes around a rectangle",
+                &[Rounded, Upright(4.0), Rounded],
+                Mask,
+            ),
+            (
+                "a rounded one in an antialiased rectangle",
+                &[SoftRect, Rounded],
+                Mask,
+            ),
+            ("a turned rounded one", &[Turn(0.3), Rounded], Slot),
+            (
+                "a rounded one within a pixel",
+                &[Scale(0.001, 0.001), Rounded],
+                Slot,
+            ),
+            (
+                "a rounded one of a million and a half pixels",
+                &[Scale(3.0e4, 3.0e4), Rounded],
+                Slot,
+            ),
+            (
+                "a rounded one an `f32` holds to an eighth of a pixel",
+                &[Scale(5.0e4, 5.0e4), Rounded],
+                Mask,
+            ),
+            (
+                "a rounded one squeezed to half",
+                &[Scale(0.5, 1.0), Rounded],
+                Slot,
+            ),
+            (
+                "a rounded one squeezed to a pixel",
+                &[Scale(0.02, 1.0), Rounded],
+                Mask,
+            ),
+            (
+                "a rounded one squeezed to a pixel and turned",
+                &[Turn(1.2), Scale(1.0, 0.02), Rounded],
+                Mask,
+            ),
+            ("a rounded one skewed", &[Skew(1.0), Rounded], Slot),
+            ("a rounded one skewed by two", &[Skew(2.0), Rounded], Mask),
+            (
+                "a rounded one skewed and squeezed to a pixel",
+                &[Scale(1.0, 0.02), Skew(1.0), Rounded],
+                Mask,
+            ),
+            (
+                "a rounded one squeezed past what a mask holds",
+                &[Scale(1.0e-7, 1.0), Rounded],
+                Slot,
+            ),
+            (
+                "a rounded one scaled to nothing",
+                &[Scale(0.0, 1.0), Rounded],
+                Mask,
+            ),
+        ];
+        for (name, links, expected) in rows {
+            let mut stack = identity_stack();
+            let mut budget = crate::record::budget::RecordingBudget::new(1 << 20, 1 << 20);
+            let bounds = Rect::from_ltrb(10.0, 10.0, 60.0, 50.0);
+            for link in links {
+                let rounded = match link {
+                    Upright(left) => {
+                        stack
+                            .clip_content_rect(
+                                Rect::from_ltrb(*left, 4.0, 80.0, 80.0),
+                                ClipOp::Intersect,
+                                true,
+                                &mut budget,
+                                SURFACE,
+                            )
+                            .expect("a finite rectangle records");
+                        continue;
+                    }
+                    SoftRect => {
+                        stack
+                            .clip_content_rect(
+                                Rect::from_ltrb(4.0, 4.0, 80.0, 80.0),
+                                ClipOp::Intersect,
+                                false,
+                                &mut budget,
+                                SURFACE,
+                            )
+                            .expect("a finite rectangle records");
+                        continue;
+                    }
+                    Moving(by) => {
+                        stack.concat(
+                            &flui_foundation::geometry::Matrix4::scaling(*by, *by, 1.0),
+                            flui_layer::Motion::Moving,
+                        );
+                        continue;
+                    }
+                    Scale(x, y) => {
+                        stack.scale(*x, *y);
+                        continue;
+                    }
+                    Skew(by) => {
+                        stack.concat(
+                            &flui_foundation::geometry::Matrix4::skew_2d(by.atan(), 0.0),
+                            flui_layer::Motion::AtRest,
+                        );
+                        continue;
+                    }
+                    Turn(angle) => {
+                        stack.rotate(*angle);
+                        continue;
+                    }
+                    Rounded => {
+                        let rrect = RRect::from_rect_and_radius(bounds, Radius::circular(8.0));
+                        stack.clip_rrect(rrect, SURFACE, false);
+                        ValidatedClip::rrect(rrect)
+                    }
+                    Squircle => {
+                        let corner = Radius::circular(8.0);
+                        let rse = RSuperellipse::from_rect_and_corners(
+                            bounds, corner, corner, corner, corner,
+                        );
+                        stack.clip_rsuperellipse(rse, SURFACE, false);
+                        ValidatedClip::rsuperellipse(rse)
+                    }
+                };
+                stack
+                    .append_clip(
+                        rounded.expect("a finite shape"),
+                        ClipOp::Intersect,
+                        false,
+                        &mut budget,
+                    )
+                    .expect("the link records");
+            }
+            let form = stack.clip_chain_ref().form();
+            assert_eq!(form, expected, "{name}");
+            assert!(
+                form != Slot || stack.has_sdf_clip(),
+                "{name}: its draws carry the slot"
+            );
         }
     }
 

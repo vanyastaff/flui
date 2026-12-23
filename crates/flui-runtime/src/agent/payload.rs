@@ -31,9 +31,10 @@ pub(super) struct Payloads {
 }
 
 /// A capture as the conversation answers it: its pixels follow, numbered by `payloads`.
-#[expect(
+#[allow(
     clippy::result_large_err,
-    reason = "an error object is the reply, returned once per request"
+    reason = "an error object is the reply, returned once per request; it is over the \
+              lint's size on 64-bit targets alone"
 )]
 pub(super) fn capture(shot: Screenshot, payloads: &mut Payloads) -> Result<Answered, ErrorObject> {
     let failed = |why: String| {

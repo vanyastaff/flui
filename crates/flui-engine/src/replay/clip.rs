@@ -74,8 +74,7 @@ pub(crate) struct ClipReplayState {
     pub(super) segment_bindings: Vec<wgpu::BindGroup>,
     /// The per-run bindings of the rect-sized pass being replayed.
     pub(super) rect_bindings: Vec<wgpu::BindGroup>,
-    pub(super) segment_uses:
-        rustc_hash::FxHashMap<(ClipChain, bool), super::flush::ordered::ClipUse>,
+    pub(super) segment_uses: rustc_hash::FxHashMap<ClipChain, super::flush::ordered::ClipUse>,
     frame_masks: Vec<PooledTexture>,
     mask_pipeline: Option<ClipMaskPipeline>,
 }
@@ -483,7 +482,6 @@ impl GpuReplay {
         &mut self,
         segment: &DrawSegment,
         clip: &ClipChain,
-        scissor_covers_clip: bool,
         footprint: Option<MaskFootprint>,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<wgpu::BindGroup> {
@@ -491,7 +489,6 @@ impl GpuReplay {
             segment.attachment_to_root,
             true,
             clip,
-            scissor_covers_clip,
             footprint,
             ctx,
         )
@@ -505,7 +502,6 @@ impl GpuReplay {
         attachment_to_root: [f64; 6],
         admit_work: bool,
         clip: &ClipChain,
-        scissor_covers_clip: bool,
         footprint: Option<MaskFootprint>,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<wgpu::BindGroup> {
@@ -517,11 +513,7 @@ impl GpuReplay {
             encoder,
             ..
         } = ctx.reborrow();
-        if clip.is_unclipped()
-            || (scissor_covers_clip
-                && attachment_to_root == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-                && clip.integral_rect_scissor().is_some())
-        {
+        if clip.is_unclipped() {
             return self.prepare_unclipped_binding(device, pipelines, resources);
         }
         let mut m = attachment_to_root;

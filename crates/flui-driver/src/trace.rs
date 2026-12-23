@@ -32,6 +32,8 @@ pub use format::{
     CommandRow, EndRow, EventRow, FORMAT_VERSION, Fidelity, GapReason, GapRow, Header, Positions,
     Privacy, ResultRow, Row, TraceError, TraceTarget, TraceWindow,
 };
+#[cfg(all(feature = "mcp", any(unix, windows)))]
+pub(crate) use handles::WireSchema;
 pub use reader::{
     MAX_NATIVE_INDEX_BYTES, MAX_NATIVE_STREAMS, MAX_NATIVE_TOTAL_BYTES, MAX_TRACE_BYTES,
     MAX_TRACE_LINE, MAX_TRACE_ROWS, Step, Trace,

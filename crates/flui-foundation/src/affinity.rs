@@ -10,8 +10,8 @@
 //! assertion backends place at the entry of their affine operations.
 //!
 //! It lives in `flui-foundation` — not `flui-native` — so its behavior is
-//! exercised by a test suite CI actually runs (`flui-native`'s suite is
-//! excluded from the CI gate; see AGENTS.md). The backend wiring is
+//! exercised by a suite every pull request runs (`flui-native`'s AppKit tests
+//! run nightly, `nightly-platforms.yml`). The backend wiring is
 //! compile-checked by cross-typecheck and verified locally on the native OS.
 
 use std::sync::OnceLock;

@@ -1777,12 +1777,12 @@ fn backdrop_frame_work(
     capture.counters().gpu
 }
 
-/// A rounded clip whose interior holds every pixel its draws can write
-/// resolves no mask, and the frame is the frame of the inner clip alone: a
-/// rounded rectangle and a superellipse on the surface, and a rounded
-/// rectangle inside a bounded layer, which draws into an offscreen attachment
-/// of its own. One whose draws reach a corner still resolves its mask and cuts
-/// the corner.
+/// Two nested rounded clips whose interiors hold every pixel their draws can
+/// write resolve no mask, and the frame is the frame of the inner clip alone:
+/// rounded rectangles and superellipses on the surface, and rounded
+/// rectangles inside a bounded layer, which draws into an offscreen
+/// attachment of its own. Where a draw reaches a corner they still resolve
+/// their mask and cut the corner.
 #[test]
 fn a_clip_that_contains_its_draws_resolves_no_mask() {
     use crate::device::encoder::GpuWork;
@@ -1813,14 +1813,20 @@ fn a_clip_that_contains_its_draws_resolves_no_mask() {
             } else {
                 canvas.save();
             }
-            match outer {
-                Outer::Alone => {}
-                Outer::Rounded => {
-                    canvas.clip_rrect(RRect::from_rect_circular(outer_bounds, 24.0));
-                }
-                Outer::Squircle => {
-                    canvas
-                        .clip_rsuperellipse(RSuperellipse::from_rect_circular(outer_bounds, 24.0));
+            // Two nested shapes, which no slot holds together: their mask is
+            // what an interior spares.
+            for inset in [0.0, 2.0] {
+                let bounds = outer_bounds.inset(inset);
+                let radius = 24.0 - inset;
+                match outer {
+                    Outer::Alone => {}
+                    Outer::Rounded => {
+                        canvas.clip_rrect(RRect::from_rect_circular(bounds, radius));
+                    }
+                    Outer::Squircle => {
+                        canvas
+                            .clip_rsuperellipse(RSuperellipse::from_rect_circular(bounds, radius));
+                    }
                 }
             }
             canvas.clip_rect(inner);
@@ -1903,7 +1909,7 @@ fn a_clip_that_contains_its_draws_resolves_no_mask() {
         frame(Outer::Rounded, Rect::from_ltrb(8.0, 8.0, 60.0, 60.0), false);
     assert_eq!(
         corner.clip_masks, 1,
-        "draws that reach a corner resolve the rounded clip's mask: {corner:?}"
+        "draws that reach a corner resolve the rounded clips' mask: {corner:?}"
     );
     assert_eq!(
         px(&corner_pixels, 9, 9),
@@ -2174,19 +2180,17 @@ fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
     capture.render_scene(&scene).expect("the rows render");
     // Each rect binds the empty group 1 and the circle after it, which finds
     // it bound, binds no group: without that group the frame binds three
-    // groups fewer (11), and binding it for each circle too binds three more.
-    // The clip mask is the frame's one texture creation.
+    // groups fewer (10), and binding it for each circle too binds three more.
+    // The rounded clip is each draw's slot: no mask, no pass and no texture of its own.
     let gpu = capture.counters().gpu;
     assert_eq!(
         gpu,
         GpuWork::default()
-            .render_passes(2)
-            .pipeline_binds(10)
-            .bind_group_binds(14)
-            .draws(10)
-            .clip_masks(1)
-            .texture_creations(1)
-            .bind_group_creations(4)
+            .render_passes(1)
+            .pipeline_binds(9)
+            .bind_group_binds(13)
+            .draws(9)
+            .bind_group_creations(2)
             .uploaded_bytes(gpu.uploaded_bytes),
         "a rect after a label binds the empty group 1 of the clipped shape layout"
     );

@@ -8,6 +8,8 @@
   under an AA clip now applies to a view-only target, which has no destination to read,
   `crates/flui-engine/src/replay/flush/ordered.rs`; a device without the feature draws through
   ADR-0103's portable path); the other decisions remain in force.
+- **Superseded-by:** [ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)
+  for §3's lattice as the coverage of a draw under one rounded leaf only.
 - **Supersedes:** [ADR-0099](ADR-0099-save-layer-region-and-blend.md) §1–§4 (this record's §6
   restates the region, the whole-region blend, the damage and the shader-mask rule);
   [ADR-0057](ADR-0057-coverage-correct-blending-is-capability-gated.md) for its folded fallback
@@ -56,7 +58,11 @@ removes source pixels the effect could have brought into the visible region.
    a difference leaves it unchanged. Non-finite, projective and non-representable
    2D inputs return typed errors; perspective and 3D require their own explicit
    scene/projection contract rather than implicit narrowing into this 2D pass.
-3. **Coverage.** Boolean membership is evaluated before coverage resolve, on one
+3. **Coverage.** A draw whose expression is hard rectangles on whole pixels is cut by its
+   scissor, and one with a single rounded leaf among them by the slot it carries
+   ([ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)).
+   Every other expression, and that of a group's composite, is a mask: Boolean membership is
+   evaluated before coverage resolve, on one
    common 8 by 8 sample lattice per attachment pixel. Hard leaves evaluate the
    pixel centre. Repeating the same geometric AA clip is idempotent. R8 is the
    final coverage result, never an intermediate operand in geometric clipping.

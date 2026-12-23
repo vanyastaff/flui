@@ -18,7 +18,7 @@ use flui_protocol::session::Capabilities;
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
-use super::{Reply, Script, announced, scripted_hello};
+use super::{Reply, Script, announced, scripted_app, scripted_hello};
 use crate::error::Result;
 use crate::lane::chrome::bidi::MAX_MESSAGE;
 
@@ -341,7 +341,10 @@ impl Page {
                 return vec![None];
             }
             self.greeted = true;
-            return vec![text(&scripted_hello(self.capabilities.clone()))];
+            return vec![text(&scripted_hello(
+                scripted_app(),
+                self.capabilities.clone(),
+            ))];
         }
         let Ok(request) = serde_json::from_str::<Request<Value>>(line) else {
             return vec![None];

@@ -116,15 +116,14 @@ same edit restart the app once. On Windows the app stops before every build, so 
 is `unchanged`. Protocol 0.34 adds the outcome as a break `BREAKING` lists: `Reloaded` has no
 fallback an older client could read it with.
 
-§4. **`flui mcp`'s `flui_reload`.** The tool calls `run.reload` over a connection of its own to
-the run endpoint, kept beside the app's, and waits up to 600 s: a build whose dependencies
-changed takes minutes. A session without `run` answers `not_supported`. The method is
-destructive, so it does not repeat, and a call that timed out or whose connection broke is not
-sent again (ADR-0421 §4).
-A connection whose other end closed since the last call (the app a reload restarted, a run that
-ended) sends nothing: the call is unsent and goes on a new connection whatever its method, so the
-first call after a restart reaches the new app. The tool `app_process` calls `app.process` over
-the same connection.
+§4. **The run through `flui mcp`.** The tool `app_reload` (protocol 0.43 named `run.reload`
+`app.reload`) connects to the run endpoint for its call and closes the connection after it, as
+`flui drive app reload` does: a run restarts the app, ends and is started anew between two calls,
+and a connection kept from the one before would have to be asked each time whether it still
+stands. It waits up to 600 s: a build whose dependencies changed takes minutes. A session without
+`run` answers `not_supported`. The method is destructive, so it does not repeat, and a call that
+timed out or whose connection broke is not sent again (ADR-0421 §4). The tool `app_process` calls
+`app.process` the same way.
 
 ### Consequences
 
@@ -156,16 +155,16 @@ the same connection.
   `a_second_reload_on_one_connection_is_busy_until_the_first_is_answered`,
   `the_hello_lists_the_reload_to_a_driver_alone`, `a_broken_request_is_answered_by_its_id` and
   `the_loop_holds_a_bounded_number_of_reloads` (§2);
-  `a_reload_asks_the_run_with_its_tier_and_waits_for_the_build`,
+  `a_reload_is_asked_of_the_run_that_builds_the_app`,
   `a_reload_goes_to_the_run_the_session_file_names` and
   `a_request_after_the_app_closed_the_connection_is_unsent` (§4);
   `the_cause_of_a_fallback_restart_reaches_the_report` (§1, `fallback`).
 - `an_agent_reloads_the_app_through_the_run_that_started_it`, end to end: `flui run --agent`
-  names the endpoint in the file and in `run.agent.ready`; a `flui_reload` of the build the app
+  names the endpoint in the file and in `run.agent.ready`; an `app_reload` of the build the app
   runs is `unchanged` and leaves it running, with the report the `run.reload` event carries,
   timed within the call; a save restarts the app once, on the executable its build wrote (no
   `cargo run` names the package to it) with the build's `deps` on its library path, and a
-  `flui_reload` after it is `unchanged`; an executable changed since the app started, and an
+  `app_reload` after it is `unchanged`; an executable changed since the app started, and an
   app that exited, are started again; the first call that acts after a restart reaches the new
   app; a broken build answers its compiler error; a restart stops the app before it builds; and
   an unknown tier is refused. `the_app_searches_the_libraries_cargo_run_would` and

@@ -2660,17 +2660,18 @@ fn a_change_beside_a_viewport_compositing_layer_matches_a_full_frame() {
 
 /// A partial frame resolves a clip's coverage only over the pixels its draws
 /// can write, which its damage bounds. The clip is a full-window rounded
-/// rectangle repeated as 16 antialiased leaves: over the whole 1024² window
-/// its mask is 1024² × 64 samples × 16 leaves, over the frame's work limit,
-/// while over a 44 px corner of damage it is a few million.
+/// rectangle under 15 wider ones, which cut nothing of it: over the whole
+/// 1024² window its mask is 1024² × 64 samples × 16 leaves, over the frame's
+/// work limit, while over a 44 px corner of damage it is a few million.
 ///
 /// Each row is one kind of draw that reads the mask. It repaints the damaged
 /// corner of a green frame under the clip, and the corner must equal a full
-/// frame of the same draw under one leaf of the clip, whose coverage is the
-/// same (ADR-0102 §3), while the pixels outside the damage keep the green. A
-/// footprint cut short reads no coverage inside the damage, a footprint left
-/// at the whole window is refused, and a draw that ignores its scissor paints
-/// outside the damage.
+/// frame of the same draw under one wider leaf in place of 15, whose coverage
+/// is the same (ADR-0102 §3), while the pixels outside the damage keep the
+/// green. A footprint cut short reads no coverage inside the damage, a
+/// footprint left at the whole window is refused, and a draw that ignores its
+/// scissor paints outside the damage. Under the one leaf alone a draw is cut
+/// by its slot (ADR-0489), in a partial frame as in a full one.
 #[test]
 fn a_partial_frame_resolves_clip_coverage_only_inside_its_damage() {
     use flui_foundation::geometry::{Point, RRect};
@@ -2845,10 +2846,14 @@ fn a_partial_frame_resolves_clip_coverage_only_inside_its_damage() {
     let root = ContentToken::mint();
     let clipped = |leaves: usize, draw: &Draw| {
         let paint = |canvas: &mut Canvas| {
-            let rrect = RRect::from_rect_circular(window, 32.0);
-            for _ in 0..leaves {
+            let rounded = |canvas: &mut Canvas, past: f64| {
+                let rrect = RRect::from_rect_circular(window.inflate(past, past), 32.0);
                 canvas.clip_rrect_with(rrect, ClipOp::Intersect, Clip::AntiAlias);
+            };
+            for wider in 1..leaves {
+                rounded(canvas, 40.0 + wider as f64);
             }
+            rounded(canvas, 0.0);
             draw(canvas);
         };
         scene(
@@ -2885,61 +2890,64 @@ fn a_partial_frame_resolves_clip_coverage_only_inside_its_damage() {
 
     let mut failures = Vec::new();
     for (row, draw) in &rows {
-        let mut partial = renderer
-            .retained_capture((WIDE, WIDE))
-            .expect("capture target");
-        partial.set_solid_texture(texture, RED);
-        partial.mark_full_repaint();
-        partial.render_scene(&green).expect("the green frame");
-        warm(&mut partial, &green);
-        partial.mark_dirty(damage);
-        if let Err(error) = partial.render_scene(&clipped(16, draw)) {
-            failures.push(format!("{row}: the partial frame is refused: {error}"));
-            continue;
-        }
-        if !matches!(partial.last_plan(), Some(FramePlan::RetainedPartial(_))) {
-            failures.push(format!("{row}: plan {:?}", partial.last_plan()));
-            continue;
-        }
-        let pixels = partial.read_rgba().expect("readback");
+        for (leaves, reference_leaves) in [(16, 2), (1, 1)] {
+            let row = format!("{row}, {leaves} leaves");
+            let mut partial = renderer
+                .retained_capture((WIDE, WIDE))
+                .expect("capture target");
+            partial.set_solid_texture(texture, RED);
+            partial.mark_full_repaint();
+            partial.render_scene(&green).expect("the green frame");
+            warm(&mut partial, &green);
+            partial.mark_dirty(damage);
+            if let Err(error) = partial.render_scene(&clipped(leaves, draw)) {
+                failures.push(format!("{row}: the partial frame is refused: {error}"));
+                continue;
+            }
+            if !matches!(partial.last_plan(), Some(FramePlan::RetainedPartial(_))) {
+                failures.push(format!("{row}: plan {:?}", partial.last_plan()));
+                continue;
+            }
+            let pixels = partial.read_rgba().expect("readback");
 
-        let mut full = renderer
-            .retained_capture((WIDE, WIDE))
-            .expect("capture target");
-        full.set_solid_texture(texture, RED);
-        full.mark_full_repaint();
-        full.render_scene(&clipped(1, draw))
-            .expect("one leaf over the whole window is admitted");
-        let reference = full.read_rgba().expect("readback");
+            let mut full = renderer
+                .retained_capture((WIDE, WIDE))
+                .expect("capture target");
+            full.set_solid_texture(texture, RED);
+            full.mark_full_repaint();
+            full.render_scene(&clipped(reference_leaves, draw))
+                .expect("two leaves over the whole window are admitted");
+            let reference = full.read_rgba().expect("readback");
 
-        let differing: Vec<_> = (0..WIDE)
-            .flat_map(|y| (0..WIDE).map(move |x| (x, y)))
-            .filter(|&(x, y)| inside(x, y))
-            .filter_map(|(x, y)| {
-                let (p, f) = (at(&pixels, x, y), at(&reference, x, y));
-                (!near(p, f, 2)).then_some((x, y, p, f))
-            })
-            .take(4)
-            .collect();
-        if !differing.is_empty() {
-            failures.push(format!(
-                "{row}: inside the damage (x, y, partial, full): {differing:?}"
-            ));
-        }
-        // The window's corner pixel lies outside the rounded clip: the clear.
-        let painted = (0..WIDE)
-            .flat_map(|y| (0..WIDE).map(move |x| (x, y)))
-            .filter(|&(x, y)| inside(x, y))
-            .any(|(x, y)| at(&reference, x, y) != at(&reference, 1023, 1023));
-        if !painted {
-            failures.push(format!("{row}: precondition: the draw reaches the damage"));
-        }
-        for (x, y) in [(979, 1000), (1000, 979), (512, 512)] {
-            if at(&pixels, x, y) != GREEN {
+            let differing: Vec<_> = (0..WIDE)
+                .flat_map(|y| (0..WIDE).map(move |x| (x, y)))
+                .filter(|&(x, y)| inside(x, y))
+                .filter_map(|(x, y)| {
+                    let (p, f) = (at(&pixels, x, y), at(&reference, x, y));
+                    (!near(p, f, 2)).then_some((x, y, p, f))
+                })
+                .take(4)
+                .collect();
+            if !differing.is_empty() {
                 failures.push(format!(
-                    "{row}: ({x}, {y}) outside the damage is {:?}",
-                    at(&pixels, x, y)
+                    "{row}: inside the damage (x, y, partial, full): {differing:?}"
                 ));
+            }
+            // The window's corner pixel lies outside the rounded clip: the clear.
+            let painted = (0..WIDE)
+                .flat_map(|y| (0..WIDE).map(move |x| (x, y)))
+                .filter(|&(x, y)| inside(x, y))
+                .any(|(x, y)| at(&reference, x, y) != at(&reference, 1023, 1023));
+            if !painted {
+                failures.push(format!("{row}: precondition: the draw reaches the damage"));
+            }
+            for (x, y) in [(979, 1000), (1000, 979), (512, 512)] {
+                if at(&pixels, x, y) != GREEN {
+                    failures.push(format!(
+                        "{row}: ({x}, {y}) outside the damage is {:?}",
+                        at(&pixels, x, y)
+                    ));
+                }
             }
         }
     }

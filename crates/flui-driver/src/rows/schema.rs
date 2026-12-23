@@ -5,32 +5,42 @@ use serde_json::Value;
 
 /// A schema with its references followed: the type's name, when the protocol names it, and
 /// what the type is.
-#[derive(Clone, Copy)]
-pub(super) struct Shape<'a> {
+#[derive(Debug, Clone, Copy)]
+pub struct Shape<'a> {
     root: &'a Value,
     body: &'a Value,
     /// The type's name in the protocol.
-    pub(super) name: Option<&'a str>,
+    pub name: Option<&'a str>,
 }
 
 /// One property of an object.
-pub(super) struct Property<'a> {
-    pub(super) name: &'a str,
+#[derive(Debug, Clone, Copy)]
+pub struct Property<'a> {
+    /// Its name on the wire.
+    pub name: &'a str,
     /// What the property says of itself, else what its type does.
     description: Option<&'a str>,
-    pub(super) required: bool,
-    pub(super) shape: Shape<'a>,
+    /// Whether a value must have it.
+    pub required: bool,
+    /// What it is.
+    pub shape: Shape<'a>,
 }
 
 impl Property<'_> {
     /// What it is, in one line of the help.
-    pub(super) fn help(&self) -> String {
+    #[must_use]
+    pub fn help(&self) -> String {
         plain(self.description.unwrap_or_default())
     }
 }
 
 /// One alternative of a choice.
-pub(super) enum Alternative<'a> {
+#[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a front end spells each kind, and one it does not know is a value it cannot take"
+)]
+pub enum Alternative<'a> {
     /// A word, and what it stands for.
     Word(&'a str, String),
     /// An object of this one property.
@@ -39,7 +49,8 @@ pub(super) enum Alternative<'a> {
 
 impl<'a> Shape<'a> {
     /// The whole of `schema`.
-    pub(super) fn root(schema: &'a Value) -> Self {
+    #[must_use]
+    pub fn root(schema: &'a Value) -> Self {
         Self {
             root: schema,
             body: schema,
@@ -70,7 +81,8 @@ impl<'a> Shape<'a> {
     }
 
     /// The JSON type, `null` beside it passed over.
-    pub(super) fn kind(&self) -> Option<&'a str> {
+    #[must_use]
+    pub fn kind(&self) -> Option<&'a str> {
         match &self.body["type"] {
             Value::String(kind) => Some(kind),
             Value::Array(kinds) => kinds
@@ -82,7 +94,8 @@ impl<'a> Shape<'a> {
     }
 
     /// The words of a vocabulary: a choice of constants, each a text.
-    pub(super) fn words(&self) -> Option<Vec<String>> {
+    #[must_use]
+    pub fn words(&self) -> Option<Vec<String>> {
         let listed = self.body["oneOf"].as_array()?;
         listed
             .iter()
@@ -91,12 +104,13 @@ impl<'a> Shape<'a> {
     }
 
     /// What each item of a list is.
-    pub(super) fn item(&self) -> Option<Self> {
+    #[must_use]
+    pub fn item(&self) -> Option<Self> {
         (self.kind() == Some("array")).then(|| Self::at(self.root, &self.body["items"]))
     }
 
     /// The properties of an object.
-    pub(super) fn properties(self) -> impl Iterator<Item = Property<'a>> {
+    pub fn properties(self) -> impl Iterator<Item = Property<'a>> {
         let required = self.body["required"].as_array();
         self.body["properties"]
             .as_object()
@@ -116,7 +130,7 @@ impl<'a> Shape<'a> {
     }
 
     /// The alternatives of a choice that are a word or an object of one property.
-    pub(super) fn alternatives(self) -> impl Iterator<Item = Alternative<'a>> {
+    pub fn alternatives(self) -> impl Iterator<Item = Alternative<'a>> {
         let listed = self.body["oneOf"].as_array().into_iter().flatten();
         listed.filter_map(move |body| {
             let help = plain(body["description"].as_str().unwrap_or_default());
@@ -135,7 +149,8 @@ impl<'a> Shape<'a> {
 
     /// Where `value` holds a key the schema does not have, as a path from the root: what a
     /// misspelt parameter is, which the protocol passes over without a word.
-    pub(super) fn unknown_key(&self, value: &Value) -> Option<String> {
+    #[must_use]
+    pub fn unknown_key(&self, value: &Value) -> Option<String> {
         match value {
             Value::Object(entries) => {
                 let choices: Vec<Self> = self.choices().collect();
@@ -194,9 +209,19 @@ impl<'a> Shape<'a> {
     }
 }
 
-/// The first sentence of `doc` as plain text: rustdoc's links lose their brackets, and a line
+/// The first sentence of `doc` as plain text, without its full stop: [`unlinked`] text cut there.
+#[must_use]
+pub fn plain(doc: &str) -> String {
+    let text = unlinked(doc);
+    // A sentence ends at a full stop and a space.
+    let end = text.find(". ").unwrap_or(text.len());
+    text[..end].trim_end_matches('.').to_owned()
+}
+
+/// The first paragraph of `doc` as plain text: rustdoc's links lose their brackets, and a line
 /// break is a space.
-pub(super) fn plain(doc: &str) -> String {
+#[must_use]
+pub fn unlinked(doc: &str) -> String {
     let paragraph = doc.trim().split("\n\n").next().unwrap_or_default();
     let mut text = String::with_capacity(paragraph.len());
     let mut rest = paragraph;
@@ -228,10 +253,14 @@ pub(super) fn plain(doc: &str) -> String {
         }
     }
     text.push_str(rest);
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    // A sentence ends at a full stop and a space.
-    let end = text.find(". ").unwrap_or(text.len());
-    text[..end].trim_end_matches('.').to_owned()
+    // So does one that cites a record.
+    while let Some(open) = text.find(" (ADR-") {
+        let Some(close) = text[open..].find(')') else {
+            break;
+        };
+        text.replace_range(open..=open + close, "");
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -250,6 +279,10 @@ mod tests {
             (
                 "At most a day ([`Self::MAX`]), as `x`.",
                 "At most a day, as `x`",
+            ),
+            (
+                "The first (ADR-0240), exactly (ADR-0238 §5).",
+                "The first, exactly",
             ),
             ("One paragraph.\n\nAnother.", "One paragraph"),
             ("An open [bracket", "An open [bracket"),

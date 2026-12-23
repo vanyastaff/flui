@@ -882,10 +882,9 @@ mod tests {
     use std::ffi::OsString;
     use std::path::Path;
 
-    use super::{
-        PackagePaths, app_build_args, gradle_apk, gradle_bundle, package_with_gradle,
-        scene_build_args, scene_push_commands,
-    };
+    #[cfg(unix)]
+    use super::{PackagePaths, package_with_gradle};
+    use super::{app_build_args, gradle_apk, gradle_bundle, scene_build_args, scene_push_commands};
     use crate::app_id::AppId;
     use crate::build::error::BuildError;
     use crate::build::platform::Profile;

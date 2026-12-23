@@ -30,6 +30,10 @@ impl Transport for Silent {
         Err(unanswered(&call))
     }
 
+    fn is_open(&mut self) -> bool {
+        true
+    }
+
     fn take_events(&mut self) -> (Vec<flui_protocol::events::Event>, u64) {
         (Vec::new(), 0)
     }

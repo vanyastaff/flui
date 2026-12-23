@@ -18,7 +18,7 @@ state, read its status and the architecture file of the owning crate.
 - [`docs/adr/`](https://github.com/vanyastaff/flui/tree/main/docs/adr) — the cross-crate
   decisions the code follows, one file per decision.
 - [`AGENTS.md`](https://github.com/vanyastaff/flui/blob/main/AGENTS.md) — the design stance
-  and the rules the compiler and gates enforce.
+  and the rules a change follows.
 - [`docs/crates.md`](https://github.com/vanyastaff/flui/blob/main/docs/crates.md) — crate
   responsibilities and the dependency map.
 

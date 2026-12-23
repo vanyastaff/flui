@@ -35,6 +35,11 @@ mod linux_desktop;
 #[cfg(target_os = "macos")]
 mod macos_desktop;
 mod macos_lane;
+#[cfg(any(unix, windows))]
+mod mcp;
+#[cfg(windows)]
+mod nvda;
+mod nvda_log;
 #[cfg(target_os = "linux")]
 mod orca;
 mod pixels;
@@ -44,6 +49,8 @@ mod report;
 mod scenarios;
 #[cfg(any(unix, windows))]
 mod socket;
+#[cfg(any(target_os = "linux", windows))]
+mod spoken;
 mod steps;
 mod trace;
 mod trace_bounds;

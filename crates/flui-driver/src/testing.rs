@@ -518,6 +518,8 @@ pub struct ScriptedAgent {
     thread: Option<JoinHandle<io::Result<()>>>,
     /// Lines written whole, shared with the serving thread.
     written: Arc<AtomicUsize>,
+    /// The role its client said hello in, shared with the serving thread.
+    role: Arc<CrossThreadMutex<Option<ClientRole>>>,
 }
 
 impl ScriptedAgent {
@@ -540,6 +542,58 @@ impl ScriptedAgent {
     ///
     /// When the endpoint cannot be bound.
     pub fn start_with(capabilities: Capabilities, script: Script) -> Result<Self> {
+        Self::start_as(scripted_app(), capabilities, script)
+    }
+
+    /// As [`Self::start_with`], introducing itself as `app`: another process id is an app that
+    /// replaced the one before.
+    ///
+    /// # Errors
+    ///
+    /// When the endpoint cannot be bound.
+    pub fn start_as(
+        app: AppDescription,
+        capabilities: Capabilities,
+        script: Script,
+    ) -> Result<Self> {
+        Self::start_for(1, app, capabilities, script)
+    }
+
+    /// Serve one connection whose hello is answered with `refusal`: an app whose driver's seat
+    /// another client has, say.
+    ///
+    /// # Errors
+    ///
+    /// When the endpoint cannot be bound.
+    pub fn start_refusing(refusal: ErrorObject) -> Result<Self> {
+        Self::start_greeting(
+            1,
+            ServerLine::refusal(refusal),
+            Box::new(|_, _| Reply::Close),
+        )
+    }
+
+    /// As [`Self::start_as`], serving this many connections beside one another, as an app does
+    /// for a client that reads on one and acts on another. One script answers them all.
+    ///
+    /// # Errors
+    ///
+    /// When the endpoint cannot be bound.
+    pub fn start_for(
+        connections: usize,
+        app: AppDescription,
+        capabilities: Capabilities,
+        script: Script,
+    ) -> Result<Self> {
+        Self::start_greeting(connections, scripted_hello(app, capabilities), script)
+    }
+
+    /// Answers the hello of each connection with `hello`.
+    fn start_greeting(
+        connections: usize,
+        hello: ServerLine<Value>,
+        script: Script,
+    ) -> Result<Self> {
         let place = crate::launch::EndpointPlace::new()?;
         let token = crate::launch::launch_token()?;
         let listener = listen(&place.address)?;
@@ -547,11 +601,26 @@ impl ScriptedAgent {
         let served_token = token.clone();
         let written = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&written);
+        let role = Arc::new(CrossThreadMutex::new(None));
+        let admitted = Arc::clone(&role);
         let thread = thread::Builder::new()
             .name("flui-driver-scripted-agent".into())
             .spawn(move || {
-                let served = serve_one(&listener, &served_token, capabilities, script, &counted);
-                // The socket's directory (Unix) is removed once the connection was served.
+                let script = CrossThreadMutex::new(script);
+                let served = thread::scope(|scope| {
+                    let mut serving = Vec::new();
+                    for _ in 0..connections {
+                        let stream = accept(&listener)?;
+                        serving.push(scope.spawn(|| {
+                            serve(stream, &served_token, &hello, &script, &counted, &admitted)
+                        }));
+                    }
+                    serving.into_iter().try_for_each(|one| {
+                        one.join()
+                            .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+                    })
+                });
+                // The socket's directory (Unix) is removed once the connections were served.
                 drop(place);
                 served
             })?;
@@ -560,6 +629,7 @@ impl ScriptedAgent {
             token,
             thread: Some(thread),
             written,
+            role,
         })
     }
 
@@ -567,6 +637,12 @@ impl ScriptedAgent {
     #[must_use]
     pub fn lines_written(&self) -> usize {
         self.written.load(Ordering::SeqCst)
+    }
+
+    /// The role its client said hello in, `None` while none has.
+    #[must_use]
+    pub fn role(&self) -> Option<ClientRole> {
+        *self.role.lock()
     }
 
     /// The endpoint, as a driver attaches to it.
@@ -630,19 +706,30 @@ fn listen(address: &str) -> io::Result<interprocess::local_socket::Listener> {
         .create_sync()
 }
 
-/// Accept one connection and serve it until it closes or the script closes it.
-fn serve_one(
+/// The next connection to `listener`.
+fn accept(
     listener: &interprocess::local_socket::Listener,
-    token: &str,
-    capabilities: Capabilities,
-    mut script: Script,
-    written: &AtomicUsize,
-) -> io::Result<()> {
+) -> io::Result<interprocess::local_socket::Stream> {
     use interprocess::local_socket::traits::ListenerExt as _;
-    let stream = listener
+    listener
         .incoming()
         .next()
-        .ok_or_else(|| io::Error::other("the listener ended"))??;
+        .ok_or_else(|| io::Error::other("the listener ended"))?
+}
+
+/// Serves `stream` until it closes or the script closes it.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the connection closes when it was served"
+)]
+fn serve(
+    stream: interprocess::local_socket::Stream,
+    token: &str,
+    hello: &ServerLine<Value>,
+    script: &CrossThreadMutex<Script>,
+    written: &AtomicUsize,
+    presented_role: &CrossThreadMutex<Option<ClientRole>>,
+) -> io::Result<()> {
     // `&Stream` reads and writes, so the loop reads and writes through two shared borrows.
     let (mut reading, mut writing) = (&stream, &stream);
     let mut lines = LineReader::new(crate::connection::MAX_REPLY);
@@ -689,7 +776,7 @@ fn serve_one(
                 .then(|| ErrorObject::new(ErrorCode::NotDriver, "an observer only reads"));
             let reply = match refused {
                 Some(refused) => Reply::Error(refused),
-                None => script(&request.method, &request.params),
+                None => script.lock()(&request.method, &request.params),
             };
             match reply {
                 Reply::Result(result) => ServerLine::answer(request.id, Ok(result)),
@@ -731,7 +818,8 @@ fn serve_one(
                 return Ok(());
             };
             admitted = Some(greeting.hello.role);
-            scripted_hello(capabilities.clone())
+            *presented_role.lock() = admitted;
+            hello.clone()
         };
         let answer = serde_json::to_value(&answer).map_err(io::Error::other)?;
         // Handed to the OS, never flushed: flushing a Windows pipe waits until the driver has read
@@ -767,12 +855,17 @@ fn announced(shot: Screenshot, sent: &mut u64) -> io::Result<(Value, Frame)> {
     Ok((answer, Frame::Payload { id, bytes }))
 }
 
-/// The hello a stand-in agent answers with, introducing itself with `capabilities`.
-fn scripted_hello(capabilities: Capabilities) -> ServerLine<Value> {
+/// The hello a stand-in agent answers with, introducing itself as `app` with `capabilities`.
+fn scripted_hello(app: AppDescription, capabilities: Capabilities) -> ServerLine<Value> {
     let epoch = Epoch::try_new(|| Ok::<_, Infallible>(1)).expect("BUG: one is not zero");
     ServerLine::hello(
         HelloReply::new(PROTOCOL_VERSION, epoch, RunTag::FIRST)
-            .app(AppDescription::new("scripted", "scripted").with_pid(std::process::id()))
+            .app(app)
             .capabilities(capabilities),
     )
+}
+
+/// The app a stand-in introduces itself as: this process.
+fn scripted_app() -> AppDescription {
+    AppDescription::new("scripted", "scripted").with_pid(std::process::id())
 }

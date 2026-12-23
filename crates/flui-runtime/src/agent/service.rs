@@ -27,6 +27,8 @@ pub struct Limits {
     /// How long a new conversation has to present its hello.
     pub handshake_timeout: Duration,
     /// How many conversations are served at once; [`Service::accept`] refuses one beyond it.
+    /// The default leaves room for what one development session opens: `flui run` holds two,
+    /// each `flui mcp` two, and `flui drive` and `flui perf` one each.
     pub max_connections: usize,
     /// How many requests one conversation holds: waiting, running, and answered but not yet
     /// transmitted. One beyond it is answered `busy`. At least one is always held.
@@ -41,7 +43,7 @@ impl Default for Limits {
         Self {
             reply_timeout: Duration::from_secs(5),
             handshake_timeout: Duration::from_secs(5),
-            max_connections: 4,
+            max_connections: 16,
             queue: 32,
             subscriptions: 16,
         }

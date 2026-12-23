@@ -2343,10 +2343,6 @@
         }
       ]
     },
-    "Epoch": {
-      "pattern": "^[0-3][0-9a-hjkmnp-tv-z]{6}$",
-      "type": "string"
-    },
     "ErrorCode": {
       "oneOf": [
         {
@@ -3504,20 +3500,12 @@
             }
           ]
         },
-        "epoch": {
-          "$ref": "#/$defs/Epoch"
-        },
         "protocol": {
           "$ref": "#/$defs/ProtocolVersion"
-        },
-        "run_tag": {
-          "$ref": "#/$defs/RunTag"
         }
       },
       "required": [
-        "protocol",
-        "epoch",
-        "run_tag"
+        "protocol"
       ],
       "type": "object"
     },
@@ -3541,7 +3529,9 @@
       "properties": {
         "app_subscriptions": {
           "items": {
-            "$ref": "#/$defs/SubscriptionNumber"
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           },
           "type": "array"
         },
@@ -9038,7 +9028,9 @@
     "RecordEvent": {
       "properties": {
         "recording": {
-          "$ref": "#/$defs/RecordingNumber"
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "row": {
           "$ref": "#/$defs/Row"
@@ -9072,7 +9064,9 @@
           "$ref": "#/$defs/Line"
         },
         "recording": {
-          "$ref": "#/$defs/RecordingNumber"
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "stream": {
           "format": "uint32",
@@ -9121,7 +9115,9 @@
     "RecordStopParams": {
       "properties": {
         "recording": {
-          "$ref": "#/$defs/RecordingNumber"
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "window": {
           "$ref": "#/$defs/WindowId"
@@ -9167,7 +9163,9 @@
           "$ref": "#/$defs/Header"
         },
         "recording": {
-          "$ref": "#/$defs/RecordingNumber"
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "window": {
           "$ref": "#/$defs/WindowId"
@@ -9179,11 +9177,6 @@
         "header"
       ],
       "type": "object"
-    },
-    "RecordingNumber": {
-      "format": "uint32",
-      "minimum": 1,
-      "type": "integer"
     },
     "Rect": {
       "properties": {
@@ -9597,9 +9590,6 @@
     },
     "Request": {
       "properties": {
-        "epoch": {
-          "$ref": "#/$defs/Epoch"
-        },
         "id": {
           "$ref": "#/$defs/RequestId"
         },
@@ -9979,10 +9969,6 @@
           "type": "object"
         }
       ]
-    },
-    "RunTag": {
-      "pattern": "^[1-9a-z][0-9a-z]{0,2}$",
-      "type": "string"
     },
     "Sample": {
       "properties": {
@@ -11378,7 +11364,9 @@
     "Subscription": {
       "properties": {
         "subscription": {
-          "$ref": "#/$defs/SubscriptionNumber"
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "window": {
           "anyOf": [
@@ -11395,11 +11383,6 @@
         "subscription"
       ],
       "type": "object"
-    },
-    "SubscriptionNumber": {
-      "format": "uint32",
-      "minimum": 1,
-      "type": "integer"
     },
     "Swipe": {
       "properties": {
@@ -12911,7 +12894,9 @@
         },
         "recordings": {
           "items": {
-            "$ref": "#/$defs/RecordingNumber"
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           },
           "type": "array"
         },
@@ -12920,7 +12905,9 @@
         },
         "subscriptions": {
           "items": {
-            "$ref": "#/$defs/SubscriptionNumber"
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           },
           "type": "array"
         },
@@ -14673,7 +14660,7 @@
         "$ref": "#/$defs/LaunchParams"
       },
       "served_by": "driver",
-      "tier": "core"
+      "tier": "control"
     },
     "app.process": {
       "effect": "read_only",
@@ -15256,7 +15243,7 @@
         "$ref": "#/$defs/LogParams"
       },
       "served_by": "agent",
-      "tier": "record"
+      "tier": "core"
     },
     "window.placement": {
       "effect": "read_only",

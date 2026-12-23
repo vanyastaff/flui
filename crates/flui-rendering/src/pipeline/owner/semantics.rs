@@ -46,6 +46,7 @@ mod kept;
 mod marks;
 mod placing;
 mod regions;
+mod text_runs;
 
 #[cfg(any(test, feature = "testing"))]
 pub use assembly_record::SemanticsAssembly;

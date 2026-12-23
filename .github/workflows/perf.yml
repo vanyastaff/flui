@@ -4,7 +4,7 @@ name: Perf
 # a manual run from the Actions tab or `gh workflow run Perf --ref <branch>`.
 # No pull request and no push to main runs them, and no merge waits on them.
 #   perf-counts  each scenario's work and heap lines at opt-level 0, with the
-#                `test` job's features, then a failure for a file no scenario
+#                `test` job's features but `flui/golden`, then a failure for a file no scenario
 #                held
 #   perf-gates   each measured window's `instructions` line in release under
 #                callgrind (one window left out, docs/testing.md says which),

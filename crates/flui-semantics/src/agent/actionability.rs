@@ -33,7 +33,7 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Point, Rect as Bounds};
 use flui_protocol::{
     act::Actionability, geometry::LogicalPoint, geometry::LogicalRect, tree::ElementRef,
-    tree::TreeRevision, tree::outline,
+    tree::TextLimit, tree::TreeRevision, tree::element_line,
 };
 
 use super::{Placement, WireReadError, element_id, logical_bounds, wire_node};
@@ -256,7 +256,7 @@ impl<'s> Facts<'s> {
                 out.covered_by = reached.and_then(|reached| {
                     let id = element_id(&reached)?;
                     let wire = wire_node(&reached, id, false);
-                    Some(outline(std::slice::from_ref(&wire)).trim_end().to_owned())
+                    Some(element_line(&wire, TextLimit::LEAST).trim_end().to_owned())
                 });
             }
         }

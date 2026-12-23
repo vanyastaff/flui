@@ -59,7 +59,8 @@ impl WindowsHost for Windows {
     }
 
     /// The accessibility bridges, which answer UI Automation's question for
-    /// the tree and hear the window's focus before its procedure answers it;
+    /// the tree and hear of the keyboard the window gains or loses before the
+    /// input ends what is held in it, which runs the application's code;
     /// the text services, which hear a window's moves the same way and answer
     /// nothing themselves; the window's own messages; the thread's one
     /// subscription to cloak changes, which answers nothing; its input (the

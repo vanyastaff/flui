@@ -108,8 +108,8 @@ pub(super) fn contour_of(path: &Path) -> Path {
 /// 2, which is 36 of 255, and each mask counts whole samples of its 64.
 pub(super) const FLATTENED: u8 = 40;
 
-/// How far a draw's clip slot stands from the area a pixel has inside the
-/// clip: the slot feathers its edge by a smoothstep across one pixel
+/// How far the fill of a shape's own draw stands from the area a pixel has
+/// inside it: the fill feathers its edge by a smoothstep across one pixel
 /// (`sdfToAlpha`), which leaves the area's straight ramp by at most 0.0962 of
 /// a pixel's coverage, 0.211 of the way in from either end.
 pub(super) const RAMP: u8 = 25;

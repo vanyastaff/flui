@@ -342,8 +342,8 @@ trait depends on `flui-platform` instead.
     announced. No pointer of FLUI's goes into a property of the window, which
     another process may write, and a message, step or read for a window a
     hook does not hold finds nothing. The hooks hear the window's steps
-    (`WindowMessages::step`, a `WindowStep`: its size, minimizing, focus
-    loss, paint, modal size-and-move loop, DPI change and the rectangle it
+    (`WindowMessages::step`, a `WindowStep`: its size, minimizing, keyboard
+    gained and lost, paint, modal size-and-move loop, DPI change and the rectangle it
     asks for applied, setting changes, its close callbacks having run, the
     session's lock and a key the application let through), which the hook
     that handles each announces in hook order where it is complete. The
@@ -1057,9 +1057,11 @@ trait depends on `flui-platform` instead.
   Win32 registry, the Web's, Android's, AppKit's, X11's and Wayland's steps. Beside it, one file per platform, each pure
   half forbidding `unsafe`: `windows/` (`mod.rs`: `InputWindows`, the
   class's input hook, which keeps each window's `InputWindow` keyed by its
-  identity, and `raw`, the messages decoded; `direct_manipulation.rs`, the
+  identity; `raw.rs`, the messages decoded; `keys.rs`, the pure key tables;
+  `direct_manipulation.rs`, the
   touchpad's DirectManipulation viewport, one OS object, with its pure
-  `manipulation` decoder), `apple.rs` (the pure `keys` and `wheel`; `macos`,
+  `manipulation` decoder), `apple/` (the pure `keys`, `force`, `tablet`,
+  `resting`, `title_bar`, `ios_keys`, `indirect`, `samples` and `wheel`; `macos`,
   `ViewInputs`, the input of one content view, and its events; `ios`,
   `TouchInputState`, the touches of one view), `android.rs`
   (the pure `keys`, `motion` and `scroll`; `AndroidInput`), `web.rs` (the
@@ -1071,7 +1073,7 @@ trait depends on `flui-platform` instead.
   (`type Input = <Os>Loop`), whose `host::Input` (the keyboard layout and its
   change) the input file implements. The modules the tables in `tests/` decode
   with are public and hidden from the documentation (`assembly`,
-  `availability`, `keys`, `apple::keys`, `android::keys`, `web::keys`,
+  `availability`, `keys`, `windows::keys`, `apple::keys`, `android::keys`, `web::keys`,
   `windows::direct_manipulation::manipulation`): the native recordings
   replay through the registry, and the allocation count of
   `pointer_assembly_allocates_nothing_per_event` needs a binary of its own,
@@ -1141,8 +1143,8 @@ trait depends on `flui-platform` instead.
   host takes `CursorGrab::Confined`/`Locked` only for a window with the
   keyboard focus and lets it go on focus loss, hide and close, before it
   publishes: Win32's `ClipCursor` is the desktop's and outlives a window that
-  forgets it, so `WindowContext::let_pointer_go` runs on `WM_KILLFOCUS` and
-  `WM_DESTROY`. A locked pointer is not shown, its moves are dropped, and its
+  forgets it, so `WindowContext::release_pointer` runs when the window loses the keyboard
+  (`standing::Standing`) and as it closes. A locked pointer is not shown, its moves are dropped, and its
   motion is built by `ContactRegistry::raw_motion` from the backend's mouse
   contact (Win32 `WM_INPUT`, X11 `XI_RawMotion`, Wayland
   `zwp_relative_pointer_v1`, AppKit's deltas, the web's `movementX/Y`).
@@ -1447,10 +1449,18 @@ trait depends on `flui-platform` instead.
   visibility) is published right after its commit. The facts beyond
   geometry (metrics, appearance, safe area, execution, hover, activation,
   capabilities) are one value, `window::state::ReportedFacts`, that every
-  host builds. Activation is Win32's `WM_ACTIVATE` (a window whose owned
-  popup has the keyboard is active and not focused). A Win32 window asks for
-  the foreground in one place (`request_foreground`), which Windows grants
-  only to the process the user works with or one it handed the right
+  host builds. On Win32 activation is `WM_ACTIVATE` (a window whose child
+  window has the keyboard is active and not focused) and focus `WM_SETFOCUS`,
+  and both are facts of the thread: a window that opens behind another
+  application's has them at once, and when the user brings it forward it is
+  told `WM_NCACTIVATE` alone. `standing::Standing` takes each of the three
+  with `GetForegroundWindow` beside it, so the window is active and focused
+  only in front, and the snapshot, a pointer grab, what is held in the window and the UI Automation tree
+  all read that one standing
+  (`a_window_that_opens_behind_another_has_the_keyboard_once_in_front`,
+  `a_change_of_the_keyboard_is_heard_whichever_message_tells`). A
+  Win32 window asks for the foreground in one place (`request_foreground`),
+  which Windows grants only to the process the user works with or one it handed the right
   (`AllowSetForegroundWindow`); `Activate` refused it flashes the taskbar
   button (`FLASHW_TIMERNOFG`) and never forces the foreground, and opening a
   link, file or folder hands the right only to the handler process the shell
@@ -2236,7 +2246,7 @@ change the hover is read from the cursor (on the client area of this window,
 the window on top there). `a_pointer_routed_mouse_hovers_the_window` drives both with
 `SendInput` moves (never `SetCursorPos`, which arrives as `WM_MOUSEMOVE`).
 
-Losing focus (`WM_KILLFOCUS`) or being minimised (`SIZE_MINIMIZED`) ends every
+Losing the keyboard (`standing::Keyboard::Lost`) or being minimised (`SIZE_MINIMIZED`) ends every
 open contact on the window as `FocusLost` and cancels an open touchpad
 manipulation without pausing the viewport, since an inactive window scrolls
 under the cursor; the releases may go elsewhere, and what still arrives for an

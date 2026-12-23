@@ -4,6 +4,6 @@
 
 ### Changed
 
-- **`flui-protocol`**: protocol 0.55. `HelloReply::new` takes the run's epoch and tag, and an app and a client on either side of this version refuse each other. The numbers of recordings and subscriptions are `RecordingNumber` and `SubscriptionNumber`, so one kind cannot be passed for the other. They are still written as numbers, from 1 to 2^32 - 1: one outside that is refused `invalid_argument`, where it was `unknown_handle`.
+- **`flui-protocol`**: protocol 0.56. `HelloReply::new` takes the run's epoch and tag, and an app and a client on either side of this version refuse each other. The numbers of recordings and subscriptions are `RecordingNumber` and `SubscriptionNumber`, so one kind cannot be passed for the other. They are still written as numbers, from 1 to 2^32 - 1: one outside that is refused `invalid_argument`, where it was `unknown_handle`.
 - **`flui-runtime`**: `ServiceConfig` takes the run's `epoch` and `run_tag`, and a subscription to the app's own events keeps its number for the app's life: before, each connection counted its own from `1`.
 - **`flui-app`**: an app started with a run tag that does not read, or with no source of random numbers, serves no driver agent and logs why.
