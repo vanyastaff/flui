@@ -30,6 +30,9 @@ use crate::host::{ExpiredClear, ExpiredEntry, NativeClipboard, NativePrimarySele
 use crate::owner::linux::x11::LoopClipboard as _;
 use crate::testing::clipboard::{a_concealed_write_stays_out_of_history, write_unobserved};
 
+mod hand_over;
+mod multiple;
+
 /// How long a read may take before the case fails.
 const STEP: Duration = Duration::from_secs(10);
 
@@ -553,6 +556,11 @@ fn a_failing_selection_answers_its_reader_with_nothing() {
 /// A client that owns `CLIPBOARD` and never answers, so reads of it wait;
 /// it owns the selection while the connection lives.
 fn silent_owner() -> RustConnection {
+    owner_of("CLIPBOARD").0
+}
+
+/// A client that owns the selection `name`, and its window.
+fn owner_of(name: &str) -> (RustConnection, xproto::Window) {
     let (owner, screen) = RustConnection::connect(None).expect("the X server answers");
     let root = owner.setup().roots[screen].root;
     let window = owner.generate_id().expect("an id");
@@ -571,21 +579,16 @@ fn silent_owner() -> RustConnection {
             &x11rb::protocol::xproto::CreateWindowAux::new(),
         )
         .expect("the request is sent");
-    let clipboard_atom = owner
-        .intern_atom(false, b"CLIPBOARD")
-        .expect("the request is sent")
-        .reply()
-        .expect("the server answers")
-        .atom;
+    let selection = intern_on(&owner, name);
     owner
-        .set_selection_owner(window, clipboard_atom, x11rb::CURRENT_TIME)
+        .set_selection_owner(window, selection, x11rb::CURRENT_TIME)
         .expect("the request is sent");
     owner
-        .get_selection_owner(clipboard_atom)
+        .get_selection_owner(selection)
         .expect("the request is sent")
         .reply()
         .expect("the server answers");
-    owner
+    (owner, window)
 }
 
 /// Past [`MAX_READERS`](crate::clipboard::linux::MAX_READERS) reads waiting, a
@@ -1131,7 +1134,7 @@ fn a_window_that_takes_a_gone_requestors_id_hears_only_its_own_answer() {
 fn hold_in_a_command(
     owner: &X11Clipboard,
 ) -> (std::sync::mpsc::Sender<()>, Completion<ClipboardRead>) {
-    use super::selection::{Command, Name, Owed, Reader};
+    use super::command::{Command, Name, Owed, Reader};
 
     let (entered, held) = std::sync::mpsc::channel::<()>();
     let (release, released) = std::sync::mpsc::channel::<()>();
@@ -1230,7 +1233,7 @@ fn a_requestor_that_goes_before_its_answer_is_written_hears_nothing() {
 /// since the owner is going.
 #[test]
 fn every_requestor_owed_an_answer_as_the_thread_stops_is_told() {
-    use super::selection::Command;
+    use super::command::Command;
 
     let Some(_server) = server() else {
         return;
@@ -1300,7 +1303,7 @@ fn every_requestor_owed_an_answer_as_the_thread_stops_is_told() {
 /// behind the owner thread's text, and the requestor still hears it.
 #[test]
 fn a_panic_in_the_thread_still_answers_what_it_decided() {
-    use super::selection::{Command, Name, Owed, Reader};
+    use super::command::{Command, Name, Owed, Reader};
 
     let Some(_server) = server() else {
         return;
@@ -1347,7 +1350,8 @@ fn a_panic_in_the_thread_still_answers_what_it_decided() {
 /// server, which then reads none of its requests, and sends the clipboard's
 /// window an event every half second meanwhile: dropping the clipboard, as
 /// an application exits, waits on the server no longer than the close's
-/// bound when the thread was idle, and one wait's bound more when it waited
+/// bound when the thread was idle (twice that when the clipboard holds a
+/// text, which the margin covers), and one wait's bound more when it waited
 /// on a reply (a request heard before the grab, whose requestor it checks)
 /// or on room to write (text larger than a socket's buffer, written whole).
 /// The events arriving meanwhile do not move a wait's deadline. The server
@@ -1596,8 +1600,8 @@ fn a_write_breaks_the_connection_only_when_it_sends_nothing() {
 /// close's bound. The server is the case's own.
 #[test]
 fn commands_queued_behind_a_held_server_wait_once_at_most() {
+    use super::command::{Command, Name, Owed, Reader};
     use super::connection::REPLY_TIMEOUT;
-    use super::selection::{Command, Name, Owed, Reader};
 
     let Some(private) = PrivateServer::start() else {
         return;
@@ -2143,7 +2147,7 @@ fn a_clipboard_whose_thread_ended_answers_gone() {
         return;
     };
     let mut clipboard = clipboard();
-    clipboard.send(super::selection::Command::Stop);
+    clipboard.send(super::command::Command::Stop);
     clipboard
         .thread
         .take()
@@ -2175,7 +2179,7 @@ fn a_clipboard_whose_thread_ended_answers_gone() {
 /// as the thread ends, after its last drain) answers `Gone`.
 #[test]
 fn a_command_dropped_untaken_answers_gone() {
-    use super::selection::{Command, Owed, Reader};
+    use super::command::{Command, Owed, Reader};
     let owner = crate::testing::clipboard::SettlingOwner::new();
     let (mut written, answer) = owner.pending::<flui_platform::ClipboardWritten>();
     drop(Command::Write(
@@ -2184,7 +2188,7 @@ fn a_command_dropped_untaken_answers_gone() {
     ));
     let (mut read, answer) = owner.pending::<ClipboardRead>();
     drop(Command::Read(
-        super::selection::Name::Clipboard,
+        super::command::Name::Clipboard,
         Reader::Text(Owed::new(answer)),
     ));
     for (what, answer) in [
@@ -2210,7 +2214,7 @@ fn a_command_dropped_untaken_answers_gone() {
     let (mut cleared, answer) = owner.pending::<ExpiredClear>();
     drop(Command::ClearExpired(
         ExpiredEntry::Any,
-        super::selection::OwedClear::new(answer),
+        super::command::OwedClear::new(answer),
     ));
     assert_eq!(
         owner
@@ -2385,20 +2389,21 @@ fn a_request_into_the_clipboard_threads_own_window_is_refused() {
     assert_eq!(written, x11rb::NONE, "nothing is written into its window");
 }
 
-/// A write in the batch of commands that stops the clipboard's thread owns
-/// no selection: the clipboard is ending, its connection closes a moment
-/// later, and the write answers `Gone` instead of taking the selection for
-/// that moment.
+/// With no clipboard manager to keep it, a write in the batch of commands
+/// that stops the clipboard's thread owns no selection: the clipboard is
+/// ending, its connection closes a moment later, and the write answers `Gone`
+/// instead of taking the selection for that moment. The case's own server,
+/// where no manager runs.
 #[test]
 fn a_write_in_the_batch_that_stops_the_thread_owns_nothing() {
-    use super::selection::Command;
+    use super::command::Command;
 
-    let Some(_server) = server() else {
+    let Some(private) = PrivateServer::start() else {
         return;
     };
-    let mut owner = clipboard();
+    let mut owner = clipboard_on(&private.display);
     let asked = Rc::new(Cell::new(0));
-    offer_primary(&owner, counted("selected", &asked));
+    offer_primary_on(Some(&private.display), &owner, counted("selected", &asked));
     let settling = crate::testing::clipboard::SettlingOwner::new();
 
     let (release, _read) = hold_in_a_command(&owner);

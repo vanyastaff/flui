@@ -29,7 +29,8 @@
 //!   whatever that call sends. A write past either may have sent part of a
 //!   request, so the connection is broken from then on, every use failing at
 //!   once;
-//! - both end sooner at the close's deadline ([`ReplyStream::end_by`]).
+//! - both end sooner at the deadline the thread sets as it ends
+//!   ([`ReplyStream::end_by`]).
 //!
 //! A wait whose deadline passed still looks at the socket once without
 //! waiting, and goes on if the socket is ready: a write if it takes bytes,
@@ -128,8 +129,9 @@ pub(super) struct ReplyStream {
     socket: DefaultStream,
     /// Whether waits are bounded: from the thread's start.
     bounded: Cell<bool>,
-    /// The close's deadline, once the thread closes.
-    closing_by: Cell<Option<Instant>>,
+    /// The deadline of every wait, once the thread ends: the question whether
+    /// a clipboard manager runs, the hand-over to it, then the close.
+    ending_by: Cell<Option<Instant>>,
     /// The deadline of the reply wait under way ([`reply_within`]).
     reply_by: Cell<Option<Instant>>,
     /// Whether the reply wait under way looked past its deadline already.
@@ -151,7 +153,7 @@ impl ReplyStream {
         Self {
             socket,
             bounded: Cell::new(false),
-            closing_by: Cell::new(None),
+            ending_by: Cell::new(None),
             reply_by: Cell::new(None),
             looked: Cell::new(false),
             write_by: Cell::new(None),
@@ -166,10 +168,11 @@ impl ReplyStream {
         self.bounded.set(true);
     }
 
-    /// End every wait by `deadline` from now on: the thread closes.
+    /// End every wait by `deadline` from now on, whatever deadline was set
+    /// before: the thread is ending.
     pub(super) fn end_by(&self, deadline: Instant) {
         self.bounded.set(true);
-        self.closing_by.set(Some(deadline));
+        self.ending_by.set(Some(deadline));
     }
 
     /// A step of the thread, or its close, begins: the server counts as
@@ -197,7 +200,7 @@ impl ReplyStream {
 
     /// `deadline`, or the close's if that comes first.
     fn ending(&self, deadline: Instant) -> Instant {
-        self.closing_by
+        self.ending_by
             .get()
             .map_or(deadline, |closing| closing.min(deadline))
     }
@@ -391,7 +394,7 @@ fn is_late(error: &ConnectionError) -> bool {
 }
 
 /// The reply to `cookie`, waited for until [`REPLY_TIMEOUT`] from now (or
-/// the close's deadline). A reply that does not come by then, or a server
+/// the deadline the thread set as it ends). A reply that does not come by then, or a server
 /// held since a reply earlier in the step was late, answers
 /// [`Replied::Late`]: the request failed, and its reply, should it come
 /// later, is discarded by sequence. A step that stops answers
@@ -523,7 +526,7 @@ mod tests {
     /// A wait whose deadline passed looks at the socket once more without
     /// waiting: a write goes on when the socket takes bytes, a reply's wait
     /// when something arrived, once in that wait; a socket not ready ends
-    /// it. Each wait here starts past the close's deadline.
+    /// it. Each wait here starts past the deadline the thread set as it ended.
     #[test]
     fn a_wait_past_its_deadline_goes_on_if_the_socket_is_ready() {
         #[derive(Debug, Clone, Copy)]
