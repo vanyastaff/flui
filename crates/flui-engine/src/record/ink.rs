@@ -1,7 +1,10 @@
 //! The device pixels a recorded draw reaches: the box of each instance and
 //! mesh, as its geometry and as every fragment its vertex stage may shade.
 
-use crate::record::command_ir::{DrawRun, DrawSegment, GradientRun, ScissorRect, spans_within};
+use crate::record::command_ir::{
+    DrawRun, DrawSegment, GradientRun, ResidentMeshBatch, ScissorRect, TessellatedBatch,
+    spans_within,
+};
 
 /// Which box of a draw is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +22,87 @@ impl Reach {
             Self::Geometry => geometry,
             Self::Ink => ink,
         }
+    }
+}
+
+/// A box in device pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PixelBox {
+    pub(crate) left: f32,
+    pub(crate) top: f32,
+    pub(crate) right: f32,
+    pub(crate) bottom: f32,
+}
+
+impl From<[f32; 4]> for PixelBox {
+    fn from([left, top, right, bottom]: [f32; 4]) -> Self {
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+}
+
+impl PixelBox {
+    pub(crate) const EMPTY: Self = Self {
+        left: f32::INFINITY,
+        top: f32::INFINITY,
+        right: f32::NEG_INFINITY,
+        bottom: f32::NEG_INFINITY,
+    };
+    /// The box of a run with an edge that is not finite: it meets every other.
+    const EVERYWHERE: Self = Self {
+        left: f32::NEG_INFINITY,
+        top: f32::NEG_INFINITY,
+        right: f32::INFINITY,
+        bottom: f32::INFINITY,
+    };
+
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+
+    /// The whole pixels the box touches.
+    fn rounded_out(self) -> Self {
+        Self {
+            left: self.left.floor(),
+            top: self.top.floor(),
+            right: self.right.ceil(),
+            bottom: self.bottom.ceil(),
+        }
+    }
+
+    /// The part of the box a draw under `scissor` may write.
+    pub(crate) fn within(self, scissor: ScissorRect) -> Self {
+        let Some(scissor) = scissor else {
+            return self;
+        };
+        let cut = Self {
+            left: self.left.max(scissor.x as f32),
+            top: self.top.max(scissor.y as f32),
+            right: self.right.min(scissor.right() as f32),
+            bottom: self.bottom.min(scissor.bottom() as f32),
+        };
+        if cut.left < cut.right && cut.top < cut.bottom {
+            cut
+        } else {
+            Self::EMPTY
+        }
+    }
+
+    /// Whether the two share a pixel.
+    pub(crate) fn meets(self, other: Self) -> bool {
+        self.left < other.right
+            && other.left < self.right
+            && self.top < other.bottom
+            && other.top < self.bottom
     }
 }
 
@@ -328,28 +412,12 @@ impl DrawSegment {
             )?,
             DrawRun::Tess(range) => {
                 for batch in &self.tess_batches[range.clone()] {
-                    if batch.index_count == 0 {
-                        continue;
-                    }
-                    let start = batch.index_start as usize;
-                    let corners = self.indices[start..start + batch.index_count as usize]
-                        .iter()
-                        .map(|&index| self.vertices[index as usize].position);
-                    visit(points_aabb(corners)?, batch.scissor);
+                    self.visit_tess_box(batch, visit)?;
                 }
             }
             DrawRun::ResidentMesh(range) => {
                 for batch in &self.resident_mesh_batches[range.clone()] {
-                    let [left, top, right, bottom] = batch.mesh_bounds;
-                    for draw in self.mesh_instances(batch) {
-                        let [m00, m01, m10, m11, tx, ty] = draw.affine;
-                        let drawn = transform_quad_aabb(
-                            [left, top, right - left, bottom - top],
-                            [m00, m01, m10, m11],
-                            [tx, ty],
-                        )?;
-                        visit(drawn, batch.scissor);
-                    }
+                    self.visit_resident_mesh_boxes(batch, visit)?;
                 }
             }
             DrawRun::CachedImage(range) => {
@@ -374,6 +442,114 @@ impl DrawSegment {
                     }
                 }
             }
+        }
+        Some(())
+    }
+
+    /// The pixels `run` may change, each draw cut by the scissor it is under.
+    pub(crate) fn ink_of(&self, run: &DrawRun) -> PixelBox {
+        self.reached(run, Reach::Ink, PixelBox::within)
+            .rounded_out()
+    }
+
+    /// The pixels `run` may change under no scissor, which a recording keeps:
+    /// it draws under the scissor of each entry it is spliced at.
+    pub(crate) fn ink_under_no_scissor(&self, run: &DrawRun) -> PixelBox {
+        self.reached(run, Reach::Ink, |drawn, _| drawn)
+            .rounded_out()
+    }
+
+    /// The pixels the indices of `batch` may change under no scissor, for a
+    /// batch no run names: the growth of one recorded before.
+    pub(crate) fn ink_of_tess_batch(&self, batch: &TessellatedBatch) -> PixelBox {
+        let mut held = PixelBox::EMPTY;
+        let known = self.visit_tess_box(batch, &mut |drawn, _| held = held.union(drawn.into()));
+        known.map_or(PixelBox::EVERYWHERE, |()| held).rounded_out()
+    }
+
+    /// [`Self::ink_of_tess_batch`] of the instances of `batch`.
+    pub(crate) fn ink_of_resident_mesh_batch(&self, batch: &ResidentMeshBatch) -> PixelBox {
+        let mut held = PixelBox::EMPTY;
+        let known =
+            self.visit_resident_mesh_boxes(batch, &mut |drawn, _| held = held.union(drawn.into()));
+        known.map_or(PixelBox::EVERYWHERE, |()| held).rounded_out()
+    }
+
+    /// Whether `ink`, kept for `run` since it was recorded, still holds every
+    /// sample its shapes cover. The shapes moved with their recording, and
+    /// each position rounded once on the way
+    /// ([`crate::record::pixel_shift`]), by less than a sample's distance from
+    /// a pixel's edge where the recording kept a box at all
+    /// (`ChunkRecording::ink_at`), so a shape may reach that far out of its
+    /// box, also over the edge of a scissor that cuts the box to nothing.
+    /// A run with an edge that is not finite has no shape to compare.
+    pub(crate) fn holds_ink(&self, run: &DrawRun, ink: PixelBox) -> bool {
+        const SAMPLE: f32 = 1.0 / 16.0;
+        let drawn = self.reached(run, Reach::Geometry, PixelBox::within);
+        if drawn == PixelBox::EMPTY || drawn == PixelBox::EVERYWHERE {
+            return true;
+        }
+        let slack = |edge: f32| SAMPLE + edge.abs() * f32::EPSILON;
+        let sampled = PixelBox {
+            left: drawn.left + slack(drawn.left),
+            top: drawn.top + slack(drawn.top),
+            right: drawn.right - slack(drawn.right),
+            bottom: drawn.bottom - slack(drawn.bottom),
+        };
+        sampled.left >= sampled.right
+            || sampled.top >= sampled.bottom
+            || (ink.left <= sampled.left
+                && ink.top <= sampled.top
+                && ink.right >= sampled.right
+                && ink.bottom >= sampled.bottom)
+    }
+
+    /// The union of the boxes of `run`, each as `cut` leaves it.
+    fn reached(
+        &self,
+        run: &DrawRun,
+        reach: Reach,
+        cut: impl Fn(PixelBox, ScissorRect) -> PixelBox,
+    ) -> PixelBox {
+        let mut held = PixelBox::EMPTY;
+        let known = self.visit_boxes(run, reach, &mut |drawn, scissor| {
+            held = held.union(cut(drawn.into(), scissor));
+        });
+        known.map_or(PixelBox::EVERYWHERE, |()| held)
+    }
+
+    /// [`Self::visit_boxes`] of the indices of `batch`.
+    fn visit_tess_box(
+        &self,
+        batch: &TessellatedBatch,
+        visit: &mut impl FnMut([f32; 4], ScissorRect),
+    ) -> Option<()> {
+        if batch.index_count == 0 {
+            return Some(());
+        }
+        let start = batch.index_start as usize;
+        let corners = self.indices[start..start + batch.index_count as usize]
+            .iter()
+            .map(|&index| self.vertices[index as usize].position);
+        visit(points_aabb(corners)?, batch.scissor);
+        Some(())
+    }
+
+    /// [`Self::visit_boxes`] of the instances of `batch`.
+    fn visit_resident_mesh_boxes(
+        &self,
+        batch: &ResidentMeshBatch,
+        visit: &mut impl FnMut([f32; 4], ScissorRect),
+    ) -> Option<()> {
+        let [left, top, right, bottom] = batch.mesh_bounds;
+        for draw in self.mesh_instances(batch) {
+            let [m00, m01, m10, m11, tx, ty] = draw.affine;
+            let drawn = transform_quad_aabb(
+                [left, top, right - left, bottom - top],
+                [m00, m01, m10, m11],
+                [tx, ty],
+            )?;
+            visit(drawn, batch.scissor);
         }
         Some(())
     }

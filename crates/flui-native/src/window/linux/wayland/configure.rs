@@ -121,7 +121,12 @@ impl ToplevelStates {
     /// Whether the compositor sizes the window itself: a maximized,
     /// fullscreen or tiled window takes the size it is given.
     pub(crate) const fn sized_by_compositor(self) -> bool {
-        self.maximized || self.fullscreen || self.tiled.any()
+        self.fills_the_output() || self.tiled.any()
+    }
+
+    /// Whether the window is out of normal mode: maximized or fullscreen.
+    pub(crate) const fn fills_the_output(self) -> bool {
+        self.maximized || self.fullscreen
     }
 
     /// Whether the window is tiled against an edge and in no mode it
@@ -392,6 +397,9 @@ pub(crate) struct Sizing {
     /// A size asked for while the compositor sized the window, taken
     /// once it stops.
     pending: Option<Size<f64>>,
+    /// The content size the window had as it last became maximized or
+    /// fullscreen: its own, or a tile's.
+    left_at: Size<f64>,
     /// The states of the configure last acknowledged.
     states: ToplevelStates,
     /// Whether the normal size is still the one the window opened at:
@@ -406,6 +414,7 @@ impl Sizing {
         Self {
             content: size,
             normal: size,
+            left_at: size,
             pending: None,
             states: ToplevelStates {
                 maximized: false,
@@ -422,6 +431,17 @@ impl Sizing {
     /// The content size now.
     pub(crate) const fn content(&self) -> Size<f64> {
         self.content
+    }
+
+    /// The content size a maximized or fullscreen window has once it is
+    /// neither: the one asked for meanwhile, else the one it had before, held
+    /// within `constraints` as [`configure`](Self::configure) will hold it.
+    /// Under a tiling compositor that is its tile's, which no limit holds.
+    pub(crate) fn returns_to(&self, constraints: SizeConstraints) -> Size<f64> {
+        match self.pending {
+            None if self.left_at != self.normal => self.left_at,
+            own => clamp(own.unwrap_or(self.normal), constraints),
+        }
     }
 
     /// The states of the configure last acknowledged.
@@ -499,6 +519,9 @@ impl Sizing {
         if !states.sized_by_compositor() {
             self.normal = self.content;
             self.at_open_size = false;
+        }
+        if states.fills_the_output() && !self.states.fills_the_output() {
+            self.left_at = before;
         }
         self.states = states;
         self.content != before
@@ -603,12 +626,19 @@ mod tests {
 
         assert!(sizing.configure(1920, 1080, maximized, none, Bounds::default()));
         assert_eq!(sizing.content(), Size::new(1920.0, 1080.0));
+        assert_eq!(sizing.returns_to(none), Size::new(800.0, 600.0));
 
         assert!(
             sizing.request(Size::new(640.0, 480.0), none),
             "leave the mode first"
         );
         assert_eq!(sizing.content(), Size::new(1920.0, 1080.0), "not yet");
+        assert_eq!(sizing.returns_to(none), Size::new(640.0, 480.0));
+        assert_eq!(
+            sizing.returns_to(bounded(None, Some(Size::new(600.0, 500.0)))),
+            Size::new(600.0, 480.0),
+            "within the limits the next configure holds it to"
+        );
         assert!(sizing.configure(1900, 1000, normal, none, Bounds::default()));
         assert_eq!(
             sizing.content(),
@@ -672,6 +702,41 @@ mod tests {
             Size::new(800.0, 300.0),
             "the normal size back"
         );
+    }
+
+    /// A tiled window made fullscreen returns to its tile, not to the size it
+    /// floated at before: that is what its snapshot says, whether it was
+    /// maximized on the way or not.
+    #[test]
+    fn a_tiled_window_returns_to_its_tile() {
+        let none = SizeConstraints::NONE;
+        let tiled = ToplevelStates {
+            tiled: TiledEdges {
+                left: true,
+                ..TiledEdges::NONE
+            },
+            ..ToplevelStates::default()
+        };
+        let maximized = ToplevelStates {
+            maximized: true,
+            ..tiled
+        };
+        let fullscreen = ToplevelStates {
+            fullscreen: true,
+            ..tiled
+        };
+        for through in [&[fullscreen][..], &[maximized, fullscreen]] {
+            let mut sizing = Sizing::new(Size::new(640.0, 480.0));
+            assert!(sizing.configure(960, 1080, tiled, none, Bounds::default()));
+            for &states in through {
+                sizing.configure(1920, 1080, states, none, Bounds::default());
+                assert_eq!(
+                    sizing.returns_to(none),
+                    Size::new(960.0, 1080.0),
+                    "{states:?}"
+                );
+            }
+        }
     }
 
     /// A window asked for larger than the compositor's bounds (the work

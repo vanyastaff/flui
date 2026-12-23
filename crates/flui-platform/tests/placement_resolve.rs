@@ -6,9 +6,9 @@ use std::sync::LazyLock;
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size};
 use flui_platform::{
     Availability, DisplayDescription, DisplayId, DisplayKey, DisplayRegistry, DisplaySnapshot,
-    InvalidGeometry, PlacementError, PlacementOffset, ResolvedPlacement, WindowCapabilities,
-    WindowCapability, WindowExtent, WindowGeometry, WindowMode, WindowPlacement, WindowPosition,
-    WindowState,
+    InvalidGeometry, NormalGeometry, PlacementError, PlacementOffset, ResolvedPlacement,
+    WindowCapabilities, WindowCapability, WindowExtent, WindowGeometry, WindowMode,
+    WindowPlacement, WindowPosition, WindowState,
 };
 
 /// Two device pixels per logical pixel.
@@ -566,16 +566,18 @@ fn from_state_remembers_the_normal_bounds_relative_to_the_usable_area() {
     assert_eq!(captured.scale, two());
 
     // Maximized on the left display, returning to bounds on the right one:
-    // the placement is of the bounds it returns to, on their display.
+    // the placement is of the bounds it returns to, on their display. The
+    // content it had there is measured then: a maximized window has a title
+    // bar and no borders, a fullscreen one neither.
     let maximized = window(
         Some(on(DESK.left, 0.0, 0.0)),
         Size::new(1920.0, 1040.0),
-        Size::new(1904.0, 1001.0),
+        Size::new(1920.0, 1009.0),
     )
     .with_mode(WindowMode::Maximized)
-    .with_normal_geometry(Some(geometry(
-        Some(on(DESK.right, 200.0, 100.0)),
-        Size::new(816.0, 639.0),
+    .with_normal_geometry(Some(NormalGeometry::new(
+        geometry(Some(on(DESK.right, 200.0, 100.0)), Size::new(816.0, 639.0)),
+        ext(800.0, 600.0),
     )));
     let captured = WindowPlacement::from_state(&maximized, &DESK.displays, false).expect("usable");
     assert_eq!(captured.mode, WindowMode::Maximized);
@@ -592,11 +594,11 @@ fn from_state_remembers_the_normal_bounds_relative_to_the_usable_area() {
     let stepping = window(
         Some(on(DESK.left, 0.0, 0.0)),
         Size::new(1920.0, 1080.0),
-        Size::new(1904.0, 1041.0),
+        Size::new(1920.0, 1080.0),
     )
-    .with_normal_geometry(Some(geometry(
-        Some(on(DESK.right, 200.0, 100.0)),
-        Size::new(816.0, 639.0),
+    .with_normal_geometry(Some(NormalGeometry::new(
+        geometry(Some(on(DESK.right, 200.0, 100.0)), Size::new(816.0, 639.0)),
+        ext(800.0, 600.0),
     )));
     let captured = WindowPlacement::from_state(&stepping, &DESK.displays, false).expect("usable");
     assert_eq!(captured.mode, WindowMode::Normal);
@@ -650,6 +652,47 @@ fn from_state_keeps_no_position_the_system_did_not_report() {
     let captured = WindowPlacement::from_state(&unplaced, &DESK.displays, false).expect("usable");
     assert_eq!(captured.offset, None);
     assert_eq!(captured.display.as_deref(), Some("key-right"));
+}
+
+/// A window that opened maximized or full screen with no place asked for was
+/// never in normal mode, so the rectangle it returns to has no position. The
+/// display it covers does, and the next run opens it there.
+fn from_state_remembers_a_window_never_seen_in_normal_mode_on_its_display() {
+    for mode in [WindowMode::Maximized, WindowMode::Fullscreen] {
+        let covering = window(
+            Some(on(DESK.right, 0.0, 0.0)),
+            Size::new(1920.0, 1080.0),
+            Size::new(1920.0, 1080.0),
+        )
+        .with_mode(mode)
+        .with_capabilities(WindowCapabilities::ALL)
+        .with_normal_geometry(Some(NormalGeometry::new(
+            geometry(None, Size::new(816.0, 639.0)),
+            ext(800.0, 600.0),
+        )));
+        let captured =
+            WindowPlacement::from_state(&covering, &DESK.displays, false).expect("usable");
+        let next = resolved(&captured);
+        assert_eq!(next.mode, mode);
+        assert_eq!(next.display, DESK.right, "{mode:?}");
+        assert_eq!(next.position(), Some(on(DESK.right, 0.0, 0.0)), "{mode:?}");
+        assert_eq!(next.size, Size::new(800.0, 600.0), "{mode:?}");
+    }
+}
+
+/// A window on no display yet (a Wayland surface before the compositor shows
+/// it on an output) has a size at no known scale. Remembered as one at a
+/// scale of one, it would open at half its size on a display of scale two,
+/// and at half of that in the run after.
+fn from_state_remembers_nothing_of_a_window_on_no_display_yet() {
+    let shown_nowhere = window(None, Size::new(800.0, 600.0), Size::new(800.0, 600.0));
+    assert_eq!(
+        WindowPlacement::from_state(&shown_nowhere, &DESK.displays, false),
+        None
+    );
+    let shown = shown_nowhere.with_display(Some(DESK.right));
+    let captured = WindowPlacement::from_state(&shown, &DESK.displays, false).expect("usable");
+    assert_eq!(resolved(&captured).size, Size::new(800.0, 600.0));
 }
 
 /// A host that reports where its windows are and published no position for
@@ -738,6 +781,14 @@ fn placement_codec() {
             (
                 "from_state_keeps_no_position_the_system_did_not_report",
                 from_state_keeps_no_position_the_system_did_not_report,
+            ),
+            (
+                "from_state_remembers_a_window_never_seen_in_normal_mode_on_its_display",
+                from_state_remembers_a_window_never_seen_in_normal_mode_on_its_display,
+            ),
+            (
+                "from_state_remembers_nothing_of_a_window_on_no_display_yet",
+                from_state_remembers_nothing_of_a_window_on_no_display_yet,
             ),
             (
                 "from_state_remembers_nothing_on_a_display_the_snapshot_lacks",

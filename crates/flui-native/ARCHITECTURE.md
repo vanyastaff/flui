@@ -3625,8 +3625,9 @@ arrives during one, and the rest of a mode whose first step is one, are held
 and planned again from the real flags at the step's `windowDid…` notification.
 The newest command wins. A step whose notification never comes stops holding
 after three seconds. AppKit keeps no rectangle to return to from a zoomed,
-minimized or full-screen window, so the backend records the outer rectangle
-just before the window leaves normal mode.
+minimized or full-screen window, so the backend records the outer rectangle and the content size
+just before the window leaves normal mode, and again after a command that gives a miniaturized
+window another frame.
 
 A position is the outer top-left on the screen the window is on, in that
 screen's points from its corner (ADR-0364). AppKit measures from the bottom-left
@@ -6780,8 +6781,9 @@ classification (`android_display_table`) and the poll timeout
 
 ### A Win32 window opens hidden, in its mode, and is shown by its first frame
 
-**Rule:** `CreateWindowExW` never gets `WS_VISIBLE`. The window is placed first (`SetWindowPlacement`
-with `SW_HIDE` stores the rectangle it returns to), put in its opening mode (fullscreen is entered
+**Rule:** `CreateWindowExW` never gets `WS_VISIBLE`. The window is created at the outer rectangle its
+content and the frame around it take in normal mode, which Win32 keeps as the one it returns to
+(`rcNormalPosition`), put in its opening mode (fullscreen is entered
 while hidden), and only then shown, with the command of that mode (`SW_SHOWMAXIMIZED`,
 `SW_SHOWMINIMIZED`, else `SW_SHOW`). Its first sight is therefore the final one: no normal window that
 jumps to maximized. `WindowReveal::AtOpen` shows it before `open_window` returns;
@@ -6794,7 +6796,11 @@ filter `true`) while it is natively hidden. A hidden window is never sent `WM_PA
 
 **The first show is one slot** (`WindowContext::first_show`), taken by whichever of the reveal, `show`,
 `activate` or a mode that shows the window comes first. A mode set on a window still waiting for its
-first frame is staged in the slot, not shown early.
+first frame is staged in the slot, not shown early. A window to be shown maximized is a hidden normal
+one for Win32 until then, and its snapshot says maximized all the while (`FirstShow::reported`): an
+application that remembers its placement never reads it as normal. Tests:
+`a_window_to_be_shown_maximized_is_never_reported_normal`,
+`a_window_yet_to_be_shown_maximized_reads_as_maximized`.
 
 **Frame and limits:** `resizable` is `WS_THICKFRAME | WS_MAXIMIZEBOX`, `WindowFrame::System` is the caption; a
 popup has neither, so a window without a frame reports `resizable: false` and gets its wish back with
@@ -6932,8 +6938,9 @@ and every turn reads its windows, and an AppKit window keeps one timer on the ow
 for the instant the wait ends now (`WaitEndRead`), armed again when a request, a read or a
 transition's end moves that instant. X11 records the rectangle a window returns to only from a
 read in the mode its change asked for, so a normal-mode step on the way to maximized is no place
-it returns to; and a command acts on the mode the server said (`mode_now`), not the one the
-snapshot holds.
+it returns to, and takes a size or a position it is asked for into it at once, which no earlier read
+undoes before the window manager answers with a `ConfigureNotify` (`NormalPlace`); and a command acts
+on the mode the server said (`mode_now`), not the one the snapshot holds.
 
 AppKit's full-screen transition the user starts (the green button, the system's shortcut) is the
 user's request through the system's own chrome, carried out and reported, as a window manager's

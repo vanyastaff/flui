@@ -48,14 +48,18 @@
 //! (ADR-0461 §3), and a kept recording holds the generation of every glyph it
 //! placed: its splice finds a glyph evicted or placed again since by
 //! [`GlyphAtlas::retain`], and records again, while the recordings that name
-//! none of the evicted glyphs splice on. Step 3 can evict every slot it may
-//! and still find no rectangle for the glyph, when the freed rectangles are
-//! scattered: the glyph is dropped and the evictions stand. A page that grows
-//! keeps every slot's texels and generation. The current frame's slots are never
-//! evicted: one painter records one frame at a time, and an instance it
-//! recorded names its slot's texels until the frame submits. An earlier
-//! frame's slot may be: the upload into its texels is written at the next
-//! submit, after every submission that read them, in queue order.
+//! none of the evicted glyphs splice on. Below the limit only a reset can
+//! have taken a glyph, so a splice looks at none of them. It leaves the
+//! recording's list with the atlas, which stamps the glyphs of every list if
+//! the frame brings a page to its limit, before the page evicts.
+//! Step 3 can evict every slot it may and still find no rectangle for the
+//! glyph, when the freed rectangles are scattered: the glyph is dropped and
+//! the evictions stand. A page that grows keeps every slot's texels and
+//! generation. The current frame's slots are never evicted: one painter
+//! records one frame at a time, and an instance it recorded names its slot's
+//! texels until the frame submits. An earlier frame's slot may be: the upload
+//! into its texels is written at the next submit, after every submission that
+//! read them, in queue order.
 //!
 //! # Charge to the memory ledger
 //!
@@ -70,13 +74,13 @@
 
 use std::sync::Arc;
 
-use super::generation::{Generation, GenerationMint};
+use super::generation::{Generation, GenerationMint, PageGeneration};
 use super::glyph_coverage::CoverageTable;
 use etagere::{AllocId, BucketedAtlasAllocator, size2};
 use flui_foundation::MemoryHolderKind;
 use flui_painting::glyphs::FontRasterizer;
 use flui_painting::{glyphs::GlyphContent, glyphs::GlyphImage, glyphs::GlyphRasterizer};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::resources::memory::{
     DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder,
@@ -160,10 +164,12 @@ struct PlacedGlyph<K> {
     /// `None` for an empty glyph, which occupies no atlas space.
     alloc: Option<AllocId>,
     last_used: u64,
+    /// The last [`SlotLog`] the glyph is in, by its `id`; 0 for none.
+    logged_in: u64,
 }
 
 /// Where a glyph's [`PlacedGlyph`] is: the page, and the place in its list.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct GlyphPlace {
     color_page: bool,
     at: EntryId,
@@ -273,6 +279,9 @@ struct Page<K> {
     shadow: Vec<u8>,
     /// Bounded list of dirty sub-rectangles `[x0, y0, x1, y1]` awaiting upload.
     dirty: DirtyRects,
+    /// The page is at the device's size limit, where it evicts instead of
+    /// growing.
+    at_limit: bool,
     /// How many times the page has grown.
     #[cfg(test)]
     grows: u64,
@@ -310,6 +319,7 @@ impl<K> Page<K> {
             glyphs: RecencyList::new(),
             shadow: vec![0u8; (size as usize) * (size as usize) * bpp],
             dirty: DirtyRects::default(),
+            at_limit: size >= max_page_dimension(device),
             #[cfg(test)]
             grows: 0,
         }
@@ -468,6 +478,7 @@ impl<K> Page<K> {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         self.size = new_size;
+        self.at_limit = new_size >= max;
         self.shadow = shadow;
         // The new texture holds nothing yet. The old square holds every slot
         // and every texel staged but not yet uploaded; it replaces the dirty
@@ -563,9 +574,17 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     /// atlas, so a key placed after a reset never answers the generation it
     /// had before.
     generations: GenerationMint,
-    /// The keys [`Self::slot`] placed since [`Self::log_slots`] began a log,
-    /// and whether one could not be placed.
-    slot_log: SlotLog<R::Key>,
+    /// The pages from the last reset to the next, however they grow: a glyph
+    /// placed on earlier ones is gone. `None` once the generations are spent,
+    /// when nothing more is placed.
+    pages: Option<PageGeneration>,
+    /// The glyphs [`Self::slot`] placed since [`Self::log_slots`] began a
+    /// log, and whether one could not be placed.
+    slot_log: SlotLog,
+    /// The glyphs of every recording [`Self::retain`] answered for this frame
+    /// while no page was at its limit, kept to the frame's end: they are
+    /// marked used only if a page gets there within it.
+    retained: Vec<Arc<[(GlyphPlace, Generation)]>>,
     /// Slots first pinned in the open [`crate::painter::ChunkScope`], paired
     /// with their previous `last_used` (`0` for newly placed glyphs), so a
     /// rewind can release them for eviction within the same frame (ADR-0463 §1).
@@ -598,25 +617,36 @@ pub(crate) struct GlyphChurn {
     pub(crate) frames: u64,
 }
 
-/// The glyphs a recording placed, kept while a log is open.
-struct SlotLog<K> {
+/// The glyphs a recording placed, which [`GlyphAtlas::retain`] checks and
+/// keeps placed before the recording is drawn again (ADR-0461 §3).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct GlyphPlacements {
+    /// The pages the glyphs were placed on.
+    pages: Option<PageGeneration>,
+    /// Each distinct glyph once. Shared with [`GlyphAtlas::retain`]'s list of
+    /// the frame.
+    placed: Arc<[(GlyphPlace, Generation)]>,
+}
+
+impl GlyphPlacements {
+    /// The bytes the placements hold on the heap.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        std::mem::size_of_val(&*self.placed)
+    }
+}
+
+/// What [`GlyphAtlas::slot`] places while a recording is made.
+#[derive(Default)]
+struct SlotLog {
     /// Whether [`GlyphAtlas::slot`] logs.
     active: bool,
-    keys: FxHashSet<K>,
+    /// Which log this is, from 1: a glyph that names it is in `placed`.
+    id: u64,
+    placed: Vec<(GlyphPlace, Generation)>,
     /// Whether a glyph missed while the log was open because its page was
     /// full: one the rasterizer cannot draw, or larger than the device
     /// allows, misses the same way every frame and does not count.
     dropped: bool,
-}
-
-impl<K> Default for SlotLog<K> {
-    fn default() -> Self {
-        Self {
-            active: false,
-            keys: FxHashSet::default(),
-            dropped: false,
-        }
-    }
 }
 
 impl<R: GlyphRasterizer> GlyphAtlas<R> {
@@ -640,6 +670,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         let bind_group =
             create_bind_group(&device, layout, &mask, &color, &sampler, &coverage_view);
         let initial_bytes = mask.bytes() + color.bytes();
+        let generations = GenerationMint::default();
         Self {
             coverage_table,
             coverage_view,
@@ -661,8 +692,10 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             initial_bytes,
             dropped: DroppedBytes::default(),
             reported_full: false,
-            generations: GenerationMint::default(),
+            pages: generations.next_page().ok(),
+            generations,
             slot_log: SlotLog::default(),
+            retained: Vec::new(),
             scope_pins: Vec::new(),
             scope_tracking: false,
             #[cfg(test)]
@@ -706,9 +739,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     pub(crate) fn slot(&mut self, key: R::Key) -> Option<GlyphSlot> {
         if let Some(&place) = self.places.get(&key) {
             let slot = self.touch(place);
-            if self.slot_log.active {
-                self.slot_log.keys.insert(key);
-            }
+            self.log_placement(place);
             return Some(slot);
         }
         self.slot_miss(key)
@@ -750,27 +781,38 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
                 generation,
                 alloc,
                 last_used: self.frame,
+                logged_in: 0,
             });
         let place = GlyphPlace { color_page, at };
         self.places.insert(key, place);
         if self.scope_tracking {
             self.scope_pins.push((place, 0));
         }
+        self.log_placement(place);
     }
 
-    #[cold]
-    #[inline(never)]
-    fn slot_miss(&mut self, key: R::Key) -> Option<GlyphSlot> {
-        let slot = self.place_miss(key);
-        if slot.is_some() && self.slot_log.active {
-            self.slot_log.keys.insert(key);
+    /// Adds the glyph at `place` to the open log, once however often it is
+    /// drawn.
+    #[inline]
+    fn log_placement(&mut self, place: GlyphPlace) {
+        let log = &mut self.slot_log;
+        if !log.active {
+            return;
         }
-        slot
+        let glyph = page_mut(&mut self.mask, &mut self.color, place.color_page)
+            .glyphs
+            .get(place.at);
+        if glyph.logged_in != log.id {
+            glyph.logged_in = log.id;
+            log.placed.push((place, glyph.generation));
+        }
     }
 
     /// Cold miss path: rasterize, pack, and stage a glyph not yet in `self.places`,
     /// under a new generation. An atlas whose generations are spent places nothing.
-    fn place_miss(&mut self, key: R::Key) -> Option<GlyphSlot> {
+    #[cold]
+    #[inline(never)]
+    fn slot_miss(&mut self, key: R::Key) -> Option<GlyphSlot> {
         #[cfg(test)]
         {
             self.churn.misses += 1;
@@ -870,6 +912,9 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
                     &self.sampler,
                     &self.coverage_view,
                 );
+                if self.can_evict() {
+                    self.mark_retained();
+                }
                 continue;
             }
             // At the device limit every slot an earlier frame drew may go:
@@ -927,6 +972,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     pub(crate) fn end_frame(&mut self) {
         // A u64 frame count at one frame per microsecond lasts 584 000 years.
         self.frame += 1;
+        self.retained.clear();
         self.reported_full = false;
         self.scope_tracking = false;
         self.scope_pins.clear();
@@ -946,9 +992,14 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             self.churn.evictions += self.places.len() as u64;
         }
         self.places.clear();
+        self.retained.clear();
+        // What was drawn since the log opened names texels of the pages that
+        // go.
+        self.slot_log.dropped |= self.slot_log.active;
         self.dropped.add(MemoryClass::Cache, self.page_bytes());
         self.mask = Page::new(&self.device, false);
         self.color = Page::new(&self.device, true);
+        self.pages = self.generations.next_page().ok();
         self.bind_group = create_bind_group(
             &self.device,
             &self.layout,
@@ -997,6 +1048,11 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
                 glyphs.demote(place.at);
             }
         }
+        // A glyph the scope drew may be one a recording before it drew too,
+        // from the time no page could evict.
+        if self.can_evict() {
+            self.mark_retained();
+        }
     }
 
     /// Counts `glyphs` colour glyphs drawn at rest whose device-size image
@@ -1028,14 +1084,15 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         table.write(&self.queue, &self.coverage_table);
     }
 
-    /// Starts a log of the keys [`Self::slot`] places, dropping any earlier
-    /// one.
+    /// Starts a log of the glyphs [`Self::slot`] places, dropping any
+    /// earlier one.
     pub(crate) fn log_slots(&mut self) {
-        self.slot_log.keys.clear();
+        // A u64 log count at one log per microsecond lasts 584 000 years.
+        self.slot_log.id += 1;
+        self.slot_log.placed.clear();
         self.slot_log.dropped = false;
         self.slot_log.active = true;
     }
-
     /// Maximum page occupancy across mask and colour pages, in permille (`0..=1000`).
     #[must_use]
     pub(crate) fn occupancy_permille(&self) -> u16 {
@@ -1050,25 +1107,21 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         page_permille(&self.mask).max(page_permille(&self.color))
     }
 
-    /// The distinct keys placed since [`Self::log_slots`], each with the
-    /// generation of its placement, ending the log; `None` when a glyph asked
-    /// for in that time missed because its page was full, so what was drawn
-    /// without it is not to be kept. The current frame's slots are never
-    /// evicted, so every logged key is still placed.
-    pub(crate) fn take_slot_log(&mut self) -> Option<Vec<(R::Key, Generation)>> {
+    /// The distinct glyphs placed since [`Self::log_slots`], ending the log;
+    /// `None` when a glyph asked for in that time missed because its page
+    /// was full, so what was drawn without it is not to be kept. The current
+    /// frame's slots are never evicted, so every logged glyph is still where
+    /// it was placed.
+    pub(crate) fn take_slot_log(&mut self) -> Option<GlyphPlacements> {
         let log = &mut self.slot_log;
         let active = std::mem::take(&mut log.active);
         if !active || log.dropped {
             return None;
         }
-        let (places, mask, color) = (&self.places, &self.mask, &self.color);
-        log.keys
-            .drain()
-            .map(|key| {
-                let glyph = placed(places, mask, color, &key)?;
-                Some((key, glyph.generation))
-            })
-            .collect::<Option<Vec<(R::Key, Generation)>>>()
+        Some(GlyphPlacements {
+            pages: self.pages,
+            placed: log.placed.drain(..).collect(),
+        })
     }
 
     /// Marks every glyph of `placements` used this frame, as drawing them
@@ -1076,13 +1129,29 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     /// of them is no longer placed at its generation: evicted, or placed
     /// again since at other texels, so nothing recorded against it can be
     /// drawn (ADR-0461 §3).
-    pub(crate) fn retain(&mut self, placements: &[(R::Key, Generation)]) -> bool {
-        placements.iter().all(|(key, generation)| {
-            let Some(&place) = self.places.get(key) else {
-                return false;
-            };
-            let page = page_mut(&mut self.mask, &mut self.color, place.color_page);
-            let current = page.glyphs.get(place.at).generation == *generation;
+    ///
+    /// Only a page at its size limit evicts, so below it the pages the
+    /// glyphs were placed on answer for all of them at once, and a warm
+    /// frame costs a comparison a recording instead of a lookup a glyph.
+    /// The marks wait in `retained` until a page gets to its limit
+    /// ([`Self::mark_retained`]).
+    pub(crate) fn retain(&mut self, placements: &GlyphPlacements) -> bool {
+        if placements.placed.is_empty() {
+            return true;
+        }
+        if placements.pages != self.pages {
+            return false;
+        }
+        self.drawn_at = self.draw_tick;
+        if !self.can_evict() {
+            self.retained.push(Arc::clone(&placements.placed));
+            return true;
+        }
+        placements.placed.iter().all(|&(place, generation)| {
+            let current = page_mut(&mut self.mask, &mut self.color, place.color_page)
+                .glyphs
+                .peek(place.at)
+                .is_some_and(|glyph| glyph.generation == generation);
             if current {
                 let _ = self.touch(place);
             }
@@ -1090,10 +1159,51 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         })
     }
 
+    /// Whether a page is at its size limit, where the next glyph may take the
+    /// place of one.
+    fn can_evict(&self) -> bool {
+        self.mask.at_limit || self.color.at_limit
+    }
+
+    /// Marks the glyphs of the recordings `retained` holds used this frame.
+    /// Not as pins of an open scope: its rewind releases what its own chunk
+    /// placed, never what a recording before it drew.
+    fn mark_retained(&mut self) {
+        for &(place, generation) in self.retained.iter().flat_map(|placed| placed.iter()) {
+            let glyphs = &mut page_mut(&mut self.mask, &mut self.color, place.color_page).glyphs;
+            if let Some(glyph) = glyphs.peek_mut(place.at)
+                && glyph.generation == generation
+                && glyph.last_used != self.frame
+            {
+                glyph.last_used = self.frame;
+                glyphs.touch(place.at);
+            }
+        }
+    }
+
     /// The generation `key` is placed at, without marking it used.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn generation_of(&self, key: R::Key) -> Option<Generation> {
         Some(placed(&self.places, &self.mask, &self.color, &key)?.generation)
+    }
+
+    /// The keys of `placements`, which are all still placed.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn keys_of(&self, placements: &GlyphPlacements) -> Vec<R::Key> {
+        placements
+            .placed
+            .iter()
+            .map(|&(place, generation)| {
+                let page = if place.color_page {
+                    &self.color
+                } else {
+                    &self.mask
+                };
+                let glyph = page.glyphs.peek(place.at).expect("the glyph is placed");
+                assert_eq!(glyph.generation, generation, "the same placement");
+                glyph.key
+            })
+            .collect()
     }
 
     /// Whether `key` is currently pinned for the active frame (immune to
@@ -1122,6 +1232,7 @@ fn page_mut<'a, K>(
 }
 
 /// The glyph `key` names, read without marking it used.
+#[cfg(all(test, feature = "testing"))]
 fn placed<'a, K: Eq + std::hash::Hash>(
     places: &FxHashMap<K, GlyphPlace>,
     mask: &'a Page<K>,
@@ -1233,7 +1344,7 @@ mod rasterizer_tests {
     use flui_painting::glyphs::{FaceKey, FontRasterizer, GlyphKey, SubpixelBin};
     use flui_painting::{glyphs::GlyphContent, glyphs::GlyphImage, glyphs::GlyphRasterizer};
 
-    use super::{GlyphAtlas, GlyphSlotKind};
+    use super::{GlyphAtlas, GlyphPlacements, GlyphSlotKind};
 
     fn atlas<R: GlyphRasterizer>(rasterizer: R) -> GlyphAtlas<R> {
         let (device, queue) = crate::tests::support::test_device_and_queue("Glyph Atlas Test");
@@ -1255,6 +1366,34 @@ mod rasterizer_tests {
             &pipelines.glyph_atlas_bind_group_layout,
             rasterizer,
         )
+    }
+
+    /// A device whose textures are at most `limit` texels a side, so a page
+    /// reaches its limit at a few glyphs.
+    fn device_of_limit(limit: u32) -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            apply_limit_buckets: false,
+            ..Default::default()
+        }))
+        .expect("GPU adapter for the glyph atlas");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: wgpu::Limits {
+                max_texture_dimension_2d: limit,
+                ..Default::default()
+            },
+            ..Default::default()
+        }))
+        .expect("a device of a bounded texture size");
+        (Arc::new(device), Arc::new(queue))
+    }
+
+    /// Draws `key` in a recording of its own, and answers what it placed.
+    fn place<R: GlyphRasterizer>(atlas: &mut GlyphAtlas<R>, key: R::Key) -> GlyphPlacements {
+        atlas.log_slots();
+        assert!(atlas.slot(key).is_some(), "the glyph is placed");
+        atlas.take_slot_log().expect("a placed glyph keeps the log")
     }
 
     const FACE: FaceKey = FaceKey {
@@ -1348,25 +1487,10 @@ mod rasterizer_tests {
                 )
             }
         }
-        // A small device limit, so a page fills at a few glyphs.
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            apply_limit_buckets: false,
-            ..Default::default()
-        }))
-        .expect("GPU adapter for the glyph atlas");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_limits: wgpu::Limits {
-                max_texture_dimension_2d: 512,
-                ..Default::default()
-            },
-            ..Default::default()
-        }))
-        .expect("a device of a 512-texel limit");
+        let (device, queue) = device_of_limit(512);
         let mut atlas = atlas_on(
-            Arc::new(device),
-            Arc::new(queue),
+            device,
+            queue,
             Sized {
                 wide: 513,
                 big: 200,
@@ -1375,7 +1499,7 @@ mod rasterizer_tests {
 
         let logged_keys = |atlas: &mut GlyphAtlas<Sized>| {
             atlas.take_slot_log().map(|log| {
-                let mut keys: Vec<u32> = log.into_iter().map(|(key, _)| key).collect();
+                let mut keys = atlas.keys_of(&log);
                 keys.sort_unstable();
                 keys
             })
@@ -1438,24 +1562,10 @@ mod rasterizer_tests {
         }
         // Keep the device limit small so the source-negative control cannot
         // allocate large textures while demonstrating unnecessary growth.
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            apply_limit_buckets: false,
-            ..Default::default()
-        }))
-        .expect("GPU adapter for atlas admission");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_limits: wgpu::Limits {
-                max_texture_dimension_2d: 512,
-                ..Default::default()
-            },
-            ..Default::default()
-        }))
-        .expect("bounded atlas admission device");
+        let (device, queue) = device_of_limit(512);
         let mut atlas = atlas_on(
-            Arc::new(device),
-            Arc::new(queue),
+            device,
+            queue,
             OversizedRasterizer {
                 extent,
                 calls: [0; 2],
@@ -1681,9 +1791,9 @@ mod rasterizer_tests {
         }
 
         let mut atlas = atlas(Tiles);
+        let placed = place(&mut atlas, 0);
+        let generation = atlas.generation_of(0);
         let first = atlas.page_bytes();
-        assert!(atlas.slot(0).is_some(), "the glyph is placed");
-        let placed = atlas.generation_of(0).expect("the glyph is placed");
         let mut key = 1;
         while atlas.page_bytes() == first {
             assert!(atlas.slot(key).is_some(), "tile {key} is placed");
@@ -1691,20 +1801,145 @@ mod rasterizer_tests {
         }
         assert_eq!(
             atlas.generation_of(0),
-            Some(placed),
+            generation,
             "a grown page keeps the glyph's placement"
         );
-        assert!(atlas.retain(&[(0, placed)]), "and a recording retains it");
+        assert!(atlas.retain(&placed), "and a recording retains it");
 
         atlas.reset();
-        assert!(atlas.slot(0).is_some(), "the glyph is placed again");
-        let again = atlas.generation_of(0).expect("the glyph is placed");
-        assert_ne!(again, placed, "a new placement, a new generation");
+        let again = place(&mut atlas, 0);
+        assert_ne!(
+            atlas.generation_of(0),
+            generation,
+            "a new placement, a new generation"
+        );
         assert!(
-            !atlas.retain(&[(0, placed)]),
+            !atlas.retain(&placed),
             "the first placement's generation is not retained"
         );
-        assert!(atlas.retain(&[(0, again)]));
+        assert!(atlas.retain(&again));
+
+        atlas.log_slots();
+        assert!(atlas.slot(0).is_some());
+        atlas.reset();
+        assert!(
+            atlas.take_slot_log().is_none(),
+            "what was drawn on the pages that went is not kept"
+        );
+    }
+
+    /// A recording's glyphs are kept without a look at any of them while no
+    /// page can evict, so not even a glyph at another generation is noticed,
+    /// and each is looked at and marked used once one can.
+    ///
+    /// Red-check: take the return for pages below their limit out of
+    /// `retain`, and the first row visits every glyph; let that return follow
+    /// a look at each generation, and the row notices the foreign one.
+    #[test]
+    fn a_recording_visits_its_glyphs_only_when_a_page_can_evict() {
+        for (row, limit, visits_each) in [("below the limit", 1024, false), ("at it", 512, true)] {
+            let (device, queue) = device_of_limit(limit);
+            let mut atlas = atlas_on(device, queue, font_rasterizer());
+            atlas.log_slots();
+            for glyph in 1..=100 {
+                let _ = atlas.slot(key(glyph, 12.0));
+            }
+            let placed = atlas.take_slot_log().expect("the glyphs fit");
+            atlas.next_draw();
+            let _ = atlas.mask.glyphs.take_visits();
+            assert!(atlas.retain(&placed), "{row}");
+            let visits = atlas.mask.glyphs.take_visits();
+            assert!(
+                if visits_each {
+                    visits >= 100
+                } else {
+                    visits == 0
+                },
+                "{row}: {visits} visits"
+            );
+
+            let foreign = atlas.generations.next().expect("a generation is left");
+            let foreign = GlyphPlacements {
+                pages: placed.pages,
+                placed: placed.placed.iter().map(|&(at, _)| (at, foreign)).collect(),
+            };
+            assert_eq!(
+                atlas.retain(&foreign),
+                !visits_each,
+                "{row}: only a look finds a foreign generation"
+            );
+        }
+    }
+
+    /// The frame a page grows to its limit in may evict from there on, and
+    /// nothing it drew: a recording spliced before the page grew keeps its
+    /// glyph, also when a scope that drew the glyph again is rewound.
+    ///
+    /// Red-check: without the marks where a page gets to its limit, or in
+    /// `release_scope` for the rewound rows, the recording's glyph is evicted
+    /// by the frame that drew it; with `can_evict` asking the mask page alone,
+    /// a colour page at its limit is not seen to be there; with the list of
+    /// recordings kept past its frame, the frame before pins its glyph too.
+    #[test]
+    fn the_frame_that_brings_a_page_to_its_limit_keeps_what_it_drew() {
+        /// Every key is a square of 200 texels: a page at the limit holds 25.
+        struct Tiles(GlyphContent);
+        impl GlyphRasterizer for Tiles {
+            type Key = usize;
+
+            fn rasterize(&mut self, _key: usize) -> Option<GlyphImage> {
+                let bytes = match self.0 {
+                    GlyphContent::Mask => 200 * 200,
+                    _ => 200 * 200 * 4,
+                };
+                GlyphImage::try_new(0, 0, 200, 200, self.0, vec![255; bytes]).ok()
+            }
+        }
+
+        for (content, rewound) in [
+            (GlyphContent::Mask, false),
+            (GlyphContent::Mask, true),
+            (GlyphContent::Color, false),
+            (GlyphContent::Color, true),
+        ] {
+            let row = format!("{content:?}, a scope rewound: {rewound}");
+            let (device, queue) = device_of_limit(1024);
+            let mut atlas = atlas_on(device, queue, Tiles(content));
+            let recording = place(&mut atlas, 0);
+            let earlier = place(&mut atlas, 1);
+            assert!(atlas.retain(&earlier), "{row}: drawn the frame before");
+            atlas.next_draw();
+
+            assert!(!atlas.can_evict(), "{row}: precondition: room to grow");
+            assert!(atlas.retain(&recording), "{row}: drawn this frame");
+            let mut unplaced = 2..64;
+            if rewound {
+                atlas.begin_scope();
+                assert!(atlas.slot(0).is_some(), "{row}: drawn in the scope too");
+            }
+            while !atlas.can_evict() {
+                let key = unplaced.next().expect("the page grows to its limit");
+                assert!(atlas.slot(key).is_some(), "{row}: a page grows for {key}");
+            }
+            if rewound {
+                atlas.release_scope();
+            }
+            let filled = unplaced
+                .by_ref()
+                .take_while(|&key| atlas.slot(key).is_some())
+                .count();
+            assert!(filled > 0, "{row}: the page had room");
+            assert!(
+                !unplaced.is_empty(),
+                "{row}: the frame's own glyphs fill it"
+            );
+            assert_eq!(
+                atlas.generation_of(1),
+                None,
+                "{row}: a glyph the frame did not draw made room"
+            );
+            assert!(atlas.retain(&recording), "{row}: one it drew did not");
+        }
     }
 
     #[test]
@@ -1721,27 +1956,8 @@ mod rasterizer_tests {
             }
         }
 
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            apply_limit_buckets: false,
-            ..Default::default()
-        }))
-        .expect("GPU adapter for LRU test");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_limits: wgpu::Limits {
-                max_texture_dimension_2d: 512,
-                ..Default::default()
-            },
-            ..Default::default()
-        }))
-        .expect("bounded 512-texel device");
-
-        let mut atlas = atlas_on(
-            Arc::new(device),
-            Arc::new(queue),
-            CountedTile { calls: [0; 16] },
-        );
+        let (device, queue) = device_of_limit(512);
+        let mut atlas = atlas_on(device, queue, CountedTile { calls: [0; 16] });
         // Place one glyph per frame until the 512x512 page overflows and triggers
         // its first generational LRU eviction.
         let mut overflow_key = None;
@@ -1818,25 +2034,8 @@ mod rasterizer_tests {
             [("last shelf held", true), ("first shelf held", false)]
         {
             // A 512-texel limit: the mask page starts at its limit.
-            let instance = wgpu::Instance::new(
-                wgpu::InstanceDescriptor::new_without_display_handle().with_env(),
-            );
-            let adapter =
-                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                    apply_limit_buckets: false,
-                    ..Default::default()
-                }))
-                .expect("GPU adapter for the glyph atlas");
-            let (device, queue) =
-                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                    required_limits: wgpu::Limits {
-                        max_texture_dimension_2d: 512,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }))
-                .expect("a device of a 512-texel limit");
-            let mut atlas = atlas_on(Arc::new(device), Arc::new(queue), Shelves);
+            let (device, queue) = device_of_limit(512);
+            let mut atlas = atlas_on(device, queue, Shelves);
 
             // One frame fills the page with small glyphs: none is evictable
             // while it draws, so the first that finds no room is dropped.
@@ -1918,35 +2117,20 @@ mod rasterizer_tests {
             }
         }
 
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            apply_limit_buckets: false,
-            ..Default::default()
-        }))
-        .expect("GPU adapter for LRU test");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_limits: wgpu::Limits {
-                max_texture_dimension_2d: 512,
-                ..Default::default()
-            },
-            ..Default::default()
-        }))
-        .expect("bounded 512-texel device");
-        let mut atlas = atlas_on(
-            Arc::new(device),
-            Arc::new(queue),
-            CountedTile { calls: [0; 32] },
-        );
+        let (device, queue) = device_of_limit(512);
+        let mut atlas = atlas_on(device, queue, CountedTile { calls: [0; 32] });
         // Place glyphs 0, 1, 2, 3 on frames 0, 1, 2, 3 (fits 4 single-tile shelves of 262x112 on 512x512).
+        let mut second = GlyphPlacements::default();
         for key in 0..4 {
-            assert!(atlas.slot(key).is_some());
+            let placed = place(&mut atlas, key);
+            if key == 1 {
+                second = placed;
+            }
             atlas.next_draw();
         }
         // Frame 4: touch glyph 0 via `slot` and glyph 1 via `retain`, leaving glyph 2 as the oldest!
         assert!(atlas.slot(0).is_some());
-        let placed = atlas.generation_of(1).expect("glyph 1 is placed");
-        assert!(atlas.retain(&[(1, placed)]));
+        assert!(atlas.retain(&second));
         atlas.next_draw();
 
         // Frame 5: placing glyph 4 overflows 512x512 and must evict glyph 2 first, keeping 0, 1, 3.

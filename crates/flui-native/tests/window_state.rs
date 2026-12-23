@@ -21,8 +21,8 @@ use flui_native::testing::{
 };
 use flui_native::{HostWindow, Platform as _};
 use flui_platform::{
-    AdmissionError, ApplyError, DisplayId, InvalidGeometry, WindowCapabilities, WindowCommand,
-    WindowExtent, WindowMode, WindowOptions, WindowPosition, WindowState,
+    AdmissionError, ApplyError, DisplayId, InvalidGeometry, NormalGeometry, WindowCapabilities,
+    WindowCommand, WindowExtent, WindowMode, WindowOptions, WindowPosition, WindowState,
 };
 
 /// What a window answers for a command its capabilities leave out.
@@ -191,7 +191,7 @@ fn restoring_returns_to_the_rectangle_before() {
     );
     assert_eq!(
         maximized.normal_geometry,
-        Some(opened.outer),
+        Some(NormalGeometry::new(opened.outer, opened.content_size)),
         "the way back is the rectangle before"
     );
 
@@ -241,7 +241,10 @@ fn leaving_fullscreen_returns_to_the_state_it_left_in_one_step() {
     assert_eq!(back.revision.get(), before.revision.get() + 1);
     assert_eq!(back.mode, WindowMode::Maximized);
     assert_eq!(back.outer, maximized.outer);
-    assert_eq!(back.normal_geometry, Some(opened.outer));
+    assert_eq!(
+        back.normal_geometry,
+        Some(NormalGeometry::new(opened.outer, opened.content_size))
+    );
     assert_eq!(back.interaction, flui_platform::WindowInteraction::None);
 
     applied(&window, WindowCommand::SetMode(WindowMode::Fullscreen));
@@ -837,11 +840,12 @@ fn opening_options_are_reflected_in_the_first_snapshot() {
         .primary()
         .expect("the headless platform has a primary display")
         .id;
-    let normal = geometry(Some(position(primary, 50.0, 60.0)), Size::new(700.0, 500.0));
+    let at = position(primary, 50.0, 60.0);
+    let size = WindowExtent::try_new(Size::new(700.0, 500.0)).expect("an extent");
     let options = WindowOptions::default()
-        .position(Some(position(primary, 50.0, 60.0)))
-        .mode(WindowMode::Maximized)
-        .normal_geometry(Some(normal));
+        .size(size)
+        .position(Some(at))
+        .mode(WindowMode::Maximized);
     let window: Rc<dyn HostWindow> = platform
         .open_window(
             options,
@@ -851,7 +855,11 @@ fn opening_options_are_reflected_in_the_first_snapshot() {
     let state = window.state();
     assert_eq!(state.mode, WindowMode::Maximized);
     assert_eq!(state.revision.get(), 0, "the first snapshot is revision 0");
-    assert_eq!(state.normal_geometry, Some(normal));
+    assert_eq!(
+        state.normal_geometry,
+        Some(NormalGeometry::new(geometry(Some(at), size.get()), size)),
+        "it returns to the size and place it was asked to open at"
+    );
 }
 
 /// A window shows the icon it opened with, another one it is given and none,

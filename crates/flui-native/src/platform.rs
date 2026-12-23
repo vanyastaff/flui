@@ -450,9 +450,10 @@ pub trait Platform: sealed::Sealed + 'static {
     /// placement can be fitted by its outer size.
     ///
     /// Zero is exact for a platform whose windows have no non-client area
-    /// (headless, mobile, web). Win32 answers zero, an under-estimate, since it
-    /// does not measure the frame before a window exists; X11 answers the
-    /// frame it has measured so far and AppKit the one its window style gives.
+    /// (headless, mobile, web). Win32 and AppKit measure the frame of a
+    /// window style. An X11 window's frame is its window manager's, so X11
+    /// answers the one it last measured around a window: zero before the
+    /// first, an under-estimate.
     fn window_frame_inset(
         &self,
         scale_factor: flui_foundation::geometry::DevicePixelRatio,

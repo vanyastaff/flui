@@ -35,9 +35,9 @@ use flui_foundation::geometry::{Size, WindowMetrics};
 
 use crate::window::capabilities::Publication;
 use crate::{
-    CapabilityParts, CursorGrab, DisplayId, InvalidGeometry, Unsupported, WindowCapabilities,
-    WindowCapability, WindowExecutionState, WindowExtent, WindowFrame, WindowGeometry, WindowIcon,
-    WindowInsets, WindowPosition,
+    CapabilityParts, CursorGrab, DisplayId, InvalidGeometry, NormalGeometry, Unsupported,
+    WindowCapabilities, WindowCapability, WindowExecutionState, WindowExtent, WindowFrame,
+    WindowGeometry, WindowIcon, WindowInsets, WindowPosition,
 };
 
 /// The monotone version of a [`WindowState`]. Never wraps.
@@ -372,9 +372,10 @@ pub struct WindowState {
     /// [`WindowMode::Minimized`]: no snapshot says minimized of a window on
     /// screen, so the modes it passes through are published.
     pub mode: WindowMode,
-    /// The rectangle the window returns to from a maximized, fullscreen or
-    /// minimized mode, when the OS reports it. Its position names the display
-    /// it lies on, which need not be the one the window is on now.
+    /// The rectangle, with the content area inside it, that the window returns
+    /// to from a maximized, fullscreen or minimized mode, when the host knows
+    /// it. Its position names the display it lies on, which need not be the one
+    /// the window is on now.
     ///
     /// A snapshot in normal mode names none, and its
     /// [`outer`](Self::outer) rectangle is the window's place, except while
@@ -386,7 +387,7 @@ pub struct WindowState {
     /// of either may be a step's (a window still at its fullscreen size).
     /// [`WindowPlacement::from_state`](crate::WindowPlacement::from_state)
     /// reads the window's place by this rule.
-    pub normal_geometry: Option<WindowGeometry>,
+    pub normal_geometry: Option<NormalGeometry>,
     /// Whether the window is shown: opened visible or shown since, and not
     /// hidden since ([`WindowCommand::Show`], [`WindowCommand::Hide`]). It is
     /// the window's own show state as its window system holds it (Win32's
@@ -518,7 +519,7 @@ impl WindowState {
 
     /// Set the rectangle the window returns to from maximized or fullscreen.
     #[must_use]
-    pub fn with_normal_geometry(mut self, normal_geometry: Option<WindowGeometry>) -> Self {
+    pub fn with_normal_geometry(mut self, normal_geometry: Option<NormalGeometry>) -> Self {
         self.normal_geometry = normal_geometry;
         self
     }
@@ -1172,7 +1173,7 @@ pub struct WindowStateParts {
     /// [`WindowState::mode`].
     pub mode: WindowMode,
     /// [`WindowState::normal_geometry`].
-    pub normal_geometry: Option<WindowGeometry>,
+    pub normal_geometry: Option<NormalGeometry>,
     /// [`WindowState::visible`].
     pub visible: bool,
     /// [`WindowState::occluded`].

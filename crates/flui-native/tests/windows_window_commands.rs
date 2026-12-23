@@ -29,10 +29,11 @@ use flui_foundation::geometry::{Point, Size, WindowMetrics};
 use flui_native::{HostWindow, Platform as _, WindowsPlatform};
 
 use crate::Opened;
+use crate::placement::{self, Place};
 use flui_platform::{
-    ApplyError, DispatchEventResult, DisplayId, IconImage, MAX_SURFACE_EXTENT, PlatformFailure,
-    PlatformWindow, SizeConstraints, WindowCommand, WindowExtent, WindowIcon, WindowInteraction,
-    WindowMode, WindowOptions, WindowPosition, WindowReveal, WindowState,
+    ApplyError, DispatchEventResult, DisplayId, IconImage, MAX_SURFACE_EXTENT, NormalGeometry,
+    PlatformFailure, PlatformWindow, SizeConstraints, WindowCommand, WindowExtent, WindowIcon,
+    WindowInteraction, WindowMode, WindowOptions, WindowPosition, WindowReveal, WindowState,
 };
 use flui_testing::window_conformance::{self, Readback, WindowFixture};
 use windows::Win32::{
@@ -241,17 +242,14 @@ fn activating_an_unshown_window_shows_it() {
 
 fn a_maximized_window_is_first_seen_maximized() {
     let platform = platform();
-    let normal = geometry(
-        Some(
-            WindowPosition::try_new(primary(&platform), Point::new(120.0, 100.0)).expect("a point"),
-        ),
-        Size::new(700.0, 500.0),
-    );
+    let at =
+        WindowPosition::try_new(primary(&platform), Point::new(120.0, 100.0)).expect("a point");
     let window = open(
         &platform,
         deferred()
             .mode(WindowMode::Maximized)
-            .normal_geometry(Some(normal)),
+            .size(extent(700.0, 500.0))
+            .position(Some(at)),
     );
     assert!(!shown(&window));
     window.reveal_after_first_frame();
@@ -259,13 +257,110 @@ fn a_maximized_window_is_first_seen_maximized() {
     assert!(unsafe { IsZoomed(hwnd_of(&window)) }.as_bool());
     assert_eq!(window.state().mode, WindowMode::Maximized);
     apply(&window, WindowCommand::SetMode(WindowMode::Normal));
-    let outer = window.state().outer;
-    assert!(near(outer.size().width, 700.0) && near(outer.size().height, 500.0));
-    let at = outer.position().expect("a position");
+    let state = window.state();
+    assert!(content_is(&state, 700.0, 500.0), "restored to {state:?}");
+    let at = state.outer.position().expect("a position");
     assert!(
         near(at.at().x, 120.0) && near(at.at().y, 100.0),
         "restored at {at:?}"
     );
+}
+
+/// A window to be shown maximized is a hidden normal one for Win32 until its
+/// show, and no snapshot says so: read as normal, it would be remembered as
+/// one by an application whose window is closed before its first frame. What
+/// it returns to is the content it was asked for, under the system's title bar
+/// and under one of the application's.
+fn a_window_to_be_shown_maximized_is_never_reported_normal() {
+    for frame in [
+        WindowFrame::System,
+        WindowFrame::AppTitleBar(flui_platform::AppTitleBar::new()),
+    ] {
+        let platform = platform();
+        let window = open(
+            &platform,
+            deferred()
+                .mode(WindowMode::Maximized)
+                .frame(frame)
+                .size(extent(700.0, 500.0)),
+        );
+        let returns_to = |state: &WindowState| {
+            let normal = state.normal_geometry.expect("it returns somewhere");
+            let content = normal.content_size();
+            assert!(
+                near(content.width(), 700.0) && near(content.height(), 500.0),
+                "{frame:?}: {normal:?}"
+            );
+        };
+        let state = window.state();
+        assert_eq!(
+            state.mode,
+            WindowMode::Maximized,
+            "{frame:?}: before it is shown"
+        );
+        returns_to(&state);
+
+        let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        on_changes(&window, move |_, _, next| log.lock().push(next.mode));
+        window.reveal_after_first_frame();
+        settle();
+        returns_to(&window.state());
+        let seen = seen.lock().clone();
+        assert!(
+            !seen.is_empty() && seen.iter().all(|mode| *mode == WindowMode::Maximized),
+            "{frame:?}: {seen:?}"
+        );
+    }
+}
+
+/// The frame a remembered window is fitted to a display by is the frame a
+/// window then opens with, at the scale of the display it opens on.
+fn the_frame_told_before_a_window_opens_is_the_one_it_opens_with() {
+    let platform = platform();
+    let window = open(&platform, options());
+    let state = window.state();
+    let scale = state.metrics.expect("a shown window has metrics").scale();
+    let told = platform.window_frame_inset(scale);
+    let (outer, content) = (state.outer.size(), state.content_size);
+    assert!(told.height > 0.0, "a title bar: {told:?}");
+    assert!(
+        near(told.width, outer.width - content.width())
+            && near(told.height, outer.height - content.height()),
+        "{told:?} told, {outer:?} around {content:?}"
+    );
+}
+
+/// A window left normal, maximized or fullscreen opens in the next run in that
+/// mode, over the size and place it had in normal mode: neither the maximized
+/// size nor the frame around the content counts into what it returns to.
+fn a_window_opens_where_the_last_run_left_it() {
+    for left_in in [
+        WindowMode::Normal,
+        WindowMode::Maximized,
+        WindowMode::Fullscreen,
+    ] {
+        let last = platform();
+        let window = open(&last, placement::first_run(&last));
+        let was = Place::of(&last, &window.state());
+        apply(&window, WindowCommand::SetMode(left_in));
+        let left = window.state();
+        assert_eq!(left.mode, left_in);
+        Place::of(&last, &left).assert_same(&was, "left");
+        let stored = placement::remember(&last, &left);
+        drop(window);
+        drop(last);
+
+        let next = platform();
+        let window = open(&next, placement::next_run(&next, &stored));
+        let state = window.state();
+        assert_eq!(state.mode, left_in, "opened in the mode it was left in");
+        Place::of(&next, &state).assert_same(&was, "opened");
+        apply(&window, WindowCommand::SetMode(WindowMode::Normal));
+        let state = window.state();
+        assert_eq!(state.mode, WindowMode::Normal);
+        Place::of(&next, &state).assert_same(&was, "in normal mode");
+    }
 }
 
 fn a_hidden_window_shown_later_is_shown_in_its_opening_mode() {
@@ -935,7 +1030,10 @@ fn a_fullscreen_window_maximized_again_never_reads_normal() {
     // SAFETY: a plain query of the live window.
     assert!(unsafe { IsZoomed(hwnd_of(&window)) }.as_bool());
     assert_ne!(style(&window) & WS_CAPTION.0, 0, "it has its frame");
-    let returns = state.normal_geometry.expect("a maximized window's normal");
+    let returns = state
+        .normal_geometry
+        .expect("a maximized window's normal")
+        .outer();
     assert!(near(returns.size().width, normal.size().width), "{state:?}");
     assert!(
         near(returns.size().height, normal.size().height),
@@ -979,7 +1077,9 @@ fn a_minimized_fullscreen_window_leaves_in_one_step() {
         let state = window.state();
         assert_eq!(state.mode, target);
         assert!(shown(&window));
-        let returns = state.normal_geometry.unwrap_or(state.outer);
+        let returns = state
+            .normal_geometry
+            .map_or(state.outer, NormalGeometry::outer);
         assert!(near(returns.size().width, normal.size().width), "{state:?}");
         assert!(
             near(returns.size().height, normal.size().height),
@@ -4106,6 +4206,18 @@ fn native_window_commands() {
             a_maximized_window_is_first_seen_maximized,
         ),
         (
+            "a_window_to_be_shown_maximized_is_never_reported_normal",
+            a_window_to_be_shown_maximized_is_never_reported_normal,
+        ),
+        (
+            "the_frame_told_before_a_window_opens_is_the_one_it_opens_with",
+            the_frame_told_before_a_window_opens_is_the_one_it_opens_with,
+        ),
+        (
+            "a_window_opens_where_the_last_run_left_it",
+            a_window_opens_where_the_last_run_left_it,
+        ),
+        (
             "a_hidden_window_shown_later_is_shown_in_its_opening_mode",
             a_hidden_window_shown_later_is_shown_in_its_opening_mode,
         ),
@@ -4436,14 +4548,6 @@ fn limits(
     max: Option<flui_foundation::geometry::Size<f64>>,
 ) -> flui_platform::SizeConstraints {
     flui_platform::SizeConstraints::try_new(min, max).expect("finite limits")
-}
-
-/// A rectangle with this position and size.
-fn geometry(
-    position: Option<WindowPosition>,
-    size: flui_foundation::geometry::Size<f64>,
-) -> flui_platform::WindowGeometry {
-    flui_platform::WindowGeometry::try_new(position, size).expect("a finite rectangle")
 }
 
 #[test]

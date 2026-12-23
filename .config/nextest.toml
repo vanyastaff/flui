@@ -124,11 +124,11 @@ filter = 'binary_id(flui-cli::cli_it) & test(/^cli_live_device::/)'
 slow-timeout = { period = "600s", terminate-after = 6 }
 
 # The live counter scenarios build a generated app for a device and launch
-# it there (`FLUI_CLI_LIVE_DEVICE`, set only by the nightly platform
-# workflow): a cold Android build of the app, its APK and an emulator boot run
-# well past the nested budget, and the reload and export scenarios each build a development
-# dylib of their own on the desktop before their app starts. Without the
-# variable each returns at once.
+# it there (`FLUI_CLI_LIVE_DEVICE`, or `FLUI_CLI_TALKBACK_EMULATOR` for the one heard through TalkBack,
+# each set only by the nightly platform workflow): a cold Android build of the app, its APK and an
+# emulator boot run well past the nested budget, and the reload and export scenarios each build a
+# development dylib of their own on the desktop before their app starts. Without its variable each
+# returns at once.
 [[profile.default.overrides]]
 filter = 'binary_id(flui-cli::cli_it) & (test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll) | test(=cli_live_talkback::the_counter_is_used_by_ear_through_talkback))'
 slow-timeout = { period = "600s", terminate-after = 6 }
@@ -241,11 +241,8 @@ system-clipboard = { max-threads = 1 }
 # flui-native's Win32 and AppKit window tests share one desktop's activation
 # (and AppKit's Spaces; see `desktop-foreground` below).
 desktop-foreground = { max-threads = 1 }
-# flui-native's X11 window tests share the one X server `xvfb-run` starts for
-# the run (see `x11-server` below).
+# flui-native's tests of the one X server `xvfb-run` starts for the run (see `x11-server` below).
 x11-server = { max-threads = 1 }
-# One XDND source at a time owns `XdndSelection` (see `xdnd-selection` below).
-xdnd-selection = { max-threads = 1 }
 # The acceptance application's build, then its scenario on the same target
 # directory (see the overrides at the top).
 live-acceptance-app = { max-threads = 1 }
@@ -299,28 +296,17 @@ test-group = 'desktop-foreground'
 filter = 'package(flui-native) & (binary(appkit_window) | binary(os_extensions))'
 test-group = 'desktop-foreground'
 
-# flui-native's X11 window tests map real windows on the one X server the run
-# shares and read back what the server holds (map state, position, stacking),
-# so another test's window opened or moved meanwhile makes a report not its
-# own: `x11_window_takes_commands_and_publishes_what_the_server_holds` failed
-# once in a full local run beside the other X tests and passes alone. They
-# keep to separate screen regions, but only a process-wide lock rules the
-# overlap out, and nextest's process per test cannot share an in-process one:
-# the group runs them one at a time.
+# flui-native's X11 tests whose subject is the one X server the run shares, one at a time. A window
+# mapped there is what another process finds under a point: a drag test's pointer came back to its
+# target, found a focus test's window over it, and waited its ten seconds for a message nobody sent.
+# The window tests read back what the server holds (map state, position, stacking), so a window
+# moved meanwhile makes a report not their own, and the drag tests press the server's one pointer
+# and own `XdndSelection`, whose conversions another process's source would answer. Nextest runs a
+# process per test, so no in-process lock keeps them apart. A test outside these modules opens its
+# windows hidden, or on a server of its own (`testing::xvfb`).
 [[profile.default.overrides]]
-filter = 'package(flui-native) & test(/^window::linux::x11::/)'
+filter = 'package(flui-native) & test(/^(window|owner|drag)::linux::x11::/)'
 test-group = 'x11-server'
-
-# flui-native's XDND tests each drag from a source that owns `XdndSelection`,
-# which is the X server's, one for every client: a source in another test's
-# process takes it, and a conversion meant for one test's source is answered by
-# the other's, or by nobody until the transfer times out
-# (`an_accepted_drop_is_fetched_and_finished` read `SourceGone` after five
-# seconds on CI). The `SERVER` lock in the tests covers plain `cargo test`
-# only; the group runs them one at a time under nextest.
-[[profile.default.overrides]]
-filter = 'package(flui-native) & test(/^drag::linux::x11::tests::/)'
-test-group = 'xdnd-selection'
 
 # A Windows machine without a GPU, a hosted runner included: `cargo nextest run --profile warp`.
 # WARP draws on the CPU, a library in each process as lavapipe is on Linux, so the readbacks run

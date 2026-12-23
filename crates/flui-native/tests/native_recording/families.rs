@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+use flui_foundation::geometry::Size;
 use flui_foundation::panic::catch;
 use flui_native::OwnerPlatform;
 use flui_native::journal::codec::{
@@ -1191,6 +1192,41 @@ fn a_display_colour_that_contradicts_itself_is_refused() {
     );
 }
 
+/// A window away from normal mode returns to a content size of its own, inside
+/// the frame of the rectangle. A recording that names none, from before the
+/// field, is read as all content; a content size with no rectangle around it
+/// describes no window.
+fn a_recorded_window_returns_to_the_content_size_its_recording_names() {
+    let (_, text) = FAMILY_RECORDINGS
+        .iter()
+        .find(|(name, _)| *name == "headless_window_state")
+        .expect("a checked-in family recording");
+    let rectangle =
+        r#""normal_geometry":{"position":{"display":7,"at":[10.0,20.0]},"size":[1040.0,807.0]},"#;
+    let content = r#""normal_content_size":[1024.0,768.0],"#;
+    assert!(text.contains(&format!("{rectangle}{content}")));
+    let returns_to = |text: &str| {
+        let recording = NativeRecording::read(text.as_bytes()).expect("the recording reads");
+        let labels = Labels::default();
+        recorded_states(&recording, |label| Some(labels.id(label)))
+            .into_iter()
+            .find_map(|(_, parts)| parts.normal_geometry)
+            .expect("a snapshot away from normal mode")
+    };
+    let named = returns_to(text);
+    assert_eq!(named.outer().size(), Size::new(1040.0, 807.0));
+    assert_eq!(named.content_size().get(), Size::new(1024.0, 768.0));
+
+    let unnamed = returns_to(&text.replace(content, ""));
+    assert_eq!(unnamed.outer().size(), Size::new(1040.0, 807.0));
+    assert_eq!(unnamed.content_size().get(), Size::new(1040.0, 807.0));
+
+    assert!(matches!(
+        NativeRecording::read(text.replace(rectangle, "").as_bytes()),
+        Err(CodecError::Invalid { line: 6, .. })
+    ));
+}
+
 /// A window state stream replays on a headless window: each snapshot is
 /// published as recorded, every fact the schema carries included, a display
 /// label is issued one id of the replay's own, and each change is heard by the
@@ -1220,7 +1256,7 @@ fn window_state_recordings_replay_on_the_headless_host() {
     assert_eq!(last.title, None);
     assert_eq!(
         last.normal_geometry
-            .and_then(flui_platform::WindowGeometry::position)
+            .and_then(flui_platform::NormalGeometry::position)
             .map(flui_platform::WindowPosition::at),
         Some(flui_foundation::geometry::Point::new(10.0, 20.0))
     );
@@ -1702,7 +1738,7 @@ fn a_store_focus_keeps_every_field_of_its_status() {
 }
 
 /// The cases of the streams beside a registry's.
-pub(super) const CASES: [(&str, fn()); 20] = [
+pub(super) const CASES: [(&str, fn()); 21] = [
     (
         "a_key_row_with_a_spelling_this_build_lacks_is_refused",
         a_key_row_with_a_spelling_this_build_lacks_is_refused,
@@ -1770,6 +1806,10 @@ pub(super) const CASES: [(&str, fn()); 20] = [
     (
         "window_state_recordings_replay_on_the_headless_host",
         window_state_recordings_replay_on_the_headless_host,
+    ),
+    (
+        "a_recorded_window_returns_to_the_content_size_its_recording_names",
+        a_recorded_window_returns_to_the_content_size_its_recording_names,
     ),
     (
         "a_display_colour_that_contradicts_itself_is_refused",
@@ -2074,7 +2114,7 @@ fn captured_streams_replay_to_what_the_session_delivered() {
                 .chain(
                     state
                         .normal_geometry
-                        .and_then(flui_platform::WindowGeometry::position)
+                        .and_then(flui_platform::NormalGeometry::position)
                         .map(flui_platform::WindowPosition::display),
                 )
         })
