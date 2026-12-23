@@ -1404,7 +1404,7 @@ mod tests {
     /// A writer on `r`, as a `WriterSource` lends one: the graph itself is
     /// not a write target.
     fn w(r: &Reactive) -> Writer {
-        Writer::new(r.clone(), writer::Opening::of::<fn()>())
+        Writer::new(r.clone(), writer::Opening::of(&((|| ()) as fn())))
     }
 
     struct DropBomb(&'static str);

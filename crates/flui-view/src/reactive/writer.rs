@@ -87,9 +87,9 @@ pub(super) struct Opening {
 }
 
 impl Opening {
-    /// Opened by the caller, to run `F`.
+    /// Opened by the caller, to run `function`.
     #[track_caller]
-    pub(super) fn of<F>() -> Self {
+    pub(super) fn of<F>(_function: &F) -> Self {
         Self {
             site: CreationSite::here(),
             function: std::any::type_name::<F>(),
@@ -275,11 +275,8 @@ impl WriterSource {
     /// element is building is refused with
     /// [`SignalError::WrittenDuringBuild`].
     #[track_caller]
-    pub fn write<R, F>(&self, f: F) -> R
-    where
-        F: FnOnce(&mut EventContext<'_>) -> R,
-    {
-        let mut writer = Writer::new(self.graph.clone(), Opening::of::<F>());
+    pub fn write<R>(&self, f: impl FnOnce(&mut EventContext<'_>) -> R) -> R {
+        let mut writer = Writer::new(self.graph.clone(), Opening::of(&f));
         if self.graph.is_followed() && !is_framework_type(writer.opening.function) {
             writer.enter_opening();
         }
