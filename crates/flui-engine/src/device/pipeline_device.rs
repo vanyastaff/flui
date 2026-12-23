@@ -1,66 +1,100 @@
 //! The one seam through which render pipelines are created (ADR-0456 §5,
 //! ADR-0458 §3 M7).
 
-use std::cell::Cell;
+use std::{borrow::Cow, cell::Cell};
 
-/// A device, the pipeline cache its pipelines are created through, and
-/// where a build a frame asked for is counted (ADR-0456 §5).
+use crate::device::shader_modules::ShaderModules;
+
+/// What the pipelines of one device are created from: the driver's pipeline cache, where the
+/// device has one, and the shader modules compiled so far.
 ///
-/// The only caller of `wgpu::Device::create_render_pipeline` is
-/// [`Self::create_render_pipeline`], so no site creates a pipeline outside
-/// the driver's cache or the frame's count; clippy refuses the direct call
-/// (`clippy.toml`, `disallowed-methods`).
-#[derive(Clone, Copy)]
-pub(crate) struct PipelineDevice<'a> {
-    device: &'a wgpu::Device,
-    cache: Option<&'a wgpu::PipelineCache>,
-    /// The count of builds a frame asked for; `None` ahead of any frame.
-    demanded: Option<&'a Cell<u32>>,
+/// A clone names the same cache and the same modules, so a structure that creates pipelines
+/// on first use keeps one until then. The default has no cache and no module yet.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PipelineSource {
+    cache: Option<wgpu::PipelineCache>,
+    modules: ShaderModules,
 }
 
-impl<'a> PipelineDevice<'a> {
-    /// `device`, building ahead of the frame that draws with the pipeline:
-    /// a warm-up, the construction of a context or of a painter. `cache`
-    /// must be one `device` created.
-    pub(crate) fn ahead(device: &'a wgpu::Device, cache: Option<&'a wgpu::PipelineCache>) -> Self {
+impl PipelineSource {
+    pub(crate) fn new(cache: Option<&wgpu::PipelineCache>, modules: &ShaderModules) -> Self {
         Self {
+            cache: cache.cloned(),
+            modules: modules.clone(),
+        }
+    }
+
+    /// `device`, building ahead of the frame that draws with the pipeline:
+    /// a warm-up, the construction of a context or of a painter. It must be
+    /// the device this source was filled on.
+    pub(crate) fn ahead<'a>(&'a self, device: &'a wgpu::Device) -> PipelineDevice<'a> {
+        PipelineDevice {
             device,
-            cache,
+            source: self,
             demanded: None,
         }
     }
 
     /// `device`, building because a frame under way needs the pipeline now:
     /// each build adds one to `demanded`, which the frame's report reads as
-    /// `RasterCounters::pipeline_builds`. `cache` must be one `device`
-    /// created.
-    pub(crate) fn on_frame(
+    /// `RasterCounters::pipeline_builds`. It must be the device this source
+    /// was filled on.
+    pub(crate) fn on_frame<'a>(
+        &'a self,
         device: &'a wgpu::Device,
-        cache: Option<&'a wgpu::PipelineCache>,
         demanded: &'a Cell<u32>,
-    ) -> Self {
-        Self {
+    ) -> PipelineDevice<'a> {
+        PipelineDevice {
             device,
-            cache,
+            source: self,
             demanded: Some(demanded),
         }
     }
 
-    /// `device` without a pipeline cache, building ahead of any frame.
-    #[cfg(any(test, feature = "testing"))]
-    pub(crate) fn uncached(device: &'a wgpu::Device) -> Self {
-        Self::ahead(device, None)
+    /// The shader modules compiled so far.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn modules(&self) -> &ShaderModules {
+        &self.modules
     }
+}
 
+/// A device, what its pipelines are created from, and where a build a frame
+/// asked for is counted (ADR-0456 §5): [`PipelineSource::ahead`] and
+/// [`PipelineSource::on_frame`].
+///
+/// The only caller of `wgpu::Device::create_render_pipeline` is
+/// [`Self::create_render_pipeline`], so no site creates a pipeline outside
+/// the driver's cache or the frame's count, and [`Self::shader_module`]
+/// compiles each of the engine's shaders once a device; clippy refuses the
+/// direct calls (`clippy.toml`, `disallowed-methods`).
+#[derive(Clone, Copy)]
+pub(crate) struct PipelineDevice<'a> {
+    device: &'a wgpu::Device,
+    source: &'a PipelineSource,
+    /// The count of builds a frame asked for; `None` ahead of any frame.
+    demanded: Option<&'a Cell<u32>>,
+}
+
+impl<'a> PipelineDevice<'a> {
     /// The device the pipelines are created on.
     pub(crate) fn device(self) -> &'a wgpu::Device {
         self.device
     }
 
-    /// The cache, for a structure that creates pipelines on first use and
+    /// The source, for a structure that creates pipelines on first use and
     /// keeps it until then.
-    pub(crate) fn owned_cache(self) -> Option<wgpu::PipelineCache> {
-        self.cache.cloned()
+    pub(crate) fn owned_source(self) -> PipelineSource {
+        self.source.clone()
+    }
+
+    /// The module of `wgsl`, one of the engine's own shaders: compiled under
+    /// `label` the first time any pipeline of the device asks for it.
+    pub(crate) fn shader_module(
+        self,
+        label: &str,
+        wgsl: impl Into<Cow<'static, str>>,
+    ) -> wgpu::ShaderModule {
+        self.source.modules.module(self.device, label, wgsl.into())
     }
 
     /// Creates the pipeline `descriptor` describes through this device's
@@ -73,7 +107,7 @@ impl<'a> PipelineDevice<'a> {
         descriptor: &wgpu::RenderPipelineDescriptor<'_>,
     ) -> wgpu::RenderPipeline {
         let descriptor = wgpu::RenderPipelineDescriptor {
-            cache: self.cache,
+            cache: self.source.cache.as_ref(),
             ..descriptor.clone()
         };
         #[expect(

@@ -466,7 +466,7 @@ impl PipelineSet {
             clip_table_bind_group_layout: _,
             shape_group_one: _,
             image_filter_layout: _,
-            driver_cache: _,
+            source: _,
         } = other;
         self.shape_cache.absorb(shape_cache);
         self.resident_shape_cache.absorb(resident_shape_cache);
@@ -523,7 +523,7 @@ mod tests {
     use flui_painting::paint::BlendMode;
 
     use super::DeferredPipeline;
-    use crate::device::{pipeline_device::PipelineDevice, samples::Samples};
+    use crate::device::{pipeline_device::PipelineSource, samples::Samples};
     use crate::pipelines::effects::GradientKind;
     use crate::replay::{pipeline_library::PipelineLibrary, pipeline_set::PipelineSet};
     use crate::shaders::keys::{PORTER_DUFF_MODES, PipelineKey};
@@ -557,7 +557,7 @@ mod tests {
                 continue;
             };
             read += 1;
-            let mut set = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+            let mut set = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
             let _ = set.resident_shape_pipeline(
                 &device,
                 PipelineKey::opaque(),
@@ -611,6 +611,8 @@ mod tests {
 
     /// The set a first frame draws with (ADR-0456 §3).
     const FIRST_SET_PIPELINES: u32 = 24;
+    /// The shaders those are created from.
+    const FIRST_SET_SHADERS: usize = 21;
     /// The list a one-source device that isolates and filters builds
     /// (ADR-0456 §2, ADR-0466, ADR-0481 §4): 209 entries / 335 pipelines on a
     /// one-source device (275 plus 60 instanced resident-path shape pipelines),
@@ -637,7 +639,10 @@ mod tests {
             return;
         };
         let counted = std::cell::Cell::new(0);
-        let mut set = PipelineSet::new(PipelineDevice::on_frame(&device, None, &counted), FORMAT);
+        let mut set = PipelineSet::new(
+            PipelineSource::default().on_frame(&device, &counted),
+            FORMAT,
+        );
         assert_eq!(
             counted.get(),
             FIRST_SET_PIPELINES,
@@ -701,6 +706,66 @@ mod tests {
         assert_eq!(build_every_deferred(&mut set, &device), 0);
     }
 
+    /// The first set's 24 pipelines are drawn with 21 shaders: the shadow's
+    /// serves its early-Z twin and the ordered one, the instanced image's
+    /// both alphas and the shape's both of its blends. A context waits for
+    /// them before its first frame, so the shaders only a deferred pipeline
+    /// uses are left to the list, on a device with one blend source or two.
+    ///
+    /// Red-check: ask for a gradient's isolation shader in
+    /// `GradientPipelines::new` and the first set holds it.
+    #[test]
+    fn the_first_set_compiles_only_the_shaders_it_draws_with() {
+        for features in [
+            wgpu::Features::empty(),
+            wgpu::Features::DUAL_SOURCE_BLENDING,
+        ] {
+            let (device, _queue) = crate::tests::support::noop_device_and_queue_with(features);
+            let source = PipelineSource::default();
+            let _set = PipelineSet::new(source.ahead(&device), FORMAT);
+            let modules = source.modules();
+            assert_eq!(modules.created(), FIRST_SET_SHADERS, "{features:?}");
+            for sources in [
+                crate::shaders::SHAPE,
+                crate::shaders::SHAPE_INSTANCED,
+                crate::shaders::LINEAR_GRADIENT,
+                crate::shaders::RADIAL_GRADIENT,
+                crate::shaders::SWEEP_GRADIENT,
+            ] {
+                assert!(!modules.holds(sources.isolation), "{features:?}");
+                assert!(!modules.holds(sources.second_source), "{features:?}");
+            }
+            assert!(!modules.holds(crate::shaders::SHAPE_INSTANCED.folded));
+            assert!(!modules.holds(crate::shaders::CLIP_MASK));
+        }
+    }
+
+    /// Every pipeline of a format, at each sample count and with each depth
+    /// (ADR-0481 §4), is created from one module of its shader, and a second
+    /// format's pipelines from the same ones.
+    ///
+    /// Red-check: compile in `PipelineDevice::shader_module` without asking
+    /// the store and the set creates a module a pipeline.
+    #[test]
+    fn a_shader_is_compiled_once_for_every_pipeline_of_every_format() {
+        for features in [
+            wgpu::Features::empty(),
+            wgpu::Features::DUAL_SOURCE_BLENDING,
+        ] {
+            let (device, _queue) = crate::tests::support::noop_device_and_queue_with(features);
+            let source = PipelineSource::default();
+            let mut set = PipelineSet::new(source.ahead(&device), FORMAT);
+            assert!(build_every_deferred(&mut set, &device) > 0);
+            let created = source.modules().created();
+            assert_eq!(created, source.modules().sources(), "{features:?}");
+
+            let mut second =
+                PipelineSet::new(source.ahead(&device), wgpu::TextureFormat::Bgra8Unorm);
+            assert!(build_every_deferred(&mut second, &device) > 0);
+            assert_eq!(source.modules().created(), created, "{features:?}");
+        }
+    }
+
     #[test]
     fn a_set_absorbs_what_a_copy_of_it_built() {
         let Some((device, _queue)) =
@@ -708,7 +773,7 @@ mod tests {
         else {
             return;
         };
-        let mut set = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+        let mut set = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
         let mut grown = set.to_grow();
         assert_eq!(
             build_every_deferred(&mut grown, &device),
@@ -726,7 +791,8 @@ mod tests {
         else {
             return;
         };
-        let gpu = PipelineDevice::uncached(&device);
+        let source = PipelineSource::default();
+        let gpu = source.ahead(&device);
         let mut library = PipelineLibrary::new(gpu, FORMAT);
         let mut grown = PipelineSet::new(gpu, SECOND);
         assert!(build_every_deferred(&mut grown, &device) > 0);
@@ -742,7 +808,7 @@ mod tests {
         else {
             return;
         };
-        let built = PipelineLibrary::on_frame(&device, None, FORMAT);
+        let built = PipelineLibrary::on_frame(&device, &PipelineSource::default(), FORMAT);
         assert_eq!(
             built.take_pipeline_builds(),
             FIRST_SET_PIPELINES + crate::resources::mipmap::GpuMipmapGenerator::PIPELINES,
@@ -760,7 +826,7 @@ mod tests {
         else {
             return;
         };
-        let mut set = PipelineSet::on_frame(&device, None, FORMAT);
+        let mut set = PipelineSet::on_frame(&device, &PipelineSource::default(), FORMAT);
         let program = flui_painting::paint::FragmentProgram::try_new(
             "kept_by_the_frame",
             "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
@@ -849,7 +915,7 @@ mod tests {
             crate::pipelines::fragment_program::ProgramGeometry::Quad,
             crate::pipelines::fragment_program::ProgramUse::Paint,
         );
-        let mut built = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+        let mut built = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
         built.adopt_programs(&listed);
         built.build_programs(&device).expect("the program compiles");
         let pipeline = built
@@ -858,7 +924,7 @@ mod tests {
             .and_then(|cache| cache.registered_pipelines().get(&key).cloned())
             .expect("the registration built the pipeline");
 
-        let mut listing = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+        let mut listing = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
         listing.adopt_programs(&listed);
         let _cache = listing.ensure_fragment_programs(&device);
         listing.absorb(built.clone());
@@ -871,12 +937,12 @@ mod tests {
             "the listing set takes the pipeline the copy built"
         );
 
-        let mut unlisted = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+        let mut unlisted = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
         let _cache = unlisted.ensure_fragment_programs(&device);
         unlisted.absorb(built.clone());
         assert_eq!(registered_keys(&unlisted), [], "a set with a cache");
 
-        let mut without_cache = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+        let mut without_cache = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
         without_cache.absorb(built);
         assert!(without_cache.fragment_programs.is_some());
         assert_eq!(registered_keys(&without_cache), [], "a set without one");
@@ -897,7 +963,7 @@ mod tests {
         else {
             return;
         };
-        let mut set = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+        let mut set = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
         assert!(
             !set.deferred(&device).contains(&DeferredPipeline::Programs),
             "no program is registered"

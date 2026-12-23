@@ -533,7 +533,7 @@ impl HeadlessRenderer {
             queue: Arc::clone(domain.queue()),
             device,
             painter: FramePainter::with_domain(Arc::clone(&domain), CAPTURE_FORMAT, size),
-            offscreen: crate::blit::SurfaceBlitter::with_domain(domain, None),
+            offscreen: crate::blit::SurfaceBlitter::on_domain(domain),
             surface,
             surface_view,
             frame: crate::frame::protocol::FrameProtocol::new(),

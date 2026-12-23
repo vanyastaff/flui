@@ -61,12 +61,10 @@ impl PortableCoveragePipeline {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Portable Coverage Composite"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(
-                crate::shaders::PORTABLE_COVERAGE,
-            )),
-        });
+        let shader = gpu.shader_module(
+            "Portable Coverage Composite",
+            crate::shaders::PORTABLE_COVERAGE,
+        );
         let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Portable Coverage Composite"),
             layout: Some(&pipeline_layout),
@@ -344,7 +342,7 @@ mod tests {
             format,
         );
         let pipeline = PortableCoveragePipeline::new(
-            crate::device::pipeline_device::PipelineDevice::uncached(&device),
+            crate::device::pipeline_device::PipelineSource::default().ahead(&device),
             format,
         );
         let mut resources =

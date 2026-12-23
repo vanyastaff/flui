@@ -1567,9 +1567,7 @@ fn lazy_pipeline_admission_recovers() {
                 ..Default::default()
             },
         );
-        let pipeline = ClipMaskPipeline::new(
-            crate::device::pipeline_device::PipelineDevice::uncached(&device),
-        );
+        let pipeline = ClipMaskPipeline::new(&device);
         let nodes = [MaskNode {
             bounds: [0.0, 0.0, 4.0, 4.0],
             radii_x: [1.0; 4],
@@ -1589,7 +1587,7 @@ fn lazy_pipeline_admission_recovers() {
                        resources: &mut GpuResources,
                        encoder: &mut crate::device::encoder::FrameEncoder| {
             pipeline.prepare(
-                crate::device::pipeline_device::PipelineDevice::uncached(&device),
+                crate::device::pipeline_device::PipelineSource::default().ahead(&device),
                 resources,
                 encoder,
                 &nodes,
