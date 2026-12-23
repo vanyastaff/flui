@@ -215,6 +215,21 @@ impl From<&str> for BuildError {
 pub(crate) type BuildResult<T> = Result<T, BuildError>;
 
 impl BuildError {
+    /// Whether the machine lacks what the build needs, rather than the build
+    /// failing on what the project holds: `flui` then exits as `flui doctor`
+    /// does when it finds the same.
+    #[must_use]
+    pub(crate) fn is_of_the_environment(&self) -> bool {
+        matches!(
+            self,
+            Self::ToolNotFound { .. }
+                | Self::TargetNotInstalled { .. }
+                | Self::BuildStdIgnored { .. }
+                | Self::AndroidPlatformMissing { .. }
+                | Self::EnvVarError { .. }
+        )
+    }
+
     /// Create a `PathNotFound` error.
     pub(crate) fn path_not_found(path: PathBuf, context: impl Into<String>) -> Self {
         Self::PathNotFound {

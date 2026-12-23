@@ -320,11 +320,22 @@ impl CliError {
         match self {
             Self::UserCancelled => exit_code::SUCCESS,
             Self::Usage(_) | Self::Unsupported { .. } => exit_code::USAGE,
+            Self::Build(error) => Self::build_exit_code(error),
+            // Context adds words to a failure, not another reason for it.
+            Self::WithContext { source, .. } => {
+                if let Some(error) = source.downcast_ref::<Self>() {
+                    error.exit_code()
+                } else if let Some(error) = source.downcast_ref::<crate::build::error::BuildError>()
+                {
+                    Self::build_exit_code(error)
+                } else {
+                    exit_code::FAILURE
+                }
+            }
             Self::ToolNotFound { .. } | Self::EnvironmentCheckFailed { .. } => {
                 exit_code::ENVIRONMENT
             }
             Self::BuildFailed { .. }
-            | Self::Build(_)
             | Self::RunFailed { .. }
             | Self::AnalysisFailed
             | Self::TestsFailed
@@ -335,6 +346,14 @@ impl CliError {
             Self::NonInteractive { .. } => exit_code::NON_INTERACTIVE,
             Self::Interrupted => exit_code::INTERRUPTED,
             _ => exit_code::FAILURE,
+        }
+    }
+
+    fn build_exit_code(error: &crate::build::error::BuildError) -> i32 {
+        if error.is_of_the_environment() {
+            exit_code::ENVIRONMENT
+        } else {
+            exit_code::BUILD
         }
     }
 }
@@ -424,6 +443,24 @@ mod tests {
         );
         assert_eq!(CliError::TestsFailed.exit_code(), 4);
         assert_eq!(CliError::build_failed("desktop", "").exit_code(), 4);
+        // A tool the build misses is the environment's, a tool that fails the
+        // build's, whatever context the command adds.
+        let missing = || crate::build::error::BuildError::ToolNotFound {
+            tool: "appimagetool".into(),
+            install_hint: String::new(),
+        };
+        let failed = || crate::build::error::BuildError::CommandFailed {
+            command: "appimagetool".into(),
+            exit_code: 1,
+            stderr: String::new(),
+        };
+        assert_eq!(CliError::from(missing()).exit_code(), 3);
+        assert_eq!(CliError::from(failed()).exit_code(), 4);
+        assert_eq!(CliError::context(missing(), "x").exit_code(), 3);
+        assert_eq!(CliError::context(failed(), "x").exit_code(), 4);
+        let nested = CliError::context(CliError::context(missing(), "x"), "y");
+        assert_eq!(nested.exit_code(), 3);
+        assert_eq!(CliError::context(std::fmt::Error, "x").exit_code(), 1);
         assert_eq!(CliError::FormattingCheckFailed.exit_code(), 4);
         assert_eq!(
             CliError::DeviceNotFound {
