@@ -1,10 +1,10 @@
 //! [`Text`] — displays a run of text in the style around it.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::{CreationSite, TextDirection};
 use flui_painting::typography::{InlineSpan, TextAlign, TextLink, TextSpan, TextStyle};
-use flui_view::element::ElementKind;
 use flui_view::environment::MediaQuery;
 use flui_view::prelude::*;
 use flui_view::{EventContext, EventOutcome};
@@ -61,7 +61,13 @@ use crate::support::{RefCallback, ref_callback};
 /// )
 /// .on_link(|_ctx, link| println!("open {link}"));
 /// ```
-#[derive(Clone)]
+///
+/// # Rebuilds
+///
+/// A text equal to the one its element shows is not built again with its parent (ADR-0412). A span
+/// tree is compared span by span and an `on_link` handler by instance, so a text given a new closure
+/// each time is built each time.
+#[derive(Clone, StatelessView)]
 pub struct Text {
     content: Content,
     style: Option<TextStyle>,
@@ -69,11 +75,12 @@ pub struct Text {
     direction: Option<TextDirection>,
     max_lines: Option<u32>,
     on_link: Option<RefCallback<TextLink>>,
+    #[view(site)]
     site: CreationSite,
 }
 
 /// What a [`Text`] displays.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum Content {
     /// A string, in the run's style.
     Plain(String),
@@ -183,13 +190,21 @@ impl Text {
     }
 }
 
-impl View for Text {
-    fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
-        ElementKind::stateless(self)
-    }
-
-    fn creation_site(&self) -> CreationSite {
-        self.site
+/// Two texts are equal when they show the same thing and answer a link with the same handler: one
+/// allocation, since a handler runs on a tap and never in a build. Where each was created is not
+/// compared, since an element keeps the place of the view that mounted it.
+impl PartialEq for Text {
+    fn eq(&self, other: &Self) -> bool {
+        self.content == other.content
+            && self.style == other.style
+            && self.align == other.align
+            && self.direction == other.direction
+            && self.max_lines == other.max_lines
+            && match (&self.on_link, &other.on_link) {
+                (Some(handler), Some(others)) => Rc::ptr_eq(handler, others),
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 

@@ -129,6 +129,10 @@ impl<V: View + PartialEq + Clone> View for Memo<V> {
     {
         self.inner == prev.inner
     }
+
+    fn uncompared(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// Proxy the child view: `Memo<V>` hands the inner view on shared, so

@@ -2748,6 +2748,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trybuild",
+ "web-time",
 ]
 
 [[package]]
