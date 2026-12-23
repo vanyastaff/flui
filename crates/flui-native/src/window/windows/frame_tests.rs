@@ -25,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::WindowsPlatform;
 use crate::host_window::HostWindow;
-use crate::owner::frame_hold::HOLD_GRACE;
+use crate::owner::frame_hold::{FrameHold, HOLD_GRACE};
 use crate::owner::panic_boundary::{AfterPanic, os_entry};
 use crate::owner::windows::room::testing::{StandInChain, hides_a_paint};
 use crate::owner::{OwnerPlatform, PlatformProxy};
@@ -304,7 +304,7 @@ fn no_other_code_runs_while_the_loop_hides_a_paint() {
     /// with a paint hidden.
     static SENT: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
     static TIMER: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
-    const MESSAGES: usize = 4000;
+    const MESSAGES: usize = 16_000;
 
     fn look([ran, hidden]: &[AtomicUsize; 2]) {
         hidden.fetch_add(usize::from(hides_a_paint()), Ordering::SeqCst);
@@ -564,6 +564,31 @@ fn a_minimized_window_waits_for_no_room() {
     let before = drawn.count();
     send(hwnd, WM_PAINT, 0, 0);
     assert_eq!(drawn.count(), before + 1, "its frame started at once");
+    window.close_for_cleanup();
+}
+
+/// A window with nothing to paint serves a deadline at any time, whatever its
+/// chain holds: the loop sleeps no longer for it.
+///
+/// Red-check: hold a deadline back for every window whose chain is full.
+#[test]
+fn a_window_with_nothing_to_paint_holds_no_deadline_back() {
+    let platform = WindowsPlatform::try_new().expect("native platform");
+    let chain = StandInChain::new(FrameLatency::Low);
+    let window = platform
+        .open_window(WindowOptions::default(), RecordingWindowHandler::new())
+        .expect("a window opens");
+    let target = window.surface_target();
+    target.swap_chain_notify(Some(chain.told(FrameLatency::Low)));
+    target.pre_present_notify(None, SwapChainStatistics::None);
+    let windows = &platform.owner().windows;
+    assert!(
+        windows
+            .paint_without_room(hwnd_of(window.as_ref()))
+            .is_some(),
+        "the chain is full"
+    );
+    assert_eq!(windows.first_frame_hold(&[]), Some(FrameHold::Free));
     window.close_for_cleanup();
 }
 

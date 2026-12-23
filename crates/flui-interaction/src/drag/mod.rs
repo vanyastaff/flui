@@ -26,6 +26,7 @@ mod cursor;
 mod item;
 mod owner;
 mod receiver;
+mod requests;
 mod sessions;
 mod tracker;
 mod view;
@@ -40,8 +41,9 @@ pub use owner::{
     MoveOutcome,
 };
 pub use receiver::{Autoscroll, DragPoint, DropReceiver, DropReceiverSlot, SpringLoading};
+pub use requests::OwnerWake;
 pub use sessions::PendingOsDrag;
-pub use view::{DragFetch, DragIdentity, DragScope, DragView, OwnerWake};
+pub use view::{DragFetch, DragIdentity, DragScope, DragView};
 
 /// What starts a drag from a press: at once, or after the contact holds still
 /// for a long press. The `Draggable` widget turns it into an arena branch

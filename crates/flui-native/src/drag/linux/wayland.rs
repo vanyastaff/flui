@@ -22,7 +22,10 @@
 //!   3; copy before it) against the cached feedback; a refusal, or no
 //!   action, ends the hover and the window hears `Exited`. An accepted drop
 //!   keeps the offer until the target concludes it, which `finish`es it
-//!   (version 3) and destroys it.
+//!   (version 3) and destroys it. One whose target went without the data it
+//!   asked for is destroyed unfinished, which cancels its source. Before
+//!   version 3 an offer has no `finish` and drops only copies, so its end
+//!   says nothing of the data and no source deletes anything for it.
 //! - **Fetching.** A request asks the offer to write the representation's
 //!   type into a pipe (`receive`), which a thread of its own reads, bounded
 //!   by the request's limit and [`TRANSFER_TIMEOUT`]. At most
@@ -61,9 +64,9 @@ use flui_foundation::panic::{FirstPanic, discard_payload};
 use flui_foundation::sync::CrossThreadMutex as Mutex;
 use flui_foundation::{DataTransferId, IdMint};
 use flui_platform::transfer::data::{
-    DataTransferOffer, DragTransport, DropFeedback, RepresentationDescriptor, RepresentationIndex,
-    TransferActions, TransferCompleter, TransferError, TransferLimits, TransferPayload,
-    TransferRequest,
+    DataTransferOffer, DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor,
+    RepresentationIndex, TransferActions, TransferCompleter, TransferError, TransferLimits,
+    TransferPayload, TransferRequest,
 };
 use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{DragDropEvent, PlatformInput, WindowId};
@@ -153,6 +156,8 @@ struct Offer {
     answered: Option<(Option<TransferActions>, Option<String>)>,
     /// The action the drop took, once dropped.
     dropped: Option<TransferActions>,
+    /// The target has the drop's data: its source may be told that it is done.
+    taken: bool,
 }
 
 impl Offer {
@@ -182,14 +187,15 @@ impl Offer {
         self.answered = Some(answer);
     }
 
-    /// The offer goes: `finish`ed when the drop took an action the source
-    /// was told it accepts (version 3), then destroyed.
+    /// The offer goes: `finish`ed where the target has the data and the source was
+    /// told that its action is accepted, then destroyed. Destroyed unfinished, it
+    /// cancels its source. Both are of version 3.
     fn end(self) {
         let accepted = self
             .answered
             .as_ref()
             .is_some_and(|(action, mime)| action.is_some() && mime.is_some());
-        if self.dropped.is_some() && accepted && self.proxy.version() >= ACTIONS_VERSION {
+        if self.taken && accepted && self.proxy.version() >= ACTIONS_VERSION {
             self.proxy.finish();
         }
         self.proxy.destroy();
@@ -673,6 +679,7 @@ impl SeatDrag {
                         position,
                         answered: None,
                         dropped: None,
+                        taken: false,
                     },
                 );
                 state.hover = Some(Hover {
@@ -830,9 +837,8 @@ impl SeatDrag {
                 .offers
                 .get(&id)
                 .is_some_and(|offer| offer.dropped.is_some())
-                && let Some(mut offer) = state.retire(id, &mut after)
+                && let Some(offer) = state.retire(id, &mut after)
             {
-                offer.dropped = None;
                 after.ended.push(offer);
             }
         }
@@ -985,8 +991,7 @@ impl WaylandDrag for SeatDrag {
             }
             let ids: Vec<DataTransferId> = state.offers.keys().copied().collect();
             for id in ids {
-                if let Some(mut offer) = state.retire(id, &mut after) {
-                    offer.dropped = None;
+                if let Some(offer) = state.retire(id, &mut after) {
                     after.ended.push(offer);
                 }
             }
@@ -1086,11 +1091,14 @@ impl DragTransport for SeatDrag {
         }
     }
 
-    fn conclude_drop(&self, id: DataTransferId) {
+    fn conclude_drop(&self, id: DataTransferId, conclusion: DropConclusion) {
         let mut after = After::default();
         {
             let mut state = self.state.borrow_mut();
-            if let Some(offer) = state.retire(id, &mut after) {
+            if let Some(mut offer) = state.retire(id, &mut after) {
+                // Finishing an offer that never dropped is an error of the protocol.
+                let dropped = offer.dropped.is_some();
+                offer.taken = dropped && conclusion == DropConclusion::Taken;
                 match state.hover.as_mut() {
                     // Concluded while it hovers: refused from now on, its
                     // offer kept until the drag leaves.

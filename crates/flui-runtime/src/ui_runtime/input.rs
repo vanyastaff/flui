@@ -470,9 +470,11 @@ impl UiRuntime {
                 input_kind = input_kind(&input),
                 "dropping input addressed to a presentation this ui_runtime no longer hosts"
             );
+            self.refuse_drag(target_id, &input);
             return Applied::default();
         };
         if self.input_dropped_for(presentation, target.surface, &input) {
+            self.refuse_drag(target_id, &input);
             return Applied::default();
         }
         let pointer = matches!(
@@ -533,6 +535,14 @@ impl UiRuntime {
                         .expect("BUG: the commit's failure stays first"),
                 )
             }
+        }
+    }
+
+    /// `input` for `presentation` goes nowhere. An OS drag that left or dropped there is still
+    /// over: the drag hears so, since the source of a drop waits to be told how it ended.
+    fn refuse_drag(&self, presentation: PresentationId, input: &PlatformInput) {
+        if let PlatformInput::DragDrop(event) = input {
+            self.drag.refuse(presentation, event);
         }
     }
 

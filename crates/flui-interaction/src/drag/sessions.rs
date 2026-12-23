@@ -9,7 +9,6 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
 
 use flui_foundation::{DataTransferId, DragSessionId, IdMint, PresentationId, UiRuntimeId};
 use flui_platform::transfer::data::{DataTransferOffer, TransferActions};
@@ -22,8 +21,8 @@ use slab::Slab;
 use super::cursor::DragCursor;
 use super::item::SessionData;
 use super::owner::{DragObserver, DragOutcome};
-use super::tracker::DropTracker;
-use super::view::{DragScope, InFlight};
+use super::tracker::{DragRecord, DropTracker};
+use super::view::DragScope;
 use crate::events::PointerKind;
 use crate::pointer::{HitTestHandle, PointerCapture};
 
@@ -132,9 +131,6 @@ pub(crate) struct Incoming {
     /// The latest OS-permitted set.
     pub(crate) os_allowed: TransferActions,
     pub(crate) tracker: DropTracker,
-    /// The offer's count of requests in flight ([`OfferState::in_flight`]),
-    /// which a request made here bumps.
-    pub(crate) in_flight: Arc<InFlight>,
     /// This hover took the drop and its target's callbacks are done; its
     /// offer's [`OfferState`] says when the OS is told.
     pub(crate) dropped: bool,
@@ -151,24 +147,13 @@ pub(crate) struct Incoming {
 /// hovers: it answers and concludes the offer, not a hover.
 pub(crate) struct OfferState {
     pub(crate) id: DataTransferId,
-    /// Requests made from the offer, over any window, that have not resolved.
-    /// Each hover holds a clone; a request outlives the hover that made it.
-    pub(crate) in_flight: Arc<InFlight>,
-    /// A hover took the drop. The OS is told the target is done once no
-    /// request of the offer is in flight, whichever windows its hovers have
-    /// left or closed.
-    pub(crate) dropped: bool,
+    /// What the receivers of the offer asked it for, over any window, and how its drop goes: the
+    /// OS is told once this says how the drop ended, whichever windows its hovers have left or
+    /// closed.
+    pub(crate) record: DragRecord,
     /// The window whose hover last answered the OS: only its answer stands,
     /// so a hover elsewhere cannot withdraw it.
     pub(crate) answering: Option<PresentationId>,
-}
-
-impl OfferState {
-    /// Whether the offer dropped and no request of it is in flight: the OS is
-    /// owed its conclusion.
-    pub(crate) fn concludable(&self) -> bool {
-        self.dropped && self.in_flight.is_idle()
-    }
 }
 
 impl Incoming {
@@ -248,8 +233,7 @@ impl DragSessions {
     /// Whether `offer` is over with nothing to tell the OS: no window hovers
     /// it, it was not dropped, and no request of it is in flight.
     pub(crate) fn abandoned(&self, offer: &OfferState) -> bool {
-        !offer.dropped
-            && offer.in_flight.is_idle()
+        offer.record.requests.is_idle_hover()
             && !self
                 .incoming
                 .iter()

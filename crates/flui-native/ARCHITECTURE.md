@@ -2414,7 +2414,13 @@ canvas the drag's target; `dragover` additionally needs the target's cached
 feedback to accept, and its `dropEffect` names the one accepted action. The
 drop copies every string representation out and keeps its files before the
 event returns; requests are then served from memory, a file through
-`Blob.arrayBuffer`. `conclude_drop` and `dragleave` retire the offer.
+`Blob.arrayBuffer`. `conclude_drop` and `dragleave` retire the offer. The source hears the
+`dropEffect` the drop event returns with and nothing after, so the event returns with what the
+target concluded by then: `none` for a drop that failed and for a move not concluded yet
+(`mapping::told_effect`, ADR-0312 §4). Chromium tells it the last `dragover`'s answer instead, so a
+drag that a canvas of the page started takes its end from the drop on the page's canvas
+(`WebTransfer::landed`) before the effect its `dragend` names. A file is read only after the event,
+so a drag that carries files permits no move (`mapping::allowed_of`).
 
 A browser starts an HTML drag only from its own drag gesture on a draggable
 element and allows no data after `dragstart`. A canvas with a source is
@@ -5156,7 +5162,10 @@ action (an `XdndActionAsk` reads the source's `XdndActionList`); each
 position is answered `XdndStatus` from the feedback the target cached while
 hearing it, asking for every movement; a drop resolves the action from that
 feedback, and a refusal answers `XdndFinished` at once while the window hears
-`Exited`. A source that crashes, or destroys its window without `XdndLeave`,
+`Exited`. A drop the window took answers `XdndFinished` as the target concludes it,
+unaccepted where it went without the data
+(`a_drop_without_its_data_finishes_unaccepted`). A source that crashes, or destroys its window
+without `XdndLeave`,
 says nothing else, so from its enter until its hover ends and its offers are
 concluded the drag hears its window's end (`PeerInterest::DropSource`). Every
 feature that hears another client's window for its end selects with a checked
@@ -6191,8 +6200,9 @@ for, since a fetch from another thread would come back to it.
 A source may take its data back once `DoDragDrop` returns, which is when the
 target's `Drop` does. A source that serves longer says so
 (`IDataObjectAsyncCapability`, `GetAsyncMode`): `Drop` starts an operation and
-returns, and the operation ends, with the drop's effect, on a thread of its own
-once the target concluded the drop and the last read let go of the object. The
+returns, and the operation ends on a thread of its own
+once the target concluded the drop and the last read let go of the object: with the
+drop's effect where the target has the data, and else with `E_ABORT` and none. The
 source is asked from a thread of its own, before the target is told of the drop
 (`ForeignReads::start_operation`), and again while it refuses calls for now. One
 that waits for `Drop` to return answers at once, so the target is told after the
@@ -6200,12 +6210,14 @@ answer or after 50 ms (`START_GRACE`), in which nothing else of the thread runs.
 a fetch asked for during the drag answers no call until it has served it, a wait
 the owner thread takes only where its messages run. Once `Drop` has returned the
 source is asked no more (`ForeignObject::drop_returns`), and an operation it was
-just starting ends with `E_ABORT` and no effect. At most `host::MAX_TRANSFERS`
+just starting ends the same way. At most `host::MAX_TRANSFERS`
 threads ask at a time; a drop past them is one whose source is not asked.
 
-Until its source has said that it serves on, `Drop` waits for every request made
-for the drop's data so far, those made while the drag was over the window
-included, at most `host::TRANSFER_TIMEOUT`. It runs the thread's messages itself
+Until its source has said that it serves on, `Drop` waits until the target concludes
+the drop, at most `host::TRANSFER_TIMEOUT`, whoever serves the object: its answer is
+what a source of a move deletes its own by, so `Drop` answers the action only to a drop
+concluded `Taken`, and `DROPEFFECT_NONE` to one that failed or is not concluded in time
+(`WaitingSource::answer`). It runs the thread's messages itself
 (`owner::windows::deadline_wait::wait_running_messages`) under the owner window's
 modal pacing (next), so windows keep drawing. COM's own wait
 (`CoWaitForMultipleHandles`) chooses the messages it runs, and on Windows drew no
@@ -6481,6 +6493,11 @@ requesting thread, a URI's bytes on a thread of their own under the places and d
 A read nobody waits for is stopped by cancelling the open and closing the stream
 (`cancelDropRead`). The view lets go of a refused drop at once,
 and of every held one when it leaves the window.
+The system takes the answer of `ACTION_DROP` as it returns, so another application's drop whose
+target then goes without the data is told as done
+([gaps](../../docs/gaps.md#no-native-drag-and-drop)). FLUI's own drag dropped on its own target
+waits past `ACTION_DRAG_ENDED` for the target's conclusion (`Drops::own_ended`), and a failed one
+ends cancelled.
 `drag::android::AndroidDragSource` serves the whole clip at the start (`clip_parts`) and maps
 `ACTION_DRAG_ENDED` to `OsDragEnd` (`source_end`). Without the view, or below API 24, the
 window reports no drag source and `outgoing_drag()` `Unavailable`.
