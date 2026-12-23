@@ -18,12 +18,13 @@
 //! The application's primary selection is a closure the owner thread alone
 //! may call (ADR-0152), so the handle keeps it on that thread and the
 //! thread holds only the offer's number. When another client asks for its
-//! text, the thread tells the owner through a [`selection::Notice`], which
+//! text, the thread tells the owner through a [`command::Notice`], which
 //! rings the loop; the loop's turn calls [`LoopClipboard::deliver`], which
 //! asks the closure with nothing held and sends the text back.
 
 #![forbid(unsafe_code)]
 
+mod command;
 mod connection;
 mod selection;
 
@@ -41,7 +42,8 @@ use flui_platform::{
 };
 use rustix::event::{EventfdFlags, eventfd};
 
-use self::selection::{Command, Generation, Name, Notice, Owed, OwedClear, Reader, Selections};
+use self::command::{Command, Generation, Name, Notice, Owed, OwedClear, Reader};
+use self::selection::Selections;
 use crate::clipboard::linux::offered::{SelectionText, answer_with, ask, drop_retired};
 use crate::error::PlatformError;
 use crate::host;
