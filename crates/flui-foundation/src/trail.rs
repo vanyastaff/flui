@@ -555,7 +555,6 @@ pub fn mark_text(text: fmt::Arguments<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::path::Path;
 
     use super::*;
 
@@ -742,19 +741,18 @@ mod tests {
 
     #[test]
     fn the_list_of_crates_is_the_workspaces() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut found = BTreeSet::new();
-        for group in ["crates", "packages"] {
-            for entry in std::fs::read_dir(root.join(group)).expect("the workspace's crates") {
-                let dir = entry.expect("a directory entry").path();
-                if dir.join("Cargo.toml").is_file() {
-                    let name = dir.file_name().expect("a name").to_string_lossy();
-                    found.insert(name.into_owned());
-                }
-            }
-        }
-        let listed: BTreeSet<String> = FRAMEWORK_CRATES.iter().map(ToString::to_string).collect();
-        assert_eq!(listed, found);
+        // Read as the test compiles: Miri, which runs it too, opens no file.
+        let found: BTreeSet<&str> = include_str!("../../../Cargo.toml")
+            .lines()
+            .filter_map(|line| {
+                let member = line.trim_start().strip_prefix('"')?;
+                let name = member
+                    .strip_prefix("crates/")
+                    .or_else(|| member.strip_prefix("packages/"))?;
+                name.split('"').next()
+            })
+            .collect();
+        assert_eq!(BTreeSet::from(FRAMEWORK_CRATES), found);
     }
 
     #[test]
