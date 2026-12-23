@@ -1967,6 +1967,7 @@ dependencies = [
  "notify",
  "object 0.41.0",
  "plist",
+ "png",
  "predicates",
  "proc-macro2",
  "quote",

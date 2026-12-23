@@ -32,6 +32,7 @@ use std::time::Duration;
 use tokio::process::Command;
 
 use crate::build::error::{BuildError, BuildResult};
+use crate::build::util::not_started;
 
 /// Run `command` to completion with the terminal as its stdout and stderr.
 ///
@@ -39,10 +40,11 @@ use crate::build::error::{BuildError, BuildResult};
 ///
 /// # Errors
 ///
-/// `BuildError::CommandFailed` when the tool cannot be started or exits with
-/// a non-zero status.
+/// The tool is not there or cannot be started ([`not_started`]), or exits
+/// with a non-zero status (`BuildError::CommandFailed`).
 pub(crate) async fn run(command: &mut Command) -> BuildResult<()> {
     let std = command.as_std();
+    let program = std.get_program().to_owned();
     let rendered = std::iter::once(std.get_program())
         .chain(std.get_args())
         .map(|part| part.to_string_lossy())
@@ -52,11 +54,7 @@ pub(crate) async fn run(command: &mut Command) -> BuildResult<()> {
         Some(dir) => crate::ui::debug(format!("running in {}: {rendered}", dir.display())),
         None => crate::ui::debug(format!("running: {rendered}")),
     }
-    let failed_to_start = |error: String| BuildError::CommandFailed {
-        command: rendered.clone(),
-        exit_code: -1,
-        stderr: error,
-    };
+    let failed_to_start = |error: String| not_started(&program, rendered.clone(), error);
 
     command
         .stdin(Stdio::null())
@@ -91,8 +89,8 @@ pub(crate) async fn run(command: &mut Command) -> BuildResult<()> {
 ///
 /// # Errors
 ///
-/// [`BuildError::CommandFailed`] when the tool cannot start, fails or runs
-/// past the deadline.
+/// The tool is not there, cannot start or runs past the deadline
+/// ([`not_started`]), or fails ([`BuildError::CommandFailed`]).
 pub(crate) fn run_captured(
     program: &Path,
     args: &[OsString],
@@ -103,11 +101,7 @@ pub(crate) fn run_captured(
     crate::ui::debug(format!("running: {shown}"));
     let output =
         crate::proc::output_with_timeout(std::process::Command::new(program).args(args), deadline)
-            .map_err(|error| BuildError::CommandFailed {
-                command: shown.to_owned(),
-                exit_code: -1,
-                stderr: error.to_string(),
-            })?;
+            .map_err(|error| not_started(program, shown, error))?;
     if output.status.success() {
         return Ok(());
     }
@@ -188,24 +182,44 @@ mod tests {
         state: char,
     }
 
-    /// A tool that is not there is told by the command as it was shown, which
-    /// holds no secret.
+    /// A tool that is not there is named as missing, and one that is there and
+    /// does not start is told by the command as it was shown: neither holds
+    /// the secret.
     #[test]
     fn a_tool_that_cannot_start_is_told_by_its_shown_command() {
-        let refused = run_captured(
-            Path::new("/nonexistent/signer"),
-            &["hunter2".into()],
-            "signer <password>",
-            Some(OsStr::new("hunter2")),
-            Duration::from_secs(5),
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let start = |tool: &Path| {
+            run_captured(
+                tool,
+                &["hunter2".into()],
+                "signer <password>",
+                Some(OsStr::new("hunter2")),
+                Duration::from_secs(5),
+            )
+            .expect_err("the tool does not start")
+        };
+        let missing = start(Path::new("/nonexistent/signer"));
+        assert!(
+            matches!(&missing, BuildError::ToolNotFound { tool, .. } if tool == "/nonexistent/signer"),
+            "{missing:?}"
         );
-        let Err(BuildError::CommandFailed {
+        assert!(!missing.to_string().contains("hunter2"), "{missing}");
+
+        let signer = tempfile::NamedTempFile::new()
+            .expect("a tool")
+            .into_temp_path();
+        std::fs::write(&signer, "#!/nonexistent/interpreter\n").expect("its text");
+        std::fs::set_permissions(&signer, std::fs::Permissions::from_mode(0o755))
+            .expect("its mode");
+        let refused = start(&signer);
+        let BuildError::CommandFailed {
             command,
             exit_code: -1,
             stderr,
-        }) = refused
+        } = refused
         else {
-            panic!("the tool is not there: {refused:?}");
+            panic!("the tool is there: {refused:?}");
         };
         assert_eq!(command, "signer <password>");
         assert!(!stderr.contains("hunter2"), "{stderr}");

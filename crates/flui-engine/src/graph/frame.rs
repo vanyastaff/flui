@@ -39,7 +39,7 @@ use crate::{
             AdvancedShapeOp, BackdropOp, DrawItem, FilterFrame, FilterOp, ImageFilterPass,
             LayerFilter, LayerFilterChain, PathShadowOp, PendingOpacityLayer,
         },
-        spatial::{IsolatedSurface, SpatialPayload},
+        spatial::IsolatedSurface,
         stage_geometry::{
             BlurTerminal, ShadowTile, blur_sampling_work_with_terminal,
             blur_target_sizes_with_terminal, fused_pass_count, tight_attachment_bounds,
@@ -458,11 +458,7 @@ impl FrameGraphBuilder<'_> {
                 DrawItem::OpacityLayer(layer) => self.layer(layer, context),
                 DrawItem::AdvancedShape(op) => self.advanced_shape(op, context),
                 DrawItem::Spatial(op) => {
-                    let surfaces = match &mut op.payload {
-                        SpatialPayload::Scene3d { live_surfaces, .. } => live_surfaces,
-                        SpatialPayload::CardScene3d { card_surfaces, .. } => card_surfaces,
-                    };
-                    for surface in surfaces.iter_mut().flatten() {
+                    for surface in op.payload.surfaces_mut() {
                         self.surface(surface);
                     }
                 }

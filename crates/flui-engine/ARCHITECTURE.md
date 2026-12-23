@@ -495,10 +495,12 @@ Two IRs sit in a producer/consumer chain
 | Command IR | `record::command_ir::{DrawSegment, DrawItem}` | `DrawBatcher` (`record/batches/`) | `GpuReplay::submit` (`replay/`) |
 
 - **Order is the compositing order.** Recording appends typed `DrawRun` ranges in painter order,
-  and items replay in recorded order through one loop (`replay/items.rs`). `SegmentPool::seal`
-  joins a run to the last of its kind where it meets no run between them, in a segment early-Z has
-  no batch for (`record/run_order.rs`, ADR-0488), and consumes the mutable segment into a
-  `SealedSegment`; nested filters, opacity and advanced shapes carry
+  and items replay in recorded order through one loop (`replay/items.rs`). `RecordTarget::seal`
+  consumes the mutable segment into a `SealedSegment`, and once the frame is recorded
+  `SegmentPool::join_runs` joins a run to the last of its kind where it meets no run between them,
+  in a segment early-Z has no batch for (`record/run_order.rs`, ADR-0488). A join waits for the end
+  of the recording because a list that faults cuts a sealed segment back to the runs it held where
+  the list began. Nested filters, opacity and advanced shapes carry
   the same read-only boundary. Gradient tables and viewport uniforms are immutable per encoded
   flush, and buffer-pool slots stay distinct until the frame's encoders are submitted or
   discarded.
@@ -694,8 +696,8 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   of that shape leaves, bounds fitted to the grid. An oval and a rounded rectangle whose radii
   exceed its sides leave a rounded link at their bounds as recorded, where their fill
   stands. Such a mask tests a sample against the shape's curve, not against every edge of a
-  contour; a box on the axes answers the pixels clear of its corners without sampling, which an
-  oval has none of; and a draw carries the clip in its slot where the slot is the shape. The
+  contour; a box on the axes answers the pixels clear of its corners from two host-made boxes, which
+  an oval has none of; and a draw carries the clip in its slot where the slot is the shape. The
   shape is read only where a mask node holds it (`clip_chain::node_holds`): a box wider than
   `GPU_CLIP_LIMIT` between two points inside it, or an extent or radius an `f32` loses, keeps the
   link of its path, so reading the shape refuses no frame the path would draw
@@ -704,7 +706,8 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   `a_path_made_as_one_shape_clips_the_pixels_its_contour_covers`,
   `several_circle_and_oval_path_clips_in_a_frame_cut_at_their_contours`).
 - **Any other path clip** lowers through Lyon into a bounded edge tape; the GPU evaluates the
-  fill rule at every antialiased sample against every edge, and the bounding box only limits work
+  fill rule against every edge, at every sample of a pixel one of them crosses and at one point of
+  any other, and the bounding box only limits work
   (`a_path_clip_lets_through_what_lies_inside_the_box_but_outside_the_shape` asserts the exterior
   keeps the backdrop; `an_empty_clip_path_clips_everything`).
 - **Superellipse clips** evaluate the n=4 curve at the membership samples with independent
@@ -724,6 +727,14 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   from `membership_work`, so the interior admitted is the interior skipped
   (`the_uniform_interior_is_where_every_sample_is_inside`,
   `an_antialiased_clip_resolves_its_interior_without_sampling`).
+- **A pixel no edge crosses takes no sample.** Outside the interior the shader first places the box
+  of a pixel's samples against each node: inside it, outside it, or across its edge. Every shape
+  but a path is convex, so the near and the far corner of the box answer for a curve. A pixel that
+  misses a node (outside it, or inside one that subtracts) is zero at once, one that passes every
+  node is full, and only a pixel an edge crosses tests its 64 samples, each node that crosses it in
+  turn. A node is read from the uniform ahead of its samples and not at each: a shader that read it
+  at each took 2 to 25 times as long on Direct3D 12
+  (`a_pixel_of_a_mask_holds_the_share_of_its_samples_that_pass`).
 - **A mask covers only its readers.** It resolves over the clip's bounds cut to the footprint of
   the draws that read it, clamped as replay clamps them (`MaskFootprint`, `mask_crop`); a
   footprint no draw reaches fails closed to the empty mask, and a cached mask answers only crops

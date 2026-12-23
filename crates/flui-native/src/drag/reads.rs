@@ -9,7 +9,7 @@
 //! ([`watch`]), and a cancel worker asks the source to let go of a read nobody
 //! waits for ([`cancel_all`]), since that call may block too. A read keeps its
 //! place until its thread is out of the source, so a source that never answers
-//! holds [`MAX_TRANSFERS`] threads at most.
+//! holds [`MAX_TRANSFERS`] of these threads at most.
 //!
 //! What a host reads, and how a read in progress is stopped, are the host's;
 //! [`Reads`] holds the order, the deadlines and the answers, with no OS call,
