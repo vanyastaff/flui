@@ -495,10 +495,12 @@ Two IRs sit in a producer/consumer chain
 | Command IR | `record::command_ir::{DrawSegment, DrawItem}` | `DrawBatcher` (`record/batches/`) | `GpuReplay::submit` (`replay/`) |
 
 - **Order is the compositing order.** Recording appends typed `DrawRun` ranges in painter order,
-  and items replay in recorded order through one loop (`replay/items.rs`). `SegmentPool::seal`
-  joins a run to the last of its kind where it meets no run between them, in a segment early-Z has
-  no batch for (`record/run_order.rs`, ADR-0488), and consumes the mutable segment into a
-  `SealedSegment`; nested filters, opacity and advanced shapes carry
+  and items replay in recorded order through one loop (`replay/items.rs`). `RecordTarget::seal`
+  consumes the mutable segment into a `SealedSegment`, and once the frame is recorded
+  `SegmentPool::join_runs` joins a run to the last of its kind where it meets no run between them,
+  in a segment early-Z has no batch for (`record/run_order.rs`, ADR-0488). A join waits for the end
+  of the recording because a list that faults cuts a sealed segment back to the runs it held where
+  the list began. Nested filters, opacity and advanced shapes carry
   the same read-only boundary. Gradient tables and viewport uniforms are immutable per encoded
   flush, and buffer-pool slots stay distinct until the frame's encoders are submitted or
   discarded.

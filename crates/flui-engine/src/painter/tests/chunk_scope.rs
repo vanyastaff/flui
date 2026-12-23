@@ -389,6 +389,57 @@ fn content_before_a_list_survives_the_rewind_of_a_seal_its_layer_made() {
     assert_eq!(pixel_at(&rgba, SIZE, 12, 12), BLACK, "the list is left out");
 }
 
+/// A list that faults after its layer sealed the segment it began in leaves
+/// the runs before it as they were, those the segment draws together
+/// included: two boxes with a picture between them, no two of which share a
+/// pixel, and in the second row a box of the list's own that shares none
+/// either.
+///
+/// Red-check: join the runs where a segment is sealed, and the rewind cuts
+/// runs that are not the ones its mark counted: the picture's run takes in a
+/// second picture nobody drew, and replay slices past the pictures it has.
+#[test]
+fn runs_drawn_together_come_back_apart_from_a_rewind() {
+    let (device, queue) = test_device_and_queue();
+    let picture = Image::from_rgba8(4, 4, [0, 0, 255, 255].repeat(16));
+    for (row, inside) in [("nothing", None), ("a box", Some(Color::RED))] {
+        let rgba = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
+            let at = |x: f64| Rect::from_xywh(x, 0.0, 8.0, 8.0);
+            fill(painter, at(0.0), Color::GREEN);
+            painter.draw_image(&picture, at(16.0), BlendMode::SrcOver);
+            if inside.is_none() {
+                fill(painter, at(32.0), Color::GREEN);
+            }
+            let scope = painter.begin_list();
+            if let Some(color) = inside {
+                fill(painter, at(32.0), color);
+            }
+            painter.save_layer(
+                None,
+                &Paint::fill(Color::WHITE).with_blend_mode(BlendMode::Multiply),
+            );
+            fill(painter, at(48.0), Color::RED);
+            painter.restore_layer();
+            painter
+                .current_segment
+                .budget
+                .record_error(RecordError::Geometry(GeometryError::InvalidExtent));
+            assert_eq!(
+                scope.finish(painter, None).map(|fault| fault.kind),
+                Some(LayerFault::Geometry)
+            );
+            sibling(painter);
+        });
+        let read = |x| pixel_at(&rgba, SIZE, x, 4);
+        assert_eq!(read(4), GREEN, "{row} in the list: the first box");
+        assert_eq!(read(20), [0, 0, 255, 255], "{row} in the list: the picture");
+        let last = if inside.is_none() { GREEN } else { BLACK };
+        assert_eq!(read(36), last, "{row} in the list: the last box");
+        assert_eq!(read(52), BLACK, "{row} in the list: its layer");
+        assert_eq!(pixel_at(&rgba, SIZE, 48, 48), GREEN, "{row}: its sibling");
+    }
+}
+
 /// A fault raised inside a list's own layer reaches the list's scope through
 /// the layer's `restore_layer`, and the whole list, the layer's composite
 /// and what it drew after included, is left out.

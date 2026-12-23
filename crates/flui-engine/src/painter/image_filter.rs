@@ -474,7 +474,7 @@ impl FramePainter {
             };
             Ok(Some(FilterOp {
                 composite_clip,
-                input: self.segment_pool.seal(input),
+                input: input.seal_boxed(),
                 items,
                 passes,
                 pass_frames,
