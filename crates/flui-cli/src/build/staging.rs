@@ -350,6 +350,12 @@ impl Publication {
         self.runner.deadline = deadline;
     }
 
+    /// How long the next tool may run.
+    #[cfg(test)]
+    pub(crate) fn deadline(&self) -> Duration {
+        self.runner.deadline
+    }
+
     fn check_cancel(&self) -> BuildResult<()> {
         if self.cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
             Err(cancelled())

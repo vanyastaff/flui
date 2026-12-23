@@ -479,7 +479,7 @@ fn validate_bundle_name(name: &str) -> BuildResult<()> {
 mod tests {
     use super::{MacosBundleFacts, MacosBundleParts, macos_info_plist, publish_macos_bundle};
     use crate::build::app_version::{AppVersion, BuildNumber};
-    use crate::build::apple_signing::{BundlePlatform, Plan};
+    use crate::build::apple_signing::{BundlePlatform, NOTARY_DEADLINE, Plan};
     use crate::build::error::BuildError;
     use crate::build::platform::{AppBundle, Profile};
     use crate::declarations::Declarations;
@@ -653,7 +653,10 @@ mod tests {
         let signing = Some((&plan, "com.example.notes", &declarations));
         for (status, published) in [("Invalid", false), ("Accepted", true)] {
             let mut ran = Vec::new();
-            let ended = publish_macos_bundle(&parts, signing, &mut |_, program, args| {
+            let ended = publish_macos_bundle(&parts, signing, &mut |staging, program, args| {
+                // The service takes longer than any tool of the build.
+                let patient = staging.deadline() == NOTARY_DEADLINE;
+                assert_eq!(patient, program != "codesign", "{program}");
                 let named = args
                     .iter()
                     .take(2)

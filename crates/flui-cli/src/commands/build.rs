@@ -1540,6 +1540,23 @@ mod tests {
         }
     }
 
+    /// A host that stages no `.app` refuses `--notarize` instead of copying an
+    /// executable Apple never read.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_host_without_a_mac_bundle_notarises_none() {
+        let options = BuildOptions {
+            notarize: true,
+            ..BuildOptions::default()
+        };
+        let answer = super::build_specific_platform(BuildTarget::Macos, &options, None)
+            .map(|artifacts| artifacts.len());
+        assert!(
+            matches!(&answer, Err(CliError::Unsupported { what, .. }) if what.contains("--notarize")),
+            "{answer:?}"
+        );
+    }
+
     /// `--aab` and `--abi` are refused, naming the flag, for every platform but
     /// Android, and a bundle Google Play takes no update from, 32-bit
     /// libraries without the 64-bit ones, before any build work.

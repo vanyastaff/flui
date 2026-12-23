@@ -207,9 +207,10 @@ mod tests {
         let simulator = edited("iPhoneOS", "iPhoneSimulator");
         let no_icon = edited("CFBundleIconName", "Other");
         let no_build = edited("CFBundleVersion", "Other");
+        let huge = [plist.as_bytes(), &vec![b' '; 1024 * 1024]].concat();
         let [stated, signature, profile] = UPLOADABLE;
         type Held<'a> = Vec<(&'a str, &'a [u8])>;
-        let cases: [(Held<'_>, &str); 6] = [
+        let cases: [(Held<'_>, &str); 7] = [
             (
                 vec![("Info.plist", &simulator), signature, profile],
                 "not built for an iOS device",
@@ -221,6 +222,10 @@ mod tests {
             (
                 vec![("Info.plist", &no_build), signature, profile],
                 "CFBundleVersion",
+            ),
+            (
+                vec![("Info.plist", &huge), signature, profile],
+                "larger than any",
             ),
             (vec![stated, profile], "not signed"),
             (vec![stated, signature], "no provisioning profile"),
