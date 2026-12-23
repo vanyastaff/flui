@@ -146,7 +146,7 @@ returns, on every exit.
   nothing more.
 - Good, because a layer's content and filter chain ping-pong in two slots however long the chain
   (`a_layer_filter_chain_binds_two_textures_of_its_size`), and a layer over a backdrop blur and an
-  image filter binds 54 400 of 96 016 declared bytes, where the pool path held 64 804 at its peak
+  image filter binds 54 400 of 96 016 declared bytes, where the pool path held 64 804 at its peak.
 - Good, because no offscreen stage chooses a load or a store: every transient's first write clears
   and a write nothing reads later is discarded.
 - Neutral, because `PassKind::Copy` is back on the graph for a backdrop's snapshot and copy.

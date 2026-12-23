@@ -37,7 +37,7 @@ use crate::{
     pixel_space::AttachmentOrigin,
     record::{
         backdrop_plan as backdrop,
-        blur_plan::BlurPlan,
+        blur_plan::{BlurPlan, MAX_PASSES},
         command_ir::{
             AdvancedShapeOp, BackdropOp, ChainStep, DrawItem, FilterOp, ImageFilterPass,
             LayerFilter, LayerFilterChain, PathShadowOp, PendingOpacityLayer,
@@ -812,7 +812,7 @@ pub(crate) fn pass_target_sizes(
     pass: &ImageFilterPass,
     step: &ChainStep,
     max_extent: u32,
-) -> SmallVec<[(u32, u32); 10]> {
+) -> SmallVec<[(u32, u32); MAX_PASSES]> {
     match pass {
         ImageFilterPass::Identity => SmallVec::new(),
         ImageFilterPass::Blur {

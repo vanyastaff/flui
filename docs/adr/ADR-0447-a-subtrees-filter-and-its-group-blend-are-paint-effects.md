@@ -608,8 +608,8 @@ impl ImageFilter {
 
 The renderer's reach is not linear in the sigma: it is `2^h · r + 3 · (2^h - 1)` device pixels for
 the `h` halvings and the `r` texels of kernel `BlurAxis` gives it (ADR-0504 §4). For a `Decal`
-blur it is at most `BLUR_REACH_PER_SIGMA · σ + 1` device pixels on each axis: the largest ratio
-over the sigmas the renderer takes is just under 5. A morphology reaches its radius, rounded up,
+blur it is at most `BLUR_REACH_PER_SIGMA · σ + 1` device pixels on each axis, the pixel for a sigma under
+one, whose kernel is rounded up to whole pixels. A morphology reaches its radius, rounded up,
 at most `MAX_MORPHOLOGY_RADIUS`.
 
 **The tile mode decides whether a length bounds a blur.** For a blur of any other tile mode
@@ -779,9 +779,8 @@ since its halo may reach in. Where the edge has no measure the reach is `Unbound
   (`crates/flui-engine/src/pixel_space.rs`) admit nothing else, and only
   `RootRect::in_attachment` converts between them. A group's texels are the surface's pixels.
   Content inside a group lands on the device pixels it would land on without the group, and a
-  group is never resampled. A blur's target is aligned so that its downsample texel centres
-  survive a move by whole pixels (`blur_grid_alignment`,
-  `crates/flui-engine/src/filters/blur.rs`).
+  group is never resampled. The texels a blur halves to are counted from the root's origin, so
+  they survive a move by whole pixels (ADR-0504 §3).
 - **Motion.** A filtered subtree under a moving translation is carried in whole device pixels
   (ADR-0425 §3), and a viewport lays out at a whole device pixel of its scroll offset
   (ADR-0425 §6), so a blur over scrolled content reads the same texels on every frame of the

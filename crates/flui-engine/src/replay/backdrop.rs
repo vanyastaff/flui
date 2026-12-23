@@ -8,7 +8,7 @@ use crate::{
     graph::{PassTarget, frame::pass_target_sizes},
     record::{
         backdrop_plan::{Draw, Geometry, Plan},
-        blur_plan::Texels,
+        blur_plan::{MAX_PASSES, Texels},
         command_ir::BackdropOp,
     },
     replay::{GpuReplay, ReplayContext, filter_chain as chain},
@@ -144,7 +144,7 @@ impl GpuReplay {
         let mut held = Texels::of(draw.copy);
         for (pass, step) in op.chain.iter().zip(&draw.steps) {
             let count = pass_target_sizes(pass, step, max_extent).len();
-            let targets: SmallVec<[PassTarget; 10]> = {
+            let targets: SmallVec<[PassTarget; MAX_PASSES]> = {
                 let frame_graph = ctx.replay_resources.frame_graph();
                 frame_graph.backdrop_effect(steps)[next..next + count]
                     .iter()

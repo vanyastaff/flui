@@ -221,8 +221,8 @@ mod gpu_tests {
 
     /// How far a drawn channel may lie from the exact Gaussian, in 8-bit
     /// levels: each pass rounds its texels to 8 bits, and the shape of the
-    /// drawn kernel differs from a Gaussian's by at most 0.65 of a level at
-    /// the edge between black and white.
+    /// drawn kernel differs from a Gaussian's by up to 0.6 of a level at the
+    /// edge between black and white, and by up to 2 under a sigma of 2.
     const DRAWN_WITHIN: f64 = 2.5;
 
     #[test]
@@ -809,6 +809,72 @@ mod gpu_tests {
                     "sigma {sigma}: a pixel changed when the panel moved by {step}"
                 );
             }
+        }
+    }
+
+    /// Blurred panels that slide over their content draw into the textures of
+    /// the frame before: no pass's size depends on where its panel lies, and
+    /// the pool keeps every texture of the frame, sixty of them and more.
+    #[test]
+    fn sliding_panels_draw_into_the_textures_of_the_frame_before() {
+        use flui_painting::paint::{BlendMode, ImageFilter};
+
+        // Every panel's reach lies inside it, 303 px of a sigma of 60.
+        const SIZE: (u32, u32) = (2400, 1600);
+        const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let (target, _) = crate::tests::support::create_target(
+            &device,
+            "sliding panels",
+            SIZE.0,
+            SIZE.1,
+            FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let mut painter =
+            FramePainter::with_shared_device(Arc::clone(&device), queue, FORMAT, SIZE);
+        let mut frame = |step: u32| {
+            painter.begin_frame().expect("begin");
+            painter.draw_rect(
+                Rect::from_xywh(0.0, 0.0, 2400.0, 1600.0),
+                &Paint::fill(Color::rgb(20, 90, 200)),
+            );
+            let slid = f64::from(400 + step);
+            for (at, dim, sigma) in [
+                ((0.0, 0.0), (300.0, 57.0), 40.0),
+                ((400.0, 0.0), (171.0, 90.0), 40.0),
+                ((0.0, 200.0), (301.0, 80.0), 40.0),
+                ((400.0, 200.0), (64.0, 64.0), 20.0),
+                ((0.0, 400.0), (400.0, 44.0), 40.0),
+                ((500.0, 400.0), (120.0, 91.0), 40.0),
+                ((700.0, 200.0), (90.0, 113.0), 60.0),
+            ] {
+                painter
+                    .record_backdrop_filter(
+                        Rect::from_xywh(at.0 + slid, at.1 + slid, dim.0, dim.1),
+                        &ImageFilter::blur(sigma),
+                        BlendMode::SrcOver,
+                        None,
+                    )
+                    .expect("a blurred panel records");
+            }
+            let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+            painter
+                .render_to_texture_with_load(
+                    &target,
+                    wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    &mut encoder,
+                )
+                .expect("the panels render");
+            let created = encoder.work().texture_creations;
+            painter.submit_encoder(encoder).expect("submit");
+            painter.finish_frame();
+            created
+        };
+        let first = frame(0);
+        assert!(first > 60, "seven panels draw into {first} textures");
+        for step in 1..=32 {
+            assert_eq!(frame(step), 0, "textures created {step} px on");
         }
     }
 

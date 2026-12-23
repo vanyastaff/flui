@@ -625,6 +625,113 @@ mod tests {
         }
     }
 
+    /// The unparenthesized operator mixes of `text` that WGSL's grammar has no
+    /// rule for: `&`, `|` or `^` beside any other operator, a shift beside
+    /// arithmetic, `&&` beside `||`. A word right before a `<` opens a
+    /// template, as the shaders are formatted.
+    fn ungrouped_mixes(text: &str) -> Vec<String> {
+        const COMPARISONS_AND_LOGIC: [&str; 8] = ["&&", "||", "<=", ">=", "==", "!=", "<", ">"];
+        // The longest first.
+        const OPERATORS: [&str; 28] = [
+            "<<=", ">>=", "&&", "||", "<<", ">>", "<=", ">=", "==", "!=", "->", "+=", "-=", "*=",
+            "/=", "%=", "&=", "|=", "^=", "+", "-", "*", "/", "%", "&", "|", "^", "=",
+        ];
+        fn is_mixed(run: &[&str]) -> bool {
+            let has = |op: &str| run.contains(&op);
+            let bitwise = ["&", "|", "^"];
+            run.iter()
+                .any(|op| bitwise.contains(op) && run.iter().any(|other| other != op))
+                || (has("&&") && has("||"))
+                || run
+                    .split(|op| COMPARISONS_AND_LOGIC.contains(op))
+                    .any(|part| part.len() > 1 && part.iter().any(|op| ["<<", ">>"].contains(op)))
+        }
+
+        let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+        let mut mixes = Vec::new();
+        // The binary operators so far of each open bracket's expression, and
+        // whether an operand stands right before the cursor.
+        let mut open: Vec<Vec<&str>> = vec![Vec::new()];
+        let mut after_operand = false;
+        let mut at = 0;
+        while let Some(next) = text[at..].chars().next() {
+            let rest = &text[at..];
+            let mut length = next.len_utf8();
+            if is_word(next) {
+                length = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
+                after_operand = !["return", "if"].contains(&&rest[..length]);
+                if rest[length..].starts_with('<') && !rest[length..].starts_with("<<") {
+                    let mut depth = 0;
+                    length += rest[length..]
+                        .find(|c| {
+                            depth += i32::from(c == '<') - i32::from(c == '>');
+                            depth == 0
+                        })
+                        .map_or(0, |end| end + 1);
+                }
+            } else if ['(', '['].contains(&next) {
+                open.push(Vec::new());
+                after_operand = false;
+            } else if ['!', '~'].contains(&next) && !rest.starts_with("!=") {
+                after_operand = false;
+            } else if !next.is_whitespace() {
+                let operator = OPERATORS
+                    .iter()
+                    .chain(&["<", ">"])
+                    .find(|operator| rest.starts_with(**operator));
+                length = operator.map_or(length, |operator| operator.len());
+                let token = &rest[..length];
+                let is_binary = operator.is_some()
+                    && token != "->"
+                    && (!token.ends_with('=') || COMPARISONS_AND_LOGIC.contains(&token));
+                if is_binary {
+                    if after_operand && let Some(run) = open.last_mut() {
+                        run.push(token);
+                    }
+                    after_operand = false;
+                } else {
+                    let closes = [")", "]"].contains(&token);
+                    let run = if closes {
+                        open.pop()
+                    } else {
+                        open.last_mut().map(std::mem::take)
+                    };
+                    if run.is_some_and(|run| is_mixed(&run)) {
+                        let line = text[..at].rfind('\n').map_or(0, |end| end + 1);
+                        mixes.push(text[line..].lines().next().unwrap_or_default().to_owned());
+                    }
+                    after_operand = closes;
+                }
+            }
+            at += length;
+        }
+        mixes
+    }
+
+    /// Chrome reads WGSL by the specification's grammar, which wants
+    /// parentheses where naga goes by precedence: a comparison beside a bare
+    /// `&` compiles on every other host and leaves the web without the shader.
+    #[test]
+    fn a_shader_groups_the_operators_wgsl_does_not_rank() {
+        for (text, mixed) in [
+            ("let a = near >= from & near <= to;", true),
+            ("let a = (near >= from) & (near <= to);", false),
+            ("if a && b || c {", true),
+            ("if a && (b || c) {", false),
+            ("let a = x + y << 2u;", true),
+            ("let a = x << 2u < y + 1u;", false),
+            ("let a = f(x + 1u) & vec2<bool>(y) & !z;", false),
+            ("return -x * f(&p, 1u | y);", false),
+            ("let a = f(1u | y & z);", true),
+            ("let a = b & !z == c;", true),
+        ] {
+            assert_eq!(!ungrouped_mixes(text).is_empty(), mixed, "{text}");
+        }
+        for (name, text) in compiled_texts() {
+            assert_eq!(ungrouped_mixes(&text), [""; 0], "{name}");
+        }
+    }
+
     /// Stripping removes nothing a shader needs: each text still parses, on a
     /// host with no GPU to compile it.
     /// The texts are the same on every target, and naga's WGSL front is not in a wasm32

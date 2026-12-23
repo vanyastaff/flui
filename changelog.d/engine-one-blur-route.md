@@ -8,10 +8,10 @@
 
 - **`flui-engine`**: every blur is drawn by one route, which halves its input until a sigma of 1.5
   to 3.3 texels is left, blurs that by a kernel of its exact variance and doubles it back. A blur
-  of sigma 5 or 10 reads 4 to 8 texels a pixel where it read 34 to 66, a sigma of any size draws
+  of sigma 5 or 10 reads 4 to 8 texels a pixel where it read 34 to 66, a sigma of 2 to 1600 draws
   within one 8-bit level of the Gaussian where a wide one was up to four off, and an animated
   sigma changes no shape on its way. A blurred panel costs the area it shows, and one that slides
-  over still content does not shimmer
+  over still content does not shimmer and creates no texture
   ([ADR-0504](/docs/adr/ADR-0504-a-blur-halves-its-input-to-a-sigma-of-one-and-a-half-to-three-texels-and-one-route-draws-every-sigma.md)).
 - **`flui-layer`**: a blur's damage reaches at most five sigmas and a pixel past what changed, where
   it reached up to ten.
@@ -21,3 +21,5 @@
 - **`flui-engine`**: a backdrop filter of two transforms that move everything out of view, before a
   colour step that colours transparency, draws that colour, as the same chain does on a layer. A
   layer whose blur is too narrow to show is drawn as it is and no longer left out of its frame.
+- **`flui-layer`**: the damage of a blur under a scale of one axis over a rotation covers all the
+  renderer draws of it; it stopped short by up to a third of the blur's reach.

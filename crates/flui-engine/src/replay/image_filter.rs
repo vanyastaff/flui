@@ -13,6 +13,7 @@ use crate::{
     error::Result,
     graph::PassTarget,
     record::batches::SegmentPool,
+    record::blur_plan::MAX_PASSES,
     record::command_ir::PendingOpacityLayer,
     record::command_ir::{ChainStep, FilterOp, ImageFilterPass, LayerFilterChain},
     resources::GpuResources,
@@ -159,7 +160,7 @@ impl GpuReplay {
     ) -> Option<PassTarget> {
         let mut acc = input;
         for (idx, (pass, step)) in op.passes.iter().zip(steps).enumerate() {
-            let targets: smallvec::SmallVec<[PassTarget; 10]> = {
+            let targets: smallvec::SmallVec<[PassTarget; MAX_PASSES]> = {
                 let (_, steps) = ctx.replay_resources.frame_graph().filter(op.stage);
                 steps
                     .pass(idx)

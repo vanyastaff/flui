@@ -18,6 +18,10 @@ use crate::record::command_ir::{BlurTerminal, ChainStep, FilterFrame};
 /// The levels of an axis: the device's pixels and one a halving.
 const LEVELS: usize = BlurAxis::MAX_HALVINGS as usize + 1;
 
+/// The most passes a blur takes: a halving and a doubling a level, and the
+/// Gaussian along each axis.
+pub(crate) const MAX_PASSES: usize = 2 * BlurAxis::MAX_HALVINGS as usize + 2;
+
 /// The bilinear fetches a halving makes.
 const HALVE_FETCHES: usize = 4;
 
@@ -62,12 +66,16 @@ impl Span {
     }
 
     /// The texels of the level above that a bilinear read at the centre of
-    /// each of these weighs.
+    /// each of these weighs. An even number of them that begins on an odd one
+    /// needs a texel fewer than one that begins on an even one, and gets that
+    /// texel too: a panel that slides over its content draws into textures of
+    /// one size.
     fn doubled_from(self) -> Self {
+        let start = (self.start - 1).div_euclid(2);
         Self {
             level: self.level + 1,
-            start: (self.start - 1).div_euclid(2),
-            end: self.end.div_euclid(2) + 1,
+            start,
+            end: start + (self.end - self.start).div_euclid(2) + 2,
         }
     }
 
@@ -81,13 +89,21 @@ impl Span {
     }
 
     /// The part of these texels in `held`, or the texel of `held` nearest to
-    /// them where they share none.
+    /// them where they share none. The part is as long as the shorter of the
+    /// two, a texel or so more than they share: their lengths stay while a
+    /// panel slides, what they share does not.
     fn cut_to(self, held: Self) -> Self {
         let start = self.start.clamp(held.start, held.end - 1);
+        let shares_any = self.start < held.end && self.end > held.start;
+        let length = if shares_any {
+            (self.end - self.start).min(held.end - held.start)
+        } else {
+            1
+        };
         Self {
             level: self.level,
             start,
-            end: self.end.clamp(start + 1, held.end),
+            end: start + length,
         }
     }
 
@@ -203,7 +219,7 @@ pub(crate) struct BlurPlan {
     axes: [BlurAxis; 2],
     tile_mode: TileMode,
     content: [f32; 4],
-    passes: SmallVec<[BlurPass; 10]>,
+    passes: SmallVec<[BlurPass; MAX_PASSES]>,
 }
 
 /// What the passes of a blur write along one axis, by level.
@@ -230,15 +246,18 @@ impl AxisSpans {
         }
         // The first texel on each side of the content past which all are
         // alike. A level's texel is one of them once the four it weighs are.
+        // An even number that begins on an even texel needs one texel fewer
+        // past its end than another, and gets it too.
         let mut held = [output; LEVELS];
         if let Some(content) = content {
             held[0] = content.around(1);
             for level in 1..=last {
                 let below = held[level - 1];
+                let start = (below.start - 2).div_euclid(2);
                 held[level] = Span {
                     level: below.level + 1,
-                    start: (below.start - 2).div_euclid(2),
-                    end: (below.end + 1).div_euclid(2) + 1,
+                    start,
+                    end: start + (below.end - below.start).div_euclid(2) + 3,
                 };
             }
         }
@@ -306,7 +325,7 @@ impl BlurPlan {
             )
         });
 
-        let mut passes: SmallVec<[BlurPass; 10]> = SmallVec::new();
+        let mut passes: SmallVec<[BlurPass; MAX_PASSES]> = SmallVec::new();
         let mut read = source;
         let mut push = |step, across, down| {
             let target = Texels([across, down]);
@@ -535,18 +554,38 @@ mod tests {
         assert!(plan.result().is_reduced());
     }
 
-    /// What a blur reads of an input tiled without end lies within its
-    /// sigma's reach of what it writes, for every place of the output on the
-    /// levels' texels, and for some place it needs all of that reach: the
-    /// planners, the paint walk and the damage take the reach for it.
+    /// What a blur weighs of its input lies within its sigma's reach of what
+    /// it writes, for every place of the output on the levels' texels, and
+    /// for some place it needs all of that reach: the planners, the paint
+    /// walk and the damage take the reach for it. The passes hold every texel
+    /// it weighs.
     #[test]
-    fn a_blur_reads_its_reach_and_no_more() {
+    fn a_blur_weighs_its_reach_and_no_more() {
         for sigma in [0.5_f32, 2.0, 3.3, 5.0, 8.0, 13.0, 25.0, 60.0, 100.0] {
-            let reach = BlurAxis::of(f64::from(sigma)).reach() as i64;
+            let axis = BlurAxis::of(f64::from(sigma));
+            let reach = axis.reach() as i64;
             let mut least = i64::MAX;
             for place in 0..64_i64 {
                 for length in [1, 7, 64] {
                     let output = frame(place, 0, (length, 16));
+                    let end = place + i64::from(length);
+                    // The texels weighed at each level, first and last.
+                    let mut weighed = (place, end - 1);
+                    for _ in 0..axis.halvings() {
+                        weighed = ((weighed.0 - 1).div_euclid(2), (weighed.1 + 1).div_euclid(2));
+                    }
+                    let radius = i64::from(axis.radius());
+                    weighed = (weighed.0 - radius, weighed.1 + radius);
+                    for _ in 0..axis.halvings() {
+                        weighed = (2 * weighed.0 - 1, 2 * weighed.1 + 2);
+                    }
+                    let (before, after) = (place - weighed.0, weighed.1 + 1 - end);
+                    assert!(
+                        before <= reach && after <= reach,
+                        "sigma {sigma}: {length} px at {place} weigh {before} and {after} px around, past {reach}"
+                    );
+                    least = least.min(reach - before.max(after));
+
                     let plan = BlurPlan::new(
                         [sigma, 0.0],
                         TileMode::Repeat,
@@ -556,23 +595,58 @@ mod tests {
                     let first = plan.passes()[0];
                     let read = match first.step {
                         BlurStep::Halve => first.target.0[0].halved_from(),
-                        _ => first.target.0[0].around(plan.axes()[0].radius()),
+                        _ => first.target.0[0].around(axis.radius()),
                     };
-                    let (before, after) =
-                        (place - read.start, read.end - place - i64::from(length));
                     assert!(
-                        before <= reach && after <= reach,
-                        "sigma {sigma}: {length} px at {place} read {before} and {after} px around, past {reach}"
+                        read.start <= weighed.0 && read.end > weighed.1,
+                        "sigma {sigma}: {length} px at {place} weigh {weighed:?}, the passes read {read:?}"
                     );
-                    least = least.min(reach - before.max(after));
                 }
             }
             assert_eq!(least, 0, "sigma {sigma}: no output needs the whole reach");
         }
     }
 
+    /// A panel that slides over its content draws into textures of the same
+    /// sizes wherever it lies, as the pool that keeps them between frames
+    /// matches a size exactly.
+    #[test]
+    fn a_sliding_panels_passes_keep_their_sizes() {
+        for tile_mode in TILE_MODES {
+            for sigma in [2.0_f32, 5.0, 10.0, 30.0, 60.0] {
+                let reach = BlurAxis::of(f64::from(sigma)).reach() as i64;
+                for dim in [(300, 57), (301, 80)] {
+                    let at = |place: i64| {
+                        let output = frame(1000 + place, 500 + place, dim);
+                        let copy = FilterFrame {
+                            origin: AttachmentOrigin::new(
+                                output.origin.x - reach,
+                                output.origin.y - reach,
+                            ),
+                            dim: (dim.0 + 2 * reach as u32, dim.1 + 2 * reach as u32),
+                        };
+                        sizes(&BlurPlan::new(
+                            [sigma; 2],
+                            tile_mode,
+                            &step(copy, output, BlurTerminal::Reduced),
+                            LIMIT,
+                        ))
+                    };
+                    let first = at(0);
+                    for place in 1..64 {
+                        assert_eq!(
+                            at(place),
+                            first,
+                            "{tile_mode:?} sigma {sigma}, {dim:?} moved by {place}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Past a `Decal` or `Clamp` content's edge every texel is alike, so a
-    /// pass stops one texel past the last that is not, and a texel's clamped
+    /// pass stops a texel or two past the last that is not, and a texel's clamped
     /// neighbour stands for the rest: a blur that shows far past its content
     /// costs what lies around the content, not what lies around the output.
     #[test]
@@ -590,26 +664,36 @@ mod tests {
                 LIMIT,
             );
             // The texels that weigh a pixel of 1000..1040 and one more a side:
-            // 498..=521 of two pixels each, then 248..=261 of four, and on.
+            // 498..=521 of two pixels each, 248..=261 of four and one more,
+            // which content that begins two pixels later needs, and on.
             let halved: Vec<(u32, u32)> = sizes(&plan)
                 .into_iter()
                 .filter_map(|(step, size)| (step == BlurStep::Halve).then_some(size))
                 .collect();
             assert_eq!(
                 halved,
-                [(24, 24), (14, 14), (9, 9), (7, 7)],
+                [(24, 24), (15, 15), (10, 10), (8, 8)],
                 "{tile_mode:?}"
             );
         }
-        // A pass that reads nothing but the empty side keeps one texel of it.
         let span = |start, end| Span {
             level: 0,
             start,
             end,
         };
+        // A pass that reads nothing but the empty side keeps one texel of it.
         assert_eq!(span(50, 60).cut_to(span(0, 10)), span(9, 10));
         assert_eq!(span(-9, -5).cut_to(span(0, 10)), span(0, 1));
-        assert_eq!(span(-9, 5).cut_to(span(0, 10)), span(0, 5));
+        // A longer pass is as long as what it is cut to, a shorter one keeps
+        // its length, wherever either lies.
+        for slid in [-2, -1, 0] {
+            assert_eq!(span(slid, slid + 12).cut_to(span(0, 10)), span(0, 10));
+            assert_eq!(span(slid, slid + 8).cut_to(span(0, 10)), span(0, 8));
+            assert_eq!(
+                span(4 + slid, 12 + slid).cut_to(span(0, 10)),
+                span(4 + slid, 12 + slid)
+            );
+        }
         // A span past the device's limit keeps its middle.
         assert_eq!(span(-3, 12).at_most(10), span(-1, 9));
         assert_eq!(span(-3, 12).at_most(15), span(-3, 12));
@@ -727,6 +811,24 @@ mod tests {
                 }
             }
         }
+
+        // A turn between two scales whose covariance stays on the axes: what
+        // the outer scale stretches, no column of the map holds whole.
+        let ctm =
+            Matrix4::scaling(3.0, 1.0, 1.0) * Matrix4::rotation_z(std::f64::consts::FRAC_PI_4);
+        let layer = Layer::from(BackdropFilterLayer::new(
+            ImageFilter::blur(8.0),
+            BlendMode::SrcOver,
+            bounds,
+        ));
+        let Closure::Bounded { reads, writes } = read_closure(&layer, &ctm, Rect::ZERO) else {
+            panic!("a backdrop blur under a stretched turn has a bounded closure");
+        };
+        let reach = BlurAxis::of(3.0 * 8.0).reach();
+        assert!(
+            reads.contains_rect(&writes.expand(reach)),
+            "a stretched turn: reads {reads:?} miss {reach} around {writes:?}"
+        );
 
         for tile_mode in [TileMode::Clamp, TileMode::Repeat, TileMode::Mirror] {
             let layer = Layer::from(ImageFilterLayer::new(ImageFilter::blur_with_tile_mode(

@@ -100,11 +100,15 @@ reads. `Span` holds them by level and place, counted from the root's origin:
   viewport that cuts a layer elsewhere, read the same texels and draw the same pixels.
 - **The first pass alone addresses the tile mode.** It writes what the mode extends the content to, as far as the
   later passes read, and they read their source as it is.
-- **Past a `Decal` or `Clamp` content every texel is alike**, so a pass stops one texel past the last that differs,
-  and the clamped edge stands for the rest. The passes of a wide blur over a small shape stay near the shape's size.
+- **Past a `Decal` or `Clamp` content every texel is alike**, so a pass stops a texel or two past the last that
+  differs, and the clamped edge stands for the rest. The passes of a wide blur over a small shape stay near the
+  shape's size.
+- **A pass is as many texels long wherever its output lies.** Which texels it needs depends on where the output falls
+  between them, by one more or less at each level; it writes the larger number. A panel that slides draws into
+  textures of the sizes the frame before used, which the pool gives back (`texture_pool::MAX_IDLE`).
 
 A backdrop's blur writes a frame of its own like any other step that moves pixels, cut to what the steps after it
-show (`record::backdrop_plan`).
+show, up to the next blur, and to the device's texture limit around the output (`record::backdrop_plan`).
 
 ### 4. The reach is the passes' own
 
@@ -126,8 +130,9 @@ times its sigma.
 
 - Good, because a blur costs 5.5 or 7.5 fetches a pixel at sigma 3.3 to 6.6, 3.4 or 3.9 to 13.2 and under 3 past it,
   where it cost 22 to 66 and then 12.
-- Good, because the largest error of a step is under half a code for every sigma past 2, and moving a step across the
-  reduced grid changes a pixel by under 0.8 of a code.
+- Good, because the largest error of a step is under 0.6 of a code for every sigma past 2, and moving a step across the
+  reduced grid changes a pixel by under 0.9 of a code. Below it the kernel has too few texels for a Gaussian's shape and
+  is 1.1 to 2 codes off, as it was.
 - Good, because one rule holds the picture, the damage and the paint walk's reach: `ImageFilter`'s
   `desired_kawase_levels`, `kawase_tap_offset`, `blur_kernel_sigma`, `blur_kernel_radius`, `blur_downsample_levels`,
   `blur_reduced_sigma` and `blur_renderer_reach`, and `MAX_BLUR_RADIUS`, are gone.
@@ -136,6 +141,9 @@ times its sigma.
   where it ran 6 to 10. The passes past the first are a quarter of the frame and less. A tile-based GPU pays for each
   pass it loads and stores; no phone has been timed.
 - Bad, because each pass rounds to the format of its target: in an 8-bit target a blur of sigma 100 rounds 12 times.
+- Bad, because the passes of one blur share few textures: each level has a size of its own, and the halving to it is
+  read while the doubling from it is written. Seven panels of sigma 20 to 60 hold more than sixty. While a sigma
+  animates the sizes change with it, and the textures of the frame before wait for their eviction.
 - Neutral, because a sigma up to 3.24 draws at full size as before, with fewer instructions.
 - Neutral, because a path's shadow keeps its own rule for the size of its texel (`ShadowTile::plan`): its mask is
   drawn at the reduced size and never halved.
@@ -144,15 +152,19 @@ times its sigma.
 
 - `flui-painting`: `tests/blur_kernel.rs` holds §1's bounds over every sigma, that the variances of the levels and the
   Gaussian sum to `sigma²`, and that the reach grows with sigma within `5 · sigma + 1`.
-- `flui-engine`, `record::blur_plan`: `a_blur_reads_its_reach_and_no_more` over every place on the levels' texels,
+- `flui-engine`, `record::blur_plan`: `a_blur_weighs_its_reach_and_no_more` over every place on the levels' texels,
   `a_blur_costs_what_it_shows` (at most eight fetches a pixel past sigma 3.24 and `2 · l + 2` passes, a strip under a
   sixth of its frame), `a_pass_stops_at_the_first_texel_of_nothing_new`,
-  `a_reduced_result_is_read_where_a_doubling_would_read_it` and `a_blurs_reach_stays_inside_its_read_closure`.
+  `a_sliding_panels_passes_keep_their_sizes`, `a_reduced_result_is_read_where_a_doubling_would_read_it` and
+  `a_blurs_reach_stays_inside_its_read_closure`; `record::backdrop_plan`:
+  `a_blur_before_a_wide_one_stays_within_the_devices_textures`.
 - `flui-engine`, `tests::blur_filter`, against a plain `f64` convolution and within 2.5 codes: each tile mode at each
   edge, on a layer and on a backdrop of even and odd size (`a_layers_blur_extends_its_content_at_its_edges`,
   `a_backdrops_blur_extends_the_attachment_at_its_edges`), a rect under two unequal sigmas, a period longer than the
   viewport, and a step at sigma 100 on 10; `an_animated_sigma_draws_one_width_across_each_halving` and
   `a_panel_sliding_over_still_content_draws_the_same_pixels`.
+- `flui-engine`, `sliding_panels_draw_into_the_textures_of_the_frame_before`: no texture is created while blurred
+  panels slide.
 - GPU time on Direct3D 12 on an integrated and a discrete GPU, before and after: "More information".
 
 ## Pros and cons of the options
@@ -169,7 +181,7 @@ times its sigma.
   and repeated they converge to smooth kernels: the error falls with depth where one enlargement's grows.
 - Good, because the scheme ships: Vello decimates each axis while its variance is over 4 texels²
   (`linebender/vello@b14c41d4efb5 vello_common/src/filter/gaussian_blur.rs:183-219`). Its least sigma is 0.79, at
-  which a step moves by up to 2 codes across the grid; 1.5 keeps that under 0.8.
+  which a step moves by up to 2 codes across the grid; 1.5 keeps that under 0.9.
 - Bad, because of the passes above.
 
 ### 3. Halve and enlarge once

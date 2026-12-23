@@ -87,8 +87,8 @@ fn read_extended(at: vec2<f32>) -> vec4<f32> {
         let near = floor(at - 0.5) + 0.5;
         let far = near + 1.0;
         let share = at - near;
-        let near_weight = select(vec2<f32>(0.0), 1.0 - share, near >= u.content.xy & near <= u.content.zw);
-        let far_weight = select(vec2<f32>(0.0), share, far >= u.content.xy & far <= u.content.zw);
+        let near_weight = select(vec2<f32>(0.0), 1.0 - share, (near >= u.content.xy) & (near <= u.content.zw));
+        let far_weight = select(vec2<f32>(0.0), share, (far >= u.content.xy) & (far <= u.content.zw));
         let weight = near_weight + far_weight;
         return read(near + far_weight / max(weight, vec2<f32>(1e-6))) * (weight.x * weight.y);
     }

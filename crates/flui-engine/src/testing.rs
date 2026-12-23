@@ -69,11 +69,11 @@ pub fn measure_warm_render_graph<R>(
     use crate::pixel_space::AttachmentOrigin;
     use crate::record::command_ir::{ChainStep, ImageFilterPass, MorphOp};
     use crate::replay::path_shadow::ShadowTile;
-    use crate::resources::texture_pool::TexturePool;
+    use crate::resources::texture_pool::{MAX_IDLE, TexturePool};
     use flui_foundation::geometry::Rect;
 
     let mut frame = FrameGraph::default();
-    let mut pool = TexturePool::with_capacity(Arc::clone(device), 8);
+    let mut pool = TexturePool::with_capacity(Arc::clone(device), MAX_IDLE);
     let passes = [
         ImageFilterPass::Blur {
             sigma_x: 4.0,
@@ -148,11 +148,11 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         ChainStep, GammaDirection, ImageFilterPass, LayerFilter, MorphOp,
     };
     use crate::replay::path_shadow::ShadowTile;
-    use crate::resources::texture_pool::TexturePool;
+    use crate::resources::texture_pool::{MAX_IDLE, TexturePool};
     use flui_foundation::geometry::Rect;
 
     let mut frame = FrameGraph::default();
-    let mut frame_pool = TexturePool::with_capacity(Arc::clone(device), 16);
+    let mut frame_pool = TexturePool::with_capacity(Arc::clone(device), MAX_IDLE);
     let passes = [
         ImageFilterPass::Blur {
             sigma_x: 2.0,

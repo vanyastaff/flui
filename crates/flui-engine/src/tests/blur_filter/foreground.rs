@@ -1021,40 +1021,49 @@ fn a_blur_too_small_to_show_leaves_its_content_as_it_is() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let case = |filter| Case {
-        name: "extreme sigma",
-        rect: Rect::from_xywh(8.0, 8.0, 8.0, 8.0),
-        filter,
-        scale: (1.0, 1.0),
-        scope: Scope::Plain,
-        primitive: Primitive::Rect,
-        visible: true,
-    };
-    let draw = |filter, filtered| {
+    let draw = |rect, filter, filtered| {
+        let case = Case {
+            name: "extreme sigma",
+            rect,
+            filter,
+            scale: (1.0, 1.0),
+            scope: Scope::Plain,
+            primitive: Primitive::Rect,
+            visible: true,
+        };
         renderer
-            .render_scene(&scene(case(filter), 0.0, filtered), (32, 32))
+            .render_scene(&scene(case, 0.0, filtered), (32, 32))
             .expect("the frame presents")
     };
-    let unfiltered = draw(Filter::Blur(0.0, 0.0), false);
+    let small = Rect::from_xywh(8.0, 8.0, 8.0, 8.0);
+    let unfiltered = draw(small, Filter::Blur(0.0, 0.0), false);
     for (name, filter) in [
         ("1e-30", Filter::PublicSigma(1e-30)),
         ("1e-3", Filter::PublicSigma(1e-3)),
         ("the least f32", Filter::Blur(f32::MIN_POSITIVE, 0.0)),
     ] {
-        let drawn = draw(filter, true);
+        let drawn = draw(small, filter, true);
         let changed = drawn.iter().zip(&unfiltered).position(|(a, b)| a != b);
         assert_eq!(
             changed, None,
             "a sigma of {name} changed the content at this byte"
         );
     }
-    // Spread over more than a thousand pixels, an eight-pixel square leaves
-    // no trace on the white ground.
-    assert!(
-        draw(Filter::Blur(f32::MAX, 0.0), true)
-            .iter()
-            .all(|&channel| channel >= 253),
-        "the largest sigma spreads its content"
+    // Content that ends at the frame's middle, ten thousand pixels away on
+    // its other side: spread over thousands it covers half of every pixel
+    // near its end, where a frame without it is the white ground.
+    let long = Rect::from_xywh(16.0 - 10_000.0, 0.0, 10_000.0, 32.0);
+    let within = draw(long, Filter::Blur(0.0, 0.0), false);
+    let spread = draw(long, Filter::Blur(f32::MAX, 0.0), true);
+    let miss = (0..32 * 32 * 4).find(|&at| {
+        let row = at / (32 * 4) * (32 * 4);
+        let inside = f64::from(within[row + at % 4]);
+        let half = f64::midpoint(inside, f64::from(within[row + 31 * 4 + at % 4]));
+        (f64::from(spread[at]) - half).abs() > 3.0
+    });
+    assert_eq!(
+        miss, None,
+        "the largest sigma draws half of its content here"
     );
 }
 

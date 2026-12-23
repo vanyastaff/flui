@@ -607,19 +607,22 @@ fn transform_renderer_growth(filter: &ImageFilter, transform: &Matrix4, tiled: T
             {
                 return f64::INFINITY;
             }
-            let sx = *sigma_x * col_x;
-            let sy = *sigma_y * col_y;
-            if !sx.is_finite() || !sy.is_finite() {
+            // Each device axis takes both sigmas through its row of the map:
+            // a scale along one axis over a turn widens the blur by its
+            // whole, where a column of the map holds half of it.
+            let across = (m[0] * sigma_x).hypot(m[4] * sigma_y);
+            let down = (m[1] * sigma_x).hypot(m[5] * sigma_y);
+            if !across.is_finite() || !down.is_finite() {
                 return f64::INFINITY;
             }
-            // A reach never falls as sigma grows, so the widest reading of
-            // the sigma holds the others. The engine maps it to the device by
-            // other arithmetic, whose last bits can land past a halving's
-            // threshold where these do not.
+            // A reach never falls as sigma grows, so the widest sigma holds
+            // the others. The engine maps it to the device by other
+            // arithmetic, whose last bits can land past a halving's threshold
+            // where these do not.
             const ROUNDING: f64 = 4.0 * f32::EPSILON as f64;
-            let widest = [*sigma_x, *sigma_y, sx, sy]
+            let widest = [sigma_x.abs(), sigma_y.abs(), across, down]
                 .into_iter()
-                .fold(0.0_f64, |widest, sigma| widest.max(sigma.abs()));
+                .fold(0.0_f64, f64::max);
             BlurAxis::of(widest * (1.0 + ROUNDING)).reach()
         }
         ImageFilter::Dilate { radius } | ImageFilter::Erode { radius } => {

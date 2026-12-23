@@ -654,7 +654,8 @@ fn texture_bytes(graph: &crate::graph::RenderGraph, texture: TextureHandle) -> u
 /// slots were bound for the whole frame, and the layer's content, the
 /// backdrop's copy and each of its blur targets were pool textures live
 /// together while the backdrop composited; on the frame graph the backdrop's
-/// textures alias the filter's.
+/// textures alias the filter's: the blurred rect is 33 px a side so that its
+/// copy, 9 px of reach wider on each, is the filter's frame of 51.
 #[test]
 fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
     let (mut alone, alone_items) = lowered(|painter| chained_rect(painter, 24.0));

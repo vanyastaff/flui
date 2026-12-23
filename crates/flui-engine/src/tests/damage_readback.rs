@@ -2430,7 +2430,7 @@ fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
         })
     };
     // Beside the blur, 8 to 12 px past its edge: inside the 33 px the
-    // renderer's kernel reaches, past the 9 px of a sigma scaled to a quarter.
+    // renderer's kernel reaches, past the 6 px of a sigma scaled to a quarter.
     let (before, after) = (
         build(Offset::new(78.0, 50.0)),
         build(Offset::new(78.0, 56.0)),
