@@ -15,6 +15,8 @@ mod chrome_lane;
 mod connection;
 mod coordinates;
 mod device;
+#[cfg(any(unix, windows))]
+mod events;
 mod failure_matrix;
 mod fixtures;
 #[path = "../examples/scenario_app/form.rs"]

@@ -642,7 +642,7 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   for the first (ADR-0421 §5). On Unix a client takes the file only where its own
   user or the superuser owns it (`agent::read_own`), since whoever wrote it names
   the endpoint a client tells its token to, and tells the token only to an endpoint
-  its own user serves (`flui_driver::connect_local`, by the peer the kernel names):
+  its own user serves (`flui-driver`'s `connect_local`, by the peer the kernel names):
   a killed run leaves a file whose directory under `/tmp` another user can make
   again. A forwarded port names no peer, so the file of a run that has ended is
   refused for one. On Windows neither is asked
@@ -744,25 +744,26 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   protocol's own JSON, checked by the row's parameter type before a connection is
   opened; a locator, a point and a rectangle have a short form (`drive::notation`),
   every other value is JSON in place or from a file no longer than a call may be. The connection is
-  `flui_driver::Driver`'s, not `agent::client`'s: `Driver::observe` for a row an
+  `flui_driver::Driver`'s: `Driver::observe` for a row an
   observer may call, `Driver::attach` for the rest. A call that would only set,
   make or release a hold is refused before it is sent, since the hold ends with
   the connection (ADR-0421 §7). `drive::answer` reads each answer as its method's
   output type and says whether the check it answers passed; one it cannot read
   passes nothing. Elements are printed as the driver writes them (`Row::text`), with no budget.
   A row whose output is a `Screenshot` takes `-o`, the file its pixels go to as a PNG, and no other
-  row does; `agent::client`, which asks for no image, passes
-  over payloads, and the browser relay writes the page's base64 as the frame it spells.
+  row does; the browser relay writes the page's base64 as the frame it spells.
 - **Record.** `flui record` (`agent::record`) connects in the `observer` role
   (ADR-0288 §8), so it records beside the driver `flui mcp` is, and asks
   `recording.start` for the input layer (§11). The answer's header and every row
   of the `recording.row` events then go to the file as the input recording's JSON
   Lines, each line flushed as it is written, so a recording cut off keeps
-  what arrived. The connection hands events to whoever waits on it
-  (`Connection::next_event`, `request_seeing`); a request alone passes them
-  over. Ctrl-C (the flag `flui run` listens with) or the app's own `end` row
-  ends the loop, and `recording.stop` then answers what the recording came to,
-  the rows admitted before the stop and the `end` row arriving ahead of the
+  what arrived. The rows are written by the connection's sink
+  (`Driver::observe_events`, ADR-0421 §8) on the thread that reads them, so a
+  slow disk slows the reading and none waits where it could be dropped; one the
+  sink hears before the command has read the header waits for it. Ctrl-C (the
+  flag `flui run` listens with) or the app's own `end` row ends the wait, and
+  `recording.stop` then answers what the recording came to, the rows admitted
+  before the stop and the `end` row being written before the command has the
   answer. A recording whose `end` row never came fails the command. With
   `--native <dir>` it asks for the native layer too, and each stream's
   `recording.native_line` lines go to `flui_driver::trace::native::NativeFiles` (the writer a

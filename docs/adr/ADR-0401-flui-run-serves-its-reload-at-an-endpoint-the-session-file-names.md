@@ -157,7 +157,7 @@ timed out or whose connection broke is not sent again (ADR-0421 §4). The tool `
   `the_loop_holds_a_bounded_number_of_reloads` (§2);
   `a_reload_is_asked_of_the_run_that_builds_the_app`,
   `a_reload_goes_to_the_run_the_session_file_names` and
-  `a_request_after_the_app_closed_the_connection_is_unsent` (§4);
+  `a_call_after_the_end_was_not_sent` (§4);
   `the_cause_of_a_fallback_restart_reaches_the_report` (§1, `fallback`).
 - `an_agent_reloads_the_app_through_the_run_that_started_it`, end to end: `flui run --agent`
   names the endpoint in the file and in `run.agent.ready`; an `app_reload` of the build the app

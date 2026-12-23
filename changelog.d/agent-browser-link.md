@@ -1,6 +1,6 @@
 ### Added
 
-- **`flui-driver`**: `page_launch::PageOrigin` and `page_launch::preload`, how a web app's page is handed its launch, for the Chrome lane and `flui run --agent` alike, in place of `lane::chrome::preload`. `connect_local` connects to a local endpoint of the caller's own user.
+- **`flui-driver`**: `page_launch::PageOrigin` and `page_launch::preload`, how a web app's page is handed its launch, for the Chrome lane and `flui run --agent` alike, in place of `lane::chrome::preload`.
 
 ### Security
 

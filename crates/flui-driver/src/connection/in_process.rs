@@ -224,8 +224,8 @@ impl Transport for InProcess {
         }
     }
 
-    fn is_open(&mut self) -> bool {
-        self.ended.is_none()
+    fn ended(&mut self) -> Option<String> {
+        self.ended.clone()
     }
 
     fn take_events(&mut self) -> (Vec<Event>, u64) {

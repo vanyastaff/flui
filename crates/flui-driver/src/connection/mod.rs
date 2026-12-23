@@ -75,9 +75,9 @@ pub(crate) trait Transport: Send {
     /// because nobody took them.
     fn take_events(&mut self) -> (Vec<Event>, u64);
 
-    /// Whether the conversation still goes on, as far as is known without sending: a call on one
-    /// that ended fails before anything is sent.
-    fn is_open(&mut self) -> bool;
+    /// Why the conversation ended, once it did, as far as is known without sending: every call
+    /// after it fails with this before anything is sent.
+    fn ended(&mut self) -> Option<String>;
 
     /// How long the connection has been open on the clock its budgets are counted in: the wall
     /// clock over a socket, the app's virtual clock on the headless target.
@@ -246,7 +246,7 @@ pub(crate) fn unanswered(call: &Call) -> Error {
 
 /// What a call fails with when the conversation broke, for `why`, after it was sent and before its
 /// answer came (ADR-0421 §4): the app may have run one that does not [repeat](Method::repeats).
-pub(crate) fn broken_off(call: &Call, why: impl Into<String>) -> Error {
+pub(crate) fn broken_off(call: &Call, why: impl std::fmt::Display) -> Error {
     Error::Gone {
         kind: Some(HandleKind::Process),
         handle: None,
@@ -255,7 +255,15 @@ pub(crate) fn broken_off(call: &Call, why: impl Into<String>) -> Error {
             Effect::new(EffectKind::MayHaveRun)
                 .detail("the conversation broke before the answer came")
         }),
-        message: why.into(),
+        message: format!(
+            "{why} before it answered `{}`{}",
+            call.method,
+            if call.repeats {
+                ""
+            } else {
+                ", which may have run"
+            },
+        ),
         retry: ErrorCode::Gone.default_retry(),
     }
 }
@@ -294,6 +302,9 @@ pub(crate) fn parsed_call_repeats(method: &str, params: &Value) -> Option<bool> 
     }
     flui_protocol::for_each_method!(rows)
 }
+
+/// Who takes a connection's events as they come, on the thread that reads them.
+pub(crate) type EventSink = Box<dyn FnMut(Event) + Send>;
 
 /// Events waiting for the caller, the oldest dropped past [`EVENT_ROOM`].
 #[derive(Debug, Default)]
