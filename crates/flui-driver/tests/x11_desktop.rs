@@ -390,7 +390,7 @@ fn the_conformance_scenario_runs_through_the_os_lane() {
 #[test]
 fn the_device_check_scenarios_run_through_the_os_lane() {
     type ScenarioFn = fn(&mut Driver, &mut Report) -> flui_driver::Result<()>;
-    let rows: [(&str, &str, ScenarioFn, &[OsDevice], Verdict); 4] = [
+    let rows: [(&str, &str, ScenarioFn, &[OsDevice], Verdict); 5] = [
         (
             "x11-gallery",
             "controls",
@@ -422,6 +422,13 @@ fn the_device_check_scenarios_run_through_the_os_lane() {
             "notes",
             scenarios::notes,
             &[OsDevice::Keyboard, OsDevice::Mouse],
+            Verdict::Pass,
+        ),
+        (
+            "x11-keyboard",
+            "keys",
+            scenarios::keyboard,
+            &[OsDevice::Keyboard],
             Verdict::Pass,
         ),
     ];

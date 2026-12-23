@@ -6,6 +6,8 @@
 //! - [`Controls`], the gallery: a button and its count, a switch, a text field and a pad that
 //!   takes any pointer;
 //! - [`Notes`]: a note field and its length, for keys, chords, text and composition;
+//! - [`Keys`]: a button, a list of rows and a button after it, for the tour made with the keys
+//!   alone;
 //! - [`Roles`]: one node of each role of the Windows lane's role table, for the projection;
 //! - [`Insets`]: a marker inside a `SafeArea` and one outside it, and the safe-area padding the
 //!   app reads, for the safe-area scenario.
@@ -16,8 +18,8 @@ use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, ViewState};
 use flui_widgets::prelude::HitTestBehavior;
 use flui_widgets::{
-    Column, Listener, RawButton, RawTextField, SafeArea, Semantics, SizedBox, Stack, Text,
-    TextEditingController,
+    Column, ListView, Listener, RawButton, RawTextField, SafeArea, Semantics, SizedBox, Stack,
+    Text, TextEditingController,
 };
 
 use flui_driver::lane::windows::roles::ROLES;
@@ -118,6 +120,64 @@ impl ViewState<Notes> for NotesState {
             Semantics::new()
                 .identifier("length")
                 .label(format!("Length: {}", length.get(ctx))),
+        ))
+    }
+}
+
+/// How many rows the list of [`Keys`] has: more than the window shows, so the last is built
+/// only once the keys reach it.
+pub const KEY_ROWS: usize = 40;
+
+/// A button, a list of rows that is one stop of the Tab order, and a button after it; `chosen`
+/// says how many times a row was activated, and which was last.
+#[derive(Clone, StatefulView)]
+pub struct Keys;
+
+pub struct KeysState {
+    chosen: Signal<(u32, usize)>,
+}
+
+impl StatefulView for Keys {
+    type State = KeysState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        KeysState {
+            chosen: ctx.signal((0, 0)),
+        }
+    }
+}
+
+impl ViewState<Keys> for KeysState {
+    fn build(&self, _view: &Keys, ctx: &dyn BuildContext) -> impl IntoView {
+        let chosen = self.chosen;
+        let (times, last) = chosen.get(ctx);
+        Column::new((
+            RawButton::new(Text::new("Before"))
+                .identifier("before")
+                .on_pressed(|_| {})
+                .boxed(),
+            Semantics::new()
+                .identifier("chosen")
+                .label(format!("Row {last} chosen, {times} in all"))
+                .boxed(),
+            SizedBox::height(320.0)
+                .child(
+                    ListView::builder(KEY_ROWS, 40.0, move |index| {
+                        let row = RawButton::new(Text::new(format!("Row {index}")))
+                            .identifier(format!("row-{index}"))
+                            .on_pressed(move |ctx| {
+                                chosen.update(ctx, |chosen| *chosen = (chosen.0 + 1, index))
+                            });
+                        (index < KEY_ROWS).then(|| row.boxed())
+                    })
+                    .focusable(true)
+                    .semantics_label("Rows"),
+                )
+                .boxed(),
+            RawButton::new(Text::new("After"))
+                .identifier("after")
+                .on_pressed(|_| {})
+                .boxed(),
         ))
     }
 }
