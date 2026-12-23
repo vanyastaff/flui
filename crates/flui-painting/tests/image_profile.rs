@@ -68,7 +68,7 @@ fn png16_tagged(
     png
 }
 
-fn display_p3_profile() -> Vec<u8> {
+pub(crate) fn display_p3_profile() -> Vec<u8> {
     moxcms::ColorProfile::new_display_p3()
         .encode()
         .expect("moxcms encodes its Display P3 profile")

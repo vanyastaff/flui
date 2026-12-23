@@ -13,6 +13,7 @@ use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::bytestream::ZCursor;
 
 use super::image::Image;
+use super::image_orientation::Turn;
 use super::image_range::{GainMap, GainMapChannels, GainMapMetadata, GainMapPixels, ImageRange};
 
 /// The MP Entry tag of a Multi-Picture Format index (CIPA DC-007, §5.2.3.3).
@@ -41,23 +42,31 @@ pub(super) struct DecodedMap {
     pub(super) data: Vec<u8>,
 }
 
-/// `base`, decoded from the JPEG `jpeg` whose own size is `source_size`, with the
-/// gain map the file carries, or `base` unchanged where it carries none or the map
-/// is refused. `limit` bounds the base's and the map's decoded bytes together.
-pub(super) fn attach(base: Image, jpeg: &[u8], source_size: (u32, u32), limit: u64) -> Image {
-    attach_with(base, jpeg, source_size, limit, decode_map)
+/// `base`, decoded from the JPEG `jpeg` whose pixels are stored at `stored` and turned
+/// by `turn` to be shown, with the gain map the file carries, turned as its base is, or
+/// `base` unchanged where it carries none or the map is refused. `limit` bounds the
+/// base's and the map's decoded bytes together.
+pub(super) fn attach(
+    base: Image,
+    jpeg: &[u8],
+    stored: (u32, u32),
+    turn: Turn,
+    limit: u64,
+) -> Image {
+    attach_with(base, jpeg, stored, turn, limit, decode_map)
 }
 
 /// [`attach`] with the map decoded by `decode`, which a panic may leave.
 pub(super) fn attach_with(
     base: Image,
     jpeg: &[u8],
-    source_size: (u32, u32),
+    stored: (u32, u32),
+    turn: Turn,
     limit: u64,
     decode: impl FnOnce(&[u8], u64) -> Result<DecodedMap, String>,
 ) -> Image {
     let found =
-        flui_foundation::panic::catch(|| find_gain_map(&base, jpeg, source_size, limit, decode));
+        flui_foundation::panic::catch(|| find_gain_map(&base, jpeg, stored, turn, limit, decode));
     let refusal = match found {
         Ok(Ok(Some(gain_map))) => {
             // Checked before the base moves, so the refusal keeps it and the success
@@ -84,7 +93,8 @@ pub(super) fn attach_with(
 fn find_gain_map(
     base: &Image,
     jpeg: &[u8],
-    source_size: (u32, u32),
+    stored: (u32, u32),
+    turn: Turn,
     limit: u64,
     decode: impl FnOnce(&[u8], u64) -> Result<DecodedMap, String>,
 ) -> Result<Option<GainMap>, String> {
@@ -140,10 +150,10 @@ fn find_gain_map(
     };
 
     let (map_width, map_height) = (u32::from(map_info.width), u32::from(map_info.height));
-    if map_width > source_size.0 || map_height > source_size.1 {
+    if map_width > stored.0 || map_height > stored.1 {
         return Err(format!(
             "a {map_width}x{map_height} gain map is larger than its {}x{} base",
-            source_size.0, source_size.1
+            stored.0, stored.1
         ));
     }
     // The map's decode buffer, a byte per component, beside the base's pixels.
@@ -164,7 +174,8 @@ fn find_gain_map(
     if (map.width, map.height) != (map_width, map_height) {
         return Err("the gain map decoded at another size than its header's".to_owned());
     }
-    let map = reduce_like_base(map, source_size, (base.width(), base.height()))?;
+    let kept = turn.size((base.width(), base.height()));
+    let map = turned(reduce_like_base(map, stored, kept)?, turn);
     let pixels = GainMapPixels::try_new(map.width, map.height, map.channels, map.data)
         .map_err(|error| error.to_string())?;
     GainMap::try_new(pixels, metadata)
@@ -503,6 +514,22 @@ fn reduce_like_base(
     })
 }
 
+/// `map` turned as its base is: a file stores both as the sensor read them.
+fn turned(map: DecodedMap, turn: Turn) -> DecodedMap {
+    let stored = (map.width, map.height);
+    let (width, height) = turn.size(stored);
+    let data = match map.channels {
+        GainMapChannels::One => turn.samples::<1, u8>(map.data, stored),
+        GainMapChannels::Three => turn.samples::<4, u8>(map.data, stored),
+    };
+    DecodedMap {
+        channels: map.channels,
+        width,
+        height,
+        data,
+    }
+}
+
 /// The gain map JPEG `bytes` decoded by `image` under an allocation limit of
 /// `limit`: one channel for a grey map, RGBA8 with an opaque alpha for a colour one.
 fn decode_map(bytes: &[u8], limit: u64) -> Result<DecodedMap, String> {
@@ -559,12 +586,17 @@ mod tests {
     )]
     fn a_refused_gain_map_keeps_its_base_when_its_decode_panics() {
         let (base, jpeg) = gain_mapped();
-        let kept = attach_with(base.clone(), &jpeg, (8, 8), u64::MAX, |_, _| {
-            panic!("a map decoder that fails")
-        });
+        let kept = attach_with(
+            base.clone(),
+            &jpeg,
+            (8, 8),
+            Turn::default(),
+            u64::MAX,
+            |_, _| panic!("a map decoder that fails"),
+        );
         assert_eq!(kept.range(), &ImageRange::Sdr);
         assert_eq!(kept, base, "the base itself comes back");
-        let mapped = attach(base, &jpeg, (8, 8), u64::MAX);
+        let mapped = attach(base, &jpeg, (8, 8), Turn::default(), u64::MAX);
         assert!(matches!(mapped.range(), ImageRange::GainMapped(_)));
     }
 
@@ -584,14 +616,28 @@ mod tests {
                 data: vec![200; 16],
             })
         };
-        let kept = attach_with(base.clone(), &jpeg, (8, 8), base_bytes + 63, decode);
+        let kept = attach_with(
+            base.clone(),
+            &jpeg,
+            (8, 8),
+            Turn::default(),
+            base_bytes + 63,
+            decode,
+        );
         assert_eq!(kept.range(), &ImageRange::Sdr);
         assert_eq!(
             decoded.get(),
             None,
             "the map's 64 bytes pass the limit before it decodes"
         );
-        let mapped = attach_with(base, &jpeg, (8, 8), base_bytes + 64, decode);
+        let mapped = attach_with(
+            base,
+            &jpeg,
+            (8, 8),
+            Turn::default(),
+            base_bytes + 64,
+            decode,
+        );
         assert!(matches!(mapped.range(), ImageRange::GainMapped(_)));
         assert_eq!(
             decoded.get(),
@@ -607,7 +653,7 @@ mod tests {
         let (base, jpeg) = gain_mapped();
         let pixels = |image: &Image| image.content().pixel_bytes().map(<[u8]>::as_ptr);
         let base_pixels = pixels(&base);
-        let mapped = attach(base, &jpeg, (8, 8), u64::MAX);
+        let mapped = attach(base, &jpeg, (8, 8), Turn::default(), u64::MAX);
         assert!(matches!(mapped.range(), ImageRange::GainMapped(_)));
         assert_eq!(
             pixels(&mapped),

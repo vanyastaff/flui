@@ -1587,6 +1587,13 @@ filter where both axes keep half or less and a triangle filter where either keep
 box drops whole source columns (ADR-0422 §7). It answers a `DecodedImage`: the pixels beside
 the source's size, which layout reads, so a reduced decode lays out as the full one.
 
+An Exif orientation, a JPEG's or that of a PNG's `eXIf` chunk before its pixels, turns the kept
+pixels the way the image is to be shown (`paint/image_orientation.rs`), a gain map with them
+(`a_gain_map_turns_with_its_base`); the size `size_for` gets and the source's size are the shown
+one's (`each_orientation_shows_its_pixels_in_place`,
+`a_turned_image_reduces_to_the_size_it_is_shown_at`). A model's texture stays as it is stored,
+where its texture coordinates address it (`a_models_texture_stays_as_it_is_stored`).
+
 A PNG decodes through `png` (`paint/image_png.rs`), which hands over its `cICP` code points; its
 `iCCP` profile is inflated here, bounded at 1 MiB as it inflates. JPEG and GIF decode through
 `image`, which reads a JPEG's APP2 profile. The `cICP` chunk names the colour first, then the

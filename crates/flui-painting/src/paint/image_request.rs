@@ -106,7 +106,8 @@ impl fmt::Debug for ImageRequest {
 pub struct DecodedImage {
     /// The decoded pixels, at most `source_size` on each axis.
     pub pixels: Image,
-    /// The source's size in pixels, as its header states it.
+    /// The source's size in pixels as it is shown: its header's, on their other axes for a
+    /// photo stored on its side.
     pub source_size: (u32, u32),
 }
 

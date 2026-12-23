@@ -16,7 +16,7 @@ use flui_painting::{
     styling::Color,
 };
 
-fn build_glb(json_str: &str, bin_bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn build_glb(json_str: &str, bin_bytes: &[u8]) -> Vec<u8> {
     let mut padded_json = json_str.as_bytes().to_vec();
     while !padded_json.len().is_multiple_of(4) {
         padded_json.push(b' ');
