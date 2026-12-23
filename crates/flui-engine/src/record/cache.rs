@@ -722,6 +722,7 @@ mod tests {
     };
     use crate::record::clip_slot::ClipSlot;
     use crate::record::pixel_shift::PixelOrigin;
+    use crate::resources::glyph_atlas::GlyphPlacements;
     use crate::resources::memory::{DrawTick, MemoryClass, MemoryHolder, MemoryLedger, evict_to};
 
     fn translated(x: f64, y: f64) -> Matrix4 {
@@ -803,10 +804,10 @@ mod tests {
             vertices: Vec::new(),
             indices: Vec::new(),
             tess_batches: Vec::new(),
-            first_batch_grew: false,
+            grown_batch: None,
             resident_mesh_instances: Vec::new(),
             resident_mesh_batches: Vec::new(),
-            first_resident_batch_grew: false,
+            grown_resident_batch: None,
             glyph_scissors: Vec::new(),
             rect_scissors: Vec::new(),
             elliptical_rect_scissors: Vec::new(),
@@ -820,7 +821,8 @@ mod tests {
             runs: Vec::new(),
             clip: ClipSlot::NONE,
             origin: PixelOrigin::from_bounded(0.0, 0.0),
-            glyph_placements: Vec::new(),
+            farthest: 0.0,
+            glyph_placements: GlyphPlacements::default(),
             glyph_extent: None,
             bytes: bytes
                 .checked_sub(super::ENTRY_OVERHEAD)

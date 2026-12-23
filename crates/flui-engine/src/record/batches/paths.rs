@@ -1157,6 +1157,7 @@ impl DrawBatcher {
                                 single_coverage: Self::classify_tessellated_coverage(paint, state),
                             },
                             state.clip_chain_ref(),
+                            None,
                         );
                         if pipeline_key.blend_mode() != BlendMode::SrcOver {
                             target.seal();

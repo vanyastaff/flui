@@ -78,11 +78,12 @@ fn recorded(
                 .glyph_atlas
                 .take_slot_log()
                 .expect("no glyph missed for a full page");
+            let keys = painter.glyph_atlas.keys_of(&placements);
             Recorded {
                 instances: painter.current_glyph_instances().to_vec(),
-                slots: placements
+                slots: keys
                     .into_iter()
-                    .map(|(key, _)| {
+                    .map(|key| {
                         let slot = painter
                             .glyph_atlas
                             .slot(key)

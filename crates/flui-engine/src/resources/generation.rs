@@ -7,9 +7,10 @@
 //! reset, a page made after another went) places them again under a new one,
 //! and a page that grows keeps every slot's. A recording stores the generation
 //! of each image and glyph it names, and its splice compares each with its
-//! holder's: the same generation names the same texels. A binding is kept
-//! under the generation of the texture it binds, so a binding of an evicted
-//! texture is never taken for its successor.
+//! holder's, or, while no glyph page can evict, the [`PageGeneration`] of the
+//! glyph pages for all its glyphs at once: the same generation names the same
+//! texels. A binding is kept under the generation of the texture it binds, so
+//! a binding of an evicted texture is never taken for its successor.
 
 use std::num::NonZeroU64;
 
@@ -21,9 +22,10 @@ use flui_foundation::{IdExhausted, IdMint};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Generation(NonZeroU64);
 
-/// One image atlas page's texture: a page made after another went answers
-/// a new one. A type of its own, so a page's generation is never taken for
-/// the generation of an entry placed on it.
+/// An atlas's page: the texture of one image atlas page, or the glyph
+/// atlas's pages from one reset to the next. A page made after another went
+/// answers a new one. A type of its own, so a page's generation is never
+/// taken for the generation of an entry placed on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct PageGeneration(Generation);
 
