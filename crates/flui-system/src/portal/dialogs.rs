@@ -11,7 +11,7 @@ use flui_platform::SystemFailure;
 use flui_platform::capability::{CompletionSource, Resolver, WindowRef};
 use zbus::{OwnedVariant, Variant};
 
-use super::request::{self, Response};
+use super::request::{self, Method, Response};
 use super::{Dismissal, Interface, Portal, PortalError, with_parent};
 use crate::dialog::{
     DialogError, DialogHold, FileDialogBackend, FileFilter, OpenRequest, OpenResult, PickedFile,
@@ -20,8 +20,13 @@ use crate::dialog::{
 
 /// `FileChooser` at the version a dialog needs: picking folders
 /// (`directory`) came with 3.
-const FILE_CHOOSER: Interface = Interface::new("org.freedesktop.portal.FileChooser", 1);
-const FOLDER_CHOOSER: Interface = Interface::new("org.freedesktop.portal.FileChooser", 3);
+const OPEN_FILES: Method = Method::asking_the_user(file_chooser_since(1), "OpenFile");
+const OPEN_FOLDERS: Method = Method::asking_the_user(file_chooser_since(3), "OpenFile");
+const SAVE_FILE: Method = Method::asking_the_user(file_chooser_since(1), "SaveFile");
+
+const fn file_chooser_since(version: u32) -> Interface {
+    Interface::new("org.freedesktop.portal.FileChooser", version)
+}
 
 /// [`FileDialogBackend`] over the desktop portal.
 pub(crate) struct PortalDialogs {
@@ -37,22 +42,17 @@ impl PortalDialogs {
         }
     }
 
-    /// Show `method`'s dialog of `interface` with `options`, modal to
-    /// `window`, and answer `answer` with what `picked` makes of the files
+    /// Show `method`'s dialog with `options`, modal to `window`, and answer
+    /// `answer` with what `picked` makes of the files
     /// the user chose and the rest of the portal's results, on the portal's
     /// thread, where it awaits what it reads of the file system. The dialog
     /// stays up while the returned hold is held; dropping it closes the
     /// portal's request. The request holds the window's parent until it
     /// ends.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one dialog's parts, each its own type; a struct would only rename them"
-    )]
     fn show<T, P, F>(
         &self,
         window: &WindowRef,
-        interface: Interface,
-        method: &'static str,
+        method: Method,
         title: Option<&str>,
         mut options: Options,
         answer: Resolver<Result<Option<T>, DialogError>>,
@@ -82,8 +82,7 @@ impl PortalDialogs {
             portal.spawn(move |bus| async move {
                 let result = async {
                     let desktop = bus.desktop().await?;
-                    request::call(&desktop, interface, method, &token, &body, Some(&dismissal))
-                        .await
+                    request::call(&desktop, method, &token, &body, Some(&dismissal)).await
                 }
                 .await;
                 // The window's export lasts until the request ended.
@@ -317,16 +316,15 @@ impl FileDialogBackend for PortalDialogs {
             request.directory.as_deref(),
             &request.filters,
         );
-        let interface = if request.picks_folders() {
-            FOLDER_CHOOSER
+        let method = if request.picks_folders() {
+            OPEN_FOLDERS
         } else {
-            FILE_CHOOSER
+            OPEN_FILES
         };
         let keep_access = request.keep_access;
         self.show(
             window,
-            interface,
-            "OpenFile",
+            method,
             request.title.as_deref(),
             options,
             answer,
@@ -364,8 +362,7 @@ impl FileDialogBackend for PortalDialogs {
         let filters = request.filters;
         self.show(
             window,
-            FILE_CHOOSER,
-            "SaveFile",
+            SAVE_FILE,
             request.title.as_deref(),
             options,
             answer,

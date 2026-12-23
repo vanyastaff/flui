@@ -1,15 +1,15 @@
-//! How the AppKit, Android and Web preference sources read the system and
-//! wake their owner: told, never polled (ADR-0378).
+//! How the Windows, AppKit, Android and Web preference sources read the system
+//! and wake their owner: told, never polled (ADR-0378).
 //!
-//! [`NoticedPreferences`] is the one model the three sources are. What differs
-//! per system sits behind [`SystemReads`]: the read itself, the clock, and how
-//! a failed read is retried ([`Retrying`]). A change reaches the source as a
-//! notice (an AppKit notification through
-//! [`NoticedPreferences::notice_handler`]; a browser event through
-//! [`NoticedPreferences::notice_and_wake`]; `FluiView`'s report, a
-//! configuration change or `Start` through the Android loop, which calls
-//! [`NoticedPreferences::notice`] and reads), and the owner's application turn
-//! reads it and delivers it.
+//! [`NoticedPreferences`] is the one model the four sources are. What differs
+//! per system sits behind [`SystemReads`]: what it observes, the read itself,
+//! the clock, and how a failed read is retried ([`Retrying`]). A change reaches
+//! the source as a notice (a WinRT event, a Win32 broadcast, an AppKit
+//! notification or a browser event through [`Notices::notice_and_wake`];
+//! `FluiView`'s report, a configuration change or `Start` through the Android
+//! loop, which calls [`NoticedPreferences::notice`] and reads), and the owner's
+//! application turn reads it and delivers it. The first read is owed as a
+//! change is: a new source wakes its owner once.
 //!
 //! The owner wakes once per change and never while idle:
 //!
@@ -25,9 +25,9 @@
 //!   there, it costs no further wake; dropped there, the turn's end wakes the
 //!   owner once more for it. A change read anywhere else (the Android loop on a notice, the
 //!   first read, an owner-work turn) wakes the owner;
-//! - a read that fails or panics is retried on [`READ_RETRIES`]; once the
-//!   retries are spent, or the application is where a retry may not wake it,
-//!   nothing reads until the next change notice.
+//! - a read that fails, panics or left a value unread is retried on
+//!   [`READ_RETRIES`]; once the retries are spent, or the application is where
+//!   a retry may not wake it, nothing reads until the next change notice.
 //!
 //! A read is refused, changing nothing, off the owner thread.
 
@@ -46,18 +46,63 @@ use crate::preferences::retries::Retries;
 /// The pause before the first retry of a failed read.
 const FIRST_RETRY: Duration = Duration::from_millis(500);
 
-/// The retries of a read that failed or panicked: 0.5 to 16 s apart, then
-/// none until the next change notice.
+/// The retries of a read that failed, panicked or left a value unread: 0.5 to
+/// 16 s apart, then none until the next change notice.
 const READ_RETRIES: Retries = Retries::new(FIRST_RETRY, 6);
 
+/// One read of a system: what it reports, and whether it told everything it
+/// was asked.
+#[derive(Clone, Debug)]
+pub(crate) struct Sample {
+    values: SystemPreferences,
+    /// Every value was read. Otherwise the ones that were stand, and the read
+    /// is retried as a failed one is.
+    complete: bool,
+}
+
+impl From<SystemPreferences> for Sample {
+    fn from(values: SystemPreferences) -> Self {
+        Self {
+            values,
+            complete: true,
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+impl Sample {
+    /// A read about to ask the system value by value, holding what the answer
+    /// before it had.
+    pub(crate) fn over(previous: Option<&SystemPreferences>) -> Self {
+        previous.cloned().unwrap_or_default().into()
+    }
+
+    /// Record one getter's answer through `apply`; a getter that failed, or
+    /// an answer the snapshot refuses, keeps the value already held and makes
+    /// the read incomplete.
+    pub(crate) fn take<T>(
+        &mut self,
+        read: Result<T, PlatformError>,
+        apply: impl FnOnce(SystemPreferences, T) -> Result<SystemPreferences, PlatformError>,
+    ) {
+        match read.and_then(|answer| apply(self.values.clone(), answer)) {
+            Ok(values) => self.values = values,
+            Err(_) => self.complete = false,
+        }
+    }
+}
+
 /// What a system gives [`NoticedPreferences`]. Every method runs on the
-/// owner thread.
+/// owner thread. The system owns what observes its changes, which stops as it
+/// drops.
 pub(crate) trait SystemReads {
-    /// Every preference the system reports now.
+    /// Every preference the system reports now. A system read value by value
+    /// keeps the one it could not read as `previous`, the answer before this
+    /// one, has it ([`Sample::take`]).
     ///
     /// # Errors
     /// [`PlatformError::Preferences`] when the system cannot be read.
-    fn read(&self) -> Result<SystemPreferences, PlatformError>;
+    fn read(&self, previous: Option<&SystemPreferences>) -> Result<Sample, PlatformError>;
 
     /// The instant the source is at.
     fn now(&self) -> web_time::Instant;
@@ -69,11 +114,15 @@ pub(crate) trait SystemReads {
 /// How a failed read is retried.
 pub(crate) enum Retrying<'a> {
     /// The owner's loop blocks no longer than
-    /// [`NoticedPreferences::retry_deadline`] and reads then; it gates its
-    /// own reads on the application running (the Android loop).
+    /// [`NoticedPreferences::retry_deadline`] and reads then (the Windows
+    /// loop, and the Android loop, which gates its own reads on the
+    /// application running).
     #[cfg_attr(
-        not(any(target_os = "android", test)),
-        expect(dead_code, reason = "only the Android loop retries at its deadline")
+        not(any(windows, target_os = "android", test)),
+        expect(
+            dead_code,
+            reason = "only the Windows and Android loops retry at their deadline"
+        )
     )]
     AtLoopDeadline,
     /// A timer wakes the owner, armed only while the application is active
@@ -103,12 +152,40 @@ pub(crate) trait RetryTimer {
     fn arm(&self, delay: Duration, signal: Weak<OwnerSignal>);
 }
 
+/// Where a source hears of the system's changes, on any thread. It holds the
+/// source weakly, so an event the system sends after the source is gone (its
+/// observer could not be removed) does nothing.
+#[cfg(any(observed_preferences, test))]
+#[derive(Clone)]
+pub(crate) struct Notices {
+    admission: Weak<ReadAdmission>,
+    signal: Weak<OwnerSignal>,
+}
+
+#[cfg(any(observed_preferences, test))]
+impl Notices {
+    /// The system says that something changed: the next read asks it again,
+    /// in the owner turn this wakes ([`NoticedPreferences::notice`]).
+    pub(crate) fn notice_and_wake(&self) {
+        let Some(admission) = self.admission.upgrade() else {
+            return;
+        };
+        admission.notice();
+        if let Some(signal) = self.signal.upgrade() {
+            // A failed post leaves the wake owed in the signal.
+            let _ = signal.wake();
+        }
+    }
+}
+
 /// A preference source that is told of changes and reads when told: the
 /// system's reads under one admission, and the owner they wake.
 pub(crate) struct NoticedPreferences<S> {
-    system: S,
+    /// Declared before the system: once the source goes its [`Notices`] do
+    /// nothing, and only then does the system stop observing.
+    admission: Arc<ReadAdmission>,
     signal: Weak<OwnerSignal>,
-    admission: ReadAdmission,
+    system: S,
 }
 
 impl<S> std::fmt::Debug for NoticedPreferences<S> {
@@ -118,12 +195,49 @@ impl<S> std::fmt::Debug for NoticedPreferences<S> {
 }
 
 impl<S: SystemReads> NoticedPreferences<S> {
-    /// A source reading `system` that wakes the owner behind `signal`.
+    /// A source reading `system`, whose changes its loop tells it of
+    /// ([`notice`](Self::notice)); it wakes the owner behind `signal`.
+    #[cfg(any(target_os = "android", test))]
     pub(crate) fn new(system: S, signal: &Arc<OwnerSignal>) -> Self {
-        Self {
-            system,
+        Self::reading(Arc::default(), signal, system)
+    }
+
+    /// A source reading the system `observe` builds, whose changes reach it
+    /// through the notices `observe` is given; it wakes the owner behind
+    /// `signal`.
+    ///
+    /// # Errors
+    /// What `observe` fails with.
+    #[cfg(any(observed_preferences, test))]
+    pub(crate) fn try_observing<E>(
+        signal: &Arc<OwnerSignal>,
+        observe: impl FnOnce(&Notices) -> Result<S, E>,
+    ) -> Result<Self, E> {
+        let admission = Arc::new(ReadAdmission::default());
+        let system = observe(&Notices {
+            admission: Arc::downgrade(&admission),
             signal: Arc::downgrade(signal),
-            admission: ReadAdmission::default(),
+        })?;
+        Ok(Self::reading(admission, signal, system))
+    }
+
+    fn reading(admission: Arc<ReadAdmission>, signal: &Arc<OwnerSignal>, system: S) -> Self {
+        // The first read is owed; a wake that cannot be posted yet stays owed
+        // in the signal.
+        let _ = signal.wake();
+        Self {
+            admission,
+            signal: Arc::downgrade(signal),
+            system,
+        }
+    }
+
+    /// Where the source hears of changes.
+    #[cfg(any(windows, test))]
+    pub(crate) fn notices(&self) -> Notices {
+        Notices {
+            admission: Arc::downgrade(&self.admission),
+            signal: self.signal.clone(),
         }
     }
 
@@ -133,12 +247,17 @@ impl<S: SystemReads> NoticedPreferences<S> {
         &self.system
     }
 
-    /// When the retry a failed read owes is due; `None` for a healthy source
-    /// and for one waiting for a notice. The Android loop blocks no longer
-    /// than this.
-    #[cfg(any(target_os = "android", test))]
+    /// When the loop reads again for the retry a read owes; `None` for a
+    /// healthy source, for one waiting for a notice, and once the owner
+    /// stopped, whose reads are refused. The Windows and Android loops block
+    /// no longer than this.
+    #[cfg(any(windows, target_os = "android", test))]
     pub(crate) fn retry_deadline(&self) -> Option<web_time::Instant> {
-        self.admission.retry_deadline()
+        let deadline = self.admission.retry_deadline()?;
+        self.signal
+            .upgrade()
+            .is_some_and(|signal| signal.accepting())
+            .then_some(deadline)
     }
 
     /// A change notice arrived: a source whose retries ran out, or whose
@@ -147,11 +266,12 @@ impl<S: SystemReads> NoticedPreferences<S> {
     /// turn dropped included. A retry still pending keeps its
     /// pause, so a burst of notices never reads a failing system faster than
     /// [`READ_RETRIES`].
+    #[cfg(any(target_os = "android", test))]
     pub(crate) fn notice(&self) {
         self.admission.notice();
     }
 
-    /// Arm the retry a failed read left owed, or let it wait for a notice
+    /// Arm the retry the read just made left owed, or let it wait for a notice
     /// where the application's state holds it.
     fn arm_retry(&self) {
         let Some(deadline) = self.admission.retry_deadline() else {
@@ -168,40 +288,13 @@ impl<S: SystemReads> NoticedPreferences<S> {
     }
 }
 
-#[cfg(any(target_os = "macos", target_arch = "wasm32", test))]
-impl<S: SystemReads> NoticedPreferences<S> {
-    /// [`notice`](Self::notice), then wake the owner, whose turn reads: what a
-    /// change event runs on a host whose loop is told nothing else of it.
-    pub(crate) fn notice_and_wake(&self) {
-        self.notice();
-        if let Some(signal) = self.signal.upgrade() {
-            // A failed post leaves the wake owed in the signal.
-            let _ = signal.wake();
-        }
-    }
-}
-
-#[cfg(any(target_os = "macos", test))]
-impl<S: SystemReads + Send + Sync + 'static> NoticedPreferences<S> {
-    /// What a change notification runs, on any thread:
-    /// [`notice_and_wake`](Self::notice_and_wake). It holds the source weakly,
-    /// so a notification that outlives the source does nothing.
-    pub(crate) fn notice_handler(self: &Arc<Self>) -> impl Fn() + Send + Sync + 'static {
-        let source = Arc::downgrade(self);
-        move || {
-            if let Some(source) = source.upgrade() {
-                source.notice_and_wake();
-            }
-        }
-    }
-}
-
 impl<S: SystemReads> SystemPreferenceSource for NoticedPreferences<S> {
     /// Read the system under the source's admission and return what it
     /// reports. A change is owed to the application's turn the read runs in,
     /// or wakes the owner outside one. A failed or panicking read arms its
-    /// retry and is an error; a read off the owner thread is refused before
-    /// the admission and changes nothing.
+    /// retry and is an error; one that left a value unread arms it too and
+    /// answers with the values it has. A read off the owner thread is refused
+    /// before the admission and changes nothing.
     fn sample(&self) -> Result<SystemPreferences, PlatformError> {
         let Some(signal) = self.signal.upgrade().filter(|signal| signal.accepting()) else {
             return Err(PlatformError::Preferences {
@@ -216,30 +309,42 @@ impl<S: SystemReads> SystemPreferenceSource for NoticedPreferences<S> {
         let mut caught = FirstPanic::new();
         let read = caught.contain(|| {
             self.admission
-                .read_observation(self.system.now(), || self.system.read())
+                .read_observation(self.system.now(), |previous| self.system.read(previous))
         });
+        // A getter can pump messages, and the turn a notice brings then runs
+        // inside the read, which refuses it: another one reads what it could
+        // not. During an application turn no other turn runs, and the wake is
+        // still owed.
+        if self.admission.take_notice_unread() && !signal.in_application_turn() {
+            let _ = signal.wake();
+        }
         match read {
-            Some(Ok((current, Change::Unchanged))) => Ok(current),
-            Some(Ok((current, Change::New | Change::OwedBefore)))
-                if !signal.in_application_turn() =>
-            {
-                // OwnerSignal keeps the wake owed while no turn callback is
-                // registered yet.
-                let _ = signal.wake();
-                Ok(current)
-            }
-            Some(Ok((current, Change::New))) => {
-                // Delivered in this turn it costs nothing more; dropped, the
-                // turn's end wakes the owner once for it.
-                self.admission.owe(&current);
-                signal.owe_delivery();
-                Ok(current)
-            }
-            Some(Ok((current, Change::OwedBefore))) => {
-                // A turn dropped this value and its one wake is spent: this
-                // turn tries it again, and nothing more wakes for it until a
-                // notice.
-                Ok(current)
+            Some(Ok(Observation {
+                values,
+                change,
+                incomplete,
+            })) => {
+                if incomplete {
+                    self.arm_retry();
+                }
+                match change {
+                    Change::New | Change::OwedBefore if !signal.in_application_turn() => {
+                        // OwnerSignal keeps the wake owed while no turn
+                        // callback is registered yet.
+                        let _ = signal.wake();
+                    }
+                    Change::New => {
+                        // Delivered in this turn it costs nothing more;
+                        // dropped, the turn's end wakes the owner once for it.
+                        self.admission.owe(&values);
+                        signal.owe_delivery();
+                    }
+                    // A value owed before is one a turn dropped, and its one
+                    // wake is spent: this turn tries it again, and nothing
+                    // more wakes for it until a notice.
+                    Change::Unchanged | Change::OwedBefore => {}
+                }
+                Ok(values)
             }
             Some(Err(PlatformError::PreferencesDeferred)) => {
                 Err(PlatformError::PreferencesDeferred)
@@ -279,6 +384,14 @@ impl<S: SystemReads> SystemPreferenceSource for NoticedPreferences<S> {
     }
 }
 
+/// What a read of the source answers.
+struct Observation {
+    values: SystemPreferences,
+    change: Change,
+    /// The system was asked now and left a value unread, so a retry is owed.
+    incomplete: bool,
+}
+
 /// What a read found against the value last delivered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Change {
@@ -301,7 +414,7 @@ struct ReadAdmission {
 #[derive(Default)]
 struct Admission {
     stage: Stage,
-    /// Reads that failed in a row since the last one that answered.
+    /// Reads in a row that failed or left a value unread.
     failures: u32,
     /// The value the owner's caller last confirmed it delivered; `None` on
     /// a cold source.
@@ -313,10 +426,12 @@ struct Admission {
     latest: Option<SystemPreferences>,
     /// The latest answer still holds: no notice came since it, and no read
     /// failed since. While it holds, a read returns it without asking the
-    /// system.
+    /// system, except for the retry of a value it left unread.
     current: bool,
     /// A notice came while a read ran.
     noticed_while_reading: bool,
+    /// The read it came during ended, and nobody took note of it since.
+    notice_unread: bool,
     /// A changed value an application turn was owed, which no delivery
     /// confirmed since; reading it again in a turn owes nothing more until a
     /// notice.
@@ -330,7 +445,7 @@ enum Stage {
     Ready,
     /// A read runs.
     Reading,
-    /// A read failed; the next may run at this instant.
+    /// A read failed or left a value unread; the next may run at this instant.
     RetryAt(web_time::Instant),
     /// The retries are spent, or a retry was held: the next change notice
     /// lets a read run.
@@ -345,24 +460,34 @@ impl ReadAdmission {
     fn read_observation(
         &self,
         now: web_time::Instant,
-        sample: impl FnOnce() -> Result<SystemPreferences, PlatformError>,
-    ) -> Result<(SystemPreferences, Change), PlatformError> {
+        sample: impl FnOnce(Option<&SystemPreferences>) -> Result<Sample, PlatformError>,
+    ) -> Result<Observation, PlatformError> {
         // Every application turn reads; while the latest answer still holds
-        // (no notice, failure or retry since) it is the answer, and the
-        // system is not asked.
-        {
+        // and no retry of it is due, it is the answer, and the system is not
+        // asked. A read nested in the system's own is refused all the same: a
+        // getter can pump messages, and what the nested one returned would
+        // overtake the answer being assembled.
+        let previous = {
             let state = self.state.lock();
-            if state.current
-                && state.stage == Stage::Ready
-                && let Some(latest) = &state.latest
+            if let Some(latest) = &state.latest
+                && state.holds_at(now)
             {
-                return Ok((latest.clone(), state.change_of(latest)));
+                return Ok(Observation {
+                    values: latest.clone(),
+                    change: state.change_of(latest),
+                    incomplete: false,
+                });
             }
-        }
+            state.latest.clone()
+        };
         let attempt = self.begin(now)?;
-        let current = sample()?;
-        let change = attempt.answered(&current);
-        Ok((current, change))
+        let Sample { values, complete } = sample(previous.as_ref())?;
+        let change = attempt.answered(&values, complete);
+        Ok(Observation {
+            values,
+            change,
+            incomplete: !complete,
+        })
     }
 
     /// An application turn is owed `values`.
@@ -401,6 +526,12 @@ impl ReadAdmission {
         state.current = false;
     }
 
+    /// Whether a notice came during a read that ended since this was asked
+    /// last.
+    fn take_notice_unread(&self) -> bool {
+        std::mem::take(&mut self.state.lock().notice_unread)
+    }
+
     fn await_notice(&self) {
         let mut state = self.state.lock();
         if matches!(state.stage, Stage::RetryAt(_)) {
@@ -429,7 +560,8 @@ impl ReadAdmission {
 }
 
 /// One admitted read. Dropped unanswered (an error, a panic) it records the
-/// failure and the retry it owes.
+/// failure and the retry it owes; one that left a value unread owes the same
+/// retry.
 struct ReadAttempt<'a> {
     admission: &'a ReadAdmission,
     now: web_time::Instant,
@@ -437,22 +569,60 @@ struct ReadAttempt<'a> {
 }
 
 impl ReadAttempt<'_> {
-    /// The system answered `current`: the admission is ready again, and the
-    /// answer is compared with what was delivered.
-    fn answered(mut self, current: &SystemPreferences) -> Change {
+    /// The system answered `current`, `complete` when it left no value unread,
+    /// and the answer is compared with what was delivered.
+    fn answered(mut self, current: &SystemPreferences, complete: bool) -> Change {
         self.answered = true;
         let mut state = self.admission.state.lock();
-        state.stage = Stage::Ready;
-        state.failures = 0;
-        // A notice that came while the system was read may postdate the
-        // answer: the next read asks again.
-        state.current = !std::mem::take(&mut state.noticed_while_reading);
+        // After a notice the next read asks again.
+        let noticed = state.read_ends();
+        if complete {
+            state.stage = Stage::Ready;
+            state.failures = 0;
+        } else {
+            state.owe_retry(self.now, noticed);
+        }
+        state.current = !noticed;
         state.latest = Some(current.clone());
         state.change_of(current)
     }
 }
 
 impl Admission {
+    /// Whether the latest answer is what a read at `now` returns.
+    fn holds_at(&self, now: web_time::Instant) -> bool {
+        self.current
+            && match self.stage {
+                Stage::Ready | Stage::AwaitingNotice => true,
+                Stage::RetryAt(deadline) => now < deadline,
+                Stage::Reading => false,
+            }
+    }
+
+    /// The read made at `now` failed or left a value unread: another retry is
+    /// owed, or a notice once they are spent, which one that came during the
+    /// read (`noticed`) already is.
+    fn owe_retry(&mut self, now: web_time::Instant, noticed: bool) {
+        let spent = self.failures;
+        self.failures = spent.saturating_add(1);
+        let retry = READ_RETRIES
+            .pause(spent)
+            .and_then(|pause| now.checked_add(pause));
+        self.stage = match retry {
+            Some(deadline) => Stage::RetryAt(deadline),
+            None if noticed => Stage::Ready,
+            None => Stage::AwaitingNotice,
+        };
+    }
+
+    /// Whether a notice came during the read that ends here, which may
+    /// postdate what it read.
+    fn read_ends(&mut self) -> bool {
+        let noticed = std::mem::take(&mut self.noticed_while_reading);
+        self.notice_unread |= noticed;
+        noticed
+    }
+
     /// What `answer` is against the value delivered and the one owed.
     fn change_of(&self, answer: &SystemPreferences) -> Change {
         if self.delivered.as_ref() == Some(answer) {
@@ -472,13 +642,8 @@ impl Drop for ReadAttempt<'_> {
         }
         let mut state = self.admission.state.lock();
         state.current = false;
-        state.noticed_while_reading = false;
-        let spent = state.failures;
-        state.failures = spent.saturating_add(1);
-        state.stage = READ_RETRIES
-            .pause(spent)
-            .and_then(|pause| self.now.checked_add(pause))
-            .map_or(Stage::AwaitingNotice, Stage::RetryAt);
+        let noticed = state.read_ends();
+        state.owe_retry(self.now, noticed);
     }
 }
 

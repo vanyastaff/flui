@@ -36,8 +36,11 @@ pub(crate) struct PrivateBus {
 }
 
 impl PrivateBus {
+    /// A bus that starts nothing on demand: a portal installed on the machine
+    /// the tests run on is never asked in place of the stand-in.
     pub(crate) fn start() -> Self {
-        Self::spawn(Command::new("dbus-daemon").arg("--session"))
+        let empty = tempfile::tempdir().expect("a test folder");
+        Self::with_services(empty.path())
     }
 
     /// A bus that starts the services `directory` describes on demand, as a
@@ -363,11 +366,15 @@ impl Trash {
         self.0.version("Trash", 1)
     }
 
-    fn trash_file(&self, fd: OwnedFd) -> u32 {
+    async fn trash_file(&self, fd: OwnedFd) -> u32 {
         self.0.record(Call::Trash {
             path: fd_path(&fd),
             writable: fd_writable(&fd),
         });
+        if self.0.holding.load(Ordering::SeqCst) {
+            // The method answers by itself, with no `Request` to hold.
+            return std::future::pending().await;
+        }
         *self.0.trashed.lock()
     }
 }
@@ -672,6 +679,11 @@ impl StandIn {
     /// Hold every later request unanswered.
     pub(crate) fn hold(&self) {
         self.script.holding.store(true, Ordering::SeqCst);
+    }
+
+    /// Answer every later request again; those held stay so.
+    pub(crate) fn stop_holding(&self) {
+        self.script.holding.store(false, Ordering::SeqCst);
     }
 
     /// The requests held so far: the caller's unique name and the path.

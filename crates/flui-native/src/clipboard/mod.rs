@@ -22,22 +22,22 @@
 
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod android;
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg(any(apple_host, test))]
 pub(crate) mod apple;
 #[cfg(any(windows, test, feature = "testing"))]
 pub(crate) mod cf_html;
 mod headless;
-#[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
+#[cfg(any(windows, apple_host, test))]
 mod lane;
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 pub(crate) mod linux;
 #[cfg(any(target_arch = "wasm32", test))]
 mod page;
 #[cfg(any(windows, test))]
 mod patience;
-#[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
+#[cfg(any(windows, apple_host, test))]
 mod queued;
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 pub(crate) mod text;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod web;

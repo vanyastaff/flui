@@ -25,7 +25,7 @@
 
 #[cfg(target_os = "android")]
 pub(crate) mod android;
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg(any(apple_host, test))]
 pub(crate) mod apple;
 #[cfg(native_loop)]
 mod bridge;

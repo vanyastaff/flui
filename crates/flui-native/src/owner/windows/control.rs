@@ -373,21 +373,14 @@ impl OwnerSeeds<'_> {
 
 /// The system preference source the owner keeps for its host (ADR-0172).
 ///
-/// The message loop waits no longer than its retry, a registration for owner
-/// turns wakes the owner for a change it has not read, the broadcast receiver
-/// tells it of setting and display changes, and the host's preference position
-/// samples it. `Any` lets the feature's tests reach their own type again
-/// through the owner's shares.
+/// The message loop waits no longer than its retry and reads then, the
+/// broadcast receiver tells it of setting and display changes, and the host's
+/// preference position samples it. `Any` lets the feature's tests reach their
+/// own type again through the owner's shares.
 pub(crate) trait OwnerPreferences: SystemPreferenceSource + std::any::Any {
-    /// A change waits to be read.
-    fn pending(&self) -> bool;
-
     /// When a read that failed is due again; `None` while none is owed or the
     /// owner no longer accepts work.
     fn retry_deadline(&self) -> Option<web_time::Instant>;
-
-    /// Wake the owner for a retry that is due, and pace the next one.
-    fn retry_if_due(&self);
 
     /// The source's subscriber to the system's broadcasts.
     fn broadcasts(&self) -> Rc<dyn super::broadcast::Subscriber>;
@@ -750,11 +743,6 @@ impl OwnerHooks for WindowsOwnerHooks {
         match self.gate.shares("on_wake") {
             Ok(shares) => {
                 self.signal.register_in(&shares.turn, callback);
-                // A wake the signal refuses once it stopped accepting owner
-                // work asks for no turn.
-                if shares.preferences.pending() {
-                    let _ = self.signal.wake();
-                }
             }
             Err(reason) => {
                 // A subscriber and the callback's captures are user code (ADR-0287).

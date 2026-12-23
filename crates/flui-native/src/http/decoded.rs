@@ -82,14 +82,7 @@ pub(crate) fn describe_as_sent(headers: &mut Headers) {
 ///
 /// Several that agree are one; several that do not, and one beside a
 /// `transfer-encoding`, give none (RFC 9112 §6.3).
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    ureq_host,
-    test
-))]
+#[cfg(any(windows, apple_host, target_os = "android", ureq_host, test))]
 pub(crate) fn sent_length(headers: &Headers) -> Option<u64> {
     if headers.get("transfer-encoding").is_some() {
         return None;

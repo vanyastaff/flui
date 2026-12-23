@@ -1292,8 +1292,19 @@ impl WindowsLoop {
         let mut msg = MSG::default();
 
         loop {
-            if let Some(source) = &preferences {
-                source.retry_if_due();
+            // A preference read that failed is made again at its retry,
+            // window or not; what it finds wakes the owner, whose turn
+            // delivers it. The source contains a read that panics and paces
+            // the one after it.
+            if let Some(source) = &preferences
+                && source
+                    .retry_deadline()
+                    .is_some_and(|due| due <= web_time::Instant::now())
+                && let Err(error) = source.sample()
+            {
+                panic_boundary::contain_owner_callback(
+                    || tracing::warn!(%error, "Windows preference query failed again"),
+                );
             }
             // An admitted due wake is delivery debt. Actuate it before
             // querying user code, which may abandon a late deadline.

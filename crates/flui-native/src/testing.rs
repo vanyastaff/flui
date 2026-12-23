@@ -82,11 +82,7 @@ pub(crate) mod log;
 /// `docs/platform-parity.md`, rendered from `platform-parity.toml`.
 #[cfg(test)]
 pub(crate) mod parity;
-#[cfg(all(
-    target_os = "linux",
-    feature = "wayland",
-    any(test, feature = "testing")
-))]
+#[cfg(all(wayland_host, any(test, feature = "testing")))]
 pub mod wayland;
 // What a desktop portal provider asks a Linux window, whichever host made it.
 #[cfg(all(target_os = "linux", any(test, feature = "testing")))]
@@ -95,7 +91,7 @@ pub mod portal;
 // doc: an outer doc here would resolve that one's links in this scope.
 #[cfg(all(target_os = "linux", feature = "testing"))]
 pub mod wayland_compositor;
-#[cfg(all(target_os = "linux", feature = "x11", any(test, feature = "testing")))]
+#[cfg(all(x11_host, any(test, feature = "testing")))]
 pub mod x11;
 #[cfg(all(target_os = "linux", any(test, feature = "testing")))]
 pub mod xvfb;

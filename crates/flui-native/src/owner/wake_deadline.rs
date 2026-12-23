@@ -117,13 +117,7 @@ impl FrameCount {
 }
 
 /// What a look at the wake deadline found ([`WakeDeadline::turn`]).
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(one_look_deadline, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WakeTurn {
     /// The armed deadline, at the instant it carries, is due and is
@@ -136,13 +130,7 @@ pub(crate) enum WakeTurn {
     Idle,
 }
 
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    target_os = "android",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(one_look_deadline, test))]
 impl WakeTurn {
     /// Whether the look delivered the deadline. The AppKit pump matches the
     /// variants instead.
@@ -243,13 +231,7 @@ impl WakeDeadline {
     /// that asks for the answer and takes a due deadline in one instant looks
     /// with this; a loop that arms right before it waits calls the two apart,
     /// taking at the start of its next turn what it armed before the wait.
-    #[cfg(any(
-        windows,
-        target_os = "macos",
-        target_os = "android",
-        target_arch = "wasm32",
-        test
-    ))]
+    #[cfg(any(one_look_deadline, test))]
     pub(crate) fn turn(
         &mut self,
         answer: Option<web_time::Instant>,

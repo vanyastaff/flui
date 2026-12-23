@@ -31,8 +31,10 @@
 //! queue peek (winit 0.30 `platform_impl/windows/keyboard.rs`).
 //!
 //! A `WM_CHAR` with no owning keydown still exists (Alt+numpad composition
-//! is queued by `TranslateMessage` of the Alt *keyup*) and is assembled by
-//! [`assemble_stray_wm_char`] into its own event instead of being dropped.
+//! is queued by `TranslateMessage` of the Alt *keyup*) and becomes an event of
+//! its own instead of being dropped. A program that types by Unicode packets
+//! (`VK_PACKET`) sends a surrogate pair as two keystrokes, each with one half.
+//! [`join_wm_chars`] joins the halves on either way.
 
 use flui_platform::input::keyboard::{Code, Key, NamedKey};
 use flui_platform::input::pointer::PointerButton;
@@ -98,6 +100,7 @@ mod vk {
     pub const OEM_7: u16 = 0xDE;
     pub const OEM_102: u16 = 0xE2;
     pub const PROCESSKEY: u16 = 0xE5;
+    pub const PACKET: u16 = 0xE7;
 }
 
 /// One mouse button as Win32 names it.
@@ -304,6 +307,12 @@ pub fn taken_by_input_method(vk_code: u16) -> bool {
     vk_code == vk::PROCESSKEY
 }
 
+/// Whether a key message whose virtual key is `vk_code` carries a UTF-16 unit a
+/// program typed (`SendInput` with `KEYEVENTF_UNICODE`) and no key.
+pub fn is_typed_unit(vk_code: u16) -> bool {
+    vk_code == vk::PACKET
+}
+
 /// Decode a keydown's `WM_CHAR` burst (the UTF-16 code units of every
 /// `WM_CHAR` `TranslateMessage` queued for it, in order) into typeable text.
 ///
@@ -342,8 +351,8 @@ pub fn merge_wm_char(fallback: Key, text: Option<String>) -> Key {
 /// While Alt is held without Ctrl, a numpad-digit keydown that produced no
 /// `WM_CHAR` is a step of Windows' Alt+numpad character entry, not a
 /// keystroke of its own: the digits type nothing (their character arrives
-/// composed, as an out-of-band `WM_CHAR` on Alt release; see
-/// [`assemble_stray_wm_char`]), so surfacing the digit fallback would type
+/// composed, as an out-of-band `WM_CHAR` on Alt release), so surfacing the
+/// digit fallback would type
 /// `65` before Alt+65's `A`, and, because NumLock-off composition reports
 /// the navigation VKs on the same physical keys, surfacing a `Home`/arrow
 /// fallback would fire caret movement mid-composition. Such a keydown
@@ -377,33 +386,25 @@ pub fn key_for_keydown(
     merge_wm_char(fallback, text)
 }
 
-/// Fold one out-of-band `WM_CHAR` code unit (no owning keydown: Alt+numpad
-/// composition, or a directly-sent message) into at most one completed text.
+/// Join the units of a keystroke's `WM_CHAR`s, or of one with no keydown of its
+/// own, to `held`, the high surrogate the ones before them ended with.
 ///
-/// Returns `(pending_high_surrogate, completed_text)`: a high surrogate is
-/// held for the low half that follows in the next message; everything else
-/// completes immediately, through the same typeability filter as
-/// [`wm_char_text`]. A malformed sequence (lone or mismatched half) yields
-/// neither state nor text.
-pub fn assemble_stray_wm_char(
-    pending_high: Option<u16>,
-    unit: u16,
-) -> (Option<u16>, Option<String>) {
-    if (0xD800..=0xDBFF).contains(&unit) {
-        // Start of a surrogate pair: hold it (a preceding unpaired high
-        // surrogate is malformed and dropped).
-        (Some(unit), None)
-    } else if (0xDC00..=0xDFFF).contains(&unit) {
-        match pending_high {
-            // Completion of a held pair.
-            Some(high) => (None, wm_char_text(&[high, unit])),
-            // A low half with nothing held is malformed.
-            None => (None, None),
-        }
-    } else {
-        // A plain BMP unit; any held high surrogate was left unpaired.
-        (None, wm_char_text(&[unit]))
-    }
+/// Answers the high surrogate these end with, held for the low half that
+/// follows, and the text of the rest, as [`wm_char_text`] decodes it. A half
+/// whose other half did not come types nothing, and does not cost the
+/// characters after it.
+pub fn join_wm_chars(held: Option<u16>, units: &[u16]) -> (Option<u16>, Option<String>) {
+    const HIGH: std::ops::RangeInclusive<u16> = 0xD800..=0xDBFF;
+    const LOW: std::ops::RangeInclusive<u16> = 0xDC00..=0xDFFF;
+    let (whole, next) = match units {
+        [whole @ .., last] if HIGH.contains(last) => (whole, Some(*last)),
+        _ => (units, None),
+    };
+    let text = match (held, whole.first()) {
+        (Some(high), Some(low)) if LOW.contains(low) => wm_char_text(&[&[high], whole].concat()),
+        _ => wm_char_text(whole),
+    };
+    (next, text)
 }
 
 #[cfg(test)]
@@ -445,5 +446,49 @@ mod input_method {
             .map(|(name, ..)| *name)
             .collect();
         assert!(failed.is_empty(), "failing rows: {failed:?}");
+    }
+}
+
+#[cfg(test)]
+mod surrogates {
+    use super::join_wm_chars;
+
+    /// 😀 is `D83D DE00`. Red-check: decode each keystroke's units alone, and a
+    /// pair sent as two packets types nothing.
+    #[test]
+    fn halves_that_come_apart_are_joined() {
+        /// The half kept for the next message, and the text typed.
+        type Joined = (Option<u16>, Option<&'static str>);
+        let (high, low, a) = (0xD83D, 0xDE00, u16::from(b'a'));
+        let rows: [(&str, Option<u16>, &[u16], Joined); 9] = [
+            ("the first half", None, &[high], (Some(high), None)),
+            ("the second half", Some(high), &[low], (None, Some("😀"))),
+            ("a pair at once", None, &[high, low], (None, Some("😀"))),
+            ("a low half alone", None, &[low], (None, None)),
+            (
+                "a letter after a high half",
+                Some(high),
+                &[a],
+                (None, Some("a")),
+            ),
+            ("another high half", Some(high), &[high], (Some(high), None)),
+            (
+                "a letter and a high half",
+                None,
+                &[a, high],
+                (Some(high), Some("a")),
+            ),
+            (
+                "a pair and a high half",
+                Some(high),
+                &[low, high],
+                (Some(high), Some("😀")),
+            ),
+            ("nothing", Some(high), &[], (None, None)),
+        ];
+        for (name, held, units, joined) in rows {
+            let (kept, text) = join_wm_chars(held, units);
+            assert_eq!((kept, text.as_deref()), joined, "{name}");
+        }
     }
 }

@@ -171,15 +171,9 @@ impl Subscriber for NoPreferences {
 }
 
 impl OwnerPreferences for NoPreferences {
-    fn pending(&self) -> bool {
-        false
-    }
-
     fn retry_deadline(&self) -> Option<web_time::Instant> {
         None
     }
-
-    fn retry_if_due(&self) {}
 
     fn broadcasts(&self) -> Rc<dyn Subscriber> {
         Rc::new(Self)

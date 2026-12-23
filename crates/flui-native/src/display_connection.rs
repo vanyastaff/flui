@@ -5,22 +5,10 @@
 use flui_platform::DisplayConnection;
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle};
 
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32"
-))]
+#[cfg(any(windows, apple_host, target_os = "android", target_arch = "wasm32"))]
 pub(crate) use pointerless::PointerlessDisplay;
 
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32"
-))]
+#[cfg(any(windows, apple_host, target_os = "android", target_arch = "wasm32"))]
 mod pointerless {
     use flui_platform::DisplayConnection;
     use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, RawDisplayHandle};

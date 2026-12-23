@@ -8,18 +8,20 @@
 //! hooks here, which each host's table fills, and names no feature
 //! (ADR-0151 §10).
 
-#[cfg(any(x11_host, wayland_host, all(test, unix)))]
+#[cfg(linux_host)]
+pub(crate) mod ready;
+#[cfg(any(linux_host, all(test, unix)))]
 pub(crate) mod single_instance;
 #[cfg(any(wayland_host, test))]
 pub(crate) mod wayland;
 #[cfg(x11_host)]
 pub(crate) mod x11;
 
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 pub(crate) use session::{LinuxNotices, LinuxPreferences, PortalSlot, SessionLoop};
 
 /// The earlier of two answers to "when next", either of which may be none.
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 pub(crate) fn earlier<T: Ord>(first: Option<T>, second: Option<T>) -> Option<T> {
     match (first, second) {
         (Some(first), Some(second)) => Some(first.min(second)),
@@ -29,7 +31,7 @@ pub(crate) fn earlier<T: Ord>(first: Option<T>, second: Option<T>) -> Option<T> 
 
 /// `CLOCK_MONOTONIC` now, from its epoch: the clock an X server on this
 /// machine and every compositor known stamp their events on.
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 pub(crate) fn monotonic() -> std::time::Duration {
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     std::time::Duration::new(
@@ -38,7 +40,7 @@ pub(crate) fn monotonic() -> std::time::Duration {
     )
 }
 
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 mod session {
     use std::cell::RefCell;
     use std::rc::Rc;

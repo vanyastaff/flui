@@ -713,8 +713,7 @@ impl Plugin for ScriptedSystem {
 #[cfg(target_os = "linux")]
 #[derive(Clone, Debug)]
 pub struct PortalOnBus {
-    address: std::sync::Arc<str>,
-    app_id: Option<crate::portal::AppName>,
+    reach: crate::portal::Reach,
 }
 
 #[cfg(target_os = "linux")]
@@ -725,8 +724,10 @@ impl PortalOnBus {
     #[must_use]
     pub fn new(address: impl Into<std::sync::Arc<str>>) -> Self {
         Self {
-            address: address.into(),
-            app_id: None,
+            reach: crate::portal::Reach {
+                address: Some(address.into()),
+                ..crate::portal::Reach::default()
+            },
         }
     }
 
@@ -734,7 +735,15 @@ impl PortalOnBus {
     /// that declares it does.
     #[must_use]
     pub fn app_id(mut self, app_id: &str) -> Self {
-        self.app_id = Some(crate::portal::AppName::scripted(app_id));
+        self.reach.app_id = Some(crate::portal::AppName::scripted(app_id));
+        self
+    }
+
+    /// Give up on a call to the bus, and on an answer that waits for no
+    /// user, after `timeout`, for a stand-in that never answers.
+    #[must_use]
+    pub fn call_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.reach.call_timeout = timeout;
         self
     }
 }
@@ -742,10 +751,6 @@ impl PortalOnBus {
 #[cfg(target_os = "linux")]
 impl Plugin for PortalOnBus {
     fn register(&self, registrar: &mut CapabilityRegistrar) {
-        crate::portal::providers(
-            Some(std::sync::Arc::clone(&self.address)),
-            self.app_id.clone(),
-        )
-        .register(registrar);
+        crate::portal::providers(self.reach.clone()).register(registrar);
     }
 }

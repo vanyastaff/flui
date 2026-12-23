@@ -19,7 +19,7 @@
 
 #[cfg(target_os = "android")]
 pub(crate) mod android;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 pub(crate) mod apple;
 pub mod degradation;
 #[cfg(any(target_os = "ios", test))]

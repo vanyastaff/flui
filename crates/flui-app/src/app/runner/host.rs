@@ -1197,6 +1197,14 @@ pub(super) fn route_wake_deadline(route: impl Fn() -> Option<web_time::Instant> 
     );
 }
 
+/// Answer the platform's turn-deadline question with `route`.
+fn route_turn_deadline(route: impl Fn() -> Option<web_time::Instant> + 'static) {
+    set_route(
+        |routes| &mut routes.turn_deadline,
+        Rc::new(route) as Rc<dyn Fn() -> Option<web_time::Instant>>,
+    );
+}
+
 /// The instant the running loop is asked to wake at, as a desktop loop asks
 /// before it waits: the answer of the route [`route_wake_deadline`] set.
 #[cfg(all(
@@ -1731,17 +1739,14 @@ pub(super) fn install_wake_deadline_hook() {
 /// read has none for. A later installation's route answers for itself.
 fn install_turn_deadline_route() {
     let installed = APP_RUNTIME.with(|slot| slot.borrow().owner_install_generation);
-    set_route(
-        |routes| &mut routes.turn_deadline,
-        Rc::new(move || {
-            APP_RUNTIME.with(|slot| {
-                let state = slot.borrow();
-                (state.owner_install_generation == installed)
-                    .then(|| state.turn_deadline())
-                    .flatten()
-            })
-        }) as Rc<dyn Fn() -> Option<web_time::Instant>>,
-    );
+    route_turn_deadline(move || {
+        APP_RUNTIME.with(|slot| {
+            let state = slot.borrow();
+            (state.owner_install_generation == installed)
+                .then(|| state.turn_deadline())
+                .flatten()
+        })
+    });
 }
 
 /// The owner's turn serves the expiring clipboard entries' clears due by now

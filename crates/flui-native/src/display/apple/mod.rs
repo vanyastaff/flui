@@ -17,7 +17,7 @@ pub(crate) mod ios;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg(any(apple_host, test))]
 #[forbid(unsafe_code)]
 pub(crate) mod screen {
     //! How the Apple sources key a screen and where they place it: a macOS

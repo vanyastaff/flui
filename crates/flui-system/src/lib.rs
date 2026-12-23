@@ -115,7 +115,7 @@ use web::providers as platform_providers;
 /// naming the application as the composition root does.
 #[cfg(target_os = "linux")]
 fn platform_providers() -> providers::Providers {
-    portal::providers(None, None)
+    portal::providers(portal::Reach::default())
 }
 
 /// A platform FLUI has no provider on yet refuses every service with

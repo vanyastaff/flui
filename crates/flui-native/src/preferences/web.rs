@@ -3,7 +3,7 @@
 //! by the host rather than its canvas.
 //!
 //! - `browser`: the reads and the events that say something changed, and the
-//!   source the loop keeps (`WebPreferences`);
+//!   source the loop keeps (`browser_preferences`);
 //! - [`media`]: which media features the host observes, and what their
 //!   matches mean;
 //! - `text_scale`: where a page finds the reader's text scale.
@@ -14,7 +14,7 @@
 mod text_scale;
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use browser::WebPreferences;
+pub(crate) use browser::browser_preferences;
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
@@ -25,7 +25,7 @@ mod browser {
     //! preferred locales, `Intl` the hour cycle and first weekday the browser
     //! formats with, and the text-scale probe the reader's text scale.
     //!
-    //! The source is the one the AppKit and Android hosts are
+    //! The source is the one the Windows, AppKit and Android hosts are
     //! ([`NoticedPreferences`]): each query's `change`, the window's
     //! `languagechange` and the probe's size say that something changed, and
     //! the owner's next turn reads everything once. A turn with nothing said
@@ -39,7 +39,6 @@ mod browser {
     //! accent until a run in each browser shows which resolve it truthfully
     //! (ADR-0359 §3).
 
-    use std::rc::{Rc, Weak};
     use std::sync::Arc;
 
     use flui_platform::{HourCycle, RegionalFormats, SystemPreferences, Weekday};
@@ -55,22 +54,24 @@ mod browser {
         owner::sources::SystemPreferenceSource,
         owner::web::listener::Listener,
         preferences::locales as preferred_locales,
-        preferences::read::{NoticedPreferences, Retrying, SystemReads},
+        preferences::read::{NoticedPreferences, Notices, Retrying, Sample, SystemReads},
         preferences::regional,
     };
 
-    /// The browser's side of the source.
+    /// The browser's side of the source: what it asks, and what it listens to
+    /// while it lives.
     struct BrowserReads {
         window: Window,
         queries: Vec<(MediaFeature, MediaQueryList)>,
         /// `None` in a window without a document.
         text_scale: Option<text_scale::Probe>,
+        _listeners: Vec<Listener>,
     }
 
     impl SystemReads for BrowserReads {
         /// Every observation the browser reports now. It has an answer to each
         /// question asked here, so the read does not fail.
-        fn read(&self) -> Result<SystemPreferences, PlatformError> {
+        fn read(&self, _: Option<&SystemPreferences>) -> Result<Sample, PlatformError> {
             let matches = MediaMatches::from_fn(|feature| {
                 self.queries
                     .iter()
@@ -102,7 +103,7 @@ mod browser {
             {
                 preferences = scaled;
             }
-            Ok(preferences.with_regional(regional_formats()))
+            Ok(preferences.with_regional(regional_formats()).into())
         }
 
         fn now(&self) -> web_time::Instant {
@@ -156,21 +157,22 @@ mod browser {
         regional::iso_weekday(info.first_day())
     }
 
-    /// The browser's source, and what it listens to while it lives.
-    pub(crate) struct WebPreferences {
-        source: Rc<NoticedPreferences<BrowserReads>>,
-        _listeners: Vec<Listener>,
+    /// The browser's source, waking the owner behind `signal` when the browser
+    /// says that something changed.
+    ///
+    /// # Errors
+    /// [`PlatformError::Preferences`] where there is no window, or the browser
+    /// refuses a query or a listener: a source that could not hear of a change
+    /// is none.
+    pub(crate) fn browser_preferences(
+        signal: &Arc<OwnerSignal>,
+    ) -> Result<impl SystemPreferenceSource + use<>, PlatformError> {
+        NoticedPreferences::try_observing(signal, BrowserReads::observing)
     }
 
-    impl WebPreferences {
-        /// Observe the page's window, waking the owner behind `signal` when
-        /// the browser says that something changed.
-        ///
-        /// # Errors
-        /// [`PlatformError::Preferences`] where there is no window, or the
-        /// browser refuses a query or a listener: a source that could not
-        /// hear of a change is none.
-        pub(crate) fn try_new(signal: &Arc<OwnerSignal>) -> Result<Self, PlatformError> {
+    impl BrowserReads {
+        /// Observe the page's window, telling `notices` of every change.
+        fn observing(notices: &Notices) -> Result<Self, PlatformError> {
             let window = web_sys::window().ok_or_else(|| PlatformError::Preferences {
                 message: "browser preference observation requires a Window".into(),
             })?;
@@ -198,59 +200,27 @@ mod browser {
                     .iter()
                     .map(|(_, query)| (EventTarget::from(query.clone()), "change")),
             );
-            let source = Rc::new_cyclic(|source| {
-                let text_scale = text_scale::Probe::attach(&window, notice(source));
-                NoticedPreferences::new(
-                    BrowserReads {
-                        window,
-                        queries,
-                        text_scale,
-                    },
-                    signal,
-                )
+            let text_scale = text_scale::Probe::attach(&window, {
+                let notices = notices.clone();
+                move || notices.notice_and_wake()
             });
             let listeners = targets
                 .into_iter()
                 .map(|(target, event)| {
-                    let notice = notice(&Rc::downgrade(&source));
-                    Listener::add(&target, event, move |_| notice()).map_err(|error| {
-                        PlatformError::Preferences {
+                    let notices = notices.clone();
+                    Listener::add(&target, event, move |_| notices.notice_and_wake()).map_err(
+                        |error| PlatformError::Preferences {
                             message: format!("{event} observer registration failed: {error:?}"),
-                        }
-                    })
+                        },
+                    )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(Self {
-                source,
+                window,
+                queries,
+                text_scale,
                 _listeners: listeners,
             })
-        }
-    }
-
-    /// What an event says to `source`: something changed. An event that
-    /// outlives the source, its listener's removal refused, says it to nobody.
-    fn notice(source: &Weak<NoticedPreferences<BrowserReads>>) -> impl Fn() + 'static {
-        let source = Weak::clone(source);
-        move || {
-            if let Some(source) = source.upgrade() {
-                source.notice_and_wake();
-            }
-        }
-    }
-
-    impl SystemPreferenceSource for WebPreferences {
-        fn sample(&self) -> Result<SystemPreferences, PlatformError> {
-            self.source.sample()
-        }
-
-        fn delivered(&self, values: &SystemPreferences) {
-            self.source.delivered(values);
-        }
-    }
-
-    impl std::fmt::Debug for WebPreferences {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("WebPreferences").finish_non_exhaustive()
         }
     }
 }

@@ -80,7 +80,7 @@ mod preferences;
 #[cfg(not(target_arch = "wasm32"))]
 mod proxy_open_window;
 #[path = "wayland_window.rs"]
-#[cfg(all(target_os = "linux", feature = "wayland"))]
+#[cfg(wayland_host)]
 mod wayland_window;
 #[path = "window_callback_unwind.rs"]
 #[cfg(not(target_arch = "wasm32"))]

@@ -870,8 +870,8 @@ trait depends on `flui-platform` instead.
   (`version::gate::apple::AppleVersion::read`).
 - **The preferences and the lifecycle are feature directories,
   `preferences/` and `lifecycle/` (ADR-0151 §10).**
-  - `preferences`: the model is `read` (the source the Android, AppKit and Web
-    hosts are) and `locales` (preferred languages from the forms
+  - `preferences`: the model is `read` (the source the Windows, AppKit, Android
+    and Web hosts are) and `locales` (preferred languages from the forms
     the systems spell them in); the platform files are `windows` (WinRT and
     Win32, told of changes by the broadcast receiver), `apple::{macos, ios}`,
     `android` (`configuration`, and the rules `contrast` and `text_weight`),
@@ -2881,31 +2881,21 @@ half-extents remain distinct, and legitimate zero axes are retained. The public
 native row compares the projection with independent Win32 reads and checks
 foreign-thread and closed-window refusal.
 
-The source's hidden top-level HWND receives setting broadcasts outside user-window
-membership and exit policy. WinRT text-scale and animation observers and the HWND
-mark a refresh obligation and wake the owner; they never invoke runtime code.
-Registering a new owner hook also wakes it if a refresh remains pending. Reads
-clear the prior obligation before sampling so an invalidation during a read is
-retained; error or unwind restores the obligation. A clean source reuses its last
-observation. Reentrant reads are refused while native getters run, including when
-an older cached observation exists; a failed refresh is returned as an error,
-never as a successful stale observation. The private getter-injection table
-`native_preference_read_recovery` covers cache reuse, in-read invalidation,
-reentrant refusal and recovery after errors and panic. This private seam injects
-failures that the public OS getters cannot deterministically produce.
-An unfinished read also arms a 100ms source retry deadline. The source
-admits failed-read attempts no more often than that interval even when
-unrelated wakes arrive. Early and reentrant reads return `PreferencesDeferred`,
-which publishes no observation. A retry wake does not postpone the read's
-eligibility; healthy changes are not delayed. The deterministic row
-`unrelated_wakes_do_not_repeat_failed_native_reads` covers this admission boundary.
-The native message loop includes the retry in its timed wait independently of frame deadlines and wakes
-the owner when due. It rearms before posting and disarms after a clean read;
-shutdown excludes the deadline. `preference_failure_retries_without_a_user_window`
-injects native-getter errors and panic, runs the actual Win32 loop without user
-windows, and checks recovery followed by quiet idle.
-Shutdown closes notification admission before removing subscriptions, whose
-captures contain only ref-counted inert state.
+The source is the model the AppKit, Android and Web hosts share
+(`NoticedPreferences`, below). Its hidden top-level HWND receives setting
+broadcasts outside user-window membership and exit policy; that window and the
+WinRT `UISettings` events tell the source of a change and wake the owner, and
+never invoke runtime code. A getter that fails leaves its value as the answer
+before had it and the others to deliver (`Sample::take`), and the read is retried
+as a failed one is. The native message loop waits no longer than the retry,
+independently of frame deadlines, and reads then itself; the owner is woken only
+for what that read finds, and a stopped owner has no retry to wait for.
+`preference_failure_retries_without_a_user_window` injects native-getter errors
+and a panic, runs the actual Win32 loop without user windows, and checks recovery
+followed by quiet idle. The source goes before its subscriptions are removed, and
+their captures hold it weakly, so an event the system still sends wakes nobody
+(`a_notice_of_a_source_that_is_gone_wakes_nobody`,
+`a_receiver_the_os_keeps_stays_registered_and_inert`).
 
 `setting_messages_wake_the_owner_without_a_user_window` sends a message to the
 platform's own native receiver and checks owner delivery and teardown. It does not
@@ -2915,15 +2905,15 @@ pending under ADR-0172. The headless row checks that absent observations do not
 claim OS defaults.
 
 `native_setting_message_replaces_the_cached_observation` strengthens the native
-message proof: a private getter seeds a distinguishable cached scale, then a
-message to that exact receiver must cause a real OS read on the registered owner
-callback. Removing only invalidation leaves the stale value and fails the test.
+message proof: an injected answer seeds a distinguishable scale, then a message to
+that exact receiver must cause a real OS read on the registered owner callback.
+Without the notice the source keeps the seeded value and the test fails.
 The OS configuration is never changed; this proves message-to-observation delivery,
 not an actual OS preference change or a rendered native application's update.
 
 ### Native gesture sampling follows public API refresh limits
 
-The browser is read by the model the AppKit and Android sources are
+The browser is read by the model the Windows, AppKit and Android sources are
 (`NoticedPreferences`, below): each media query's `change`, the window's
 `languagechange` and the size of the text-scale probe tell the source, wake the
 owner on a later microtask, and the owner's turn reads everything once. A turn
@@ -3091,18 +3081,21 @@ installation that fails or stops short reaches the owner once as
 long-press timeout is read from its secure setting, since `ViewConfiguration`'s
 copy can still be old when the observer fires.
 
-The Android, AppKit and Web sources are one model, `preferences::read::NoticedPreferences`
+The Windows, Android, AppKit and Web sources are one model, `preferences::read::NoticedPreferences`
 (ADR-0378), over what each system supplies (`SystemReads`: the read, the clock,
 and `Retrying`, a timer while the application is active on AppKit, the loop's
-deadline on Android, the next notice in the browser, whose read has no way to
-fail). The application's turn reads the source on every wake; the
+deadline on Windows and Android, the next notice in the browser, whose read has
+no way to fail) and what observes its changes, which the system's part owns. A new
+source wakes its owner once, for the first read. The application's turn reads the
+source on every wake; the
 source asks the system only when a notice came since its latest answer or a
 retry is due, and otherwise returns that answer. The Android loop decides which
 notices read in `poll::LoopReads::hear` (`ConfigChanged` and a view report read
 at once, `Start` at the next turn; `ConfigChanged` and `Start` tell the source
 first, and `JavaView::settings_changed` tells it as the view reports, before the
-owner wakes); each AppKit observer runs `notice_handler` and each browser event
-`notice_and_wake`, which notice and wake the owner. A value counts as accepted
+owner wakes); each WinRT event, setting broadcast, AppKit observer and browser
+event runs `Notices::notice_and_wake`, which tells the source and wakes the owner,
+and does nothing once the source is gone. A value counts as accepted
 only when the application confirms
 its delivery (`Platform::preferences_delivered`, which `refresh_preferences_with`
 calls after `update_preferences` succeeds; required on every host position and
@@ -3114,7 +3107,8 @@ more; dropped, the turn's end wakes the owner once more, and a second drop of th
 same value waits for a notice. A change read anywhere else wakes the owner. One
 notice is therefore one owner turn. A failed or panicking read (the panic is
 contained in the source and its payload discarded) is retried on `Retries`, 0.5
-to 16 s apart six times, then waits for the next notice. A cold source has
+to 16 s apart six times, then waits for the next notice; so is one that left a
+value unread, whose other values hold meanwhile. A cold source has
 delivered nothing; an initial query error cannot abort platform bootstrap or
 publish a fabricated default. The model's tests drive it through `SystemReads`
 with the owner signal and its turn in virtual time
@@ -3122,8 +3116,9 @@ with the owner signal and its turn in virtual time
 `application_turns_ask_the_system_only_after_a_notice`,
 `a_change_a_turn_drops_is_read_again_once`,
 `a_confirmation_of_an_older_read_is_ignored`,
-`failed_reads_back_off_and_stop_until_the_next_notice`); AppKit's getters and
-observers themselves run only on a Mac.
+`failed_reads_back_off_and_stop_until_the_next_notice`,
+`an_unread_value_keeps_the_others_and_is_retried`); AppKit's getters and
+observers themselves run only on a Mac, and `UISettings` only on Windows.
 A failed or panicking read leaves the admission's next retry deadline
 (`READ_RETRIES`); unrelated owner wakes cannot repeat the getter early, and a
 read before the deadline or after the retries ran out returns

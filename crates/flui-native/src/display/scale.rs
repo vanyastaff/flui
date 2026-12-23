@@ -129,27 +129,13 @@ impl ScaleStreak {
 /// It holds no more sources than the last sample read: a source that sample
 /// did not read (a display that went) is dropped, and starts afresh if it
 /// returns.
-#[cfg(any(
-    windows,
-    target_os = "android",
-    target_os = "ios",
-    target_os = "macos",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(sampled_scales, test))]
 #[derive(Debug)]
 pub(crate) struct ScaleStreaks<K> {
     refusing: rustc_hash::FxHashSet<K>,
 }
 
-#[cfg(any(
-    windows,
-    target_os = "android",
-    target_os = "ios",
-    target_os = "macos",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(sampled_scales, test))]
 impl<K> Default for ScaleStreaks<K> {
     fn default() -> Self {
         Self {
@@ -158,14 +144,7 @@ impl<K> Default for ScaleStreaks<K> {
     }
 }
 
-#[cfg(any(
-    windows,
-    target_os = "android",
-    target_os = "ios",
-    target_os = "macos",
-    target_arch = "wasm32",
-    test
-))]
+#[cfg(any(sampled_scales, test))]
 impl<K: Eq + std::hash::Hash + Copy> ScaleStreaks<K> {
     /// [`ScaleStreak::read`] for the source `source`.
     pub(crate) fn read(

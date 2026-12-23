@@ -27,11 +27,11 @@ pub(crate) mod activity;
 pub(crate) mod activity_insets;
 #[cfg(target_os = "android")]
 pub(crate) mod android;
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg(any(apple_host, test))]
 pub(crate) mod apple;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod back_invoked;
-#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
+#[cfg(any(target_os = "android", apple_host, test))]
 pub(crate) mod capabilities;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod cursor_png;

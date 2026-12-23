@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use flui_platform::capability::Abandoned;
 use flui_platform::input::keyboard::{Key, Modifiers};
-use flui_platform::launch::{ExternalUri, LaunchError, LauncherCapability, Scheme};
-use flui_platform::{SystemFailure, UnsupportedReason};
+use flui_platform::launch::{ExternalUri, LaunchError, LaunchResult, LauncherCapability, Scheme};
+use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 use flui_sdk::view::CloseReason;
 use flui_system::autostart::{
     AutostartCapability, AutostartError, AutostartRequest, AutostartState,
@@ -594,6 +594,68 @@ fn a_restarted_portal_renews_the_binding_and_a_closed_session_ends_it() {
         Ok(ShortcutEvent::Ended(ShortcutError::Revoked)),
         "the end is answered again"
     );
+}
+
+/// A portal that is on the bus and answers nothing holds what waits for no
+/// user as long as one call may take: moving to the trash ends as
+/// unavailable, and a session never made is closed and asked for again. A
+/// request that may be waiting for the user waits on.
+#[test]
+fn a_portal_that_never_answers_holds_only_what_waits_for_the_user() {
+    let portal = StandIn::serve();
+    let plugin = portal.plugin().call_timeout(Duration::from_secs(2));
+    let (mut host, launcher) = acquire::<LauncherCapability>(&plugin);
+    let (mut binding_host, shortcuts) = acquire::<GlobalShortcutCapability>(&plugin);
+    let launcher = launcher.expect("the portal provides a launcher");
+    let shortcuts = shortcuts.expect("the portal provides shortcuts");
+    portal.hold();
+
+    let opened = outcome_slot::<Result<LaunchResult, Abandoned>>();
+    let into = Rc::clone(&opened);
+    let uri = ExternalUri::try_new("https://example.com/", &[Scheme::HTTPS]).expect("a web URI");
+    launcher
+        .open_uri(&uri)
+        .on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
+    pump_until(&mut host, "the launch reached the portal", || {
+        portal.held().len() == 1
+    });
+    let (_, waiting) = portal.held().remove(0);
+
+    let binding = shortcuts.bind(vec![record()]);
+    let file = std::env::temp_dir().join(format!("flui-unanswered-{}", std::process::id()));
+    std::fs::write(&file, b"x").expect("a scratch file");
+    let trashed = settle(&mut host, launcher.trash_path(&file));
+    let _ = std::fs::remove_file(&file);
+    assert_eq!(
+        trashed,
+        Ok(Err(LaunchError::Unsupported(Unsupported::new(
+            UnsupportedReason::Unavailable
+        ))))
+    );
+
+    pump_until(
+        &mut binding_host,
+        "the unanswered session was given up",
+        || !portal.closed().is_empty(),
+    );
+    portal.stop_holding();
+    assert!(
+        matches!(
+            settle(&mut binding_host, binding.next()),
+            Ok(ShortcutEvent::Bound(_))
+        ),
+        "the next session is answered"
+    );
+    assert!(
+        !portal.closed().contains(&waiting),
+        "the user may still choose an application"
+    );
+    assert!(opened.borrow().is_none());
+    portal.release(&waiting, 0, Results::new());
+    pump_until(&mut host, "the launch was answered", || {
+        opened.borrow().is_some()
+    });
+    assert_eq!(opened.take(), Some(Ok(Ok(()))));
 }
 
 /// A binding the user refuses ends as denied, and its session is closed.

@@ -14,17 +14,12 @@
 
 #[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
 mod android;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    all(test, not(target_arch = "wasm32"))
-))]
+#[cfg(any(apple_host, all(test, not(target_arch = "wasm32"))))]
 mod apple;
 #[cfg(any(
     target_os = "android",
     target_os = "windows",
-    target_os = "macos",
-    target_os = "ios",
+    apple_host,
     ureq_host,
     test
 ))]
@@ -33,19 +28,12 @@ pub(crate) mod blocking;
     target_arch = "wasm32",
     target_os = "android",
     target_os = "windows",
-    target_os = "macos",
-    target_os = "ios",
+    apple_host,
     ureq_host,
     test
 ))]
 pub(crate) mod decoded;
-#[cfg(any(
-    target_arch = "wasm32",
-    target_os = "windows",
-    target_os = "macos",
-    target_os = "ios",
-    test
-))]
+#[cfg(any(target_arch = "wasm32", target_os = "windows", apple_host, test))]
 mod header_text;
 #[cfg(all(test, any(ureq_host, target_os = "windows", target_os = "macos")))]
 mod host_client_tests;
@@ -58,7 +46,7 @@ mod winhttp;
 
 #[cfg(target_os = "android")]
 pub use android::UrlConnectionClient;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 pub use apple::UrlSessionClient;
 #[cfg(ureq_host)]
 pub use ureq_stack::UreqClient;

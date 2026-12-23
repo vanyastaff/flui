@@ -23,7 +23,7 @@ use crate::owner::windows::{
     HostDisplays, HostDrag, WindowClass, WindowHooks, WindowMessages, WindowsHost, WindowsLoop,
 };
 use crate::platform::HostPlatform;
-use crate::preferences::windows::PreferenceSource;
+use crate::preferences::windows::preference_source;
 use crate::storage::UserDataDirs;
 use crate::text::windows::Tsf;
 use crate::version::gate::windows::WindowsBuild;
@@ -103,7 +103,7 @@ impl WindowsHost for Windows {
     }
 
     fn preferences(owner: &OwnerSeeds<'_>) -> Result<Rc<dyn OwnerPreferences>, PlatformError> {
-        Ok(Rc::new(PreferenceSource::try_new(owner.signal)?))
+        Ok(Rc::new(preference_source(owner.signal)?))
     }
 
     fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel> {

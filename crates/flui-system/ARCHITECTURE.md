@@ -460,7 +460,11 @@ container's, and the folders a container does not hold none. The system's name i
   applied after the answer cannot.
 - When the UI runtime's portal ends, its bus is retired: every request still showing something
   closes its `Request`, every shortcut session closes its `Session`, and the thread stops when
-  the tasks have ended or at `DRAIN_BOUND`. Every call is bounded by `METHOD_TIMEOUT`.
+  the tasks have ended or at `DRAIN_BOUND`.
+- A portal that is on the bus and answers nothing is `Unavailable` after `Reach::call_timeout`
+  (25 s, the reference D-Bus implementation's): every method call, and the `Response` of a request
+  that asks nobody (`request::Asks::Nobody`), which is then closed. A request that may ask the user
+  (`request::Asks::User`) waits until it is answered or let go.
 - A shortcut binding renews its session on the portal that replaces a departed one, and retries
   a failure that can clear (`Unavailable`, a bus failure) on `RETRY`, at most `RETRIES` times in
   a row, then ends with that failure. Nothing is polled.

@@ -24,7 +24,7 @@
 ### Fixed
 
 - On Windows, a preference Windows cannot read no longer discards the others: each value is read
-  alone, and a failed read is retried a bounded number of times, 0.1 to 3.2 s apart, instead of
+  alone, and a failed read is retried a bounded number of times, 0.5 to 16 s apart, instead of
   every 100 ms for good.
 - On Linux, a Settings portal that changes hands to a backend without a setting no longer leaves
   the old value published.

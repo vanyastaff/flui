@@ -19,9 +19,9 @@
 //! each one call of `os_entry` (ADR-0151 §16), and a step of one that panics
 //! ends its transfer with `Host`.
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 mod session;
 mod transfer;
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 pub use session::UrlSessionClient;

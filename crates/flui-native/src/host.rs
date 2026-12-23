@@ -35,51 +35,30 @@
 
 mod clipboard;
 mod drag;
-#[cfg(any(windows, target_os = "android", wayland_host, x11_host, test))]
+#[cfg(any(windows, target_os = "android", linux_host, test))]
 mod transfer_bounds;
 
-#[cfg(any(
-    wayland_host,
-    x11_host,
-    windows,
-    target_os = "macos",
-    target_os = "ios",
-    test
-))]
+#[cfg(any(linux_host, windows, apple_host, test))]
 pub(crate) use clipboard::MAX_TEXT;
 pub(crate) use clipboard::SyncClipboard;
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    target_os = "ios",
-    target_arch = "wasm32",
-    wayland_host,
-    test
-))]
+#[cfg(any(windows, apple_host, target_arch = "wasm32", wayland_host, test))]
 pub(crate) use clipboard::admit_payload_bytes;
-#[cfg(any(target_arch = "wasm32", wayland_host, x11_host, test))]
+#[cfg(any(target_arch = "wasm32", linux_host, test))]
 pub(crate) use clipboard::owned_text;
 #[cfg(x11_host)]
 pub(crate) use clipboard::text_read_as_payload;
-#[cfg(any(windows, target_os = "android", target_os = "macos", target_os = "ios"))]
+#[cfg(any(windows, target_os = "android", apple_host))]
 pub(crate) use clipboard::{ClearDecision, ExpiringRecord};
 pub use clipboard::{
     ExpiredClear, ExpiredEntry, MemoryClipboard, NativeClipboard, NativePrimarySelection,
 };
 #[cfg(native_loop)]
 pub(crate) use clipboard::{admit_text, host_text};
-#[cfg(any(
-    windows,
-    target_os = "android",
-    target_arch = "wasm32",
-    x11_host,
-    wayland_host,
-    test
-))]
+#[cfg(any(named_types, test))]
 pub(crate) use drag::{MAX_OFFERED_TYPES, MAX_TYPE_LEN};
 #[cfg(x11_host)]
 pub(crate) use transfer_bounds::MAX_CHUNK;
-#[cfg(any(windows, target_os = "android", wayland_host, x11_host, test))]
+#[cfg(any(windows, target_os = "android", linux_host, test))]
 pub(crate) use transfer_bounds::{MAX_TRANSFERS, MAX_WAITING_TRANSFERS, TRANSFER_TIMEOUT};
 
 use std::marker::PhantomData;

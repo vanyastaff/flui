@@ -546,10 +546,9 @@ pub fn current_host() -> Result<CurrentHost, PlatformError> {
 
     #[cfg(not(any(
         windows,
-        target_os = "macos",
+        apple_host,
         target_os = "linux",
         target_os = "android",
-        target_os = "ios",
         target_arch = "wasm32"
     )))]
     {
@@ -661,7 +660,7 @@ impl CurrentHost {
         app_id: &AppId,
     ) -> Result<HostStart, PlatformError> {
         let identified = Some(app_id);
-        #[cfg(any(x11_host, wayland_host))]
+        #[cfg(linux_host)]
         if matches!(self, Self::Wayland | Self::X11) {
             use owner::linux::single_instance::{self, Claim, Forwarded};
 
@@ -807,7 +806,7 @@ impl CurrentHost {
 
 /// The name a Linux host's process owns on the session bus while it is its application's one
 /// instance (`CurrentHost::start_single`, with the `single-instance` feature).
-#[cfg(any(x11_host, wayland_host))]
+#[cfg(linux_host)]
 type InstanceClaim = owner::linux::single_instance::FirstInstance;
 
 /// The mutex and pipe a Windows process holds while it is its application's one instance in the
@@ -816,7 +815,7 @@ type InstanceClaim = owner::linux::single_instance::FirstInstance;
 type InstanceClaim = owner::windows::single_instance::FirstInstance;
 
 /// No host of this build keeps one instance itself.
-#[cfg(not(any(x11_host, wayland_host, windows, target_arch = "wasm32")))]
+#[cfg(not(any(linux_host, windows, target_arch = "wasm32")))]
 type InstanceClaim = std::convert::Infallible;
 
 /// The native Wayland host, as [`current_platform`] starts it.

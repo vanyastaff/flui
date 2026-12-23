@@ -48,7 +48,7 @@ use crate::platform::HostPlatform;
 #[cfg(target_os = "ios")]
 use crate::preferences::apple::ios::IOSPreferences;
 #[cfg(target_os = "macos")]
-use crate::preferences::apple::macos::AppKitPreferences;
+use crate::preferences::apple::macos::appkit_preferences;
 use crate::storage::UserDataDirs;
 #[cfg(target_os = "ios")]
 use crate::text::apple::ios::IosTextSizing;
@@ -191,7 +191,7 @@ impl MacosHost for Apple {
     }
 
     fn preferences(signal: &Arc<OwnerSignal>) -> Box<dyn SystemPreferenceSource> {
-        Box::new(AppKitPreferences::new(signal))
+        Box::new(appkit_preferences(signal))
     }
 
     fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel> {

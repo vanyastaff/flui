@@ -452,11 +452,11 @@ mod meaning {
     }
 }
 
-#[cfg(any(x11_host, wayland_host))]
+#[cfg(linux_host)]
 pub(crate) use keyboard::{Keyboard, KeymapSource};
 
 /// A keymap, its state and compose over libxkbcommon.
-#[cfg(any(x11_host, wayland_host))]
+#[cfg(linux_host)]
 mod keyboard {
     #![expect(
         unsafe_code,

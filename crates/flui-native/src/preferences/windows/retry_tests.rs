@@ -1,12 +1,51 @@
-//! Native idle-loop proof with a private failing getter; no OS settings mutation.
+//! The native loop reads again for a preference read that failed, and hears the
+//! system's messages. The answers are injected; no OS setting is changed.
 
+use super::tests::Injected;
 use super::*;
-use crate::WindowsPlatform;
-use crate::{PlatformError, platform::Platform};
+use crate::owner::sources::SystemPreferenceSource;
+use crate::{PlatformProxy, WindowsPlatform, platform::Platform};
 use flui_foundation::sync::CrossThreadMutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use windows::Win32::UI::WindowsAndMessaging::WM_QUIT;
 
+/// `source` holds `values` as the system's answer, delivered: it owes nothing.
+fn settle_on(source: &PreferenceSource, values: SystemPreferences) {
+    source.system().inject([Injected::Values(values)]);
+    source.notice();
+    let answer = source.sample().expect("the injected answer");
+    source.delivered(&answer);
+}
+
+/// `values` with another text scale.
+fn rescaled(values: &SystemPreferences) -> SystemPreferences {
+    let scale = values.text_scale().expect("Windows reports a text scale");
+    values
+        .clone()
+        .with_text_scale(scale + 1.0)
+        .expect("a distinct scale")
+}
+
+/// End the run `quit` belongs to `idle` after `done` hears, or after `limit`
+/// without it.
+fn watchdog(
+    quit: PlatformProxy,
+    done: mpsc::Receiver<()>,
+    limit: Duration,
+    idle: Duration,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        if done.recv_timeout(limit).is_ok() {
+            std::thread::sleep(idle);
+        }
+        let _ = quit.request_quit();
+    })
+}
+
+/// A setting broadcast to the platform's own receiver wakes the owner, whose
+/// turn asks the system instead of returning the answer the source holds.
 #[test]
 fn native_setting_message_replaces_the_cached_observation() {
     let platform = WindowsPlatform::try_new().expect("native platform");
@@ -14,71 +53,66 @@ fn native_setting_message_replaces_the_cached_observation() {
     let shares = gate.shares("notification fixture").expect("owner");
     let (source, receiver) = (kept(shares.preferences), shares.broadcast_receiver);
     let actual = source.sample().expect("OS observation");
-    let expected = actual.text_scale().expect("Windows scale");
-    let stale = actual
-        .with_text_scale(expected + 1.0)
-        .expect("distinct scale");
-    source.invalidate_for_retry_test();
-    source
-        .sample_with(|| Ok(stale))
-        .expect("seed distinguishable cache");
-    assert_eq!(
-        source.sample().expect("cached observation").text_scale(),
-        Some(expected + 1.0)
-    );
-    let observed = Arc::new(CrossThreadMutex::new(None));
+    let expected = actual.text_scale();
+    let stale = rescaled(&actual);
+    let seeded = stale.text_scale();
+    settle_on(&source, stale);
+    let observed = Arc::new(CrossThreadMutex::new(Vec::new()));
     let output = Arc::clone(&observed);
-    let (finish, finished) = std::sync::mpsc::channel();
-    let (watchdog_tx, watchdog_rx) = std::sync::mpsc::channel();
+    let (watchdog_tx, watchdog_rx) = mpsc::channel();
     Box::new(platform)
         .run(crate::owner::app_delivery::testing::on_ready(
             move |owner| {
-                let quit = owner.proxy();
-                let timeout = quit.clone();
+                let (done, finished) = mpsc::channel();
+                watchdog_tx
+                    .send(watchdog(
+                        owner.proxy(),
+                        finished,
+                        Duration::from_secs(2),
+                        Duration::ZERO,
+                    ))
+                    .expect("watchdog handle");
+                let turns = Cell::new(0_usize);
                 owner.on_wake(Box::new(move || {
                     let source = gate
                         .shares("notification observation")
                         .expect("owner")
                         .preferences;
-                    let value = source.sample().expect("native refresh").text_scale();
-                    *output.lock() = value;
-                    quit.request_quit().expect("observed notification");
+                    let value = source.sample().expect("a read in the owner's turn");
+                    output.lock().push(value.text_scale());
+                    turns.set(turns.get() + 1);
+                    if turns.get() == 1 {
+                        // The turn a new source owes finds the answer it holds.
+                        // Only the message asks for another.
+                        crate::owner::windows::broadcast::send_for_test(
+                            receiver,
+                            WM_SETTINGCHANGE,
+                            0,
+                            0,
+                        );
+                    } else {
+                        let _ = done.send(());
+                    }
                 }));
-                watchdog_tx
-                    .send(std::thread::spawn(move || {
-                        if finished
-                            .recv_timeout(std::time::Duration::from_secs(2))
-                            .is_err()
-                        {
-                            let _ = timeout.request_quit();
-                        }
-                    }))
-                    .expect("watchdog handle");
-                // Hook registration saw a clean source. Only the receiver message can
-                // invalidate the distinguishing cache and arrange an owner callback.
-                crate::owner::windows::broadcast::send_for_test(
-                    receiver,
-                    windows::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE,
-                    0,
-                    0,
-                );
                 Ok(())
             },
         ))
         .expect("notification loop");
-    let _ = finish.send(());
     watchdog_rx
         .recv()
         .expect("watchdog")
         .join()
         .expect("watchdog finished");
     assert_eq!(
-        *observed.lock(),
-        Some(expected),
-        "native message failed to refresh the cached observation"
+        observed.lock().first_chunk::<2>(),
+        Some(&[seeded, expected]),
+        "the native message did not replace the answer held"
     );
 }
 
+/// An owner whose posts to its own message queue fail still has every turn it
+/// was woken for: the one a new source owes, the one a turn asks for itself, and
+/// the one another thread asks for while the loop sleeps.
 #[test]
 fn failed_native_posts_still_deliver_owner_turns_and_quit() {
     let platform = WindowsPlatform::try_new().expect("native platform");
@@ -100,24 +134,27 @@ fn failed_native_posts_still_deliver_owner_turns_and_quit() {
             move |owner| {
                 let proxy = owner.proxy();
                 let next = proxy.clone();
+                let (settled, wait) = std::sync::mpsc::channel();
                 owner.on_wake(Box::new(move || {
-                    if observed.fetch_add(1, Ordering::AcqRel) == 0 {
+                    match observed.fetch_add(1, Ordering::AcqRel) {
                         // Reentrant admission must survive the active callback and
                         // another failed post when its continuation is scheduled.
-                        next.wake().expect("reentrant fallback admission");
-                    } else {
-                        next.request_quit().expect("quit through fallback");
+                        0 => next.wake().expect("reentrant fallback admission"),
+                        1 => settled.send(()).expect("the worker waits"),
+                        _ => next.request_quit().expect("quit through fallback"),
                     }
                 }));
                 // SAFETY: value-only identity of this native message-loop thread.
                 let thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
                 worker_tx
                     .send(std::thread::spawn(move || {
-                        proxy.wake().expect("worker fallback admission");
-                        if finished
-                            .recv_timeout(std::time::Duration::from_secs(2))
-                            .is_err()
-                        {
+                        let limit = std::time::Duration::from_secs(2);
+                        if wait.recv_timeout(limit).is_ok() {
+                            // Past the turn, so the loop is asleep.
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                            proxy.wake().expect("worker fallback admission");
+                        }
+                        if finished.recv_timeout(limit).is_err() {
                             // SAFETY: this test-created loop has an initialized message
                             // queue. The pointer-free watchdog message only ends that loop.
                             unsafe {
@@ -144,120 +181,98 @@ fn failed_native_posts_still_deliver_owner_turns_and_quit() {
         .expect("worker completed");
     assert_eq!(
         turns.load(Ordering::Acquire),
-        2,
+        3,
         "accepted owner work was stranded after native post failure"
     );
 }
 
+/// A read that fails is made again by the message loop at its retry, with no
+/// user window, no input and no wake for it; the read that answers wakes the
+/// owner, once, and nothing follows it.
 #[test]
 fn preference_failure_retries_without_a_user_window() {
     crate::table_test::run_table(
         "preference_failure_retries_without_a_user_window",
         &[
             ("repeated_errors_recover_and_stop_retrying", || {
-                recovery(false, true);
+                recovery(vec![Injected::Fails, Injected::Fails]);
             }),
             ("panic_recovers_and_stops_retrying", || {
-                recovery(true, false);
+                recovery(vec![Injected::Panics]);
             }),
         ],
     );
 }
 
-fn recovery(panics: bool, repeat_failure: bool) {
+fn recovery(failures: Vec<Injected>) {
     let platform = WindowsPlatform::try_new().expect("native platform");
     let gate = platform.owner().owner_control.gate();
     let source = kept(gate.shares("retry fixture").expect("owner").preferences);
-    source.sample().expect("initial observation");
-    let recovered = Arc::new(AtomicBool::new(false));
-    let observed = Arc::clone(&recovered);
-    let calls = Arc::new(AtomicUsize::new(0));
-    let called = Arc::clone(&calls);
-    let (finished, finish) = std::sync::mpsc::channel();
-    let (healthy, health) = std::sync::mpsc::channel();
-    let (watchdog_tx, watchdog_rx) = std::sync::mpsc::channel();
+    let actual = source.sample().expect("initial observation");
+    let changed = rescaled(&actual);
+    let expected = changed.text_scale();
+    settle_on(&source, actual);
+    let reads_until_recovered = failures.len() + 1;
+    let turns = Arc::new(AtomicUsize::new(0));
+    let ran = Arc::clone(&turns);
+    let observed = Arc::new(CrossThreadMutex::new(None));
+    let output = Arc::clone(&observed);
+    let (watchdog_tx, watchdog_rx) = mpsc::channel();
     Box::new(platform)
         .run(crate::owner::app_delivery::testing::on_ready(
             move |owner| {
-                let watchdog_quit = owner.proxy();
+                let (healthy, health) = mpsc::channel();
+                // Idle after the recovery for longer than the first retry's
+                // pause: a source that still owed one would read again.
                 watchdog_tx
-                    .send(std::thread::spawn(move || {
-                        if health
-                            .recv_timeout(std::time::Duration::from_secs(2))
-                            .is_ok()
-                        {
-                            // Leave more than two retry intervals idle after success.
-                            // A source that forgot to disarm produces extra callbacks.
-                            let _ = finish.recv_timeout(std::time::Duration::from_millis(250));
-                        }
-                        let _ = watchdog_quit.request_quit();
-                    }))
+                    .send(watchdog(
+                        owner.proxy(),
+                        health,
+                        Duration::from_secs(5),
+                        Duration::from_millis(700),
+                    ))
                     .expect("watchdog handle");
+                let mut answers = Some(failures.into_iter().chain([Injected::Values(changed)]));
+                let asked_before = Cell::new(0_usize);
                 owner.on_wake(Box::new(move || {
                     let source = kept(
                         gate.shares("retry callback")
                             .expect("live owner")
                             .preferences,
                     );
-                    let call = called.fetch_add(1, Ordering::AcqRel);
-                    if repeat_failure && call == 0 {
-                        assert!(
-                            source
-                                .sample_with(|| Err::<SystemPreferences, _>(
-                                    PlatformError::Preferences {
-                                        message: "repeated getter failure".into(),
-                                    }
-                                ))
-                                .is_err()
-                        );
+                    ran.fetch_add(1, Ordering::AcqRel);
+                    if let Some(answers) = answers.take() {
+                        // The turn a new source owes. From here only the retry
+                        // of the read that fails now can wake the owner.
+                        source.system().inject(answers);
+                        source.notice();
+                        asked_before.set(source.system().asked());
+                        assert!(source.sample().is_err(), "the injected failure");
                         return;
                     }
-                    source.sample().expect("native read recovers");
-                    observed.store(true, Ordering::Release);
+                    let value = source.sample().expect("native read recovers");
+                    source.delivered(&value);
+                    let reads = source.system().asked() - asked_before.get();
+                    *output.lock() = Some((value.text_scale(), reads));
                     let _ = healthy.send(());
                 }));
-                // Registration saw a clean source. Only a failed later native read can
-                // make this owner wake; no input, user window, or redraw source exists.
-                // Inject a pending read without the notification wake being tested
-                // elsewhere, so only this read's failure can arrange a retry.
-                source.invalidate_for_retry_test();
-                if panics {
-                    assert!(
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            source.sample_with(|| -> Result<SystemPreferences, PlatformError> {
-                                panic!("injected native getter panic")
-                            })
-                        }))
-                        .is_err()
-                    );
-                } else {
-                    assert!(
-                        source
-                            .sample_with(|| Err::<SystemPreferences, _>(
-                                PlatformError::Preferences {
-                                    message: "injected getter failure".into(),
-                                }
-                            ))
-                            .is_err()
-                    );
-                }
                 Ok(())
             },
         ))
         .expect("native loop");
-    let _ = finished.send(());
     watchdog_rx
         .recv()
         .expect("watchdog")
         .join()
         .expect("watchdog completed");
-    assert!(
-        recovered.load(Ordering::Acquire),
-        "failed native read remained stranded without a user window"
+    assert_eq!(
+        *observed.lock(),
+        Some((expected, reads_until_recovered)),
+        "the failed native read remained stranded without a user window"
     );
     assert_eq!(
-        calls.load(Ordering::Acquire),
-        if repeat_failure { 2 } else { 1 },
-        "healthy source continued waking the idle owner"
+        turns.load(Ordering::Acquire),
+        2,
+        "the turn that failed and the one its recovery woke"
     );
 }
