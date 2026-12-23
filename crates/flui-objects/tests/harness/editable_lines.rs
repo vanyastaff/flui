@@ -6,7 +6,7 @@
 //! A field is its tree's root under a loose width, so its coordinates are
 //! the root's.
 
-use std::ops::{Bound, Range};
+use std::ops::Bound;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
@@ -699,16 +699,16 @@ pub(super) fn harness_editable_lines_publish_each_line_where_it_is_painted() {
 /// each full but the last, which holds the line's break; in a field of one line too.
 pub(super) fn harness_editable_lines_cut_a_long_line_into_runs() {
     let long = "a".repeat(2 * MAX_RUN_CHARACTERS + 88);
-    let cases: [(FieldLines, String, &[(usize, Range<usize>)]); 2] = [
+    let cases = [
         (
             FieldLines::ONE,
             long.clone(),
-            &[(0, 0..256), (0, 256..512), (0, 512..600)],
+            vec![(0, 0..256), (0, 256..512), (0, 512..600)],
         ),
         (
             FieldLines::many(..),
             format!("ab\n{long}\nb"),
-            &[
+            vec![
                 (0, 0..3),
                 (1, 3..259),
                 (1, 259..515),
