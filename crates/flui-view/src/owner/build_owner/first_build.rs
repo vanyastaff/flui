@@ -11,6 +11,7 @@
 //! reorder. The children of a component the queue built do: their render parent may already hold
 //! the render objects of later siblings.
 
+use super::build_pass::BuiltViews;
 use super::{BuildOwner, raise};
 use crate::RebuildReason;
 use crate::context::DependentRecord;
@@ -149,8 +150,8 @@ impl BuildOwner {
                 owed_frame,
                 records,
             );
-            let views = match built {
-                Ok(built) => built.views,
+            let BuiltViews { views, time, .. } = match built {
+                Ok(built) => built,
                 Err(caught) => {
                     self.replace_failed_lifecycle_element(
                         tree,
@@ -163,7 +164,7 @@ impl BuildOwner {
                     continue;
                 }
             };
-            self.note_built(tree, id, FIRST_BUILD);
+            self.note_built(tree, id, FIRST_BUILD, time);
             self.record_reads(tree, records);
             self.refresh_provided_scope(tree, id);
             path.building = None;

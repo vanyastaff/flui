@@ -1,14 +1,14 @@
 ### Added
 
 - **`flui-driver`, `flui-testing`**: `type_text_with(text, TypeMode::Insert)` commits text at the caret; `type_text` now replaces what the field holds.
-- **`flui-protocol`**: `element.type_text` takes a `mode` (`replace`, the default, or `insert`), the answer of an act that typed names the field's `value` after it, and `not_actionable` names `focused` when the keyboard focus never reached the target and `editable` when nothing there takes text (protocol 0.57).
+- **`flui-protocol`**: `element.type_text` takes a `mode` (`replace`, the default, or `insert`), the answer of an act that typed names the field's `value` after it, and `not_actionable` names `focused` when the keyboard focus never reached the target and `editable` when nothing there takes text (protocol 0.58).
 - **`flui-protocol`**: `element.actionability` answers `focus` and `editable` beside the checks of a pointer's act: where the keyboard focus is, seen from the element (`within` it, `around` it, `elsewhere`, or nothing while a move of it is not drawn yet), and whether what holds it takes text.
 - **`flui-interaction`**: `FocusManager::transitions` counts the moves of the primary focus, one to nothing included.
 - **`flui-semantics`**: `SemanticsOwner::focus_against` answers where the focus stands against an element and `SemanticsOwner::focused_element` which element holds it.
 
 ### Changed
 
-- **`flui-protocol`**: `element.type_text` puts its text in place of all the field holds, so the call made twice leaves the field as the call made once does; an empty text clears it. The app speaks 0.57 only to clients of 0.57 and later.
+- **`flui-protocol`**: `element.type_text` puts its text in place of all the field holds, so the call made twice leaves the field as the call made once does; an empty text clears it. The app speaks 0.58 only to clients of 0.58 and later.
 - **`flui-protocol`**: `element.press_keys` gives its target the focus by the target's own focus action, and leaves a target that has the focus as it is, where it tapped the target and so pressed a button that `Enter` was about to press. An element that offers no focus is refused, never tapped.
 
 ### Fixed

@@ -58,12 +58,6 @@
             }
           ]
         },
-        "value": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "via": {
           "$ref": "#/$defs/InputPath"
         }
@@ -414,22 +408,8 @@
             "null"
           ]
         },
-        "editable": {
-          "default": false,
-          "type": "boolean"
-        },
         "enabled": {
           "type": "boolean"
-        },
-        "focus": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/FocusPlace"
-            },
-            {
-              "type": "null"
-            }
-          ]
         },
         "point": {
           "anyOf": [
@@ -494,14 +474,6 @@
         },
         {
           "const": "receives",
-          "type": "string"
-        },
-        {
-          "const": "focused",
-          "type": "string"
-        },
-        {
-          "const": "editable",
           "type": "string"
         }
       ]
@@ -962,6 +934,58 @@
         }
       ]
     },
+    "BuildCause": {
+      "oneOf": [
+        {
+          "const": "initial_mount",
+          "type": "string"
+        },
+        {
+          "const": "parent_update",
+          "type": "string"
+        },
+        {
+          "const": "state_change",
+          "type": "string"
+        },
+        {
+          "const": "dependency_change",
+          "type": "string"
+        },
+        {
+          "const": "animation_tick",
+          "type": "string"
+        },
+        {
+          "const": "async_completion",
+          "type": "string"
+        },
+        {
+          "const": "layout_change",
+          "type": "string"
+        },
+        {
+          "const": "child_list_change",
+          "type": "string"
+        },
+        {
+          "const": "root_change",
+          "type": "string"
+        },
+        {
+          "const": "hot_reload",
+          "type": "string"
+        },
+        {
+          "const": "signal_change",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "type": "string"
+        }
+      ]
+    },
     "BuildState": {
       "oneOf": [
         {
@@ -1211,6 +1235,23 @@
           "type": "string"
         }
       ]
+    },
+    "CauseCount": {
+      "properties": {
+        "builds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cause": {
+          "$ref": "#/$defs/BuildCause"
+        }
+      },
+      "required": [
+        "cause",
+        "builds"
+      ],
+      "type": "object"
     },
     "ChangedField": {
       "oneOf": [
@@ -2939,22 +2980,6 @@
         },
         {
           "const": "other",
-          "type": "string"
-        }
-      ]
-    },
-    "FocusPlace": {
-      "oneOf": [
-        {
-          "const": "within",
-          "type": "string"
-        },
-        {
-          "const": "around",
-          "type": "string"
-        },
-        {
-          "const": "elsewhere",
           "type": "string"
         }
       ]
@@ -7647,6 +7672,12 @@
             "null"
           ]
         },
+        "views": {
+          "items": {
+            "$ref": "#/$defs/ViewCost"
+          },
+          "type": "array"
+        },
         "worst": {
           "items": {
             "$ref": "#/$defs/FrameSample"
@@ -7666,6 +7697,14 @@
           "format": "double",
           "type": [
             "number",
+            "null"
+          ]
+        },
+        "views": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -12324,25 +12363,10 @@
       "minimum": 0,
       "type": "integer"
     },
-    "TypeMode": {
-      "oneOf": [
-        {
-          "const": "replace",
-          "type": "string"
-        },
-        {
-          "const": "insert",
-          "type": "string"
-        }
-      ]
-    },
     "TypeTextParams": {
       "properties": {
         "force": {
           "type": "boolean"
-        },
-        "mode": {
-          "$ref": "#/$defs/TypeMode"
         },
         "snapshot": {
           "$ref": "#/$defs/Snapshot"
@@ -12530,6 +12554,57 @@
           "type": "string"
         }
       ]
+    },
+    "ViewCost": {
+      "properties": {
+        "builds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "causes": {
+          "items": {
+            "$ref": "#/$defs/CauseCount"
+          },
+          "type": "array"
+        },
+        "created_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ms": {
+          "format": "double",
+          "type": "number"
+        },
+        "skips": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type_name": {
+          "type": "string"
+        },
+        "uncompared": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "view": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "view",
+        "type_name",
+        "builds",
+        "skips",
+        "ms",
+        "causes"
+      ],
+      "type": "object"
     },
     "Viewport": {
       "oneOf": [

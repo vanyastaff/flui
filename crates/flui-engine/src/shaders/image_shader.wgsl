@@ -8,8 +8,10 @@
 struct Viewport {
     size: vec2<f32>,
     root_origin: vec2<f32>,
-    // The window's headroom over SDR white (`GpuReplay::output_headroom`).
-    headroom: f32,
+    // The window's headroom over SDR white (`GpuReplay::output_headroom`). Its
+    // size makes the block 32 bytes: WebGL2 and ANGLE bind a uniform block in
+    // multiples of 16.
+    @size(16) headroom: f32,
 }
 
 @group(0) @binding(0)
@@ -29,23 +31,25 @@ struct ImageShaderUniforms {
     // `[u0, v0, u1, v1]` in the backing GPU texture (sub-rect for atlas entries).
     atlas_uv: vec4<f32>,
     // `[tile_x, tile_y, clip_id, bits]`: the `FLAG_*` bits below, and the
-    // vertex blend mode's `BLEND_*` number in bits 8 to 15.
+    // vertex blend mode's `BLEND_*` number in bits 8 to 15, and in bits 16 to 23
+    // how many levels of the trilinear chain are read (`FilterQuality::Medium`
+    // and `High`), `0` or `1` for level zero alone. The host counts them: GLSL ES
+    // 3.0 and WebGL2 have no query for them (`textureNumLevels`).
     flags: vec4<u32>,
 }
 
-// The trilinear chain is read (`FilterQuality::Medium` and `High` over a chain).
-const FLAG_MIP_LOD: u32 = 1u;
 // The image has a texture of its own, not a rectangle of an atlas page.
-const FLAG_STANDALONE: u32 = 2u;
+const FLAG_STANDALONE: u32 = 1u;
 // A mesh's triangles are the coverage; the rounded box adds none.
-const FLAG_MESH: u32 = 4u;
+const FLAG_MESH: u32 = 2u;
 // A textured mesh's vertex colours combine with the sample by the vertex
 // blend mode.
-const FLAG_VERTEX_COLORS: u32 = 8u;
+const FLAG_VERTEX_COLORS: u32 = 4u;
 // `FilterQuality::High`: the Mitchell cubic of level zero where the draw
 // magnifies along both axes.
-const FLAG_BICUBIC: u32 = 16u;
+const FLAG_BICUBIC: u32 = 8u;
 const VERTEX_BLEND_SHIFT: u32 = 8u;
+const MIP_LEVELS_SHIFT: u32 = 16u;
 
 @group(1) @binding(0)
 var<uniform> img_u: ImageShaderUniforms;
@@ -212,6 +216,7 @@ fn trilinearImage(
     dpx_dx: vec2<f32>,
     dpx_dy: vec2<f32>,
     img_size: vec2<f32>,
+    level_count: u32,
     headroom: f32,
 ) -> vec4<f32> {
     let len_x = length(dpx_dx);
@@ -221,7 +226,7 @@ fn trilinearImage(
     let aniso = clamp(ceil(p_max / p_min - 0.05), 1.0, 4.0);
     let n_samples = select(1, i32(aniso), p_max > 1.0);
     let raw_lod = max(log2(max(p_max / f32(n_samples), 1.0)), 0.0);
-    let max_level = max(i32(textureNumLevels(img_tex)) - 1, 0);
+    let max_level = i32(level_count) - 1;
     let lod = clamp(raw_lod, 0.0, f32(max_level));
     let l0 = i32(floor(lod));
     let l1 = min(l0 + 1, max_level);
@@ -270,7 +275,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
         );
     }
 
-    let use_mip_lod = (img_u.flags.w & FLAG_MIP_LOD) != 0u;
+    let mip_levels = (img_u.flags.w >> MIP_LEVELS_SHIFT) & 255u;
     let is_standalone = (img_u.flags.w & FLAG_STANDALONE) != 0u;
 
     let img_size = max(img_u.image_meta.xy, vec2<f32>(1.0));
@@ -296,11 +301,11 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
         );
     } else if ((img_u.flags.w & FLAG_BICUBIC) != 0u && magnifies_for_cubic(dpx_dx, dpx_dy)) {
         sampled = bicubicImage(img_px, img_size, in.headroom);
-    } else if (use_mip_lod) {
+    } else if (mip_levels > 1u) {
         // The gradients of the image's pixel before it is tiled, so a repeat's
         // wrap is no step in the footprint, filtered premultiplied with up to 4x
         // anisotropy along the major axis.
-        sampled = trilinearImage(raw_uv, dpx_dx, dpx_dy, img_size, in.headroom);
+        sampled = trilinearImage(raw_uv, dpx_dx, dpx_dy, img_size, mip_levels, in.headroom);
     } else {
         sampled = bilinearImage(img_px, img_size, in.headroom);
     }

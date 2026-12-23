@@ -407,7 +407,7 @@ impl Client {
             return;
         };
         if let Err(stale) = request.check_run(admission.epoch) {
-            self.send(&ServerLine::<Empty>::answer(request.id, Err(stale)));
+            self.send(&ServerLine::<Empty>::answer(request.id, Err(*stale)));
             return;
         }
         if request.method == AppProcess::NAME {

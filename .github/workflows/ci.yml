@@ -2087,8 +2087,9 @@ jobs:
             os: ubuntu-26.04
             clippy: clippy
             ndk-clang: armv7a-linux-androideabi
-          # The device triple, not `-sim`: the two differ in the slice, not
-          # in the API surface a lint sees.
+          # The device triple, not `-sim`: they share every line but the module
+          # of the Simulator's own (`window/apple/ios/simulator_metal.rs`), which
+          # the nightly run on a Simulator builds.
           - target: aarch64-apple-ios
             os: macos-26
             clippy: clippy

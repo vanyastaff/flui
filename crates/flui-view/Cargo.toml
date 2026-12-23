@@ -64,6 +64,8 @@ slab.workspace = true
 smallvec.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+# The time a view takes to build, on wasm32 too.
+web-time.workspace = true
 # `Revision` serializes as its number, for a document that records another's
 # revision.
 serde = { workspace = true, optional = true }
