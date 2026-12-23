@@ -640,8 +640,12 @@ mod tests {
     /// is not built there, and its draws leave nothing.
     ///
     /// The texts are the same on every target, and naga writes GLSL only in a build whose wgpu has
-    /// a GLES backend.
-    #[cfg(any(target_os = "linux", target_os = "android", feature = "gles"))]
+    /// a GLES backend: always on Linux and Android, on Windows under `gles`, never on Apple.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        all(target_os = "windows", feature = "gles"),
+    ))]
     #[test]
     fn every_shader_text_is_accepted_by_gles_3_0_and_webgl2() {
         use wgpu::naga::back::{PipelineConstants, glsl, pipeline_constants::process_overrides};
