@@ -831,8 +831,10 @@ every host, so the registry's names stand in `build/linux_categories.rs`
 unregistered one. The runtime branch is a constant: Flathub keeps one for two years, and the next
 replaces it here.
 
-An id, an icon, a tool or a runtime file that is missing is refused before the compile too
-(`a_package_no_tool_would_make_is_refused_before_the_build`). Each package is made in the scratch of
+An id, an icon, a tool or a runtime file that is missing, and an output that is a link or a
+directory, are refused before the compile too
+(`a_package_no_tool_would_make_is_refused_before_the_build`,
+`an_output_no_package_may_replace_is_refused_before_the_build`). Each package is made in the scratch of
 a `Publication` and all are made before one is published
 (`a_format_that_fails_leaves_every_earlier_package`), under a deadline of an hour, since a packer
 compresses the whole application. `store-packages.yml` starts both packages of a release and presses
@@ -892,6 +894,12 @@ A CI job that forgot the project name gets a one-line fix, not a hung runner.
 build/test/lint/format failure, 5 device not found, 6 not a FLUI project, 7
 needs a terminal, 130 interrupted). Scripts branch on the code; the text is for
 people.
+
+A context a command adds keeps the code of what it wraps. A `BuildError` is 3
+when the machine lacks what the build needs
+(`BuildError::is_of_the_environment`) and 4 otherwise, so no command sorts
+build errors by itself (`a_build_exits_by_whose_fault_it_is`,
+`a_build_without_cargo_is_the_environments_failure`).
 
 ### External tools run with a deadline
 

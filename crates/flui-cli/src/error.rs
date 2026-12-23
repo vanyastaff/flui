@@ -309,7 +309,7 @@ impl CliError {
     /// | 0 | success (also: the user cancelled a prompt on purpose) |
     /// | 1 | generic failure |
     /// | 2 | usage error (clap, or a selector conflict) or an unsupported target |
-    /// | 3 | environment: a required tool is missing or `doctor` found errors |
+    /// | 3 | environment: a required tool, Rust target, SDK part or variable is missing, or `doctor` found errors |
     /// | 4 | the project's build, tests, lints or format check failed |
     /// | 5 | the requested device / emulator does not exist |
     /// | 6 | not a FLUI project (run from the wrong directory) |
@@ -443,23 +443,6 @@ mod tests {
         );
         assert_eq!(CliError::TestsFailed.exit_code(), 4);
         assert_eq!(CliError::build_failed("desktop", "").exit_code(), 4);
-        // A tool the build misses is the environment's, a tool that fails the
-        // build's, whatever context the command adds.
-        let missing = || crate::build::error::BuildError::ToolNotFound {
-            tool: "appimagetool".into(),
-            install_hint: String::new(),
-        };
-        let failed = || crate::build::error::BuildError::CommandFailed {
-            command: "appimagetool".into(),
-            exit_code: 1,
-            stderr: String::new(),
-        };
-        assert_eq!(CliError::from(missing()).exit_code(), 3);
-        assert_eq!(CliError::from(failed()).exit_code(), 4);
-        assert_eq!(CliError::context(missing(), "x").exit_code(), 3);
-        assert_eq!(CliError::context(failed(), "x").exit_code(), 4);
-        let nested = CliError::context(CliError::context(missing(), "x"), "y");
-        assert_eq!(nested.exit_code(), 3);
         assert_eq!(CliError::context(std::fmt::Error, "x").exit_code(), 1);
         assert_eq!(CliError::FormattingCheckFailed.exit_code(), 4);
         assert_eq!(
@@ -486,5 +469,78 @@ mod tests {
             7
         );
         assert_eq!(CliError::Interrupted.exit_code(), 130);
+    }
+
+    /// What the machine lacks for a build is the environment's fault, what
+    /// fails in it the build's, whatever context the command adds.
+    #[test]
+    fn a_build_exits_by_whose_fault_it_is() {
+        use crate::build::android_signing::AndroidSigningError;
+        use crate::build::error::BuildError;
+        use crate::build::{linux_package, msix};
+
+        let word = || "x".to_owned();
+        let lacking = || -> Vec<BuildError> {
+            vec![
+                BuildError::ToolNotFound {
+                    tool: word(),
+                    install_hint: word(),
+                },
+                BuildError::TargetNotInstalled {
+                    target: word(),
+                    toolchain: word(),
+                    install_cmd: word(),
+                },
+                BuildError::BuildStdIgnored {
+                    target: word(),
+                    toolchain: word(),
+                    install_cmd: word(),
+                },
+                BuildError::AndroidPlatformMissing {
+                    needed: 37,
+                    installed: vec![35],
+                    platforms: "platforms".into(),
+                },
+                BuildError::EnvVarError {
+                    var: word(),
+                    reason: word(),
+                },
+                AndroidSigningError::NoUserHome { home: "HOME" }.into(),
+                AndroidSigningError::PasswordUnset.into(),
+                msix::Error::NoPackager.into(),
+                msix::Error::NoSigntool.into(),
+                msix::Error::PasswordUnset.into(),
+                linux_package::Error::NoRuntimeFile {
+                    path: "runtime".into(),
+                }
+                .into(),
+            ]
+        };
+        let failing = || -> Vec<BuildError> {
+            vec![
+                BuildError::CommandFailed {
+                    command: word(),
+                    exit_code: 1,
+                    stderr: word(),
+                },
+                AndroidSigningError::EmptyAlias.into(),
+                msix::Error::CertificateWithoutPublisher.into(),
+                linux_package::Error::NoIcon.into(),
+                BuildError::Other(word()),
+            ]
+        };
+        let wraps: [fn(BuildError) -> CliError; 3] = [
+            CliError::from,
+            |error| CliError::context(error, "x"),
+            |error| CliError::context(CliError::context(error, "x"), "y"),
+        ];
+        for wrap in wraps {
+            for (errors, code) in [(lacking(), 3), (failing(), 4)] {
+                for error in errors {
+                    let error = wrap(error);
+                    assert_eq!(error.exit_code(), code, "{error:?}");
+                }
+            }
+        }
     }
 }

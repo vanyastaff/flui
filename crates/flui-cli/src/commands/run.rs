@@ -1891,7 +1891,7 @@ impl BrowserSession {
     /// watching.
     fn build(&self) -> CliResult<bool> {
         let (builder, ctx) = self.builder();
-        builder.validate_environment().map_err(environment_error)?;
+        builder.validate_environment()?;
         std::fs::create_dir_all(&ctx.output_dir)?;
         let ok = timed_build(|| {
             let result = self
@@ -1926,47 +1926,6 @@ fn agent_start_error(browser: &str, error: LaunchError) -> CliError {
             reason,
         },
         error => CliError::context(error, format!("start {browser} for the agent")),
-    }
-}
-
-/// A missing tool or target is the environment's fault, not the build's:
-/// exit 3 with the install hint, like `flui doctor` would report it.
-fn environment_error(error: crate::build::error::BuildError) -> CliError {
-    use crate::build::error::BuildError;
-    match error {
-        BuildError::ToolNotFound { tool, install_hint } => CliError::ToolNotFound {
-            tool,
-            suggestion: format!("install with: {install_hint}"),
-        },
-        BuildError::TargetNotInstalled {
-            target,
-            toolchain,
-            install_cmd,
-        } => CliError::ToolNotFound {
-            tool: format!("Rust target {target} in {toolchain}"),
-            suggestion: format!(
-                "install with: {install_cmd}, or build it from source with `[unstable] \
-                 build-std` in .cargo/config.toml and the `rust-src` component"
-            ),
-        },
-        error @ BuildError::BuildStdIgnored { .. } => CliError::ToolNotFound {
-            tool: "a toolchain that builds the target".into(),
-            suggestion: error.to_string(),
-        },
-        BuildError::AndroidPlatformMissing {
-            needed, installed, ..
-        } => CliError::ToolNotFound {
-            tool: format!(
-                "an Android platform at API {needed} or later (installed: {})",
-                crate::build::error::platform_levels(&installed)
-            ),
-            suggestion: format!("install with: sdkmanager \"platforms;android-{needed}\""),
-        },
-        BuildError::EnvVarError { var, reason } => CliError::ToolNotFound {
-            tool: var,
-            suggestion: reason,
-        },
-        other => CliError::Build(other),
     }
 }
 
@@ -2206,18 +2165,16 @@ impl AndroidSession {
             "Android device {}: building native ABI {abi}",
             self.device.serial
         ));
-        let builder = AndroidBuilder::new(&self.root).map_err(environment_error)?;
-        builder
-            .validate_environment(
-                &[abi.to_owned()],
-                if self.release {
-                    Profile::Release
-                } else {
-                    Profile::Debug
-                },
-                PackageFormats::Apk,
-            )
-            .map_err(environment_error)?;
+        let builder = AndroidBuilder::new(&self.root)?;
+        builder.validate_environment(
+            &[abi.to_owned()],
+            if self.release {
+                Profile::Release
+            } else {
+                Profile::Debug
+            },
+            PackageFormats::Apk,
+        )?;
         let floors = crate::config::project_floors(&self.root)?;
         let driver_feature = self
             .agent

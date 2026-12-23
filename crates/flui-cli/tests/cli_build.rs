@@ -915,3 +915,30 @@ fn an_msix_test_package_is_announced_before_the_compile() {
         assert!(announced < compiling, "{stderr}");
     }
 }
+
+/// A build that misses a program exits as `flui doctor` would, 3, and not as
+/// the project's own failure.
+#[cfg(unix)]
+#[test]
+fn a_build_without_cargo_is_the_environments_failure() {
+    let project = TempDir::new().expect("empty temp dir");
+    std::fs::write(
+        project.path().join("flui.toml"),
+        "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n",
+    )
+    .expect("a flui.toml");
+    std::fs::write(
+        project.path().join("Cargo.toml"),
+        "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
+    )
+    .expect("a manifest");
+    let nothing = TempDir::new().expect("empty temp dir");
+    flui()
+        .current_dir(project.path())
+        .env("PATH", nothing.path())
+        .env_remove("CARGO")
+        .args(["build", "windows", "--msix"])
+        .assert()
+        .code(3)
+        .stderr(predicates::str::contains("cargo not found"));
+}

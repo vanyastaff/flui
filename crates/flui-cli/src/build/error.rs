@@ -185,7 +185,7 @@ pub(crate) enum BuildError {
 // Conversion from String for convenience
 /// Installed Android API levels as a refusal lists them: `android-35,
 /// android-34`, or `no platform` when there is none.
-pub(crate) fn platform_levels(levels: &[u32]) -> String {
+fn platform_levels(levels: &[u32]) -> String {
     if levels.is_empty() {
         return "no platform".to_owned();
     }
@@ -217,17 +217,30 @@ pub(crate) type BuildResult<T> = Result<T, BuildError>;
 impl BuildError {
     /// Whether the machine lacks what the build needs, rather than the build
     /// failing on what the project holds: `flui` then exits as `flui doctor`
-    /// does when it finds the same.
+    /// does when it finds the same. It is a program, a Rust target, a part of
+    /// an SDK, or a variable of the environment and what it names.
     #[must_use]
     pub(crate) fn is_of_the_environment(&self) -> bool {
-        matches!(
-            self,
+        use crate::build::{android_signing::AndroidSigningError, linux_package, msix};
+        match self {
             Self::ToolNotFound { .. }
-                | Self::TargetNotInstalled { .. }
-                | Self::BuildStdIgnored { .. }
-                | Self::AndroidPlatformMissing { .. }
-                | Self::EnvVarError { .. }
-        )
+            | Self::TargetNotInstalled { .. }
+            | Self::BuildStdIgnored { .. }
+            | Self::AndroidPlatformMissing { .. }
+            | Self::EnvVarError { .. } => true,
+            Self::AndroidSigning(error) => matches!(
+                error,
+                AndroidSigningError::NoUserHome { .. } | AndroidSigningError::PasswordUnset
+            ),
+            Self::Msix(error) => matches!(
+                error,
+                msix::Error::NoPackager | msix::Error::NoSigntool | msix::Error::PasswordUnset
+            ),
+            Self::LinuxPackage(error) => {
+                matches!(error, linux_package::Error::NoRuntimeFile { .. })
+            }
+            _ => false,
+        }
     }
 
     /// Create a `PathNotFound` error.

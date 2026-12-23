@@ -11,6 +11,14 @@ pub(crate) fn check_command_exists(command: &str) -> BuildResult<PathBuf> {
     })
 }
 
+/// Why `program` did not start with `error`: a host that has not the program
+/// is told that, and not that the build failed.
+pub(crate) fn not_started(program: &str, error: &std::io::Error) -> BuildError {
+    check_command_exists(program)
+        .err()
+        .unwrap_or_else(|| BuildError::Other(format!("failed to run {program}: {error}")))
+}
+
 /// Get environment variable with error context
 pub(crate) fn get_env_var(name: &str) -> BuildResult<String> {
     env::var(name).map_err(|_| BuildError::EnvVarError {

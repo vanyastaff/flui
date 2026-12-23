@@ -649,13 +649,14 @@ for review stays on the App Store Connect site.
 `flui build linux --appimage` writes `<name>-<arch>.AppImage`, a file a user makes executable and
 starts, and `--flatpak` writes `<id>.flatpak`, which `flatpak install` takes. Both hold the
 executable, its assets, the desktop entry and the icon, so `flui.toml` names `[app] id` and
-`[app] icon`; Flatpak also asks for an id of three labels or more. What is missing, and a permission
-`flatpak` does not know, is said before the compile. A format that fails leaves the packages of an
-earlier build as they are.
+`[app] icon`; Flatpak also asks for an id of three labels or more. What is missing, a permission
+`flatpak` does not know and a link or a directory where a package goes are refused before the
+compile. A format that fails leaves the packages of an earlier build as they are.
 
-- An AppImage is made by [`appimagetool`](https://github.com/AppImage/appimagetool), which downloads
-  the newest runtime an AppImage starts with; `FLUI_APPIMAGE_RUNTIME` names a file to use instead,
-  so that a CI build stays the same. The file carries no libraries. It takes those of the window system,
+- An AppImage is made by [`appimagetool`](https://github.com/AppImage/appimagetool), which runs the
+  host's `file` command and downloads the newest runtime an AppImage starts with;
+  `FLUI_APPIMAGE_RUNTIME` names a file to use instead, so that a CI build stays the same. The
+  package carries no libraries. It takes those of the window system,
   `libxkbcommon` and the graphics driver from the system that starts it, whose glibc has to be as new
   as the build machine's, so build on the oldest distribution the application supports.
 - A Flatpak is made by `flatpak` itself, without a manifest or `flatpak-builder`, and runs on
@@ -665,8 +666,9 @@ earlier build as they are.
   or X11, and the GPU. Everything else is asked for by name.
 
 `[linux] categories` takes the
-[registered categories](https://specifications.freedesktop.org/menu/latest/), a main one among them,
-and your own as `X-Name`:
+[registered categories](https://specifications.freedesktop.org/menu/latest/) an application may
+name, a main one among them, and your own as `X-Name`. One that `desktop-file-validate` 0.27 does
+not know yet is refused, since `appimagetool` checks the entry with it:
 
 ```toml
 [linux]
@@ -804,7 +806,7 @@ flui devices --json | jq -r 'select(.event=="device" and .platform=="ios") | .id
 | 0 | Success (also: a prompt cancelled on purpose) |
 | 1 | Generic failure |
 | 2 | Usage error (unknown flag, conflicting selectors) or an unsupported target |
-| 3 | Environment: a required tool is missing or `doctor` found errors |
+| 3 | Environment: a required tool, Rust target, SDK part or environment variable is missing, or `doctor` found errors |
 | 4 | The project's build, tests, lints or format check failed |
 | 5 | The requested device or emulator does not exist |
 | 6 | Not a FLUI project (wrong directory, or a library crate given to `run`) |

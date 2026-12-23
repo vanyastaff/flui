@@ -185,8 +185,15 @@ fn a_file_is_published_over_a_file_alone() {
     assert!(!ended.exists());
     let staged = work.path().join("made");
     fs::write(&staged, b"new").expect("staged");
-    let refused = work.swap(&staged, |_, _| Err(std::io::Error::other("a full disk")));
+    // The one rename that fails is the only one: at no moment is there no
+    // package at the output.
+    let mut renames = Vec::new();
+    let refused = work.swap(&staged, |from, to| {
+        renames.push((from.to_path_buf(), to.to_path_buf()));
+        Err(std::io::Error::other("a full disk"))
+    });
     assert!(refused.is_err());
+    assert_eq!(renames, [(staged.clone(), output.clone())]);
     assert_eq!(fs::read(&output).expect("the earlier package"), b"old");
     work.publish(&staged).expect("published");
     assert_eq!(fs::read(&output).expect("the package"), b"new");
@@ -199,12 +206,15 @@ fn a_file_is_published_over_a_file_alone() {
         ("directory", "is not a file"),
         ("link", "must not be a symbolic link"),
     ] {
-        let refused = Publication::begin_file(dir.path(), name, None)
-            .err()
-            .expect("refused")
-            .to_string();
-        assert!(refused.contains(refusal), "{refused}");
+        for refused in [
+            Publication::begin_file(dir.path(), name, None).err(),
+            Publication::check_file(&dir.path().join(name)).err(),
+        ] {
+            let refused = refused.expect("refused").to_string();
+            assert!(refused.contains(refusal), "{refused}");
+        }
     }
+    assert!(Publication::check_file(&dir.path().join("none/made")).is_ok());
 }
 
 /// The size of a staged output counts its files and the links inside it

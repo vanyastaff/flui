@@ -10,6 +10,7 @@ use tokio::process::{Child, Command};
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::framework::FrameworkDependency;
 use crate::build::platform::{BuildUnit, BuiltPackage};
+use crate::build::util::not_started;
 
 pub(crate) struct CargoTarget {
     package: PackageId,
@@ -114,7 +115,10 @@ pub(crate) fn cargo_project(dir: &Path) -> BuildResult<CargoProject> {
         .current_dir(dir)
         .no_deps()
         .exec()
-        .map_err(|error| command_error("cargo metadata", error))?;
+        .map_err(|error| match error {
+            cargo_metadata::Error::Io(error) => not_started("cargo", &error),
+            error => command_error("cargo metadata", error),
+        })?;
     let here = std::fs::canonicalize(dir).ok();
     let package = metadata.packages.iter().find(|package| {
         here.is_some()
@@ -173,7 +177,7 @@ async fn cargo_output(dir: &Path, args: &[&str]) -> BuildResult<Vec<u8>> {
         .kill_on_drop(true)
         .output()
         .await
-        .map_err(|error| command_error("cargo metadata", error))?;
+        .map_err(|error| not_started("cargo", &error))?;
     if !output.status.success() {
         return Err(BuildError::CommandFailed {
             command: format!("cargo {}", args.join(" ")),
@@ -465,7 +469,7 @@ pub(crate) async fn build_artifact(
         .stderr(Stdio::inherit())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|error| command_error("cargo build", error))?;
+        .map_err(|error| not_started("cargo", &error))?;
     finish_child(&mut child, target).await
 }
 

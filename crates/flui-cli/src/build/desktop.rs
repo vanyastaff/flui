@@ -197,13 +197,13 @@ impl DesktopBuilder {
     }
 
     /// What the crates the build of `ctx` for `triple` links declare, read
-    /// before it compiles: those of the member cargo selects for
-    /// `ctx.target`, the one the build then compiles.
-    pub(crate) async fn declarations_before_build(
+    /// before it compiles: those of the member of `selected`, which cargo
+    /// selects for `ctx.target` and the build then compiles.
+    pub(crate) fn declarations_before_build(
         ctx: &BuilderContext,
+        selected: &cargo::CargoTarget,
         triple: &str,
     ) -> BuildResult<Declarations> {
-        let selected = cargo::select_target(&ctx.workspace_root, &ctx.target).await?;
         Declarations::collect(
             Build::at(&ctx.workspace_root)
                 .selecting(Selection::of_built(Some(&selected.built_package()))),

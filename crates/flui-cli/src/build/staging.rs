@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::build::error::{BuildError, BuildResult};
+use crate::build::util::not_started;
 
 /// A [`CancelToken`]'s state: still running.
 const RUNNING: u8 = 0;
@@ -182,7 +183,7 @@ impl ToolRunner {
                 .stdout(File::create(&out)?)
                 .stderr(File::create(&err)?)
                 .spawn()
-                .map_err(|error| BuildError::Other(format!("failed to run {program}: {error}")))?,
+                .map_err(|error| not_started(program, &error))?,
         );
         let started = Instant::now();
         let status = loop {
@@ -307,6 +308,16 @@ impl Publication {
         cancel: Option<CancelToken>,
     ) -> BuildResult<Self> {
         Self::begin_output(parent, file_name, OutputKind::File, cancel)
+    }
+
+    /// Refuse `output` as [`Self::begin_file`] would, before the build that
+    /// makes the file: nothing is made, and the directory need not exist.
+    ///
+    /// # Errors
+    ///
+    /// The output is a link or a directory, or cannot be inspected.
+    pub(crate) fn check_file(output: &Path) -> BuildResult<()> {
+        check_destination(output, OutputKind::File)
     }
 
     fn begin_output(

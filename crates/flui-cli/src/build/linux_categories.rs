@@ -207,9 +207,9 @@ impl TryFrom<Vec<String>> for Categories {
                 && !is_extension(name)
         }) {
             return Err(format!(
-                "[linux] categories: `{}` is no registered category \
-                 (https://specifications.freedesktop.org/menu/latest/), and one of your own \
-                 starts with `X-`",
+                "[linux] categories: `{}` is none of the registered categories an application \
+                 names (https://specifications.freedesktop.org/menu/latest/) and \
+                 `desktop-file-validate` 0.27 takes; one of your own starts with `X-`",
                 name.escape_debug()
             ));
         }

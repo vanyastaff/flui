@@ -15,5 +15,6 @@
 ### Fixed
 
 - **`flui-cli`**: a failed command exits with the code its table gives when its message adds a
-  context: `flui build` with 4 for a failed compile, and with 3 for a missing tool, Rust target or
-  Android platform. A failed compile exited with 1.
+  context: `flui build` with 4 for a failed compile, and with 3 for a missing tool, Rust target,
+  Android platform or environment variable (a signing password). A failed compile exited with 1, and
+  a missing password, MSIX packager or `signtool` with 1 or 4.

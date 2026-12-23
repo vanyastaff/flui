@@ -6,6 +6,7 @@ use crate::build::error::BuildError;
 use crate::build::linux_package::{self, Format};
 use crate::build::msix::{self, DeclaredPackage, Logo, LogoSource, ToolSearch};
 use crate::build::platform::{BuildUnit as CargoBuildUnit, BuilderContext};
+use crate::build::util::cargo;
 use crate::build::{
     AndroidBuilder, AppBundle, BuilderContextBuilder, DesktopBuilder, IosBuilder, Platform,
     Profile, WebBuilder,
@@ -1151,7 +1152,7 @@ fn build_specific_platform(
         Some(plan) => {
             ui::emit("build.phase", &serde_json::json!({ "name": "package" }));
             spinner.start("Packaging for Linux...");
-            let packages = plan.package(&final_artifacts.app_binary, &ctx.output_dir)?;
+            let packages = plan.package(&final_artifacts.app_binary)?;
             spinner.stop(format!("{} Linux packages built", style("✓").green()));
             packages
         }
@@ -1196,7 +1197,8 @@ fn msix_plan(ctx: &BuilderContext, triple: &str) -> CliResult<msix::Plan> {
         })
         .map_err(BuildError::from)?;
     let test_package = declared.identity().is_test_package();
-    let declarations = block_on(DesktopBuilder::declarations_before_build(ctx, triple))?;
+    let selected = block_on(cargo::select_target(root, &ctx.target))?;
+    let declarations = DesktopBuilder::declarations_before_build(ctx, &selected, triple)?;
     let plan = msix::Plan::try_new(declared, &declarations, &ctx.output_dir, &search)?;
     if test_package {
         ui::remark(
@@ -1230,15 +1232,18 @@ fn linux_plan(
         .bundle
         .clone()
         .expect("BUG: a Linux build names its application");
+    let selected = block_on(cargo::select_target(&ctx.workspace_root, &ctx.target))?;
     let request = linux_package::Request {
         formats: &formats,
         triple,
+        executable: selected.name(),
+        output_dir: &ctx.output_dir,
         permissions: config.map_or_default(|config| config.linux.flatpak_permissions.clone()),
         appimage_runtime: std::env::var_os(linux_package::APPIMAGE_RUNTIME_ENV),
         find: &|tool| which::which(tool).is_ok(),
         tool: &mut linux_package::run_tool,
     };
-    let declarations = block_on(DesktopBuilder::declarations_before_build(ctx, triple))?;
+    let declarations = DesktopBuilder::declarations_before_build(ctx, &selected, triple)?;
     let assets = crate::build::assets::of_project(&ctx.workspace_root)?;
     Ok(Some(linux_package::Plan::try_new(
         request,
