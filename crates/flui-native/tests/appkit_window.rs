@@ -697,9 +697,9 @@ mod cases {
             "a refused activation took the keyboard"
         );
         assert_eq!(
-            asked.len(),
-            1,
-            "a refused activation asks for attention once"
+            asked,
+            [0],
+            "a refused activation asks for attention once, an informational request"
         );
 
         // The window took the keyboard and lost it again before the system's
@@ -817,9 +817,9 @@ mod cases {
     /// The requests for the user's attention the window made while `body`
     /// ran on this thread: the `request` AppKit answered in each line
     /// `flui.window.activation` writes (`window::apple::macos::attention`).
-    /// AppKit answered every informational request 0 here, where a critical
-    /// one got an identifier, so the value tells nothing and the count
-    /// is of requests made.
+    /// On macOS 27.0 AppKit answered a process behind another 0 for an
+    /// informational request and an identifier for a critical one, so the
+    /// value tells the kind of request apart, not whether one was made.
     fn attention_requests(body: impl FnOnce()) -> Vec<i64> {
         use std::sync::Arc;
 
