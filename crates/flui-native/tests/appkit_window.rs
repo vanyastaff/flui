@@ -650,7 +650,8 @@ mod cases {
     /// attention once. A refused `Activate` asks for none when its window
     /// takes the keyboard before the system's answer is due (even if it loses
     /// it again), when the application comes forward, or when its window
-    /// closes first.
+    /// closes first, and an `Activate` made in front asks for none even when
+    /// the application goes behind before the answer is due.
     ///
     /// The grant of the request itself is not checked: a yield between two
     /// unbundled processes is not honoured (macOS 27.0: the other
@@ -715,7 +716,9 @@ mod cases {
         );
         command(&fixture, WindowCommand::Show);
         fixture.settle();
-        front_to(&mut peer, &fixture);
+        if !front_to(&mut peer, &fixture) {
+            return;
+        }
         let asked = attention_requests(|| {
             command(&fixture, WindowCommand::Activate);
             command(
@@ -733,7 +736,9 @@ mod cases {
             WindowCommand::SetMode(flui_platform::WindowMode::Normal),
         );
         fixture.settle();
-        front_to(&mut peer, &fixture);
+        if !front_to(&mut peer, &fixture) {
+            return;
+        }
 
         // Two windows ask together: the application owes one request, and the
         // newer window put away leaves the older one's standing.
@@ -745,7 +750,9 @@ mod cases {
             )
             .expect("a second AppKit window opens");
         fixture.settle();
-        front_to(&mut peer, &fixture);
+        if !front_to(&mut peer, &fixture) {
+            return;
+        }
         let asked = attention_requests(|| {
             command(&fixture, WindowCommand::Activate);
             second
@@ -775,7 +782,9 @@ mod cases {
         );
         second.close_for_cleanup();
         fixture.settle();
-        front_to(&mut peer, &fixture);
+        if !front_to(&mut peer, &fixture) {
+            return;
+        }
 
         // The window took the keyboard and lost it again before the system's
         // answer was due, and the application is behind when it is due. The
@@ -823,6 +832,23 @@ mod cases {
         assert!(
             asked.is_empty(),
             "an application that came forward asks for no attention: {asked:?}"
+        );
+
+        // In front when asked, behind before the system's answer was due: an
+        // `Activate` the application in front made owes nothing.
+        let mut behind = false;
+        let asked = attention_requests(|| {
+            command(&fixture, WindowCommand::Activate);
+            behind = peer.take_the_front_from(&fixture.app);
+            appkit::run_for(Duration::from_millis(600));
+        });
+        if !behind {
+            cannot_verify("the other application did not take the front again");
+            return;
+        }
+        assert!(
+            asked.is_empty(),
+            "an Activate made in front asks for no attention: {asked:?}"
         );
 
         // Closed before the system's answer was due.
@@ -889,11 +915,15 @@ mod cases {
     }
 
     /// The other application takes the front again where a step gave it to
-    /// this one, or the case cannot verify.
-    fn front_to(peer: &mut Peer, fixture: &AppKitFixture) {
-        if !peer.take_the_front_from(&fixture.app) {
+    /// this one; `false` when it could not, after saying the case cannot
+    /// verify, and the case then ends.
+    #[must_use = "a case that cannot verify ends"]
+    fn front_to(peer: &mut Peer, fixture: &AppKitFixture) -> bool {
+        let fronted = peer.take_the_front_from(&fixture.app);
+        if !fronted {
             cannot_verify("the other application did not take the front again");
         }
+        fronted
     }
 
     /// `Activate` on the fixture's window, settled.
@@ -911,40 +941,18 @@ mod cases {
     /// The identifier AppKit answered is not read: on macOS 27.0 it was 0 for
     /// every informational request, which another version need not repeat.
     fn attention_requests(body: impl FnOnce()) -> Vec<String> {
-        use std::sync::Arc;
-
-        use flui_foundation::sync::CrossThreadMutex;
-        use tracing::field::{Field, Visit};
-        use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
-
-        /// The `kind` field of one line.
-        struct Kind(Option<String>);
-        impl Visit for Kind {
-            fn record_str(&mut self, field: &Field, value: &str) {
-                if field.name() == "kind" {
-                    self.0 = Some(value.to_owned());
-                }
-            }
-            fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
-        }
-
-        struct Requests(Arc<CrossThreadMutex<Vec<String>>>);
-        impl<S: tracing::Subscriber> Layer<S> for Requests {
-            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
-                if event.metadata().target() == "flui.window.activation" {
-                    let mut kind = Kind(None);
-                    event.record(&mut kind);
-                    self.0
-                        .lock()
-                        .push(kind.0.expect("each line names its kind of request"));
-                }
-            }
-        }
-
-        let requests = Arc::new(CrossThreadMutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::registry().with(Requests(Arc::clone(&requests)));
-        tracing::subscriber::with_default(subscriber, body);
-        std::mem::take(&mut *requests.lock())
+        let ((), log) = flui_testing::log_capture::capture(body);
+        log.records()
+            .iter()
+            .filter(|record| record.target == "flui.window.activation")
+            .map(|record| {
+                record
+                    .field("kind")
+                    .expect("each line names its kind of request")
+                    .trim_matches('"')
+                    .to_owned()
+            })
+            .collect()
     }
 
     /// The environment variable that starts this binary as the other

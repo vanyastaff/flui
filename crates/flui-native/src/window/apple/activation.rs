@@ -46,11 +46,11 @@ pub(crate) fn cooperative(version: Option<MacOSVersion>) -> Option<Since<Coopera
 pub(crate) struct AttentionTicket(NonZeroU64);
 
 /// The request for attention an application owes after an `Activate` from
-/// behind: at most one, presented by the newest `Activate`'s ticket, for every
-/// window that asked since the application was last in front. It is settled
-/// when the application comes forward (a window takes the keyboard), and when
-/// the last window that asked is put away (hidden, minimized, closed or
-/// dropped).
+/// behind: at most one at a time, presented by the ticket of the first
+/// `Activate` that owed it, for every window that asked since. It is owed until
+/// its follow-up makes it, the application comes forward (a window takes the
+/// keyboard) or the last window that asked is put away (hidden, minimized or
+/// closed); a refused `Activate` after that owes a new one.
 #[derive(Debug, Default)]
 pub(crate) struct PendingAttention {
     owed: Option<AttentionTicket>,
@@ -61,16 +61,20 @@ pub(crate) struct PendingAttention {
 }
 
 impl PendingAttention {
-    /// `window`'s `Activate` from behind owes a request for attention: the
-    /// ticket its follow-up presents, which supersedes the one owed before,
-    /// by this window or another, while the windows that asked before still
-    /// count. `None` once every ticket was issued, when no follow-up asks.
+    /// `window`'s `Activate` from behind owes a request for attention. While
+    /// none is owed, the ticket whose follow-up the caller schedules; while
+    /// one is, `window` joins the windows it answers and no ticket comes back,
+    /// so the first follow-up still asks on time however often `Activate`
+    /// comes. No ticket either once every ticket was issued.
     pub(crate) fn owe(&mut self, window: WindowId) -> Option<AttentionTicket> {
-        let ticket = AttentionTicket(self.tickets.next().ok()?);
-        self.owed = Some(ticket);
         if !self.askers.contains(&window) {
             self.askers.push(window);
         }
+        if self.owed.is_some() {
+            return None;
+        }
+        let ticket = AttentionTicket(self.tickets.next().ok()?);
+        self.owed = Some(ticket);
         Some(ticket)
     }
 
@@ -80,7 +84,7 @@ impl PendingAttention {
         self.askers.clear();
     }
 
-    /// `window` was hidden, minimized, closed or dropped: it asks no more,
+    /// `window` was hidden, minimized or closed: it asks no more,
     /// and the request is settled once no window that asked remains.
     pub(crate) fn put_away(&mut self, window: WindowId) {
         self.askers.retain(|&asker| asker != window);
@@ -90,7 +94,7 @@ impl PendingAttention {
     }
 
     /// The follow-up of `ticket` is due: whether it asks, which only the
-    /// newest unsettled `Activate`'s does, once.
+    /// follow-up of the request still owed does, once; asking settles it.
     pub(crate) fn take_due(&mut self, ticket: AttentionTicket) -> bool {
         let due = self.owed == Some(ticket);
         if due {
@@ -135,35 +139,37 @@ mod tests {
         }
     }
 
-    /// The application owes one request for attention at a time: a newer
-    /// `Activate`, of the same window or another, supersedes the older, the
-    /// application coming forward settles it, and a follow-up asks once.
-    /// Red-check: let every follow-up ask (two `Activate`s bounce twice, a
-    /// granted one still bounces).
+    /// The application owes one request for attention at a time: a later
+    /// `Activate`, of the same window or another, joins the one owed and its
+    /// first follow-up asks, once; the application coming forward settles it,
+    /// and a refused `Activate` after the request was made owes a new one.
+    /// Red-check: give each `Activate` a ticket of its own (refused ones less
+    /// than the wait apart push the request back and never ask while they
+    /// come).
     #[test]
     fn an_application_owes_one_request_for_attention_at_a_time() {
         let (first_window, second_window) = two_windows();
         let mut attention = PendingAttention::default();
         let first = attention.owe(first_window).expect("a ticket");
-        let second = attention.owe(second_window).expect("a ticket");
-        assert_ne!(first, second, "no ticket is issued twice");
-        assert!(
-            !attention.take_due(first),
-            "superseded by the newer Activate"
+        assert_eq!(
+            attention.owe(second_window),
+            None,
+            "a later Activate joins the request owed"
         );
-        assert!(attention.take_due(second), "the newest asks");
-        assert!(!attention.take_due(second), "once");
+        assert_eq!(attention.owe(first_window), None, "and again");
+        assert!(attention.take_due(first), "the first follow-up asks");
+        assert!(!attention.take_due(first), "once");
 
-        let settled = attention.owe(first_window).expect("a ticket");
+        let made = attention.owe(first_window).expect("a ticket");
+        assert_ne!(first, made, "no ticket is issued twice");
         attention.settle();
-        assert!(!attention.take_due(settled), "the application came forward");
+        assert!(!attention.take_due(made), "the application came forward");
     }
 
     /// A window put away asks no more, and the request stands while another
-    /// window that asked is still out: the newer `Activate` took over the
-    /// older one's request, not its window's claim. Red-check: settle
-    /// whatever window is put away (an older window's refused `Activate` is
-    /// dropped), or keep the window put away (a hidden window still bounces).
+    /// window that asked is still out. Red-check: settle whatever window is
+    /// put away (an older window's refused `Activate` is dropped), or keep the
+    /// window put away (a hidden window still bounces).
     #[test]
     fn a_window_put_away_takes_back_only_its_own_claim() {
         let (older, newer) = two_windows();
@@ -172,14 +178,28 @@ mod tests {
         attention.put_away(newer);
         assert!(attention.take_due(ticket), "a window that never asked");
 
-        let _ = attention.owe(older).expect("a ticket");
-        let ticket = attention.owe(newer).expect("a ticket");
+        let ticket = attention.owe(older).expect("a ticket");
+        assert_eq!(attention.owe(newer), None, "the newer joins");
         attention.put_away(newer);
         assert!(attention.take_due(ticket), "the older window still asks");
 
         let ticket = attention.owe(older).expect("a ticket");
         attention.put_away(older);
         assert!(!attention.take_due(ticket), "no window that asked is out");
+    }
+
+    /// A window that asks again is counted once, so the windows a request
+    /// answers are at most the application's. Red-check: count every
+    /// `Activate` (a stream of them grows the list without a bound).
+    #[test]
+    fn a_window_that_asks_again_is_counted_once() {
+        let (window, _) = two_windows();
+        let mut attention = PendingAttention::default();
+        let _ = attention.owe(window).expect("a ticket");
+        for _ in 0..3 {
+            assert_eq!(attention.owe(window), None);
+        }
+        assert_eq!(attention.askers, [window]);
     }
 
     /// An application that issued every ticket owes nothing more: no ticket
@@ -194,7 +214,7 @@ mod tests {
             tickets: IdMint::starting_after(u64::MAX - 1),
         };
         let last = attention.owe(window).expect("the last ticket");
-        assert_eq!(attention.owe(window), None);
         assert!(attention.take_due(last), "the last one still asks");
+        assert_eq!(attention.owe(window), None, "no ticket is left");
     }
 }

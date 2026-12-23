@@ -369,12 +369,6 @@ They run with `FLUI_TEST_VISIBLE_DESKTOP=1`, and every night on the Windows runn
 user, under `FLUI_REQUIRE_INPUT_DESKTOP=1` (`nightly-platforms.yml`). A test that reads the cursor only to have a position is handed one
 instead, as the touchpad tests are (`TestCursor`).
 
-On macOS, `appkit_window`'s `an_activation_from_behind_asks_for_attention_and_takes_no_keyboard`
-needs a second regular application to take the front from the run's: the binary started again as
-one, on macOS 14 or later. Where none can, the case prints `CANNOT_VERIFY` and returns, which
-nextest reports as a pass; `FLUI_REQUIRE_APPKIT_FRONT=1` makes it fail instead, and the nightly
-macOS runner runs it so ("AppKit cases that need the front" in `nightly-platforms.yml`).
-
 The clipboard belongs to the window station, which the test desktop shares with the user: the
 clipboard tests (test group `system-clipboard`) write the user's clipboard, and a copy made while
 one runs can fail it. A window station of the run's own is not possible without administrator
@@ -390,6 +384,15 @@ Probes, which drive the real desktop on purpose, stay on the user's desktop and 
 
 What a form of them that runs unattended would be is in
 [gaps](gaps.md#desktop-probes-drive-the-desktop-the-user-works-on).
+
+### The AppKit cases that need the front
+
+On macOS, `appkit_window`'s `an_activation_from_behind_asks_for_attention_and_takes_no_keyboard`
+needs a second regular application to take the front from the run's: the binary started again as
+one, on macOS 14 or later. Where none can, the case prints `CANNOT_VERIFY` and returns, which
+nextest reports as a pass; `FLUI_REQUIRE_APPKIT_FRONT=1` makes it fail instead, and the nightly
+macOS runner runs it so ("AppKit cases that need the front" in `nightly-platforms.yml`). Every
+`appkit_window` case orders windows on the desktop the person works on.
 
 ### What the `test` job runs
 

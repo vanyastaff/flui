@@ -2133,8 +2133,6 @@ impl MacOSWindow {
 
 impl Drop for MacOSWindow {
     fn drop(&mut self) {
-        // A window dropped without closing asks for no attention either.
-        self.attention.borrow_mut().put_away(self.id);
         tracing::debug!(handle = ?self.ns_window(), "window closing");
 
         // The window's surface targets and the features beside it outlive

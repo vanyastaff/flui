@@ -1486,16 +1486,16 @@ trait depends on `flui-platform` instead.
   as no process is ever handed the right to take the foreground from any
   other (`ASFW_ANY`). An AppKit window's `Activate` of an application
   behind another asks AppKit cooperatively (`window::apple::activation`),
-  and the application owes at most one request for attention
-  (`PendingAttention`, shared by every window of the platform) for every
-  window that asked since it was last in front. A window taking the keyboard
-  settles it (`handle_focus_gained`); each window put away takes back only
-  its own claim (`Hide`, `windowWillMiniaturize:`, `handle_close` and the
-  window's `Drop`), and the follow-up asks only while the application is
-  still behind. The other hosts have
-  no notion apart from focus (AppKit's key window, the
-  canvas focus, the scene and the Activity), so their activation is their
-  focus. `window_facts_arrive_only_in_the_snapshot` pins one revision and
+  and the application owes at most one request for attention at a time
+  (`PendingAttention`, shared by every window of the platform), presented by
+  the first refused `Activate`'s follow-up for every window that asked since.
+  It is owed until that follow-up makes it while the application is still
+  behind, a window takes the keyboard (`handle_focus_gained`), or the last
+  window that asked is put away (`Hide`, `windowWillMiniaturize:`,
+  `handle_close`, each taking back only its own claim). AppKit reports a
+  window's activation as its key window, and the other hosts have no notion
+  apart from focus (the canvas focus, the scene and the Activity), so their
+  activation is their focus. `window_facts_arrive_only_in_the_snapshot` pins one revision and
   one notification per fact; `flui-platform`'s
   `tests/compile_fail/a_window_fact_is_read_from_the_snapshot.rs` pins that the getters are gone.
   Every backend keeps its last snapshot in a `window::state::WindowStateCell`
