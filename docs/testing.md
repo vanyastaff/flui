@@ -370,6 +370,10 @@ They run with `FLUI_TEST_VISIBLE_DESKTOP=1`, and every night on the Windows runn
 user, under `FLUI_REQUIRE_INPUT_DESKTOP=1` (`nightly-platforms.yml`). A test that reads the cursor only to have a position is handed one
 instead, as the touchpad tests are (`TestCursor`).
 
+`flui-driver`'s `windows_desktop::` runs there under the same two variables: its lane sends nothing
+from any other desktop, where a run through it is `cannot_verify` and only the reads through UI
+Automation pass.
+
 The clipboard belongs to the window station, which the test desktop shares with the user: the
 clipboard tests (test group `system-clipboard`) write the user's clipboard, and a copy made while
 one runs can fail it. A window station of the run's own is not possible without administrator
@@ -1907,6 +1911,12 @@ X11 under Xvfb, on each of the compositors, in Chrome and Firefox, on a
 booted iOS Simulator and on an x86_64 Android emulator under KVM, the counter
 scenario `an_agent_presses_the_counter_on_a_live_device` (`flui-cli`'s
 `tests/cli_live_agent.rs`), which `FLUI_CLI_LIVE_DEVICE` points at a device.
+`flui-driver` sends the systems' own input there too: `windows_desktop::` in the `nvda` job, whose
+runner has no user and so takes injected input, and `macos_desktop::` on the Mac of the `desktop`
+job. A hosted Mac grants what a step starts Accessibility and Screen Recording but no Input
+Monitoring, without which the lane's guard cannot watch for a person's hand, so there a run that
+sends input prints `CANNOT_VERIFY` and names the permission; the reads, the presses through the
+accessibility API and the capture run. `x11_desktop::` runs in the full lane's `test` job.
 No pull request starts the workflow: its hosted Macs and Windows machines are few, and
 every open pull request waits for the same ones. The owner starts a lane on a branch where a
 change needs it before the merge: Actions, "Nightly platforms", "Run workflow", with `lane` a job

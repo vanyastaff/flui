@@ -46,6 +46,8 @@ pub enum KeyInput {
 pub enum Keystroke {
     /// Press a key, carrying the character it types.
     Press(KeyCode, Option<char>),
+    /// Press a key the lane already holds, as the keyboard repeats it.
+    Repeat(KeyCode, Option<char>),
     /// Release a key.
     Release(KeyCode, Option<char>),
     /// Press Shift for the key with this code, which needs it.
@@ -73,7 +75,7 @@ impl Keystroke {
     #[must_use]
     pub fn edges(self) -> Vec<KeyEdge> {
         match self {
-            Self::Press(key, _) => vec![KeyEdge::Down(key)],
+            Self::Press(key, _) | Self::Repeat(key, _) => vec![KeyEdge::Down(key)],
             Self::Release(key, _) => vec![KeyEdge::Up(key)],
             Self::ShiftFor(_) => vec![KeyEdge::Down(SHIFT)],
             Self::UnshiftFor(_) => vec![KeyEdge::Up(SHIFT)],
@@ -126,7 +128,8 @@ impl HeldKeys {
         next.flags()
     }
 
-    /// The strokes `input` takes from this state.
+    /// The strokes `input` takes from this state. A second press of a held key repeats it; a
+    /// modifier has no repeat, its press a flags change that says the same again.
     #[must_use]
     pub fn plan(&self, input: &KeyInput) -> Vec<Keystroke> {
         match input {
@@ -139,7 +142,9 @@ impl HeldKeys {
                     .held
                     .iter()
                     .any(|&code| Modifier::of(KeyCode(code)) == Some(Modifier::Shift));
-                if *shift && !held_shift {
+                if self.held.contains(&key.0) && Modifier::of(*key).is_none() {
+                    vec![Keystroke::Repeat(*key, *character)]
+                } else if *shift && !held_shift {
                     vec![
                         Keystroke::ShiftFor(key.0),
                         Keystroke::Press(*key, *character),

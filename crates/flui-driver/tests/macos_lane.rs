@@ -703,6 +703,33 @@ fn keys_and_text_are_planned_against_what_the_lane_holds() {
     );
 }
 
+/// A second press of a key the lane holds is the keyboard's repeat of it, not another first
+/// press, so a held key stays one activation; a modifier has no repeat.
+#[test]
+fn a_second_press_of_a_held_key_repeats_it() {
+    let mut keys = HeldKeys::new();
+    post_all(&mut keys, &[input_down("Enter")]);
+    let again = keys.plan(&input_down("Enter"));
+    assert_eq!(again, [Keystroke::Repeat(keys::RETURN, None)]);
+    post_all(&mut keys, &[input_down("Enter")]);
+    assert_eq!(keys.held(), [keys::RETURN.0], "held once, let up once");
+    post_all(&mut keys, &[input_up("Enter")]);
+    assert_eq!(
+        keys.plan(&input_down("Enter")),
+        [Keystroke::Press(keys::RETURN, None)]
+    );
+    // The Shift the lane added for a capital serves its repeats too.
+    post_all(&mut keys, &[input_down("A")]);
+    assert_eq!(
+        keys.plan(&input_down("A")),
+        [Keystroke::Repeat(KeyCode(0x00), Some('A'))]
+    );
+    assert_eq!(
+        keys.plan(&input_down("Shift")),
+        [Keystroke::Press(keys::SHIFT, None)]
+    );
+}
+
 /// Every event carries the modifiers the lane holds as its flags, a modifier's own press its
 /// flag and its release not, and text carries no key the lane keeps holding.
 #[test]

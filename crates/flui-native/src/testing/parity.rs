@@ -993,7 +993,12 @@ fn the_source_checks_catch_their_violations() {
 fn every_nightly_test_is_one_test_of_the_sources() {
     let crates = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
     let mut sources = Vec::new();
-    for suite in ["flui-native/src", "flui-native/tests", "flui-cli/tests"] {
+    for suite in [
+        "flui-native/src",
+        "flui-native/tests",
+        "flui-cli/tests",
+        "flui-driver/tests",
+    ] {
         read_sources(&crates.join(suite), "", &mut sources);
     }
     // A harness of its own names its cases in a table, beside the functions or

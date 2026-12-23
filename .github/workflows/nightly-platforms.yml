@@ -27,7 +27,7 @@ name: Nightly platforms
 #             (x86_64, KVM), and the counter used by ear there through TalkBack.
 #   web     — in Chrome, Firefox and Safari: flui-native's DOM suite, and in
 #             the first two the counter scenario.
-#   nvda    — on windows-latest, a form of the driver's scenario app filled in by ear
+#   nvda    — on windows-latest, the driver's scenarios with Windows' own input, a form filled in by ear
 #             through NVDA, and Japanese written in it through Microsoft IME.
 #
 # The counter scenario is one test, `an_agent_presses_the_counter_on_a_live_device`
@@ -204,6 +204,16 @@ jobs:
         run: >-
           cargo nextest run -p flui-native --locked --no-fail-fast --test appkit_window
           -E 'test(=an_activation_from_behind_asks_for_attention_and_takes_no_keyboard)'
+
+      # The same scenarios with Quartz events, read through the accessibility API. The image grants
+      # what a step starts Accessibility and Screen Recording
+      # (actions/runner-images, `configure-tccdb-macos.sh`); a run without the permission it needs
+      # says CANNOT_VERIFY and names it. One at a time: a Mac has one application in front.
+      - name: The driver's macOS lane
+        if: ${{ !cancelled() && matrix.os == 'macos-latest' }}
+        run: >-
+          cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast
+          -E 'test(/^macos_desktop::/)'
 
       # The wrapper's own tests (ADR-0355): its command-line quoting, and that a
       # window a started process shows lands on the run's desktop. Windows-only
@@ -716,12 +726,12 @@ jobs:
   # built into FLUI. The runner has no user, so the test runs on its own desktop, where Windows
   # takes the injected keys.
   nvda:
-    name: Windows NVDA and Microsoft IME (a form filled in by ear, Japanese written)
+    name: Windows input desktop (the driver's lane, a form filled in by ear, Japanese written)
     if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'nvda' }}
     runs-on: windows-latest
     permissions:
       contents: read
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       NVDA_VERSION: 2026.3.3
       NVDA_SHA256: 30825468ff67afa161c7be0ba28560faa5a93a16a99f7e374a0f966612aeeb8e
@@ -760,6 +770,18 @@ jobs:
         run: >-
           cargo nextest run -p flui-driver --locked --no-capture --stress-count 5 --no-fail-fast
           -E 'test(=nvda::a_form_is_filled_in_by_ear)'
+
+      # The scenarios of every pull request's headless target, played with Windows' own input: the
+      # runner has no user, so its desktop takes what the lane sends. Before the language changes,
+      # since the typed text is the layout's. One at a time: a desktop has one foreground.
+      - name: The driver's Windows lane on the input desktop
+        if: ${{ !cancelled() }}
+        env:
+          FLUI_TEST_VISIBLE_DESKTOP: "1"
+          FLUI_REQUIRE_INPUT_DESKTOP: "1"
+        run: >-
+          cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast
+          -E 'test(/^windows_desktop::/)'
 
       # The image carries Microsoft's Japanese input method; it only has to be the user's first.
       - name: Make Japanese the user's language
