@@ -1,12 +1,13 @@
-// Premultiplied 2x2 box/bilinear mipmap downsample for straight-alpha images (`Rgba8Unorm`, and
-// `Rgba16Float` for one wider than sRGB, ADR-0470 §3).
+// One level of an image's mip chain: the texels of the level before it averaged two by two,
+// into `Rgba8Unorm`, `R8Unorm` or `Rgba16Float` (for an image wider than sRGB, ADR-0470 §3).
 //
-// `TextureCache` stores decoded images in straight-alpha sRGB. Averaging straight RGB
-// and alpha independently darkens pixels bordering transparent texels (`[1, 1, 1, 1]` and
-// `[0, 0, 0, 0]` average to `[0.5, 0.5, 0.5, 0.5]`, which composites at quarter brightness).
-// Downsampling in premultiplied space and converting back to straight alpha preserves edge chroma.
-// The colour is not clamped: an `Rgba8Unorm` level saturates at its store, and an `Rgba16Float` one
-// keeps the extended range its source holds.
+// `fs_plain` averages each channel by itself, which is the mean of premultiplied or opaque
+// texels and of a gain map's channels. `fs_straight` is for texels that are not multiplied by
+// their alpha: it weighs each colour by it and divides the sum by the summed alpha, since
+// averaged apart from its alpha the colour of a transparent texel would darken its neighbours
+// (`[1, 1, 1, 1]` and `[0, 0, 0, 0]` to `[0.5, 0.5, 0.5, 0.5]`, a quarter of the light).
+// Neither clamps: an `Rgba8Unorm` level saturates at its store, and an `Rgba16Float` one keeps
+// the extended range its source holds.
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -27,26 +28,54 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     return output;
 }
 
-@fragment
-fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+// The four texels around one point of the level before, and where it lies between them.
+struct Taps {
+    t00: vec4<f32>,
+    t10: vec4<f32>,
+    t01: vec4<f32>,
+    t11: vec4<f32>,
+    between: vec2<f32>,
+}
+
+fn taps_at(uv: vec2<f32>) -> Taps {
     let dims = vec2<i32>(textureDimensions(source_texture, 0));
-    let max_coord = max(dims - vec2<i32>(1), vec2<i32>(0));
-    let pos = input.uv * vec2<f32>(dims) - vec2<f32>(0.5);
+    let last = max(dims - vec2<i32>(1), vec2<i32>(0));
+    let pos = uv * vec2<f32>(dims) - vec2<f32>(0.5);
     let base = vec2<i32>(floor(pos));
-    let w = fract(pos);
-    let t00 = textureLoad(source_texture, clamp(base, vec2<i32>(0), max_coord), 0);
-    let t10 = textureLoad(source_texture, clamp(base + vec2<i32>(1, 0), vec2<i32>(0), max_coord), 0);
-    let t01 = textureLoad(source_texture, clamp(base + vec2<i32>(0, 1), vec2<i32>(0), max_coord), 0);
-    let t11 = textureLoad(source_texture, clamp(base + vec2<i32>(1, 1), vec2<i32>(0), max_coord), 0);
-    let p00 = vec4<f32>(t00.rgb * t00.a, t00.a);
-    let p10 = vec4<f32>(t10.rgb * t10.a, t10.a);
-    let p01 = vec4<f32>(t01.rgb * t01.a, t01.a);
-    let p11 = vec4<f32>(t11.rgb * t11.a, t11.a);
-    let pm = mix(mix(p00, p10, w.x), mix(p01, p11, w.x), w.y);
-    let rgb = select(
-        vec3<f32>(0.0),
-        pm.rgb / pm.a,
-        pm.a > 0.0,
+    var taps: Taps;
+    taps.t00 = textureLoad(source_texture, clamp(base, vec2<i32>(0), last), 0);
+    taps.t10 = textureLoad(source_texture, clamp(base + vec2<i32>(1, 0), vec2<i32>(0), last), 0);
+    taps.t01 = textureLoad(source_texture, clamp(base + vec2<i32>(0, 1), vec2<i32>(0), last), 0);
+    taps.t11 = textureLoad(source_texture, clamp(base + vec2<i32>(1, 1), vec2<i32>(0), last), 0);
+    taps.between = fract(pos);
+    return taps;
+}
+
+fn mean(taps: Taps) -> vec4<f32> {
+    return mix(
+        mix(taps.t00, taps.t10, taps.between.x),
+        mix(taps.t01, taps.t11, taps.between.x),
+        taps.between.y,
     );
-    return vec4<f32>(rgb, pm.a);
+}
+
+fn premultiplied(texel: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(texel.rgb * texel.a, texel.a);
+}
+
+@fragment
+fn fs_plain(input: VertexOutput) -> @location(0) vec4<f32> {
+    return mean(taps_at(input.uv));
+}
+
+@fragment
+fn fs_straight(input: VertexOutput) -> @location(0) vec4<f32> {
+    var taps = taps_at(input.uv);
+    taps.t00 = premultiplied(taps.t00);
+    taps.t10 = premultiplied(taps.t10);
+    taps.t01 = premultiplied(taps.t01);
+    taps.t11 = premultiplied(taps.t11);
+    let sum = mean(taps);
+    let rgb = select(vec3<f32>(0.0), sum.rgb / sum.a, sum.a > 0.0);
+    return vec4<f32>(rgb, sum.a);
 }

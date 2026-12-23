@@ -449,7 +449,7 @@ fn work(
     let gpu = source.ahead(device);
     let mut sets: Vec<(wgpu::TextureFormat, PipelineSet)> = Vec::new();
     let mut mipmaps: Option<crate::resources::mipmap::GpuMipmapGenerator> = None;
-    let mut warm_wide_pending = false;
+    let mut warm_mipmaps = false;
     let mut waiting: VecDeque<Message> = VecDeque::new();
     let mut growing: VecDeque<Growing> = VecDeque::new();
     #[cfg(test)]
@@ -463,7 +463,7 @@ fn work(
         if !take_orders(orders, &mut waiting) {
             return;
         }
-        let idle = waiting.is_empty() && !warm_wide_pending && growing.is_empty();
+        let idle = waiting.is_empty() && !warm_mipmaps && growing.is_empty();
         if idle && std::mem::take(&mut unsaved) {
             PipelineStore::save_contained(domain, store);
         }
@@ -582,12 +582,11 @@ fn work(
                 unsaved = false;
             }
             if order.scope == WarmupScope::EveryKey {
-                if can_mipmap_wide
-                    && !mipmaps.as_ref().is_some_and(
-                        crate::resources::mipmap::GpuMipmapGenerator::has_wide_pipeline,
-                    )
+                if !mipmaps
+                    .as_ref()
+                    .is_some_and(|generator| generator.is_warm(can_mipmap_wide))
                 {
-                    warm_wide_pending = true;
+                    warm_mipmaps = true;
                 }
                 if growing.iter().all(|held| held.format != order.format) {
                     growing.push_back(Growing {
@@ -599,16 +598,16 @@ fn work(
             }
             continue;
         }
-        if warm_wide_pending {
-            warm_wide_pending = false;
-            if !domain.is_lost() {
-                let generator = mipmaps
-                    .get_or_insert_with(|| crate::resources::mipmap::GpuMipmapGenerator::new(gpu));
-                if generator.warm_wide(device) {
-                    unsaved = true;
-                }
+        if warm_mipmaps {
+            // One pipeline a turn, so an order that waits is taken between two.
+            warm_mipmaps = !domain.is_lost()
+                && mipmaps
+                    .get_or_insert_with(|| crate::resources::mipmap::GpuMipmapGenerator::new(gpu))
+                    .warm_next(device, can_mipmap_wide);
+            if warm_mipmaps {
+                unsaved = true;
+                continue;
             }
-            continue;
         }
         let Some(held) = growing.front_mut() else {
             continue;

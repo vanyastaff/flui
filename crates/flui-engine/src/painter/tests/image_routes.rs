@@ -1,0 +1,477 @@
+//! An image whose texels are opaque or premultiplied is interpolated by the sampler, and one
+//! of straight texels by the shader's walk over them (ADR-0501 §1). Both read the same picture.
+use super::image_sampling::{Placement, SIZE, Texels, on_route, painter, render};
+use super::*;
+use crate::{
+    resources::texture_cache::TexelRoute,
+    resources::{
+        memory::MemoryLedger,
+        texture_cache::{TexelAlpha, TextureCache, TextureKey},
+    },
+};
+use flui_foundation::geometry::Rect;
+use flui_painting::{
+    paint::{FilterQuality, Image, ImageRange, Ktx2Format, Ktx2Image, Paint},
+    styling::Color,
+};
+
+/// `texel` over a `side` by `side` image, in bytes and in half floats.
+fn in_bytes_and_floats(side: u32, texel: impl Fn(u32, u32) -> [u8; 4]) -> [Image; 2] {
+    let texels = Texels::new(side, side, texel);
+    [texels.image(), texels.half_floats()]
+}
+
+/// A picture of smooth and sharp parts, opaque but for the texel at `(0, 0)`: a gradient
+/// along each axis under a grid of dark lines.
+fn lines(side: u32) -> impl Fn(u32, u32) -> [u8; 4] {
+    move |x, y| {
+        let ramp = |at: u32| (at * 255 / (side - 1)) as u8;
+        let line = x % 7 == 3 || y % 11 == 5;
+        let blue = if line { 40 } else { 200 };
+        let alpha = if (x, y) == (0, 0) { 254 } else { 255 };
+        [ramp(x), ramp(y), blue, alpha]
+    }
+}
+
+/// The same picture through holes: a transparent texel, bright green, beside each opaque one
+/// on some rows, and a ramp of alpha on the others.
+fn glass(side: u32) -> impl Fn(u32, u32) -> [u8; 4] {
+    let lines = lines(side);
+    move |x, y| {
+        let [red, green, blue, _] = lines(x, y);
+        if y % 5 < 2 {
+            if x % 3 == 0 {
+                [0, 255, 0, 0]
+            } else {
+                [red, green, blue, 255]
+            }
+        } else {
+            [red, green, blue, (x * 255 / (side - 1)) as u8]
+        }
+    }
+}
+
+/// The sampler over premultiplied bytes and the walk over straight half floats read the same
+/// picture at every quality: magnified and minified, turned and stretched so that a footprint
+/// takes several points, whole, cropped off the chain's grid, of a side the chain halves
+/// unevenly, and from a slot of an atlas page, up to the edge of the crop.
+///
+/// Red-check: leave `read_at` out of `texture_image.wgsl`, clamp no read of a level in
+/// `texture_sampled.wgsl`, or premultiply no upload, and a case fails.
+#[test]
+fn the_sampler_and_the_walk_read_the_same_picture() {
+    let (device, queue) = test_device_and_queue();
+    let qualities = [
+        FilterQuality::None,
+        FilterQuality::Low,
+        FilterQuality::Medium,
+        FilterQuality::High,
+    ];
+    let placements = |side: f64| {
+        let fit = f64::from(SIZE) / side;
+        [
+            (
+                "magnified",
+                Placement::new([4.0, 4.0], 0.0, [fit * 1.7, fit * 1.7]),
+            ),
+            (
+                "minified",
+                Placement::new([4.0, 4.0], 0.0, [fit * 0.31, fit * 0.31]),
+            ),
+            (
+                "turned",
+                Placement::new([60.0, 6.0], 0.5, [fit * 0.6, fit * 0.6]),
+            ),
+            (
+                "stretched",
+                Placement::new([40.0, 6.0], 0.3, [fit * 0.2, fit * 0.7]),
+            ),
+        ]
+    };
+    // One side above the atlas's and one below it. Both are odd, so that no pixel of a quad
+    // on whole pixels has its centre between two texels, where the nearest is either.
+    for side in [509, 47] {
+        let extent = f64::from(side);
+        let sources = [
+            ("whole", Rect::from_xywh(0.0, 0.0, extent, extent)),
+            (
+                "cropped",
+                Rect::from_ltrb(extent * 0.13, extent * 0.21, extent * 0.87, extent * 0.93),
+            ),
+        ];
+        let pictures = [
+            ("lines", in_bytes_and_floats(side, lines(side))),
+            ("glass", in_bytes_and_floats(side, glass(side))),
+        ];
+        // One painter, so that each picture is uploaded once.
+        let mut painter = painter(&device, &queue);
+        for (placed, placement) in placements(extent) {
+            for (cut, src) in sources {
+                for quality in qualities {
+                    for (picture, images) in &pictures {
+                        let paint = Paint::fill(Color::WHITE).with_filter_quality(quality);
+                        let [sampled, walked] = images.each_ref().map(|image| {
+                            render(
+                                &mut painter,
+                                &device,
+                                &queue,
+                                wgpu::Color::TRANSPARENT,
+                                |canvas| {
+                                    canvas.save();
+                                    canvas.transform(placement.matrix);
+                                    canvas.draw_image_region(image.clone(), src, src, Some(&paint));
+                                    canvas.restore();
+                                },
+                            )
+                            .pixels
+                        });
+                        let worst = sampled
+                            .iter()
+                            .zip(&walked)
+                            .map(|(one, other)| one.abs_diff(*other))
+                            .max();
+                        // The sampler rounds its weights to eight bits, and the levels of a
+                        // chain of bytes are rounded once each.
+                        assert!(
+                            worst <= Some(3),
+                            "{side} {picture} {placed} {cut} {quality:?}: {worst:?} codes apart"
+                        );
+                        assert!(
+                            sampled
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .filter(|pixel| pixel[3] > 0)
+                                .count()
+                                > 500,
+                            "{side} {picture} {placed} {cut} {quality:?} draws the picture"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The sampler reads an image that is opaque, or whose bytes the upload premultiplies: in the
+/// atlas, in a texture of its own, in tiles and in a mip chain, from bytes and from half
+/// floats, with a range or without, and a `KTX2` image by its format or its levels, plain or
+/// decoded. One translucent half float or block, the last one included, hands the image to the
+/// walk. The entry of a shader that takes the texels as they are given is never premultiplied.
+///
+/// Red-check: stop `opaque_pixels` a run early, answer `true` for a format with alpha in
+/// `block_alpha`, premultiply no image with a range in `TextureKey::drawn`, or drop
+/// `with_alpha` from an upload, and a case fails.
+#[test]
+fn the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other() {
+    use crate::tests::support::{BC1_BLACK, two_level_ktx2};
+    use TexelAlpha::{Opaque, Premultiplied, Straight};
+    use wgpu::Features;
+
+    let cache_with = |features| {
+        let (device, queue) = crate::tests::support::noop_device_and_queue_with(features);
+        let mipmaps = crate::resources::mipmap::GpuMipmapGenerator::new(
+            crate::device::pipeline_device::PipelineSource::default().ahead(&device),
+        );
+        TextureCache::new(device, queue, mipmaps)
+    };
+    let bytes = |side: u32, last: u8| {
+        Texels::new(side, side, |x, y| {
+            let alpha = if x + 1 == side && y + 1 == side {
+                last
+            } else {
+                255
+            };
+            [9, 90, 200, alpha]
+        })
+        .image()
+    };
+    let floats = |last: u8| {
+        let [_, image] = in_bytes_and_floats(40, |x, y| {
+            let alpha = if (x, y) == (39, 39) { last } else { 255 };
+            [255, 0, 255, alpha]
+        });
+        image
+    };
+    let hdr = |image: Image| {
+        image
+            .try_with_range(ImageRange::Hdr)
+            .expect("decoded pixels take a range")
+    };
+    let compressed = Features::TEXTURE_COMPRESSION_BC;
+    let none = Features::empty();
+    let red = [255, 0, 0, 255];
+    let glass = [255, 0, 0, 254];
+    let cases = [
+        ("a slot of the atlas", none, bytes(40, 255), Opaque),
+        (
+            "a slot of the atlas, one texel glass",
+            none,
+            bytes(40, 254),
+            Premultiplied,
+        ),
+        ("a texture of its own", none, bytes(600, 255), Opaque),
+        (
+            "a texture of its own, one texel glass",
+            none,
+            bytes(600, 254),
+            Premultiplied,
+        ),
+        (
+            "bytes under a range",
+            none,
+            hdr(bytes(40, 254)),
+            Premultiplied,
+        ),
+        ("half floats", none, floats(255), Opaque),
+        ("half floats, one texel glass", none, floats(254), Straight),
+        (
+            "opaque half floats under a range",
+            none,
+            hdr(floats(255)),
+            Opaque,
+        ),
+        (
+            "BC1 RGB",
+            compressed,
+            two_level_ktx2(Ktx2Format::Bc1RgbUnorm, &BC1_BLACK),
+            Opaque,
+        ),
+        (
+            "BC1 RGB decoded",
+            none,
+            two_level_ktx2(Ktx2Format::Bc1RgbUnorm, &BC1_BLACK),
+            Opaque,
+        ),
+        (
+            "BC1 RGBA",
+            compressed,
+            two_level_ktx2(Ktx2Format::Bc1RgbaUnorm, &BC1_BLACK),
+            Straight,
+        ),
+        (
+            "BC1 RGBA decoded",
+            none,
+            two_level_ktx2(Ktx2Format::Bc1RgbaUnorm, &BC1_BLACK),
+            Straight,
+        ),
+        (
+            "plain KTX2",
+            none,
+            two_level_ktx2(Ktx2Format::Rgba8Unorm, &red),
+            Opaque,
+        ),
+        (
+            "plain KTX2, glass",
+            none,
+            two_level_ktx2(Ktx2Format::Rgba8Unorm, &glass),
+            Straight,
+        ),
+    ];
+    for (case, features, image, alpha) in cases {
+        let route = if alpha == Straight {
+            TexelRoute::Walked
+        } else {
+            TexelRoute::Sampled
+        };
+        for mip_chain in [false, true] {
+            let mut cache = cache_with(features);
+            let mut ledger = MemoryLedger::default();
+            let drawn = cache
+                .load_admitted(TextureKey::drawn(&image, mip_chain), &mut ledger)
+                .expect("the image uploads");
+            assert_eq!(
+                (drawn.alpha, drawn.route()),
+                (alpha, route),
+                "{case}, chain {mip_chain}"
+            );
+            let given = cache
+                .load_admitted(TextureKey::as_given(&image, mip_chain), &mut ledger)
+                .expect("the image uploads as it is given")
+                .alpha;
+            let as_given = if alpha == Premultiplied {
+                Straight
+            } else {
+                alpha
+            };
+            assert_eq!(given, as_given, "{case} as given, chain {mip_chain}");
+        }
+    }
+    for (last, alpha) in [(255, Opaque), (254, Premultiplied)] {
+        let mut cache = cache_with(none);
+        cache.set_max_side(300);
+        let cached = cache
+            .load_tiled_image_admitted(&bytes(600, last), &mut MemoryLedger::default())
+            .expect("the tiles upload");
+        assert_eq!(cached.alpha, alpha, "tiles, last alpha {last}");
+        assert_eq!(cached.route(), TexelRoute::Sampled);
+    }
+}
+
+/// A draw at a scale between two levels shows each by its share, over the levels a `KTX2` image
+/// brings: the sampler where they are opaque, the walk where they are not.
+///
+/// Red-check: leave the share out of `read_point` in `texture_image.wgsl`, or mix the two levels
+/// the other way, and a colour is a level's own.
+#[test]
+fn a_scale_between_two_levels_mixes_them() {
+    let (device, queue) = test_device_and_queue();
+    let mut painter = painter(&device, &queue);
+    for alpha in [255, 254] {
+        let level = |side: usize, texel: [u8; 4]| texel.repeat(side * side);
+        let levels = [level(64, [255, 0, 0, alpha]), level(32, [0, 0, 255, alpha])];
+        let encoded = Ktx2Image::encode(Ktx2Format::Rgba8Unorm, 64, 64, &levels).expect("encodes");
+        let image = Image::from_ktx2_bytes(&encoded).expect("parses");
+        for side in [60_u32, 54, 45, 38] {
+            let paint = Paint::fill(Color::WHITE).with_filter_quality(FilterQuality::Medium);
+            let extent = f64::from(side);
+            let frame = render(
+                &mut painter,
+                &device,
+                &queue,
+                wgpu::Color::BLACK,
+                |canvas| {
+                    canvas.draw_image(
+                        image.clone(),
+                        Rect::from_xywh(0.0, 0.0, extent, extent),
+                        Some(&paint),
+                    );
+                },
+            );
+            let share = (64.0 / extent).log2();
+            let expected = [(1.0 - share) * 255.0, 0.0, share * 255.0];
+            let shown = frame.pixels.as_chunks::<4>().0[(SIZE * 20 + 20) as usize];
+            for (channel, expected) in expected.into_iter().enumerate() {
+                assert!(
+                    (f64::from(shown[channel]) - expected).abs() <= 3.0,
+                    "{side} pixels, alpha {alpha}: {shown:?} at a share of {share:.3}"
+                );
+            }
+        }
+    }
+}
+
+/// An image drawn at its own size shows its own texels at every quality, whole and cropped,
+/// whatever its side: no pixel is mixed with its neighbour or with a coarser level.
+///
+/// Red-check: add one to the level in `read_point` of `texture_image.wgsl` and a pixel is a mean
+/// of four texels.
+#[test]
+fn an_image_at_its_own_size_shows_its_texels() {
+    let (device, queue) = test_device_and_queue();
+    let mut painter = painter(&device, &queue);
+    for side in [48, 75, 100, 120] {
+        let texel = |x: u32, y: u32| [(x * 2) as u8, (y * 2) as u8, ((x ^ y) * 90) as u8, 255];
+        let image = Texels::new(side, side, texel).image();
+        for start in [0, 5] {
+            let extent = f64::from(side - start);
+            let src = Rect::from_xywh(f64::from(start), f64::from(start), extent, extent);
+            for quality in [
+                FilterQuality::None,
+                FilterQuality::Low,
+                FilterQuality::Medium,
+                FilterQuality::High,
+            ] {
+                let paint = Paint::fill(Color::WHITE).with_filter_quality(quality);
+                let frame = render(
+                    &mut painter,
+                    &device,
+                    &queue,
+                    wgpu::Color::TRANSPARENT,
+                    |canvas| {
+                        canvas.draw_image_region(
+                            image.clone(),
+                            src,
+                            Rect::from_xywh(3.0, 7.0, extent, extent),
+                            Some(&paint),
+                        );
+                    },
+                );
+                for y in 0..side - start {
+                    for x in 0..side - start {
+                        assert_eq!(
+                            pixel_at(&frame.pixels, SIZE, x + 3, y + 7),
+                            texel(x + start, y + start),
+                            "side {side} from {start}, {quality:?}, pixel ({x}, {y})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A minified crop takes nothing from the texels beside it, at any scale and offset, through
+/// levels an odd side halves unevenly and between two of them: the crop is white and what
+/// surrounds it green, so a pixel of a neighbour is greener than it is red.
+///
+/// Red-check: double the texels of a level in place of `TexelWindow::halved`, or clamp the
+/// second level to the first's, and a crop turns green.
+#[test]
+fn a_minified_crop_takes_nothing_from_its_neighbours() {
+    const SIDE: u32 = 509;
+    let (device, queue) = test_device_and_queue();
+    let crops = [
+        [101, 200, 230, 330],
+        [256, 1, 400, 96],
+        [377, 390, 508, 508],
+    ];
+    let within = |[left, top, right, bottom]: [u32; 4], x: u32, y: u32| {
+        (left..right).contains(&x) && (top..bottom).contains(&y)
+    };
+    let texels = Texels::new(SIDE, SIDE, |x, y| {
+        if crops.iter().any(|&crop| within(crop, x, y)) {
+            [255, 255, 255, 255]
+        } else {
+            [0, 255, 0, 255]
+        }
+    });
+    let mut painter = painter(&device, &queue);
+    for route in [TexelRoute::Sampled, TexelRoute::Walked] {
+        let image = on_route(&texels, route);
+        for crop in crops {
+            let [left, top, right, bottom] = crop.map(f64::from);
+            let src = Rect::from_ltrb(left, top, right, bottom);
+            for (scale, turn) in [
+                (0.71, 0.0),
+                (0.4, 0.3),
+                (0.23, 0.0),
+                (0.13, 0.7),
+                (0.06, 0.0),
+            ] {
+                let placement = Placement::new([50.0, 10.0], turn, [scale, scale * 0.8]);
+                for quality in [FilterQuality::Medium, FilterQuality::High] {
+                    let paint = Paint::fill(Color::WHITE).with_filter_quality(quality);
+                    let frame = render(
+                        &mut painter,
+                        &device,
+                        &queue,
+                        wgpu::Color::BLACK,
+                        |canvas| {
+                            canvas.save();
+                            canvas.transform(placement.matrix);
+                            canvas.draw_image_region(
+                                image.clone(),
+                                src,
+                                Rect::from_xywh(0.0, 0.0, src.width(), src.height()),
+                                Some(&paint),
+                            );
+                            canvas.restore();
+                        },
+                    );
+                    let pixels = frame.pixels.as_chunks::<4>().0;
+                    let greenest = pixels.iter().map(|p| p[1].saturating_sub(p[0])).max();
+                    assert_eq!(
+                        greenest,
+                        Some(0),
+                        "{route:?} {crop:?} at {scale} turned {turn}, {quality:?}"
+                    );
+                    assert!(
+                        pixels.iter().filter(|pixel| pixel[0] > 100).count() >= 20,
+                        "{route:?} {crop:?} at {scale} turned {turn}, {quality:?} is drawn"
+                    );
+                }
+            }
+        }
+    }
+}

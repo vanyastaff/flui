@@ -1,13 +1,14 @@
 //! GPU box-filter mipmap pyramid generator.
 //!
-//! One fullscreen downsample pipeline per image texture format, cloned into the
-//! painter's [`TextureCache`](super::texture_cache::TextureCache). It generates mip
-//! levels `1..mip_level_count` on the GPU by averaging `2x2` taps in premultiplied
-//! space and writing straight-alpha texels. Both pipelines are created through the
-//! context's `PipelineCache` (ADR-0456 §5): `Rgba8Unorm` eagerly with
-//! `PipelineLibrary`, and `Rgba16Float` (for images wider than sRGB, ADR-0470 §3)
-//! during deferred warm-up when the adapter renders and filters `Rgba16Float`, or
-//! lazily on-frame (counted in `pipeline_builds`) if drawn before warm-up reaches it.
+//! One fullscreen downsample pipeline per texture format and way of averaging, cloned
+//! into the painter's [`TextureCache`](super::texture_cache::TextureCache). It generates
+//! mip levels `1..mip_level_count` on the GPU by averaging the texels of the level before
+//! two by two: each channel by itself where the texels are opaque or premultiplied, and
+//! weighed by their alpha where they are straight. Every pipeline is created through the
+//! context's `PipelineCache` (ADR-0456 §5): the plain `Rgba8Unorm` one, which the image
+//! draws need, eagerly with `PipelineLibrary`, and the others ([`LaterPipelines`]) during
+//! deferred warm-up, or lazily on-frame (counted in `pipeline_builds`) if drawn before
+//! warm-up reaches them.
 
 use std::{
     cell::Cell,
@@ -29,19 +30,37 @@ pub(crate) fn can_mipmap_wide_images(adapter: &wgpu::Adapter) -> bool {
             .contains(wgpu::TextureFormatFeatureFlags::FILTERABLE)
 }
 
+/// A texture whose level zero is uploaded and whose other levels are not generated yet.
+pub(crate) struct PendingMipmaps {
+    pub(crate) texture: wgpu::Texture,
+    /// The levels the texture has, level zero included.
+    pub(crate) levels: u32,
+    /// Whether a translucent texel's colour is not multiplied by its alpha.
+    pub(crate) straight: bool,
+}
+
+/// The downsample pipelines a generator does not build with its library, shared by every
+/// clone of it.
+#[derive(Default)]
+struct LaterPipelines {
+    /// [`IMAGE_TEXTURE_FORMAT`] with straight alpha: an image a shader or a material reads
+    /// as it is given.
+    straight: OnceLock<wgpu::RenderPipeline>,
+    /// [`WIDE_IMAGE_TEXTURE_FORMAT`], whose texels are never premultiplied.
+    wide: OnceLock<wgpu::RenderPipeline>,
+    /// `R8Unorm`: a single-channel gain map drawn with a mip chain. No warm-up builds it.
+    single: OnceLock<wgpu::RenderPipeline>,
+}
+
 pub(crate) struct GpuMipmapGenerator {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
-    /// The downsample pipeline of [`IMAGE_TEXTURE_FORMAT`].
-    narrow: wgpu::RenderPipeline,
-    /// The downsample pipeline of [`WIDE_IMAGE_TEXTURE_FORMAT`], shared by every clone
-    /// and built by deferred warm-up or by the first wide image with a mip chain.
-    wide: Arc<OnceLock<wgpu::RenderPipeline>>,
+    /// The downsample pipeline of [`IMAGE_TEXTURE_FORMAT`] with opaque or premultiplied
+    /// texels.
+    plain: wgpu::RenderPipeline,
+    later: Arc<LaterPipelines>,
     source: PipelineSource,
     mid_frame_builds: Cell<u32>,
-    /// The downsample pipeline of `R8Unorm`, built by the first single-channel gain map
-    /// drawn with a mip chain.
-    single: Arc<OnceLock<wgpu::RenderPipeline>>,
 }
 
 impl Clone for GpuMipmapGenerator {
@@ -49,27 +68,25 @@ impl Clone for GpuMipmapGenerator {
         Self {
             layout: self.layout.clone(),
             pipeline_layout: self.pipeline_layout.clone(),
-            narrow: self.narrow.clone(),
-            wide: Arc::clone(&self.wide),
+            plain: self.plain.clone(),
+            later: Arc::clone(&self.later),
             source: self.source.clone(),
             mid_frame_builds: Cell::new(0),
-            single: Arc::clone(&self.single),
         }
     }
 }
 
 impl GpuMipmapGenerator {
-    /// The pipelines a generator builds with its library: the `Rgba8Unorm` one.
+    /// The pipelines a generator builds with its library: the plain `Rgba8Unorm` one.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) const PIPELINES: u32 = 1;
 
-    /// A generator with this one's `Rgba8Unorm` pipeline that builds the others itself, through
-    /// `source`: a clone shares them.
+    /// A generator with this one's plain `Rgba8Unorm` pipeline that builds the others itself,
+    /// through `source`: a clone shares them.
     #[cfg(test)]
     pub(crate) fn copied_through(&self, source: &PipelineSource) -> Self {
         Self {
-            wide: Arc::new(OnceLock::new()),
-            single: Arc::new(OnceLock::new()),
+            later: Arc::default(),
             source: source.clone(),
             ..self.clone()
         }
@@ -95,23 +112,24 @@ impl GpuMipmapGenerator {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let narrow = Self::pipeline(gpu, &pipeline_layout, IMAGE_TEXTURE_FORMAT);
+        let plain = Self::pipeline(gpu, &pipeline_layout, IMAGE_TEXTURE_FORMAT, false);
         Self {
             layout,
             pipeline_layout,
-            narrow,
-            wide: Arc::new(OnceLock::new()),
+            plain,
+            later: Arc::default(),
             source: gpu.owned_source(),
             mid_frame_builds: Cell::new(0),
-            single: Arc::new(OnceLock::new()),
         }
     }
 
-    /// The downsample pipeline drawing into `format`.
+    /// The downsample pipeline drawing into `format`, weighing the texels by their alpha
+    /// where it is `straight`.
     fn pipeline(
         gpu: PipelineDevice<'_>,
         layout: &wgpu::PipelineLayout,
         format: wgpu::TextureFormat,
+        straight: bool,
     ) -> wgpu::RenderPipeline {
         let shader = gpu.shader_module(
             "FLUI Mipmap Downsample Shader",
@@ -128,7 +146,7 @@ impl GpuMipmapGenerator {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(if straight { "fs_straight" } else { "fs_plain" }),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
                     blend: None,
@@ -144,28 +162,57 @@ impl GpuMipmapGenerator {
         })
     }
 
-    /// Whether the `Rgba16Float` pipeline has been built.
-    pub(crate) fn has_wide_pipeline(&self) -> bool {
-        self.wide.get().is_some()
+    /// The pipelines a warm-up builds, each with the format it draws into; the
+    /// [`WIDE_IMAGE_TEXTURE_FORMAT`] one only where the adapter renders and filters it.
+    fn warmed(
+        &self,
+        can_mipmap_wide: bool,
+    ) -> impl Iterator<Item = (&OnceLock<wgpu::RenderPipeline>, wgpu::TextureFormat)> {
+        let wide = can_mipmap_wide.then_some((&self.later.wide, WIDE_IMAGE_TEXTURE_FORMAT));
+        std::iter::once((&self.later.straight, IMAGE_TEXTURE_FORMAT)).chain(wide)
     }
 
-    /// Builds the [`WIDE_IMAGE_TEXTURE_FORMAT`] downsample pipeline ahead of
-    /// the frames through the context's pipeline cache unless already built,
-    /// answering whether this call created it.
-    pub(crate) fn warm_wide(&self, device: &wgpu::Device) -> bool {
-        if self.wide.get().is_some() {
-            return false;
-        }
+    /// Whether every pipeline a warm-up builds is built.
+    pub(crate) fn is_warm(&self, can_mipmap_wide: bool) -> bool {
+        self.warmed(can_mipmap_wide)
+            .all(|(cell, _)| cell.get().is_some())
+    }
+
+    /// Builds the next pipeline a warm-up owes ahead of the frames, through the context's
+    /// pipeline cache, answering whether this call built one.
+    pub(crate) fn warm_next(&self, device: &wgpu::Device, can_mipmap_wide: bool) -> bool {
         let mut built = false;
-        let _ = self.wide.get_or_init(|| {
-            built = true;
-            Self::pipeline(
-                self.source.ahead(device),
-                &self.pipeline_layout,
-                WIDE_IMAGE_TEXTURE_FORMAT,
-            )
-        });
+        for (cell, format) in self.warmed(can_mipmap_wide) {
+            let _ = cell.get_or_init(|| {
+                built = true;
+                Self::pipeline(
+                    self.source.ahead(device),
+                    &self.pipeline_layout,
+                    format,
+                    true,
+                )
+            });
+            if built {
+                break;
+            }
+        }
         built
+    }
+
+    /// Takes from `other`, a generator of the same device, each pipeline this one and its
+    /// clones have not built.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_built(&self, other: &Self) {
+        for (own, theirs) in [
+            (&self.later.straight, &other.later.straight),
+            (&self.later.wide, &other.later.wide),
+            (&self.later.single, &other.later.single),
+        ] {
+            if let Some(pipeline) = theirs.get() {
+                // One it built itself meanwhile stays.
+                let _ = own.set(pipeline.clone());
+            }
+        }
     }
 
     /// Drains on-frame pipeline builds incurred by lazy [`Self::encode`] calls.
@@ -173,34 +220,30 @@ impl GpuMipmapGenerator {
         self.mid_frame_builds.replace(0)
     }
 
-    /// Encodes mip levels `1..mip_level_count` for `texture` onto the frame's
-    /// active [`crate::device::encoder::FrameEncoder`] without an extra queue submission.
+    /// Encodes the levels after level zero of `pending`'s texture onto the frame's active
+    /// [`crate::device::encoder::FrameEncoder`] without an extra queue submission.
     pub(crate) fn encode(
         &self,
         device: &wgpu::Device,
         encoder: &mut crate::device::encoder::FrameEncoder,
-        texture: &wgpu::Texture,
-        mip_level_count: u32,
+        pending: &PendingMipmaps,
     ) {
+        let PendingMipmaps {
+            texture,
+            levels,
+            straight,
+        } = pending;
+        let mip_level_count = *levels;
         if mip_level_count <= 1 {
             return;
         }
-        let pipeline = match texture.format() {
-            IMAGE_TEXTURE_FORMAT => &self.narrow,
-            WIDE_IMAGE_TEXTURE_FORMAT => self.wide.get_or_init(|| {
-                Self::pipeline(
-                    self.source.on_frame(device, &self.mid_frame_builds),
-                    &self.pipeline_layout,
-                    WIDE_IMAGE_TEXTURE_FORMAT,
-                )
-            }),
-            wgpu::TextureFormat::R8Unorm => self.single.get_or_init(|| {
-                Self::pipeline(
-                    self.source.ahead(device),
-                    &self.pipeline_layout,
-                    wgpu::TextureFormat::R8Unorm,
-                )
-            }),
+        let format = texture.format();
+        let (cell, straight) = match (format, *straight) {
+            (IMAGE_TEXTURE_FORMAT, false) => (None, false),
+            (IMAGE_TEXTURE_FORMAT, true) => (Some(&self.later.straight), true),
+            // Opaque texels average alike with either.
+            (WIDE_IMAGE_TEXTURE_FORMAT, _) => (Some(&self.later.wide), true),
+            (wgpu::TextureFormat::R8Unorm, _) => (Some(&self.later.single), false),
             _ => {
                 debug_assert!(
                     false,
@@ -209,6 +252,12 @@ impl GpuMipmapGenerator {
                 return;
             }
         };
+        let pipeline = cell.map_or(&self.plain, |cell| {
+            cell.get_or_init(|| {
+                let gpu = self.source.on_frame(device, &self.mid_frame_builds);
+                Self::pipeline(gpu, &self.pipeline_layout, format, straight)
+            })
+        });
         let views: Vec<wgpu::TextureView> = (0..mip_level_count)
             .map(|mip| {
                 texture.create_view(&wgpu::TextureViewDescriptor {
@@ -258,11 +307,46 @@ mod tests {
     use super::*;
     use crate::{device::encoder::FrameEncoder, tests::support::noop_device_and_queue};
 
-    /// A generator copied for another painter holds the `Rgba8Unorm` pipeline and builds the
-    /// other two itself, through the source it was given; the one it was copied from holds
-    /// neither.
+    /// A texture of two levels, the second not generated.
+    fn pending(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        straight: bool,
+    ) -> PendingMipmaps {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 2,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        PendingMipmaps {
+            texture,
+            levels: 2,
+            straight,
+        }
+    }
+
+    /// One texture of every kind the cache asks levels of but the plain `Rgba8Unorm` one.
+    const LATER: [(wgpu::TextureFormat, bool); 3] = [
+        (IMAGE_TEXTURE_FORMAT, true),
+        (WIDE_IMAGE_TEXTURE_FORMAT, true),
+        (wgpu::TextureFormat::R8Unorm, false),
+    ];
+
+    /// A generator copied for another painter holds the plain `Rgba8Unorm` pipeline and builds
+    /// the others itself, through the source it was given; the one it was copied from holds
+    /// none of them.
     ///
-    /// Red-check: clone the `wide` or the `single` cell, or the source, in `copied_through`.
+    /// Red-check: clone the later pipelines, or the source, in `copied_through`.
     #[test]
     fn a_copied_generator_builds_its_later_pipelines_through_its_own_source() {
         // An encoder asks the device for its queue, which lives as long as this handle.
@@ -270,31 +354,68 @@ mod tests {
         let (theirs, own) = (PipelineSource::default(), PipelineSource::default());
         let first = GpuMipmapGenerator::new(theirs.ahead(&device));
         let copy = first.copied_through(&own);
-        assert_eq!(own.modules().created(), 0, "the first pipeline is copied");
 
         let mut encoder = FrameEncoder::new(&device, None);
-        for format in [WIDE_IMAGE_TEXTURE_FORMAT, wgpu::TextureFormat::R8Unorm] {
-            let image = device.create_texture(&wgpu::TextureDescriptor {
-                label: None,
-                size: wgpu::Extent3d {
-                    width: 4,
-                    height: 4,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 2,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
-            copy.encode(&device, &mut encoder, &image, 2);
+        copy.encode(
+            &device,
+            &mut encoder,
+            &pending(&device, IMAGE_TEXTURE_FORMAT, false),
+        );
+        assert_eq!(own.modules().created(), 0, "the first pipeline is copied");
+
+        for (format, straight) in LATER {
+            copy.encode(&device, &mut encoder, &pending(&device, format, straight));
         }
-        assert!(copy.wide.get().is_some() && copy.single.get().is_some());
-        assert!(first.wide.get().is_none() && first.single.get().is_none());
-        assert_eq!(own.modules().created(), 1, "one module for both");
+        assert!(copy.is_warm(true) && copy.later.single.get().is_some());
+        assert!(!first.is_warm(false) && first.later.wide.get().is_none());
+        assert_eq!(own.modules().created(), 1, "one module for all");
         assert_eq!(theirs.modules().created(), 1, "and none for the first");
+    }
+
+    /// A pipeline a frame built is found by the generator the painter takes from the warm-up,
+    /// so no frame after it builds the same one.
+    ///
+    /// Red-check: leave out a cell in `take_built`.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_generator_takes_the_pipelines_a_frame_built() {
+        let (device, _queue) = noop_device_and_queue();
+        let source = PipelineSource::default();
+        let drawn_with = GpuMipmapGenerator::new(source.ahead(&device));
+        let mut encoder = FrameEncoder::new(&device, None);
+        let mut draw = |generator: &GpuMipmapGenerator| {
+            for (format, straight) in LATER {
+                generator.encode(&device, &mut encoder, &pending(&device, format, straight));
+            }
+            generator.take_pipeline_builds()
+        };
+        assert_eq!(
+            draw(&drawn_with),
+            3,
+            "a frame before the warm-up builds each"
+        );
+        let warmed = GpuMipmapGenerator::new(source.ahead(&device));
+        warmed.take_built(&drawn_with);
+        assert_eq!(draw(&warmed), 0);
+    }
+
+    /// The warm-up builds the wide pipeline only where the adapter can draw with it, one
+    /// pipeline a step.
+    ///
+    /// Red-check: drop the condition in `warmed`, or the `break` in `warm_next`.
+    #[test]
+    fn a_warm_up_builds_one_pipeline_a_step_and_the_wide_one_where_it_can_be_drawn() {
+        let (device, _queue) = noop_device_and_queue();
+        for (can_mipmap_wide, steps) in [(false, 1), (true, 2)] {
+            let source = PipelineSource::default();
+            let generator = GpuMipmapGenerator::new(source.ahead(&device));
+            for _ in 0..steps {
+                assert!(!generator.is_warm(can_mipmap_wide));
+                assert!(generator.warm_next(&device, can_mipmap_wide));
+            }
+            assert!(generator.is_warm(can_mipmap_wide));
+            assert!(!generator.warm_next(&device, can_mipmap_wide));
+            assert_eq!(generator.later.wide.get().is_some(), can_mipmap_wide);
+        }
     }
 }

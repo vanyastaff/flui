@@ -45,10 +45,9 @@ pub(crate) struct RunPipelines {
     pub(crate) shadow: wgpu::RenderPipeline,
     pub(crate) glyph: wgpu::RenderPipeline,
     pub(crate) glyph_unclipped: wgpu::RenderPipeline,
-    /// Straight-alpha decoded and external images.
+    /// Images, layers and external textures under `SrcOver` whose texels the sampler
+    /// interpolates.
     pub(crate) texture: wgpu::RenderPipeline,
-    /// Premultiplied `SrcOver` images: cached chunks, offscreen results.
-    pub(crate) texture_premul: wgpu::RenderPipeline,
 }
 
 impl RunPipelines {
@@ -137,8 +136,7 @@ impl RunPipelines {
             crate::shaders::GLYPH_INSTANCED_UNCLIPPED,
             instance::GlyphInstance::layout(),
         );
-        let (texture, texture_premul) =
-            textures.instanced_pair(gpu, surface_format, samples, depth);
+        let texture = textures.sampled_src_over(gpu, surface_format, samples, depth);
         Self {
             rect,
             rect_unclipped,
@@ -150,7 +148,6 @@ impl RunPipelines {
             glyph,
             glyph_unclipped,
             texture,
-            texture_premul,
         }
     }
 }

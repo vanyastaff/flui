@@ -31,4 +31,5 @@ pub(crate) mod stage_geometry;
 pub(crate) mod state_stack;
 mod tallied_map;
 mod tessellator;
+pub(crate) mod texel_read;
 pub(crate) mod vertex;

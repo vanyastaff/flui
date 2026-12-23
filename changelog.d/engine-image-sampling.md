@@ -2,7 +2,7 @@
 
 - **`flui-engine`**: `FilterQuality::High` reads the 4x4 Mitchell-Netravali cubic (`B = C = 1/3`)
   of level zero where an image draw or an image shader magnifies along both axes, in the draw's
-  own pass, with premultiplied and colour-filtered taps and a premultiplied clamp; `Medium` and
+  own pass, with premultiplied taps and a premultiplied clamp; `Medium` and
   `High` filter a decoded image's mip chain with up to 4x anisotropy (ADR-0457).
 - **`flui-engine`**: a decoded SDR image wider or taller than the GPU's texture side draws in
   tiles with a two-texel apron instead of being refused; the tiles are one texture-cache entry.

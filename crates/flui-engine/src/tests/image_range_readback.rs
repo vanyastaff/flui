@@ -1,9 +1,10 @@
 //! An image's range where it is sampled (ADR-0477 §2): an HDR image on a window
 //! with no headroom keeps its hue, a gain map is weighted by the window's
 //! headroom on every path an image is sampled through, channel by channel, and
-//! the gain is applied to the straight colour, so opacity scales the rendition. Each draw lands in an `Rgba16Float` target read back as
-//! extended sRGB encoding, and the expected values are computed here from the
-//! image's own pixels and its metadata.
+//! the gain is applied to the straight colour, so opacity scales the rendition.
+//! Each draw lands in an `Rgba16Float` target read back as extended sRGB encoding,
+//! and the expected values are computed here from the image's own pixels and its
+//! metadata.
 
 use std::sync::Arc;
 
@@ -237,6 +238,179 @@ fn an_hdr_image_keeps_its_hue_on_an_sdr_window() {
         (linear[0] - 2.0).abs() < 1e-2,
         "an SDR image is drawn as it is: {linear:?}"
     );
+}
+
+/// A `width`x`height` HDR image whose texel in each column is the encoded grey of `columns`,
+/// opaque but for a transparent bottom row where it is `walked`: one translucent texel leaves
+/// the image to the shader's own weights (ADR-0501 §1).
+fn hdr_columns(columns: &[[f32; 3]], height: u32, walked: bool) -> Image {
+    let row = |alpha: f32| {
+        columns
+            .iter()
+            .flat_map(move |&[red, green, blue]| [red, green, blue, alpha])
+            .flat_map(|value| f32_to_f16(value).to_le_bytes())
+            .collect::<Vec<u8>>()
+    };
+    let last = if walked { 0.0 } else { 1.0 };
+    let mut texels = row(1.0).repeat(height as usize - 1);
+    texels.extend(row(last));
+    Image::try_from_pixels(
+        columns.len() as u32,
+        height,
+        texels,
+        ImagePixels::Rgba16Float,
+    )
+    .expect("finite half floats")
+    .try_with_range(ImageRange::Hdr)
+    .expect("an HDR image has no map")
+}
+
+/// The cubic of `FilterQuality::High` hands a highlight to the image's range as bright as its
+/// texels are, so an SDR window scales it with its hue and a window with headroom shows it;
+/// beside a dark texel its overshoot stops at the brightest texel and at black.
+///
+/// Red-check: answer `clamp_premultiplied(sum)` or an unclamped `sum` from either `read_cubic`.
+#[test]
+fn the_cubic_keeps_a_highlight() {
+    let Some(mut target) = Target::new() else {
+        return;
+    };
+    let source = [2.0, 1.0, 0.5];
+    let bright = source.map(linear_to_srgb);
+    let mut magnified = |image: &Image, headroom: f32| {
+        // The transparent row lies outside every kernel of the rows compared.
+        let src = Rect::from_xywh(0.0, 0.0, 8.0, 8.0);
+        target.frame(headroom, |painter| {
+            painter.draw_image_region(
+                image,
+                src,
+                whole(),
+                None,
+                ImageRepeat::NoRepeat,
+                None,
+                Some(&quality(FilterQuality::High)),
+            );
+        })
+    };
+    for walked in [false, true] {
+        let flat = hdr_columns(&[bright; 8], 16, walked);
+        let on_sdr = linear_rgb(centre(&magnified(&flat, 1.0)));
+        assert!(
+            (on_sdr[0] - 1.0).abs() < 5e-3 && (hue(on_sdr) - hue(source)).abs() < 1.0,
+            "walked {walked}: hue {} against {} in {on_sdr:?}",
+            hue(on_sdr),
+            hue(source)
+        );
+        let on_hdr = linear_rgb(centre(&magnified(&flat, 4.0)));
+        assert!(
+            on_hdr
+                .iter()
+                .zip(source)
+                .all(|(drawn, expected)| (drawn - expected).abs() < 1e-2),
+            "walked {walked}: {on_hdr:?} against {source:?}"
+        );
+
+        let dark = [0.0; 3];
+        let step = hdr_columns(
+            &[dark, dark, dark, dark, bright, bright, bright, bright],
+            16,
+            walked,
+        );
+        let row = magnified(&step, 4.0)[(8 * SIZE) as usize..][..SIZE as usize].to_vec();
+        let red = row.iter().map(|texel| texel[0]);
+        let least = red.clone().fold(f32::INFINITY, f32::min);
+        let largest = red.fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            least.abs() < 1e-3 && (largest - bright[0]).abs() < 2e-3,
+            "walked {walked}: {least}..={largest} against 0..={}",
+            bright[0]
+        );
+    }
+}
+
+/// The cubic's alpha stays within `0..=1` on a float target, which clamps no output: white
+/// that fades out over grey is nowhere brighter than white or darker than the grey.
+///
+/// Red-check: leave `sum.a` unclamped in `clamp_to_span` of `texture_image.wgsl`.
+#[test]
+fn the_cubic_clamps_its_alpha_on_a_float_target() {
+    let Some(mut target) = Target::new() else {
+        return;
+    };
+    let row: Vec<u8> = [0, 0, 0, 0, 255, 255, 255, 255]
+        .into_iter()
+        .flat_map(|alpha| [255, 255, 255, alpha])
+        .collect();
+    let bytes = row.repeat(8);
+    let grey = Paint::fill(Color::rgb(128, 128, 128));
+    for (route, image) in [
+        ("sampled", Image::from_rgba8(8, 8, bytes.clone())),
+        (
+            "walked",
+            crate::tests::support::half_float_image(8, 8, &bytes),
+        ),
+    ] {
+        let drawn = target.frame(4.0, |painter| {
+            painter.draw_rect(whole(), &grey);
+            painter.draw_image_region(
+                &image,
+                Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+                whole(),
+                None,
+                ImageRepeat::NoRepeat,
+                None,
+                Some(&quality(FilterQuality::High)),
+            );
+        });
+        for (pixel, texel) in drawn.iter().enumerate() {
+            assert!(
+                (128.0 / 255.0 - 1e-3..=1.0 + 1e-3).contains(&texel[0]),
+                "{route}, pixel {pixel}: {texel:?}"
+            );
+        }
+    }
+}
+
+/// An HDR colour is scaled for a window with no headroom after it is interpolated, as the
+/// presentation blit scales it for a window with one: halfway from black to a texel of 3.0 the
+/// colour is 1.5, and so white (ADR-0501 §4).
+///
+/// Red-check: pass each texel through `image_rendition` before it is weighed, and the pixel is
+/// half of white.
+#[test]
+fn an_hdr_colour_is_scaled_after_it_is_interpolated() {
+    let Some(mut target) = Target::new() else {
+        return;
+    };
+    for walked in [false, true] {
+        // Eight pixels a texel: the last pixel of the first one is 7/16 of the way to the next.
+        let edge = hdr_columns(&[[0.0; 3], [3.0; 3]], 4, walked);
+        let src = Rect::from_xywh(0.0, 0.0, 2.0, 2.0);
+        for (headroom, expected) in [
+            (1.0, [1.0, 1.0]),
+            (4.0, [3.0 * 7.0 / 16.0, 3.0 * 9.0 / 16.0]),
+        ] {
+            let drawn = target.frame(headroom, |painter| {
+                painter.draw_image_region(
+                    &edge,
+                    src,
+                    whole(),
+                    None,
+                    ImageRepeat::NoRepeat,
+                    None,
+                    Some(&quality(FilterQuality::Low)),
+                );
+            });
+            let row = &drawn[(2 * SIZE) as usize..];
+            for (pixel, expected) in [(7, expected[0]), (8, expected[1])] {
+                assert!(
+                    (row[pixel][0] - expected).abs() < 1e-2,
+                    "walked {walked}, headroom {headroom}, pixel {pixel}: {} against {expected}",
+                    row[pixel][0]
+                );
+            }
+        }
+    }
 }
 
 /// The rendition of `base` (encoded) at weight `weight` through `metadata`, for
@@ -1398,4 +1572,96 @@ fn minified_gain_mapped_image_downsamples_its_gain_map() {
             );
         }
     }
+}
+
+/// A draw applies an image's gain to the colour it has interpolated, divided by its alpha,
+/// with the map interpolated at the same place and averaged over the same points
+/// (ADR-0501 §4).
+///
+/// Red-check: leave the alpha in the colour `ranged` hands to `image_rendition`, or read the map
+/// at the pixel's own point alone, in `texture_image.wgsl`.
+#[test]
+fn a_gain_applies_to_the_interpolated_sample() {
+    let Some(mut target) = Target::new() else {
+        return;
+    };
+    let metadata = GainMapMetadata::new(0.0, 2.0)
+        .gain_min([0.0; 3])
+        .gain_max([2.0; 3]);
+    // Columns of `(code, alpha)` under columns of map samples.
+    let image = |height: u32, texels: &[[u8; 2]], samples: &[u8]| {
+        let rows = |row: Vec<u8>| row.repeat(height as usize);
+        let width = texels.len() as u32;
+        let base = texels
+            .iter()
+            .flat_map(|&[code, alpha]| [code, code, code, alpha]);
+        let map =
+            GainMapPixels::try_new(width, height, GainMapChannels::One, rows(samples.to_vec()))
+                .expect("a sample a pixel");
+        Image::from_rgba8(width, height, rows(base.collect()))
+            .try_with_range(ImageRange::GainMapped(
+                GainMap::try_new(map, metadata).expect("metadata in range"),
+            ))
+            .expect("the map fits its base")
+    };
+    let mut draw = |image: &Image, filter: FilterQuality| {
+        let src = Rect::from_xywh(
+            0.0,
+            0.0,
+            f64::from(image.width()),
+            f64::from(image.height()),
+        );
+        target.frame(4.0, |painter| {
+            painter.draw_image_region(
+                image,
+                src,
+                whole(),
+                None,
+                ImageRepeat::NoRepeat,
+                None,
+                Some(&quality(filter)),
+            );
+        })
+    };
+    // The encoded premultiplied grey of a straight `code` of `0.0..=1.0` under `sample`.
+    let shown = |code: f32, alpha: f32, sample: f32| {
+        let linear = [srgb_to_linear(code); 3];
+        let [grey, ..] = rendition_of_linear(linear, [sample; 3], &metadata, 1.0);
+        linear_to_srgb(grey) * alpha
+    };
+
+    // Four pixels a texel: the eighth is three eighths of the way from the second texel to the
+    // third.
+    let (dark, light) = ([60, 255], [200, 100]);
+    let step = image(4, &[dark, dark, light, light], &[0, 0, 255, 255]);
+    let mix = |from: f32, to: f32| from + (to - from) * 0.375;
+    let [[from, from_alpha], [to, to_alpha]] =
+        [dark, light].map(|texel| texel.map(|code| f32::from(code) / 255.0));
+    let alpha = mix(from_alpha, to_alpha);
+    let expected = shown(
+        mix(from * from_alpha, to * to_alpha) / alpha,
+        alpha,
+        mix(0.0, 1.0),
+    );
+    for filter in [FilterQuality::Low, FilterQuality::Medium] {
+        let drawn = draw(&step, filter)[(SIZE + 7) as usize][0];
+        assert!(
+            (drawn - expected).abs() <= 0.01,
+            "{filter:?} between two texels: {drawn} against {expected}"
+        );
+    }
+
+    // Four texels a pixel along a row and one down a column: four points, whose mean of the map
+    // is half, where the pixel's own point lies between two texels of no gain.
+    let stripes = image(
+        SIZE,
+        &[[90, 255]; 4 * SIZE as usize],
+        &[255, 0, 0, 255].repeat(SIZE as usize),
+    );
+    let drawn = draw(&stripes, FilterQuality::Medium)[(SIZE + 7) as usize][0];
+    let expected = shown(90.0 / 255.0, 1.0, 0.5);
+    assert!(
+        (drawn - expected).abs() <= 0.01,
+        "over four points: {drawn} against {expected}"
+    );
 }

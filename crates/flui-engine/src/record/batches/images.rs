@@ -1,15 +1,15 @@
-//! Image recording uses one source-region/affine-quad contract for decoded
-//! images, repeats, slices and sprites. Quota admission precedes publication.
 use super::{
     super::{
         command_ir::{AdvancedShapeOp, CachedImageDraw, DrawItem, DrawRun, DrawSegment},
+        instancing::TextureInstance,
         state_stack::{Fitted, GpuStateStack, NotSnapped},
+        texel_read::{Footprint, ImageSampling, TexelRead, TexelWindow},
     },
     DrawBatcher, RecordTarget,
 };
 use crate::resources::generation::Generation;
 use crate::resources::texture_cache::{
-    TILE_APRON, TextureCache, TextureKey, TextureLoadError, TileLayout,
+    TILE_APRON, TexelRoute, TextureCache, TextureKey, TextureLoadError, TileLayout,
 };
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_painting::{
@@ -208,58 +208,27 @@ impl ImageQuad {
             bounds: Rect::from_ltrb(bounds[0], bounds[1], bounds[2], bounds[3]),
         })
     }
-    fn instance(
-        &self,
-        uv: [f32; 4],
-        original_image_uv: [f32; 4],
-        tint: Color,
-        clip_id: u32,
-        sampling: ImageSampling,
-    ) -> crate::record::instancing::TextureInstance {
-        let base = crate::record::instancing::TextureInstance::with_uv(self.bounds, uv, tint)
+    fn instance(&self, uv: [f32; 4], read: TexelRead, ink: ImageInk<'_>) -> TextureInstance {
+        let [red, green, blue, alpha] = ink.tint.to_rgba_f32_array();
+        let tint = [red * alpha, green * alpha, blue * alpha, alpha];
+        TextureInstance::new(self.bounds, uv, tint)
             .with_quad(self.origin, self.x, self.y)
-            .with_original_image_uv(original_image_uv)
-            .with_clip_id(clip_id);
-        let read = match sampling.read {
-            TexelRead::Nearest => base.with_nearest_straight_source(),
-            TexelRead::Bilinear => base.with_linear_straight_source(),
-            TexelRead::Hardware { levels } => base.with_hardware_straight_source(levels),
-        };
-        if sampling.bicubic {
-            read.with_bicubic_magnification()
-        } else {
-            read
-        }
+            .with_read(read)
+            .with_clip_id(ink.clip_id)
     }
 }
 
-/// How a draw reads its image's texels.
-#[derive(Clone, Copy)]
-struct ImageSampling {
-    read: TexelRead,
-    /// `FilterQuality::High`: where the draw magnifies along both axes, the Mitchell
-    /// cubic of level zero replaces `read` (ADR-0457 §1).
-    bicubic: bool,
-}
-
-/// How a draw that is not magnified at `FilterQuality::High` reads its image's texels.
-#[derive(Clone, Copy)]
-enum TexelRead {
-    /// The nearest texel of level zero.
-    Nearest,
-    /// Four texels of level zero, premultiplied before they are interpolated.
-    Bilinear,
-    /// Premultiplied taps through the `levels` the texture has.
-    Hardware { levels: u32 },
-}
-
-/// A loaded image draw: the texture's key and the placement it was loaded at, the
+/// A loaded image draw: the texture's key and the placement it was loaded at, its size, the
 /// image's UV rectangle within it, how its texels are read, and the tiles of an image
-/// larger than the texture side.
+/// larger than the texture side, whose own sizes stand in the layout.
 struct LoadedImage {
     key: TextureKey,
     generation: Generation,
+    size: [u32; 2],
     atlas: [f32; 4],
+    route: TexelRoute,
+    /// Whether the image has a range, which its sample passes through.
+    ranged: bool,
     sampling: ImageSampling,
     tiles: Option<TileLayout>,
 }
@@ -276,6 +245,11 @@ struct ImageInk<'a> {
 }
 
 impl LoadedImage {
+    /// How a draw of `footprint` reads the texels of `window` of this image.
+    fn read(&self, footprint: Footprint, window: TexelWindow) -> TexelRead {
+        TexelRead::new(self.sampling, footprint, window).through_range(self.ranged)
+    }
+
     /// Appends `src` of `image` drawn over `quad`: one instance for an image of one
     /// texture, and for a tiled image one per tile `src` reaches, over the part of `quad`
     /// cut at the fractions of `src` the tile holds, its UV inside the tile's apron
@@ -289,33 +263,35 @@ impl LoadedImage {
         src: Rect<f64>,
         ink: ImageInk<'_>,
     ) -> bool {
-        let ImageInk {
-            tint,
-            clip_id,
-            state,
-            mode,
-            filter,
-        } = ink;
-        let texel_src = Rect::from_ltrb(
+        let texels = [
             src.left().floor(),
             src.top().floor(),
             src.right().ceil(),
             src.bottom().ceil(),
-        );
+        ];
+        let footprint = Footprint::new(quad.x, quad.y, [src.width(), src.height()]);
         let Some(layout) = self.tiles else {
             let Some(uv) = source_uv(src, image, self.atlas) else {
                 return false;
             };
-            let Some(clamp_uv) = source_uv(texel_src, image, self.atlas) else {
-                return false;
-            };
+            // Whole texels in the atlas page, or in the image's own texture.
+            let left = f64::from(self.atlas[0]) * f64::from(self.size[0]);
+            let top = f64::from(self.atlas[1]) * f64::from(self.size[1]);
+            let window = TexelWindow::new(
+                self.size,
+                [
+                    left.round() + texels[0],
+                    top.round() + texels[1],
+                    left.round() + texels[2],
+                    top.round() + texels[3],
+                ],
+            );
             return append_image(
                 segment,
                 (self.key.clone(), self.generation),
-                quad.instance(uv, clamp_uv, tint, clip_id, self.sampling),
-                state,
-                mode,
-                filter,
+                self.route,
+                quad.instance(uv, self.read(footprint, window), ink),
+                ink,
             );
         };
         if source_uv(src, image, self.atlas).is_none() {
@@ -349,30 +325,33 @@ impl LoadedImage {
                 let Some(piece) = quad.part(fractions) else {
                     return false;
                 };
-                let texture_width = x1 - x0 + 2.0 * apron;
-                let texture_height = y1 - y0 + 2.0 * apron;
+                // Saturating float-to-int casts: a tile fits a texture side.
+                let size = [x1 - x0, y1 - y0].map(|side| (side + 2.0 * apron) as u32);
+                let [width, height] = size.map(f64::from);
                 let uv = [
-                    ((part.left() - x0 + apron) / texture_width) as f32,
-                    ((part.top() - y0 + apron) / texture_height) as f32,
-                    ((part.right() - x0 + apron) / texture_width) as f32,
-                    ((part.bottom() - y0 + apron) / texture_height) as f32,
+                    ((part.left() - x0 + apron) / width) as f32,
+                    ((part.top() - y0 + apron) / height) as f32,
+                    ((part.right() - x0 + apron) / width) as f32,
+                    ((part.bottom() - y0 + apron) / height) as f32,
                 ];
-                let clamp_uv = [
-                    (((texel_src.left() - x0 + apron) / texture_width).clamp(0.0, 1.0)) as f32,
-                    (((texel_src.top() - y0 + apron) / texture_height).clamp(0.0, 1.0)) as f32,
-                    (((texel_src.right() - x0 + apron) / texture_width).clamp(0.0, 1.0)) as f32,
-                    (((texel_src.bottom() - y0 + apron) / texture_height).clamp(0.0, 1.0)) as f32,
-                ];
+                let window = TexelWindow::new(
+                    size,
+                    [
+                        texels[0] - x0 + apron,
+                        texels[1] - y0 + apron,
+                        texels[2] - x0 + apron,
+                        texels[3] - y0 + apron,
+                    ],
+                );
                 if !append_image(
                     segment,
                     (
                         self.key.with_tile(layout.index(column, row)),
                         self.generation,
                     ),
-                    piece.instance(uv, clamp_uv, tint, clip_id, self.sampling),
-                    state,
-                    mode,
-                    filter,
+                    self.route,
+                    piece.instance(uv, self.read(footprint, window), ink),
+                    ink,
                 ) {
                     return false;
                 }
@@ -405,10 +384,11 @@ fn load_image(
     // A tiled image's tiles carry one level each.
     let tiled = cache.needs_tiles(image);
     let mip_chain = !tiled && matches!(quality, FilterQuality::Medium | FilterQuality::High);
+    let key = TextureKey::drawn(image, mip_chain);
     let loaded = if tiled {
         cache.load_tiled_image_admitted(image, ledger)
     } else {
-        cache.load_image_admitted(image, mip_chain, ledger)
+        cache.load_admitted(key.clone(), ledger)
     };
     let cached = match loaded {
         Ok(cached) => cached,
@@ -429,26 +409,18 @@ fn load_image(
             return None;
         }
     };
-    // A `KTX2` image carries its own levels whatever the quality, so `Low`
-    // reads level zero through the bilinear taps rather than the trilinear
-    // sampler, as a decoded image's one level is read.
-    let read = match quality {
-        FilterQuality::None => TexelRead::Nearest,
-        FilterQuality::Medium | FilterQuality::High if cached.hardware_sampled => {
-            TexelRead::Hardware {
-                levels: cached.mip_count,
-            }
-        }
-        _ => TexelRead::Bilinear,
-    };
+    // A `KTX2` image carries its own levels whatever the quality, and `Low` and `None` read
+    // level zero alone, as a decoded image's one level is read.
+    let levels = cached.has_levels.then_some(cached.mip_count);
+    let texture = cached.view.texture();
     Some(LoadedImage {
-        key: TextureKey::with_options(image, mip_chain),
+        key,
         generation: cached.generation,
+        size: [texture.width(), texture.height()],
         atlas: cached.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
-        sampling: ImageSampling {
-            read,
-            bicubic: quality == FilterQuality::High,
-        },
+        route: cached.route(),
+        ranged: cached.range.is_some(),
+        sampling: ImageSampling::new(quality, levels),
         tiles: cached.tiles.as_ref().map(|grid| grid.layout()),
     })
 }
@@ -512,31 +484,31 @@ fn source_uv(src: Rect<f64>, image: &Image, atlas: [f32; 4]) -> Option<[f32; 4]>
 fn append_image(
     segment: &mut DrawSegment,
     (key, generation): (TextureKey, Generation),
+    route: TexelRoute,
     instance: crate::record::instancing::TextureInstance,
-    state: &GpuStateStack,
-    mode: BlendMode,
-    filter: Option<crate::record::image_source::ImageSourceFilter>,
+    ink: ImageInk<'_>,
 ) -> bool {
     segment.cached_images.push(
         &mut segment.budget,
         CachedImageDraw {
             key,
             generation,
+            route,
             instance,
-            scissor: state.current_scissor(),
-            mode: if mode.is_advanced() {
+            scissor: ink.state.current_scissor(),
+            mode: if ink.mode.is_advanced() {
                 BlendMode::SrcOver
             } else {
-                mode
+                ink.mode
             },
-            filter,
+            filter: ink.filter,
         },
     );
     segment.record_run(
         DrawRun::CachedImage(
             segment.cached_images.len().saturating_sub(1)..segment.cached_images.len(),
         ),
-        state.clip_chain_ref(),
+        ink.state.clip_chain_ref(),
     );
     segment.recording_result().is_ok()
 }
@@ -1212,18 +1184,14 @@ impl DrawBatcher {
             return;
         }
         let (width, height) = lease.size();
-        let src_uv = src.map_or([0.0, 0.0, 1.0, 1.0], |rect| {
-            [
-                rect.left() / f64::from(width),
-                rect.top() / f64::from(height),
-                rect.right() / f64::from(width),
-                rect.bottom() / f64::from(height),
-            ]
-        });
-        let tint = match lease.descriptor().alpha {
-            crate::resources::external_textures::ExternalAlpha::Premultiplied => [opacity; 4],
-            _ => [1.0, 1.0, 1.0, opacity],
-        };
+        let (columns, rows) = (f64::from(width), f64::from(height));
+        let src = src.unwrap_or_else(|| Rect::from_xywh(0.0, 0.0, columns, rows));
+        let src_uv = [
+            src.left() / columns,
+            src.top() / rows,
+            src.right() / columns,
+            src.bottom() / rows,
+        ];
         let Some(quad) =
             ImageQuad::try_new(state.current_transform_matrix(), dst, state.fit_edges(dst))
         else {
@@ -1232,33 +1200,32 @@ impl DrawBatcher {
                 .record_external_error(crate::error::ExternalTextureError::InvalidDestination);
             return;
         };
-        let clamp_uv = src.map_or([0.0, 0.0, 1.0, 1.0], |rect| {
+        let read = TexelRead::within(TexelWindow::new(
+            [width, height],
             [
-                (rect.left().floor() / f64::from(width)) as f32,
-                (rect.top().floor() / f64::from(height)) as f32,
-                (rect.right().ceil() / f64::from(width)) as f32,
-                (rect.bottom().ceil() / f64::from(height)) as f32,
-            ]
-        });
+                src.left().floor(),
+                src.top().floor(),
+                src.right().ceil(),
+                src.bottom().ceil(),
+            ],
+        ));
+        let read = match sampling {
+            crate::resources::external_textures::ExternalSampling::Nearest => read.nearest(),
+            crate::resources::external_textures::ExternalSampling::Linear => read,
+        };
+        let read = match lease.descriptor().alpha {
+            crate::resources::external_textures::ExternalAlpha::Opaque => read.opaque(),
+            _ => read,
+        };
         let clip_id = Self::intern_state_clip(target, state);
-        let instance = crate::record::instancing::TextureInstance::with_uv_tint_f32(
+        let instance = crate::record::instancing::TextureInstance::new(
             quad.bounds,
             src_uv.map(|v| v as f32),
-            tint,
+            [opacity; 4],
         )
         .with_quad(quad.origin, quad.x, quad.y)
-        .with_original_image_uv(clamp_uv)
+        .with_read(read)
         .with_clip_id(clip_id);
-        let instance = match (lease.descriptor().alpha, sampling) {
-            (crate::resources::external_textures::ExternalAlpha::Opaque, _) => {
-                instance.with_opaque_source()
-            }
-            (
-                crate::resources::external_textures::ExternalAlpha::Straight,
-                crate::resources::external_textures::ExternalSampling::Linear,
-            ) => instance.with_linear_straight_source(),
-            _ => instance,
-        };
         target.segment.external_images.push(
             &mut target.segment.budget,
             (lease, instance, state.current_scissor(), sampling),

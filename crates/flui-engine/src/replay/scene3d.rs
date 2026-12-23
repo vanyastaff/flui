@@ -243,7 +243,7 @@ impl GpuReplay {
         };
 
         self.texture_batch.clear();
-        let quad_inst = TextureInstance::with_uv_tint_f32(
+        let quad_inst = TextureInstance::new(
             Rect::from_xywh(0.0, 0.0, 1.0, 1.0),
             [0.0, 0.0, 1.0, 1.0],
             [1.0; 4],
@@ -260,7 +260,8 @@ impl GpuReplay {
                 target,
                 texture_view: resolved_1x.view(),
                 range: None,
-                sampling: crate::replay::BatchSampling::Linear,
+                route: crate::resources::texture_cache::TexelRoute::Sampled,
+                sampling: wgpu::FilterMode::Linear,
                 scissor: op.scissor,
             },
             None,
@@ -351,7 +352,10 @@ pub(super) fn load_material_color_image(
     Option<crate::resources::image_range::ImageRangeBinding>,
 )> {
     let (cache, ledger) = resources.texture_cache_and_memory_mut();
-    match cache.load_image_admitted(image, true, ledger) {
+    match cache.load_admitted(
+        crate::resources::texture_cache::TextureKey::as_given(image, true),
+        ledger,
+    ) {
         Ok(cached) => Some((cached.view.clone(), cached.range.clone())),
         // The cache warned once when it stored the refusal.
         Err(crate::resources::texture_cache::TextureLoadError::Refused(_)) => None,

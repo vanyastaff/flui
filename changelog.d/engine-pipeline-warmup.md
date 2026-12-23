@@ -6,4 +6,4 @@
 ### Changed
 
 - On a device with `DUAL_SOURCE_BLENDING`, `flui-engine` draws the shape and the three gradients under `Clear`, `Src`, `Dst`, `DstIn`, `DstOut`, `Plus` and `Modulate` through one dual-source pipeline per sample count, so the fourteen Porter-Duff modes of each take eight pipelines instead of fourteen (ADR-0456 §2).
-- The set a format's first frame waits for builds 24 pipelines instead of 36: the filter and advanced blend pipelines and the filtered image's `SrcOver` composite head the worker's list instead (ADR-0456 §3).
+- The set a format's first frame waits for builds 23 pipelines instead of 36: the filter and advanced blend pipelines and the filtered image's `SrcOver` composite head the worker's list instead (ADR-0456 §3).

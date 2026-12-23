@@ -195,7 +195,7 @@ pub(super) struct GpuReplay {
     /// The headroom over SDR white of the window the frame presents to, the
     /// value its presentation blit maps to: `1` for a window with no blit, a
     /// headless frame and an offscreen slot. The viewport uniform carries it to
-    /// `image_sample` (ADR-0477 §2).
+    /// the image shaders (ADR-0477 §2).
     pub(super) output_headroom: f32,
     pub(super) filter_attachment_depth: usize,
     pub(super) viewport_bind_group: wgpu::BindGroup,
@@ -222,12 +222,9 @@ pub(super) struct GpuReplay {
     /// Shared unit-quad index buffer (two triangles: 0,1,2 and 0,2,3).
     unit_quad_index_buffer: wgpu::Buffer,
 
-    /// Linear sampler of composited layers, offscreen reads and 3D cards
-    /// (`samplers::LINEAR`, no anisotropy).
-    pub(super) default_sampler: crate::pipelines::samplers::ReplaySampler,
-    /// A decoded image's trilinear sampler, anisotropic (`samplers::TRILINEAR_IMAGE`).
-    pub(super) image_sampler: crate::pipelines::samplers::ReplaySampler,
-    nearest_sampler: crate::pipelines::samplers::ReplaySampler,
+    /// Images, composited layers, offscreen reads and 3D cards (`samplers::LINEAR`).
+    pub(super) linear_sampler: wgpu::Sampler,
+    nearest_sampler: wgpu::Sampler,
     external_linear_sampler: wgpu::Sampler,
     // Frame-local strong leases prevent pointer reuse while bindings are cached.
     external_bindings: rustc_hash::FxHashMap<
@@ -309,11 +306,6 @@ impl GpuReplay {
             usage: wgpu::BufferUsages::INDEX,
         });
 
-        let default_sampler = crate::pipelines::samplers::ReplaySampler::new(
-            device,
-            &crate::pipelines::samplers::LINEAR,
-        );
-
         let identity_clip_entries = [crate::record::clip_slot::ClipSlot::NONE;
             crate::record::clip_table::MAX_SEGMENT_CLIPS];
         let identity_clip_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -344,15 +336,8 @@ impl GpuReplay {
             filter_attachment_depth: 0,
             unit_quad_buffer,
             unit_quad_index_buffer,
-            default_sampler,
-            image_sampler: crate::pipelines::samplers::ReplaySampler::new(
-                device,
-                &crate::pipelines::samplers::TRILINEAR_IMAGE,
-            ),
-            nearest_sampler: crate::pipelines::samplers::ReplaySampler::new(
-                device,
-                &crate::pipelines::samplers::NEAREST,
-            ),
+            linear_sampler: device.create_sampler(&crate::pipelines::samplers::LINEAR),
+            nearest_sampler: device.create_sampler(&crate::pipelines::samplers::NEAREST),
             external_linear_sampler: device
                 .create_sampler(&crate::pipelines::samplers::EXTERNAL_LINEAR),
             external_bindings: rustc_hash::FxHashMap::default(),
@@ -686,7 +671,10 @@ impl GpuReplay {
                 );
                 let load_result = {
                     let (cache, ledger) = ctx.resources.texture_cache_and_memory_mut();
-                    match cache.load_image_admitted(image, wants_mips, ledger) {
+                    match cache.load_admitted(
+                        crate::resources::texture_cache::TextureKey::as_given(image, wants_mips),
+                        ledger,
+                    ) {
                         Ok(entry) => Ok(Some((
                             entry.view.clone(),
                             entry.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
@@ -885,9 +873,9 @@ impl GpuReplay {
                     };
                     let u_slice = ctx.resources.uniform_pool_mut().alloc(cast_slice(&[u]));
                     let sampler = if use_nearest {
-                        frag_pipes.nearest_sampler.bind()
+                        &frag_pipes.nearest_sampler
                     } else {
-                        frag_pipes.image_sampler.bind()
+                        &frag_pipes.linear_sampler
                     };
                     let [range_map, range_uniform] = range.entries();
                     ctx.encoder.count_bind_group_creations(1);
@@ -1197,7 +1185,7 @@ pub(crate) mod filter_chain;
 pub(crate) mod flush;
 mod image_filter;
 pub(crate) mod items;
-pub(crate) use flush::{BatchSampling, TextureBatchDraw};
+pub(crate) use flush::TextureBatchDraw;
 pub(crate) mod offscreen;
 pub(crate) mod path_shadow;
 pub(crate) mod pipeline_deferred;

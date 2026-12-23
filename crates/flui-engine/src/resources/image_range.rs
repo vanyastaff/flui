@@ -14,6 +14,8 @@ use bytemuck::{Pod, Zeroable};
 use flui_painting::paint::{GainMap, GainMapChannels, ImageRange};
 use wgpu::util::DeviceExt as _;
 
+use super::mipmap::PendingMipmaps;
+
 /// The texels `image_range()` in `include/image_sample.wgsl` reads, in order:
 /// `[mode, headroom_base, headroom_alternate, 0]`, then `gain_min`, `gain_max`,
 /// `gamma`, `offset_base` and `offset_alternate`, each per channel in `xyz`.
@@ -81,7 +83,7 @@ impl ImageRangeParams {
 pub(crate) struct UploadedImageRange {
     pub(crate) binding: ImageRangeBinding,
     pub(crate) size_bytes: usize,
-    pub(crate) pending_mipmap: Option<(wgpu::Texture, u32)>,
+    pub(crate) pending_mipmap: Option<PendingMipmaps>,
 }
 
 /// Bindings 3 and 4 of a shader that samples an image (group 1 for 2D image
@@ -242,7 +244,7 @@ fn upload_map(
     queue: &wgpu::Queue,
     gain_map: &GainMap,
     mip_chain: bool,
-) -> (wgpu::TextureView, usize, Option<(wgpu::Texture, u32)>) {
+) -> (wgpu::TextureView, usize, Option<PendingMipmaps>) {
     let pixels = gain_map.pixels();
     let format = match pixels.channels() {
         GainMapChannels::Three => wgpu::TextureFormat::Rgba8Unorm,
@@ -275,21 +277,6 @@ fn upload_map(
     });
     let bytes_per_pixel = u32::try_from(pixels.channels().bytes_per_pixel())
         .expect("BUG: a gain map pixel takes at most four bytes");
-    let padded: Option<Vec<u8>> = (mip_count > 1
-        && matches!(pixels.channels(), GainMapChannels::Three)
-        && pixels
-            .data()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|px| px[3] != 255))
-    .then(|| {
-        let mut copy = pixels.data().to_vec();
-        for px in copy.as_chunks_mut::<4>().0 {
-            px[3] = 255;
-        }
-        copy
-    });
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture: &texture,
@@ -297,7 +284,7 @@ fn upload_map(
             origin: wgpu::Origin3d::ZERO,
             aspect: wgpu::TextureAspect::All,
         },
-        padded.as_deref().unwrap_or_else(|| pixels.data()),
+        pixels.data(),
         wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(bytes_per_pixel * pixels.width()),
@@ -311,7 +298,11 @@ fn upload_map(
     } else {
         base_bytes
     };
-    let pending = (mip_count > 1).then(|| (texture.clone(), mip_count));
+    let pending = (mip_count > 1).then(|| PendingMipmaps {
+        texture: texture.clone(),
+        levels: mip_count,
+        straight: false,
+    });
     (
         texture.create_view(&wgpu::TextureViewDescriptor::default()),
         size_bytes,

@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-18)
 - **Date:** 2026-12-16
+- **Superseded-by:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md) for the taps an image draw loads one by one (option 2, §1), the colour
+  filter on each (option 2, §1) and the anisotropic image sampler with its target (option 5, §1)
 - **Related:** [ADR-0422](ADR-0422-an-image-decodes-at-the-size-its-layout-can-show.md) (mip chains for
   `FilterQuality::Medium` and `High`),
   [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (closed
@@ -184,7 +186,7 @@ Targets, each held by a test in Confirmation:
 
 - `flui-engine`:
   - `bicubic_high_quality_matches_mitchell_weights_and_clamps_premul`,
-    `bicubic_high_quality_applies_color_filter_per_tap_and_clamps_to_image_bounds`,
+    `bicubic_high_quality_filters_the_sample_and_clamps_to_image_bounds`,
     `bicubic_weights_premultiplied_taps_at_a_transparent_edge`,
     `image_shader_high_quality_matches_mitchell_weights`,
     `image_shader_cubic_taps_follow_the_tile_modes`,
@@ -193,10 +195,7 @@ Targets, each held by a test in Confirmation:
     `high_quality_reads_the_cubic_over_a_ktx2_image` (`painter/tests/image_sampling.rs`):
     readbacks under a rotation and a scale that differs per axis against the Mitchell kernel
     computed in `f64`.
-  - `trilinear_sampler_has_anisotropy_four_and_every_other_sampler_keeps_one`
-    (`pipelines/samplers.rs`), `decoded_image_draws_bind_the_anisotropic_sampler`
-    (`painter/tests/image_sampling.rs`) and `image_shader_flags_are_the_shaders`
-    (`pipelines/fragment_program.rs`).
+  - `image_shader_flags_are_the_shaders` (`pipelines/fragment_program.rs`).
   - `textured_vertex_mesh_above_65536_vertices_samples_image`,
     `vertex_modes_draw_as_their_triangle_lists`,
     `vertex_blend_mode_combines_colours_with_the_shader` (every `VertexBlendMode`),

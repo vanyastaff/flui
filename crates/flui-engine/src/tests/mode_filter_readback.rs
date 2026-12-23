@@ -3,7 +3,7 @@
 //! that straight and premultiplied values differ.
 //!
 //! Both users of the shader's `filter_mode` are drawn: a color-filter layer
-//! (`filters::mode`) and a decoded image filtered per tap
+//! (`filters::mode`) and a filtered image draw
 //! (`filters::image_source`). The filtered result is composited over a
 //! backdrop that is black on the left half and white on the right half. Over
 //! black the pixel is the filter's premultiplied color; over white it adds
@@ -13,7 +13,7 @@ use flui_foundation::geometry::Rect;
 use flui_layer::{Scene, SceneBuilder};
 use flui_painting::{
     Canvas,
-    paint::{BlendMode, ColorFilter, Image, Paint},
+    paint::{BlendMode, ColorFilter, ColorMatrix, FilterQuality, Image, ImageRange, Paint},
     styling::Color,
 };
 
@@ -65,7 +65,7 @@ fn filtered_layer(filter: ColorFilter, draw: impl FnOnce(&mut Canvas)) -> Scene 
     })
 }
 
-/// A decoded image of [`CONTENT`] filtered per tap by `filter`.
+/// An image draw of [`CONTENT`] through `filter`.
 fn filtered_image(filter: ColorFilter) -> Scene {
     over_black_and_white(|builder| {
         let mut canvas = Canvas::new();
@@ -166,4 +166,90 @@ fn a_modulate_filter_clamps_an_extended_range_destination() {
         [1.0, 1.0, 128.0 / 255.0, 1.0],
         "Modulate by white over a destination above 1.0",
     );
+}
+
+/// `Canvas::draw_image_filtered` draws what a filter layer over the image draws, for filters
+/// that are not linear in a premultiplied colour and at every quality: the filter reads the
+/// interpolated sample, not each texel, whether the sampler reads the image or, for one of
+/// straight half floats, the shader's walk does.
+///
+/// Red-check: filter each texel in `texture_walked.wgsl` before it is weighed, and the straight
+/// image differs; filter each fetch of `texture_sampled.wgsl` and the others do.
+#[test]
+fn a_filtered_image_is_what_the_filter_layer_over_it_draws() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    #[rustfmt::skip]
+    let alpha_from_red = ColorMatrix::new([
+        0.0, 1.0, 0.0, 0.0, 0.1,
+        0.0, 0.0, 1.0, 0.0, 0.0,
+        1.0, 0.0, 0.0, 0.0, 0.0,
+        0.6, 0.0, 0.0, 0.0, 0.4,
+    ]);
+    let filters = [
+        ColorFilter::Matrix(alpha_from_red),
+        ColorFilter::SrgbToLinearGamma,
+        ColorFilter::LinearToSrgbGamma,
+        ColorFilter::Mode {
+            color: FILTER,
+            blend_mode: BlendMode::ColorBurn,
+        },
+    ];
+    let texels = |glass| -> Vec<u8> {
+        (0..5 * 5)
+            .flat_map(|at| {
+                if at % 3 == 0 {
+                    [230, 40, 90, 255]
+                } else {
+                    [20, 200, 250, glass]
+                }
+            })
+            .collect()
+    };
+    let bytes = |glass| Image::from_rgba8(5, 5, texels(glass));
+    let ranged = bytes(140)
+        .try_with_range(ImageRange::Hdr)
+        .expect("decoded pixels take a range");
+    for (kind, image) in [
+        ("translucent", bytes(140)),
+        ("opaque", bytes(255)),
+        ("translucent with a range", ranged),
+        (
+            "straight",
+            crate::tests::support::half_float_image(5, 5, &texels(140)),
+        ),
+    ] {
+        for filter in filters {
+            for quality in [
+                FilterQuality::None,
+                FilterQuality::Low,
+                FilterQuality::Medium,
+                FilterQuality::High,
+            ] {
+                let paint = Paint::fill(Color::WHITE).with_filter_quality(quality);
+                let layer = filtered_layer(filter, |canvas| {
+                    canvas.draw_image(image.clone(), whole(), Some(&paint));
+                });
+                let direct = over_black_and_white(|builder| {
+                    let mut canvas = Canvas::new();
+                    let image = image.clone();
+                    canvas.draw_image_filtered(image, whole(), filter, Some(&paint));
+                    builder.add_picture(canvas.finish());
+                });
+                let [layer, direct] = [&layer, &direct].map(|scene| {
+                    renderer
+                        .render_scene_rgba16f(scene, (SIDE, SIDE))
+                        .expect("a filtered scene renders")
+                });
+                for (at, (actual, expected)) in direct.into_iter().zip(layer).enumerate() {
+                    assert_near(
+                        actual,
+                        expected,
+                        &format!("{kind}, {filter:?}, {quality:?}, pixel {at}"),
+                    );
+                }
+            }
+        }
+    }
 }

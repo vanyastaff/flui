@@ -147,6 +147,50 @@ macro_rules! image_sample_in_group {
     };
 }
 
+/// One assembly of `texture_image.wgsl`, which draws a texture over an affine quad: how a
+/// point of it is read, whether a colour filter follows, and what becomes of the clip.
+///
+/// - `sampled`: the sampler interpolates the texels (`texture_sampled.wgsl`).
+/// - `walked`: the shader weighs them one by one (`texture_walked.wgsl`).
+macro_rules! texture_shader {
+    ($read:ident, $source:ident, $clip:ident) => {
+        concat!(
+            texture_shader!(@clip $clip),
+            wgsl_source!("cubic.wgsl"),
+            wgsl_source!("texture_instanced.wgsl"),
+            texture_shader!(@source $source),
+            texture_shader!(@read $read),
+            image_sample_in_group!(1),
+            wgsl_source!("texture_image.wgsl"),
+            texture_shader!(@entry $clip),
+        )
+    };
+    (@clip folded) => {
+        concat!(clip_prelude!(carried), wgsl_source!("include/clip_table.wgsl"))
+    };
+    (@clip isolated) => {
+        clip_prelude!(masked)
+    };
+    (@source unfiltered) => {
+        wgsl_source!("image_source_unfiltered.wgsl")
+    };
+    (@source filtered) => {
+        composed_wgsl!("image_source_filter")
+    };
+    (@read sampled) => {
+        wgsl_source!("texture_sampled.wgsl")
+    };
+    (@read walked) => {
+        wgsl_source!("texture_walked.wgsl")
+    };
+    (@entry folded) => {
+        "@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image(input); }\n"
+    };
+    (@entry isolated) => {
+        wgsl_source!("texture_isolation.wgsl")
+    };
+}
+
 /// Assemble the three stored variants of one coverage-correct shader from the
 /// module's own source, and the line the folded-modes variant reads the draw's
 /// mode with.
@@ -332,59 +376,29 @@ shader_texts! {
         clip_prelude!(masked),
         wgsl_source!("effects/shadow.wgsl")
     );
-    /// Instanced texture rendering shader.
-    TEXTURE_INSTANCED = concat!(
-        clip_prelude!(carried),
-        wgsl_source!("include/clip_table.wgsl"),
-        image_sample_in_group!(1),
-        "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
-        "fn postFilterSampledImage(t: vec4<f32>) -> vec4<f32> { return t; }\n",
-        wgsl_source!("cubic.wgsl"),
-        wgsl_source!("texture_instanced.wgsl"),
-        "@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image(input); }\n"
-    );
-    /// Image color and independent clip coverage over a cropped attachment.
-    TEXTURE_ISOLATION = concat!(
-        clip_prelude!(masked),
-        image_sample_in_group!(1),
-        "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
-        "fn postFilterSampledImage(t: vec4<f32>) -> vec4<f32> { return t; }\n",
-        wgsl_source!("cubic.wgsl"),
-        wgsl_source!("texture_instanced.wgsl"),
-        wgsl_source!("texture_isolation.wgsl")
-    );
-    /// Decoded source filtering preserves floating channels until composition.
-    TEXTURE_FILTERED = concat!(
-        clip_prelude!(carried),
-        wgsl_source!("include/clip_table.wgsl"),
-        image_sample_in_group!(1),
-        composed_wgsl!("image_source_filter"),
-        wgsl_source!("cubic.wgsl"),
-        wgsl_source!("texture_instanced.wgsl"),
-        "@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image(input); }\n"
-    );
-    /// [`TEXTURE_FILTERED`] over a cropped attachment, as [`TEXTURE_ISOLATION`].
-    TEXTURE_FILTERED_ISOLATION = concat!(
-        clip_prelude!(masked),
-        image_sample_in_group!(1),
-        composed_wgsl!("image_source_filter"),
-        wgsl_source!("cubic.wgsl"),
-        wgsl_source!("texture_instanced.wgsl"),
-        wgsl_source!("texture_isolation.wgsl")
-    );
+    /// Images, layers and external textures whose texels the sampler interpolates.
+    TEXTURE_SAMPLED = texture_shader!(sampled, unfiltered, folded);
+    /// [`TEXTURE_SAMPLED`] with a colour filter.
+    TEXTURE_SAMPLED_FILTERED = texture_shader!(sampled, filtered, folded);
+    /// [`TEXTURE_SAMPLED`] with its colour and its clip coverage kept apart, over a cropped
+    /// attachment.
+    TEXTURE_SAMPLED_ISOLATION = texture_shader!(sampled, unfiltered, isolated);
+    /// [`TEXTURE_SAMPLED_ISOLATION`] with a colour filter.
+    TEXTURE_SAMPLED_FILTERED_ISOLATION = texture_shader!(sampled, filtered, isolated);
+    /// Images whose texels the shader weighs one by one.
+    TEXTURE_WALKED = texture_shader!(walked, unfiltered, folded);
+    /// [`TEXTURE_WALKED`] with a colour filter.
+    TEXTURE_WALKED_FILTERED = texture_shader!(walked, filtered, folded);
+    /// [`TEXTURE_WALKED`] over a cropped attachment, as [`TEXTURE_SAMPLED_ISOLATION`].
+    TEXTURE_WALKED_ISOLATION = texture_shader!(walked, unfiltered, isolated);
+    /// [`TEXTURE_WALKED_ISOLATION`] with a colour filter.
+    TEXTURE_WALKED_FILTERED_ISOLATION = texture_shader!(walked, filtered, isolated);
     /// A two-plane Y'CbCr texture sampled in place and converted at the draw
     /// (`pipelines::external_yuv`, ADR-0444). Its group 1 holds the planes, not
-    /// an image's range, and no `Image` reaches it: `image_sample` returns the
-    /// texel.
+    /// an image's range, and no `Image` reaches it.
     TEXTURE_YUV = concat!(
         clip_prelude!(carried),
         wgsl_source!("include/clip_table.wgsl"),
-        "fn image_gain_map_lod(s: vec2<f32>) -> f32 { return 0.0; }\n",
-        "fn image_sample_lod(t: vec4<f32>, uv: vec2<f32>, s: sampler, h: f32, l: f32) -> vec4<f32> { return t; }\n",
-        "fn image_sample(t: vec4<f32>, uv: vec2<f32>, s: sampler, h: f32) -> vec4<f32> { return t; }\n",
-        "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
-        "fn postFilterSampledImage(t: vec4<f32>) -> vec4<f32> { return t; }\n",
-        wgsl_source!("cubic.wgsl"),
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_yuv.wgsl")
     );

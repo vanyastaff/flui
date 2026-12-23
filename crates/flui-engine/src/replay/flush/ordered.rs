@@ -24,7 +24,7 @@ use crate::{
         samples::{PassDepth, Samples, SingleCoverage, StrokeDepth},
     },
     error::Result,
-    pipelines::variants::needs_portable,
+    pipelines::{textures::TextureCompositeKey, variants::needs_portable},
     pixel_space::{AttachmentOrigin, TexelRect},
     record::{
         clip_chain::ClipForm,
@@ -722,6 +722,17 @@ fn ensure_pass_runs(
     stroke_depth: StrokeDepth,
 ) {
     pipelines.ensure_runs_for(device, samples, stroke_depth);
+    let ensure_composite = |pipelines: &mut PipelineSet, mode, route| {
+        pipelines.ensure_texture_composite(
+            device,
+            TextureCompositeKey {
+                mode,
+                route,
+                samples,
+                stroke_depth,
+            },
+        );
+    };
     for run in &segment.runs[runs] {
         match &run.kind {
             DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
@@ -729,15 +740,21 @@ fn ensure_pass_runs(
             }
             DrawRun::CachedImage(range) => {
                 for draw in &segment.cached_images[range.clone()] {
-                    pipelines.ensure_texture_composite(device, draw.mode, samples, stroke_depth);
+                    ensure_composite(pipelines, draw.mode, draw.route);
                 }
             }
             DrawRun::ExternalImage(range) => {
-                if segment.external_images[range.clone()]
-                    .iter()
-                    .any(|(lease, _, _, _)| lease.chroma().is_some())
-                {
-                    let _ = pipelines.external_yuv(device, samples, stroke_depth);
+                for (lease, ..) in &segment.external_images[range.clone()] {
+                    if lease.chroma().is_some() {
+                        let _ = pipelines.external_yuv(device, samples, stroke_depth);
+                    } else {
+                        let route = lease.descriptor().alpha.route();
+                        ensure_composite(
+                            pipelines,
+                            flui_painting::paint::BlendMode::SrcOver,
+                            route,
+                        );
+                    }
                 }
             }
             DrawRun::Rect(_)

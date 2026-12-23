@@ -256,6 +256,7 @@ impl GpuReplay {
                 let crate::record::command_ir::CachedImageDraw {
                     key,
                     generation,
+                    route,
                     instance,
                     scissor,
                     mode,
@@ -313,7 +314,7 @@ impl GpuReplay {
                     ctx.device,
                     &ctx.pipelines.texture_bind_group_layout,
                     "Isolated image source",
-                    (self.image_sampler.bind(), &texture),
+                    (&self.linear_sampler, &texture),
                     range
                         .as_ref()
                         .unwrap_or_else(|| ctx.resources.texture_cache().sdr_range()),
@@ -334,9 +335,9 @@ impl GpuReplay {
                         return Err(err);
                     }
                 };
-                let (mapping_layout, pipeline) = ctx
-                    .pipelines
-                    .image_isolation(ctx.device, filter_binding.is_some());
+                let (mapping_layout, pipeline) =
+                    ctx.pipelines
+                        .image_isolation(ctx.device, *route, filter_binding.is_some());
                 let mapping = mapping_binding(
                     ctx.device,
                     mapping_layout,

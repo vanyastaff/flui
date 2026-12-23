@@ -3,4 +3,4 @@
 
 ### Fixed
 - `Canvas::draw_image_region`, `Canvas::draw_atlas`, and `Canvas::draw_image_nine_slice` now clamp nearest, bilinear, Mitchell bicubic, and minified mipmap taps strictly to the draw's source sub-rectangle so adjacent sprite-sheet and crop texels no longer bleed across boundaries.
-- Minified straight-alpha images and `Shader::Image` fills at `FilterQuality::Medium` and `FilterQuality::High` now premultiply each loaded mip tap before bilinear, trilinear, and anisotropic averaging, eliminating dark grey fringes along opaque-to-transparent cutout edges, and Ultra HDR gain maps now generate and sample GPU mip chains when minified.
+- Minified images and `Shader::Image` fills at `FilterQuality::Medium` and `FilterQuality::High` now average premultiplied texels, eliminating dark grey fringes along opaque-to-transparent cutout edges, and Ultra HDR gain maps now generate and sample GPU mip chains when minified.

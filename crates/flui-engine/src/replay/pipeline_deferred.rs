@@ -7,9 +7,11 @@ use crate::{
     device::samples::{PassDepth, Samples, StrokeDepth},
     pipelines::{
         effects::GradientKind,
+        textures::TextureCompositeKey,
         variants::{BlendKey, folds_porter_duff},
     },
     replay::pipeline_set::PipelineSet,
+    resources::texture_cache::TexelRoute,
     shaders::keys::{PORTER_DUFF_MODES, PipelineKey, ShaderGeometryKind},
 };
 
@@ -37,6 +39,8 @@ pub(crate) enum DeferredPipeline {
     ShapeIsolation(StrokeDepth),
     /// A decoded image drawn into the isolation targets.
     ImageIsolation {
+        /// How its texels are read.
+        route: TexelRoute,
         /// Through the image-source filter.
         filtered: bool,
     },
@@ -56,14 +60,13 @@ pub(crate) enum DeferredPipeline {
     FourSampleStrokeDepth,
     /// The tessellated shape under this blend mode, sample count and depth mode.
     Shape(BlendMode, Samples, PassDepth),
-    /// A premultiplied texture composited under this blend mode, sample count
-    /// and stroke depth.
-    TextureComposite(BlendMode, Samples, StrokeDepth),
+    /// A texture with no colour filter under this blend mode, in this pass.
+    TextureComposite(TextureCompositeKey),
     /// A gradient of this kind under this blend mode, sample count and depth
     /// mode.
     Gradient(GradientKind, BlendMode, Samples, PassDepth),
-    /// A filtered decoded image under this blend mode.
-    FilteredComposite(BlendMode),
+    /// A filtered decoded image under this blend mode, its texels read this way.
+    FilteredComposite(BlendMode, TexelRoute),
     /// An image shader under this blend mode, geometry and stroke depth.
     ImageShader {
         /// The blend mode of the draw.
@@ -97,7 +100,12 @@ impl DeferredPipeline {
                 | Self::BackgroundClear
                 | Self::ClipMasks
                 | Self::Filters
-                | Self::FilteredComposite(BlendMode::SrcOver)
+                | Self::FilteredComposite(BlendMode::SrcOver, TexelRoute::Sampled)
+                | Self::TextureComposite(TextureCompositeKey {
+                    mode: BlendMode::SrcOver,
+                    route: TexelRoute::Walked,
+                    ..
+                })
                 | Self::PathShadow
         )
     }
@@ -116,6 +124,22 @@ impl PipelineSet {
             .is_ok();
         let can_filter_image = self.textures.can_filter_image();
         let folds = folds_porter_duff(device);
+        // An unfiltered texture under a mode, in each pass a frame opens.
+        let composites = |mode, route| {
+            [
+                (Samples::One, StrokeDepth::Absent),
+                (Samples::Four, StrokeDepth::Absent),
+                (Samples::Four, StrokeDepth::Present),
+            ]
+            .map(|(samples, stroke_depth)| {
+                DeferredPipeline::TextureComposite(TextureCompositeKey {
+                    mode,
+                    route,
+                    samples,
+                    stroke_depth,
+                })
+            })
+        };
         // The four-sample twins of the first set come first: a frame that
         // draws a path opens a four-sample pass (ADR-0454 §1).
         // Then the background clear every partial frame draws, and the
@@ -133,15 +157,24 @@ impl PipelineSet {
             DeferredPipeline::Filters,
         ]);
         if can_filter_image {
-            deferred.push(DeferredPipeline::FilteredComposite(BlendMode::SrcOver));
+            deferred.push(DeferredPipeline::FilteredComposite(
+                BlendMode::SrcOver,
+                TexelRoute::Sampled,
+            ));
         }
+        // A live texture with straight alpha and a compressed one with an alpha channel draw
+        // through the walk.
+        deferred.extend(composites(BlendMode::SrcOver, TexelRoute::Walked));
         deferred.push(DeferredPipeline::PathShadow);
         deferred.push(DeferredPipeline::FourSampleStrokeDepth);
         if can_isolate {
             deferred.push(DeferredPipeline::PortableCoverage);
             deferred.push(DeferredPipeline::ShapeIsolation(StrokeDepth::Absent));
             deferred.push(DeferredPipeline::ShapeIsolation(StrokeDepth::Present));
-            deferred.push(DeferredPipeline::ImageIsolation { filtered: false });
+            deferred.push(DeferredPipeline::ImageIsolation {
+                route: TexelRoute::Sampled,
+                filtered: false,
+            });
             deferred.extend(
                 GradientKind::ALL
                     .map(|kind| DeferredPipeline::GradientIsolation(kind, StrokeDepth::Absent)),
@@ -192,21 +225,7 @@ impl PipelineSet {
                     ));
                 }
             }
-            deferred.push(DeferredPipeline::TextureComposite(
-                mode,
-                Samples::One,
-                StrokeDepth::Absent,
-            ));
-            deferred.push(DeferredPipeline::TextureComposite(
-                mode,
-                Samples::Four,
-                StrokeDepth::Absent,
-            ));
-            deferred.push(DeferredPipeline::TextureComposite(
-                mode,
-                Samples::Four,
-                StrokeDepth::Present,
-            ));
+            deferred.extend(composites(mode, TexelRoute::Sampled));
             if !crate::pipelines::variants::needs_portable(device, mode)
                 && !gradients.contains(&blend)
             {
@@ -231,7 +250,10 @@ impl PipelineSet {
                 }));
             }
             if can_filter_image && mode == BlendMode::Plus {
-                deferred.push(DeferredPipeline::FilteredComposite(mode));
+                deferred.push(DeferredPipeline::FilteredComposite(
+                    mode,
+                    TexelRoute::Sampled,
+                ));
             }
         }
         for mode in PORTER_DUFF_MODES {
@@ -268,13 +290,36 @@ impl PipelineSet {
         ));
         deferred.push(DeferredPipeline::Scene3d);
         if can_isolate && can_filter_image {
-            deferred.push(DeferredPipeline::ImageIsolation { filtered: true });
+            deferred.push(DeferredPipeline::ImageIsolation {
+                route: TexelRoute::Sampled,
+                filtered: true,
+            });
         }
         if can_filter_image {
             deferred.extend(
                 modes()
                     .filter(|mode| *mode != BlendMode::Plus)
-                    .map(DeferredPipeline::FilteredComposite),
+                    .map(|mode| DeferredPipeline::FilteredComposite(mode, TexelRoute::Sampled)),
+            );
+        }
+        // Last, what else the shader reads texel by texel.
+        if can_isolate {
+            deferred.extend(
+                [false, true]
+                    .into_iter()
+                    .filter(|filtered| can_filter_image || !filtered)
+                    .map(|filtered| DeferredPipeline::ImageIsolation {
+                        route: TexelRoute::Walked,
+                        filtered,
+                    }),
+            );
+        }
+        deferred.extend(modes().flat_map(|mode| composites(mode, TexelRoute::Walked)));
+        if can_filter_image {
+            deferred.extend(
+                std::iter::once(BlendMode::SrcOver)
+                    .chain(modes())
+                    .map(|mode| DeferredPipeline::FilteredComposite(mode, TexelRoute::Walked)),
             );
         }
         deferred
@@ -333,8 +378,8 @@ impl PipelineSet {
                 self.ensure_shape_isolation(device, stroke_depth);
                 self.ensure_resident_shape_isolation(device, stroke_depth);
             }
-            DeferredPipeline::ImageIsolation { filtered } => {
-                let _ = self.image_isolation(device, filtered);
+            DeferredPipeline::ImageIsolation { route, filtered } => {
+                let _ = self.image_isolation(device, route, filtered);
             }
             DeferredPipeline::GradientIsolation(kind, stroke_depth) => {
                 self.ensure_gradient_isolation(device, kind, stroke_depth);
@@ -392,14 +437,14 @@ impl PipelineSet {
                 let _ = self.shape_pipeline(device, key, samples, depth);
                 let _ = self.resident_shape_pipeline(device, key, samples, depth);
             }
-            DeferredPipeline::TextureComposite(mode, samples, stroke_depth) => {
-                self.ensure_texture_composite(device, mode, samples, stroke_depth);
+            DeferredPipeline::TextureComposite(key) => {
+                self.ensure_texture_composite(device, key);
             }
             DeferredPipeline::Gradient(kind, mode, samples, depth) => {
                 self.ensure_gradient(device, kind, mode, samples, depth);
             }
-            DeferredPipeline::FilteredComposite(mode) => {
-                let _ = self.filtered_texture_composite(device, mode);
+            DeferredPipeline::FilteredComposite(mode, route) => {
+                let _ = self.filtered_texture_composite(device, mode, route);
             }
             DeferredPipeline::ImageShader {
                 mode,
@@ -523,9 +568,13 @@ mod tests {
     use flui_painting::paint::BlendMode;
 
     use super::DeferredPipeline;
-    use crate::device::{pipeline_device::PipelineSource, samples::Samples};
-    use crate::pipelines::effects::GradientKind;
+    use crate::device::{
+        pipeline_device::PipelineSource,
+        samples::{Samples, StrokeDepth},
+    };
+    use crate::pipelines::{effects::GradientKind, textures::TextureCompositeKey};
     use crate::replay::{pipeline_library::PipelineLibrary, pipeline_set::PipelineSet};
+    use crate::resources::texture_cache::TexelRoute;
     use crate::shaders::keys::{PORTER_DUFF_MODES, PipelineKey};
 
     /// A device that blends from two sources draws the fourteen Porter-Duff
@@ -592,19 +641,17 @@ mod tests {
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
     /// The set a first frame draws with (ADR-0456 §3).
-    const FIRST_SET_PIPELINES: u32 = 24;
+    const FIRST_SET_PIPELINES: u32 = 23;
     /// The shaders those are created from.
     const FIRST_SET_SHADERS: usize = 21;
     /// The list a one-source device that isolates and filters builds
-    /// (ADR-0456 §2, ADR-0466, ADR-0481 §4): 209 entries / 335 pipelines on a
-    /// one-source device (275 plus 60 instanced resident-path shape pipelines),
-    /// compared with 211 entries / 315 pipelines on a two-source device (277
-    /// plus 38 instanced resident-path shape pipelines; unclipped `Clear` and
-    /// `Src` are idempotent and clipped `Clear`/`Src` divert to
-    /// `isolation_pass` on a one-source device, so their four-sample
-    /// `SingleCoverage` shape pipelines are omitted there).
-    const DEFERRED_ENTRIES: usize = 209;
-    const DEFERRED_PIPELINES: u32 = 335;
+    /// (ADR-0456 §2, ADR-0466, ADR-0481 §4). A two-source device has two entries
+    /// more and twenty pipelines less: unclipped `Clear` and `Src` are idempotent
+    /// and clipped ones divert to `isolation_pass` on a one-source device, so their
+    /// four-sample `SingleCoverage` shape pipelines are omitted there, while its
+    /// folded modes share one pipeline.
+    const DEFERRED_ENTRIES: usize = 267;
+    const DEFERRED_PIPELINES: u32 = 391;
 
     fn build_every_deferred(set: &mut PipelineSet, device: &wgpu::Device) -> u32 {
         set.deferred(device)
@@ -635,25 +682,37 @@ mod tests {
         }
         let (entries, pipelines) = (DEFERRED_ENTRIES, DEFERRED_PIPELINES);
         assert_eq!(deferred.len(), entries);
+        let walked = |samples, stroke_depth| {
+            DeferredPipeline::TextureComposite(TextureCompositeKey {
+                mode: BlendMode::SrcOver,
+                route: TexelRoute::Walked,
+                samples,
+                stroke_depth,
+            })
+        };
+        let head = [
+            DeferredPipeline::FourSample,
+            DeferredPipeline::BackgroundClear,
+            DeferredPipeline::ClipMasks,
+            DeferredPipeline::Filters,
+            DeferredPipeline::FilteredComposite(BlendMode::SrcOver, TexelRoute::Sampled),
+            walked(Samples::One, StrokeDepth::Absent),
+            walked(Samples::Four, StrokeDepth::Absent),
+            walked(Samples::Four, StrokeDepth::Present),
+            DeferredPipeline::PathShadow,
+        ];
         assert_eq!(
-            deferred[..6],
-            [
-                DeferredPipeline::FourSample,
-                DeferredPipeline::BackgroundClear,
-                DeferredPipeline::ClipMasks,
-                DeferredPipeline::Filters,
-                DeferredPipeline::FilteredComposite(BlendMode::SrcOver),
-                DeferredPipeline::PathShadow,
-            ],
+            deferred[..head.len()],
+            head,
             "a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial \
              frame clears its damage, a rounded clip is the likeliest of the rest, and the \
-             filters and the filtered image the first set leaves to the list follow \
-             (ADR-0456 §3)"
+             filters, the filtered image and the walked one the first set leaves to the list \
+             follow (ADR-0456 §3)"
         );
         assert!(
             deferred
                 .iter()
-                .all(|which| which.hands_over_at_once() == deferred[..6].contains(which)),
+                .all(|which| which.hands_over_at_once() == head.contains(which)),
             "the head of the list is handed over entry by entry, the rest in batches"
         );
         let first_mode = deferred
@@ -668,11 +727,33 @@ mod tests {
             BlendMode::Plus,
             "the likeliest mode comes first"
         );
+        let is_walked = |which: &DeferredPipeline| {
+            matches!(
+                which,
+                DeferredPipeline::TextureComposite(TextureCompositeKey {
+                    route: TexelRoute::Walked,
+                    ..
+                }) | DeferredPipeline::FilteredComposite(_, TexelRoute::Walked)
+                    | DeferredPipeline::ImageIsolation {
+                        route: TexelRoute::Walked,
+                        ..
+                    }
+            )
+        };
+        let common = deferred[head.len()..]
+            .iter()
+            .position(is_walked)
+            .expect("the rarer images read texel by texel are deferred")
+            + head.len();
         assert!(
-            deferred[entries - 12..]
+            deferred[common..].iter().all(is_walked),
+            "the rarer images read texel by texel come last"
+        );
+        assert!(
+            deferred[common - 12..common]
                 .iter()
-                .all(|which| matches!(which, DeferredPipeline::FilteredComposite(_))),
-            "the costliest and rarest entries come last"
+                .all(|which| matches!(which, DeferredPipeline::FilteredComposite(..))),
+            "after the rarest modes of a filtered image"
         );
 
         assert_eq!(build_every_deferred(&mut set, &device), pipelines);
@@ -700,9 +781,9 @@ mod tests {
         assert!(build_every_deferred(&mut set, &device) > 0);
     }
 
-    /// The first set's 24 pipelines are drawn with 21 shaders: the shadow's
-    /// serves its early-Z twin and the ordered one, the instanced image's
-    /// both alphas and the shape's both of its blends. A context waits for
+    /// The first set's 23 pipelines are drawn with 21 shaders: the shadow's
+    /// serves its early-Z twin and the ordered one, and the shape's both of its
+    /// blends. A context waits for
     /// them before its first frame, so the shaders only a deferred pipeline
     /// uses are left to the list, on a device with one blend source or two.
     ///
@@ -775,8 +856,8 @@ mod tests {
             let mut library = kept.library(&device, FORMAT, source);
             let compiled = source.modules().created();
             assert!(
-                library.mipmaps().warm_wide(&device),
-                "the painter finds the wide downsampler built"
+                library.mipmaps().warm_next(&device, false),
+                "the painter finds a downsampler of the warm-up built"
             );
             assert_eq!(
                 build_every_deferred(library.current_mut(), &device),
@@ -835,9 +916,9 @@ mod tests {
             FIRST_SET_PIPELINES + crate::resources::mipmap::GpuMipmapGenerator::PIPELINES,
             "a library a frame builds whole reports the set and the RGBA8 downsampler"
         );
-        // An adapter that cannot render `Rgba16Float` builds a library: the float
-        // downsampler waits for the first wide image with a mip chain.
-        assert!(!built.mipmaps().has_wide_pipeline());
+        // The downsamplers of straight and of float texels wait for a warm-up, or for the
+        // first image that needs one.
+        assert!(!built.mipmaps().is_warm(false));
     }
 
     #[test]
@@ -981,7 +1062,7 @@ mod tests {
             .with(crate::ProgramDraws::new(constant_program("first")))
             .expect("an empty list takes a program");
         set.adopt_programs(&listed);
-        let head: Vec<(DeferredPipeline, bool)> = set.deferred(&device)[..7]
+        let head: Vec<(DeferredPipeline, bool)> = set.deferred(&device)[..8]
             .iter()
             .map(|which| (*which, which.hands_over_at_once()))
             .collect();
@@ -994,10 +1075,27 @@ mod tests {
                 (DeferredPipeline::ClipMasks, true),
                 (DeferredPipeline::Filters, true),
                 (
-                    DeferredPipeline::FilteredComposite(BlendMode::SrcOver),
+                    DeferredPipeline::FilteredComposite(BlendMode::SrcOver, TexelRoute::Sampled),
                     true
                 ),
-                (DeferredPipeline::PathShadow, true),
+                (
+                    DeferredPipeline::TextureComposite(TextureCompositeKey {
+                        mode: BlendMode::SrcOver,
+                        route: TexelRoute::Walked,
+                        samples: Samples::One,
+                        stroke_depth: StrokeDepth::Absent,
+                    }),
+                    true
+                ),
+                (
+                    DeferredPipeline::TextureComposite(TextureCompositeKey {
+                        mode: BlendMode::SrcOver,
+                        route: TexelRoute::Walked,
+                        samples: Samples::Four,
+                        stroke_depth: StrokeDepth::Absent,
+                    }),
+                    true
+                ),
             ]
         );
     }

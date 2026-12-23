@@ -255,7 +255,7 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
 
     // 3. Both `1x1` and `16x16` images packed into the 2D atlas coexist simultaneously with
     //    their `force_mipmaps = true` (`Scene3d` material) standalone counterparts under
-    //    `TextureKey::with_options(image, true)`, preserving BOTH the 2D atlas UVs and the
+    //    `TextureKey::as_given(image, true)`, preserving BOTH the 2D atlas UVs and the
     //    isolated 3D material texture in the same frame!
     let red_1x1 = Image::from_rgba8(1, 1, vec![255, 0, 0, 255]);
     let mut split_16x16_rgba = Vec::with_capacity(16 * 16 * 4);

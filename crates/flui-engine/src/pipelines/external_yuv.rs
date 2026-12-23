@@ -2,8 +2,9 @@
 //! planes in place and converting to R'G'B' in the fragment (ADR-0444).
 
 use flui_layer::{YuvPrimaries, YuvTransfer};
+use flui_painting::paint::BlendMode;
 
-use super::textures::{TextureSourceAlpha, create_instanced_texture_pipeline};
+use super::textures::create_instanced_texture_pipeline;
 use crate::device::{
     pipeline_device::PipelineDevice,
     samples::{PassDepth, Samples, StrokeDepth},
@@ -84,7 +85,7 @@ impl ExternalYuvPipeline {
             &layout,
             crate::shaders::TEXTURE_YUV,
             "External YUV Pipeline",
-            TextureSourceAlpha::Straight,
+            BlendMode::SrcOver,
             samples,
             PassDepth::passthrough(stroke_depth),
         );

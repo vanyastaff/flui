@@ -363,8 +363,9 @@ impl Shift for TextureInstance {
             src_uv: _,
             tint: _,
             axis_y: _,
-            clip_and_mode: _,
-            original_image_uv: _,
+            clip_and_read: _,
+            near: _,
+            far: _,
         } = self;
         visit(origin_and_x);
     }

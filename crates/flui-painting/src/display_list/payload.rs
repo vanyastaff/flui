@@ -105,7 +105,7 @@ pub struct ImageRegionPlacement {
     pub tile: Option<Rect<f64>>,
     /// Repeated axes, or a single destination quad.
     pub repeat: ImageRepeat,
-    /// Filter decoded straight channels before Paint and sampling.
+    /// Filters the image's interpolated colour, before the paint's colour and opacity.
     pub filter: Option<ColorFilter>,
 }
 

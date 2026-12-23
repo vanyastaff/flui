@@ -125,7 +125,7 @@ impl Ktx2Image {
   hold alive after the application drops a refused image; a `Critical` reclaim drops them all. A
   refusal holds no texture and no generation, so dropping one is not an eviction: no kept
   recording misses at its splice and no image binding goes. A KTX2 image's key ignores the quality that draws it
-  (`TextureKey::with_options`), so one refusal answers draws at every quality.
+  (`TextureKey::drawn`), so one refusal answers draws at every quality.
 - **Decoded levels are counted** in `RasterCounters::ktx2_levels_decoded`, context-wide work since
   the previous report as `pipeline_builds` is.
 - **The load path is unchanged.** `Image::decode` still answers `paint::ImageDecodeError` for a

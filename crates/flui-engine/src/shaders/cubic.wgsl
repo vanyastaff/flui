@@ -3,7 +3,7 @@
 // The Mitchell-Netravali cubic every bicubic read of the engine weighs its 16
 // taps by: the resample filter (`effects/resample.wgsl`, which imports it as a
 // WESL module) and the `FilterQuality::High` magnification of an image draw
-// (`texture_instanced.wgsl`) and of an image shader (`image_shader.wgsl`),
+// (`texture_sampled.wgsl`, `texture_walked.wgsl`) and of an image shader (`image_shader.wgsl`),
 // whose assemblies in `shaders.rs` prepend this file (ADR-0457 §1).
 //
 // Taps are premultiplied before they are weighed: a cubic over straight

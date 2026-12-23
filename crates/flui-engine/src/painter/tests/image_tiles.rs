@@ -102,7 +102,7 @@ fn assert_tiles_read_as_whole(
         });
         let layout = tiled_painter
             .texture_cache_mut()
-            .get(&TextureKey::with_options(&image, false))
+            .get(&TextureKey::drawn(&image, false))
             .expect("the tiled image is cached")
             .tiles
             .as_ref()
@@ -343,7 +343,7 @@ fn oversized_image_tiles_are_charged_and_evicted_as_one_entry() {
             );
         },
     );
-    let key = TextureKey::with_options(&image, false);
+    let key = TextureKey::drawn(&image, false);
     let cache = painter.texture_cache_mut();
     assert_eq!(cache.entries(), 1, "four tiles, one entry");
     let tile_bytes = (18 + 4) * (18 + 4) * 4;

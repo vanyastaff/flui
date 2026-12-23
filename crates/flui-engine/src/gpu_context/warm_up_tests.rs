@@ -14,8 +14,8 @@ use flui_layer::{
 use flui_painting::{
     Canvas,
     paint::{
-        BlendMode, Clip, ClipOp, ColorFilter, FilterQuality, FragmentProgram, Image, ImageShader,
-        Paint, Path, Shader, TextureId, TileMode,
+        BlendMode, Clip, ClipOp, ColorFilter, FilterQuality, FragmentProgram, Image, ImageRange,
+        ImageShader, Paint, Path, Shader, TextureId, TileMode,
     },
     scene3d::{Card3d, CardScene3d},
     styling::Color,
@@ -24,9 +24,12 @@ use flui_painting::{
 use super::GpuContext;
 use super::tests::{context_or_skip, drawn_frame};
 use crate::ProgramDraws;
+use crate::device::pipeline_device::PipelineSource;
 use crate::executor::{RasterBackend, SlotId, SlotMint};
 use crate::pipelines::WarmupScope;
+use crate::replay::pipeline_library::PipelineLibrary;
 use crate::shaders::keys::PORTER_DUFF_MODES;
+use crate::tests::support::half_float_image;
 
 const SIDE: u32 = 96;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -142,12 +145,18 @@ fn gradients() -> [Shader; 3] {
 
 /// A scene that draws through every cache a pipeline set fills on first
 /// use: under each fixed-function blend mode a mesh, an anti-aliased path,
-/// the three gradients, a decoded image plain and through a colour filter,
+/// the three gradients, an image of each route plain and through a colour filter,
 /// and an image shader over a quad and over a mesh; the three kinds of clip
 /// mask; the two-plane surface [`lend_nv12_stream`] lends the slot; and
 /// `program`.
 fn every_cache_scene(program: &FragmentProgram) -> Scene {
     let image = Image::from_rgba8(4, 4, vec![255; 4 * 4 * 4]);
+    // The sampler reads the texels of the first and the shader walks the second's straight ones
+    // (ADR-0501 §1).
+    let images = [
+        image.clone(),
+        half_float_image(4, 4, &[255, 0, 0, 128].repeat(16)),
+    ];
     let triangle = || {
         vec![
             Point::new(2.0, 2.0),
@@ -194,20 +203,22 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
                 &fill.clone().with_shader(gradient),
             );
         }
-        canvas.draw_image(
-            image.clone(),
-            Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
-            Some(&fill),
-        );
-        canvas.draw_image_filtered(
-            image.clone(),
-            Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
-            ColorFilter::Mode {
-                color: Color::BLUE,
-                blend_mode: BlendMode::Modulate,
-            },
-            Some(&fill),
-        );
+        for image in &images {
+            canvas.draw_image(
+                image.clone(),
+                Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
+                Some(&fill),
+            );
+            canvas.draw_image_filtered(
+                image.clone(),
+                Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
+                ColorFilter::Mode {
+                    color: Color::BLUE,
+                    blend_mode: BlendMode::Modulate,
+                },
+                Some(&fill),
+            );
+        }
         let shader = || {
             Shader::image(ImageShader::from_image(
                 image.clone(),
@@ -264,20 +275,22 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
     canvas.save();
     clips[1](&mut canvas);
     canvas.draw_path(&path, &additive);
-    canvas.draw_image(
-        image.clone(),
-        Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
-        Some(&additive),
-    );
-    canvas.draw_image_filtered(
-        image.clone(),
-        Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
-        ColorFilter::Mode {
-            color: Color::BLUE,
-            blend_mode: BlendMode::Modulate,
-        },
-        Some(&additive),
-    );
+    for image in &images {
+        canvas.draw_image(
+            image.clone(),
+            Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
+            Some(&additive),
+        );
+        canvas.draw_image_filtered(
+            image.clone(),
+            Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
+            ColorFilter::Mode {
+                color: Color::BLUE,
+                blend_mode: BlendMode::Modulate,
+            },
+            Some(&additive),
+        );
+    }
     canvas.restore();
     for clip in clips {
         canvas.save();
@@ -309,7 +322,9 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
         for gradient in gradients() {
             canvas.draw_rect(at, &fill.clone().with_shader(gradient));
         }
-        canvas.draw_image(image.clone(), at, Some(&fill));
+        for image in &images {
+            canvas.draw_image(image.clone(), at, Some(&fill));
+        }
         canvas.draw_rect(at, &fill);
     }
     canvas.draw_path(&path, &edge);
@@ -356,7 +371,9 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
             canvas.draw_path(&path, &stroke.clone().with_shader(gradient));
         }
         canvas.draw_path(&path, &translucent_stroke);
-        canvas.draw_image(image.clone(), at, Some(&fill));
+        for image in &images {
+            canvas.draw_image(image.clone(), at, Some(&fill));
+        }
         let img_shader = Shader::image(ImageShader::from_image(
             image.clone(),
             TileMode::Repeat,
@@ -452,24 +469,17 @@ fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
 /// on a device that can isolate, filter and blend from two sources: the set
 /// a first frame draws with, the pipelines it leaves to first use, and the
 /// twelve of those a 3D scene draws with.
-const FIRST_SET_PIPELINES: u32 = 24;
-/// Deferred pipelines on a two-source device: 276 from ADR-0456 + ADR-0481
-/// plus 38 instanced resident-path shape pipelines (4 opaque and `SrcOver` at
-/// both sample counts in `FourSample`, 4 at four samples in
-/// `FourSampleStrokeDepth`, 2 isolation with and without stroke depth, and 28
-/// Porter-Duff mode variants across sample counts and depth states, ADR-0466,
-/// ADR-0481 §4).
-const DEFERRED_PIPELINES: u32 = 314;
+const FIRST_SET_PIPELINES: u32 = 23;
+/// Deferred pipelines on a two-source device.
+const DEFERRED_PIPELINES: u32 = 371;
 const SCENE3D_PIPELINES: u32 = 12;
-/// Deferred pipelines on a one-source device: 274 from ADR-0456 + ADR-0481
-/// (two fewer than a two-source device because unclipped `Clear` and `Src` are
-/// idempotent and clipped `Clear`/`Src` divert to `isolation_pass` on a
-/// one-source device, so their four-sample `SingleCoverage` shape pipelines
-/// are unreachable) plus 60 instanced resident-path shape pipelines (4 opaque
-/// and `SrcOver` at both sample counts in `FourSample`, 4 at four samples in
-/// `FourSampleStrokeDepth`, 2 isolation, and 50 Porter-Duff mode variants,
-/// ADR-0456 §2, ADR-0466, ADR-0481 §4).
-const ONE_SOURCE_DEFERRED_PIPELINES: u32 = 334;
+/// Deferred pipelines on a one-source device, where no Porter-Duff modes fold into
+/// one pipeline; unclipped `Clear` and `Src` are idempotent there and clipped ones
+/// divert to `isolation_pass`, so their four-sample `SingleCoverage` shape pipelines
+/// are unreachable (ADR-0456 §2, ADR-0466, ADR-0481 §4).
+const ONE_SOURCE_DEFERRED_PIPELINES: u32 = 391;
+/// The background clear of a partial frame (ADR-0469): the scenes here are drawn whole.
+const PARTIAL_FRAME: u32 = 1;
 /// The shapes other than `SrcOver` at one sample: a tessellated shape draws
 /// at four samples, so a frame asks for these only in a pass downgraded to
 /// one (ADR-0454 §3), which these frames never are. Thirteen modes, seven of
@@ -525,7 +535,7 @@ fn a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline() {
     assert_eq!(cards, SCENE3D_PIPELINES);
     assert_eq!(
         unwarmed + cards,
-        DEFERRED_PIPELINES - DOWNGRADED_SHAPES - RESIDENT_SHAPES + 2,
+        DEFERRED_PIPELINES - PARTIAL_FRAME - DOWNGRADED_SHAPES - RESIDENT_SHAPES + 2,
         "the unwarmed frames build the worker's whole list, and the program's quad and stroked-mesh pipelines"
     );
 }
@@ -641,6 +651,85 @@ fn a_frame_reports_the_clip_mask_and_3d_pipelines_it_builds() {
     assert_eq!(
         builds_of(&mut context, slot, &card_scene()),
         SCENE3D_PIPELINES
+    );
+}
+
+/// The first set draws a translucent image of bytes at every quality, its mip chain included,
+/// since the sampler reads it premultiplied, with a range or without; one of straight half
+/// floats waits for the pipeline that walks its texels and for the one that halves them.
+///
+/// Red-check: answer `TexelRoute::Walked` for premultiplied texels in `CachedTexture::route`
+/// and the first two images build a pipeline; answer `Sampled` for straight ones and the third
+/// builds none at `Low`.
+#[test]
+fn the_first_set_draws_an_image_of_bytes_at_every_quality() {
+    let (mut context, slot, _mint) = context_and_slot();
+    let bytes = [255, 0, 0, 128].repeat(16);
+    let glass = Image::from_rgba8(4, 4, bytes.clone());
+    let ranged = glass
+        .clone()
+        .try_with_range(ImageRange::Hdr)
+        .expect("decoded pixels take a range");
+    let straight = half_float_image(4, 4, &bytes);
+    let builds = [
+        (glass, [0, 0, 0]),
+        (ranged, [0, 0, 0]),
+        (straight, [1, 1, 0]),
+    ]
+    .map(|(image, expected)| {
+        let qualities = [
+            FilterQuality::Low,
+            FilterQuality::Medium,
+            FilterQuality::High,
+        ];
+        let builds = qualities.map(|quality| {
+            let scene = picture(|canvas| {
+                canvas.draw_image(
+                    image.clone(),
+                    Rect::from_xywh(4.0, 4.0, 24.0, 24.0),
+                    Some(&Paint::fill(Color::WHITE).with_filter_quality(quality)),
+                );
+            });
+            builds_of(&mut context, slot, &scene)
+        });
+        (builds, expected)
+    });
+    for (builds, expected) in builds {
+        assert_eq!(builds, expected);
+    }
+}
+
+/// A painter handed a library keeps each set of it, and its images draw with the mipmap
+/// generator the library came with, which the worker goes on building.
+///
+/// Red-check: leave the library out of `FramePainter::adopt_library` and the painter lacks the
+/// second format; leave out the texture cache's generator and the image's chain costs a build.
+#[test]
+fn a_painter_takes_the_sets_and_the_mipmaps_of_a_library_it_is_handed() {
+    const SECOND: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+    let (mut context, slot, _mint) = context_and_slot();
+    assert_eq!(builds_of(&mut context, slot, &plain_scene()), 0);
+    let device = context.domain.device().clone();
+    let source = PipelineSource::default();
+    let library = PipelineLibrary::new(source.ahead(&device), SECOND);
+    let worker = library.mipmaps().clone();
+    let painter = context.painter.as_mut().expect("a frame made the painter");
+    painter.adopt_library(library);
+    assert!(painter.pipelines_mut().has(SECOND));
+    while worker.warm_next(&device, true) {}
+
+    let straight = half_float_image(4, 4, &[255, 0, 0, 128].repeat(16));
+    let scene = picture(|canvas| {
+        canvas.draw_image(
+            straight,
+            Rect::from_xywh(4.0, 4.0, 24.0, 24.0),
+            Some(&Paint::fill(Color::WHITE).with_filter_quality(FilterQuality::Medium)),
+        );
+    });
+    assert_eq!(
+        builds_of(&mut context, slot, &scene),
+        1,
+        "the walk's pipeline alone: the worker built the downsampler of half floats"
     );
 }
 
@@ -840,7 +929,10 @@ fn a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for() {
     let cards = builds_of(&mut cold, slot, &card_scene());
     assert_eq!(
         unwarmed + cards,
-        ONE_SOURCE_DEFERRED_PIPELINES - ONE_SOURCE_DOWNGRADED_SHAPES - ONE_SOURCE_RESIDENT_SHAPES
+        ONE_SOURCE_DEFERRED_PIPELINES
+            - PARTIAL_FRAME
+            - ONE_SOURCE_DOWNGRADED_SHAPES
+            - ONE_SOURCE_RESIDENT_SHAPES
             + 2,
         "the unwarmed frames build the one-source list, and the program's quad and stroked-mesh pipelines"
     );
@@ -1306,7 +1398,7 @@ fn vulkan_cached_context(
 
 /// A device rebuild reseeds the replacement device's `wgpu::PipelineCache` from
 /// the warmed 196-pipeline payload rather than discarding it for a cold cache,
-/// so saving the rebuilt device's 24-pipeline first set never wipes the full
+/// so saving the rebuilt device's 23-pipeline first set never wipes the full
 /// disk cache; and where no worker thread serves the context, `step_warmup`
 /// saves the pipeline cache once on transition to complete (and again only when
 /// a newly registered program adds unbuilt work).
@@ -1405,7 +1497,7 @@ fn device_rebuild_preserves_warmed_pipeline_cache_and_step_warmup_saves_once_on_
         .expect("non-empty promoted payload");
 
     // 2. Full `EveryKey` warmup survives a device-loss rebuild without being
-    // overwritten by a cold 24-pipeline first set.
+    // overwritten by a cold 23-pipeline first set.
     let rebuild_storage = flui_platform::testing::MemoryStorage::new();
     let (mut context, rebuild_key) =
         vulkan_cached_context(&rebuild_storage).expect("same Vulkan adapter");
@@ -1435,7 +1527,7 @@ fn device_rebuild_preserves_warmed_pipeline_cache_and_step_warmup_saves_once_on_
         Some(true),
         "rebuilt device reseeds its pipeline cache from the warmed payload"
     );
-    // `install` ordered only `FirstFrame` (24 pipelines) for the offscreen slot;
+    // `install` ordered only `FirstFrame` (23 pipelines) for the offscreen slot;
     // wait for that worker save and verify the full cache was not shrunk.
     context.finish_warmup();
     let after_rebuild = rebuild_storage
@@ -1454,7 +1546,9 @@ fn device_rebuild_preserves_warmed_pipeline_cache_and_step_warmup_saves_once_on_
 fn wide_mipmap_scene() -> Scene {
     use flui_painting::paint::ImagePixels;
 
-    let wide = Image::try_from_pixels(8, 8, vec![0_u8; 8 * 8 * 8], ImagePixels::Rgba16Float)
+    // Opaque black, so that the image draws with the pipeline of the first set.
+    let texels = [0, 0, 0, 0, 0, 0, 0x00, 0x3C].repeat(8 * 8);
+    let wide = Image::try_from_pixels(8, 8, texels, ImagePixels::Rgba16Float)
         .expect("8x8 Rgba16Float image");
     let paint = Paint::fill(Color::WHITE).with_filter_quality(FilterQuality::High);
     picture(|canvas| {
@@ -1469,7 +1563,7 @@ fn wide_mipmap_scene() -> Scene {
 /// (ADR-0456 §5).
 ///
 /// Red-check: build the wide downsampler with `PipelineDevice::ahead` in
-/// `GpuMipmapGenerator::encode` and `cold` reports `0`; omit `warm_wide` from
+/// `GpuMipmapGenerator::encode` and `cold` reports `0`; omit `warm_next` from
 /// deferred warm-up and `warmed` and `stepped` report `1`.
 #[test]
 fn wide_gamut_image_with_mipmaps_builds_no_pipeline_after_warmup_and_counts_when_lazy() {

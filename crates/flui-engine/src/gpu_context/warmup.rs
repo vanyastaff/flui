@@ -572,13 +572,13 @@ impl GpuContext {
         let device = domain.device();
         let mut built = false;
         if let Some(library) = self.library_mut() {
-            if can_mipmap_wide
-                && !library.mipmaps().has_wide_pipeline()
-                && library.mipmaps().warm_wide(device)
-            {
+            while library.mipmaps().warm_next(device, can_mipmap_wide) {
                 built = true;
                 #[cfg(not(target_arch = "wasm32"))]
                 library.mark_unsaved_builds();
+                if started.elapsed() >= budget {
+                    return true;
+                }
             }
             for set in library.sets_mut() {
                 if set.is_deferred_complete() {

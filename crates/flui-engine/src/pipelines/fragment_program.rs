@@ -214,10 +214,8 @@ pub(crate) struct FragmentProgramPipelines {
     image_shader_pipe_layout: wgpu::PipelineLayout,
     image_shader_pipelines:
         FxHashMap<(BlendMode, ShaderGeometryKind, StrokeDepth), wgpu::RenderPipeline>,
-    /// The sampler of a filtered image shader: [`super::samplers::TRILINEAR_IMAGE`],
-    /// trilinear with anisotropy, as an image draw's.
-    pub(crate) image_sampler: super::samplers::ReplaySampler,
-    pub(crate) nearest_sampler: super::samplers::ReplaySampler,
+    pub(crate) linear_sampler: wgpu::Sampler,
+    pub(crate) nearest_sampler: wgpu::Sampler,
 
     pub(crate) host_layout: wgpu::BindGroupLayout,
     host_pipe_layout: wgpu::PipelineLayout,
@@ -345,10 +343,8 @@ impl FragmentProgramPipelines {
                 .insert((mode, ShaderGeometryKind::Quad, StrokeDepth::Absent), pipe);
         }
 
-        let image_sampler =
-            super::samplers::ReplaySampler::new(device, &super::samplers::TRILINEAR_IMAGE);
-        let nearest_sampler =
-            super::samplers::ReplaySampler::new(device, &super::samplers::NEAREST);
+        let linear_sampler = device.create_sampler(&super::samplers::LINEAR);
+        let nearest_sampler = device.create_sampler(&super::samplers::NEAREST);
 
         let tex_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
             binding,
@@ -423,7 +419,7 @@ impl FragmentProgramPipelines {
             image_shader_layout,
             image_shader_pipe_layout,
             image_shader_pipelines,
-            image_sampler,
+            linear_sampler,
             nearest_sampler,
             host_layout,
             host_pipe_layout,
@@ -703,7 +699,7 @@ impl FragmentProgramPipelines {
             surface_format: _,
             image_shader_layout: _,
             image_shader_pipe_layout: _,
-            image_sampler: _,
+            linear_sampler: _,
             nearest_sampler: _,
             host_layout: _,
             host_pipe_layout: _,
