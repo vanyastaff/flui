@@ -4,9 +4,9 @@
 //! what the server says of them. A software Vulkan driver puts its images on
 //! an Xvfb without the extension, so no renderer here completes a present.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flui_native::testing::x11::run_for;
 use flui_native::{HostWindow, Platform as _};
@@ -19,10 +19,12 @@ use flui_testing::window_conformance::fixture_frame;
 use flui_testing::window_handler::RecordingWindowHandler;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::present::{self, ConnectionExt as _};
-use x11rb::protocol::xproto::{ConnectionExt as _, Pixmap, WindowClass};
+use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _, Pixmap, WindowClass};
 use x11rb::rust_connection::RustConnection;
 
-use crate::cases::{X11Fixture, atom, turn_until};
+use crate::cases::{
+    X11Fixture, atom, counter_reader, counter_value, resize_counters, send_sync_request, turn_until,
+};
 
 pub(crate) const CASES: &[(&str, fn())] = &[
     (
@@ -36,6 +38,10 @@ pub(crate) const CASES: &[(&str, fn())] = &[
     (
         "a_frame_of_a_window_not_on_the_screen_is_not_reported",
         a_frame_of_a_window_not_on_the_screen_is_not_reported,
+    ),
+    (
+        "a_resize_is_answered_once_its_frame_is_shown",
+        a_resize_is_answered_once_its_frame_is_shown,
     ),
 ];
 
@@ -290,4 +296,127 @@ fn a_frame_of_a_window_not_on_the_screen_is_not_reported() {
     run_for(&fixture.platform, Duration::from_millis(200)).expect("the loop turns");
     present(3);
     assert_eq!(reports.frames(), [1, 3]);
+}
+
+/// How long a window waits for the server to show the frame of a resize
+/// before it answers its window manager all the same.
+const SHOWN_LIMIT: Duration = Duration::from_millis(100);
+
+/// A window whose driver's presents the server names answers a synchronised
+/// resize once the frame at the new size is shown, not once it is handed to
+/// the driver: a window manager told at the hand-over draws the new size
+/// around content of the old one. A frame the driver never presents holds the
+/// answer for [`SHOWN_LIMIT`] and no longer, though the loop has nothing else
+/// to wake for.
+fn a_resize_is_answered_once_its_frame_is_shown() {
+    let handler = RecordingWindowHandler::new();
+    let fixture = X11Fixture::open_with("resized", Rc::clone(&handler));
+    let driver = StandInDriver::new(fixture.xid);
+    let target = fixture.window.surface_target();
+    let [basic, _] = resize_counters(&fixture.server, fixture.xid);
+    let reader = counter_reader();
+
+    target.pre_present_notify(Some(fixture_frame(1)), SwapChainStatistics::Presents(0));
+    driver.present(1);
+    turn_until(&fixture, "the driver's first completion", || {
+        reports_presentation(fixture.window.as_ref()) == WindowCapability::Native
+    });
+
+    // The first frame at the width asked for hands one present over, which
+    // the driver makes only when the test says so.
+    let made = Rc::new(Cell::new(1));
+    let width = Rc::new(Cell::new(0.0_f64));
+    let handed_over = Rc::new(Cell::new(None));
+    // The newest present a frame request reported.
+    let reported = Rc::new(Cell::new(1));
+    handler.react_to_frame({
+        let window = Rc::downgrade(&fixture.window);
+        let (made, width, handed_over, reported) = (
+            Rc::clone(&made),
+            Rc::clone(&width),
+            Rc::clone(&handed_over),
+            Rc::clone(&reported),
+        );
+        move |request| {
+            if let Some(presented) = request.presented {
+                reported.set(presented.frame.epoch.get());
+            }
+            let drawn = window
+                .upgrade()
+                .map(|window| window.state().content_size.get().width);
+            if handed_over.get().is_none() && drawn == Some(width.get()) {
+                target.pre_present_notify(
+                    Some(fixture_frame(made.get() + 1)),
+                    SwapChainStatistics::Presents(made.replace(made.get() + 1)),
+                );
+                handed_over.set(Some(Instant::now()));
+            }
+        }
+    });
+    // The window manager asks for `value` and resizes the window; when the
+    // frame for it was handed over.
+    let resize = |value: i64| {
+        let asked = 400 + u16::try_from(value).expect("a small number");
+        width.set(f64::from(asked));
+        handed_over.set(None);
+        send_sync_request(&fixture.server, fixture.xid, value, false);
+        fixture
+            .server
+            .configure_window(
+                fixture.xid,
+                &ConfigureWindowAux::new().width(u32::from(asked)),
+            )
+            .expect("request");
+        fixture.server.flush().expect("flush");
+        turn_until(&fixture, "the frame at the new size", || {
+            handed_over.get().is_some()
+        });
+        handed_over.get().expect("the frame was drawn")
+    };
+
+    // A machine too busy to look within the limit looks again.
+    let told = (1..=10).any(|value| {
+        let handed_over = resize(value);
+        let unshown = counter_value(&reader, basic);
+        let looked_in_time = handed_over.elapsed() < SHOWN_LIMIT;
+        if looked_in_time {
+            assert_ne!(unshown, value, "drawn, and not shown yet");
+        }
+        driver.present(u32::try_from(made.get()).expect("a small number"));
+        turn_until(&fixture, "the resize's answer", || {
+            counter_value(&reader, basic) == value
+        });
+        let told = looked_in_time && handed_over.elapsed() < SHOWN_LIMIT;
+        // One answered by the limit makes the next resize wait for nothing,
+        // until the window hears of a present again.
+        turn_until(&fixture, "the report of the present", || {
+            fixture.window.request_redraw();
+            reported.get() == made.get()
+        });
+        told
+    });
+    assert!(
+        told,
+        "the showing answers the resize, before the limit does"
+    );
+
+    // Read from another thread: this one is in the loop, which must wake for
+    // the limit by itself.
+    let value = 20;
+    let answered = std::thread::spawn(move || {
+        let reader = counter_reader();
+        let given_up = Instant::now() + Duration::from_secs(10);
+        while counter_value(&reader, basic) != value {
+            assert!(Instant::now() < given_up, "the resize is answered");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Instant::now()
+    });
+    let handed_over = resize(value);
+    run_for(&fixture.platform, Duration::from_secs(2)).expect("the loop turns");
+    let waited = answered.join().expect("the counter is read") - handed_over;
+    assert!(
+        (SHOWN_LIMIT..Duration::from_secs(1)).contains(&waited),
+        "a frame that is never shown held the answer for {waited:?}"
+    );
 }

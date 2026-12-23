@@ -220,6 +220,10 @@ mod cases {
             a_synchronised_resize_is_answered_after_its_frame,
         ),
         (
+            "a_window_manager_that_paces_no_frames_hears_the_answer_alone",
+            a_window_manager_that_paces_no_frames_hears_the_answer_alone,
+        ),
+        (
             "a_window_manager_that_paces_frames_sees_each_one_drawn",
             a_window_manager_that_paces_frames_sees_each_one_drawn,
         ),
@@ -3100,7 +3104,7 @@ mod cases {
 
     /// Send `xid` the window manager's `_NET_WM_SYNC_REQUEST` for `value`,
     /// waited for on the extended counter when `extended`.
-    fn send_sync_request(server: &RustConnection, xid: u32, value: i64, extended: bool) {
+    pub(crate) fn send_sync_request(server: &RustConnection, xid: u32, value: i64, extended: bool) {
         let bits = value.cast_unsigned();
         let low = u32::try_from(bits & 0xFFFF_FFFF).expect("a low half");
         let high = u32::try_from(bits >> 32).expect("a high half");
@@ -3331,6 +3335,49 @@ mod cases {
             frames.borrow().len(),
             frames_before,
             "answered with no frame"
+        );
+    }
+
+    /// A window manager that waits on the extended counter and lists no
+    /// `_NET_WM_FRAME_DRAWN` may take any change of the counter for its answer
+    /// (xfwm4 does): the counter reads as it was while the frame at the new size
+    /// draws, and changes once, to an even value no lower than the request's.
+    fn a_window_manager_that_paces_no_frames_hears_the_answer_alone() {
+        let handler = RecordingWindowHandler::new();
+        let fixture = X11Fixture::open_with("unpaced", Rc::clone(&handler));
+        let [_, extended] = resize_counters(&fixture.server, fixture.xid);
+        let reader = Rc::new(counter_reader());
+        // What each frame at the new size finds.
+        let during = Rc::new(RefCell::new(Vec::new()));
+        handler.react_to_frame({
+            let (reader, during) = (Rc::clone(&reader), Rc::clone(&during));
+            let window = Rc::downgrade(&fixture.window);
+            move |_| {
+                let width = window
+                    .upgrade()
+                    .map(|window| window.state().content_size.get().width);
+                if width == Some(470.0) {
+                    during.borrow_mut().push(counter_value(&reader, extended));
+                }
+            }
+        });
+        send_sync_request(&fixture.server, fixture.xid, 41, true);
+        fixture
+            .server
+            .configure_window(
+                fixture.xid,
+                &ConfigureWindowAux::new().width(470).height(340),
+            )
+            .expect("request");
+        fixture.server.flush().expect("flush");
+        turn_until(&fixture, "the extended answer", || {
+            counter_value(&reader, extended) == 42
+        });
+        let during = during.borrow();
+        assert_eq!(during.first(), Some(&0), "told nothing yet: {during:?}");
+        assert!(
+            during.iter().all(|value| [0, 42].contains(value)),
+            "told once: {during:?}"
         );
     }
 
