@@ -8,7 +8,7 @@
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md) §4
   and [ADR-0327](ADR-0327-the-native-host-is-owner-local-and-runs-its-io-on-the-runtime-its-creator-hands-it.md) §1
   for §1's `Send + Sync` bound and `Arc` handle on `PlatformTextInput` only: it is owner-local (`Rc<dyn PlatformTextInput>`)
-- **Revised:** 2026-12-23 (§1: the store a commit in place goes through)
+- **Revised:** 2026-12-23 (§1, §3: the store a commit in place goes through, and the commit after a host that panics)
 - **Revised:** 2026-11-03 — §4's failure clause states ADR-0281's rule; which backends serve a
   text store host is [`docs/platform-parity.md`](../platform-parity.md)'s.
 - **Revised:** 2026-10-22 — following [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md)
@@ -103,7 +103,7 @@ composition must still end somewhere.
    panics releases its values and the queue goes on: the completed store and the host clone are
    retired under containment even after the scope has failed, a later failure staying behind the
    first (ADR-0281 §3); the first failure propagates once the rest (and, at the anchor, the deferred grants) have run. An
-   `Abandoned` answer or an error commits the composition in place; a push or storeless owner does that directly. Close applies the
+   `Abandoned` answer or an error commits the composition in place, and a host whose call panics is asked once more and then answered for in the same way (at a close, a panic retires the rest instead); a push or storeless owner does that directly. Close applies the
    queued operations in order (a focus change queued before a completion moves the host first,
    so the completion reaches its own store), then tells a host left focused `None`; after a
    failure it retires the rest and still sends the `None`. An owner dropped without a close only
