@@ -458,11 +458,11 @@ fn edit<'a>(
         .expect("the recording holds the element")
 }
 
-/// A subrole the screen's own group fails to answer fails the read, of whatever kind: the group
-/// could be the marked screen, and read as plain the search would take the hosting view around
-/// it, a group of nearly its shape, for the screen.
+/// A subrole the screen's own group fails to answer fails the screen search itself, of whatever
+/// kind: the group could be the marked screen, and read as plain the search would take the
+/// hosting view around it, a group of nearly its shape, for the screen.
 #[test]
-fn a_subrole_the_screens_group_fails_to_answer_fails_the_read() {
+fn a_subrole_the_screens_group_fails_to_answer_fails_the_search() {
     for (failure, timed_out) in [
         (
             "AXSubrole: Failed(\"the accessibility API answered -25200\")",
@@ -474,7 +474,12 @@ fn a_subrole_the_screens_group_fails_to_answer_fails_the_read() {
         edit(&mut recording, &is_lit_screen)
             .failures
             .push(failure.to_owned());
-        let failed = screen_of(&recording).expect_err("the read fails");
+        let request = request(&recording);
+        let mut windows = RecordedWindows::new(&recording);
+        let handed = windows.windows();
+        let failed = tree::find_screen(&mut windows, &request, handed)
+            .map(|(found, frame)| (windows.element(found).subrole.clone(), frame))
+            .expect_err("the search fails");
         assert!(
             if timed_out {
                 matches!(failed, Error::Timeout { .. })
@@ -619,6 +624,12 @@ fn identity_texts_replay_as_far_as_the_identity_reads_them() {
     recording.windows[0].identifier = Some("x".repeat(accessibility::IDENTITY_TEXT_LIMIT + 1));
     let refused = screen_of(&recording).expect_err("a text too long names something else");
     assert!(matches!(refused, Error::NotFound { .. }), "{refused:?}");
+    let mut recording = read(&CONTROLS_UPRIGHT);
+    recording.windows[0]
+        .failures
+        .push("AXDocument: Timeout".to_owned());
+    let failed = screen_of(&recording).expect_err("an identity text that did not answer");
+    assert!(matches!(failed, Error::Timeout { .. }), "{failed:?}");
     let mut element = RecordedElement::default();
     element.identifier = Some("y".repeat(OUTLINE_TEXT_LIMIT + 5));
     assert_eq!(

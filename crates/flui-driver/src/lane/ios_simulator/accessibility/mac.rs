@@ -51,7 +51,9 @@ const MAX_OWNERS: usize = 128;
 /// The window level of an ordinary app window (`kCGNormalWindowLevel`).
 const NORMAL_LEVEL: i64 = 0;
 
-/// The Mac's accessibility API on the Simulator's window: see the [module docs](self).
+/// The Mac's accessibility API on the Simulator's window, read as [the module](super) says: the
+/// windows on screen of the device's title, asked through their owners, each element given the
+/// client's deadline.
 #[derive(Debug, Default)]
 pub struct MacAccessibility {
     _private: (),
