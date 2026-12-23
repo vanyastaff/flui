@@ -13,7 +13,7 @@ use flui_interaction::text_input::{
 };
 use flui_platform::text::store::{
     CommitGate, CompositionEnd, LockGrant, LockOutcome, LockTiming, TextStore, TextStoreHost,
-    TextStoreHostError, commit_composition_in_place, project_ime_event,
+    TextStoreHostError, project_ime_event,
 };
 use flui_platform::{ImeEvent, PlatformTextInput, Unsupported, UnsupportedReason};
 
@@ -34,8 +34,6 @@ struct Host {
     /// Calls (`"focus"`, `"complete"`) that panic once each, after their
     /// effect, as a host whose text service reached failing code does.
     panics: RefCell<Vec<&'static str>>,
-    /// Whether a completion commits by a grant the host requests, as Android's does.
-    commits_itself: Cell<bool>,
 }
 
 impl Host {
@@ -49,7 +47,6 @@ impl Host {
             answer: Cell::new(Ok(CompositionEnd::Committed)),
             inside_focus: RefCell::new(None),
             panics: RefCell::new(Vec::new()),
-            commits_itself: Cell::new(false),
         })
     }
 
@@ -122,9 +119,6 @@ impl TextStoreHost for Host {
         }
         self.completed.borrow_mut().push(Rc::clone(store));
         self.panic_if_told("complete");
-        if self.commits_itself.get() {
-            let _ = commit_composition_in_place(&**store, |_| {}).expect("the store takes it");
-        }
         self.answer.get()
     }
 
@@ -396,68 +390,25 @@ fn a_commit_behind_a_failing_grant_runs_for_a_field_that_was_left() {
     }
 }
 
-/// A host that fails is asked once more, and has its store commit where it fails again. The commit
-/// is made then and owes nothing: a close cancels what the platform queued in that store behind a
-/// later frame, as it does in any other.
-fn a_host_that_fails_is_asked_once_more_before_its_store_commits() {
-    for failures in [1, 2] {
-        let (owner, host, log) = pull_owner();
-        host.commits_itself.set(true);
-        let store = composing_store();
-        let text = store.text();
-        owner.handle().attach(client(&store)).expect("attach");
-        host.panics.borrow_mut().extend(vec!["complete"; failures]);
-        expect_panic("complete", || owner.complete_composition());
-        assert_eq!(calls(&log), ["focus", "complete", "complete"]);
-        assert_eq!(store.composition(), None, "{failures}");
-        assert_eq!(store.text(), text);
+/// A host that fails before its store was asked for a commit leaves none waiting there: a close
+/// cancels what the platform queued in that store behind the frame, as it does in any other.
+fn a_host_that_fails_leaves_no_commit_owed() {
+    let (owner, host, _log) = pull_owner();
+    let store = composing_store();
+    owner.handle().attach(client(&store)).expect("attach");
+    host.panics.borrow_mut().push("complete");
+    expect_panic("complete", || owner.complete_composition());
 
-        owner.set_transaction_open(true);
-        let ran = Rc::new(Cell::new(false));
-        let platform = Rc::clone(&ran);
-        let write = LockGrant::read_write(move |_| platform.set(true));
-        assert_eq!(
-            store.request_lock(write, LockTiming::Async),
-            Ok(LockOutcome::Deferred),
-            "the frame is open"
-        );
-        owner.close();
-        assert!(!ran.get(), "{failures}: the platform's write ran");
-    }
-}
-
-/// A host commits by a grant of its own, and grants ahead of it fail out of its request: the next
-/// request runs what the failed one queued, the host's second or the owner's, and where all three
-/// fail the next anchor does.
-fn a_commit_a_failing_host_queued_runs_for_a_field_that_was_left() {
-    for failing in [1, 2, 3] {
-        let (owner, host, _log) = pull_owner();
-        host.commits_itself.set(true);
-        let left = composing_store();
-        owner.handle().attach(client(&left)).expect("attach");
-        let gate = CommitGate::new();
-        left.set_commit_gate(gate.clone());
-        gate.set_open(false);
-        for _ in 0..failing {
-            let _ = left
-                .request_lock(
-                    LockGrant::read(|_| panic!("the grant ahead")),
-                    LockTiming::Async,
-                )
-                .expect("the queue has room");
-        }
-        gate.set_open(true);
-
-        owner
-            .handle()
-            .attach(client(&InMemoryTextStore::new("")))
-            .expect("the failure is kept for the owner's turn");
-        assert_eq!(left.composition().is_some(), failing == 3, "{failing}");
-        expect_panic("the grant ahead", || {
-            let _ = owner.run_deferred_grants();
-        });
-        assert_eq!(left.composition(), None, "{failing}");
-    }
+    owner.set_transaction_open(true);
+    let written = store.request_lock(
+        LockGrant::read_write(|session| {
+            session.set_composition(None).expect("the lock writes");
+        }),
+        LockTiming::Async,
+    );
+    assert_eq!(written, Ok(LockOutcome::Deferred), "the frame is open");
+    owner.close();
+    assert!(store.composition().is_some(), "the platform's write ran");
 }
 
 #[test]
@@ -498,12 +449,8 @@ fn the_owner_drives_its_text_store_host() {
             a_commit_behind_a_failing_grant_runs_for_a_field_that_was_left,
         ),
         (
-            "a failing host is asked again",
-            a_host_that_fails_is_asked_once_more_before_its_store_commits,
-        ),
-        (
-            "a failing host had queued its own commit",
-            a_commit_a_failing_host_queued_runs_for_a_field_that_was_left,
+            "a failing host owes no commit",
+            a_host_that_fails_leaves_no_commit_owed,
         ),
     ];
     run_rows(cases);

@@ -47,8 +47,7 @@ pub trait TextStoreHost {
     ///   are gone.
     ///
     /// Either way the caller commits the composition in place
-    /// ([`commit_composition_in_place`]). It makes a call that panics once more first, unless it is
-    /// closing.
+    /// ([`commit_composition_in_place`]).
     fn complete_composition(
         &self,
         store: &Rc<dyn TextStore>,
