@@ -30,6 +30,7 @@ use crate::owner::apple::MacOSLoop;
 use crate::owner::apple::NativeOwner;
 use crate::owner::apple::macos::observation::Observation;
 use crate::owner::layout_callback::LayoutCallback;
+use crate::owner::panic_boundary::AfterPanic;
 
 /// The distributed notification Text Input Sources posts when the selected
 /// keyboard input source changes: the value of
@@ -109,12 +110,17 @@ fn name_of(property: Option<&CFType>) -> String {
 /// changes, until the returned observation is dropped. The distributed centre
 /// delivers on the main thread, where the handler reaches the slot through a
 /// handle bound to it; a callback's panic resumes into the observation's
-/// `os_entry`, which contains it.
+/// `os_entry`.
 fn observe_changes(slot: &Rc<LayoutCallback>, main: MainThreadMarker) -> Observation {
     let slot = NativeOwner::new(Rc::downgrade(slot), main);
     Observation::new(
         NSDistributedNotificationCenter::defaultCenter().into_super(),
         &NSString::from_str(SELECTED_SOURCE_CHANGED),
+        // What the AppKit entries that run the application's window handler
+        // answer after its panic: `FluiContentView::input` and `keyDown:` in
+        // `owner/apple/macos/content_view.rs`, into which
+        // `WindowDelivery`'s first panic resumes.
+        AfterPanic::Answer(|()| ()),
         move || {
             if let Some(main) = MainThreadMarker::new()
                 && let Some(slot) = slot.get(main).upgrade()
