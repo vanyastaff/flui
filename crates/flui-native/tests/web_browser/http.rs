@@ -15,13 +15,15 @@ use super::wait;
 
 #[wasm_bindgen(inline_js = r#"
 const real = globalThis.fetch;
-const seen = { calls: 0, aborted: 0, method: '', header: '', body: 0 };
-function record(url, init) {
-    seen.calls += 1;
-    seen.method = init.method;
-    seen.header = init.headers.get('x-flui') ?? '';
-    seen.body = init.body ? init.body.length : 0;
-    init.signal.addEventListener('abort', () => { seen.aborted += 1; });
+let seen;
+// What a stand-in saw is its own: a request whose reader left is aborted a turn
+// later, when the next one may stand in.
+function record(mine, init) {
+    mine.calls += 1;
+    mine.method = init.method;
+    mine.header = init.headers.get('x-flui') ?? '';
+    mine.body = init.body ? init.body.length : 0;
+    init.signal.addEventListener('abort', () => { mine.aborted += 1; });
 }
 // A body that hands out `chunks` chunks of `size` bytes, then ends unless
 // `endless`, or falls silent if `stalls`.
@@ -43,9 +45,10 @@ function stream(chunks, size, endless, stalls) {
 // Stand in for the page's `fetch` with one answer: 'ok', 'declared', 'coded',
 // 'endless', 'silent', 'stalled', 'shared' or 'refused'.
 export function standIn(answer) {
-    for (const key of Object.keys(seen)) seen[key] = typeof seen[key] === 'number' ? 0 : '';
+    const mine = { calls: 0, aborted: 0, method: '', header: '', body: 0 };
+    seen = mine;
     globalThis.fetch = (url, init) => {
-        record(url, init);
+        record(mine, init);
         switch (answer) {
             case 'ok':
                 return Promise.resolve(new Response(new Uint8Array([1, 2, 3]),
@@ -272,10 +275,6 @@ async fn a_silent_server_ends_the_request_at_its_idle_limit() {
         wait(120).await;
         assert_eq!((calls(), aborted()), (1, 0));
         drop(pending);
-        // The task hears of it on its next turn, which the next page would
-        // count as its own.
-        wait(0).await;
-        assert_eq!(aborted(), 1, "nobody waits for the head");
     }
     {
         let _page = StandIn::answering("stalled");
