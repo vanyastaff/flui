@@ -722,6 +722,7 @@ mod tests {
     };
     use crate::record::clip_slot::ClipSlot;
     use crate::record::pixel_shift::PixelOrigin;
+    use crate::resources::glyph_atlas::GlyphPlacements;
     use crate::resources::memory::{DrawTick, MemoryClass, MemoryHolder, MemoryLedger, evict_to};
 
     fn translated(x: f64, y: f64) -> Matrix4 {
@@ -820,7 +821,7 @@ mod tests {
             runs: Vec::new(),
             clip: ClipSlot::NONE,
             origin: PixelOrigin::from_bounded(0.0, 0.0),
-            glyph_placements: Vec::new(),
+            glyph_placements: GlyphPlacements::default(),
             glyph_extent: None,
             bytes: bytes
                 .checked_sub(super::ENTRY_OVERHEAD)

@@ -14,6 +14,7 @@ use crate::record::instancing::{
 use crate::record::pixel_shift::{GridExtent, PixelOrigin};
 use crate::record::vertex::Vertex;
 use crate::resources::generation::Generation;
+use crate::resources::glyph_atlas::GlyphPlacements;
 use crate::resources::recency::EntryId;
 use crate::resources::texture_cache::TextureKey;
 
@@ -105,7 +106,7 @@ pub(crate) struct ChunkRecording {
     pub(super) origin: PixelOrigin,
     /// The glyphs the recording placed, each with the generation of its
     /// placement, which a splice checks and keeps placed (ADR-0461 §3).
-    pub(super) glyph_placements: Vec<(flui_painting::glyphs::GlyphKey, Generation)>,
+    pub(super) glyph_placements: GlyphPlacements,
     /// What the glyphs it holds on the device grid cover, which a splice
     /// tests against the entry scissor before it tests each glyph; `None`
     /// when it holds none.
@@ -115,7 +116,7 @@ pub(crate) struct ChunkRecording {
 
 impl ChunkRecording {
     /// The glyphs the recording placed, at the generation of each placement.
-    pub(crate) fn glyph_placements(&self) -> &[(flui_painting::glyphs::GlyphKey, Generation)] {
+    pub(crate) fn glyph_placements(&self) -> &GlyphPlacements {
         &self.glyph_placements
     }
 
@@ -524,7 +525,7 @@ impl DrawSegment {
         mark: &SegmentMark,
         clip: ClipSlot,
         origin: PixelOrigin,
-        glyph_placements: Vec<(flui_painting::glyphs::GlyphKey, Generation)>,
+        glyph_placements: GlyphPlacements,
     ) -> Option<ChunkRecording> {
         let Self {
             budget: _,
@@ -900,7 +901,7 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
         + held(sweep_gradient_runs)
         + held(cached_images)
         + held(runs)
-        + held(glyph_placements)
+        + glyph_placements.heap_bytes()
 }
 
 /// The bytes `values` holds on the heap.
@@ -943,7 +944,7 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
         runs,
         clip: _,
         origin: _,
-        glyph_placements,
+        glyph_placements: _,
         glyph_extent: _,
         bytes: _,
     } = recording;
@@ -975,7 +976,6 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
     sweep_gradient_runs.shrink_to_fit();
     cached_images.shrink_to_fit();
     runs.shrink_to_fit();
-    glyph_placements.shrink_to_fit();
 }
 
 #[cfg(test)]
