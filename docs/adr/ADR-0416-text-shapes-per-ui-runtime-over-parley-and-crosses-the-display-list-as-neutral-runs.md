@@ -24,7 +24,9 @@
   [ADR-0491](ADR-0491-the-lines-of-a-paragraph-at-a-width-are-added-up-from-its-shaping-and-placed-when-something-reads-them.md)
   for §1's clause that one layout of Parley's answers a paragraph's size at every width;
   [ADR-0503](ADR-0503-a-text-that-does-not-fit-hides-a-range-of-its-line-and-an-ellipsis-stands-in-its-place.md)
-  for §1's clause that the ellipsis is shaped into the last kept line
+  for §1's clause that the ellipsis is shaped into the last kept line;
+  [ADR-0505](ADR-0505-a-glyph-is-looked-for-in-every-family-its-style-lists.md)
+  for §7's "One family rule": every held family a style lists is walked, not one
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md)
   (painting owns shaping; painted as measured), [ADR-0066](ADR-0066-display-list-command-representation.md)
   (the closed `DrawOp` vocabulary), [ADR-0067](ADR-0067-engine-owned-glyph-atlas.md) (the engine's

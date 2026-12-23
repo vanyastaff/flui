@@ -1054,6 +1054,14 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A paragraph in view is placed by a new `BreakLines` at each width that moves its lines, and each starts a `Reshaper` that reads the face again; no public call takes one to reuse.
 - The entry closes when a page of 1 000 wrapped Chinese paragraphs, or of paragraphs with a link in each, is resized at the cost of the same page of plain English, held by a perf scenario.
 
+### A registered face draws only the text that names it
+
+> **Environments:** all, the Web most · **Who it hurts:** Apps that ship a font for a script or for emoji and have text that does not come from their theme, in a build or a browser with no such font of its own · **Parity:** none (text layout has no row)
+
+- A face an application registers sets the text whose style names or lists its family ([ADR-0505](adr/ADR-0505-a-glyph-is-looked-for-in-every-family-its-style-lists.md)). The order walked after those families holds the host's answer and FLUI's tables alone, so text that lists nothing draws `.notdef` for a character only a registered face has. On the Web, where there is neither answer nor table, that is every script outside the bundled Roboto.
+- The face could end the order of every script, a colour face the emoji generic, and an icon face (one with no space) neither. `Collection::append_fallbacks` of fontique 0.14.0 takes one script a call, there are some 170 of them, and each call on a shared collection first copies all of its data into the handle it is called on: what that costs the thread that registers is not measured. The feed and a new locale write whole lists (`install_into`), so they have to keep such an end.
+- The entry closes when a registered Chinese face draws Chinese in a text that names no family, over a bundled-only collection and after a feed, held by a test, with the cost of a registration measured.
+
 ### What cuts a text is asked for at each text, and tells nobody
 
 > **Environments:** all · **Who it hurts:** Apps that want every label of a table or a toolbar to end in an ellipsis, or that show the whole text in a tooltip only where it is cut · **Parity:** none (text layout has no row)

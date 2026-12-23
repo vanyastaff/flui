@@ -638,20 +638,21 @@ line of every snapshot and changed all of them at once; printing only the deviat
 snapshots untouched while making the opt-out visible to any test reading those lines.
 
 
-### 8. A style's font family is resolved against the collection before it reaches the shaper
+### 8. A style's font families are resolved against the collection before they reach the shaper
 
-**Choice:** [`src/text_layout/font_resolve.rs`](src/text_layout/font_resolve.rs) picks the family a
-`TextStyle` is shaped with (`resolve_family_name`), instead of handing `style.font_family` to
-Parley unchanged: the style's family when the collection holds it (spelled exactly), else the
-first entry of `font_family_fallback` that is a generic or is held, else the sans-serif generic.
-Parley is handed that one family and nothing after it.
+**Choice:** [`src/text_layout/font_resolve.rs`](src/text_layout/font_resolve.rs) picks the families a
+`TextStyle` is shaped with (`resolve_families`), instead of handing `font_family` and
+`font_family_fallback` to Parley unchanged: those of them, in order, that the collection holds (spelled
+exactly) or that are a generic; the sans-serif generic first where the style names no family, and alone
+where none is held. Each grapheme cluster is set in the first of them that maps it, and then in the
+collection's fallback order ([ADR-0505](../../docs/adr/ADR-0505-a-glyph-is-looked-for-in-every-family-its-style-lists.md)).
 
-This exists because an unresolvable family lets an emoji face shape the **space** of an ordinary
-Latin run at roughly 1.24 em instead of 0.25 (issue #927). A family the collection lacks sends
+The absent names are left out because an unresolvable family lets an emoji face shape the **space** of an
+ordinary Latin run at roughly 1.24 em instead of 0.25 (issue #927). A family the collection lacks sends
 every cluster down the collection's fallback order; on a unix host whose first listed family
 present is its emoji face (the unix common list ends in `"Noto Color Emoji"`), the letters, absent
 from that face, fall through to the sans-serif family while the space, present in it, stays.
-Handing Parley a held family or a generic closes it. cosmic-text, which FLUI shaped with until
+Handing Parley held families and generics alone closes it. cosmic-text, which FLUI shaped with until
 ADR-0092 §10 step 5, reached the same face by a second route (an exact-weight filter that emptied
 its candidate lists into an emoji-first tail) and needed a scanned emoji-forbidden fallback and a
 weight snap besides; both left with it. Parley matches a weight within the family and synthesizes
@@ -662,23 +663,18 @@ The generic families a degraded style lands on are bound to a face that can set 
 common list the host carries that maps `'A'` and `' '` (`bind_generic_families`), so an emoji,
 symbols or icon face never becomes a generic.
 
-**Accepted trade-off — fallback is per style, not per glyph.** A per-glyph fallback chain would
-consult each family when a glyph is missing from a higher-priority one. The rule hands Parley exactly
-one family (`FontFamily::Single`), so that is not expressed. What is expressed is the per-*style* chain:
-resolution walks `TextStyle::font_family_fallback` in order and takes the first entry the collection
-holds, degrading to the sans-serif generic only when none of them is present. The residual
-limit is precisely locatable — a family that is present
-but lacks the glyph still stops the walk: `font_family:
-"CupertinoIcons", font_family_fallback: ["Noto Sans"]` on Latin text renders tofu,
-because `CupertinoIcons` IS held (in a build with `cupertino-icons`). Closing that needs per-run family splitting above
-the style, which is tracked separately.
+A family that adds no face to those before it is dropped, so a chain whose names all come to one face (Cupertino's
+over the embedded faces alone) is one family to Parley and takes no list from the heap. Where the host holds
+several of them (Segoe UI and Arial on Windows), the list is allocated at each shaping.
 
-Locked by the table `family_resolution` (`src/text_layout/context.rs`). Its row
-`a_style_resolves_by_the_family_rule` pins the rule's answers, the limit above among them in both
-directions: `"Material Icons"` with `["Roboto"]` stops on the present icon family (a walk "fixed" to
-skip a present family fails it, and so does per-glyph fallback landing, the signal to retire this
-record), and an ABSENT primary with the same chain reaches `Roboto`, so the stop is about presence
-and not about the chain being unread. Its row `a_missing_family_never_takes_its_space_from_an_emoji_face`
+The first of the families gives the box and the baseline of every line of its span, whichever faces draw the
+characters. A symbol shown alone has no neighbour to share a baseline with, so `RenderIcon` moves its glyph by
+`TextPainter::first_glyph_drop` to where a line of the face that draws it has it.
+
+Locked by `a_listed_family_supplies_the_letters_those_before_it_lack` (`tests/font_registration.rs`),
+which reads the faces a mixed text is painted in, and the table `family_resolution`
+(`src/text_layout/context.rs`). Its row `a_style_resolves_by_the_family_rule` pins the rule's answers. Its
+row `a_missing_family_never_takes_its_space_from_an_emoji_face`
 shapes `"Ao Bo"` styled `CupertinoSystemText` on Parley over a collection fed from a host whose
 fallback order puts an emoji face first, and asserts letters and space in one face with the space
 under half an em; handing Parley the unresolved name turns it red (the space lands in the decoy at
@@ -1101,11 +1097,11 @@ not "Material Icons" or "CupertinoIcons" (ADR-0397 §2: an icon draws the face
 the build embeds or the app registers, never a host copy), read from the same
 files. A generic it
 leaves unbound takes the scan's pick for it, system-ui taking sans-serif's
-(decision 16). A style's family is resolved by one rule, `resolve_family_name`
+(decision 16). A style's families are resolved by one rule, `resolve_families`
 (decision 8), over the families the collection holds, spelled exactly:
 fontdb matches names exactly, so the rule narrows fontique's
 case-insensitive lookup (`holds_exactly`), and `"segoe ui"` degrades to the
-sans-serif generic. Past that family the collection walks one fallback order,
+sans-serif generic. Past those families the collection walks one fallback order,
 `FallbackChain`: each script's list for the host platform, then the
 platform's common list, then the sans-serif generic's family. The emoji
 generic is the platform's colour emoji faces (`fallback_tables::emoji`),
