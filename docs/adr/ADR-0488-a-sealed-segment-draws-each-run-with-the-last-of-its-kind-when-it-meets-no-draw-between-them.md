@@ -82,6 +82,19 @@ A run's box is the union of its inks, each cut by its scissor, rounded out to wh
 that is not finite meets everything. The same walk sizes a layer's offscreen
 (`painter/bounds.rs`), so the two cannot disagree on what a draw covers.
 
+**A kept recording holds its boxes.** `capture_since` measures each run of a chunk once, under no
+scissor (`ink_under_no_scissor`), and the recording keeps the box beside the run (`CapturedRun`).
+A splice moves the box by the whole pixels the chunk moved, cuts it by the scissor the chunk is
+entered under and gives it to the run (`RecordedRun::ink`), so `join` measures only the runs with
+a draw recorded in this frame. A run that takes more draws has the union of the boxes when all of
+them are known, and is measured when one is not. Draws that extended a path batch of the chunk
+before them are in no run of their own recording, which keeps their box apart (`grown_batch`). A
+recording that moves while one of its draws is 2^20 pixels or more from the origin of the device
+gives no box (`ChunkRecording::ink_at`): a position rounds there by more than a 32nd of a pixel,
+so a shape that starts far off a target and ends inside it would land beside its box. In a debug
+build `join` compares each box it was given with the samples the run's shapes cover
+(`a_run_that_rounds_over_the_edge_of_its_scissor_holds_nothing`).
+
 **The bound.** Placed runs lie in blocks of 16 with a union each. A run is compared with the
 blocks since its candidate was placed, and with at most 64 of them; past that it starts a new run
 of its kind.
@@ -98,11 +111,12 @@ state covers them (`TessellatedBatch::runs_on_into`), the rule the recorder merg
 
 - Good, because the list above takes 8 draws with a picture and an icon in every row, 3 with a
   picture alone, and as many with more rows until the walk reaches its bound.
-- Good, because a segment's boxes have one source for layers and for ordering.
-- Bad, because joining a segment with a repeated kind reads every instance: 0.12 ms for 20 200
-  glyphs in 400 runs, and 0.7 ms for a page of 8000 runs, on one x86-64 core at `opt-level` 3.
-  A pile in which every run lies inside the reach of the blocks it is compared with takes 1.9 ms
-  for 8000.
+- Good, because one walk over the draws gives the boxes of layers and of ordering.
+- Bad, because joining a segment with a repeated kind reads the instances of each run no recording
+  holds the box of: 0.12 ms for 20 200 glyphs in 400 runs, and 0.7 ms for a page of 8000 runs, on
+  one x86-64 core at `opt-level` 3. A kept recording's runs come with their boxes, and one a new
+  draw joins is measured again. A pile in which every run lies inside the reach of the blocks it is
+  compared with takes 1.9 ms for 8000.
 - Bad, because a segment early-Z has every batch for and then refuses, for its overlaps, its
   transforms or its clips, still draws run by run.
 - Neutral, because a run's box is one rectangle: a run of draws far apart meets whatever lies
@@ -119,6 +133,12 @@ state covers them (`TessellatedBatch::runs_on_into`), the rule the recorder merg
   (`record/run_order.rs`) hold the rules above one at a time.
 - `runs_drawn_together_come_back_apart_from_a_rewind` (`src/painter/tests/chunk_scope.rs`) holds
   that a list's fault finds the runs as they were recorded.
+- `a_spliced_run_holds_the_box_a_measurement_finds` compares the boxes of a spliced recording,
+  moved, under a scissor and recorded under another, with fresh ones;
+  `a_spliced_run_holds_the_box_of_draws_that_grew_a_batch`,
+  `a_mesh_from_far_off_the_target_is_measured_where_it_lands` and
+  `a_spliced_run_that_grows_meets_what_its_new_draws_meet` hold the three cases above (all in
+  `record/run_order.rs`).
 - `rows_of_mixed_content_draw_each_kind_once` (`src/tests/run_order_readback.rs`) and the perf
   scenario `mixed_list_frame` count the draws.
 - `hundred_material_cards_draw_in_four_calls_without_tessellation`

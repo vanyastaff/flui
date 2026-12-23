@@ -569,9 +569,12 @@ chunk replays it instead of recording again.
 - **The splice** gives the recording the entry's clip chain, scissor and SDF clip, drops glyphs
   wholly outside the entry scissor by the recording rule (`batches::outside_scissor`), rebases
   arena offsets, runs the merge rules at its seams, skips the glyph pass when the scissor holds
-  the recording's `GridExtent`, and charges the frame's `RecordingBudget`. One recording serves a
-  chunk scrolled under a fixed clip (`scroll_one_row_under_fixed_clip`) and one drawn under two
-  clips (`a_chunk_under_two_clips_draws_each_from_one_recording`).
+  the recording's `GridExtent`, gives each run the box of what it draws, moved and cut with it, so
+  sealing measures only the runs with a draw recorded in the frame and those of a recording moved
+  2^20 pixels from the origin (ADR-0488), and charges the frame's `RecordingBudget`. One recording
+  serves a chunk scrolled under a fixed clip
+  (`scroll_one_row_under_fixed_clip`) and one drawn under two clips
+  (`a_chunk_under_two_clips_draws_each_from_one_recording`).
 - **Invalidation.** A recording holds the generation of each glyph and image it placed
   (ADR-0461 §3). A hit checks each and marks it used (`GlyphAtlas::retain`,
   `TextureCache::retain`), but for the glyphs while neither glyph page can evict: the pages'
