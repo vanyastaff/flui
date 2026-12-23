@@ -500,7 +500,7 @@ fn vertex_modes_draw_as_their_triangle_lists() {
 /// mode's formula, every one of the fourteen, whose results differ pairwise by more than the
 /// tolerance. `VertexBlendMode` has no advanced mode, so none can be asked for.
 ///
-/// Red-check: swap `source` and `in.vertex_color` in `shadeFragment`'s vertex-colour
+/// Red-check: swap `color` and `in.vertex_color` in `fs_main`'s vertex-colour
 /// branch, swap two arms of `VertexBlendMode::blend_mode`, or drop `FLAG_VERTEX_COLORS` from
 /// the flags `replay_shader_fill` writes, and the pixels miss.
 #[test]

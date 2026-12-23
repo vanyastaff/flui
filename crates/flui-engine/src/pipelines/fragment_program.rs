@@ -6,6 +6,7 @@ use bytemuck::{Pod, Zeroable};
 use flui_painting::paint::{BlendMode, FragmentProgram};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::samplers::Tiling;
 use super::variants::blend_state_for;
 use crate::device::{
     pipeline_device::PipelineDevice,
@@ -15,7 +16,7 @@ use crate::device::{
 use crate::error::Error;
 use crate::error::Result;
 
-/// GPU uniform block matching `ImageShaderUniforms` in `image_shader.wgsl` (160 bytes).
+/// GPU uniform block matching `ImageShaderUniforms` in `image_shader.wgsl` (144 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct ImageShaderUniforms {
@@ -27,11 +28,10 @@ pub(crate) struct ImageShaderUniforms {
     pub(crate) inv_row0: [f32; 4],
     pub(crate) inv_row1: [f32; 4],
     pub(crate) image_meta: [f32; 4],
-    pub(crate) atlas_uv: [f32; 4],
     pub(crate) flags: [u32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<ImageShaderUniforms>() == 160);
+const _: () = assert!(std::mem::size_of::<ImageShaderUniforms>() == 144);
 
 const _: () = assert!(std::mem::size_of::<FragmentProgramSlot>() == 64);
 const _: () = assert!(std::mem::size_of::<FragmentProgramHostUniforms>() == 4464);
@@ -44,33 +44,40 @@ pub(crate) struct ImageShaderFlags {
     /// The levels of the mip chain read, `0` or `1` for level zero alone (bits 16
     /// to 23).
     pub(crate) mip_levels: u32,
-    /// The image has a texture of its own, not an atlas rectangle
-    /// (`FLAG_STANDALONE`).
-    pub(crate) standalone: bool,
+    /// `FilterQuality::None` (`FLAG_NEAREST`).
+    pub(crate) nearest: bool,
     /// A mesh's triangles are the coverage (`FLAG_MESH`).
     pub(crate) mesh: bool,
     /// `FilterQuality::High`: the cubic where the draw magnifies
     /// (`FLAG_BICUBIC`).
     pub(crate) bicubic: bool,
+    /// The texels are not multiplied by their alpha (`FLAG_STRAIGHT`).
+    pub(crate) straight: bool,
+    /// The image has a range (`FLAG_RANGED`).
+    pub(crate) ranged: bool,
     /// The `blend_mode_number` vertex colours combine with the sample by
     /// (`FLAG_VERTEX_COLORS`, the number in bits 8 to 15).
     pub(crate) vertex_blend: Option<u32>,
 }
 
 impl ImageShaderFlags {
-    const STANDALONE: u32 = 1;
+    const NEAREST: u32 = 1;
     const MESH: u32 = 2;
     const VERTEX_COLORS: u32 = 4;
     const BICUBIC: u32 = 8;
+    const STRAIGHT: u32 = 16;
+    const RANGED: u32 = 32;
     const VERTEX_BLEND_SHIFT: u32 = 8;
     const MIP_LEVELS_SHIFT: u32 = 16;
 
     /// The packed bits.
     pub(crate) fn bits(self) -> u32 {
         let flag = |set: bool, bit: u32| if set { bit } else { 0 };
-        flag(self.standalone, Self::STANDALONE)
+        flag(self.nearest, Self::NEAREST)
             | flag(self.mesh, Self::MESH)
             | flag(self.bicubic, Self::BICUBIC)
+            | flag(self.straight, Self::STRAIGHT)
+            | flag(self.ranged, Self::RANGED)
             | (self.mip_levels << Self::MIP_LEVELS_SHIFT)
             | self.vertex_blend.map_or(0, |number| {
                 Self::VERTEX_COLORS | (number << Self::VERTEX_BLEND_SHIFT)
@@ -88,15 +95,14 @@ pub(crate) struct FragmentProgramSlot {
     pub(crate) inv_row0: [f32; 4],
     /// Inverse 2×3 affine transform row 1 (`[m10, m11, ty, 0]`) applied to slot `uv`.
     pub(crate) inv_row1: [f32; 4],
-    /// `[tile_x, tile_y, flags, 0]` (`flags`: bit 0 = bound, bit 1 = standalone, bit 2 = bicubic).
+    /// `[tile_x, tile_y, flags, 0]` (`flags`: the `FLAG_*` bits).
     pub(crate) meta: [u32; 4],
 }
 
 impl FragmentProgramSlot {
     pub(crate) const FLAG_BOUND: u32 = 1;
-    pub(crate) const FLAG_STANDALONE: u32 = 2;
-    pub(crate) const FLAG_BICUBIC: u32 = 4;
-    pub(crate) const FLAG_NEAREST: u32 = 8;
+    pub(crate) const FLAG_BICUBIC: u32 = 2;
+    pub(crate) const FLAG_NEAREST: u32 = 4;
 }
 
 /// GPU uniform block matching `FragmentProgramHost` in `fragment_program_host.wgsl` (4464 bytes).
@@ -214,6 +220,8 @@ pub(crate) struct FragmentProgramPipelines {
     image_shader_pipe_layout: wgpu::PipelineLayout,
     image_shader_pipelines:
         FxHashMap<(BlendMode, ShaderGeometryKind, StrokeDepth), wgpu::RenderPipeline>,
+    /// The samplers image shaders were drawn with.
+    tiling_samplers: FxHashMap<Tiling, wgpu::Sampler>,
     pub(crate) linear_sampler: wgpu::Sampler,
     pub(crate) nearest_sampler: wgpu::Sampler,
 
@@ -419,6 +427,7 @@ impl FragmentProgramPipelines {
             image_shader_layout,
             image_shader_pipe_layout,
             image_shader_pipelines,
+            tiling_samplers: FxHashMap::default(),
             linear_sampler,
             nearest_sampler,
             host_layout,
@@ -476,6 +485,17 @@ impl FragmentProgramPipelines {
             multiview_mask: None,
             cache: None,
         })
+    }
+
+    /// The sampler that tiles an image shader's image.
+    pub(crate) fn tiling_sampler(
+        &mut self,
+        device: &wgpu::Device,
+        tiling: Tiling,
+    ) -> &wgpu::Sampler {
+        self.tiling_samplers
+            .entry(tiling)
+            .or_insert_with(|| device.create_sampler(&tiling.sampler()))
     }
 
     pub(crate) fn get_or_build_image_shader(
@@ -695,6 +715,8 @@ impl FragmentProgramPipelines {
             access_serial: _,
             // This cache's registration is the current one.
             wanted: _,
+            // This cache makes its own as they are drawn with.
+            tiling_samplers: _,
             // What `new` built, the same objects in both.
             surface_format: _,
             image_shader_layout: _,
@@ -869,10 +891,12 @@ mod tests {
     fn image_shader_flags_are_the_shaders() {
         let shader = crate::shaders::IMAGE_SHADER;
         for (name, value) in [
-            ("FLAG_STANDALONE", ImageShaderFlags::STANDALONE),
+            ("FLAG_NEAREST", ImageShaderFlags::NEAREST),
             ("FLAG_MESH", ImageShaderFlags::MESH),
             ("FLAG_VERTEX_COLORS", ImageShaderFlags::VERTEX_COLORS),
             ("FLAG_BICUBIC", ImageShaderFlags::BICUBIC),
+            ("FLAG_STRAIGHT", ImageShaderFlags::STRAIGHT),
+            ("FLAG_RANGED", ImageShaderFlags::RANGED),
             ("VERTEX_BLEND_SHIFT", ImageShaderFlags::VERTEX_BLEND_SHIFT),
             ("MIP_LEVELS_SHIFT", ImageShaderFlags::MIP_LEVELS_SHIFT),
         ] {
@@ -884,12 +908,14 @@ mod tests {
         }
         let every = ImageShaderFlags {
             mip_levels: 12,
-            standalone: true,
+            nearest: true,
             mesh: true,
             bicubic: true,
+            straight: true,
+            ranged: true,
             vertex_blend: Some(13),
         };
-        assert_eq!(every.bits(), 1 | 2 | 4 | 8 | (13 << 8) | (12 << 16));
+        assert_eq!(every.bits(), 63 | (13 << 8) | (12 << 16));
         assert_eq!(ImageShaderFlags::default().bits(), 0);
         assert_eq!(
             ImageShaderFlags {

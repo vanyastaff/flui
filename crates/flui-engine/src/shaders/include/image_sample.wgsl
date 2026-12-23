@@ -1,12 +1,12 @@
 // An image's range applied where it is sampled (ADR-0477 §2).
 //
-// Every shader that samples an `Image` applies it to straight colour, before the
-// colour is filtered, tinted or shaded: `texture_image.wgsl` and the 3D shaders
-// (`scene3d/pbr.wgsl` for `base_color_tex`, while metallic-roughness and normal maps
-// stay linear data, and `scene3d/projective_card.wgsl`) to the interpolated sample,
-// `image_shader.wgsl` to each texel before it is weighed. A texture that is no `Image`
-// with a range (a layer's composite, a live 2D surface, an external texture) binds the
-// SDR range, which returns the colour unchanged.
+// Every shader that samples an `Image` applies it to the interpolated sample, made
+// straight, before the colour is filtered, tinted or shaded: `texture_image.wgsl`,
+// `image_shader.wgsl` and the 3D shaders (`scene3d/projective_card.wgsl`, and
+// `scene3d/pbr.wgsl` for `base_color_tex`, while metallic-roughness and normal maps
+// stay linear data). A texture that is no `Image` with a range (a layer's composite, a
+// live 2D surface, an external texture) binds the SDR range, which returns the colour
+// unchanged.
 //
 // The texel and the result are extended sRGB encoding with SDR white at 1.0,
 // the working target's meaning, so blending, opacity and filters after the
@@ -131,36 +131,36 @@ fn image_rendition(
     return image_srgb_encode(rendition);
 }
 
-// The straight colour `texel` of an image at `uv`, for a window whose headroom is
-// `headroom`, with its gain map read at `map_lod`.
-//
-// `textureSampleLevel` reads the map, so the call needs no uniform control flow.
-fn image_sample_lod(
-    texel: vec4<f32>,
-    uv: vec2<f32>,
-    map_sampler: sampler,
+// The premultiplied `color` of an image as `image_rendition` shows it.
+fn image_shown(
+    range: ImageRange,
+    color: vec4<f32>,
+    map: vec4<f32>,
+    weight: f32,
     headroom: f32,
-    map_lod: f32,
 ) -> vec4<f32> {
-    let range = image_range();
-    // Before anything else: an image shader asks for four to sixteen texels of an image a
-    // pixel, nearly all of them without a range.
-    if (range.mode == 0u) {
-        return texel;
+    if (color.a <= 0.0) {
+        return color;
     }
-    let weight = image_gain_weight(range, headroom);
-    var map = vec4<f32>(0.0);
-    if (weight > 0.0) {
-        map = textureSampleLevel(image_gain_map, map_sampler, uv, map_lod);
-    }
-    return vec4<f32>(image_rendition(range, texel.rgb, map, weight, headroom), texel.a);
+    let shown = image_rendition(range, color.rgb / color.a, map, weight, headroom);
+    return vec4<f32>(shown * color.a, color.a);
 }
 
+// The straight colour `texel` of an image at `uv`, for a window whose headroom is
+// `headroom`, with level zero of its gain map.
+//
+// `textureSampleLevel` reads the map, so the call needs no uniform control flow.
 fn image_sample(
     texel: vec4<f32>,
     uv: vec2<f32>,
     map_sampler: sampler,
     headroom: f32,
 ) -> vec4<f32> {
-    return image_sample_lod(texel, uv, map_sampler, headroom, 0.0);
+    let range = image_range();
+    let weight = image_gain_weight(range, headroom);
+    var map = vec4<f32>(0.0);
+    if (weight > 0.0) {
+        map = textureSampleLevel(image_gain_map, map_sampler, uv, 0.0);
+    }
+    return vec4<f32>(image_rendition(range, texel.rgb, map, weight, headroom), texel.a);
 }

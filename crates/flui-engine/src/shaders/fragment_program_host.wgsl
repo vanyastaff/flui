@@ -17,7 +17,7 @@ struct FragmentProgramSlot {
     inv_row0: vec4<f32>,
     inv_row1: vec4<f32>,
     // `[tile_x, tile_y, flags, 0]`
-    // flags: bit 0 = bound, bit 1 = standalone, bit 2 = bicubic (`FilterQuality::High`)
+    // flags: bit 0 = bound, bit 1 = bicubic (`FilterQuality::High`), bit 2 = nearest (`None`)
     slot_flags: vec4<u32>,
 }
 
@@ -80,19 +80,18 @@ fn flui_sample_slot(slot_idx: u32, uv: vec2<f32>) -> vec4<f32> {
         slot.inv_row0.x * uv.x + slot.inv_row0.y * uv.y + slot.inv_row0.z,
         slot.inv_row1.x * uv.x + slot.inv_row1.y * uv.y + slot.inv_row1.z,
     );
-    let is_standalone = (slot.slot_flags.z & 2u) != 0u;
-    let use_bicubic = (slot.slot_flags.z & 4u) != 0u;
-    let use_nearest = (slot.slot_flags.z & 8u) != 0u;
+    let use_bicubic = (slot.slot_flags.z & 2u) != 0u;
+    let use_nearest = (slot.slot_flags.z & 4u) != 0u;
     if (slot_idx == 0u) {
-        return sampleTiledTextureLevel(flui_slot_tex_0, flui_slot_sampler_0, transformed_uv, slot.atlas_uv, slot.slot_flags.x, slot.slot_flags.y, is_standalone, use_bicubic, use_nearest);
+        return sampleTiledTextureLevel(flui_slot_tex_0, flui_slot_sampler_0, transformed_uv, slot.atlas_uv, slot.slot_flags.x, slot.slot_flags.y, use_bicubic, use_nearest);
     }
     if (slot_idx == 1u) {
-        return sampleTiledTextureLevel(flui_slot_tex_1, flui_slot_sampler_1, transformed_uv, slot.atlas_uv, slot.slot_flags.x, slot.slot_flags.y, is_standalone, use_bicubic, use_nearest);
+        return sampleTiledTextureLevel(flui_slot_tex_1, flui_slot_sampler_1, transformed_uv, slot.atlas_uv, slot.slot_flags.x, slot.slot_flags.y, use_bicubic, use_nearest);
     }
     if (slot_idx == 2u) {
-        return sampleTiledTextureLevel(flui_slot_tex_2, flui_slot_sampler_2, transformed_uv, slot.atlas_uv, slot.slot_flags.x, slot.slot_flags.y, is_standalone, use_bicubic, use_nearest);
+        return sampleTiledTextureLevel(flui_slot_tex_2, flui_slot_sampler_2, transformed_uv, slot.atlas_uv, slot.slot_flags.x, slot.slot_flags.y, use_bicubic, use_nearest);
     }
-    return sampleTiledTextureLevel(flui_slot_tex_3, flui_slot_sampler_3, transformed_uv, slot.atlas_uv, slot.slot_flags.x, slot.slot_flags.y, is_standalone, use_bicubic, use_nearest);
+    return sampleTiledTextureLevel(flui_slot_tex_3, flui_slot_sampler_3, transformed_uv, slot.atlas_uv, slot.slot_flags.x, slot.slot_flags.y, use_bicubic, use_nearest);
 }
 
 fn flui_image(slot: u32, uv: vec2<f32>) -> vec4<f32> {

@@ -52,31 +52,6 @@ fn read_at(in: VertexOutput, uv: vec2<f32>) -> vec2<f32> {
     return (floor(uv * size) + vec2<f32>(0.5)) / size;
 }
 
-// The straight colours of the texels a cubic weighs, widened from `0..=1`: an extended
-// colour lies past either end (an HDR highlight, a channel outside sRGB).
-struct ColorSpan {
-    least: vec3<f32>,
-    most: vec3<f32>,
-}
-
-fn unit_span() -> ColorSpan {
-    return ColorSpan(vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-// `span` with the colour of the premultiplied `texel` in it.
-fn span_with(span: ColorSpan, texel: vec4<f32>) -> ColorSpan {
-    let color = texel.rgb / max(texel.a, 1e-6);
-    return ColorSpan(min(span.least, color), max(span.most, color));
-}
-
-// A cubic's weighted sum made a premultiplied colour again, as `clamp_premultiplied` makes
-// it, with an overshoot stopped at the brightest colour of `span` and not at `1`: the range
-// reads the colour after this, and has to find a highlight as bright as it is.
-fn clamp_to_span(sum: vec4<f32>, span: ColorSpan) -> vec4<f32> {
-    let alpha = clamp(sum.a, 0.0, 1.0);
-    return vec4<f32>(clamp(sum.rgb, span.least * alpha, span.most * alpha), alpha);
-}
-
 fn read_point(in: VertexOutput, uv: vec2<f32>) -> vec4<f32> {
     if (read_kernel(in.read) == KERNEL_CUBIC) {
         return read_cubic(in, uv);
@@ -111,11 +86,7 @@ fn ranged(in: VertexOutput, points: Points, color: vec4<f32>) -> vec4<f32> {
         }
         map = map / f32(points.count);
     }
-    if (color.a <= 0.0) {
-        return color;
-    }
-    let shown = image_rendition(range, color.rgb / color.a, map, weight, in.headroom);
-    return vec4<f32>(shown * color.a, color.a);
+    return image_shown(range, color, map, weight, in.headroom);
 }
 
 fn sampledImage(in: VertexOutput) -> vec4<f32> {

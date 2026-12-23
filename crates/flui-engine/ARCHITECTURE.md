@@ -1013,8 +1013,15 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `CachedTexture::route`,
   `the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other`). Both routes read the
   same picture (`the_sampler_and_the_walk_read_the_same_picture`). A shader that takes the texels as
-  they are given (an image shader, a fragment program, a 3D material) loads the image under a key of
-  its own (`TextureKey::as_given`).
+  they are given (a fragment program, a 3D material) loads the image under a key of its own
+  (`TextureKey::as_given`).
+- **An image shader** ([ADR-0501](../../docs/adr/ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
+  §6) loads the draw's entry outside the atlas (`TextureKey::standalone`), so the sampler's address modes
+  repeat and mirror it (`samplers::Tiling`) and one texel is interpolated with the next across a tile's
+  edge at every level. A decal's edge is the share of a bilinear read that falls inside the image, and a
+  straight texel is read at its centre, where the sampler tiles it alone, and weighed by the shader
+  (`an_image_shader_reads_its_tiled_plane`). Its footprint is worked out per pixel, since a textured mesh
+  has a map per triangle.
 - **What a draw reads of its image** is worked out once on the host, since the map from pixels to
   texels is affine (`record::texel_read::TexelRead`): the nearest texel of level zero for
   `FilterQuality::None`, four for `Low`, and for `Medium` and `High`, over a texture that has levels
@@ -1052,9 +1059,9 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 - **An image's range** (ADR-0477 §2). Every shader that samples an `Image` (the 2D draws, with their
   image-filter and isolation variants, the image shader, 3D PBR materials' `base_color_tex` and
   `CardScene3d` projective cards) applies its range through `shaders/include/image_sample.wgsl`, to the
-  interpolated sample (ADR-0501 §4, `a_gain_applies_to_the_interpolated_sample`) and in the image
-  shader to each texel, on every sampling path: nearest,
-  bilinear, minified and hardware (`scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr`).
+  interpolated sample (ADR-0501 §4, `a_gain_applies_to_the_interpolated_sample`), on every sampling path:
+  nearest, bilinear, minified, cubic and hardware
+  (`scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr`).
   The shader's texture group binds the image's gain map at binding 3 and its
   range's parameters at binding 4, a 6x1 `Rgba32Float` texture; in 2D shaders the frame's headroom
   rides in the viewport uniform and reaches the fragment stage as a flat varying, since a device may

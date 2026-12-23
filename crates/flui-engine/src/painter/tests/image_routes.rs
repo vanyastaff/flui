@@ -157,7 +157,8 @@ fn the_sampler_and_the_walk_read_the_same_picture() {
 /// atlas, in a texture of its own, in tiles and in a mip chain, from bytes and from half
 /// floats, with a range or without, and a `KTX2` image by its format or its levels, plain or
 /// decoded. One translucent half float or block, the last one included, hands the image to the
-/// walk. The entry of a shader that takes the texels as they are given is never premultiplied.
+/// walk. The entry of a shader that takes the texels as they are given is never premultiplied,
+/// and the one of a shader that tiles the image is the draw's, unless that is in the atlas.
 ///
 /// Red-check: stop `opaque_pixels` a run early, answer `true` for a format with alpha in
 /// `block_alpha`, premultiply no image with a range in `TextureKey::drawn`, or drop
@@ -295,6 +296,24 @@ fn the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other() {
                 alpha
             };
             assert_eq!(given, as_given, "{case} as given, chain {mip_chain}");
+            let packed = cache
+                .get(&TextureKey::drawn(&image, mip_chain))
+                .expect("still cached")
+                .is_atlas_entry();
+            let entries = cache.entries();
+            let own = cache
+                .load_admitted(TextureKey::standalone(&image, mip_chain), &mut ledger)
+                .expect("the image uploads into a texture of its own");
+            assert_eq!(
+                (own.alpha, own.is_atlas_entry()),
+                (alpha, false),
+                "{case} to be tiled, chain {mip_chain}"
+            );
+            assert_eq!(
+                cache.entries() - entries,
+                usize::from(packed),
+                "{case}: a texture outside the atlas serves both draws, chain {mip_chain}"
+            );
         }
     }
     for (last, alpha) in [(255, Opaque), (254, Premultiplied)] {

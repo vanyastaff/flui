@@ -273,12 +273,13 @@ fn fragment_program_renders_exact_path_mesh_under_clip_path_and_advanced_blend()
 
 /// Asymmetric 2×2 four-channel image for verifying exact texel addressing,
 /// tile modes, and channel order.
+/// Red beside green over blue beside yellow.
+const ASYMMETRIC_2X2: [u8; 16] = [
+    255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+];
+
 fn asymmetric_2x2_image() -> Image {
-    // (0,0)=Red, (1,0)=Green, (0,1)=Blue, (1,1)=Yellow
-    let pixels: Vec<u8> = vec![
-        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
-    ];
-    Image::from_rgba8(2, 2, pixels)
+    Image::from_rgba8(2, 2, ASYMMETRIC_2X2.to_vec())
 }
 
 /// ADR-0467 Confirmation bullet 1:
@@ -1075,10 +1076,10 @@ fn a_program_mask_uv_is_normalised_over_the_mask_bounds() {
     );
 }
 
-/// T9 trap #10:
-/// `flui_image` calls the same shared tiling/sampling functions as
-/// `image_shader.wgsl`, so its output matches `Shader::Image` under every
-/// `FilterQuality` and `TileMode`.
+/// `flui_image` weighs the texels of its slot in the shader, where an image shader
+/// lets the sampler. An image without a range, read at level zero, is the same picture under every
+/// `FilterQuality` and `TileMode`. No pixel's centre lies on the side between two texels:
+/// adapters differ there in the texel that a mirrored axis reads.
 #[test]
 fn flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -1095,75 +1096,84 @@ fn flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode()
     )
     .expect("valid image matcher program");
 
-    let img = asymmetric_2x2_image();
     // Same transform on ImageShader over a 32×32 rect:
     // uv = (x / 32, y / 32), raw_uv = uv * 2 - 0.5 = (x/16 - 0.5, y/16 - 0.5)
     // img_px = raw_uv * 2 = (x/8 - 1, y/8 - 1) => forward transform: scale(8, 8) + translate(8, 8)
     let transform = [[8.0, 0.0, 8.0], [0.0, 8.0, 8.0], [0.0, 0.0, 1.0]];
 
-    for quality in [
-        FilterQuality::None,
-        FilterQuality::Low,
-        FilterQuality::Medium,
-        FilterQuality::High,
+    // One from a rectangle of the atlas, and one from a texture of its own.
+    let half_floats = crate::tests::support::half_float_image(2, 2, &ASYMMETRIC_2X2);
+    for (kept, img) in [
+        ("atlas", asymmetric_2x2_image()),
+        ("own texture", half_floats),
     ] {
-        for mode in [
-            TileMode::Clamp,
-            TileMode::Repeat,
-            TileMode::Mirror,
-            TileMode::Decal,
+        for quality in [
+            FilterQuality::None,
+            FilterQuality::Low,
+            FilterQuality::Medium,
+            FilterQuality::High,
         ] {
-            let img_shader = ImageShader::from_image(img.clone(), mode, mode)
-                .with_filter_quality(quality)
-                .with_transform(transform);
-            let frag_shader = prog
-                .shader()
-                .try_image(
-                    ImageSlot::SLOT_0,
-                    ImageShader::from_image(img.clone(), mode, mode).with_filter_quality(quality),
-                )
-                .expect("slot 0");
+            for mode in [
+                TileMode::Clamp,
+                TileMode::Repeat,
+                TileMode::Mirror,
+                TileMode::Decal,
+            ] {
+                let img_shader = ImageShader::from_image(img.clone(), mode, mode)
+                    .with_filter_quality(quality)
+                    .with_transform(transform);
+                let frag_shader = prog
+                    .shader()
+                    .try_image(
+                        ImageSlot::SLOT_0,
+                        ImageShader::from_image(img.clone(), mode, mode)
+                            .with_filter_quality(quality),
+                    )
+                    .expect("slot 0");
 
-            let mut sb_img = SceneBuilder::new();
-            let mut cv_img = Canvas::new();
-            cv_img.draw_rect(
-                Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
-                &Paint::fill(Color::BLACK),
-            );
-            cv_img.draw_rect(
-                Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
-                &Paint::fill(Color::WHITE).with_shader(Shader::Image(img_shader)),
-            );
-            sb_img.add_picture(cv_img.finish());
-            let expected = renderer
-                .render_scene(&sb_img.build(), (32, 32))
-                .expect("render Shader::Image");
+                let mut sb_img = SceneBuilder::new();
+                let mut cv_img = Canvas::new();
+                cv_img.draw_rect(
+                    Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+                    &Paint::fill(Color::BLACK),
+                );
+                cv_img.draw_rect(
+                    Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+                    &Paint::fill(Color::WHITE).with_shader(Shader::Image(img_shader)),
+                );
+                sb_img.add_picture(cv_img.finish());
+                let expected = renderer
+                    .render_scene(&sb_img.build(), (32, 32))
+                    .expect("render Shader::Image");
 
-            let mut sb_frag = SceneBuilder::new();
-            let mut cv_frag = Canvas::new();
-            cv_frag.draw_rect(
-                Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
-                &Paint::fill(Color::BLACK),
-            );
-            cv_frag.draw_rect(
-                Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
-                &Paint::fill(Color::WHITE).with_shader(Shader::fragment(frag_shader)),
-            );
-            sb_frag.add_picture(cv_frag.finish());
-            let actual = renderer
-                .render_scene(&sb_frag.build(), (32, 32))
-                .expect("render FragmentShader flui_image");
+                let mut sb_frag = SceneBuilder::new();
+                let mut cv_frag = Canvas::new();
+                cv_frag.draw_rect(
+                    Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+                    &Paint::fill(Color::BLACK),
+                );
+                cv_frag.draw_rect(
+                    Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+                    &Paint::fill(Color::WHITE).with_shader(Shader::fragment(frag_shader)),
+                );
+                sb_frag.add_picture(cv_frag.finish());
+                let actual = renderer
+                    .render_scene(&sb_frag.build(), (32, 32))
+                    .expect("render FragmentShader flui_image");
 
-            let max_diff = expected
-                .iter()
-                .zip(actual.iter())
-                .map(|(&a, &b)| a.abs_diff(b))
-                .max()
-                .unwrap_or(0);
-            assert!(
-                max_diff <= 1,
-                "flui_image must match Shader::Image for quality={quality:?} mode={mode:?}, max channel diff={max_diff}"
-            );
+                let max_diff = expected
+                    .iter()
+                    .zip(actual.iter())
+                    .map(|(&a, &b)| a.abs_diff(b))
+                    .max()
+                    .unwrap_or(0);
+                // The sampler keeps eight bits of the weights of the cubic's fetches.
+                let within = if quality == FilterQuality::High { 2 } else { 1 };
+                assert!(
+                    max_diff <= within,
+                    "flui_image must match Shader::Image from its {kept} for quality={quality:?} mode={mode:?}, max channel diff={max_diff}"
+                );
+            }
         }
     }
 }

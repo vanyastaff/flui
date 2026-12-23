@@ -76,14 +76,15 @@ The host group gains, after the uniform, four `texture_2d<f32>` slots and their 
 host block grows by one 64-byte record per slot (its atlas `uv_rect`, its inverse 2×3 transform,
 the two tile modes and the filter quality): 4464 bytes, held by a `const` size assertion. A slot is an `ImageShader`, the
 type an image paint already uses, so a slot has per-axis tile modes, a transform and a filter
-quality, and is placed in the atlas as an image shader is.
+quality, and is placed in the atlas as a small image draw is.
 
 A program reads a slot through `flui_image(slot: u32, uv: vec2<f32>) -> vec4<f32>`:
 - `uv` is normalised to the slot image, 0 to 1 over its width and height, before the slot's
   transform;
 - the read uses `textureSampleLevel` with an explicit level, so it is legal in non-uniform
   control flow;
-- tile modes, `Decal` included, are applied in the shader as `image_shader.wgsl` applies them.
+- tile modes, `Decal` included, are applied in the shader, texel by texel, since a slot is a rectangle of
+  the atlas; an image without a range, read at level zero, is the picture its image shader draws (ADR-0501 §6).
 
 A slot that is not given reads a 1 × 1 transparent texture.
 
