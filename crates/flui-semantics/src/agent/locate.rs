@@ -1,9 +1,9 @@
-//! Locating elements (ADR-0238 §4, R6, R7): a [`Locator`] resolved over the
+//! Locating elements (ADR-0238 §4, R6, R7): a [`Locator`](flui_protocol::locator::Locator) resolved over the
 //! published tree.
 //!
 //! A locator describes elements; it is resolved afresh at every use against
 //! the tree as the adapter would read it, so it cannot act on a node that has
-//! since been replaced. The criteria read the same wire [`Node`] an agent gets
+//! since been replaced. The criteria read the same wire [`Node`](flui_protocol::tree::Node) an agent gets
 //! from `window.snapshot`, so a locator matches exactly what the outline shows.
 //!
 //! # Scope
