@@ -11,21 +11,20 @@ set -euo pipefail
 runs=repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs
 
 passed() {
-  # The last full lane over the commit decides, so one that failed since an earlier pass is run again.
-  # A scheduled run that took the lane `none` is green too, and no pass: a job only the full lane has
-  # was skipped in it. A run by hand on another branch at this commit reports to nobody, so it does not
-  # count.
+  # The last finished run over the commit decides. One that did not pass is run again, whatever passed
+  # before it and whichever job failed: a full lane that fails in `checks` skips the jobs only it has,
+  # and looks like the lane `none`. A green run of that lane says nothing, and the run before it does;
+  # a full lane is told by `miri`, which every other lane skips. A run by hand on another branch at this
+  # commit reports to nobody, so it does not count.
   gh api "$runs?head_sha=$GITHUB_SHA&branch=main&per_page=100" --jq "[.workflow_runs[]
       | select(.head_sha == \"$GITHUB_SHA\" and .head_branch == \"main\" and .status == \"completed\"
         and (.event == \"schedule\" or .event == \"workflow_dispatch\"))
       ][] | \"\\(.id) \\(.conclusion) \\(.html_url)\"" |
     while read -r id conclusion url; do
+      if [ "$conclusion" != success ]; then break; fi
       full=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" \
         --jq 'any(.jobs[]; .name == "miri" and .conclusion != "skipped")') || exit 1
-      if [ "$full" = true ]; then
-        if [ "$conclusion" = success ]; then echo "$url"; fi
-        break
-      fi
+      if [ "$full" = true ]; then echo "$url"; break; fi
     done
 }
 
@@ -49,7 +48,8 @@ verdict() {
   if [ "$result" = failure ]; then
     # Run ids grow with time, and so does main: an earlier run is of an earlier commit or of this one.
     green=$(gh api "$runs?branch=main&status=success&per_page=100" --jq "[.workflow_runs[]
-        | select($counted.event != \"pull_request\" and .id < $GITHUB_RUN_ID and .head_sha != \"$GITHUB_SHA\")
+        | select($counted.event != \"pull_request\" and .conclusion == \"success\"
+          and .head_branch == \"main\" and .id < $GITHUB_RUN_ID and .head_sha != \"$GITHUB_SHA\")
         ][0].head_sha // empty") || green=
     if [ -n "$green" ]; then
       echo "merged=Merged since the last green one: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$green...$GITHUB_SHA"

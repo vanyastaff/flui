@@ -634,6 +634,7 @@ fn translucent_strokes_share_their_content_pass() {
                     single_coverage: SingleCoverage::Required,
                 },
                 &chain,
+                None,
             );
         }
         assert_eq!(
