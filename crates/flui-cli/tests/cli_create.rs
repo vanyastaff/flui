@@ -120,6 +120,14 @@ fn assert_generated_project_compiles(template: &str) {
         .success();
 
     if template == "counter" {
+        // What keeps a console from opening beside a release's window on Windows.
+        let entry = std::fs::read_to_string(project.join("src/main.rs")).expect("generated entry");
+        assert!(
+            entry.starts_with(
+                "#![cfg_attr(not(debug_assertions), windows_subsystem = \"windows\")]\n"
+            ),
+            "{entry}"
+        );
         // The app and its tests live in the library; main.rs only mounts it.
         let source = std::fs::read_to_string(project.join("src/lib.rs")).expect("generated source");
         for test in GENERATED_COUNTER_TESTS {

@@ -579,3 +579,175 @@ fn a_linux_release_runs_as_an_appimage_and_as_a_flatpak() {
     );
     press_increment_and_close(Command::new("flatpak").args(["--user", "run", id]), id);
 }
+
+/// Windows PowerShell running `script`, whose functions are the module that
+/// installs packages and the UI Automation client; both are part of Windows
+/// and of no newer PowerShell, whose modules it must not find first. The first
+/// failing command ends it.
+fn powershell(script: &str) -> Command {
+    let mut command = Command::new("powershell.exe");
+    command.env_remove("PSModulePath");
+    command.args(["-NoProfile", "-NonInteractive", "-Command"]);
+    command.arg(format!("$ErrorActionPreference = 'Stop'\n{script}"));
+    command
+}
+
+/// The subject of the certificate the MSIX scenario signs with.
+const PUBLISHER: &str = "CN=FLUI store package test";
+
+/// Takes the MSIX scenario's package and certificate off the machine, on
+/// every exit from it.
+struct Uninstall;
+
+impl Drop for Uninstall {
+    fn drop(&mut self) {
+        let removed = powershell(
+            "Get-AppxPackage | Where-Object Publisher -eq $env:PUBLISHER | Remove-AppxPackage
+             Get-ChildItem Cert:\\LocalMachine\\TrustedPeople, Cert:\\CurrentUser\\My |
+                 Where-Object Subject -eq $env:PUBLISHER | Remove-Item",
+        )
+        .env("PUBLISHER", PUBLISHER)
+        .output();
+        if !removed.as_ref().is_ok_and(|output| output.status.success()) {
+            eprintln!("the package or its certificate is still installed: {removed:?}");
+        }
+    }
+}
+
+/// Makes a certificate for `PUBLISHER`, `signing.pfx` under `$env:PASSWORD`,
+/// which this machine trusts as it does a store's.
+const CERTIFICATE: &str = "
+$certificate = New-SelfSignedCertificate -Type Custom -Subject $env:PUBLISHER `
+    -KeyUsage DigitalSignature -CertStoreLocation Cert:\\CurrentUser\\My `
+    -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+$password = ConvertTo-SecureString $env:PASSWORD -AsPlainText -Force
+Export-PfxCertificate -Cert $certificate -FilePath signing.pfx -Password $password
+Export-Certificate -Cert $certificate -FilePath signing.cer
+Import-Certificate -FilePath signing.cer -CertStoreLocation Cert:\\LocalMachine\\TrustedPeople";
+
+/// Installs `$env:PACKAGE`, starts the application from its Start entry,
+/// presses Increment once and closes it. The window is found by the process
+/// Windows started out of the package's directory; it has to be the main
+/// window of that process, the one the script closes. An exit code other than
+/// 0 fails the script.
+const PRESS: &str = "
+Add-AppxPackage $env:PACKAGE
+$installed = Get-AppxPackage | Where-Object Publisher -eq $env:PUBLISHER
+Start-Process \"shell:AppsFolder\\$($installed.PackageFamilyName)!App\"
+
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$deadline = (Get-Date).AddSeconds([int]$env:SETTLE)
+function Wait-For($what, $answer) {
+    while ($true) {
+        $found = $null
+        $refusal = ''
+        try { $found = & $answer } catch { $refusal = \": $_\" }
+        if ($found) { return $found }
+        if ((Get-Date) -gt $deadline) { throw \"no $what within $env:SETTLE s$refusal\" }
+        Start-Sleep -Milliseconds 500
+    }
+}
+function Named($name) {
+    [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::NameProperty, $name)
+}
+$started = Wait-For 'process out of the package' {
+    Get-CimInstance Win32_Process |
+        Where-Object ExecutablePath -like \"$($installed.InstallLocation)\\*\"
+}
+$process = Get-Process -Id $started.ProcessId
+# Held from now on, so the exit code outlives the process.
+$null = $process.Handle
+$own = [Windows.Automation.PropertyCondition]::new(
+    [Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
+$window = Wait-For 'window with an Increment button' {
+    [Windows.Automation.AutomationElement]::RootElement.FindAll('Children', $own) |
+        Where-Object { $_.FindFirst('Descendants', (Named 'Increment')) }
+}
+function Wait-Node($name) {
+    Wait-For \"node named $name\" { $window.FindFirst('Descendants', (Named $name)) }
+}
+$null = Wait-Node '0'
+$button = Wait-Node 'Increment'
+$button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+$null = Wait-Node '1'
+$process.Refresh()
+if ($process.MainWindowHandle -ne $window.Current.NativeWindowHandle) {
+    throw \"another window stands before the application's: $($process.MainWindowTitle)\"
+}
+$null = $process.CloseMainWindow()
+if (-not $process.WaitForExit(1000 * $env:SETTLE)) { throw 'it outlived its window' }
+if ($process.ExitCode -ne 0) { throw \"it ended with $($process.ExitCode)\" }
+\"pressed and closed $($started.ExecutablePath)\"";
+
+/// The subsystem the Windows executable at `path` is linked for: Windows opens
+/// a console for one of `IMAGE_SUBSYSTEM_WINDOWS_CUI`.
+fn subsystem(path: &Path) -> object::pe::Subsystem {
+    use object::read::pe::{ImageNtHeaders as _, ImageOptionalHeader as _, PeFile64};
+
+    let image = std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    PeFile64::parse(&*image)
+        .expect("a 64-bit Windows executable")
+        .nt_headers()
+        .optional_header()
+        .subsystem()
+}
+
+/// An MSIX package of a release installs as a user's does, by the signature
+/// the machine trusts: the application starts from its entry in the Start
+/// menu, out of the directory Windows keeps packages in, and reads the new
+/// count after a press, with no console beside its window. It installs a
+/// certificate for the whole machine while it runs, so it needs an
+/// administrator, and Windows shows the window on the user's desktop, so the
+/// test runs there too.
+#[test]
+fn a_windows_release_installs_from_its_package() {
+    const PASSWORD: &str = "a-throwaway-password";
+    if std::env::var_os("FLUI_CLI_LIVE_MSIX").is_none() {
+        eprintln!(
+            "skipping a_windows_release_installs_from_its_package: set FLUI_CLI_LIVE_MSIX=1 and \
+             FLUI_TEST_VISIBLE_DESKTOP=1 as an administrator of a Windows machine with the Windows \
+             SDK"
+        );
+        return;
+    }
+    let workdir = TempDir::new().expect("scaffold workdir");
+    let project = counter_project(workdir.path(), PROJECT);
+    let _uninstall = Uninstall;
+    stdout_of(
+        powershell(CERTIFICATE)
+            .current_dir(&project)
+            .env("PUBLISHER", PUBLISHER)
+            .env("PASSWORD", PASSWORD),
+    );
+    writeln!(
+        std::fs::File::options()
+            .append(true)
+            .open(project.join("flui.toml"))
+            .expect("flui.toml"),
+        "\n[signing.windows]\npublisher = \"{PUBLISHER}\"\ncertificate = \"signing.pfx\""
+    )
+    .expect("name the key");
+
+    let [package] = built(
+        flui()
+            .current_dir(&project)
+            .env("FLUI_WINDOWS_CERTIFICATE_PASSWORD", PASSWORD)
+            .args(["--json", "build", "windows", "--release", "--msix"]),
+        ["msix"],
+    );
+    assert_eq!(package["signing"], "signed", "{package}");
+    let package = Path::new(package["path"].as_str().expect("a path"));
+    let layout = package.with_file_name("msix").join("layout");
+    assert_eq!(
+        subsystem(&layout.join(PROJECT).with_extension("exe")),
+        object::pe::IMAGE_SUBSYSTEM_WINDOWS_GUI
+    );
+    let pressed = stdout_of(
+        powershell(PRESS)
+            .env("PACKAGE", package)
+            .env("PUBLISHER", PUBLISHER)
+            .env("SETTLE", SETTLE.as_secs().to_string()),
+    );
+    eprintln!("{pressed}");
+}

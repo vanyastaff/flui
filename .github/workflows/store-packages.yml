@@ -21,6 +21,10 @@ name: Store packages
 #               same counter. The AppImage is started as a file, the Flatpak
 #               installed with the runtime it names, and the scenario presses
 #               Increment in both and closes them, on an Xvfb with openbox.
+#   msix:       `flui build windows --release --msix` of the same counter,
+#               signed by a certificate the runner makes and trusts. Windows
+#               installs it as it does a user's, and the scenario starts it
+#               from its Start entry and presses Increment by UI Automation.
 #
 # The scenarios are crates/flui-cli/tests/cli_live_package.rs. What needs a
 # store account (a distribution certificate, an upload, a review) is not here:
@@ -39,13 +43,19 @@ on:
       - "crates/flui-cli/tests/cli_live_package.rs"
       - "crates/flui-cli/src/build/android.rs"
       - "crates/flui-cli/src/build/android_*.rs"
+      - "crates/flui-cli/src/build/app_floor.rs"
       - "crates/flui-cli/src/build/app_icon.rs"
+      - "crates/flui-cli/src/build/app_version.rs"
       - "crates/flui-cli/src/build/apple_icon.rs"
+      - "crates/flui-cli/src/build/assets.rs"
+      - "crates/flui-cli/src/build/desktop.rs"
       - "crates/flui-cli/src/build/ios_*.rs"
       - "crates/flui-cli/src/build/ipa.rs"
       - "crates/flui-cli/src/build/linux_*.rs"
       - "crates/flui-cli/src/build/staging.rs"
       - "crates/flui-cli/src/build/util/png.rs"
+      - "crates/flui-cli/src/build/msix/**"
+      - "crates/flui-cli/src/templates/**"
 
 permissions:
   contents: read
@@ -225,9 +235,39 @@ jobs:
           bash -c 'openbox & exec cargo nextest run -p flui-cli --locked --no-capture --test cli_it
           -E "test(=cli_live_package::a_linux_release_runs_as_an_appimage_and_as_a_flatpak)"'
 
+  msix:
+    name: MSIX package
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9
+
+      - name: cargo fetch (the scenario's app builds offline)
+        run: cargo fetch --locked
+
+      # Windows starts a packaged application on the user's desktop, so the
+      # scenario runs there too and not on the run's own (ADR-0355).
+      - name: The package of a release
+        shell: bash
+        env:
+          FLUI_CLI_LIVE_MSIX: "1"
+          FLUI_TEST_VISIBLE_DESKTOP: "1"
+        run: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=cli_live_package::a_windows_release_installs_from_its_package)"
+
   report:
     name: report
-    needs: [app-bundle, ios-archive, linux-packages]
+    needs: [app-bundle, ios-archive, linux-packages, msix]
     if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-26.04
     permissions:
