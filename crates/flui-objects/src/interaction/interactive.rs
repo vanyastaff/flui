@@ -163,17 +163,11 @@ impl RenderInteractive {
     /// so its owner can measure it; `None` publishes nowhere. The previous
     /// anchor stops naming this object.
     pub fn set_anchor(&mut self, anchor: Option<SubtreeAnchor>) {
-        let id = self
+        let mounted = self
             .invalidation
             .as_ref()
             .map(LocalRenderInvalidationHandle::id);
-        if let (Some(previous), Some(id)) = (&self.anchor, id) {
-            previous.clear(id);
-        }
-        if let (Some(anchor), Some(id)) = (&anchor, id) {
-            anchor.publish(id);
-        }
-        self.anchor = anchor;
+        SubtreeAnchor::rebind(&mut self.anchor, anchor, mounted);
     }
 }
 

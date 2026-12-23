@@ -27,7 +27,7 @@ The behavior families, each at one arity:
 | `AnimatedBehavior<V>` | `Single` | composes `StatefulBehavior<V>` |
 | `ParentDataBehavior` | `Single` | proxy-shaped parent-data tag |
 | `RenderBehavior<V>` | `Variable` | owns the render object |
-| `StatefulRenderBehavior<V>` | `Variable` | owns `V::State` and the render object the view creates; the state configures the object, publishes and builds the one child (ADR-0322 §4) |
+| `StatefulRenderBehavior<V>` | `Variable` | owns `V::State` and the render object the view creates; the state configures the object, publishes and builds the one child, or none (ADR-0322 §4) |
 
 An element's code is compiled once per view type, so only what names `V` stays generic
 (ADR-0405). `CoreState`, the core's view-independent state, is what the build, update, hook and

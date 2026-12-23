@@ -616,12 +616,12 @@ pub(crate) fn a_rich_text_reads_the_style_and_weight_around_it() {
     );
     // The tree's own spans name no such values, so each comes from its field.
     assert!(
-        described.starts_with("Text {")
+        described.starts_with("LinkedText { text: Text {")
             && described.contains("content: Rich(")
-            && ["31.5", "Center", "Rtl", "Some(7)", "on_link: true"]
+            && ["31.5", "Center", "Rtl", "Some(7)"]
                 .iter()
                 .all(|field| described.contains(field)),
-        "a Text describes its content, style, layout and whether it handles links: {described}"
+        "a text describes its content, style and layout, and that its links open: {described}"
     );
 }
 
@@ -727,9 +727,9 @@ pub(crate) fn a_named_direction_takes_no_dependency_on_the_ambient_one() {
     use flui_view::ViewExt;
     use flui_widgets::{Directionality, RichText};
 
-    // The run's `RichText` element, which reads it as it configures its render
-    // object, is the only reader of the ambient direction here, so the count
-    // of its dependents tells whether the run took the dependency.
+    // The run's element, which reads it as it configures its paragraph, is
+    // the only reader of the ambient direction here, so the count of its
+    // dependents tells whether the run took the dependency.
     for (name, view, dependents) in [
         ("Text", Text::new("abc").boxed(), 1),
         (
@@ -781,7 +781,7 @@ pub(crate) fn a_named_direction_takes_no_dependency_on_the_ambient_one() {
 /// An enclosing `DefaultTextStyle` styles a bare `Text` run: the ambient
 /// `font_size` shapes the glyphs, so the box grows with it (`text.dart:720`).
 ///
-/// Red-check: drop the `depend_on::<DefaultTextStyle, _>` read from `Text::build`
+/// Red-check: drop the `depend_on::<DefaultTextStyle, _>` read from `Text`'s paragraph
 /// — both boxes measure identically.
 pub(crate) fn an_enclosing_default_text_style_styles_a_bare_run() {
     let bare = paragraph_size(1000.0, Text::new("ambient type"));
@@ -808,9 +808,9 @@ const PLAIN: std::ops::Range<usize> = 0..6;
 const LINK: std::ops::Range<usize> = 6..10;
 const HELP: std::ops::Range<usize> = 10..15;
 
-/// `RichText` with one link between plain runs: "plain ", "link" (to
+/// A text with one link between plain runs: "plain ", "link" (to
 /// `app://terms`), then " help", whose span asks for the help cursor.
-fn linked_paragraph(opened: &Rc<RefCell<Vec<String>>>) -> flui_widgets::Text {
+fn linked_paragraph(opened: &Rc<RefCell<Vec<String>>>) -> flui_widgets::LinkedText {
     use flui_painting::typography::TextSpan;
     use flui_platform::CursorIcon;
 
@@ -833,7 +833,7 @@ fn glyph_boxes(
     use flui_objects::RenderParagraph;
 
     let boxes = laid.pipeline_owner().with(|owner| {
-        // The one concrete render object `RichText` mounts, reached through
+        // The one concrete render object a text mounts, reached through
         // the storage layer's erasure.
         let render = owner
             .render_tree()
@@ -1530,9 +1530,9 @@ pub(crate) fn a_link_the_layout_cut_takes_no_focus() {
     t.finish();
 }
 
-/// `RichText` whose links are `names`, each linking `app://<name>`, between
+/// A text whose links are `names`, each linking `app://<name>`, between
 /// single spaces.
-fn named_links(opened: &Rc<RefCell<Vec<String>>>, names: &[&str]) -> flui_widgets::Text {
+fn named_links(opened: &Rc<RefCell<Vec<String>>>, names: &[&str]) -> flui_widgets::LinkedText {
     use flui_painting::typography::TextSpan;
 
     let mut spans = Vec::new();

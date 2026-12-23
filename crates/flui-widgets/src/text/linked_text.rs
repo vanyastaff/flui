@@ -1,4 +1,4 @@
-//! A paragraph whose links a handler activates.
+//! [`LinkedText`]: a text whose links a handler activates.
 //!
 //! Each link gets a tap recognizer of its own, built against the enclosing
 //! arena scope, so two contacts on two links recognize independently and a
@@ -26,7 +26,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_foundation::geometry::Rect;
-use flui_foundation::{Subscription, ValueKey};
+use flui_foundation::{CreationSite, Subscription, ValueKey};
 use flui_interaction::events::PointerEvent;
 use flui_interaction::focus::{FocusCause, FocusNode};
 use flui_interaction::{
@@ -41,7 +41,7 @@ use flui_objects::{
     RenderParagraph, SemanticsActionRoute, ShownLinksListener, StackFit, SubtreeAnchor,
     TextLinkFocus, TextLinkKey, TextLinkRoute,
 };
-use flui_painting::typography::{InlineSpan, TextLink};
+use flui_painting::typography::TextLink;
 use flui_platform::input::keyboard::NamedKey;
 use flui_rendering::pipeline::PipelineCell;
 use flui_semantics::{ActionCall, SemanticsAction, SemanticsActionHandler};
@@ -53,8 +53,7 @@ use flui_view::{
     WriterSource,
 };
 
-use super::rich_text::RichText;
-use crate::anchored_box::AnchoredBox;
+use super::text::{ReachedLinks, Text};
 use crate::{
     Action, ActionOutcome, Actions, ActivateIntent, ActivateLinkIntent, ActivationPressIntent,
     DefaultFocusRingStyle, Focus, Positioned, Shortcuts, SingleActivator, SizedBox, Stack,
@@ -104,48 +103,73 @@ struct LinkIdentity {
     occurrence: usize,
 }
 
-/// The identities of `text`'s links, in [`InlineSpan::links`] order.
-fn identities_of(text: &InlineSpan) -> Vec<LinkIdentity> {
-    let links = text.links();
-    links
-        .iter()
-        .enumerate()
-        .map(|(position, &link)| LinkIdentity {
-            link: link.clone(),
-            occurrence: links[..position]
-                .iter()
-                .filter(|&&seen| seen == link)
-                .count(),
-        })
-        .collect()
-}
-
-/// [`RichText`] mounted under a state that owns its links' tap
-/// recognizers and focus nodes.
+/// A [`Text`] whose links open: what [`Text::on_link`] makes.
+///
+/// It displays the text it was made of and adds what its links need: a tap
+/// recognizer and a focus stop each, and Enter and Select bound to open the
+/// focused one. A text without links stays a [`Text`] and pays for none of
+/// it.
 #[derive(Clone)]
-pub(super) struct LinkedParagraph {
-    paragraph: RichText,
+pub struct LinkedText {
+    text: Text,
     on_link: RefCallback<TextLink>,
 }
 
-impl LinkedParagraph {
-    pub(super) fn new(paragraph: RichText, on_link: RefCallback<TextLink>) -> Self {
-        Self { paragraph, on_link }
+impl LinkedText {
+    pub(super) fn new(text: Text, on_link: RefCallback<TextLink>) -> Self {
+        Self { text, on_link }
     }
 
+    /// The identities of its links, in text order.
     fn identities(&self) -> Vec<LinkIdentity> {
-        identities_of(&self.paragraph.text)
+        let mut identities: Vec<LinkIdentity> = Vec::new();
+        for link in self.text.links() {
+            let occurrence = identities
+                .iter()
+                .filter(|earlier| earlier.link == link)
+                .count();
+            identities.push(LinkIdentity { link, occurrence });
+        }
+        identities
     }
 }
 
-impl View for LinkedParagraph {
-    fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
+impl std::fmt::Debug for LinkedText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkedText")
+            .field("text", &self.text)
+            .finish_non_exhaustive()
+    }
+}
+
+impl View for LinkedText {
+    fn create_element(self: Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
     }
+
+    fn creation_site(&self) -> CreationSite {
+        self.text.site()
+    }
+
+    fn should_skip_rebuild(&self, previous: &Self) -> bool {
+        self == previous
+    }
+
+    fn uncompared(&self) -> Option<&'static str> {
+        None
+    }
 }
 
-impl StatefulView for LinkedParagraph {
-    type State = LinkedParagraphState;
+/// Two are equal when their texts are and they answer a link with the same handler: one allocation,
+/// since a handler runs on a tap and never in a build.
+impl PartialEq for LinkedText {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text && Rc::ptr_eq(&self.on_link, &other.on_link)
+    }
+}
+
+impl StatefulView for LinkedText {
+    type State = LinkedTextState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let live = Rc::new(LiveLinks {
@@ -161,7 +185,7 @@ impl StatefulView for LinkedParagraph {
             shown: shown_links_listener(&live, rebuild.clone()),
             rebuild,
         };
-        LinkedParagraphState {
+        LinkedTextState {
             live,
             mount,
             anchor: SubtreeAnchor::new(),
@@ -199,13 +223,13 @@ struct LinkSlot {
     _subscription: Subscription,
 }
 
-/// The links' recognizers and focus nodes, one slot per link in
-/// [`InlineSpan::links`] order.
-pub(super) struct LinkedParagraphState {
+/// The links' recognizers and focus nodes, one slot per link in text order.
+#[doc(hidden)]
+pub struct LinkedTextState {
     live: Rc<LiveLinks>,
     mount: Mount,
-    /// Publishes the paragraph's render id, so a link's rect provider can
-    /// measure its glyphs.
+    /// Where the paragraph publishes its render id, so a link's rect
+    /// provider can measure its glyphs.
     anchor: SubtreeAnchor,
     /// The links of the view the element mounts with, which `init_state`
     /// (given no view) makes slots for.
@@ -214,6 +238,14 @@ pub(super) struct LinkedParagraphState {
     /// The key the next new link gets; a link keeps its key while it keeps
     /// its identity.
     next_key: u64,
+}
+
+impl std::fmt::Debug for LinkedTextState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkedTextState")
+            .field("links", &self.slots.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// `link`'s tap recognizer, in `mount`'s arena.
@@ -225,7 +257,7 @@ fn tap(live: &Rc<LiveLinks>, mount: &Mount, link: TextLink) -> Rc<TapGestureReco
         .build()
 }
 
-impl LinkedParagraphState {
+impl LinkedTextState {
     /// Give the state a slot per identity, in order: a link keeps the slot
     /// of the same identity, a new one gets a new slot and key, and the
     /// slots no link has any more are retired.
@@ -323,15 +355,14 @@ fn link_rect(
 ) -> RectProvider {
     Rc::new(move || {
         let pipeline = pipeline.as_ref()?;
-        let anchor_id = anchor.get()?;
+        let paragraph_id = anchor.get()?;
         pipeline
             .try_with_layout(|owner| {
                 let root = owner.root_id()?;
-                let tree = owner.render_tree();
-                let paragraph_id = *tree.children(anchor_id).first()?;
-                // The one concrete render object `RichText` mounts under the
-                // anchor, through the storage layer's erasure.
-                let paragraph = tree
+                // The render object of the `Text` the anchor was handed to,
+                // through the storage layer's erasure.
+                let paragraph = owner
+                    .render_tree()
                     .get(paragraph_id)?
                     .as_box()?
                     .render_object()
@@ -363,7 +394,7 @@ fn cancel<'a>(slots: impl IntoIterator<Item = &'a LinkSlot>) {
     );
 }
 
-impl ViewState<LinkedParagraph> for LinkedParagraphState {
+impl ViewState<LinkedText> for LinkedTextState {
     fn init_state(&mut self, _ctx: &dyn LifecycleContext) {
         let mounting = std::mem::take(&mut self.mounting);
         self.reconcile(mounting);
@@ -391,7 +422,7 @@ impl ViewState<LinkedParagraph> for LinkedParagraphState {
         cancel_all(outgoing.iter().map(|tap| &**tap as &dyn GestureRecognizer));
     }
 
-    fn did_update_view(&mut self, _old_view: &LinkedParagraph, new_view: &LinkedParagraph) {
+    fn did_update_view(&mut self, _old_view: &LinkedText, new_view: &LinkedText) {
         *self.live.on_link.borrow_mut() = Rc::clone(&new_view.on_link);
         let identities = new_view.identities();
         let unchanged = identities.len() == self.slots.len()
@@ -404,8 +435,8 @@ impl ViewState<LinkedParagraph> for LinkedParagraphState {
         }
     }
 
-    fn build(&self, view: &LinkedParagraph, ctx: &dyn BuildContext) -> impl IntoView {
-        let links = Some(LinkRouting {
+    fn build(&self, view: &LinkedText, ctx: &dyn BuildContext) -> impl IntoView {
+        let routing = LinkRouting {
             live: Rc::clone(&self.live),
             writer: self.mount.writer.clone(),
             shown: self.mount.shown.clone(),
@@ -420,20 +451,17 @@ impl ViewState<LinkedParagraph> for LinkedParagraphState {
                     route: Rc::clone(&slot.route),
                 })
                 .collect(),
+        };
+        let text = view.text.reached(ReachedLinks {
+            routing,
+            focus: self.link_focus(ctx),
+            anchor: self.anchor.clone(),
         });
-        let paragraph = AnchoredBox::new(
-            self.anchor.clone(),
-            RichText {
-                links,
-                link_focus: self.link_focus(ctx),
-                ..view.paragraph.clone()
-            },
-        );
-        // The paragraph, and beside it one zero-size focus stop per link,
-        // keyed by the link: a stop stays with its link, and the paragraph
-        // with its element, when links before them come and go.
+        // The text, and beside it one zero-size focus stop per link, keyed
+        // by the link: a stop stays with its link, and the text with its
+        // element, when links before them come and go.
         let mut children = Vec::with_capacity(self.slots.len() + 1);
-        children.push(paragraph.boxed());
+        children.push(text.boxed());
         children.extend(self.slots.iter().enumerate().map(|(position, slot)| {
             LinkFocusStop {
                 key: ValueKey::new(slot.key.0),

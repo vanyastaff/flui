@@ -322,7 +322,11 @@ impl RenderViewState<HoldsWithState> for Holding {
         RenderUpdateImpact::NONE
     }
 
-    fn child(&self, _view: &HoldsWithState, _ctx: &dyn BuildContext) -> impl IntoView {
+    fn child(
+        &self,
+        _view: &HoldsWithState,
+        _ctx: &dyn BuildContext,
+    ) -> impl Into<flui_view::Child> {
         Row::default()
     }
 }

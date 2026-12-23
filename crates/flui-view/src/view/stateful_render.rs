@@ -2,8 +2,8 @@
 
 use flui_rendering::RenderUpdateImpact;
 
-use super::into_view::IntoView;
 use super::render::RenderObjectContext;
+use crate::Child;
 use crate::context::{BuildContext, LifecycleContext};
 
 /// A view whose element owns one render object and a state that outlives
@@ -126,8 +126,12 @@ pub trait RenderViewState<V: StatefulRenderView>: 'static {
         let _ = (view, ctx, values);
     }
 
-    /// Builds the render object's child.
-    fn child(&self, view: &V, ctx: &dyn BuildContext) -> impl IntoView;
+    /// Builds the render object's child: a view, an `Option` of one, or a
+    /// [`Child`]. A render object that takes no child leaves this out.
+    fn child(&self, view: &V, ctx: &dyn BuildContext) -> impl Into<Child> {
+        let _ = (view, ctx);
+        Child::empty()
+    }
 
     /// Called when the element leaves the tree and may return in the same
     /// frame.
@@ -147,9 +151,21 @@ pub trait RenderViewState<V: StatefulRenderView>: 'static {
 ///
 /// // A view with a `CreationSite` field reports it through `View::creation_site`:
 /// impl_stateful_render_view!(MyControl, site = site);
+///
+/// // And one with `PartialEq` skips the rebuild of an equal view (ADR-0412):
+/// impl_stateful_render_view!(MyControl, site = site, compared);
 /// ```
 #[macro_export]
 macro_rules! impl_stateful_render_view {
+    (@compared) => {
+        fn should_skip_rebuild(&self, previous: &Self) -> bool {
+            self == previous
+        }
+
+        fn uncompared(&self) -> Option<&'static str> {
+            None
+        }
+    };
     ($ty:ty) => {
         impl $crate::View for $ty {
             $crate::__adopt_element!($crate::element::StatefulRenderElement<Self>);
@@ -160,7 +176,7 @@ macro_rules! impl_stateful_render_view {
         }
         $crate::__adopter_entry!($ty, $crate::element::StatefulRenderElement<$ty>);
     };
-    ($ty:ty, site = $field:ident) => {
+    ($ty:ty, site = $field:ident $(, $compared:ident)?) => {
         impl $crate::View for $ty {
             $crate::__adopt_element!($crate::element::StatefulRenderElement<Self>);
 
@@ -171,6 +187,8 @@ macro_rules! impl_stateful_render_view {
             fn creation_site(&self) -> $crate::__private::CreationSite {
                 self.$field
             }
+
+            $($crate::impl_stateful_render_view!(@$compared);)?
         }
         $crate::__adopter_entry!($ty, $crate::element::StatefulRenderElement<$ty>);
     };

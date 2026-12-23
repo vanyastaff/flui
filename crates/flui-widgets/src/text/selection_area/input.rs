@@ -33,8 +33,7 @@ use flui_view::prelude::*;
 
 use super::handles::{play_step, run_direction_at};
 use super::{
-    HandleSide, SelectableEntry, SelectionChangeCause, SelectionInput, SelectionModel,
-    paragraph_beneath,
+    HandleSide, SelectableEntry, SelectionChangeCause, SelectionInput, SelectionModel, paragraph_of,
 };
 use crate::interaction::actions::ErasedAction;
 use crate::interaction::recognizer_attachment::RecognizerAttachment;
@@ -126,7 +125,7 @@ pub(super) struct PointerState {
 /// whole text, and the keys move only through what is shown.
 pub(super) struct Ordered {
     pub(super) entry: Rc<SelectableEntry>,
-    pub(super) text: String,
+    pub(super) text: Rc<str>,
     pub(super) shown: usize,
 }
 
@@ -137,7 +136,7 @@ impl SelectionModel {
         self.reading_order(&entries)
             .into_iter()
             .map(|(index, shown)| {
-                let text = entries[index].text.borrow().clone();
+                let text = Rc::clone(&entries[index].text.borrow());
                 Ordered {
                     entry: Rc::clone(&entries[index]),
                     shown: shown.unwrap_or(text.len()).min(text.len()),
@@ -157,7 +156,7 @@ impl SelectionModel {
         let pipeline = self.pipeline.borrow().clone()?;
         pipeline
             .try_with_layout(|owner| {
-                let (node, paragraph) = paragraph_beneath(owner, &entry.subtree)?;
+                let (node, paragraph) = paragraph_of(owner, &entry.subtree)?;
                 if !paragraph.painter().has_layout() {
                     return None;
                 }
@@ -204,9 +203,7 @@ impl SelectionModel {
         let (index, at) = self.end(&ordered, side)?;
         self.with_paragraph(&ordered[index].entry, |paragraph, to_root| {
             let painter = paragraph.painter();
-            let text = painter
-                .text()
-                .map_or_default(flui_painting::typography::InlineSpan::to_plain_text);
+            let text = paragraph.plain_text();
             let byte = text_boundaries::grapheme_floor(&text, at.byte());
             let position = if side == HandleSide::End {
                 TextPosition::upstream(byte)

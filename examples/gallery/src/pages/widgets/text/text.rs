@@ -7,7 +7,7 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
-shows!(Text);
+shows!(LinkedText, Text);
 
 /// A paragraph long enough to wrap in a cell.
 pub(super) const PARAGRAPH: &str =
@@ -67,16 +67,13 @@ impl ViewState<Linked> for Opened {
     fn build(&self, _view: &Linked, ctx: &dyn BuildContext) -> impl IntoView {
         let opened = self.0;
         let count = opened.get(ctx);
-        Column::new((
-            Text::rich(
-                TextSpan::new("the FLUI repository")
-                    .with_link("https://github.com/vanyastaff/flui")
-                    .with_style(TextStyle::new().with_decoration(TextDecoration::UNDERLINE)),
-            )
-            .on_link(move |ctx, _link| opened.update(ctx, |count| *count += 1)),
-            Text::new(format!("Opened {count} times")),
-        ))
-        .spacing(8.0)
+        let link: LinkedText = Text::rich(
+            TextSpan::new("the FLUI repository")
+                .with_link("https://github.com/vanyastaff/flui")
+                .with_style(TextStyle::new().with_decoration(TextDecoration::UNDERLINE)),
+        )
+        .on_link(move |ctx, _link| opened.update(ctx, |count| *count += 1));
+        Column::new((link, Text::new(format!("Opened {count} times")))).spacing(8.0)
     }
 }
 

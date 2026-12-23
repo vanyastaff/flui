@@ -219,7 +219,7 @@ impl RenderViewState<Gauge> for GaugeState {
         RenderUpdateImpact::NONE
     }
 
-    fn child(&self, _view: &Gauge, _ctx: &dyn BuildContext) -> impl IntoView {
+    fn child(&self, _view: &Gauge, _ctx: &dyn BuildContext) -> impl Into<flui_view::Child> {
         Leaf
     }
 }
@@ -1183,7 +1183,7 @@ impl RenderViewState<SitedGauge> for GaugeState {
         RenderUpdateImpact::NONE
     }
 
-    fn child(&self, _view: &SitedGauge, _ctx: &dyn BuildContext) -> impl IntoView {
+    fn child(&self, _view: &SitedGauge, _ctx: &dyn BuildContext) -> impl Into<flui_view::Child> {
         Leaf
     }
 }

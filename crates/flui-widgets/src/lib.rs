@@ -340,11 +340,11 @@ pub use swipe::{
 pub use text::{
     AnimatedDefaultTextStyle, CaretHandle, DefaultSelectionControls, DefaultSelectionStyle,
     DefaultTextStyle, DotHandles, EditableText, EditableTextState, FieldLines, HandleInfo,
-    HandleSide, LongPressSelection, MagnifierInfo, PlainMagnifier, PopupOrigin, RawTextField,
-    RawTextFieldState, RichText, SelectError, SelectedText, SelectionArea, SelectionChange,
-    SelectionChangeCause, SelectionContainer, SelectionController, SelectionHandles,
-    SelectionInput, SelectionMagnifier, SelectionMenu, SelectionMenuPolicy, SelectionPopup,
-    SelectionStyle, SubmitCallback, Text, TextEditingController, ToolbarItems,
+    HandleSide, LinkedText, LongPressSelection, MagnifierInfo, PlainMagnifier, PopupOrigin,
+    RawTextField, RawTextFieldState, RichText, SelectError, SelectedText, SelectionArea,
+    SelectionChange, SelectionChangeCause, SelectionContainer, SelectionController,
+    SelectionHandles, SelectionInput, SelectionMagnifier, SelectionMenu, SelectionMenuPolicy,
+    SelectionPopup, SelectionStyle, SubmitCallback, Text, TextEditingController, ToolbarItems,
     ToolbarItemsController, ToolbarItemsState, ToolbarPageStep, ToolbarPages, ToolbarPagesState,
     ToolbarPlacement, ToolbarPlacementWatch, ToolbarSide,
 };

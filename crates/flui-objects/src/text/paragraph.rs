@@ -23,10 +23,12 @@ mod links;
 
 pub use links::{ShownLinksListener, TextLinkFocus, TextLinkKey, TextLinkRoute};
 
-use flui_foundation::Leaf;
-use flui_foundation::TextDirection;
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_foundation::inspect::{FieldValue, Fields, Inspect, Payload, Seq, Untyped, Value};
+use flui_foundation::{Leaf, RenderId, TextDirection};
 use flui_interaction::events::CursorIcon;
 use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
@@ -47,10 +49,12 @@ use flui_rendering::{
         BoxLayoutContext, PaintContext,
     },
     parent_data::BoxParentData,
+    pipeline::LocalRenderInvalidationHandle,
     traits::{PaintTransform, RenderBox, TextBaseline},
 };
 use flui_semantics::{SemanticsAnchor, SemanticsConfiguration, SemanticsRegions, TextContent};
 
+use crate::SubtreeAnchor;
 use crate::text::runs::{LaidLines, text_runs};
 use links::SpanRuns;
 
@@ -86,10 +90,14 @@ pub struct RenderParagraph {
     start_handle: Option<LayerLink>,
     /// Where the selection's end is published for a handle, if anywhere.
     end_handle: Option<LayerLink>,
-    /// Lazily flattened plain text of `self.painter.text()`, invalidated in
-    /// `set_text` so selection, handle-leader, and semantics passes borrow
-    /// `&str` without re-allocating per frame or holding a `RefCell` borrow.
-    plain_text: std::cell::RefCell<Option<std::rc::Rc<str>>>,
+    /// Where the paragraph publishes its own id while it is mounted, for
+    /// whoever measures its glyphs.
+    anchor: Option<SubtreeAnchor>,
+    /// The paragraph's id while it is mounted.
+    mounted: Option<RenderId>,
+    /// What [`plain_text`](Self::plain_text) answers, once asked since the
+    /// text last changed.
+    plain_text: RefCell<Option<Rc<str>>>,
 }
 
 impl RenderParagraph {
@@ -111,22 +119,32 @@ impl RenderParagraph {
             selection_color: Color::TRANSPARENT,
             start_handle: None,
             end_handle: None,
-            plain_text: std::cell::RefCell::new(None),
+            anchor: None,
+            mounted: None,
+            plain_text: RefCell::new(None),
         }
     }
 
-    fn with_plain_text<R>(&self, f: impl FnOnce(&str) -> R) -> R {
-        let text = {
-            let mut cached = self.plain_text.borrow_mut();
-            std::rc::Rc::clone(cached.get_or_insert_with(|| {
-                std::rc::Rc::<str>::from(
-                    self.painter
-                        .text()
-                        .map_or_default(InlineSpan::to_plain_text),
-                )
-            }))
-        };
-        f(&text)
+    /// Publishes this paragraph's identity into `anchor` while it is mounted,
+    /// so its owner can measure its glyphs; `None` publishes nowhere. The
+    /// previous anchor stops naming this paragraph.
+    pub fn set_anchor(&mut self, anchor: Option<SubtreeAnchor>) {
+        SubtreeAnchor::rebind(&mut self.anchor, anchor, self.mounted);
+    }
+
+    /// The text of its spans in order, which every byte offset into this
+    /// paragraph counts in. Built at the first read after the text changed
+    /// and shared from then on.
+    #[must_use]
+    pub fn plain_text(&self) -> Rc<str> {
+        let mut cached = self.plain_text.borrow_mut();
+        Rc::clone(cached.get_or_insert_with(|| {
+            Rc::from(
+                self.painter
+                    .text()
+                    .map_or_default(InlineSpan::to_plain_text),
+            )
+        }))
     }
 
     /// Routes the text's links (builder form): one route per link, in
@@ -266,16 +284,15 @@ impl RenderParagraph {
         };
         // The ends sit where the highlight ends: on the grapheme boundaries
         // of the current text.
-        let ends = self.with_plain_text(|text| {
-            let floor = |byte: usize| text_boundaries::grapheme_floor(text, byte);
-            [
-                (
-                    self.start_handle,
-                    TextPosition::downstream(floor(range.start)),
-                ),
-                (self.end_handle, TextPosition::upstream(floor(range.end))),
-            ]
-        });
+        let text = self.plain_text();
+        let floor = |byte: usize| text_boundaries::grapheme_floor(&text, byte);
+        let ends = [
+            (
+                self.start_handle,
+                TextPosition::downstream(floor(range.start)),
+            ),
+            (self.end_handle, TextPosition::upstream(floor(range.end))),
+        ];
         let lines = self.painter.line_metrics();
         for (link, position) in ends {
             let Some(link) = link else {
@@ -304,12 +321,9 @@ impl RenderParagraph {
         if self.painter.text().is_none() {
             return;
         }
-        let (start, end) = self.with_plain_text(|text| {
-            (
-                text_boundaries::grapheme_floor(text, range.start),
-                text_boundaries::grapheme_floor(text, range.end),
-            )
-        });
+        let text = self.plain_text();
+        let start = text_boundaries::grapheme_floor(&text, range.start);
+        let end = text_boundaries::grapheme_floor(&text, range.end);
         if start >= end {
             return;
         }
@@ -381,7 +395,7 @@ impl RenderParagraph {
         } else {
             Vec::new()
         };
-        self.with_plain_text(|plain| self.semantics_text_content(plain, &cuts))
+        self.semantics_text_content(&self.plain_text(), &cuts)
     }
 
     /// Whether the text is read through regions of its own instead of one
@@ -756,6 +770,20 @@ impl RenderBox for RenderParagraph {
     /// A paragraph that publishes its selection's ends pushes leader layers.
     fn always_needs_compositing(&self) -> bool {
         self.publishes_handles()
+    }
+
+    fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
+        self.mounted = Some(handle.id());
+        if let Some(anchor) = &self.anchor {
+            anchor.publish(handle.id());
+        }
+    }
+
+    fn detach(&mut self) {
+        if let (Some(anchor), Some(id)) = (&self.anchor, self.mounted.take()) {
+            anchor.clear(id);
+        }
+        self.mounted = None;
     }
 
     fn perform_layout(

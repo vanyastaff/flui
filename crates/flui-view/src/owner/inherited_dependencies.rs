@@ -11,9 +11,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use flui_foundation::ElementId;
 use smallvec::SmallVec;
 
-/// The usual element reads one inherited value; two inline slots avoid a heap
-/// allocation for the common theme-plus-media-query case as well.
-const INLINE_PROVIDERS: usize = 2;
+/// The usual element reads one inherited value. A text reads three, the style, the sizing and the
+/// direction around it, and a page is mostly text, so three stay inline.
+const INLINE_PROVIDERS: usize = 3;
 
 /// The providers one dependent reads.
 pub(crate) type ProviderIds = SmallVec<[ElementId; INLINE_PROVIDERS]>;

@@ -102,6 +102,20 @@ impl SubtreeAnchor {
             self.published.set(None);
         }
     }
+
+    /// Replaces the anchor a render object holds. While the object is
+    /// `mounted`, the one it held stops naming it and `next` starts to.
+    pub(crate) fn rebind(held: &mut Option<Self>, next: Option<Self>, mounted: Option<RenderId>) {
+        if let Some(id) = mounted {
+            if let Some(previous) = held {
+                previous.clear(id);
+            }
+            if let Some(next) = &next {
+                next.publish(id);
+            }
+        }
+        *held = next;
+    }
 }
 
 impl std::fmt::Debug for SubtreeAnchor {

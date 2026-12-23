@@ -1297,7 +1297,7 @@ pub(crate) fn the_runs_a_link_holds_lie_on_it_wherever_the_text_moved() {
 
 /// The text of `linked_area`, its links routed to a handler that does
 /// nothing.
-fn linked_text() -> flui_widgets::Text {
+fn linked_text() -> flui_widgets::LinkedText {
     use flui_painting::typography::TextSpan;
 
     flui_widgets::Text::rich(TextSpan::with_children(vec![

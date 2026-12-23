@@ -24,6 +24,7 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Offset, Point};
 use flui_interaction::events::{Code, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey};
 use flui_interaction::testing::input::KeyEventBuilder;
+use flui_objects::RenderParagraph;
 use flui_platform::EventTime;
 use flui_platform::input::pointer::{
     PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerMove,
@@ -33,7 +34,8 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_testing::replay::MouseScript;
 use flui_testing::scenario::gesture::{Gesture, Keys, Pointer};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
-use flui_view::{BoxedView, ViewExt};
+use flui_view::prelude::*;
+use flui_view::{BoxedView, GlobalKey, LifecycleContext, ViewExt};
 use flui_widgets::{Column, SelectionArea, SizedBox, Text, WidgetsApp};
 
 use crate::common::paragraphs::{Shown, paragraphs};
@@ -294,6 +296,126 @@ pub(crate) fn a_drag_without_semantics_reads_where_the_texts_are_laid_out() {
         Some("Beta\nAlpha")
     );
     t.finish();
+}
+
+/// A text under a global key, so it moves with the key.
+#[derive(Clone, StatefulView)]
+struct Moving {
+    #[view(key)]
+    key: GlobalKey<MovingState>,
+}
+
+struct MovingState;
+
+impl StatefulView for Moving {
+    type State = MovingState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> MovingState {
+        MovingState
+    }
+}
+
+impl ViewState<Moving> for MovingState {
+    fn build(&self, _view: &Moving, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new(SECOND)
+    }
+}
+
+/// A text belongs to the area above it as it moves: out of an area it drops
+/// the highlight and the area drops it, and in the next one it is selected
+/// there. The same paragraph shows it throughout.
+///
+/// Red-check: follow the area at the first build only (the text stays
+/// highlighted once it is out).
+pub(crate) fn a_text_that_moves_belongs_to_the_area_above_it() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Under {
+        Left,
+        Nothing,
+        Right,
+    }
+    let heard: [Heard; 2] = Default::default();
+    let key = GlobalKey::new();
+    let view = |under: Under| {
+        let moving = |place: Under| {
+            if under == place {
+                Moving { key: key.clone() }.boxed()
+            } else {
+                SizedBox::shrink().boxed()
+            }
+        };
+        let area = |place: Under, heard: &Heard| {
+            let recorded = Rc::clone(heard);
+            SelectionArea::new(Column::new((Text::new(FIRST).boxed(), moving(place))))
+                .on_selection_changed(move |_ctx, change| {
+                    let text = change
+                        .selected
+                        .as_ref()
+                        .map(|selected| selected.text.clone());
+                    recorded.borrow_mut().push(text);
+                })
+                .boxed()
+        };
+        WidgetsApp::new(Column::new((
+            area(Under::Left, &heard[0]),
+            moving(Under::Nothing),
+            area(Under::Right, &heard[1]),
+        )))
+    };
+    let mut t = Tester::mount_in(view(Under::Left), window());
+    let double_click = |t: &mut Tester| {
+        let at = moving_text(t).1.at(0.1);
+        let mut mouse = Pointer::mouse(at);
+        for _ in 0..2 {
+            mouse = mouse
+                .down()
+                .hold(Duration::from_millis(16))
+                .up()
+                .hold(Duration::from_millis(40));
+        }
+        t.perform(&Gesture::new().pointer(mouse).build());
+        t.pump_for(flui_interaction::gesture::DEFAULT_DOUBLE_TAP_TIMEOUT * 2);
+    };
+    let last = |heard: &Heard| heard.borrow().last().cloned().flatten();
+    let word = "Second".len();
+
+    double_click(&mut t);
+    let (paragraph, shown) = moving_text(&mut t);
+    assert_eq!(shown.selection, Some(0..word), "selected in the first area");
+    assert_eq!(last(&heard[0]).as_deref(), Some("Second"));
+
+    t.replace_root(view(Under::Nothing));
+    t.pump_for(Duration::from_millis(16));
+    double_click(&mut t);
+    let (alone, shown) = moving_text(&mut t);
+    assert_eq!(alone, paragraph, "the paragraph moved with its text");
+    assert_eq!(shown.selection, None, "no area selects a text out of it");
+    assert_eq!(last(&heard[0]), None, "the first area let it go");
+
+    t.replace_root(view(Under::Right));
+    t.pump_for(Duration::from_millis(16));
+    double_click(&mut t);
+    let (joined, shown) = moving_text(&mut t);
+    assert_eq!(joined, paragraph, "the paragraph moved with its text");
+    assert_eq!(
+        shown.selection,
+        Some(0..word),
+        "selected in the second area"
+    );
+    assert_eq!(last(&heard[0]), None);
+    assert_eq!(last(&heard[1]).as_deref(), Some("Second"));
+    t.finish();
+}
+
+/// The render object of the paragraph that shows [`SECOND`], and what it
+/// shows.
+fn moving_text(t: &mut Tester) -> (RenderId, Shown) {
+    let index = paragraphs(t)
+        .iter()
+        .position(|shown| shown.text == SECOND)
+        .expect("a paragraph shows the text");
+    let render = t.frame().render_all::<RenderParagraph>()[index].render;
+    (render, paragraphs(t).swap_remove(index))
 }
 
 /// A text that leaves while holding an end hands that end to the text it

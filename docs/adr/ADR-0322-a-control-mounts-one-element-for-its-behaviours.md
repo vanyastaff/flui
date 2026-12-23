@@ -26,6 +26,7 @@
   states before a callback or a listener runs);
   [ADR-0266](ADR-0266-one-owner-thread-ui-runtimes-isolate.md) (the node's state is owner-thread
   `Rc`/`Cell`)
+- **Revised:** 2026-12-23: §4 lets a state build no child, for a render object that takes none.
 
 ## Context and problem statement
 
@@ -243,7 +244,7 @@ pub trait RenderViewState<V: StatefulRenderView>: 'static {
     fn did_update_view(&mut self, old: &V, new: &V) {}
     fn update_render_object(&self, view: &V, ctx: &RenderObjectContext<'_>, object: &mut V::RenderObject) -> RenderUpdateImpact;
     fn provide(&self, view: &V, ctx: &dyn BuildContext, values: &mut Provided<'_>) {}   // §5
-    fn child(&self, view: &V, ctx: &dyn BuildContext) -> impl IntoView;
+    fn child(&self, view: &V, ctx: &dyn BuildContext) -> impl Into<Child> { Child::empty() }
     fn deactivate(&mut self) {}
     fn activate(&mut self) {}
     fn dispose(&mut self) {}
@@ -272,8 +273,8 @@ under what is published and next to an object that is already configured. A stat
 affects the render object schedules the element through its rebuild handle; the reconciler skips
 a child whose view is equal to the one it holds. A change that only repaints goes to the render
 object through a handle the state gave it in `update_render_object`, and schedules no element.
-The state builds one child: the node of §1 is a single-child box, and a second user that needs
-several brings the change with it.
+The state builds one child or none: the node of §1 is a single-child box, and a text owns a
+paragraph that has no child. A user that needs several brings the change with it.
 
 ### §5 An element publishes values to its subtree
 

@@ -128,7 +128,7 @@ never uses a name it shows. `Page::shows` is a `Shows`, which `shows!` alone bui
 cannot name what it shows without importing it. The catalog a page belongs to is said once, by
 the module its file is under.
 
-A view the guide tells an application not to build itself (`RichText`, which `Text` builds)
+A view the guide tells an application not to build itself (`RichText`, for which it writes `Text`)
 has its page like any other: the page is the one application that builds it, and its summary
 names the view an application writes in its place.
 

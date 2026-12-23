@@ -131,6 +131,26 @@ impl<'a> RenderObjectContext<'a> {
     /// the build before, so a provider this element stopped reading stops
     /// rebuilding it.
     pub fn depend_on<I: InheritedView, R>(&self, f: impl FnOnce(&I) -> R) -> Option<R> {
+        self.depend_on_set(crate::view::FieldSet::ALL, f)
+    }
+
+    /// [`depend_on`](Self::depend_on) at field granularity, as
+    /// [`BuildContextExt::depend_on_field`](crate::BuildContextExt::depend_on_field)
+    /// is: the element rebuilds only when a field in `mask` changes. An empty
+    /// mask depends on the whole provider.
+    pub fn depend_on_field<I: InheritedView, R>(
+        &self,
+        mask: crate::view::FieldMask<I::Data>,
+        f: impl FnOnce(&I) -> R,
+    ) -> Option<R> {
+        self.depend_on_set(mask.followed(), f)
+    }
+
+    fn depend_on_set<I: InheritedView, R>(
+        &self,
+        mask: crate::view::FieldSet,
+        f: impl FnOnce(&I) -> R,
+    ) -> Option<R> {
         let tree = self.tree?;
         let element_id = self.element_id?;
         let provider_id = tree.enclosing_provider(element_id, TypeId::of::<I>());
@@ -143,7 +163,7 @@ impl<'a> RenderObjectContext<'a> {
                 provider: provider_id,
                 dependent: element_id,
                 depth: self.depth,
-                mask: crate::view::FieldSet::ALL,
+                mask,
                 lifecycle: false,
             });
         }
