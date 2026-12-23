@@ -196,7 +196,7 @@ impl SharedState {
 
     /// The state of an executor on a raster thread, which a send wakes. The
     /// owner waits for the thread through `owner_wait` where its platform has
-    /// one (ADR-0305 §9), and on the turns' condition variable otherwise.
+    /// one (ADR-0305 §9), and on a condition variable otherwise.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn threaded(
         lifecycle: Sender<Lifecycle>,
@@ -210,6 +210,11 @@ impl SharedState {
                 ..Doorbell::default()
             }),
         )
+    }
+
+    /// Whether the executor runs on a thread of its own.
+    pub(super) const fn is_threaded(&self) -> bool {
+        self.doorbell.is_some()
     }
 
     fn with_placement(
@@ -255,6 +260,16 @@ impl SharedState {
         }
     }
 
+    /// Between two calls of a turn: shows that the thread is alive ([`pulse`]),
+    /// and answers whether it goes on. An executor that died during the call
+    /// before leaves the rest to its stop (ADR-0305 §9).
+    ///
+    /// [`pulse`]: super::pulse
+    pub(crate) fn work_goes_on(&self) -> bool {
+        super::pulse::beat();
+        self.health() != ExecutorHealth::Died
+    }
+
     pub(crate) fn depth(&self) -> usize {
         self.depth
     }
@@ -274,18 +289,18 @@ impl SharedState {
         }
     }
 
-    /// A raster thread finished a turn, or stopped: an owner waiting on a
-    /// slot's record or on the stop looks again. Answers whether a panic of
-    /// the platform's wait was newly held for the owner, which the thread
-    /// then wakes the owner for.
+    /// A raster thread made a step: it answered the lifecycle commands of a turn,
+    /// finished the turn, or stopped. An owner waiting on a slot's record or on the
+    /// stop looks again. Answers whether a panic of the platform's wait was newly
+    /// held for the owner, which the thread then wakes the owner for.
     #[cfg(not(target_arch = "wasm32"))]
     #[must_use = "a panic it held is owed a wake of the owner"]
     pub(crate) fn note_step(&self) -> bool {
         let Some(doorbell) = &self.doorbell else {
             return false;
         };
-        *doorbell.turns.lock() += 1;
-        doorbell.turned.notify_all();
+        *doorbell.steps.lock() += 1;
+        doorbell.stepped.notify_all();
         if let Some(wait) = &doorbell.owner_wait {
             let mut caught = FirstPanic::new();
             caught.contain(|| wait.notify());
@@ -300,31 +315,45 @@ impl SharedState {
         false
     }
 
-    /// How many turns the raster thread finished.
+    /// The pulse of the raster thread, if there is one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn pulse(&self) -> Option<&Arc<super::pulse::Pulse>> {
+        self.doorbell.as_ref().map(|doorbell| &doorbell.pulse)
+    }
+
+    /// How long the raster thread has got nothing done, for an owner that has
+    /// waited for it since `asked`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn still_since(&self, asked: web_time::Instant) -> std::time::Duration {
+        self.pulse()
+            .map_or_else(|| asked.elapsed(), |pulse| pulse.still_since(asked))
+    }
+
+    /// How many times the raster thread had its owner look again.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn steps(&self) -> u64 {
         self.doorbell
             .as_ref()
-            .map_or(0, |doorbell| *doorbell.turns.lock())
+            .map_or(0, |doorbell| *doorbell.steps.lock())
     }
 
-    /// Wait until a turn after the `seen`th finished, at most `timeout`, or
-    /// less: through the platform's wait, which serves what the owner thread
-    /// owes meanwhile and may return early, where it has one.
+    /// Wait for a step after the `seen`th, at most `timeout`, or less: through the
+    /// platform's wait, which serves what the owner thread owes meanwhile and may
+    /// return early, where it has one.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn wait_for_step(&self, seen: u64, timeout: std::time::Duration) {
         let Some(doorbell) = &self.doorbell else {
             return;
         };
         if let Some(wait) = &doorbell.owner_wait {
-            if *doorbell.turns.lock() == seen {
+            if *doorbell.steps.lock() == seen {
                 wait.wait(timeout);
             }
             return;
         }
-        let mut turns = doorbell.turns.lock();
-        if *turns == seen {
-            let _timed_out = doorbell.turned.wait_for(&mut turns, timeout);
+        let mut steps = doorbell.steps.lock();
+        if *steps == seen {
+            let _timed_out = doorbell.stepped.wait_for(&mut steps, timeout);
         }
     }
 
@@ -492,7 +521,8 @@ impl SharedState {
 
 /// A raster thread's wake: a flag a send sets and the thread clears when it
 /// wakes, so a ring between the thread's turn and its wait is not lost; and
-/// the count of its turns, which an owner waiting on a slot's record watches.
+/// the count of its steps ([`SharedState::note_step`]), which an owner waiting on
+/// a slot's record watches.
 #[derive(Default)]
 pub(crate) struct Doorbell {
     rung: Mutex<bool>,
@@ -506,7 +536,7 @@ pub(crate) struct Doorbell {
             reason = "the web has no raster thread: its executor turns inline (ADR-0305 §10)"
         )
     )]
-    turns: Mutex<u64>,
+    steps: Mutex<u64>,
     #[cfg_attr(
         target_arch = "wasm32",
         expect(
@@ -514,9 +544,12 @@ pub(crate) struct Doorbell {
             reason = "the web has no raster thread: its executor turns inline (ADR-0305 §10)"
         )
     )]
-    turned: Condvar,
+    stepped: Condvar,
+    /// What the thread gets done inside a turn.
+    #[cfg(not(target_arch = "wasm32"))]
+    pulse: Arc<super::pulse::Pulse>,
     /// The platform's wait the owner waits on the thread through, notified
-    /// after each turn and the stop (ADR-0305 §9).
+    /// with each step.
     #[cfg_attr(
         target_arch = "wasm32",
         expect(

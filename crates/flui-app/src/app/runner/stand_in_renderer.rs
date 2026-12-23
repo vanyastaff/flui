@@ -4,11 +4,13 @@
 //! GPU context of a real run (ADR-0305).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use flui_engine::{
     Error as EngineError, FrameLatency, PendingSurface, Result as EngineResult,
     executor::{PresentOutcome, RasterBackend, SlotConfig, SlotId, SlotTarget},
 };
+use flui_foundation::FrameStamp;
 use flui_foundation::geometry::DeviceSize;
 use flui_foundation::memory::MemoryPressureLevel;
 use flui_foundation::sync::CrossThreadMutex;
@@ -369,7 +371,7 @@ impl RasterBackend for StandInBackend {
     fn render(
         &mut self,
         slot: SlotId,
-        _frame: flui_foundation::FrameStamp,
+        _frame: FrameStamp,
         _scene: &Scene,
         _damage: DamageRegion,
         _at: flui_layer::TrackTime,
@@ -488,7 +490,13 @@ impl RasterBackend for StandInBackend {
     }
 
     /// The headless window waits on no frame: nothing to tell.
-    fn frame_not_presented(&mut self, _slot: SlotId) {}
+    fn frame_not_presented(&mut self, _slot: SlotId, _frame: FrameStamp) {}
+
+    fn tick_has_room(&mut self, _slot: SlotId, _interval: Duration) -> bool {
+        true
+    }
+
+    fn tick_not_presented(&mut self, _slot: SlotId) {}
 
     fn take_gpu_time(&mut self, _slot: SlotId) -> Option<flui_foundation::GpuFrameTime> {
         None

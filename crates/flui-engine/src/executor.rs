@@ -32,11 +32,18 @@ mod device_health;
 mod draw;
 mod idle;
 mod inbox;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod pulse;
 mod sender;
 mod shared;
 mod slot;
 mod snapshot;
 mod surface;
+/// The web's executor turns inline, so nobody waits for its thread.
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod pulse {
+    pub(crate) fn beat() {}
+}
 #[cfg(not(target_arch = "wasm32"))]
 mod thread;
 mod tracks;
@@ -59,9 +66,9 @@ pub use crate::frame::protocol::RasterCounters;
 pub use backend::RasterBackend;
 pub(crate) use command::GpuFrameTime;
 pub use command::{
-    DETACH_DEADLINE, ExecutorFailure, ExecutorHealth, FontReset, FrameOutcome, FrameStatus,
-    LIFECYCLE_CAPACITY, LateFrameFault, PresentOutcome, RasterCommand, RasterSendError,
-    SendOutcome, SlotChange, SlotConfig, SlotTarget, SlotVisibility,
+    ExecutorFailure, ExecutorHealth, FontReset, FrameOutcome, FrameStatus, LIFECYCLE_CAPACITY,
+    LateFrameFault, PresentOutcome, RasterCommand, RasterSendError, SendOutcome, SlotChange,
+    SlotConfig, SlotTarget, SlotVisibility, WEDGED_AFTER,
 };
 pub use device_health::DeviceHealth;
 pub use inbox::{SlotFailure, SlotPhase, SlotStatus};
@@ -429,9 +436,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         if let Some(level) = self.shared.take_trim() {
             first.contain(|| self.backend.reclaim(level));
         }
-        // A call the executor died during ends the turn's work at the next
-        // step: the stop drains what is left (ADR-0305 §9).
-        while self.shared.health() != ExecutorHealth::Died
+        while self.shared.work_goes_on()
             && let Some(message) = self
                 .lifecycle
                 .as_ref()
@@ -504,18 +509,20 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 }
             };
         }
+        // An owner that waits for the answer to one of them has it, and stands
+        // still for none of the frames below.
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut told = outcome.commands > 0 && self.shared.note_step();
+        #[cfg(target_arch = "wasm32")]
+        let mut told = false;
         // Poll pending snapshots before `recover_device`: a lost device must
         // answer `DeviceLost` for every in-flight map before an immediate
         // rebuild replaces the device (ADR-0472 §3).
-        if self.shared.health() != ExecutorHealth::Died && self.backend.has_pending_snapshots() {
+        if self.shared.work_goes_on() && self.backend.has_pending_snapshots() {
             outcome.snapshots += self.poll_snapshots(&mut first);
         }
-        let recovered =
-            self.shared.health() != ExecutorHealth::Died && self.recover_device(&mut first);
+        let recovered = self.shared.work_goes_on() && self.recover_device(&mut first);
         let mut device_moved = adopted || recovered;
-        // Whether a tick or a late error-scope answer left its slot's record
-        // something for the owner to read.
-        let mut told = false;
         // Whether a slot drew a frame or a tick this turn.
         let mut drew = false;
         // Cleared before polling the slots' scope events so an answer arriving
@@ -528,7 +535,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             // more once that render returns: the owner gave its windows up, and
             // the stop that follows settles or drops what the inboxes hold
             // (ADR-0305 §9).
-            if self.shared.health() == ExecutorHealth::Died {
+            if !self.shared.work_goes_on() {
                 break;
             }
             told |= self.service_scope_events(index, &mut first);
@@ -540,15 +547,15 @@ impl<B: RasterBackend> RasterExecutor<B> {
             drew |= serviced.rendered || ticked.rendered;
         }
         first.contain(|| self.backend.end_turn());
-        if self.shared.health() != ExecutorHealth::Died {
+        if self.shared.work_goes_on() {
             self.follow_idle(drew, &mut first);
         }
         // A loss this turn's own frames met is published now, so the owner
         // knows a rebuild is due without waiting for another turn to see it.
-        if self.shared.health() != ExecutorHealth::Died {
+        if self.shared.work_goes_on() {
             device_moved |= self.note_loss(&mut first);
         }
-        if self.shared.health() != ExecutorHealth::Died && self.backend.has_pending_snapshots() {
+        if self.shared.work_goes_on() && self.backend.has_pending_snapshots() {
             outcome.snapshots += self.poll_snapshots(&mut first);
         }
         if outcome.settled > 0 || outcome.snapshots > 0 || device_moved || told {
@@ -669,6 +676,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         for entry in &mut self.slots {
             if let Some(slot) = entry.take() {
                 first.contain(|| self.backend.detach(slot.id));
+                pulse::beat();
                 settled += close(&slot.inbox, &mut first);
             }
         }
@@ -1110,6 +1118,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         {
             self.slots[index] = None;
             first.contain(|| self.backend.detach(slot));
+            pulse::beat();
         }
         // The pending frame leaves with its presentation, unsettled.
         let frame = {
@@ -1245,7 +1254,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // Once the executor died (a call below wedged past the owner's
         // deadline, then returned) no further backend call of this service
         // runs: the owner gave its windows up (ADR-0305 §9).
-        let died = || shared.health() == ExecutorHealth::Died;
+        let died = || !shared.work_goes_on();
         let (
             size,
             generation,
@@ -1554,7 +1563,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         };
         let mut caught = FirstPanic::new();
         let told = if unshown {
-            caught.contain(|| backend.frame_not_presented(slot.id))
+            caught.contain(|| backend.frame_not_presented(slot.id, frame.stamp))
         } else {
             Some(())
         };
@@ -1615,7 +1624,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                     frame,
                     cadence,
                     settles,
-                    shown: sampling.at,
+                    passed: sampling.at,
                 });
                 retire(None, extra, first);
             }
@@ -1651,7 +1660,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         };
         let mut told = false;
         for _ in 0..SCOPE_EVENTS_PER_TURN {
-            if shared.health() == ExecutorHealth::Died {
+            if !shared.work_goes_on() {
                 break;
             }
             let mut caught = FirstPanic::new();

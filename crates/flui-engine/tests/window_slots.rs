@@ -206,7 +206,7 @@ fn a_frame_stamped_before_a_restore_is_refused_on_its_generation() {
         calls[restore + 1..],
         [
             // The frame stamped before the restore settles stale, unshown.
-            SlotCall::NotPresented(slot),
+            SlotCall::NotPresented(slot, FrameEpoch::ZERO.next()),
             SlotCall::Render(
                 slot,
                 DamageRegion::Full(FullReason::Resync(flui_layer::ResyncReason::RasterReset))
@@ -581,8 +581,20 @@ impl flui_engine::executor::RasterBackend for ReentersOwner {
         self.inner.can_request_devices()
     }
 
-    fn frame_not_presented(&mut self, slot: flui_engine::executor::SlotId) {
-        self.inner.frame_not_presented(slot);
+    fn frame_not_presented(&mut self, slot: flui_engine::executor::SlotId, frame: FrameStamp) {
+        self.inner.frame_not_presented(slot, frame);
+    }
+
+    fn tick_has_room(
+        &mut self,
+        slot: flui_engine::executor::SlotId,
+        interval: std::time::Duration,
+    ) -> bool {
+        self.inner.tick_has_room(slot, interval)
+    }
+
+    fn tick_not_presented(&mut self, slot: flui_engine::executor::SlotId) {
+        self.inner.tick_not_presented(slot);
     }
 
     fn take_gpu_time(

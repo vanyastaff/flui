@@ -20,6 +20,8 @@ use flui_foundation::{
     sync::{CrossThreadCondvar, CrossThreadMutex},
 };
 
+use crate::executor::pulse::beating_as_this_thread;
+
 /// How many threads a warm-up builds on.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug)]
@@ -261,7 +263,10 @@ impl<'scope, 'env> BuildPool<'scope, 'env> {
             let stop = self.builders.stop;
             let helper = Builder::new()
                 .name("flui-pipeline-build".to_owned())
-                .spawn_scoped(self.scope, move || shared.help(stop));
+                .spawn_scoped(
+                    self.scope,
+                    beating_as_this_thread(move || shared.help(stop)),
+                );
             if helper.is_err() {
                 // The OS refused the thread: the others build what it would have, the asking
                 // thread where there are none.
@@ -429,9 +434,27 @@ mod tests {
     use flui_foundation::sync::CrossThreadMutex;
 
     use super::{BuildPool, Builders, Pending, WarmupThreads};
+    use crate::executor::pulse::{Pulse, beat};
 
     /// Longer than any thread here takes to start, on a machine however busy.
     const PATIENCE: Duration = Duration::from_secs(20);
+
+    /// Whoever waits for the thread that hands builds out sees it alive while a helper builds
+    /// (ADR-0305 §9).
+    ///
+    /// Red-check: start the helper without the pulse of the thread that asks.
+    #[test]
+    fn a_helpers_build_is_a_beat_of_the_asking_thread() {
+        let own = std::sync::Arc::new(Pulse::default());
+        own.is_of_this_thread();
+        let asked = web_time::Instant::now();
+        let stop = AtomicBool::new(false);
+        let built = BuildPool::scope(Builders::for_a_dispatcher(2, &stop), |pool| {
+            pool.start(beat).wait()
+        });
+        assert_eq!(built, Some(()));
+        assert!(own.beat_since(asked));
+    }
 
     /// A first set leaves one core to the application, a list takes a quarter, each up to its
     /// bound, and OpenGL has one thread for either.

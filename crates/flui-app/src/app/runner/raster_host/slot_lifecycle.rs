@@ -251,21 +251,18 @@ impl RasterHost {
         let _turned = caught.contain(|| placed.turn_executor());
         // A raster thread attaches on its own turn: the owner waits for its
         // answer, so a window the thread refuses is refused here as it is
-        // inline. A thread that dies or does not answer within the deadline
+        // inline. A thread that dies or gets nothing done meanwhile
         // (wedged, ADR-0305 §9) leaves the executor dead. The window is not
         // refused: its surface may still be in the thread's hands or in its
         // lifecycle queue, which lives as long as the host, and the native
         // window must outlive it. The answer decides, not a second read of
-        // the record, which a thread that answers just after the deadline
+        // the record, which a thread that answers just after the wait gave up
         // changes.
         #[cfg(not(target_arch = "wasm32"))]
         let unanswered = match &placed.executor {
             Executor::Threaded(handle) => {
-                match handle.await_attach(
-                    &placed.sender,
-                    slot,
-                    flui_engine::executor::DETACH_DEADLINE,
-                ) {
+                match handle.await_attach(&placed.sender, slot, flui_engine::executor::WEDGED_AFTER)
+                {
                     Ok(()) => false,
                     Err(failure) => {
                         let _logged = caught.contain(|| {

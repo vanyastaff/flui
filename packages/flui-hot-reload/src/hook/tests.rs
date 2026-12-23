@@ -104,6 +104,7 @@ fn dropping_a_watcher_joins_its_thread() {
 fn scene_frame_without_a_loaded_plugin_draws_nothing() {
     let path = scratch_artifact("no-scene").with_file_name(ScenePluginHook::LIBRARY_NAME);
     let mut hook = ScenePluginHook::new(&path);
+    assert!(hook.draws_scenes(), "or no host asks it for a frame");
     let mut renders = 0;
     // SAFETY: no image is loaded, and this callback retains no scene data.
     #[expect(unsafe_code, reason = "`scene_frame` is an `unsafe fn`")]

@@ -47,6 +47,7 @@ use flui_foundation::panic::{FirstPanic, discard_payload};
 
 use crate::{
     device::{domain::DeviceDomain, pipeline_device::PipelineSource},
+    executor::pulse::{self, Pulse},
     pipelines::{
         WarmupScope,
         build_pool::{BuildPool, Builders, WarmupThreads},
@@ -143,6 +144,8 @@ const HAND_OVER_EVERY: u32 = 16;
 pub(crate) struct PipelineWarmup {
     orders: Option<mpsc::Sender<Message>>,
     built: mpsc::Receiver<Warmed>,
+    /// Beaten by the worker with each pipeline it builds.
+    pulse: Arc<Pulse>,
     worker: Option<std::thread::JoinHandle<()>>,
     /// Set once the owner lets the worker go: no thread of it starts a
     /// pipeline of a first set, or an entry of a deferred list, after that.
@@ -194,9 +197,12 @@ impl PipelineWarmup {
         let (hand_over, built) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
+        let pulse = Arc::new(Pulse::default());
+        let beaten = Arc::clone(&pulse);
         std::thread::Builder::new()
             .name("flui-pipeline-warmup".to_owned())
             .spawn(move || {
+                beaten.is_of_this_thread();
                 work(
                     &domain,
                     store.as_ref(),
@@ -212,6 +218,7 @@ impl PipelineWarmup {
                 orders: Some(orders),
                 built,
                 stop,
+                pulse,
                 worker: Some(worker),
                 owed: Vec::new(),
                 owes_library: false,
@@ -380,7 +387,7 @@ impl PipelineWarmup {
         if let Some(waited) = self.waited.pop_front() {
             return Some(self.note(waited));
         }
-        match self.built.recv() {
+        match pulse::standing_still_for(&self.pulse, || self.built.recv()) {
             Ok(warmed) => Some(self.note(warmed)),
             Err(mpsc::RecvError) => match self.ended() {
                 Some(payload) => std::panic::resume_unwind(payload),
@@ -450,7 +457,7 @@ impl Drop for PipelineWarmup {
         self.stop.store(true, Ordering::Relaxed);
         self.orders = None;
         if let Some(worker) = self.worker.take()
-            && let Err(payload) = worker.join()
+            && let Err(payload) = pulse::standing_still_for(&self.pulse, || worker.join())
         {
             discard_payload(payload);
         }
@@ -825,6 +832,8 @@ mod tests {
         mpsc,
     };
 
+    use web_time::{Duration, Instant};
+
     use flui_painting::paint::BlendMode;
 
     use super::{Message, Order, PipelineWarmup, Warmed, WarmupStart, WarmupThreads};
@@ -833,6 +842,7 @@ mod tests {
             domain::DeviceDomain,
             samples::{PassDepth, Samples},
         },
+        executor::pulse::Pulse,
         pipelines::{WarmupScope, registered::Programs},
         replay::{pipeline_deferred::DeferredPipeline, pipeline_set::PipelineSet},
     };
@@ -1454,6 +1464,55 @@ mod tests {
         assert!(
             matches!(warmup.wait(), Some(Warmed::Settled(1))),
             "no grown set crosses"
+        );
+    }
+
+    /// The raster thread whose frame waits for the worker's pipelines is as alive as
+    /// the worker, which shows it with each pipeline (ADR-0305 §9).
+    ///
+    /// Red-check: receive in `PipelineWarmup::wait` without standing still for the
+    /// worker, or leave the worker's thread without its pulse, and an owner that
+    /// waits for the raster thread sees neither.
+    #[test]
+    fn a_wait_for_the_worker_shows_its_pipelines_as_signs_of_life() {
+        let (mut warmup, _domain) = started_warmup();
+        let own = Arc::new(Pulse::default());
+        own.is_of_this_thread();
+        let (seen, worker) = (Arc::clone(&own), Arc::clone(&warmup.pulse));
+        let (told, lived) = mpsc::channel();
+        let asked = Instant::now();
+        warmup
+            .orders
+            .as_ref()
+            .expect("the worker takes orders")
+            .send(Message::Build(Order {
+                format: FORMAT,
+                scope: WarmupScope::EveryKey,
+                start: WarmupStart::Library,
+                programs: Programs::default(),
+                panics: false,
+                closes: None,
+                midway: Some(Box::new(move || {
+                    let mut waits = false;
+                    while !waits && asked.elapsed() < Duration::from_secs(10) {
+                        std::thread::yield_now();
+                        waits = seen.lives_by(&worker);
+                    }
+                    told.send(waits).expect("the test listens");
+                })),
+            }))
+            .expect("the worker takes orders");
+        loop {
+            assert!(warmup.wait().is_some(), "the worker runs");
+            if let Ok(lives) = lived.try_recv() {
+                assert!(lives, "the wait counts for this thread");
+                break;
+            }
+        }
+        assert!(!own.lives_by(&warmup.pulse), "and the wait is over");
+        assert!(
+            warmup.pulse.beat_since(asked),
+            "a pipeline is a beat of the worker"
         );
     }
 

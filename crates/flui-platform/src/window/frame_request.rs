@@ -30,6 +30,8 @@ use crate::{EventTime, RefreshPeriod};
 /// assert_eq!(FrameRequest::new(vsync).target_present, None);
 /// assert!(!FrameRequest::new(vsync).content_lost);
 /// assert!(FrameRequest::new(vsync).content_lost().content_lost);
+/// assert!(!FrameRequest::new(vsync).resize_step);
+/// assert!(FrameRequest::new(vsync).resize_step().resize_step);
 ///
 /// let address = PresentationAddress {
 ///     ui_runtime_id: UiRuntimeId::new(1),
@@ -71,6 +73,14 @@ pub struct FrameRequest {
     /// application reads it (`WindowHandle::present_grant`); `None` before the window presented
     /// a frame, and where the host's renderer holds no surface.
     pub present_grant: Option<PresentGrant>,
+    /// Whether the user's drag stands still until this call returns: a step of a Win32 live
+    /// resize, inside `WM_SIZE`. The window has its new size already, and the desktop shows what
+    /// the window presented last in it until the frame of that size is presented. So a handler
+    /// whose frames another thread draws answers once this one is presented, or the drag goes on
+    /// and the content falls further behind; it bounds that wait (ADR-0504). A host whose
+    /// compositor waits for the content itself (Wayland's configure, X11's
+    /// `_NET_WM_SYNC_REQUEST`) never sets it.
+    pub resize_step: bool,
 }
 
 impl FrameRequest {
@@ -83,6 +93,7 @@ impl FrameRequest {
             presented: None,
             content_lost: false,
             present_grant: None,
+            resize_step: false,
         }
     }
 
@@ -113,6 +124,13 @@ impl FrameRequest {
     #[must_use]
     pub const fn content_lost(mut self) -> Self {
         self.content_lost = true;
+        self
+    }
+
+    /// The same request, of a window whose drag stands still until the request returns.
+    #[must_use]
+    pub const fn resize_step(mut self) -> Self {
+        self.resize_step = true;
         self
     }
 }

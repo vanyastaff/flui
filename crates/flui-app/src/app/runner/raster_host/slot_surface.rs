@@ -419,8 +419,8 @@ impl RasterHost {
         // A panic of the render is the slot's, held for the window's report.
         let mut caught = FirstPanic::new();
         // A lent scene is drawn within this call, which only an inline
-        // executor can do; `RasterSlot::lends_scenes` keeps a window on a
-        // raster thread from asking.
+        // executor can do; `desktop_placement` puts an application whose hook
+        // draws scenes on one.
         let Some(executor) = placed.executor.inline_mut() else {
             tracing::warn!("raster host: a lent scene met a raster thread, which cannot draw it");
             return false;

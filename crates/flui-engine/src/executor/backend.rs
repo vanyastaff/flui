@@ -1,5 +1,7 @@
 //! The executor's GPU-free seam (ADR-0305 §11).
 
+use std::time::Duration;
+
 use flui_foundation::{
     DebugOverlays, FrameStamp, PresentGrant, SwapMode,
     geometry::{DeviceRect, DeviceSize},
@@ -252,13 +254,25 @@ pub trait RasterBackend {
     /// attempt instead of walking the backoff.
     fn can_request_devices(&self) -> bool;
 
-    /// A frame of `slot` the owner sent settles without a present (nothing to
+    /// `frame`, which the owner sent `slot`, settles without a present (nothing to
     /// draw, occluded, hidden, stale or refused): the backend tells a window
     /// slot's surface target
     /// ([`SurfaceTarget::frames_settled_notify`](flui_platform::SurfaceTarget::frames_settled_notify))
     /// before the settlement wakes the window. A tick of the slot's tracks is
     /// not such a frame: the owner's frame may still be on its way.
-    fn frame_not_presented(&mut self, slot: SlotId);
+    fn frame_not_presented(&mut self, slot: SlotId, frame: FrameStamp);
+
+    /// Whether a tick of `slot`'s tracks may be drawn now, one every `interval`: a
+    /// window slot's surface target answers
+    /// ([`SurfaceTarget::tick_has_room`](flui_platform::SurfaceTarget::tick_has_room)),
+    /// and any other slot has room. An executor on a thread of its own asks before
+    /// each tick but the one the tracks settle at (ADR-0439 §3).
+    fn tick_has_room(&mut self, slot: SlotId, interval: Duration) -> bool;
+
+    /// The tick of `slot`'s tracks that had room ends without a present, which the
+    /// backend tells a window slot's surface target
+    /// ([`SurfaceTarget::tick_settled_notify`](flui_platform::SurfaceTarget::tick_settled_notify)).
+    fn tick_not_presented(&mut self, slot: SlotId);
 
     /// The oldest GPU time of `slot`'s frames that was read back and not
     /// taken yet; `None` once none is left, or for a backend that times
@@ -503,8 +517,16 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
     fn can_request_devices(&self) -> bool {
         (**self).can_request_devices()
     }
-    fn frame_not_presented(&mut self, slot: SlotId) {
-        (**self).frame_not_presented(slot);
+    fn frame_not_presented(&mut self, slot: SlotId, frame: FrameStamp) {
+        (**self).frame_not_presented(slot, frame);
+    }
+
+    fn tick_has_room(&mut self, slot: SlotId, interval: Duration) -> bool {
+        (**self).tick_has_room(slot, interval)
+    }
+
+    fn tick_not_presented(&mut self, slot: SlotId) {
+        (**self).tick_not_presented(slot);
     }
 
     fn take_gpu_time(&mut self, slot: SlotId) -> Option<GpuFrameTime> {

@@ -248,7 +248,7 @@ the dispatch layer moves there too.
   later window mints a slot on it. Inline, a frame is sent and the executor
   turns at once, so its settlement is in hand before the pump returns; a frame
   that finds the host already turning is answered `Retry`. Threaded (the
-  Wayland host; every other host stays inline, `desktop_placement`,
+  Wayland and Win32 hosts; every other host stays inline, `desktop_placement`,
   ADR-0305 §10), a frame is answered `Queued` or `QueuedReplacing`, two may be
   in flight (one for a window whose compositor paces its surface, since only
   the present arms the frame callback that withholds its next frame,
@@ -256,7 +256,10 @@ the dispatch layer moves there too.
   window's wake hands its slot's settlements to `UiRuntime::settle_frame`
   before its frame gate (`RasterSlot::settle`): what they became paces the
   window and counts toward its first reveal, and a panic of the code they ran
-  is resumed at the end of that window's own wake. The host stamps each
+  is resumed at the end of that window's own wake. A step of a live resize on
+  Win32 (`FrameRequest::resize_step`) waits for the window's frames before its
+  turn and for its own after it, each for at most `RESIZE_STEP_BOUND`
+  (ADR-0504). The host stamps each
   frame with the generation the executor's record requires at that moment, and
   makes a window's surface again over its kept `SurfaceTarget` when the record
   asks for one. The context retires with the loop's owner platform
@@ -860,10 +863,11 @@ attachment lifetime, panic containment and platform limits.
 Every native runner (Windows, macOS, Linux, iOS and Android) asks
 `ScenePlugin::own_frame` (`app/hot_reload.rs`) at the start of each
 presentation's frame, after the owner-inbox drain and before the dirty gate
-(ADR-0391). It answers `None` with no hook installed, while the presentation's
-frames are off, on a window whose executor turns on a raster thread (the
-Wayland desktop host: a lent scene is drawn within the call) and when the hook
-drew nothing or panicked; the widget frame then runs. Its `Some(PluginFrame)`
+(ADR-0391). It answers `None` with no hook installed, with one that draws no
+scenes (`DevReloadHook::draws_scenes`), while the presentation's frames are off
+and when the hook drew nothing or panicked; the widget frame then runs. A lent
+scene is drawn within the call, so an application whose hook draws scenes is
+placed inline on every host (`desktop_placement`). Its `Some(PluginFrame)`
 is spent by `PluginFrame::finish` in place of the widget frame: the runtime's
 background pump consumes the frame request and serves commands, tasks and due
 input deadlines, then the window reports a panic of the lent render. The

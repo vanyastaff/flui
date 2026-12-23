@@ -2050,15 +2050,56 @@ fn a_threaded_frame_is_queued_and_settles_through_the_windows_drain() {
     );
 }
 
+/// A frame the raster thread refuses was told of as sent, and is over with its
+/// wake: the window's host hears that no frame is on its way.
+///
+/// Red-check: leave a refused frame among the pending, and its host counts a
+/// frame on its way for good.
+#[test]
+fn a_frame_the_raster_thread_refuses_is_over_with_its_wake() {
+    let window = Arc::new(FakeWindow::new(1));
+    let (shared, _slots, _wakes) = threaded_host_over(Arc::clone(&window) as _, address(), None);
+    let mut scene = TestScene::new(AT);
+    submit_threaded(&shared, &mut scene);
+    assert_eq!(settle_threaded(&shared, 1).len(), 1);
+    shared
+        .try_with(|host| {
+            let placed = host.placed.as_mut().expect("an executor");
+            let slot = placed.slots[&address()].slot;
+            placed
+                .sender
+                .send(flui_engine::executor::RasterCommand::Detach { slot })
+        })
+        .expect("the host is idle")
+        .expect("the slot is attached");
+
+    scene.republish_child(AT, 3);
+    let (_, verdict) = submit_threaded(&shared, &mut scene);
+    assert_eq!(verdict, SubmitVerdict::Failed);
+    assert_eq!(window.frames_sent().len(), 2, "each was told as sent");
+    let slot = RasterSlot {
+        host: shared,
+        address: address(),
+        size: SIZE,
+        device: DeviceHealth::Healthy,
+        renderer_dead: false,
+    };
+    slot.notify_if_settled();
+    assert_eq!(window.frames_settled().last(), Some(&None));
+}
+
 /// A frame waiting in the slot's inbox behind one the thread renders is
 /// taken over by the next: answered `QueuedReplacing` with the epoch it
-/// replaced, which never settles, while the other two do.
+/// replaced, which never settles, while the other two do. The window's host is
+/// told of each as it goes to the thread, and that the one replaced ended.
 ///
 /// Red-check: answer every accepted frame `Queued` and the third frame
-/// claims a place the replaced one still holds.
+/// claims a place the replaced one still holds; tell the host nothing of the
+/// replaced one and it counts a frame on its way for good.
 #[test]
 fn a_threaded_frame_replaces_the_one_waiting_behind_a_render() {
-    let (shared, slots, _wakes) = threaded_host();
+    let window = Arc::new(FakeWindow::new(1));
+    let (shared, slots, _wakes) = threaded_host_over(Arc::clone(&window) as _, address(), None);
     let held = slots.hold_next_render();
     let mut scene = TestScene::new(AT);
     let (first, verdict) = submit_threaded(&shared, &mut scene);
@@ -2073,6 +2114,14 @@ fn a_threaded_frame_replaces_the_one_waiting_behind_a_render() {
     scene.republish_child(AT, 4);
     let (third, verdict) = submit_threaded(&shared, &mut scene);
     assert_eq!(verdict, SubmitVerdict::QueuedReplacing(second));
+    let sent: Vec<_> = window
+        .frames_sent()
+        .iter()
+        .map(|sent| (sent.address, sent.epoch))
+        .collect();
+    assert_eq!(sent, [first, second, third].map(|epoch| (address(), epoch)));
+    let ended = window.frames_sent()[1];
+    assert_eq!(window.frames_settled(), [Some(ended)]);
     held.release();
     let epochs: Vec<_> = settle_threaded(&shared, 2)
         .into_iter()
@@ -2381,8 +2430,10 @@ fn a_frame_drawn_after_a_panicked_upload_does_not_move_the_base() {
     assert_eq!(shown, None, "the base is forgotten");
 }
 
-/// The desktop loop turns its executor on a raster thread on the Wayland host
-/// alone, and inline on the X11 and headless hosts (ADR-0305 §10).
+/// The desktop loop turns its executor on a raster thread on the Wayland and
+/// Win32 hosts, and inline on the X11, AppKit and headless hosts (ADR-0305 §10).
+/// It turns inline on every one of them for an application whose development hook
+/// draws scenes, which are lent for one call (ADR-0391 §2).
 #[test]
 fn the_host_places_the_desktop_executor() {
     use flui_native::CurrentHost;
@@ -2397,11 +2448,16 @@ fn the_host_places_the_desktop_executor() {
         (CurrentHost::X11, RasterPlacement::Inline),
     ]);
     #[cfg(windows)]
-    hosts.push((CurrentHost::Windows, RasterPlacement::Inline));
+    hosts.push((CurrentHost::Windows, RasterPlacement::Threaded));
     #[cfg(target_os = "macos")]
     hosts.push((CurrentHost::MacOs, RasterPlacement::Inline));
     for (host, placement) in hosts {
-        assert_eq!(super::desktop_placement(host), placement, "{host:?}");
+        assert_eq!(super::desktop_placement(host, false), placement, "{host:?}");
+        assert_eq!(
+            super::desktop_placement(host, true),
+            RasterPlacement::Inline,
+            "{host:?}, lent scenes"
+        );
     }
 }
 
@@ -4323,12 +4379,12 @@ fn stopped_threaded_executor_schedules_no_program_retry_or_owner_wake() {
 
 /// Two open windows resizing concurrently across frames, a third hidden window,
 /// a delayed UI thread with queued frames in flight, and closing windows while
-/// another continues rendering: every detach completes inside `DETACH_DEADLINE`
+/// another continues rendering: every detach completes inside `WEDGED_AFTER`
 /// with zero quarantine, zero hangs and zero panics (ADR-0305 §10).
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 #[test]
 fn two_resizing_windows_a_hidden_window_and_delayed_ui_detach_within_deadline() {
-    use flui_engine::executor::{DETACH_DEADLINE, SlotVisibility};
+    use flui_engine::executor::{SlotVisibility, WEDGED_AFTER};
 
     let addr_a = PresentationAddress {
         ui_runtime_id: UiRuntimeId::new(10),
@@ -4457,7 +4513,7 @@ fn two_resizing_windows_a_hidden_window_and_delayed_ui_detach_within_deadline() 
     assert!(settled_b >= 12, "window B settled every submitted frame");
 
     // Submit a frame on A and B, then close A immediately while B has work in
-    // flight: detach must finish well within DETACH_DEADLINE.
+    // flight: detach must finish well within WEDGED_AFTER.
     scene_a.republish_child(Offset::new(99.0, 99.0), 2);
     let epoch_a = scene_a.next_epoch();
     let pub_a = scene_a.publication();
@@ -4475,8 +4531,8 @@ fn two_resizing_windows_a_hidden_window_and_delayed_ui_detach_within_deadline() 
     shared.detach(addr_a);
     let detach_a_elapsed = detach_a_start.elapsed();
     assert!(
-        detach_a_elapsed < DETACH_DEADLINE,
-        "window A detach took {detach_a_elapsed:?}, past DETACH_DEADLINE ({DETACH_DEADLINE:?})"
+        detach_a_elapsed < WEDGED_AFTER,
+        "window A detach took {detach_a_elapsed:?}, past WEDGED_AFTER ({WEDGED_AFTER:?})"
     );
 
     // Window B continues resizing and rendering after A closed.
@@ -4509,21 +4565,21 @@ fn two_resizing_windows_a_hidden_window_and_delayed_ui_detach_within_deadline() 
         "window B settled frames after A closed (settled_b={settled_b})"
     );
 
-    // Close hidden window C and remaining window B inside DETACH_DEADLINE.
+    // Close hidden window C and remaining window B inside WEDGED_AFTER.
     let detach_c_start = std::time::Instant::now();
     shared.detach(addr_c);
     let detach_c_elapsed = detach_c_start.elapsed();
     assert!(
-        detach_c_elapsed < DETACH_DEADLINE,
-        "hidden window C detach took {detach_c_elapsed:?}, past DETACH_DEADLINE ({DETACH_DEADLINE:?})"
+        detach_c_elapsed < WEDGED_AFTER,
+        "hidden window C detach took {detach_c_elapsed:?}, past WEDGED_AFTER ({WEDGED_AFTER:?})"
     );
 
     let detach_b_start = std::time::Instant::now();
     shared.detach(addr_b);
     let detach_b_elapsed = detach_b_start.elapsed();
     assert!(
-        detach_b_elapsed < DETACH_DEADLINE,
-        "window B detach took {detach_b_elapsed:?}, past DETACH_DEADLINE ({DETACH_DEADLINE:?})"
+        detach_b_elapsed < WEDGED_AFTER,
+        "window B detach took {detach_b_elapsed:?}, past WEDGED_AFTER ({WEDGED_AFTER:?})"
     );
 
     assert_eq!(

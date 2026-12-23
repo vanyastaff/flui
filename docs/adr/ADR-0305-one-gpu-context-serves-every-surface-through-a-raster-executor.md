@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-11-03
+- **Revised:** 2026-12-23 (§5: a frame sent is told to its target; §9: a wait for the thread counts from the last thing it got done; §10 and Confirmation: Win32 draws on the raster thread)
 - **Supersedes:**
   - [ADR-0045](ADR-0045-raster-lane.md) decisions 1 to 7, as the table in More information maps
     each: what stands is restated here as accepted, and the rest is replaced (one value crossing
@@ -98,9 +99,10 @@ what does each failure cost?
 
 - One device, one pipeline per key and format, and one glyph atlas serve every window
   (ADR-0091 §3).
-- The owner thread never waits on raster work, except a bounded teardown wait (ADR-0045
-  decisions 1 and 7); with one owner thread for every runtime (ADR-0266), a GPU wait there costs
-  every window's input.
+- The owner thread waits on raster work in two places: where a surface comes or goes, for as long as
+  the thread gets on (§9; ADR-0045 decisions 1 and 7), and in a step of a live resize on Win32, for
+  at most a tenth of a second at a time (ADR-0504 §2). With one owner thread for every runtime
+  (ADR-0266), a GPU wait there costs every window's input.
 - A surface is made on the owner thread, and that is a type, not a comment.
 - No lock and no `Send` the compiler did not ask for (ADR-0136; AGENTS.md, "The frame path is
   synchronous").
@@ -404,6 +406,9 @@ impl UiRuntime { pub fn settle_frame(&mut self, settlement: FrameSettlement) -> 
 - The slot calls its `SurfaceTarget::pre_present_notify` directly, immediately before
   `queue.present` and only for a frame that will present; `flui-engine` already reaches
   `flui-platform` (`crates/flui-engine/Cargo.toml:50-52`), so no hook closure is installed.
+- Threaded, the owner tells the target of each frame it sends (`SurfaceTarget::frame_sent_notify`),
+  and of the end of one that will not present, by the frame's stamp, so a host that counts its swap
+  chain's room counts a frame on its way too (ADR-0495 §2).
 - `FallbackWake`'s deadline applies only when the slot's in-flight count is zero and its last
   settlement did not present. While a frame is in flight `UiRuntime::next_wake` keeps a floor, the
   next multiple of 50 ms since the oldest pending frame was handed to its sink, which the host
@@ -572,8 +577,8 @@ executor runs each command under its own catch, in both placements.
   up, since the page has no `retry_render_device` to ask again with; the application is not told
   of builds that keep failing.
 
-§9. **Teardown is bounded and the executor's health is typed.** ADR-0045 decision 7 stands per
-executor and slot.
+§9. **The owner waits for a slow thread, not for a wedged one, and the executor's health is typed.**
+ADR-0045 decision 7 stands per executor and slot.
 
 - `ExecutorHealth { Running, ShutDown, Died }` rides the executor's record; the two non-running
   states log at `error`. Once it is not `Running`, every send answers `Gone` with its command, and
@@ -586,19 +591,29 @@ executor and slot.
   during returns, except that its stop still takes each slot down in the backend:
   that stop settles or drops what the inboxes hold.
 - `Detach` and `Release` complete before the native window is destroyed or its surface given
-  back. Inline they complete within the call. Threaded, the owner waits for the slot's record with
-  a deadline (`DETACH_DEADLINE`, two seconds, above wgpu's one-second acquire timeout), with no
-  borrow of the host or a runtime held. It waits the same way for an attach's answer, inside the
-  host's borrow, and for the thread's stop wherever the handle drops; a window procedure a sent
-  message reaches during those two may run with the host borrowed (`docs/gaps.md`). It waits
-  through the platform's `flui_platform::OwnerWait` where the platform
-  has one (`Platform::owner_wait`), which the thread notifies after each turn and once it
-  stopped, and on a condition variable otherwise. On Win32 that wait serves sent messages only
-  (`MsgWaitForMultipleObjectsEx` with `QS_SENDMESSAGE`, then `PeekMessageW` with
+  back. Inline they complete within the call. Threaded, the owner waits for the slot's record as
+  long as the thread gets something done every `WEDGED_AFTER` (five seconds), with no
+  borrow of the host or a runtime held. Each call of the backend that returns is something done, and
+  so is each pipeline built, by the frame or by the warm-up worker the frame waits for and the
+  threads that build for it (`executor::pulse`): a process's first frame on Direct3D 12 waits two to
+  four seconds for its pipelines where one thread builds them all, and a deadline over the whole wait
+  takes that for a wedge where another window opens or closes meanwhile. Five seconds are meant to be
+  above what one call takes that still returns: an
+  acquire waits one second, and Windows resets a GPU that hangs once it finds one busy for two
+  (`TdrDelay`), after which the call fails and §8 rebuilds the device. It waits the same way for an
+  attach's answer, inside the host's borrow, and for the thread's stop wherever the handle drops; a
+  window procedure a sent message reaches during those two may run with the host borrowed
+  (`docs/gaps.md`). It waits through the platform's `flui_platform::OwnerWait` where the platform
+  has one (`Platform::owner_wait`), and on a condition variable otherwise. The thread notifies either
+  once it has answered a turn's lifecycle commands, after each turn and once it stopped, so an
+  answered owner waits for no frame that turn goes on to draw. On Win32 the platform's wait serves
+  sent messages only (`MsgWaitForMultipleObjectsEx` with `QS_SENDMESSAGE`, then `PeekMessageW` with
   `PM_QS_SENDMESSAGE`): a present can send a message to the window's thread, and a message thread
   that waits on the render thread without serving it deadlocks (Microsoft's DXGI guidance, below).
-- On a timeout the window is quarantined, not closed, and the executor is marked `Died`. A raster
-  thread wedged past the deadline holds the context, so every window stops drawing, not one: the
+  `ExecutorHandle::await_frames`, the wait of a resize step, has a bound of its own and declares
+  nothing dead (ADR-0504 §2).
+- On a timeout the window is quarantined, not closed, and the executor is marked `Died`. A
+  wedged raster thread holds the context, so every window stops drawing, not one: the
   owner asks every open window for a frame, and each window's wake settles the frames its slot
   still holds `NoPresent` (finished, nothing shown), so its UI runtime commits the tree they were
   painted from and the input held for that commit replays. Any settlement it drains after the
@@ -663,7 +678,7 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
   placements.
 - Threaded, the owner's host waits for the thread's answer to a window's attach
   (`ExecutorHandle::await_attach`), so a window the thread refuses is refused at its attach as it
-  is inline; a thread that does not answer within the detach deadline is wedged at the attach as
+  is inline; a thread that gets nothing done meanwhile is wedged at the attach as
   at a detach (§9). Then, or when the thread died of anything else before it answered, the window
   is not refused, since the thread or its queue may still hold its surface;
   it is quarantined as §9 says. It answers a frame `Queued`, or `QueuedReplacing` with the epoch the
@@ -693,17 +708,18 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
   the thread (`ExecutorHandle::detach`) once the host's borrow is released, or at once through the
   host's link to the thread when it meets the host busy, since the window goes when the detach
   returns.
-- The desktop loop places its executor on its raster thread on the Wayland host, in every build
-  (`desktop_placement` in `crates/flui-app/src/app/runner/raster_host.rs`), by the run the
+- The desktop loop places its executor on its raster thread on the Wayland and Win32 hosts, in every
+  build (`desktop_placement` in `crates/flui-app/src/app/runner/raster_host.rs`), by the runs the
   Confirmation records. X11 stays inline until a run on a real X server meets the budget: Xvfb
-  has no vsync, so its pacing could not be judged.
-  Windows and macOS stay inline until a run on each meets the budget; the headless host and
-  every run of `flui_app::testing` stay inline. No switch chooses the placement.
+  has no vsync, so its pacing could not be judged. macOS stays inline until a run on it meets the
+  budget; the headless host and every run of `flui_app::testing` stay inline, and so does an
+  application whose development hook draws scenes (ADR-0391 §2). No other switch chooses the
+  placement. On Win32 a step of a live resize returns once its frame is drawn (ADR-0504).
 - `render_immediate` serves the hot-reload plugin's scene, lent by reference for the length of one
   call (`ScenePlugin::own_frame` in `crates/flui-app/src/app/hot_reload.rs`, through
   `RasterHost::render_immediate` on every native host, ADR-0391).
   It exists only on the executor the owner holds, which a threaded placement does not have, so a
-  lent scene cannot cross a thread: a window on a raster thread does not ask the plugin for one.
+  lent scene cannot cross a thread: an application with such a plugin is placed inline.
 
 §11. **wgpu is the only rasteriser.** There is no CPU raster backend; the single-rasteriser stance
 of `crates/flui-engine/ARCHITECTURE.md`'s introduction stands. A machine without a usable GPU gets
@@ -864,8 +880,8 @@ the facade. Every production use of `with_backend` becomes:
   `an_inline_device_request_asks_the_windows_for_the_frame_that_installs_it`, and `gpu_context/tests.rs`'s
   `a_slot_detached_while_its_device_is_requested_is_not_served_by_the_new_device`.
 - Runs: a platform's placement becomes threaded only with its run recorded in
-  `docs/platform-parity.md` (§10, the row `frames-drawn-on-a-raster-thread`). Wayland is threaded
-  on this run of two windows, one occluded, on lavapipe and on no device:
+  `docs/platform-parity.md` (§10, the row `frames-drawn-on-a-raster-thread`), which holds Win32's.
+  Wayland is threaded on this run of two windows, one occluded, on lavapipe and on no device:
   - Wayland under Weston: threaded, a median interval of 26.6 ms (p99 29–31 ms) and none of
     1108 intervals under 5 ms; inline, a median of 26.5 ms. The compositor runs at about 26 ms.
   - The raster share: an update frame takes about 0.3 ms on the owner's thread and 0.7–4.3 ms of
@@ -965,5 +981,5 @@ Win32, each when its run meets the budget.
 - Revisit the placement of a platform when its run shows the threaded placement missing the budget
   where the inline one meets it; revisit the shared caches if a measured workload shows one
   window's eviction costing another's frame time.
-- `LIFECYCLE_CAPACITY` (64) and `DETACH_DEADLINE` (two seconds) are argued, not measured; each is
+- `LIFECYCLE_CAPACITY` (64) and `WEDGED_AFTER` (five seconds) are argued, not measured; each is
   a constant, not a contract, and moves when a run shows another value wins.

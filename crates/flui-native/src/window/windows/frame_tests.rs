@@ -9,18 +9,23 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use flui_foundation::FrameLatency;
+use flui_foundation::{
+    FrameEpoch, FrameLatency, FrameStamp, PresentationAddress, PresentationId, SurfaceGeneration,
+    UiRuntimeId,
+};
 use flui_platform::{
-    CloseDecision, RedrawRequester, SurfaceTarget, SwapChainStatistics, WindowCommand, WindowMode,
-    WindowOptions,
+    CloseDecision, NewSwapChain, RedrawRequester, SurfaceTarget, SwapChainStatistics,
+    WindowCommand, WindowMode, WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::RecordingWindowHandler;
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SIZE_RESTORED, SMTO_NORMAL,
-    SendMessageTimeoutW, SendMessageW, SendNotifyMessageW, SetTimer, USER_TIMER_MINIMUM, WM_CLOSE,
-    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NULL, WM_PAINT, WM_SIZE, WM_SIZING, WMSZ_RIGHT,
+    CallNextHookEx, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SIZE_RESTORED, SMTO_NORMAL,
+    SendMessageTimeoutW, SendMessageW, SendNotifyMessageW, SetTimer, SetWindowsHookExW,
+    USER_TIMER_MINIMUM, WH_GETMESSAGE, WM_CLOSE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NULL,
+    WM_PAINT, WM_SIZE, WM_SIZING, WMSZ_RIGHT,
 };
 
 use crate::WindowsPlatform;
@@ -60,6 +65,18 @@ impl Drawn {
     }
 }
 
+/// The `number`-th frame of one presentation.
+fn frame(number: usize) -> FrameStamp {
+    FrameStamp::new(
+        PresentationAddress {
+            ui_runtime_id: UiRuntimeId::new(1),
+            presentation_id: PresentationId::new(1),
+        },
+        FrameEpoch::from_raw(number.try_into().expect("a few frames")),
+        SurfaceGeneration::ZERO.next(),
+    )
+}
+
 /// A shown window that counts its frames and calls `on_frame` in each.
 fn open(
     owner: &OwnerPlatform,
@@ -88,6 +105,21 @@ fn open_presenting(
     chain: &StandInChain,
     after: impl Fn(&dyn RedrawRequester) + 'static,
 ) -> Rc<dyn HostWindow> {
+    let told = chain.told(FrameLatency::Low);
+    open_drawing(owner, drawn, told, move |target, redraw| {
+        target.pre_present_notify(None, SwapChainStatistics::None);
+        after(redraw);
+    })
+}
+
+/// A window over the swap chain it is `told` of, whose frames each do `frame`.
+/// It asked for its first.
+fn open_drawing(
+    owner: &OwnerPlatform,
+    drawn: &Drawn,
+    told: NewSwapChain,
+    frame: impl Fn(&dyn SurfaceTarget, &dyn RedrawRequester) + 'static,
+) -> Rc<dyn HostWindow> {
     type Presenter = (Arc<dyn SurfaceTarget>, Arc<dyn RedrawRequester>);
     let presenting = Rc::new(Cell::new(None::<Presenter>));
     let window = open(owner, "presenting", drawn, {
@@ -96,13 +128,12 @@ fn open_presenting(
             let Some((target, redraw)) = presenting.take() else {
                 return;
             };
-            target.pre_present_notify(None, SwapChainStatistics::None);
-            after(redraw.as_ref());
+            frame(target.as_ref(), redraw.as_ref());
             presenting.set(Some((target, redraw)));
         }
     });
     let target = window.surface_target();
-    target.swap_chain_notify(Some(chain.told(FrameLatency::Low)));
+    target.swap_chain_notify(Some(told));
     let redraw = window.redraw_requester();
     presenting.set(Some((target, Arc::clone(&redraw))));
     redraw.request_redraw();
@@ -144,6 +175,54 @@ fn run<T: Send + 'static>(
     if let Err(panic) = thread.recv().expect("the thread started").join() {
         std::panic::resume_unwind(panic);
     }
+}
+
+/// A frame another thread is to present keeps the room it started with: an
+/// animated window over a chain of two sends two and no third, until one of them
+/// presented and left the chain, or ended without a present.
+///
+/// Red-check: leave `Win32Surface::frame_sent_notify` to its default, and every
+/// paint starts with the room of the first.
+#[test]
+fn a_frame_on_its_way_to_a_present_keeps_its_room() {
+    let (drawn, sent) = (Drawn::default(), Drawn::default());
+    let chain = StandInChain::new(FrameLatency::Balanced);
+    run(
+        {
+            let sent = sent.clone();
+            move |_, owner| {
+                let told = chain.told(FrameLatency::Balanced);
+                let window = open_drawing(owner, &drawn, told, move |target, redraw| {
+                    target.frame_sent_notify(frame(sent.count() + 1));
+                    sent.0.fetch_add(1, Ordering::SeqCst);
+                    redraw.request_redraw();
+                });
+                (chain, window.surface_target(), window.redraw_requester())
+            }
+        },
+        move |(chain, target, redraw): (
+            StandInChain,
+            Arc<dyn SurfaceTarget>,
+            Arc<dyn RedrawRequester>,
+        )| {
+            sent.wait_for(2);
+            std::thread::sleep(PROMPT / 2);
+            assert_eq!(sent.count(), 2, "the chain takes two");
+            assert!(!target.tick_has_room(Duration::ZERO), "nor one of a tick's");
+            target.pre_present_notify(Some(frame(1)), SwapChainStatistics::None);
+            std::thread::sleep(PROMPT / 4);
+            assert_eq!(sent.count(), 2, "the present is in the chain");
+            chain.shows_one();
+            sent.wait_for(3);
+            // As the renderer ends a frame it does not present, and as its
+            // settlement wakes the window.
+            target.frames_settled_notify(Some(frame(2)));
+            redraw.request_redraw();
+            sent.wait_for(4);
+            std::thread::sleep(PROMPT / 2);
+            assert_eq!(sent.count(), 4, "one frame for each room given back");
+        },
+    );
 }
 
 /// An animated window draws a frame for each present that leaves its chain and
@@ -293,8 +372,8 @@ fn a_loop_of_the_applications_paints_what_was_held_back() {
 
 /// The main loop gives a hidden paint back before any code but its own runs: a
 /// message sent while it looks for its next one, and one it dispatches past
-/// FLUI's window procedures, here a timer's. Many messages are sent, since only
-/// one that comes between two looks at the queue finds a paint hidden.
+/// FLUI's window procedures, here a timer's. The first is sent as the queue hands
+/// the loop a paint, so the look after it finds the message with the paint hidden.
 ///
 /// Red-check: keep the paint hidden in the class's procedure, or while a message
 /// is dispatched.
@@ -304,7 +383,9 @@ fn no_other_code_runs_while_the_loop_hides_a_paint() {
     /// with a paint hidden.
     static SENT: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
     static TIMER: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
-    const MESSAGES: usize = 16_000;
+    /// The paints the queue handed the loop, and the messages sent for them.
+    static PAINTS: AtomicUsize = AtomicUsize::new(0);
+    static SENT_FOR: AtomicUsize = AtomicUsize::new(0);
 
     fn look([ran, hidden]: &[AtomicUsize; 2]) {
         hidden.fetch_add(usize::from(hides_a_paint()), Ordering::SeqCst);
@@ -313,42 +394,64 @@ fn no_other_code_runs_while_the_loop_hides_a_paint() {
     extern "system" fn on_timer(_: HWND, _: u32, _: usize, _: u32) {
         os_entry("a test's timer", (), AfterPanic::Abort, || look(&TIMER));
     }
+    /// Keeps the loop inside its look for a paint until a message was sent for it.
+    #[expect(unsafe_code, reason = "a hook reads the message it is lent")]
+    extern "system" fn on_message(code: i32, removed: WPARAM, message: LPARAM) -> LRESULT {
+        os_entry("a test's hook", (), AfterPanic::Abort, || {
+            // SAFETY: with a code of zero or more `message` points at the message
+            // the queue hands over, for the length of the call.
+            let paints = code >= 0 && unsafe { (*(message.0 as *const MSG)).message } == WM_PAINT;
+            if paints {
+                let paint = PAINTS.fetch_add(1, Ordering::SeqCst) + 1;
+                let started = Instant::now();
+                while SENT_FOR.load(Ordering::SeqCst) < paint && started.elapsed() < PROMPT {
+                    std::thread::yield_now();
+                }
+            }
+        });
+        // SAFETY: hands on what the system lent this hook, within its call.
+        unsafe { CallNextHookEx(None, code, removed, message) }
+    }
 
     let drawn = Drawn::default();
     let chain = StandInChain::new(FrameLatency::Low);
     run(
-        {
-            let drawn = drawn.clone();
-            move |_, owner| {
-                open_animated(owner, &drawn, &chain);
-                let handler = RecordingWindowHandler::new();
-                handler.react_to_close_request(|| {
-                    look(&SENT);
-                    CloseDecision::KeepOpen
-                });
-                let asked = owner
-                    .open_window(WindowOptions::default().title("asked to close"), handler)
-                    .expect("a window opens")
-                    .try_ready()
-                    .expect("at once");
-                start_timer(on_timer);
-                (chain, address(asked.as_ref()))
-            }
+        move |_, owner| {
+            open_animated(owner, &drawn, &chain);
+            let handler = RecordingWindowHandler::new();
+            handler.react_to_close_request(|| {
+                look(&SENT);
+                CloseDecision::KeepOpen
+            });
+            let asked = owner
+                .open_window(WindowOptions::default().title("asked to close"), handler)
+                .expect("a window opens")
+                .try_ready()
+                .expect("at once");
+            start_timer(on_timer);
+            hook_messages(on_message);
+            (chain, address(asked.as_ref()))
         },
         move |(_chain, asked): (StandInChain, usize)| {
-            drawn.wait_for(1);
-            for _message in 0..MESSAGES {
-                send_and_return(asked, WM_CLOSE);
-            }
             let started = Instant::now();
-            for (what, [ran, hidden], enough) in [("sent", &SENT, MESSAGES), ("timer", &TIMER, 5)] {
-                while ran.load(Ordering::SeqCst) < enough {
-                    assert!(
-                        started.elapsed() < Duration::from_secs(20),
-                        "{what}: too few"
-                    );
-                    std::thread::sleep(Duration::from_millis(1));
+            let ran = |code: &[AtomicUsize; 2]| code[0].load(Ordering::SeqCst);
+            while ran(&SENT) < 10 || ran(&TIMER) < 10 {
+                assert!(
+                    started.elapsed() < Duration::from_secs(20),
+                    "too few: {SENT:?}, {TIMER:?}"
+                );
+                if ran(&SENT) >= 10 {
+                    // A message for every paint would keep the timer, whose
+                    // messages come last, from ever being served.
+                    SENT_FOR.store(usize::MAX, Ordering::SeqCst);
+                } else if SENT_FOR.load(Ordering::SeqCst) < PAINTS.load(Ordering::SeqCst) {
+                    send_and_return(asked, WM_CLOSE);
+                    SENT_FOR.fetch_add(1, Ordering::SeqCst);
+                } else {
+                    std::thread::yield_now();
                 }
+            }
+            for (what, [_, hidden]) in [("sent", &SENT), ("timer", &TIMER)] {
                 assert_eq!(
                     hidden.load(Ordering::SeqCst),
                     0,
@@ -393,6 +496,62 @@ fn a_full_chain_leaves_another_loop_its_input() {
     let waited = started.elapsed();
     assert!(waited > HOLD_GRACE / 2, "it drew after {waited:?}");
     assert!(slowest < PROMPT, "one message took {slowest:?}");
+    window.close_for_cleanup();
+}
+
+/// A paint that waits in the window's procedure for the room of a frame on another
+/// thread, or of a tick, starts as that ends without a present, which no signal
+/// says. The tick has its room as soon as the window is done with its last frame.
+///
+/// Red-check: count the end alone in `Win32Surface::frames_settled_notify` or in
+/// `tick_settled_notify`, and each frame waits the rest of its slice; leave a
+/// frame started once its wake returned, and the tick has none.
+#[test]
+fn what_ends_without_a_present_ends_the_wait_for_its_room() {
+    const FRAMES: usize = 10;
+    let platform = WindowsPlatform::try_new().expect("native platform");
+    let (drawn, chain) = (Drawn::default(), StandInChain::new(FrameLatency::Low));
+    let handler = RecordingWindowHandler::new();
+    let window = platform
+        .open_window(WindowOptions::default(), Rc::clone(&handler) as _)
+        .expect("a window opens");
+    handler.react_to_frame({
+        let drawn = drawn.clone();
+        move |_| {
+            drawn.0.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let (target, redraw) = (window.surface_target(), window.redraw_requester());
+    target.swap_chain_notify(Some(chain.told(FrameLatency::Low)));
+    let mut waited = Duration::ZERO;
+    for number in 1..=FRAMES {
+        let tick = number.is_multiple_of(2);
+        if tick {
+            assert!(target.tick_has_room(PROMPT), "no frame is under way");
+        } else {
+            target.frame_sent_notify(frame(number));
+        }
+        let before = drawn.count();
+        redraw.request_redraw();
+        let target = Arc::clone(&target);
+        let ended = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            if tick {
+                target.tick_settled_notify();
+            } else {
+                target.frames_settled_notify(Some(frame(number)));
+            }
+            Instant::now()
+        });
+        while drawn.count() == before {
+            dispatch_next();
+        }
+        waited += Instant::now().duration_since(ended.join().expect("it ends the frame"));
+    }
+    assert!(
+        waited < Duration::from_millis(20) * u32::try_from(FRAMES).expect("a few"),
+        "{FRAMES} frames waited {waited:?} for room they had"
+    );
     window.close_for_cleanup();
 }
 
@@ -490,10 +649,12 @@ fn a_live_resize_waits_for_its_chain_in_its_own_message() {
         .expect("a window opens");
     let target = window.surface_target();
     target.swap_chain_notify(Some(chain.told(FrameLatency::Low)));
+    let in_step = Rc::new(Cell::new(false));
     handler.react_to_frame({
-        let drawn = drawn.clone();
-        move |_| {
+        let (drawn, in_step) = (drawn.clone(), Rc::clone(&in_step));
+        move |request| {
             drawn.0.fetch_add(1, Ordering::SeqCst);
+            in_step.set(request.resize_step);
             target.pre_present_notify(None, SwapChainStatistics::None);
         }
     });
@@ -514,6 +675,7 @@ fn a_live_resize_waits_for_its_chain_in_its_own_message() {
         let step = resize(410);
         assert!(step < PROMPT, "the step took {step:?}");
         assert_eq!(drawn.count(), 2, "in its own message");
+        assert!(in_step.get(), "and says so");
     });
     let step = resize(420);
     assert!(step < PROMPT, "a step without room took {step:?}");
@@ -524,6 +686,7 @@ fn a_live_resize_waits_for_its_chain_in_its_own_message() {
         assert!(started.elapsed() < PROMPT, "the last size is never drawn");
         dispatch_next();
     }
+    assert!(!in_step.get(), "its paint is no step of the resize");
     send(hwnd, WM_EXITSIZEMOVE, 0, 0);
     window.close_for_cleanup();
 }
@@ -612,6 +775,38 @@ fn a_display_that_does_not_answer_holds_no_two_steps_in_a_row() {
     let quickest = after_silence.min().expect("three rounds");
     assert!(quickest < SLICE, "the step after took {quickest:?}");
     assert_eq!(window.drawn.count(), 6, "one frame a step");
+    window.close();
+}
+
+/// A step that waits for the display while the renderer draws a tick ends as the
+/// tick shows nothing, which no signal says.
+///
+/// Red-check: let the end of a tick end the wait of a frame alone, and the step
+/// takes its slice.
+#[test]
+fn a_tick_that_shows_nothing_ends_the_wait_for_the_display() {
+    let window = ResizedWindow::open();
+    let target = window.shown.surface_target();
+    let drawn_for = Duration::from_millis(10);
+    let waits = (0..5).map(|_| {
+        let chain = StandInChain::new(FrameLatency::Balanced);
+        target.swap_chain_notify(Some(chain.told(FrameLatency::Balanced)));
+        assert!(target.tick_has_room(PROMPT), "no frame is under way");
+        let started = Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(drawn_for);
+                target.tick_settled_notify();
+            });
+            window.sizing(400);
+            started.elapsed()
+        })
+    });
+    let quickest = waits.min().expect("five waits");
+    assert!(
+        (drawn_for..SLICE).contains(&quickest),
+        "the step took {quickest:?}"
+    );
     window.close();
 }
 
@@ -753,6 +948,16 @@ fn start_timer(on_timer: unsafe extern "system" fn(HWND, u32, usize, u32)) {
     // and reads statics alone.
     let timer = unsafe { SetTimer(None, 0, USER_TIMER_MINIMUM, Some(on_timer)) };
     assert_ne!(timer, 0, "the system gives a timer");
+}
+
+/// Call `on_message` with each message this thread's queue hands over, until the
+/// thread ends.
+#[expect(unsafe_code, reason = "a hook of the test's thread")]
+fn hook_messages(on_message: unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT) {
+    // SAFETY: a hook on this thread alone, whose callback is a function of the
+    // test's and reads what it is lent within its call.
+    unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(on_message), None, GetCurrentThreadId()) }
+        .expect("the thread takes a hook");
 }
 
 /// Send window `hwnd` of another thread a message, and wait for no answer.

@@ -1118,7 +1118,7 @@ fn every_render_outcome_settles_its_frame() {
             .backend
             .calls()
             .iter()
-            .filter(|call| matches!(call, SlotCall::NotPresented(slot) if *slot == at.slot))
+            .filter(|call| matches!(call, SlotCall::NotPresented(slot, epoch) if *slot == at.slot && epoch.get() == 2))
             .count();
         assert_eq!(
             told,
@@ -2449,7 +2449,13 @@ impl flui_engine::executor::RasterBackend for PanicsAtAttach {
         true
     }
 
-    fn frame_not_presented(&mut self, _slot: flui_engine::executor::SlotId) {}
+    fn frame_not_presented(&mut self, _slot: flui_engine::executor::SlotId, _frame: FrameStamp) {}
+
+    fn tick_has_room(&mut self, _slot: flui_engine::executor::SlotId, _interval: Duration) -> bool {
+        true
+    }
+
+    fn tick_not_presented(&mut self, _slot: flui_engine::executor::SlotId) {}
 
     fn take_gpu_time(&mut self, _slot: SlotId) -> Option<flui_foundation::GpuFrameTime> {
         None
