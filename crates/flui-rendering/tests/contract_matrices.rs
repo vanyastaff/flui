@@ -136,6 +136,7 @@ fn paint_matrix() {
         ("retained_boundary_layers::a_frame_without_a_root_forgets_the_scene_it_cannot_paint", crate::retained_boundary_layers::a_frame_without_a_root_forgets_the_scene_it_cannot_paint),
         ("paint_reach::a_clip_that_does_not_bound_the_children_hides_none_of_them", crate::paint_reach::a_clip_that_does_not_bound_the_children_hides_none_of_them),
         ("paint_reach::a_hidden_repaint_boundary_is_left_out_with_its_layer", crate::paint_reach::a_hidden_repaint_boundary_is_left_out_with_its_layer),
+        ("paint_reach::a_strip_that_fills_a_clip_of_its_own_is_left_out", crate::paint_reach::a_strip_that_fills_a_clip_of_its_own_is_left_out),
         ("paint_reach::a_change_inside_a_hidden_repaint_boundary_is_painted_by_the_parent", crate::paint_reach::a_change_inside_a_hidden_repaint_boundary_is_painted_by_the_parent),
         ("paint_reach::a_boundary_left_out_at_one_place_is_placed_at_another", crate::paint_reach::a_boundary_left_out_at_one_place_is_placed_at_another),
         ("paint_reach::a_row_whose_boundary_moved_its_ink_is_walked_again", crate::paint_reach::a_row_whose_boundary_moved_its_ink_is_walked_again),

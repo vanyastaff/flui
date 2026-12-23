@@ -190,7 +190,7 @@ impl fmt::Display for SpanDescription {
 /// (`TextPainter::layout`), so its size, lines and glyphs are what was laid
 /// out: line breaks, `max_lines`, the ellipsis, per-span faces.
 ///
-/// The tables a label needs (its lines, faces, runs, glyphs, variation
+/// The tables a label needs (its faces, runs, glyphs, variation
 /// coordinates and spans) live inline in the paragraph up to the capacities
 /// below, so a paragraph within them is one allocation, the `Arc` the display
 /// list holds it in; its text is the shaping's, shared. A larger table spills
@@ -200,7 +200,8 @@ pub struct ShapedParagraph {
     /// The text, shared with the shaping the paragraph was painted from.
     pub(crate) text: Arc<str>,
     pub(crate) size: Size<f64>,
-    pub(crate) baselines: SmallVec<[f32; INLINE_LINES]>,
+    /// How many lines are kept. Where each stands is in the runs on it.
+    pub(crate) lines: usize,
     pub(crate) ink: Option<Rect<f64>>,
     pub(crate) faces: SmallVec<[FontFace; INLINE_FACES]>,
     pub(crate) runs: SmallVec<[RunData; INLINE_RUNS]>,
@@ -212,10 +213,8 @@ pub struct ShapedParagraph {
 // Each capacity is sized so the inline table costs no more bytes than the
 // boxed slice and heap block it replaces for a short one-line label: a
 // `SmallVec` holds at least two words inline whatever its capacity, so the
-// lines and coordinates fill those words.
+// coordinates fill those words.
 
-/// Lines a paragraph keeps inline: four `f32` in the two words.
-pub(crate) const INLINE_LINES: usize = 4;
 /// Faces a paragraph keeps inline: one, unless a fallback face shaped a run.
 pub(crate) const INLINE_FACES: usize = 1;
 /// Runs a paragraph keeps inline: one line of one face, size and colour.
@@ -245,7 +244,7 @@ impl ShapedParagraph {
     /// How many lines the paragraph keeps; at least one.
     #[must_use]
     pub fn line_count(&self) -> usize {
-        self.baselines.len().max(1)
+        self.lines.max(1)
     }
 
     /// A box covering every pixel the glyphs can ink, relative to the
@@ -296,9 +295,6 @@ impl ShapedParagraph {
         self.ink = self
             .ink
             .map(|ink| ink.translate_offset(Offset::new(0.0, far)));
-        for baseline in &mut self.baselines {
-            *baseline += by;
-        }
         for run in &mut self.runs {
             run.baseline += by;
         }

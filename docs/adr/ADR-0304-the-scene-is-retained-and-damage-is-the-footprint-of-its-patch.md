@@ -52,7 +52,8 @@
   again. §8's writer releases what a refused update gave up with the next apply, no longer only
   when a patch opens. §4 has a chain take each transform by what it makes of the plane, as the
   renderer does; it multiplied the matrices with their depth, and a clip under a map that turns
-  its sides keeps the pixels beside the corner of what it shows. §9's walk steps over effects with
+  its sides keeps the pixels beside the corner of what it shows, as does a box a display list cut by
+  its own clips, whose extent took no account of them. §9's walk steps over effects with
   what they hold and over blocks of siblings of every kind; it stepped over blocks of chunks alone.
 
 ## Context and problem statement
@@ -362,10 +363,16 @@ the map keeps the sides of a rect upright, a pixel that touches the clip and the
 what they share, and the cut is exact. Where it turns, a pixel can touch both beside a corner of
 that, so what is kept grows by that reach, within the clip. Where they share nothing, the strip of
 the clip within that reach of the content is kept, since a pixel can touch the two; a perspective
-bounds no reach and keeps the whole clip. A footprint of an entry of the content knows the whole
-chain. A node's stored bound, which the cull and the footprint of a placed or slotted node read,
-knows the content's own maps and takes the chain above its node as upright and at a scale of 1 or
-more ([gap](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)). A
+bounds no reach and keeps the whole clip. A display list is cut the same way by the clips it
+records, in its own space and with no map to read: its extent holds the box a draw and its clips
+share, or a strip of the clip where they share nothing. An upright pixel that touches the two
+touches that box or that strip whatever its size, since the three meet on each axis. One that is
+turned there touches the two beside it, within the pixel's reach. So a map that turns what it takes
+first grows each box by that reach, a box a node stores as one read from a list. A footprint of an
+entry of the content knows the whole chain. A node's stored bound, which the cull and the footprint
+of a placed or slotted node read, knows the content's own maps and takes a pixel for no wider than
+a unit of the node's space, where one under a scale below 1 or a turn is wider
+([gap](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)). A
 follower's map counts as it resolves. A chain takes
 each transform as the renderer does, by what it makes of the plane: two turns out of the plane, one
 inside the other, flatten one after another and do not add up as their product would (ADR-0437). A

@@ -571,7 +571,7 @@ fn held_bytes(paragraph: &ParagraphLayout) -> usize {
 
 /// What the [`ShapedParagraph`] a kept paragraph is painted as holds: a
 /// glyph per glyph and a run record per line run of its kept lines, the
-/// text, a baseline per line, a description per span and a face.
+/// text, a description per span and a face.
 fn painted_bytes(paragraph: &ParagraphLayout, glyphs: usize, line_runs: usize) -> usize {
     use crate::display_list::{FontFace, ShapedGlyph, SpanDescription};
     size_of::<ShapedParagraph>()
@@ -579,7 +579,6 @@ fn painted_bytes(paragraph: &ParagraphLayout, glyphs: usize, line_runs: usize) -
         + glyphs * size_of::<ShapedGlyph>()
         + line_runs * size_of::<crate::display_list::RunData>()
         + paragraph.shaping.text.len()
-        + paragraph.shaping.layout.len() * size_of::<f32>()
         + paragraph.shaping.spans.len() * size_of::<SpanDescription>()
         + size_of::<FontFace>()
 }

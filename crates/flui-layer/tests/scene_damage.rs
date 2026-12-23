@@ -70,7 +70,7 @@ fn rects(damage: DamageRegion) -> Vec<DamageRect> {
 }
 
 /// Whether one rect of `damage` covers `rect`.
-fn covered(damage: &[DamageRect], rect: DamageRect) -> bool {
+pub(crate) fn covered(damage: &[DamageRect], rect: DamageRect) -> bool {
     damage.iter().any(|outer| {
         outer.left() <= rect.left()
             && outer.top() <= rect.top()
@@ -1907,7 +1907,7 @@ pub(crate) fn mutate(
 /// recording, so the differ pairs them across versions, and each follower
 /// is baked into the transform it resolves to, so the differ sees where its
 /// content lands instead of damaging it every frame.
-struct Oracle {
+pub(crate) struct Oracle {
     differ: LayerDiffer,
     ids: FxHashMap<(SceneNodeId, u8, usize), RenderId>,
     tokens: FxHashMap<ContentVersion, ContentToken>,
@@ -1916,7 +1916,7 @@ struct Oracle {
 }
 
 impl Oracle {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             differ: LayerDiffer::new(DamageMode::On { full_above: 2.0 }),
             ids: FxHashMap::default(),
@@ -1931,7 +1931,7 @@ impl Oracle {
         *self.ids.entry(key).or_insert_with(|| RenderId::new(next))
     }
 
-    fn diff(&mut self, version: &SceneVersion) -> (DamageRegion, Closures) {
+    pub(crate) fn diff(&mut self, version: &SceneVersion) -> (DamageRegion, Closures) {
         let stamped = self.stamped(version);
         let mut baked = StampedTree::new(copy(&stamped, stamped.root(), None));
         let root = baked.root();
@@ -2800,7 +2800,7 @@ pub(crate) fn an_ancestor_scale_below_1_still_loses_the_pixel_a_content_clip_sha
 }
 
 /// The rects of `damage`, none when the patch changed nothing.
-fn shown(damage: DamageRegion) -> Vec<DamageRect> {
+pub(crate) fn shown(damage: DamageRegion) -> Vec<DamageRect> {
     match damage {
         DamageRegion::Unchanged => Vec::new(),
         other => rects(other),

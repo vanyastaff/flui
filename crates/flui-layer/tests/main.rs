@@ -13,6 +13,8 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 
 #[path = "annotations.rs"]
 mod annotations;
+#[path = "clipped_ink.rs"]
+mod clipped_ink;
 #[path = "external_surface.rs"]
 mod external_surface;
 #[path = "filter_closure.rs"]
@@ -771,6 +773,13 @@ fn an_effect_is_stepped_over_with_its_scope() {
 #[test]
 fn a_clip_is_entered_in_a_pixel_beside_what_it_shows() {
     scene_cull::a_clip_is_entered_in_a_pixel_beside_what_it_shows();
+}
+
+/// No reader of a scene loses a pixel where ink and its clip meet, however the two are turned
+/// (ADR-0304 §4).
+#[test]
+fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
+    clipped_ink::a_pixel_that_shows_ink_through_a_clip_is_never_lost();
 }
 
 /// A cull flattens each turn out of the plane as the renderer does (ADR-0437).

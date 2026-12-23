@@ -199,15 +199,20 @@ impl Scope {
     /// layer, whatever maps that space: a clip that cuts any of the scope away is
     /// kept whole. A pixel can touch the clip and the scope and none of what they
     /// share, under a scale as far from it as the scale makes a pixel, and under
-    /// a turn beside its corner. `None` for a follower, whose map is its
-    /// version's to resolve.
+    /// a turn beside its corner. A map that turns the scope grows it by what a pixel
+    /// reaches there where the space around the layer is the surface. `None` for a
+    /// follower, whose map is its version's to resolve.
     pub(crate) fn out_of(self, layer: &Layer) -> Option<Self> {
         if matches!(layer, Layer::Follower(_)) {
             return None;
         }
         let mut links = Links::new();
         layer_links(layer, None, None, &mut links);
-        Some(self.through(&links, ToSurface::UNKNOWN))
+        let outer = match layer {
+            Layer::Transform(_) => ToSurface::SURFACE,
+            _ => ToSurface::UNKNOWN,
+        };
+        Some(self.through(&links, outer))
     }
 
     /// Both scopes, side by side: the union of what they draw and the
@@ -287,13 +292,20 @@ impl Scope {
     /// but the clip still bounds all they draw. A clip keeps what a pixel of the
     /// surface shows of the scope in it (`cut_by`), a pixel its anti-aliased edge
     /// shares with the scope included, by `to`, the map from outside the step to
-    /// the surface.
+    /// the surface. A map that turns what it takes grows it first by what a pixel
+    /// reaches there: a cut inside it kept what two boxes share, which a turned pixel
+    /// that touches both can stand beside ([`ToSurface::reached`]).
     #[inline]
     fn crossing<'v>(self, link: &Link<'v>, links: &Links<'v>, to: ToSurface) -> Self {
         match *link {
             Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => Self {
                 local: match (self.local, links.map(link)) {
-                    (Reach::Rect(rect), Some(map)) => map.rect(rect),
+                    (Reach::Rect(rect), Some(map)) => map.rect(match map {
+                        Map::Matrix(matrix) if !keeps_sides(&matrix) => {
+                            to.inside(Some(map)).reached(rect)
+                        }
+                        Map::Translate(_) | Map::Matrix(_) => rect,
+                    }),
                     (other, _) => other,
                 },
                 kernel: self.kernel + link.carried(),
@@ -338,17 +350,22 @@ fn cut_by(clip: Rect<f64>, content: Reach, to: ToSurface) -> Reach {
         (Reach::Nothing, Reach::Rect(content)) => content,
         _ => return shown,
     };
-    let Some((x, y)) = to.pixel() else {
+    let Some(reach) = to.pixel() else {
         return Reach::rect(clip);
     };
+    grown(within, reach)
+        .intersect(&clip)
+        .map_or(Reach::Nothing, Reach::rect)
+}
+
+/// `rect` grown by `x` and `y` on both sides of each axis.
+fn grown(rect: Rect<f64>, (x, y): (f64, f64)) -> Rect<f64> {
     Rect::from_ltrb(
-        within.min.x - x,
-        within.min.y - y,
-        within.max.x + x,
-        within.max.y + y,
+        rect.min.x - x,
+        rect.min.y - y,
+        rect.max.x + x,
+        rect.max.y + y,
     )
-    .intersect(&clip)
-    .map_or(Reach::Nothing, Reach::rect)
 }
 
 /// The linear part of the map from a space to the surface, `[xx, xy, yx, yy]`
@@ -364,6 +381,11 @@ impl ToSurface {
 
     /// A chain that is not known.
     const UNKNOWN: Self = Self(None);
+
+    /// From the space `matrix` maps.
+    pub(crate) fn of(matrix: &Matrix4) -> Self {
+        Self::SURFACE.inside(Some(Map::Matrix(*matrix)))
+    }
 
     /// From the space `links` lead into.
     fn through(links: &Links<'_>) -> Self {
@@ -399,9 +421,28 @@ impl ToSurface {
         to.pixel_reach()
     }
 
-    /// Whether an upright rect in the space is one on the surface.
+    /// What of the space the pixels that show the cut `rect` can stand in. A display list
+    /// and a clip keep the box that ink and clip share, or a strip between the two. A pixel
+    /// shows ink through a clip where it touches both, and an upright one then touches
+    /// what was kept, since it meets it on each axis. A turned one meets it on each axis with
+    /// the box around itself alone, and so holds a point within its reach of it.
+    pub(crate) fn reached(self, rect: Rect<f64>) -> Rect<f64> {
+        if self.keeps_sides() {
+            return rect;
+        }
+        // A map that leaves the plane no area shows nothing, and one that bounds no distance
+        // bounds nothing it maps either (`mapped`).
+        self.pixel().map_or(rect, |reach| grown(rect, reach))
+    }
+
+    /// Whether an upright rect in the space is one on the surface, to a lean no pixel shows:
+    /// [`Matrix4::rotation_z`] of a quarter turn keeps a rounding of its cosine.
     fn keeps_sides(self) -> bool {
-        self.0.is_some_and(upright)
+        const LEAN: f64 = 1e-9;
+        let leans_not = |across: f64, along: f64| across.abs() <= LEAN * along.abs();
+        self.0.is_some_and(|[a, b, c, d]| {
+            (leans_not(b, a) && leans_not(c, d)) || (leans_not(a, b) && leans_not(d, c))
+        })
     }
 }
 
@@ -543,6 +584,12 @@ fn mapped(matrix: &Matrix4, rect: Rect<f64>) -> Reach {
     }
 }
 
+/// Where the pixels that show the cut `rect` land under `ctm`, the map of a chain to the
+/// surface ([`ToSurface::reached`]), covered by a rect.
+fn landed(ctm: &Matrix4, rect: Rect<f64>) -> Reach {
+    mapped(ctm, ToSurface::of(ctm).reached(rect))
+}
+
 /// How a filter on a chain grows what it takes.
 #[derive(Clone, Copy)]
 enum Spread {
@@ -579,7 +626,7 @@ pub(crate) fn map_out_spread(links: &Links<'_>, reach: Reach, kernel: f64) -> Re
         }
     }
     let mut out = match reach {
-        Reach::Rect(rect) => mapped(&ctm, rect).spread(kernel + carried),
+        Reach::Rect(rect) => landed(&ctm, rect).spread(kernel + carried),
         other => other,
     };
     for link in links.steps.iter().rev() {
@@ -1212,7 +1259,7 @@ impl<'v> Geometry<'v> {
                 let at = Address { node: key, entry };
                 let ctm = self.effect_ctm(at)?;
                 let input = match inside.local {
-                    Reach::Rect(rect) => mapped(&ctm, rect).spread(inside.kernel),
+                    Reach::Rect(rect) => landed(&ctm, rect).spread(inside.kernel),
                     other => other,
                 };
                 Some((at, ctm, input))
@@ -1746,7 +1793,7 @@ impl Chain {
     /// carry, then through the steps outside it.
     pub(crate) fn lands(&self, geometry: Geometry<'_>, steps: &Steps, scope: Scope) -> Reach {
         let landed = match scope.local {
-            Reach::Rect(rect) => mapped(&self.ctm, rect).spread(scope.kernel + self.carried),
+            Reach::Rect(rect) => landed(&self.ctm, rect).spread(scope.kernel + self.carried),
             other => other,
         };
         self.outward(geometry, steps, landed)
@@ -1982,7 +2029,7 @@ mod tests {
             ([1e200, 0.0, 0.0, 1e200], None, true),
         ] {
             let matrix = plane(cells);
-            let to = ToSurface::SURFACE.inside(Some(Map::Matrix(matrix)));
+            let to = ToSurface::of(&matrix);
             let near = match (to.pixel(), pixel) {
                 (Some((x, y)), Some((across, down))) => {
                     (x - across).abs() < 1e-12 && (y - down).abs() < 1e-12
@@ -1999,13 +2046,16 @@ mod tests {
         for entry in [3, 7, 15] {
             let mut matrix = plane([2.0, 0.0, 0.0, 2.0]);
             matrix.m[entry] = 0.5;
-            let to = ToSurface::SURFACE.inside(Some(Map::Matrix(matrix)));
+            let to = ToSurface::of(&matrix);
             assert_eq!(
                 (to, to.pixel(), keeps_sides(&matrix)),
                 (ToSurface::UNKNOWN, None, false),
                 "entry {entry} divides by a w that is not 1"
             );
         }
+        // The rounding of a cosine leans a pixel by less than it shows.
+        let quarter = Matrix4::rotation_z(std::f64::consts::FRAC_PI_2);
+        assert!(ToSurface::of(&quarter).keeps_sides() && !keeps_sides(&quarter));
         // A step inside a turn is read through it: a shear is a scale across the
         // sides of a rect turned by 45°.
         let turn = Matrix4::rotation_z(std::f64::consts::FRAC_PI_4);

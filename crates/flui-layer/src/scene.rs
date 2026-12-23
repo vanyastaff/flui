@@ -21,6 +21,9 @@ pub use background::SceneBackground;
 pub use content::{BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark, Entry, EntryIndex};
 pub use cull::{SubtreeCull, SubtreeCullScratch};
 pub use footprint::TextureDamageScratch;
+// Its one reader outside `geometry` is the reference differ, which is test support.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) use geometry::ToSurface;
 pub use id::{ContentVersion, Lineage, SceneNodeId, SceneNodeMarker, SceneVersionId};
 pub use owner::{
     Applied, Placement, Reclaimed, ReleasedContents, SceneError, SceneOp, SceneOwner,

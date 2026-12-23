@@ -213,7 +213,7 @@ every path source it shapes with hits the context's local source cache.
 ### §4. Shaped runs cross the display list in FLUI's own type
 
 `DrawOp::Paragraph { paragraph: Arc<ShapedParagraph>, offset, color }` carries the paragraph that
-measured. A `ShapedParagraph` holds its text, size, baselines, ink bounds, a table of faces
+measured. A `ShapedParagraph` holds its text, size, line count, ink bounds, a table of faces
 (`faces: Box<[FontFace]>`, each a `FontBlob`, the font bytes with the id keys name them by, and a
 face index) and runs. A run names its face by an index into that
 table, its size, its normalized variation coordinates (raw), its synthesis, its colour and its

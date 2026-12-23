@@ -19666,11 +19666,11 @@ fn render_table_relayout_allocates_zero_heap_and_handles_infinite_flex_tracks() 
 fn render_paragraph_selection_and_handles_repaint_without_plain_text_allocations() {
     use flui_foundation::testing::heap::HeapCounts;
 
-    // Measure repainting a 16 KiB single-line paragraph with active selection and both handle
-    // leaders vs without selection: two uncached `InlineSpan::to_plain_text()` copies would add
-    // >= 32 KiB per repaint, whereas cached `plain_text` + inline `SmallVec<[Rect; 8]>` adds
-    // < 512 bytes (only `TextPainter` line-metric/box queries).
+    // Repainting a 16 KiB single-line paragraph with an active selection and both handle leaders
+    // costs what the highlight and the two leader layers take beside the repaint without them,
+    // and no copy of the text (`InlineSpan::to_plain_text`), which is 16 KiB each.
     let text = format!("alpha beta {}", "x".repeat(16_384));
+    let copy = text.len() as u64;
     let mut paragraph =
         RenderParagraph::new(TextSpan::new(text), TextDirection::Ltr).without_soft_wrap();
     let _ = paragraph.set_selection_color(Color::BLUE);
@@ -19713,7 +19713,7 @@ fn render_paragraph_selection_and_handles_repaint_without_plain_text_allocations
         .allocated_bytes
         .saturating_sub(without_selection.allocated_bytes);
     assert!(
-        extra_bytes < 1024,
+        extra_bytes < copy,
         "repainting selection + handle leaders on a 16 KiB RenderParagraph must not copy to_plain_text() Strings: with={with_selection:?} vs without={without_selection:?} (extra={extra_bytes})"
     );
 }

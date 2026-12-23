@@ -153,7 +153,7 @@ impl Canvas {
         {
             *unbuilt += 1;
             self.display_list
-                .note(&self.transform, outline.bounds, outline.extent);
+                .note(&self.transform, self.clip, outline.bounds, outline.extent);
         }
     }
 
