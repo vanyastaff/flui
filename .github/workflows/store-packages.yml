@@ -86,7 +86,7 @@ jobs:
           targets: x86_64-linux-android,aarch64-linux-android
 
       - name: Install cargo-nextest and cargo-ndk
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9,cargo-ndk
 
@@ -140,7 +140,7 @@ jobs:
           targets: aarch64-apple-ios
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9
 
