@@ -165,18 +165,21 @@ impl BuildOwner {
     /// half, split out so the reservation verification after it runs on
     /// every frame, including the frames with nothing to unmount.
     ///
-    /// Returns the first panic of what the elements held, for the caller to
-    /// resume once its own work is done.
+    /// Returns the first panic of what the elements held or of a subscriber told
+    /// of the sweep, for the caller to resume once its own work is done.
     #[must_use]
     pub(super) fn unmount_inactive_elements(&mut self, tree: &mut ElementTree) -> FirstPanic {
+        let mut failure = FirstPanic::new();
         if self.inactive_elements.is_empty() {
-            return FirstPanic::new();
+            return failure;
         }
 
-        tracing::debug!(
-            count = self.inactive_elements.len(),
-            "Finalizing tree - unmounting inactive elements"
-        );
+        failure.contain(|| {
+            tracing::debug!(
+                count = self.inactive_elements.len(),
+                "Finalizing tree - unmounting inactive elements"
+            );
+        });
 
         // Sort by depth (deepest first for unmounting)
         self.inactive_elements
@@ -278,8 +281,7 @@ impl BuildOwner {
         // we've already given mid-frame state migration its chance —
         // anything still in the inactive queue is genuinely going away,
         // so we slab-remove + unregister the GlobalKey directly.
-        let mut failure =
-            tree.remove_finalized_in_reverse(&elements_to_unmount, &mut element_owner);
+        failure.absorb(tree.remove_finalized_in_reverse(&elements_to_unmount, &mut element_owner));
 
         failure.contain(|| tracing::debug!("Inactive-element sweep complete"));
         failure

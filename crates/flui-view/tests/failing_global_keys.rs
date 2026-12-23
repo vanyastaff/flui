@@ -1,6 +1,6 @@
-//! The check for duplicate `GlobalKey`s at the end of a frame, while the user code it runs panics: a
-//! key as it is compared, described or dropped, a `tracing` subscriber told of a duplicate, or the
-//! state of an element that leaves the tree before the check.
+//! The check for duplicate `GlobalKey`s at the end of a frame, while user code panics in it or in the
+//! sweep before it: a key as it is hashed, compared, described or dropped, a `tracing` subscriber
+//! told of either, or the state of an element that leaves the tree.
 
 use std::any::Any;
 use std::cell::Cell;
@@ -155,6 +155,22 @@ fn row(keyed: &[&Rc<Key>]) -> Row {
 /// The key a report names, with its hash.
 type Reported = (&'static str, u64);
 
+/// What panics at the end of a frame, and what comes of it.
+#[derive(Clone, Copy, Debug)]
+struct Case {
+    /// The part of the first key declared twice that does.
+    declared: Option<Part>,
+    /// The part of the key taken from a row that does.
+    taken: Option<Part>,
+    /// The part of the key of a removed component that does.
+    removed: Option<Part>,
+    /// The start of the first message at which the subscriber does.
+    message: Option<&'static str>,
+    /// The panic that goes on.
+    goes_on: Option<&'static str>,
+    reported: &'static [Reported],
+}
+
 /// A frame with three duplicates: two keys declared by two rows each, and one that a row takes from
 /// another, which does not rebuild. One panic costs at most the report it interrupts, the first
 /// goes on, every copy of a key is dropped, and the next frame starts with no claim of this one.
@@ -164,31 +180,71 @@ fn a_panic_in_the_check_for_duplicates_hides_no_other_duplicate() {
     const FIRST: Reported = ("key 2", 2);
     const SECOND: Reported = ("key 3", 3);
     const UNNAMED: Reported = ("<a key that panicked>", 0);
-    let key = Some("the key fails");
-    let subscriber = Some("the subscriber fails");
-    let all = &[FIRST, SECOND, TAKEN][..];
-    // The part of the first duplicate key that panics, whether the state of a removed component does,
-    // whether the subscriber does, the panic that goes on, and what is reported.
-    let cases: [(Option<Part>, bool, bool, Option<&str>, &[Reported]); 9] = [
-        (None, false, false, None, all),
-        (Some(Part::Hash), false, false, key, &[SECOND, TAKEN]),
-        (Some(Part::Equality), false, false, key, &[SECOND, TAKEN]),
-        (
-            Some(Part::Debug),
-            false,
-            false,
-            key,
-            &[UNNAMED, SECOND, TAKEN],
-        ),
-        (Some(Part::Copy), false, false, key, all),
-        (None, false, true, subscriber, all),
-        (Some(Part::Copy), false, true, subscriber, all),
-        (None, true, false, key, all),
-        (None, true, true, key, all),
+    const ALL: &[Reported] = &[FIRST, SECOND, TAKEN];
+    const HEALTHY: Case = Case {
+        declared: None,
+        taken: None,
+        removed: None,
+        message: None,
+        goes_on: None,
+        reported: ALL,
+    };
+    const DUPLICATE: Option<&str> = Some("duplicate GlobalKey: one key");
+    let key_fails = Case {
+        goes_on: Some("the key fails"),
+        ..HEALTHY
+    };
+    let subscriber_fails = Case {
+        goes_on: Some("the subscriber fails"),
+        ..HEALTHY
+    };
+    let declared = |part, reported| Case {
+        declared: Some(part),
+        reported,
+        ..key_fails
+    };
+    let taken = |part, reported| Case {
+        taken: Some(part),
+        reported,
+        ..key_fails
+    };
+    let cases = [
+        HEALTHY,
+        declared(Part::Hash, &[SECOND, TAKEN]),
+        declared(Part::Equality, &[SECOND, TAKEN]),
+        declared(Part::Debug, &[UNNAMED, SECOND, TAKEN]),
+        declared(Part::Copy, ALL),
+        taken(Part::Debug, &[FIRST, SECOND, UNNAMED]),
+        taken(Part::Copy, ALL),
+        Case {
+            removed: Some(Part::State),
+            ..key_fails
+        },
+        Case {
+            removed: Some(Part::State),
+            message: DUPLICATE,
+            ..key_fails
+        },
+        Case {
+            message: DUPLICATE,
+            ..subscriber_fails
+        },
+        Case {
+            message: DUPLICATE,
+            declared: Some(Part::Copy),
+            ..subscriber_fails
+        },
+        Case {
+            message: Some("Finalizing tree"),
+            ..subscriber_fails
+        },
+        Case {
+            message: Some("Inactive-element sweep complete"),
+            ..subscriber_fails
+        },
     ];
     let mut copies_of_a_healthy_frame = None;
-    for (part, state_fails, subscriber_fails, first, reported) in cases {
-        let case = (part, state_fails, subscriber_fails);
+    for case in cases {
         let copies = Rc::default();
         let [taken, one, two, removed] = [1, 2, 3, 4].map(|id| Key::new(id, &copies));
         let mut trees = Trees::new();
@@ -211,10 +267,13 @@ fn a_panic_in_the_check_for_duplicates_hides_no_other_duplicate() {
         }
         trees.build();
 
-        one.fails.set(part);
-        removed.fails.set(state_fails.then_some(Part::State));
-        let told =
-            move |name: &str| subscriber_fails && name.starts_with("duplicate GlobalKey: one key");
+        one.fails.set(case.declared);
+        taken.fails.set(case.taken);
+        removed.fails.set(case.removed);
+        let told = move |message: &str| {
+            let fails_at = case.message;
+            fails_at.is_some_and(|start| message.starts_with(start))
+        };
         let mut went_on = None;
         with_a_subscriber_that_fails_at(told, || {
             went_on = catch_unwind(AssertUnwindSafe(|| {
@@ -226,13 +285,13 @@ fn a_panic_in_the_check_for_duplicates_hides_no_other_duplicate() {
         let went_on = went_on
             .as_deref()
             .map(|payload| payload_text(payload).expect("a panic of the fixture has a text"));
-        assert_eq!(went_on, first, "the panic that goes on: {case:?}");
+        assert_eq!(went_on, case.goes_on, "{case:?}");
         let reports = trees.owner.take_global_key_diagnostics();
         let named: Vec<_> = reports
             .iter()
             .map(|report| (report.key.as_str(), report.key_hash))
             .collect();
-        assert_eq!(named, reported, "{case:?}");
+        assert_eq!(named, case.reported, "{case:?}");
         let copies = *copies_of_a_healthy_frame.get_or_insert(copies.get()) == copies.get();
         assert!(copies, "every copy of the ledger is dropped: {case:?}");
         trees.owner.finalize_tree(&mut trees.tree);
