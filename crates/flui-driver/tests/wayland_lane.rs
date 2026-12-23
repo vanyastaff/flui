@@ -312,16 +312,18 @@ mod libei {
                 device: PointerDevice::Mouse,
                 to: DevicePoint::new(100, 50),
             },
+            OsEvent::Scroll {
+                at: DevicePoint::new(300, 200),
+                delta_x: 0,
+                delta_y: 40,
+            },
+            // The scroll took the compositor's one pointer along: the press takes it back.
             pointer(|pointer, device, button| OsEvent::PointerDown {
                 pointer,
                 device,
                 button,
-            }),
-            OsEvent::Scroll {
                 at: DevicePoint::new(100, 50),
-                delta_x: 0,
-                delta_y: 40,
-            },
+            }),
             OsEvent::KeyDown("a".to_owned()),
             OsEvent::KeyUp("a".to_owned()),
             OsEvent::KeyDown("Shift".to_owned()),
@@ -338,9 +340,10 @@ mod libei {
             heard,
             vec![
                 Heard::Motion(100.0, 50.0),
-                Heard::Button(0x110, true),
-                Heard::Motion(100.0, 50.0),
+                Heard::Motion(300.0, 200.0),
                 Heard::Scroll(0.0, 40.0),
+                Heard::Motion(100.0, 50.0),
+                Heard::Button(0x110, true),
                 Heard::Keysym(0x61, true),
                 Heard::Keysym(0x61, false),
                 Heard::Keysym(0xFFE1, true),

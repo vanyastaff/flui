@@ -1042,7 +1042,7 @@ fn the_release_of_everything_names_what_every_part_still_holds() {
             .move_to(pointer, kind, point(10, 10), |f| os.take(f))
             .expect("a placement");
         contacts
-            .down(pointer, kind, |f| os.take(f))
+            .down(pointer, kind, point(10, 10), |f| os.take(f))
             .expect("a press");
     }
     let mut refusing = Injected {
@@ -1115,7 +1115,7 @@ fn the_release_of_everything_names_what_every_part_still_holds() {
     let mut pen = Contacts::new();
     pen.move_to("p", PointerKind::Pen, point(1, 1), |f| os.take(f))
         .expect("in range");
-    pen.down("p", PointerKind::Pen, |f| os.take(f))
+    pen.down("p", PointerKind::Pen, point(1, 1), |f| os.take(f))
         .expect("a pen press");
     let in_range = pen.release_all(|f| match f.contacts.first().map(|c| c.phase) {
         Some(Phase::Leave) => refused("the leave"),
@@ -1215,7 +1215,7 @@ fn a_panicking_part_of_the_release_still_lets_the_others_go() {
             .move_to("a", PointerKind::Touch, point(10, 10), |f| os.take(f))
             .expect("a placement");
         contacts
-            .down("a", PointerKind::Touch, |f| os.take(f))
+            .down("a", PointerKind::Touch, point(10, 10), |f| os.take(f))
             .expect("a press");
         let mut lifted = Injected::default();
         let (resumed, captured) = flui_testing::log_capture::capture(|| {
@@ -1495,17 +1495,17 @@ fn touch_and_pen_frames_carry_every_contact_and_their_phases() {
         .expect("a placement");
     assert!(
         os.frames.is_empty(),
-        "a touch that is not down only places itself"
+        "a touch that is not down is nothing to Windows"
     );
     contacts
-        .down("a", PointerKind::Touch, |f| os.take(f))
+        .down("a", PointerKind::Touch, point(10, 10), |f| os.take(f))
         .expect("a touch press");
     assert_eq!(os.last_contacts(), [(0, Phase::Down, true)]);
     contacts
         .move_to("b", PointerKind::Touch, point(50, 10), |f| os.take(f))
         .expect("a placement");
     contacts
-        .down("b", PointerKind::Touch, |f| os.take(f))
+        .down("b", PointerKind::Touch, point(50, 10), |f| os.take(f))
         .expect("a second press");
     assert_eq!(
         os.last_contacts(),
@@ -1527,7 +1527,7 @@ fn touch_and_pen_frames_carry_every_contact_and_their_phases() {
         .move_to("c", PointerKind::Touch, point(90, 10), |f| os.take(f))
         .expect("a placement");
     contacts
-        .down("c", PointerKind::Touch, |f| os.take(f))
+        .down("c", PointerKind::Touch, point(90, 10), |f| os.take(f))
         .expect("a third press");
     assert!(os.last_contacts().contains(&(0, Phase::Down, false)));
     assert!(
@@ -1538,9 +1538,10 @@ fn touch_and_pen_frames_carry_every_contact_and_their_phases() {
     );
     assert!(
         contacts
-            .down("never-moved", PointerKind::Touch, |f| os.take(f))
+            .down("out-of-range", PointerKind::Pen, point(5, 5), |f| os
+                .take(f))
             .is_err(),
-        "a press with no position is refused"
+        "a pen presses only from in range"
     );
 
     contacts
@@ -1548,7 +1549,7 @@ fn touch_and_pen_frames_carry_every_contact_and_their_phases() {
         .expect("a pen in range hovers");
     assert_eq!(os.last_contacts(), [(0, Phase::Hover, true)]);
     contacts
-        .down("pen", PointerKind::Pen, |f| os.take(f))
+        .down("pen", PointerKind::Pen, point(5, 5), |f| os.take(f))
         .expect("a pen press");
     assert_eq!(os.last_contacts(), [(0, Phase::Down, true)]);
 
@@ -1581,13 +1582,13 @@ fn touch_and_pen_frames_carry_every_contact_and_their_phases() {
         let id = format!("f{finger}");
         many.move_to(&id, PointerKind::Touch, point(finger, 0), |f| os.take(f))
             .expect("a placement");
-        many.down(&id, PointerKind::Touch, |f| os.take(f))
+        many.down(&id, PointerKind::Touch, point(finger, 0), |f| os.take(f))
             .expect("ten fingers fit");
     }
     many.move_to("f10", PointerKind::Touch, point(10, 0), |f| os.take(f))
         .expect("a placement");
     assert!(
-        many.down("f10", PointerKind::Touch, |f| os.take(f))
+        many.down("f10", PointerKind::Touch, point(10, 0), |f| os.take(f))
             .is_err(),
         "an eleventh contact is refused"
     );
@@ -1605,7 +1606,7 @@ fn a_contact_is_held_only_once_windows_took_it() {
     os.refuse = true;
     assert!(
         contacts
-            .down("a", PointerKind::Touch, |f| os.take(f))
+            .down("a", PointerKind::Touch, point(10, 10), |f| os.take(f))
             .is_err()
     );
     os.refuse = false;
@@ -1619,7 +1620,7 @@ fn a_contact_is_held_only_once_windows_took_it() {
         .move_to("a", PointerKind::Touch, point(10, 10), |f| os.take(f))
         .expect("a placement");
     contacts
-        .down("a", PointerKind::Touch, |f| os.take(f))
+        .down("a", PointerKind::Touch, point(10, 10), |f| os.take(f))
         .expect("a press");
     os.refuse = true;
     assert!(
@@ -1641,7 +1642,7 @@ fn a_contact_is_held_only_once_windows_took_it() {
     let mut os = Injected::default();
     pen.move_to("p", PointerKind::Pen, point(1, 1), |f| os.take(f))
         .expect("in range");
-    pen.down("p", PointerKind::Pen, |f| os.take(f))
+    pen.down("p", PointerKind::Pen, point(1, 1), |f| os.take(f))
         .expect("a pen press");
     let mut refusing = Injected {
         refuse: true,
@@ -1670,7 +1671,7 @@ fn the_primary_contact_is_the_first_down_and_stays_so() {
             .move_to(id, PointerKind::Touch, point(x, 0), |f| os.take(f))
             .expect("a placement");
         contacts
-            .down(id, PointerKind::Touch, |f| os.take(f))
+            .down(id, PointerKind::Touch, point(x, 0), |f| os.take(f))
             .expect("a press");
     };
     press(&mut contacts, &mut os, "a", 0);

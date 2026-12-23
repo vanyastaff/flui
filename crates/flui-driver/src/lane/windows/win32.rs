@@ -48,6 +48,7 @@ use windows::core::BOOL;
 use crate::coordinates::DevicePoint;
 use crate::error::{Error, Result};
 use crate::lane::SendFailure;
+use crate::lane::aim::WindowFrame;
 use crate::lane::windows::activity::LANE_TAG;
 use crate::lane::windows::contacts::{Frame, Phase, PointerKind};
 use crate::lane::windows::keys::{Modifier, VirtualKey};
@@ -188,8 +189,8 @@ pub(super) fn process_windows(pid: u32) -> Result<Vec<Hwnd>> {
     Ok(search.found)
 }
 
-/// `window`'s client area: its top-left on screen and its size, in device pixels, and its DPI.
-pub(super) fn client_area(window: Hwnd) -> Result<(DevicePoint, i32, i32, u32)> {
+/// Where `window`'s client area stands on the screen, and its DPI.
+pub(super) fn client_area(window: Hwnd) -> Result<(WindowFrame, u32)> {
     let mut rect = RECT::default();
     // SAFETY: a window handle; `rect` is a local the call writes.
     unsafe { GetClientRect(window.raw(), &raw mut rect) }
@@ -203,12 +204,12 @@ pub(super) fn client_area(window: Hwnd) -> Result<(DevicePoint, i32, i32, u32)> 
     }
     // SAFETY: a window handle.
     let dpi = unsafe { GetDpiForWindow(window.raw()) };
-    Ok((
+    let frame = WindowFrame::new(
         DevicePoint::new(origin.x, origin.y),
         rect.right - rect.left,
         rect.bottom - rect.top,
-        dpi,
-    ))
+    );
+    Ok((frame, dpi))
 }
 
 /// Whether a screen reader says that it runs, as NVDA does. Narrator never does (Microsoft's
@@ -355,12 +356,12 @@ fn mouse(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     }
 }
 
-/// Move the pointer to `point` by an absolute move over the virtual desktop, then read where it
-/// landed.
+/// Move the pointer to `point` by an absolute move over the virtual desktop. Windows shows it at
+/// [`cursor`] a moment after the hook that confirms the move ([`arrives`](crate::lane::aim::arrives)).
 ///
 /// # Errors
 ///
-/// When the point is off the desktop, the move is blocked, or the pointer landed elsewhere.
+/// When the point is off the desktop or the move is blocked.
 pub(super) fn move_pointer(point: DevicePoint) -> Result<()> {
     // SAFETY: plain metric indexes.
     let (left, top, width, height) = unsafe {
@@ -389,14 +390,8 @@ pub(super) fn move_pointer(point: DevicePoint) -> Result<()> {
             MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
         )],
         "a pointer move",
-    )?;
-    match cursor() {
-        Some(landed) if landed == point => Ok(()),
-        landed => Err(lane_error(format!(
-            "the pointer landed at {landed:?}, not at ({}, {})",
-            point.x, point.y
-        ))),
-    }
+    )
+    .map_err(Error::from)
 }
 
 /// A physical mouse button: 0 left, 1 right, 2 middle, 3 and 4 the extra buttons.

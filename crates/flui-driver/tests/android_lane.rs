@@ -162,12 +162,14 @@ pub(crate) fn tap(device: PointerDevice, at: DevicePoint) -> Vec<OsEvent> {
             pointer: pointer.clone(),
             device,
             button: PointerButton::Primary,
+            at,
         },
         OsEvent::Pause(Duration::from_millis(1)),
         OsEvent::PointerUp {
             pointer,
             device,
             button: PointerButton::Primary,
+            at,
         },
     ]
 }
@@ -1373,7 +1375,7 @@ fn a_second_contact_a_press_with_a_key_held_and_other_buttons_are_refused() {
     }
     let second = tap(PointerDevice::Mouse, at);
     held.plan(&second[0], &abilities)
-        .expect("a move places the mouse");
+        .expect("a move sends nothing");
     assert!(matches!(
         held.plan(&second[1], &abilities),
         Err(Refusal::UnsentInput { .. })
@@ -1395,6 +1397,7 @@ fn a_second_contact_a_press_with_a_key_held_and_other_buttons_are_refused() {
                 pointer: "scenario.mouse".to_owned(),
                 device: PointerDevice::Mouse,
                 button: PointerButton::Secondary,
+                at: DevicePoint::new(500, 1000),
             },
             &abilities
         ),

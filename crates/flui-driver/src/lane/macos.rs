@@ -14,10 +14,12 @@
 //!   sequence, and the lane posts them, reading the desktop again before each one. Every event
 //!   carries the modifiers the lane holds as its flags.
 //! - **Safety.** Before every event, and every keystroke, the rules of [`safety`] are read again:
-//!   the window is there and in front with its app taking the keys, the point reaches it, nothing
-//!   physical is held; before a sequence, `Lane::check` refuses a key the lane has no code for, a
-//!   device or button it does not send, a shortcut the system takes, and a run the system has not
-//!   permitted (Accessibility). What the lane pressed is released on every exit.
+//!   the window is there and in front with its app taking the keys, nothing physical is held, and it
+//!   is under the point a move, a press or a turn of the wheel goes to; a press and a turn also ask
+//!   that it is where the lane located it, and a release goes out whatever covers its point. Before
+//!   a sequence, `Lane::check` refuses a key the lane has no code for, a device or button it does
+//!   not send, a shortcut the system takes, and a run the system has not permitted (Accessibility).
+//!   What the lane pressed is released on every exit.
 //! - **Permissions.** Posting events needs Accessibility, the guard's tap Input Monitoring, a
 //!   capture Screen Recording ([`safety::Permission`]): the lane asks the system before each
 //!   event, release and read that needs one ([`safety::permitted`]), since the person can take one
@@ -117,10 +119,11 @@ mod lane {
     use super::{ax, capture, quartz};
     use crate::coordinates::{DevicePoint, WindowGeometry};
     use crate::error::{Error, Result};
+    use crate::lane::aim;
     use crate::lane::pacing::slices;
     use crate::lane::{
         AccessibilityApi, ActingInput, ActivityGuard, Delivered, Lane, LaneCapabilities,
-        PositionFidelity,
+        PositionFidelity, uninterrupted,
     };
     use crate::steps::OsEvent;
 
@@ -155,14 +158,6 @@ mod lane {
     struct Aim {
         device: DevicePoint,
         at: Point,
-    }
-
-    /// One pointer event as the lane plans it: its step, and where it lands when the event names
-    /// a point (a press or a release lands where the pointer last went).
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    struct PointerStep {
-        step: Step,
-        aim: Option<Aim>,
     }
 
     /// The macOS lane for the app whose process is `pid`: see the [module docs](super).
@@ -294,6 +289,22 @@ mod lane {
             safety::check_event(&desk, landing.as_ref()).map_err(Refusal::into_error)
         }
 
+        /// The checks of a press or a turn of the wheel that lands at `aim`: those of every event,
+        /// and the window where the lane located it. They may bring it to the front, so where it
+        /// stands is read after them.
+        fn admits(&mut self, target: Target, aim: Aim) -> Result<()> {
+            self.checked(target, Some(aim))?;
+            let on_screen = quartz::windows(true)?;
+            let now = on_screen
+                .iter()
+                .find(|window| window.number == target.number)
+                .ok_or_else(|| {
+                    Error::busy("the app's window left the screen since the lane located it")
+                })?;
+            aim::unmoved(target.frame, now.bounds)?;
+            uninterrupted(safety::LANE, &mut self.guard)
+        }
+
         /// The key event or text `event` is, its key resolved.
         fn key_input(event: &OsEvent) -> Result<Option<KeyInput>> {
             let key_of = |name: &str| {
@@ -354,44 +365,44 @@ mod lane {
             Ok(())
         }
 
-        /// The step a pointer `event` is, and where it lands: a move where it goes, a press or a
-        /// release where the pointer last went.
-        fn step_of(&self, target: Target, event: &OsEvent) -> Result<Option<PointerStep>> {
+        /// The step a pointer `event` is, and where it lands.
+        fn step_of(target: Target, event: &OsEvent) -> Result<Option<(Step, Aim)>> {
+            let aim = |device: DevicePoint| -> Result<Aim> {
+                let at = target.points_of(device)?;
+                Ok(Aim { device, at })
+            };
             Ok(match event {
                 OsEvent::PointerMove { device, to, .. } => {
-                    let at = target.points_of(*to)?;
-                    Some(PointerStep {
-                        step: Step::Move {
-                            device: *device,
-                            to: at,
-                        },
-                        aim: Some(Aim { device: *to, at }),
-                    })
+                    let aim = aim(*to)?;
+                    let step = Step::Move {
+                        device: *device,
+                        to: aim.at,
+                    };
+                    Some((step, aim))
                 }
-                OsEvent::PointerDown { device, button, .. } => Some(PointerStep {
-                    step: Step::Down {
+                OsEvent::PointerDown {
+                    device, button, at, ..
+                } => {
+                    let aim = aim(*at)?;
+                    let step = Step::Down {
                         device: *device,
                         button: *button,
-                    },
-                    aim: self.aim_of(target),
-                }),
-                OsEvent::PointerUp { device, button, .. } => Some(PointerStep {
-                    step: Step::Up {
+                        at: aim.at,
+                    };
+                    Some((step, aim))
+                }
+                OsEvent::PointerUp {
+                    device, button, at, ..
+                } => {
+                    let aim = aim(*at)?;
+                    let step = Step::Up {
                         device: *device,
                         button: *button,
-                    },
-                    aim: self.aim_of(target),
-                }),
+                        at: aim.at,
+                    };
+                    Some((step, aim))
+                }
                 _ => None,
-            })
-        }
-
-        /// Where a press or release lands: where the mouse last went.
-        fn aim_of(&self, target: Target) -> Option<Aim> {
-            let at = self.pointer.position()?;
-            Some(Aim {
-                device: screen::device_of(at, target.scale)?,
-                at,
             })
         }
 
@@ -410,12 +421,12 @@ mod lane {
             } = event
             {
                 let point = target.points_of(*at)?;
-                self.checked(
+                self.admits(
                     target,
-                    Some(Aim {
+                    Aim {
                         device: *at,
                         at: point,
-                    }),
+                    },
                 )?;
                 // The carry moves only once the turn went out; a turn of no whole point posts
                 // nothing and keeps its part of a point for the next.
@@ -430,11 +441,17 @@ mod lane {
                 self.wheel = wheel;
                 return Ok(());
             }
-            let Some(PointerStep { step, aim }) = self.step_of(target, event)? else {
+            let Some((step, aim)) = Self::step_of(target, event)? else {
                 return Ok(());
             };
             let events = self.pointer.plan(step)?;
-            self.checked(target, aim)?;
+            match step {
+                Step::Down { .. } => self.admits(target, aim)?,
+                // Held back by the desktop's checks, a release would leave the app with the button
+                // down; one posted without the permission is dropped with no word.
+                Step::Up { .. } => Self::permitted(Permission::Accessibility)?,
+                Step::Move { .. } => self.checked(target, Some(aim))?,
+            }
             let (pid, flags) = (self.pid, self.keys.flags());
             self.pointer
                 .deliver(&events, delivered, |event| quartz::mouse(pid, event, flags))
@@ -444,12 +461,7 @@ mod lane {
         /// the run before the next event, never a pause cut short.
         fn pause(&mut self, pause: Duration) -> Result<()> {
             for slice in slices(pause) {
-                if let Some(foreign) = self.guard.foreign_input() {
-                    return Err(Error::InterruptedByUser {
-                        lane: safety::LANE.to_owned(),
-                        event: foreign.description,
-                    });
-                }
+                uninterrupted(safety::LANE, &mut self.guard)?;
                 std::thread::sleep(slice);
             }
             Ok(())
@@ -504,15 +516,17 @@ mod lane {
                 let step = match event {
                     OsEvent::PointerMove { device, .. } => Some(Step::Move {
                         device: *device,
-                        to: Point::new(0.0, 0.0),
+                        to: Point::default(),
                     }),
                     OsEvent::PointerDown { device, button, .. } => Some(Step::Down {
                         device: *device,
                         button: *button,
+                        at: Point::default(),
                     }),
                     OsEvent::PointerUp { device, button, .. } => Some(Step::Up {
                         device: *device,
                         button: *button,
+                        at: Point::default(),
                     }),
                     _ => None,
                 };

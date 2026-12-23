@@ -2,7 +2,7 @@
 //! and its wheel.
 //!
 //! A move while a button is held is a drag of that button, as AppKit reports one; a press and a
-//! release land where the pointer last moved, since an event posted to a process does not move
+//! release carry the point they land on, since an event posted to a process does not move
 //! the system's cursor. The mouse is the one pointer the lane sends: Quartz has no touch event,
 //! and a pen goes out as tablet mouse events, which FLUI's AppKit host reads as the mouse (the
 //! `pen-and-stylus` row of `crates/flui-native/platform-parity.toml`), so the lane refuses touch
@@ -22,7 +22,7 @@ use crate::lane::macos::safety::{LANE, Refusal};
 use crate::lane::{Delivered, OsInput};
 
 /// A point in global display points.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Point {
     /// Rightwards.
     pub x: f64,
@@ -149,6 +149,8 @@ pub enum Step {
         device: PointerDevice,
         /// The button.
         button: PointerButton,
+        /// Where.
+        at: Point,
     },
     /// Release `button` of `device`.
     Up {
@@ -156,14 +158,16 @@ pub enum Step {
         device: PointerDevice,
         /// The button.
         button: PointerButton,
+        /// Where.
+        at: Point,
     },
 }
 
 /// The mouse as the OS holds it for the lane: see the [module docs](self).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Pointer {
-    /// Where the mouse last moved.
-    at: Option<Point>,
+    /// Where the last event landed: where a button held is released.
+    at: Point,
     /// The mouse buttons down, as bits by button number.
     buttons: u32,
 }
@@ -182,12 +186,6 @@ impl Pointer {
         Self::default()
     }
 
-    /// Where the mouse is, if the lane placed it.
-    #[must_use]
-    pub fn position(&self) -> Option<Point> {
-        self.at
-    }
-
     /// The mouse buttons down, as bits by button number.
     #[must_use]
     pub fn buttons(&self) -> u32 {
@@ -199,8 +197,7 @@ impl Pointer {
     /// # Errors
     ///
     /// `not_supported` for touch and the pen (see the [module docs](self)), for a button no mouse
-    /// event carries, and for a press or a release the mouse is in no state for: before it moved
-    /// anywhere, of a button already down or not down.
+    /// event carries, for a press of a button already down and a release of one that is not.
     pub fn plan(&self, step: Step) -> Result<Vec<MouseEvent>> {
         let device = match step {
             Step::Move { device, .. } | Step::Down { device, .. } | Step::Up { device, .. } => {
@@ -216,21 +213,15 @@ impl Pointer {
         }
         match step {
             Step::Move { to, .. } => Ok(vec![MouseEvent::new(self.drag_kind(), to)]),
-            Step::Down { button, .. } => {
+            Step::Down { button, at, .. } => {
                 let button = MouseButton::of(button)?;
-                let at = self
-                    .at
-                    .ok_or_else(|| unsent("a mouse press before the pointer moved anywhere"))?;
                 if self.buttons & button.bit() != 0 {
                     return Err(unsent("a press of a mouse button already down"));
                 }
                 Ok(vec![MouseEvent::new(MouseKind::Down(button), at)])
             }
-            Step::Up { button, .. } => {
+            Step::Up { button, at, .. } => {
                 let button = MouseButton::of(button)?;
-                let at = self
-                    .at
-                    .ok_or_else(|| unsent("a mouse release before the pointer moved anywhere"))?;
                 if self.buttons & button.bit() == 0 {
                     return Err(unsent("a release of a mouse button that is not down"));
                 }
@@ -250,8 +241,9 @@ impl Pointer {
 
     /// Record `event`, which the lane posted.
     pub fn apply(&mut self, event: &MouseEvent) {
+        self.at = event.at;
         match event.kind {
-            MouseKind::Moved | MouseKind::Dragged(_) => self.at = Some(event.at),
+            MouseKind::Moved | MouseKind::Dragged(_) => {}
             MouseKind::Down(button) => self.buttons |= button.bit(),
             MouseKind::Up(button) => self.buttons &= !button.bit(),
         }
@@ -281,21 +273,14 @@ impl Pointer {
     /// # Errors
     ///
     /// After every button was tried: [`Error::ReleaseFailed`] naming the buttons still held, every
-    /// one whose release could not be posted (or had nowhere to land, the pointer never having
-    /// moved), and the first such failure.
+    /// one whose release could not be posted, and the first such failure.
     pub fn release_all(&mut self, mut post: impl FnMut(&MouseEvent) -> Result<()>) -> Result<()> {
         let mut first: Option<Error> = None;
         for button in MouseButton::ALL {
             if self.buttons & button.bit() == 0 {
                 continue;
             }
-            let Some(at) = self.at else {
-                first.get_or_insert_with(|| {
-                    unsent("a mouse release before the pointer moved anywhere")
-                });
-                continue;
-            };
-            let event = MouseEvent::new(MouseKind::Up(button), at);
+            let event = MouseEvent::new(MouseKind::Up(button), self.at);
             match post(&event) {
                 Ok(()) => self.apply(&event),
                 Err(error) => {

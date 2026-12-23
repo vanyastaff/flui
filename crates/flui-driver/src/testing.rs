@@ -144,6 +144,8 @@ pub struct ScriptedLane {
     /// How many keystrokes of text it types before the window loses the focus, typing text one
     /// keystroke per character; it types text as one input without one.
     keystrokes_before_focus_lost: Option<usize>,
+    /// The person's input that takes the focus then, for its guard to report.
+    focus_taken_by: Option<String>,
     /// Whether its releases panic, as a lane's code or a log subscriber can.
     panicking_releases: bool,
     /// Whether it panics as it is dropped, with a payload whose own destructor panics too.
@@ -206,6 +208,7 @@ impl ScriptedLane {
                 panicking_drop: false,
                 hanging_sends: false,
                 keystrokes_before_focus_lost: None,
+                focus_taken_by: None,
                 screen: None,
                 tree: None,
             },
@@ -261,6 +264,14 @@ impl ScriptedLane {
     pub fn losing_focus_after_keystrokes(mut self, keystrokes: usize) -> Self {
         self.keystrokes_before_focus_lost = Some(keystrokes);
         self
+    }
+
+    /// With a guard that reports `description`, a person's input, once the focus is lost
+    /// ([`Self::losing_focus_after_keystrokes`]): the person took it while the text was typed.
+    #[must_use]
+    pub fn focus_taken_by(mut self, description: impl Into<String>) -> Self {
+        self.focus_taken_by = Some(description.into());
+        self.guarded()
     }
 
     /// Whose check refuses every sequence as not supported, naming `capability`, as a lane
@@ -396,7 +407,7 @@ impl Lane for ScriptedLane {
             (event, self.keystrokes_before_focus_lost.as_mut())
         {
             for _ in text.chars() {
-                delivered.send(&ActingInput, || {
+                let typed = delivered.send(&ActingInput, || {
                     if *left == 0 {
                         return Err(Error::NotForeground {
                             message: "the scripted window lost the focus: the input is not sent \
@@ -407,7 +418,14 @@ impl Lane for ScriptedLane {
                     }
                     *left -= 1;
                     Ok(())
-                })?;
+                });
+                if typed.is_err()
+                    && let Some(who) = self.focus_taken_by.take()
+                    && let Some(guard) = self.guard.as_mut()
+                {
+                    guard.after = Some((0, who));
+                }
+                typed?;
             }
             self.log_sent(event);
             return Ok(());

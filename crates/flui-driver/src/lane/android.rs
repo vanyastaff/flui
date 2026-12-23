@@ -73,6 +73,7 @@ use crate::coordinates::{DevicePoint, WindowGeometry};
 use crate::error::{Error, Result};
 use crate::lane::{
     AccessibilityApi, ActivityGuard, Delivered, Lane, LaneCapabilities, PositionFidelity,
+    uninterrupted,
 };
 use crate::pixels::Image;
 use crate::steps::OsEvent;
@@ -768,11 +769,8 @@ impl AndroidLane {
     /// Wait out `pause` whole, looking at the guard between slices.
     fn pause(&mut self, pause: Duration) -> Result<()> {
         for slice in crate::lane::pacing::slices(pause) {
-            if let Some(foreign) = self.guard.as_mut().and_then(ActivityGuard::foreign_input) {
-                return Err(Error::InterruptedByUser {
-                    lane: LANE.to_owned(),
-                    event: foreign.description,
-                });
+            if let Some(guard) = &mut self.guard {
+                uninterrupted(LANE, guard)?;
             }
             std::thread::sleep(slice);
         }

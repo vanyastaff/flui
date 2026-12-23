@@ -1,13 +1,15 @@
 //! The macOS lane's safety rules, as pure functions over what the lane read of the desktop, each
 //! refusal with its wire code ([`Refusal::into_error`]).
 //!
-//! Before every event ([`check_event`]):
+//! Before every event but the release of a pointer's button, which nothing holds back
+//! ([`check_event`]):
 //!
 //! 1. the target window still exists;
 //! 2. it is the frontmost window and its app is the one keys go to;
-//! 3. the point a pointer event lands on is inside it, as the window server stacks windows: being
-//!    in front does not make the app the window under the point (a floating panel, the Dock or the
-//!    menu bar takes the press);
+//! 3. the point a move, a wheel or a press lands on is inside it, as the window server stacks
+//!    windows: being in front does not make the app the window under the point
+//!    (a floating panel, the Dock or the menu bar takes the press). A release is posted to the app
+//!    whatever covers the point;
 //! 4. no physical input is held: a mouse button, modifier or key someone holds would join the
 //!    lane's gesture or chord. The lane posts its events to the app's process from a private
 //!    event source, so nothing it sends shows in the hardware state these rules read, and
