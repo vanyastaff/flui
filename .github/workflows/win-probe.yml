@@ -25,8 +25,15 @@ jobs:
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest@0.9
-      - run: cargo nextest run -p flui-native --locked --all-features --lib --no-fail-fast --success-output final -E 'test(/^drag::windows::|deadline_wait/)'
+      - run: cargo nextest run -p flui-native --locked --all-features --lib --no-fail-fast --success-output final -E 'test(/^drag::windows::foreign/)'
       - if: ${{ !cancelled() }}
         env:
           FLUI_TEST_VISIBLE_DESKTOP: "1"
         run: cargo nextest run -p flui-native --locked --all-features --lib --no-fail-fast --success-output final -E 'test(=drag::windows::tests::ole_drag_and_drop_on_real_windows)'
+      - if: ${{ !cancelled() }}
+        env:
+          FLUI_TEST_VISIBLE_DESKTOP: "1"
+        run: |
+          sed -i 's/ & !QS_INPUT.0//; s/let kinds = .*/let kinds = PM_REMOVE;/' crates/flui-native/src/owner/windows/deadline_wait.rs
+          git diff --stat
+          cargo nextest run -p flui-native --locked --all-features --lib --no-fail-fast --success-output final -E 'test(=drag::windows::tests::ole_drag_and_drop_on_real_windows)'
