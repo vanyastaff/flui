@@ -194,6 +194,13 @@ conversation:
   and `git reset` or `checkout` in a checkout someone else may be using discards their work.
   Builds queue through heli, so a delegated worker runs the checks of the crates it touched, in
   the foreground and one at a time, and whoever coordinates runs the workspace-wide ones once.
+- **A small fix waits for its batch.** A pull request takes the whole gate's runners whatever its
+  size, so a fix under about 50 changed lines opens none of its own. It goes into the open pull
+  request it belongs to, or becomes a GitHub issue with the label `batch` and its `area:` label:
+  the file and line, what is wrong, the fix if known. The next pull request of that area takes the
+  open ones with it and names each in its body as `Closes #N`; with no larger change under way, a
+  batch goes out once five of them wait or the oldest is a day old. Alone goes only what others
+  wait for: a red `main`, a security fix, a defect that stops another pull request.
 - **A sweep starts with one.** A workspace-wide change is carried through one crate first, with
   its features, examples, shaders and tooling and its checks green, and then repeated across
   the rest.

@@ -1686,6 +1686,9 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
+      # The account runs 40 jobs at once and main has a full run under way most of a working
+      # day: three shards at a time leave the slots a pull request waits for.
+      max-parallel: 3
       matrix:
         slice: ["1/10", "2/10", "3/10", "4/10", "5/10", "6/10", "7/10", "8/10", "9/10", "10/10", combinations]
     steps:
@@ -2022,6 +2025,8 @@ jobs:
       CARGO_XWIN_VERSION: 0.23.1
     strategy:
       fail-fast: false
+      # Two at a time, for the reason `feature-matrix` gives; the account has 5 macOS slots.
+      max-parallel: 2
       matrix:
         # `clippy` is the cargo subcommand: cargo-xwin supplies the MSVC SDK
         # headers stacker's C shim includes, even without linking.

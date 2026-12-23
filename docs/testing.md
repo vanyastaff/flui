@@ -1867,8 +1867,8 @@ in the engine and facade readback suites into a failure instead of successful
 skips.
 
 The packages `flui build` makes for a store are installed and started by `store-packages.yml`, every
-Monday on main and on a pull request that edits it, its scenario or the code that writes the package.
-Its `app-bundle` job builds a signed release bundle of the counter, has `bundletool` validate it and
+Monday on main and by hand (`gh workflow run "Store packages" --ref <branch>`), once before a change
+to its scenario or to the code that writes a package merges. No pull request starts it. Its `app-bundle` job builds a signed release bundle of the counter, has `bundletool` validate it and
 install the APKs Google Play would serve an x86_64 emulator with 16 KB pages, and presses Increment
 there (`a_release_bundle_runs_on_a_device_with_16_kb_pages` in `tests/cli_live_package.rs` of
 `flui-cli`, which `FLUI_CLI_LIVE_BUNDLE` points at a device and `BUNDLETOOL_JAR` at Google's tool). Its
