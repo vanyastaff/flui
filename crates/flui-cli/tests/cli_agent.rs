@@ -834,7 +834,8 @@ fn mcp_reaches_an_android_app_through_its_forwarded_port() {
         json!({
             "endpoint": { "forwarded": format!("127.0.0.1:{port}") },
             "token": token,
-            "pid": 1,
+            // A run that ended lets go of the port, so the file names one that has not.
+            "pid": std::process::id(),
         })
         .to_string(),
     )
