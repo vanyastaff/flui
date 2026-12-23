@@ -304,11 +304,12 @@ A case of `optional` that meets a compositor without its subject says in its
 output what it skipped and what it checked instead, and both Wayland runs
 show each case's output at their end. `FLUI_REQUIRE_COMPOSITOR`, a variable
 of the test suite and not of a crate's consumer, is a comma-separated list of
-the subjects the compositor must offer (`foreign-toplevel`, `fractional-scale`, `seat`,
-`two-outputs`, `xdg-activation`, `xdg-decoration`, `xdg-foreign`, the names
+the subjects the compositor must offer (`foreign-toplevel`, `fractional-scale`, `maximize`, `seat`,
+`toplevel-icon`, `two-outputs`, `xdg-activation`, `xdg-decoration`, `xdg-foreign`, the names
 `Optional::ALL` in `tests/wayland_window.rs` holds): a case that finds a
 listed one missing fails, and a name of no subject fails every case of the
-module. The `test` job's sway step lists the six a sway offers, the nightly jobs what each of theirs does, and a
+module. The `test` job's Weston step lists `maximize` and its sway step the six a sway offers, the nightly
+jobs list what each of theirs does, and a
 Weston run with two outputs lists `two-outputs`. What no CI compositor runs
 is in [gaps](gaps.md#native-linux-host-wayland-and-x11).
 

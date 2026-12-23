@@ -12,7 +12,7 @@ use flui_foundation::geometry::Size;
 use flui_foundation::{IdExhausted, IdMint};
 
 use super::os_options::OsWindowOptions;
-use crate::{WindowExtent, WindowFrame, WindowGeometry, WindowIcon, WindowMode, WindowPosition};
+use crate::{WindowExtent, WindowFrame, WindowIcon, WindowMode, WindowPosition};
 
 // ==================== Creation ====================
 
@@ -76,9 +76,12 @@ pub enum InputLatency {
 /// borders) to ask the window system for the outer window, so reopening a
 /// window with the size it last reported does not shrink it by its frame.
 ///
-/// [`position`](Self::position) and the position of
-/// [`normal_geometry`](Self::normal_geometry) are each a [`WindowPosition`]:
-/// a point of one display, in that display's logical pixels from its top-left
+/// [`size`](Self::size) and [`position`](Self::position) are the window's in
+/// [`WindowMode::Normal`], whatever [`mode`](Self::mode) it opens in: a window
+/// that opens maximized or fullscreen returns to them.
+///
+/// [`position`](Self::position) is a [`WindowPosition`]: a point of one
+/// display, in that display's logical pixels from its top-left
 /// corner. A backend converts it through that display's own scale and origin,
 /// so a desktop of mixed scales needs no single global scale. A position on a
 /// display the backend's display snapshot no longer holds is no place the
@@ -137,11 +140,6 @@ pub struct WindowOptions {
     /// The mode the window opens in. A backend that cannot enter it opens the
     /// window in [`WindowMode::Normal`], which its first snapshot shows.
     pub mode: WindowMode,
-    /// The outer rectangle the window returns to from a maximized or fullscreen
-    /// opening mode, so a restored maximized window keeps its earlier bounds.
-    /// Its position, where it has one, names its own display, as
-    /// [`position`](Self::position) does.
-    pub normal_geometry: Option<WindowGeometry>,
     /// How early pointer samples reach the window; see [`InputLatency`].
     pub input_latency: InputLatency,
     /// What the window is created with on each operating system that has
@@ -225,8 +223,7 @@ impl WindowOptions {
     /// [`WindowCommand::SetSize`](crate::WindowCommand::SetSize),
     /// [`min_size`](Self::min_size) and [`max_size`](Self::max_size) as
     /// [`WindowCommand::SetConstraints`](crate::WindowCommand::SetConstraints).
-    /// ([`position`](Self::position) and
-    /// [`normal_geometry`](Self::normal_geometry) are valid by their types, as
+    /// ([`position`](Self::position) is valid by its type, as
     /// [`WindowCommand::SetPosition`](crate::WindowCommand::SetPosition)'s
     /// position is.)
     ///
@@ -273,13 +270,6 @@ impl WindowOptions {
         self
     }
 
-    /// Set the rectangle a maximized or fullscreen window returns to.
-    #[must_use]
-    pub const fn normal_geometry(mut self, normal_geometry: Option<WindowGeometry>) -> Self {
-        self.normal_geometry = normal_geometry;
-        self
-    }
-
     /// Set how early pointer samples reach the window.
     #[must_use]
     pub const fn input_latency(mut self, input_latency: InputLatency) -> Self {
@@ -317,7 +307,6 @@ impl Default for WindowOptions {
             max_size: None,
             position: None,
             mode: WindowMode::Normal,
-            normal_geometry: None,
             input_latency: InputLatency::Balanced,
             os_options: OsWindowOptions::default(),
             owner: None,

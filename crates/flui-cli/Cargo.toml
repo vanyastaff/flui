@@ -129,10 +129,10 @@ schemars = { workspace = true }
 # `flui record --native`: the native recording files a driver's trace writes too, by the
 # driver's one writer.
 flui-driver = { workspace = true, features = ["mcp"] }
-# `flui run --agent` in a browser: the WebSocket the browser's own remote
-# protocol (WebDriver BiDi in Firefox, the DevTools protocol in Chromium) is
-# spoken over. A loopback `ws://` connection to a browser this command
-# started, so the client handshake alone: no TLS.
+# `flui run --agent` in a browser: the WebSocket the remote protocol of a
+# browser with no pipes (WebDriver BiDi in Firefox, the DevTools protocol in a
+# Chromium on Windows) is spoken over. A loopback `ws://` connection to a
+# browser this command started, so the client handshake alone: no TLS.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 # Terminal drawing (`ui.rs`) and the prompts of `flui create` / `platform
@@ -173,10 +173,12 @@ data-encoding = "2.11"
 # `rustix` gives safe termios wrappers, so the CLI stays free of `unsafe` on
 # Unix, the effective user, as root runs Chromium only without its sandbox,
 # and `O_NONBLOCK`, with which the dev server opens a file so a FIFO never
-# holds a connection (serve.rs `open_inside`).
+# holds a connection (serve.rs `open_inside`), and `poll`, with which a browser's
+# pipes are waited on for as long as an answer may take (agent/browser/pipe.rs).
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", default-features = false, features = [
     "std",
+    "event",
     "termios",
     "stdio",
     "process",

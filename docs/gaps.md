@@ -209,7 +209,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - **Android cannot close its window:** `WindowCommand::Close`'s capability is `Absent` there (one native window, which the application does not finish), so a programmatic close answers `CloseRequestError::Refused`.
 - **Scales still checked by hand:** every display, window and pointer-reading scale a host reads is a `DevicePixelRatio` built once where it enters (`display::scale`, `crates/flui-native/ARCHITECTURE.md`), and the native recording codec refuses a ratio no screen has on read (`CodecError::Ratio`). Two kinds of number keep their own finite-and-positive check, since neither is a device pixel ratio and neither is bounded by the range a screen can have: the zoom of a DirectManipulation transform (`input::assembly::touchpad`), which is a pinch; and the ratios the Web host measures between two boxes (`window::web` for the keyboard's occlusion, `accessibility::web::dom` for the canvas), which a CSS transform sets and which are zero or not a number for a collapsed box. Below the hosts, the rendering pipeline holds its device pixel ratio as a `DevicePixelRatio` (`PipelineOwner::set_device_pixel_ratio` and `device_pixel_ratio`), but hands the number on as an `f64` past it: the semantics owner and `MediaQueryData::device_pixel_ratio`; carrying the type through those is its own change.
 - **A window larger than a renderer draws:** `MAX_SURFACE_EXTENT` (`flui-platform`) is the upper bound of a surface's side; the renderer enforces its device's own limit, which can be lower (8 192 on the GLES 3.0 and WebGL2 fallback adapters), so a window between that limit and the bound is still refused by the renderer. Win32, X11 and the headless host clamp a `SetSize`, an opening size and a size limit to the bound, by the hosts' one extent rule (`window::state::device_extent`, and `window::state::device_limits` for a limit), and the Wayland host lowers its buffer scale until the content fits it. AppKit's `SetSize`, which takes points, is not clamped, and a window the system itself makes larger (a resize by hand or a maximize across monitors on Win32, X11 and AppKit, an Android window, a page's canvas) publishes that size: the renderer then refuses the surface until the window is smaller, where the Wayland host would have drawn it at a lower scale.
-- **A window asked for larger than the work area opens past it on Win32 and X11:** Win32 fits only a restored placement to the monitor's work area, and X11 leaves it to the window manager. The Wayland host holds the size a window opens at within the compositor's `configure_bounds` (`wayland_scripted::a_window_opens_within_the_compositors_bounds`, against the test's own compositor; a run under mutter or KWin is a row of the parity table). AppKit is not audited for it.
+- **A window asked for larger than the work area opens past it on Win32 and X11:** only a restored placement is fitted to the work area, by its outer size: the content and the frame the host tells before a window opens (`Platform::window_frame_inset`). X11 learns its window manager's frame from the windows it opened, so the first window of a run is fitted by its content alone, and one that opens maximized names the rectangle it returns to without its frame until it was in normal mode; EWMH's `_NET_REQUEST_FRAME_EXTENTS`, which asks before a window is mapped, is not used. Every other window X11 leaves to the window manager. The Wayland host holds the size a window opens at within the compositor's `configure_bounds` (`wayland_scripted::a_window_opens_within_the_compositors_bounds`, against the test's own compositor; a run under mutter or KWin is a row of the parity table). AppKit is not audited for it.
 - **No close request on the Web and Android:** neither host ever asks a window handler's `close_requested` (a page's unload and an Activity's finish are not requests the application can refuse), so an application's close veto never runs there.
 
 ### A window system slower than the mode wait publishes its steps
@@ -660,6 +660,22 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A page's agent is reached through the browser's own remote protocol (ADR-0288 §6): `flui run --agent` speaks WebDriver BiDi to Firefox and the DevTools protocol to Chrome, Chromium, Edge, Brave and Opera, which need no driver of their own. Safari has neither: `safaridriver` speaks classic WebDriver, which has no channel or binding a page can report through, so `flui run --agent --device browser:safari` is refused, naming this entry.
 - The likely shape is a third dialect of the CLI's `BrowserLink` once `safaridriver` serves WebDriver BiDi, or one over classic WebDriver that polls the page for its lines.
 - The check is `flui run --agent` in Safari on macOS, `flui mcp` reading the app and acting on it, and a reload reconnecting.
+
+### A Chromium on Windows listens on a debugging port
+
+> **Environments:** Web (Chromium and Firefox started by `flui run --agent`) · **Who it hurts:** A developer whose machine runs something hostile while an agent's browser is open · **Parity:** none yet (the driver agent has no row)
+
+- `flui run --agent` starts a Chromium on Linux and macOS with `--remote-debugging-pipe`, over two pipes only the command holds. On Windows the browser takes its pipes as inherited handles named by `--remote-debugging-io-pipes`, which `std::process` cannot pass, so it is started with `--remote-debugging-port=0`: any process of the machine that finds the port can drive that browser, which runs in a profile of its own with no sign-ins, until the run ends. Firefox has no pipes on any system; it takes one session, the command's, and refuses the next. A message of a page longer than 96 MiB, which the pipes skip, ends the link over the WebSocket of either.
+- The likely shape is `CreateProcessW` with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` in the CLI, or `std::os::windows::process::ProcThreadAttributeList` once it is stable, and the pipes read through `flui_protocol::endpoint::PolledStream`'s Windows half.
+- The check is `chromium_is_driven_over_the_devtools_protocol` on Windows over `Reach::Pipes`: `a_browser_is_started_on_pipes_or_on_a_port_it_picks_and_names` holds that such a command line names no port, and the first ends by seeing the browser go with its pipes.
+
+### On Windows a session file is read whoever wrote it
+
+> **Environments:** Windows · **Who it hurts:** A developer whose machine other people sign in to · **Parity:** none yet (the driver agent has no row)
+
+- `flui mcp`, `flui drive`, `flui record` and `flui perf record` look for the session file in the `target/` of the working directory and of every directory above it. On Unix a file another user owns is refused, a local endpoint is told the token only where the same user serves it, and a forwarded Android port only while its `flui run` goes on; Windows asks none of the three. Any user may make a directory at the root of a drive, so for a project under `C:\dev` another user's `C:\target\flui-agent.json` is found when the project has none of its own, and names a pipe of theirs; and a killed run leaves the developer's own file, whose pipe name or port another user may take.
+- The likely shape is the file's owner read through `GetSecurityInfo` on the open handle, and the pipe's server through `GetNamedPipeServerProcessId` and its process's token, each taken when it is the user of the caller's own token, Administrators or SYSTEM; and `OpenProcess` for a forwarded session's `pid`.
+- The check is a file and a pipe of another account refused by `Credentials::read` and `flui-driver`'s `connect_local` on Windows.
 
 ### `flui run` reaches no iOS device
 
@@ -1165,13 +1181,10 @@ The limits of `flui-engine`, each stated where the code holds it:
 - the pipeline of a clip mask of paths builds in 4.3 s on Direct3D 12 (RTX 3070 Ti), where those
   of its rectangles and curves build in 0.11 and 0.23 s, and a frame that clips to a free-form path
   before the warm-up has reached it waits for that build;
-- a path made as a rectangle, a rounded rectangle whose radii fit its box, or a rounded
-  superellipse with circular corners is drawn as that shape only by an antialiased `SrcOver` fill
-  without a shader: its stroke, its aliased, blended or shaded fill stand where the path was
-  recorded while a clip to the same path fits the device grid, up to half a pixel apart off the
-  grid; and a rounded rectangle whose radii exceed its sides (a pill as a radius of 999) is
-  tessellated from its curves into a four-sample pass, and fitted by neither its fill nor its
-  clip, since no reader normalizes the radii before it asks whether the direct fill draws them;
+- a path made as a rectangle, a rounded rectangle, or a rounded superellipse with circular
+  corners is drawn as that shape only by an antialiased `SrcOver` fill without a shader: its
+  stroke, its aliased, blended or shaded fill stand where the path was recorded while a clip to
+  the same path fits the device grid, up to half a pixel apart off the grid;
 - the budget's floor of 256 MiB is the same on every host (`MIN_BUDGET_BYTES`, `crates/flui-engine/src/resources/memory.rs`): no host lowers it for a small device or raises it for a large one, and no `AppConfig` field sets the budget;
 - an external texture has no managed producer factory and the engine keeps no ledger of them;
 - a blur under a non-uniform affine transform is not directional, so a kernel the device axes do

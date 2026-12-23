@@ -37,8 +37,7 @@ use flui_foundation::panic::{FirstPanic, drop_contained};
 use flui_platform::WindowOptions;
 use flui_platform::{
     DisplaySnapshot, StorageError, StorageFuture, StorageName, Stored, StoredVersion,
-    WindowCapabilities, WindowGeometry, WindowInteraction, WindowMode, WindowPlacement,
-    WindowState, WriteMode,
+    WindowCapabilities, WindowInteraction, WindowMode, WindowPlacement, WindowState, WriteMode,
 };
 use flui_view::persist::StorageHandle;
 
@@ -379,27 +378,6 @@ pub(crate) fn restore_into(
     options.size = resolved.size;
     options.position = resolved.position();
     options.mode = resolved.mode;
-    // A window that opens away from normal returns to the bounds it was
-    // remembered at: outer, so the content size plus the frame. A frame
-    // measured as no extent gives no such bounds: the window keeps the ones
-    // its configuration gave, and the refusal is reported.
-    if resolved.mode == WindowMode::Normal {
-        options.normal_geometry = None;
-        return;
-    }
-    match WindowGeometry::try_new(
-        resolved.position(),
-        Size::new(
-            resolved.size.width() + frame.width,
-            resolved.size.height() + frame.height,
-        ),
-    ) {
-        Ok(normal) => options.normal_geometry = Some(normal),
-        Err(refused) => tracing::warn!(
-            %refused,
-            "the remembered bounds a window returns to describe no window; it keeps its configured ones"
-        ),
-    }
 }
 
 /// How many times a refused write of one placement is attempted before the

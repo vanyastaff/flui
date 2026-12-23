@@ -115,12 +115,12 @@ SipHash-seeded `HashMap` bucket index that `take_recording` and `reset` drop. `P
 `Shadow`) holds that `Arc` plus an inline shape hint (`Rect`, `Oval`, `RRect`, or
 `RSuperellipse`), a pending
 offset, a fill type and a finiteness flag, and recording a caller's path
-copies no geometry. A rounded rectangle made by its constructor whose radii fit its box as given
-(each nonnegative, a corner zero on one axis zero on both, the radii along each side no longer
-than it, so a corner may be elliptical), a rounded superellipse whose corners are circular with
-radii between zero and half its shorter side (the shapes
+copies no geometry. A constructor and a translate fit the hint's corners to its box
+(`ShapeHint::fitted`): radii longer than a side are scaled, a corner zero or negative on one axis
+is square, and four square corners make a rectangle, so every reader takes the corners the path
+is drawn with. A rounded rectangle of any corners, a rounded superellipse whose corners are
+circular with radii up to half its shorter side (the shapes
 `flui-engine`'s direct instanced SDF fill accepts), and an empty path, leave
-the `Arc` unset until something reads the elements, and a translate of such a path
 records the offset instead of moving curves: the hint moved by the offset is the shape,
 its bounds are that box widened by the curve tolerance, and the GPU's analytic
 fill, shadow and clip routes read it, so a Material or Cupertino surface's shape is recorded,
@@ -131,8 +131,8 @@ constructor would have and then moves them by the offset, the same steps an eage
 takes, so when a path is read never changes its elements, its equality or what
 `Path::lerp` accepts; how serde keeps the hint is stated with `Path` deserialization below.
 A clone
-taken before that read builds its own curves. Any other rounded rectangle or superellipse,
-one with a coordinate beyond 1e9 (so the bounds' 1e-3 widening stays far above any
+taken before that read builds its own curves. Any other rounded superellipse, a shape
+with a coordinate beyond 1e9 (so the bounds' 1e-3 widening stays far above any
 rounding), a rectangle and an oval
 are built at once: they are drawn from their curves, so their clones share one build.
 `PathCommand` (`src/paint/path.rs:28`) is the element `Path::commands` yields
