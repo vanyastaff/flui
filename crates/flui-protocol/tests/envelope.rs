@@ -8,8 +8,7 @@ use flui_protocol::{
     envelope::Greeting, envelope::Request, envelope::RequestId, envelope::ServerLine,
     envelope::Unread, error::ErrorCode, error::ErrorObject, error::HandleKind, error::Retry,
     events::Event, events::FrameEvent, events::GapEvent, session::Epoch, session::Hello,
-    session::HelloReply, session::RunTag, tree::WindowId, version::PROTOCOL_VERSION,
-    version::ProtocolVersion,
+    session::HelloReply, tree::WindowId, version::PROTOCOL_VERSION, version::ProtocolVersion,
 };
 use serde_json::{Value, json};
 
@@ -31,12 +30,8 @@ fn a_server_line_is_read_by_its_keys_and_writes_back_the_same() {
     let table: &[(&str, Value, ServerLine<Value>)] = &[
         (
             "the hello",
-            json!({"hello": {"protocol": "0.9", "epoch": "3k7f2m9", "run_tag": "2"}}),
-            ServerLine::hello(HelloReply::new(
-                ProtocolVersion::new(0, 9),
-                epoch(),
-                RunTag::FIRST.next().expect("a second run"),
-            )),
+            json!({"hello": {"protocol": "0.9", "epoch": "3k7f2m9"}}),
+            ServerLine::hello(HelloReply::new(ProtocolVersion::new(0, 9), epoch())),
         ),
         (
             "a result",
@@ -108,7 +103,7 @@ fn a_server_line_reads_past_what_it_does_not_know_and_says_what_is_wrong() {
         ),
         (
             "a hello and an event",
-            r#"{"hello":{"protocol":"0.9","epoch":"3k7f2m9","run_tag":"1"},"event":"events.gap","params":{"missed":1}}"#,
+            r#"{"hello":{"protocol":"0.9","epoch":"3k7f2m9"},"event":"events.gap","params":{"missed":1}}"#,
             "names several",
         ),
         (
@@ -338,5 +333,10 @@ fn a_run_answers_only_requests_meant_for_it_or_for_none() {
         Some("3k7f2ma"),
         "the refusal names the run that is gone"
     );
-    assert!(refused.message.contains("3k7f2m9"), "{}", refused.message);
+    // A reader that is told the run that answers would write it behind the handles it has.
+    let said = &refused.message;
+    assert!(
+        said.contains("3k7f2ma") && !said.contains("3k7f2m9"),
+        "{said}"
+    );
 }

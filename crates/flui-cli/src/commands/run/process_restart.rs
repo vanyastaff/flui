@@ -175,7 +175,7 @@ impl ProcessRestart {
         let mut cmd = launch::command(&built.staged.path, &built.executable, toolchain);
         cmd.envs(built.floors.iter().map(|(name, value)| (*name, value)));
         if let Some(session) = &self.agent {
-            session.next_run()?.apply(&mut cmd);
+            session.next_run().apply(&mut cmd);
         }
         self.asks.hand_to(&mut cmd);
         with_asset_root(&mut cmd, &root);

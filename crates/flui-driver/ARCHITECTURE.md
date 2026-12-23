@@ -628,17 +628,22 @@ app's trees, frames and input, and this crate composes that with what only the O
   call leaves is the app's, under the lease of the connection that made it, so a server that is
   killed leaves nothing. It holds two connections, an observer's and a driver's, each opened by the
   first call that needs its role and replaced when it broke: the call goes again only when
-  `call_repeats`. A process numbers its windows and elements from the start, so once a hello names
-  another `pid` the server sends a call only with handles the client was sent from the process that
-  answers, before it asked for the call (`mcp::process`): one read beside the call, cut from an answer
-  or in the answer of a cancelled call is not known to be the new one. A page names no `pid`: it is the
-  same one while the server's other connection to its endpoint still stands. Both connections are to
-  one process: one that reaches another
-  closes the one beside it, which would go on answering for the app before. An idle connection
-  closes only when `session.holds` says it holds nothing. A server that keeps traces (`mcp::traces`)
+  `call_repeats`, or when another run of the app refused it unlooked at. Both are to one run of the app:
+  one that reaches another closes the one beside it, which would go on answering for the run before. An
+  idle connection closes only when
+  `session.holds` says it holds nothing. A server that keeps traces (`mcp::traces`)
   makes every call over one connection, so a trace holds them in their order, starts the trace of
   each connection before its first call, and closes none for being idle: it takes what the app sent
   between two calls instead, since what a person does in the app meanwhile waits in a bounded queue.
+- **A handle says which run it is of** (`rows::arguments`, ADR-0502), since each run numbers its
+  windows and elements from the start: `w1/e12@7f2m`, with four characters of the run's epoch.
+  `Row::read` takes the marks off a call's parameters, and the `Arguments` it answers give them out
+  only for the run they are of (`Arguments::for_run`), `stale` for another, so no path to the app
+  can leave the question out. `Row::qualify` and `Row::text` write the mark on an answer. Where a
+  handle stands is read from the method's schema (`trace::handles`). Neither front end keeps a
+  record of what it showed.
+- **Every request names its run** (`connection::Requests`): the epoch of the hello its connection
+  read, so the app itself refuses one that reached another run, and nothing is asked before a hello.
 - **A call holds up no other request** (`mcp::calls`). One thread makes the calls in the order they
   came and owns the connections; the serving loop answers the rest, keeps the calls that wait (64,
   the next is refused `busy`), and says what a lost connection held on the first result it sends,

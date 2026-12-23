@@ -636,7 +636,7 @@ fn a_replay_compares_no_line_of_the_application_that_ran() {
     rewrite(&dir, |row| {
         assert_eq!(row.pointer("/result/ok/trail"), None, "{row}");
         if let Some(entries) = row.pointer_mut("/result/ok/entries") {
-            *entries = json!([{ "seq": 900, "kind": "mark", "text": "of another build" }]);
+            *entries = json!([{ "id": "t900", "kind": "mark", "text": "of another build" }]);
             readings += 1;
         }
     });

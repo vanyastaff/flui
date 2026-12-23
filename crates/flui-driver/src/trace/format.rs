@@ -188,6 +188,10 @@ pub struct TraceError {
     /// The driver's own failure, by name (`lane`, `io`); none when `code` says what it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
+    /// Whether another run of the app had taken the place of the one the trace is of, and refused the
+    /// command unlooked at: it is no step of this trace ([`Trace::steps`](super::Trace::steps)).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub another_run: bool,
     /// For people; redacted unless the trace keeps text.
     pub message: String,
 }
@@ -202,6 +206,7 @@ impl TraceError {
                 .code()
                 .is_none()
                 .then(|| error.own_failure().to_owned()),
+            another_run: error.is_of_another_run(),
             message: if keeps_text {
                 error.to_string()
             } else {

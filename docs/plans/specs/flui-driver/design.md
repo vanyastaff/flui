@@ -101,8 +101,8 @@ payload passes over it. A page's script takes strings, so there the frame is its
 no binary frame either.
 
 ```text
-→ {"hello":{"token":"…","protocol":"0.62","client":"flui-driver/0.1.0"}}
-← {"hello":{"protocol":"0.62","epoch":"3k7f2m9","run_tag":"1","app":{…},"capabilities":{…}}}
+→ {"hello":{"token":"…","protocol":"0.63","client":"flui-driver/0.1.0"}}
+← {"hello":{"protocol":"0.63","epoch":"3k7f2m9","app":{…},"capabilities":{…}}}
 → {"id":7,"epoch":"3k7f2m9","method":"element.locate","params":{…}}   (another run answers `stale`)
 ← {"id":7,"result":{…}}            | {"id":7,"error":{"code":…,"message":…,"retry":…,"effect":…}}
 ← {"event":"window.frame","params":{…}}   (only after events.subscribe)
@@ -242,7 +242,7 @@ pub struct Screenshot { pub source: CaptureSource, pub width: u32, pub height: u
 ```
 
 `Node` gains `identifier` (schema 0.5). `Tree` stays ADR-0080's. `outline` stays the agent-facing
-snapshot (`- button "Increment" [ref=e12] …`); refs are `ElementRef`s written `w3/e12` when a
+snapshot (`- button "Increment" [ref=e12] …`, `ref=e12@7f2m` where a front end shows it, ADR-0502); refs are `ElementRef`s written `w3/e12` when a
 session spans windows.
 
 ## Inside the app (ADR-0239)
@@ -423,11 +423,11 @@ follows ADR-0215 §5: text, and the keys that spell it, are redacted unless `kee
 
 | Target | Endpoint | Credentials and options reach the app through |
 |---|---|---|
-| Windows | named pipe, current-user SID, remote refused (existing) | env `FLUI_AGENT_ENDPOINT`, `FLUI_AGENT_TOKEN`, `FLUI_AGENT_RUN_TAG` |
+| Windows | named pipe, current-user SID, remote refused (existing) | env `FLUI_AGENT_ENDPOINT`, `FLUI_AGENT_TOKEN` |
 | macOS, Linux | Unix socket in a `0700` directory (existing) | env |
 | iOS Simulator | Unix socket on the host filesystem (the simulator shares it) | `SIMCTL_CHILD_FLUI_AGENT_*` env on `simctl launch` |
-| Android | abstract Unix socket `@flui-agent-<random>` (`interprocess` namespaced name); host side `adb forward tcp:0 localabstract:…` bound to 127.0.0.1 | intent extras `flui.agent.endpoint`, `flui.agent.token` on `am start`, and from `flui run` `flui.agent.run_tag` (an app handed none is run 1), read by the Android runner through the Java view (ADR-0237) |
-| Chrome | BiDi: the driver adds a preload script that installs the launch object (the export's name as the endpoint, and the token; the page `flui run` serves holds the run's tag too) before the wasm starts. The web runner exports `__flui_agent` as `{ version, connect(onLine) }`; the driver connects with a BiDi channel as `onLine`, so each line comes back as a `script.message`, and sends each line with `send` on the connection `connect` answered (`script.callFunction`) | the preload script; no URL parameter carries the token |
+| Android | abstract Unix socket `@flui-agent-<random>` (`interprocess` namespaced name); host side `adb forward tcp:0 localabstract:…` bound to 127.0.0.1 | intent extras `flui.agent.endpoint`, `flui.agent.token` on `am start`, read by the Android runner through the Java view (ADR-0237) |
+| Chrome | BiDi: the driver adds a preload script that installs the launch object (the export's name as the endpoint, and the token) before the wasm starts. The web runner exports `__flui_agent` as `{ version, connect(onLine) }`; the driver connects with a BiDi channel as `onLine`, so each line comes back as a `script.message`, and sends each line with `send` on the connection `connect` answered (`script.callFunction`) | the preload script; no URL parameter carries the token |
 | Headless | none: `flui_testing::Headless` calls the runtime's agent in-process; `flui-driver` has no headless lane (ADR-0400 §1) | — |
 
 `FLUI_AGENT_EXIT_ON_DISCONNECT=1` (env or extra) makes a launched app exit when its driver's
@@ -935,9 +935,9 @@ becomes a cannot-verify check, never a failure.
     `os.screenshot`, as Playwright MCP gates coordinate tools).
 
   Tool failure is `isError` with the error object; protocol failure is a JSON-RPC error. A
-  screenshot returns image content plus `Screenshot`. Refs are `w3/e12` strings the app validates; the
-  adapter keeps which of them it read only from the time the app was replaced, to refuse one of the
-  app before. `with_no_flag_the_core_methods_are_the_tools` holds the core list and its size, and a
+  screenshot returns image content plus `Screenshot`. Refs are `w3/e12@7f2m` strings: the adapter
+  refuses one of another run of the app and keeps no record of what it showed (ADR-0502), and the app
+  validates the handle. `with_no_flag_the_core_methods_are_the_tools` holds the core list and its size, and a
   method belongs to exactly one tier by the type of its column.
 
   What `flui mcp` and a one-command `flui drive` do with state a call leaves on a connection that

@@ -15,11 +15,12 @@ application does and survives the application restarting.
 1. Start the application in a terminal of its own: `flui run --agent`. It keeps running and
    rebuilds on each save.
 2. `window_snapshot` returns the accessibility tree, a line for each element:
-   `- button "Save" [ref=e12] [actions=invoke]` is its role, its name, the handle a tool takes and
+   `- button "Save" [ref=e12@7f2m] [actions=invoke]` is its role, its name, the handle a tool takes and
    what it accepts. A large tree is cut at its deepest elements, and a line says how many are
-   inside which handle: read that part with `query` `{"root": "e12"}`. `element_locate` finds
+   inside which handle: read that part with `query` `{"root": "e12@7f2m"}`. `element_locate` finds
    elements by what a user sees (`role`, `name`, `value`, a state) without reading the whole tree.
-   With one window, no tool needs `window`.
+   With one window, only a point, a place in a window's log (`since`) and a node of an inspected tree
+   (`root`) need `window`, as `window_list` gives it.
 3. `element_tap` and `element_type_text` act on a `target`, a handle or such a locator. They wait
    until it can be acted on and answer with what ran and what changed in the tree.
    `element_perform_action` does any other action the node lists.
@@ -35,7 +36,8 @@ application does and survives the application restarting.
    the terminal of `flui run`. No line, and none of the notes that say why one may be missing (more
    entries, input that still waits, marks not kept): the code did not get there. Take the marks out
    when done.
-   `flui drive app trail --since 47` has what ran outside an act: a timer, a task, startup.
+   `flui drive app trail --since t47@7f2m` has what ran outside an act, after the entry an answer ended
+   with: a timer, a task, startup.
 6. `wait_until` holds until an element appears, goes, matches or an event comes. Use it for what
    happens later instead of reading in a loop.
 7. `window_screenshot` shows what the window looks like, for a check of layout or colour. A pixel of
@@ -60,7 +62,8 @@ application does and survives the application restarting.
 
 ## Rules
 
-- An element handle (`e12`) is good until its element goes or the application is replaced. After a
+- Give a handle back as it was read, `e12@7f2m`: what stands behind the `@` is the run of the
+  application it is of. It is good until its element goes or the application is replaced. After a
   restart it is refused `stale`: read again.
 - A failure carries a stable `code` and a `retry` hint. `busy` and `timeout` with retry `soon`
   are worth repeating; a `timeout` whose effect is `may_have_run` is read before repeating.

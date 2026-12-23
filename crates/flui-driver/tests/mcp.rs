@@ -4,6 +4,7 @@
 //! and reads lines.
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::io::{self, BufReader, Read, Write};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -14,10 +15,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use flui_driver::mcp::{App, Grant, Host, groups, serve};
 use flui_driver::pixels::read_png;
-use flui_driver::protocol::error::{ErrorCode, ErrorObject, Retry};
+use flui_driver::protocol::error::{ErrorCode, ErrorObject, HandleKind, Retry};
 use flui_driver::protocol::framing::{BlobId, Frame};
 use flui_driver::protocol::method::{Leaves, METHODS, MethodEffect, Tier};
-use flui_driver::protocol::session::{AppDescription, Capabilities, ClientRole};
+use flui_driver::protocol::session::{Capabilities, ClientRole, Epoch};
+use flui_driver::protocol::trail::TrailEntryId;
+use flui_driver::protocol::tree::{ElementId, ElementRef, WindowId};
 use flui_driver::protocol::window::{CaptureSource, Pixels, Screenshot};
 use flui_driver::rows::{ROWS, Row};
 use flui_driver::testing::{Reply, ScriptedAgent};
@@ -393,6 +396,47 @@ fn every_tool_is_described_by_its_method() {
         for absent in ["\"$schema\"", "(ADR-", "\"format\"", ":null"] {
             assert!(!written.contains(absent), "{name}: {absent} in {written}");
         }
+        for unmarked in ["^w[1-9]", "^e[1-9]", "^t[1-9]"] {
+            assert!(
+                !written.contains(unmarked),
+                "{name}: a client that checks a handle would refuse its mark: {written}"
+            );
+        }
+        // What a description quotes, a client sends.
+        for quoted in written.split('`').skip(1).step_by(2) {
+            let is_handle = quoted.parse::<WindowId>().is_ok()
+                || quoted.parse::<ElementId>().is_ok()
+                || quoted.parse::<ElementRef>().is_ok()
+                || quoted.parse::<TrailEntryId>().is_ok();
+            assert!(!is_handle, "{name}: `{quoted}` does not say its run");
+        }
+        let places = ["since", "root"].map(|place| &input["properties"][place]);
+        let takes_window = !input["properties"]["window"].is_null();
+        for place in places.into_iter().filter(|place| !place.is_null()) {
+            let said = place["description"].as_str().expect("a description");
+            // `app_trail` takes no window: its entry is a handle, which says its own run.
+            assert_eq!(
+                said.ends_with("; needs `window`"),
+                takes_window,
+                "{name}: {said}"
+            );
+        }
+        let point = &input["$defs"]["LogicalPoint"];
+        if !point.is_null() {
+            let said = point["description"].as_str().expect("a description");
+            assert!(said.contains("needs `window`"), "{name}: {said}");
+        }
+        let targets = input["$defs"]["Target"]["oneOf"].as_array();
+        for point in targets
+            .into_iter()
+            .flatten()
+            .map(|target| &target["properties"]["point"])
+        {
+            assert!(
+                point.is_null() || point["required"] == json!(["window", "at"]),
+                "{name}: {point}"
+            );
+        }
         let hints = &tool["annotations"];
         let leaves_nothing = matches!(row.leaves, Leaves::Nothing);
         assert_eq!(
@@ -611,7 +655,7 @@ fn a_read_observes_and_an_act_drives() {
     assert_eq!(client.role(1), None, "a read takes no seat");
     let result = client.call(
         "element_tap",
-        json!({ "target": { "element": "w1/e3" }, "snapshot": "none" }),
+        json!({ "target": { "element": "w1/e3@0001" }, "snapshot": "none" }),
     );
     assert_eq!(result["isError"], false, "{result}");
     assert_eq!(
@@ -633,24 +677,28 @@ fn a_read_observes_and_an_act_drives() {
 fn what_a_call_leaves_out_is_filled_in() {
     let (observed, reads) = recorded(|_, _| read());
     let (driven, acts) = recorded(|_, _| tapped());
-    let mut client = Client::start(Grant::default(), vec![observed, driven]);
-    client.call("window_log", json!({ "since": 4 }));
+    let mut client = Client::start(every_tier(), vec![observed, driven]);
+    client.call("window_log", json!({ "max_entries": 4 }));
     assert_eq!(
         reads.lock().as_slice(),
         [(
             "window.log".to_owned(),
-            json!({ "window": "w1", "since": 4 })
+            json!({ "window": "w1", "max_entries": 4 })
         )]
     );
-    client.call("element_tap", json!({ "target": { "element": "e3" } }));
+    client.call("element_tap", json!({ "target": { "element": "e3@0001" } }));
     client.call(
-        "element_tap",
-        json!({ "target": { "point": { "at": { "x": 1.0, "y": 2.0 } } }, "snapshot": "none" }),
+        "element_drag_to",
+        json!({
+            "target": { "element": "e3@0001" },
+            "to": { "point": { "at": { "x": 1.0, "y": 2.0 } } },
+            "snapshot": "none",
+        }),
     );
     let acts = acts.lock();
     assert_eq!(acts[0].1["target"]["element"], "w1/e3");
     assert_eq!(acts[0].1["snapshot"], "delta");
-    assert_eq!(acts[1].1["target"]["point"]["window"], "w1");
+    assert_eq!(acts[1].1["to"]["point"]["window"], "w1");
     assert!(
         acts[1].1.get("snapshot").is_none_or(|it| it == "none"),
         "a reading that was named stands: {}",
@@ -674,7 +722,10 @@ fn an_app_of_several_windows_is_asked_which() {
     let error = client.refused("window_log", json!({}));
     assert_eq!(error["code"], "invalid_argument");
     let message = error["message"].as_str().expect("a message");
-    assert!(message.contains("w1, w3"), "{message}");
+    assert!(
+        message.contains("(w1@0001, w3@0001)") && message.contains("`w1/e12@0001`"),
+        "each as a call takes it: {message}"
+    );
 
     let mut client = Client::start(Grant::default(), vec![agent(json!([]))]);
     let error = client.refused("window_log", json!({}));
@@ -792,8 +843,8 @@ fn elements_are_read_as_lines() {
                     "window": "w1", "children": [button("e3", "Save")],
                 }],
             }),
-            "- window \"Notes\" [ref=e1] [window=w1]\n\
-             \x20 - button \"Save\" [ref=e3] [actions=invoke]\n",
+            "- window \"Notes\" [ref=e1@0001] [window=w1@0001]\n\
+             \x20 - button \"Save\" [ref=e3@0001] [actions=invoke]\n",
         ),
         (
             "element_locate",
@@ -802,11 +853,11 @@ fn elements_are_read_as_lines() {
                 "matches": [{ "element": "w1/e3", "revision": 7, "node": button("e3", "Save") }],
                 "omitted": 2,
             }),
-            "- button \"Save\" [ref=e3] [actions=invoke]\n(2 more)\n",
+            "- button \"Save\" [ref=e3@0001] [actions=invoke]\n(2 more)\n",
         ),
         (
             "element_tap",
-            json!({ "target": { "element": "e3" } }),
+            json!({ "target": { "element": "e3@0001" } }),
             json!({
                 "via": "synthetic", "effect": { "kind": "ran" },
                 "snapshot": { "delta": {
@@ -818,17 +869,17 @@ fn elements_are_read_as_lines() {
             }),
             "{\"effect\":{\"kind\":\"ran\"},\"via\":\"synthetic\"}\n\
              appeared:\n\
-             - button \"Undo\" [ref=e8] [actions=invoke]\n\
+             - button \"Undo\" [ref=e8@0001] [actions=invoke]\n\
              changed:\n\
-             - button \"Saved\" [ref=e3] [actions=invoke] (name, state)\n\
+             - button \"Saved\" [ref=e3@0001] [actions=invoke] (name, state)\n\
              gone:\n\
-             - e5\n\
-             - e6\n\
+             - e5@0001\n\
+             - e6@0001\n\
              (more changed than is said here: read the window)\n",
         ),
         (
             "element_tap",
-            json!({ "target": { "element": "e3" } }),
+            json!({ "target": { "element": "e3@0001" } }),
             json!({
                 "via": "synthetic", "effect": { "kind": "ran" },
                 "snapshot": { "delta": { "from": 7, "to": 7 } },
@@ -838,7 +889,7 @@ fn elements_are_read_as_lines() {
         ),
         (
             "element_tap",
-            json!({ "target": { "element": "e3" }, "snapshot": "full" }),
+            json!({ "target": { "element": "e3@0001" }, "snapshot": "full" }),
             json!({
                 "via": "synthetic", "effect": { "kind": "ran" },
                 "snapshot": { "full": {
@@ -846,7 +897,7 @@ fn elements_are_read_as_lines() {
                 } },
             }),
             "{\"effect\":{\"kind\":\"ran\"},\"via\":\"synthetic\"}\n\
-             - button \"Save\" [ref=e3] [actions=invoke]\n\
+             - button \"Save\" [ref=e3@0001] [actions=invoke]\n\
              (some elements were left out: read again with one of those above as the root to see \
              inside it)\n",
         ),
@@ -858,35 +909,35 @@ fn elements_are_read_as_lines() {
                 "observation": { "revision": 8, "count": 3, "matched": [button("e3", "Save")] },
             }),
             "{\"end\":\"satisfied\",\"frames\":2}\n\
-             - button \"Save\" [ref=e3] [actions=invoke]\n\
+             - button \"Save\" [ref=e3@0001] [actions=invoke]\n\
              (2 more)\n",
         ),
         (
             "element_tap",
-            json!({ "target": { "element": "e3" } }),
+            json!({ "target": { "element": "e3@0001" } }),
             json!({
                 "via": "synthetic", "effect": { "kind": "ran" },
-                "trail": { "since": 40, "omitted": 3, "framework": 6, "entries": [
-                    { "seq": 41, "kind": "handler", "name": "notes::Home::build::{{closure}}",
+                "trail": { "since": "t40", "omitted": 3, "framework": 6, "entries": [
+                    { "id": "t41", "kind": "handler", "name": "notes::Home::build::{{closure}}",
                       "at": { "file": "src/lib.rs", "line": 46, "column": 26 } },
-                    { "seq": 44, "kind": "write", "times": 2, "readers": 1,
+                    { "id": "t44", "kind": "write", "times": 2, "readers": 1,
                       "at": { "file": "src/lib.rs", "line": 47, "column": 19 } },
-                    { "seq": 45, "kind": "mark", "text": "text = \"a\nb\u{1b}[2J\"",
+                    { "id": "t45", "kind": "mark", "text": "text = \"a\nb\u{1b}[2J\"",
                       "at": { "file": "src/lib.rs", "line": 48, "column": 9 } },
-                    { "seq": 46, "kind": "key", "taken": true },
-                    { "seq": 47, "kind": "build", "name": "notes::Home",
+                    { "id": "t46", "kind": "key", "taken": true },
+                    { "id": "t47", "kind": "build", "name": "notes::Home",
                       "at": { "file": "src/lib.rs", "line": 30, "column": 5 } },
                 ] },
                 "snapshot": { "delta": { "from": 7, "to": 7 } },
             }),
             "{\"effect\":{\"kind\":\"ran\"},\"via\":\"synthetic\"}\n\
-             ran, up to entry 47, 6 of the framework's own left out:\n\
+             ran, up to entry t47@0001, 6 of the framework's own left out:\n\
              - handler notes::Home::build at src/lib.rs:46:26\n\
              - write at src/lib.rs:47:19, 1 reader, 2 times\n\
              - mark text = \"a\\nb\\u{1b}[2J\" at src/lib.rs:48:9\n\
              - key, taken\n\
              - build notes::Home at src/lib.rs:30:5\n\
-             (3 more: `app.trail`, a `control` tool, since 47)\n\
+             (3 more: `app.trail`, a `control` tool, since t47@0001)\n\
              (no element appeared, went or changed)\n",
         ),
         (
@@ -895,58 +946,58 @@ fn elements_are_read_as_lines() {
             json!({
                 "via": "synthetic", "effect": { "kind": "ran" },
                 "trail": {
-                    "since": 47, "framework": 2,
-                    "entries": [{ "seq": 50, "kind": "key", "taken": false }],
+                    "since": "t47", "framework": 2,
+                    "entries": [{ "id": "t50", "kind": "key", "taken": false }],
                     "marks_unseen": "compiled_out",
                 },
             }),
             "{\"effect\":{\"kind\":\"ran\"},\"via\":\"synthetic\"}\n\
-             ran, up to entry 50, 2 of the framework's own left out:\n\
+             ran, up to entry t50@0001, 2 of the framework's own left out:\n\
              - key, not taken\n\
-             (no handler of the app was seen to run, up to entry 50)\n\
+             (no handler of the app was seen to run, up to entry t50@0001)\n\
              (a `mark!` is no code in this build, without debug assertions)\n",
         ),
         (
             "element_tap",
-            json!({ "target": { "element": "e3" } }),
+            json!({ "target": { "element": "e3@0001" } }),
             json!({
                 "via": "synthetic", "effect": { "kind": "ran" },
                 "trail": {
-                    "since": 50, "entries": [], "input_waits": true, "marks_unseen": "no_layer",
+                    "since": "t50", "entries": [], "input_waits": true, "marks_unseen": "no_layer",
                 },
             }),
             "{\"effect\":{\"kind\":\"ran\"},\"via\":\"synthetic\"}\n\
              (some input still waits, as a tap does for a double tap's second and a wheel for its \
-             end: what it runs is in `app.trail`, a `control` tool, since 50)\n\
+             end: what it runs is in `app.trail`, a `control` tool, since t50@0001)\n\
              (no `mark!` is kept: the app's log is set up without `flui_log::marks::layer`)\n",
         ),
         (
             "app_trail",
-            json!({ "since": 50 }),
-            json!({ "since": 50, "entries": [] }),
-            "(nothing of the app ran since entry 50)\n",
+            json!({ "since": "t50@0001" }),
+            json!({ "since": "t50", "entries": [] }),
+            "(nothing of the app ran since entry t50@0001)\n",
         ),
         (
             "app_trail",
-            json!({ "since": 50 }),
-            json!({ "since": 50, "entries": [], "framework": 5 }),
-            "(nothing of the app ran since entry 50)\n\
+            json!({ "since": "t50@0001" }),
+            json!({ "since": "t50", "entries": [], "framework": 5 }),
+            "(nothing of the app ran since entry t50@0001)\n\
              (5 of the framework's own ran: `app.trail`, a `control` tool, with \
              `include_framework`)\n",
         ),
         (
             "app_trail",
-            json!({ "since": 50, "max_entries": 0 }),
-            json!({ "since": 50, "entries": [], "omitted": 4 }),
-            "(4 more: `app.trail`, a `control` tool, since 50)\n",
+            json!({ "since": "t50@0001", "max_entries": 0 }),
+            json!({ "since": "t50", "entries": [], "omitted": 4 }),
+            "(4 more: `app.trail`, a `control` tool, since t50@0001)\n",
         ),
         (
             "app_trail",
-            json!({ "since": 50, "include_framework": true }),
-            json!({ "since": 50, "dropped": 9, "entries": [
-                { "seq": 60, "kind": "handler", "framework": true, "name": "flui_material::button::press" },
+            json!({ "since": "t50@0001", "include_framework": true }),
+            json!({ "since": "t50", "dropped": 9, "entries": [
+                { "id": "t60", "kind": "handler", "framework": true, "name": "flui_material::button::press" },
             ] }),
-            "ran, up to entry 60:\n\
+            "ran, up to entry t60@0001:\n\
              - handler flui_material::button::press (the framework's own)\n\
              (9 earlier are gone)\n",
         ),
@@ -966,17 +1017,20 @@ fn elements_are_read_as_lines() {
 #[test]
 fn a_trail_that_is_cut_is_read_again_from_its_start() {
     let row = Row::find("app.trail").expect("its row");
-    let trail = json!({ "since": 40, "entries": [
-        { "seq": 41, "kind": "mark", "text": "the first of three" },
-        { "seq": 43, "kind": "mark", "text": "the second of three" },
-        { "seq": 44, "kind": "mark", "text": "the third of three", "times": 2 },
+    let trail = json!({ "since": "t40", "entries": [
+        { "id": "t41", "kind": "mark", "text": "the first of three" },
+        { "id": "t43", "kind": "mark", "text": "the second of three" },
+        { "id": "t44", "kind": "mark", "text": "the third of three", "times": 2 },
     ] });
-    let two = "ran after entry 40:\n\
+    let two = "ran after entry t40@0001:\n\
                - mark the first of three\n\
                - mark the second of three\n\
                - … 1 more\n\
-               (read it in parts: `app.trail`, a `control` tool, since 40 with `max_entries` 2)\n";
-    assert_eq!(row.text(&trail, 60).as_deref(), Some(two));
+               (read it in parts: `app.trail`, a `control` tool, since t40@0001 with `max_entries` 2)\n";
+    assert_eq!(
+        row.text(&trail, Some(run(1).mark()), 60).as_deref(),
+        Some(two)
+    );
 }
 
 /// A window of any size is read within the tokens the call allows, whole levels of it first, and
@@ -1022,11 +1076,14 @@ fn elements_are_read_within_a_budget() {
         let (tree, note) = said.rsplit_once("(some").expect("what is left out is said");
         assert!(tree.len() <= tokens * 3, "{} for {tokens}", tree.len());
         assert!(tree.len() > tokens * 2, "{} for {tokens}", tree.len());
-        assert!(tree.contains(" more inside e2\n"), "{tree}");
-        assert!(tree.ends_with("- button \"Save\" [ref=e3]\n"), "{tree}");
+        assert!(tree.contains(" more inside e2@0001\n"), "{tree}");
+        assert!(
+            tree.ends_with("- button \"Save\" [ref=e3@0001]\n"),
+            "{tree}"
+        );
         assert!(note.contains("as the root"), "{note}");
     }
-    let result = client.call("element_tap", json!({ "target": { "element": "e3" } }));
+    let result = client.call("element_tap", json!({ "target": { "element": "e3@0001" } }));
     let said = text_of(&result);
     assert!((20_000..24_200).contains(&said.len()), "{}", said.len());
     let last = said.lines().last().expect("a line");
@@ -1096,7 +1153,7 @@ fn a_long_text_leaves_room_for_the_other_elements() {
         ("window_snapshot", json!({})),
         ("element_locate", json!({ "locator": of_role })),
         ("wait_until", json!({ "condition": { "appears": of_role } })),
-        ("element_tap", json!({ "target": { "element": "e3" } })),
+        ("element_tap", json!({ "target": { "element": "e3@0001" } })),
     ];
     for (tool, arguments) in calls {
         let result = client.call(tool, arguments);
@@ -1106,7 +1163,7 @@ fn a_long_text_leaves_room_for_the_other_elements() {
             "{tool}: {}",
             said.len()
         );
-        for handle in ["[ref=e3]", "[ref=e4]", "\"Save\" [ref=e5]"] {
+        for handle in ["[ref=e3@0001]", "[ref=e4@0001]", "\"Save\" [ref=e5@0001]"] {
             assert!(said.contains(handle), "{tool}: no {handle}");
         }
         assert_eq!(said.matches(" more characters]").count(), 2, "{tool}");
@@ -1145,13 +1202,13 @@ fn a_long_text_leaves_room_for_what_changed_and_went() {
         }))
     };
     let mut client = Client::start(Grant::default(), vec![app(answer)]);
-    let result = client.call("element_tap", json!({ "target": { "element": "e3" } }));
+    let result = client.call("element_tap", json!({ "target": { "element": "e3@0001" } }));
     let said = text_of(&result);
     assert!((20_000..24_600).contains(&said.len()), "{}", said.len());
     for line in [
         " (value, state, bounds)\n",
-        "- button [ref=e5] (state)\n",
-        "gone:\n- e9\n",
+        "- button [ref=e5@0001] (state)\n",
+        "gone:\n- e9@0001\n",
         "(a text with `… more characters`",
     ] {
         assert!(said.contains(line), "no {line}");
@@ -1190,7 +1247,7 @@ fn every_answer_that_holds_elements_is_written_as_lines() {
             .iter()
             .any(|part| schema["$defs"][part].is_object());
         assert_eq!(row.is_lines(), holds, "{}", row.name);
-        assert_eq!(row.text(&Value::Null, 100), None, "{}", row.name);
+        assert_eq!(row.text(&Value::Null, None, 100), None, "{}", row.name);
     }
 }
 
@@ -1206,7 +1263,11 @@ fn a_refusal_is_the_apps_error_object() {
     let mut client = Client::start(Grant::default(), vec![agent]);
     let calls = [
         ("window_log", json!({ "sinces": 3 }), "`sinces`"),
-        ("window_log", json!({ "since": "latest" }), "invalid type"),
+        (
+            "window_log",
+            json!({ "window": "w1@0001", "since": "latest" }),
+            "invalid type",
+        ),
         ("element_tap", json!({}), "target"),
         (
             "element_tap",
@@ -1255,7 +1316,7 @@ fn with_no_app_a_call_says_so_and_the_server_goes_on() {
     assert_eq!(error["message"], "no app was started");
     client.agents.lock().push(app(|_, _| read()));
     let result = client.call("window_list", json!({}));
-    assert_eq!(result["structuredContent"]["windows"], json!(["w1"]));
+    assert_eq!(result["structuredContent"]["windows"], json!(["w1@0001"]));
     assert_eq!(result["_meta"], Value::Null, "no connection was replaced");
 }
 
@@ -1300,36 +1361,34 @@ fn an_act_that_may_have_run_is_not_made_again() {
     assert_eq!(acts.lock().len(), 1);
 }
 
-/// An app that is process `pid`, whose window reads as one element, `e3`, and that answers an act by
-/// `act`; and the acts it was sent.
+/// The `nth` run of the app, whose handles end with the last four characters of `000000<nth>`.
+pub(super) fn run(nth: u32) -> Epoch {
+    Epoch::try_new(|| Ok::<_, Infallible>(nth)).expect("no run is zero")
+}
+
+/// The app in `run`, whose window reads as one element, `e3`, and that answers an act by `act`; and
+/// the acts it was sent.
 fn process(
-    pid: Option<u32>,
+    run: Epoch,
     act: impl FnMut() -> Reply + Send + 'static,
 ) -> (ScriptedAgent, Shared<Vec<(String, Value)>>) {
-    process_for(1, pid, act)
+    process_for(1, run, act)
 }
 
 /// As [`process`], serving this many connections.
 fn process_for(
     connections: usize,
-    pid: Option<u32>,
-    act: impl FnMut() -> Reply + Send + 'static,
-) -> (ScriptedAgent, Shared<Vec<(String, Value)>>) {
-    process_showing(&["e3"], connections, pid, act)
-}
-
-/// As [`process_for`], its window reading as these `elements`.
-fn process_showing(
-    elements: &[&str],
-    connections: usize,
-    pid: Option<u32>,
+    run: Epoch,
     mut act: impl FnMut() -> Reply + Send + 'static,
 ) -> (ScriptedAgent, Shared<Vec<(String, Value)>>) {
     let heard = Shared::default();
     let log: Shared<Vec<(String, Value)>> = Arc::clone(&heard);
-    let window = tree_of(elements);
-    let agent = process_by(connections, pid, move |name, params| match name {
-        "window.snapshot" => Reply::Result(window.clone()),
+    let agent = process_by(connections, run, move |name, params| match name {
+        "window.snapshot" => Reply::Result(json!({
+            "count": 1,
+            "roots": [{ "id": "e3", "role": "button", "native_role": "button", "window": "w1" }],
+            "truncated": false,
+        })),
         "session.holds" => Reply::Result(json!({ "windows": [], "app_subscriptions": [] })),
         _ => {
             log.lock().push((name.to_owned(), params.clone()));
@@ -1339,29 +1398,18 @@ fn process_showing(
     (agent, heard)
 }
 
-/// The tree of a window that holds these `elements` alone.
-fn tree_of(elements: &[&str]) -> Value {
-    let roots: Vec<Value> = elements
-        .iter()
-        .map(|id| json!({ "id": id, "role": "button", "native_role": "button" }))
-        .collect();
-    json!({ "count": roots.len(), "roots": roots, "truncated": false })
-}
-
-/// An app of one window that is process `pid`, serves this many connections and answers a request by
+/// The app in `run`, of one window, that serves this many connections and answers a request by
 /// `script`.
-fn process_by(
+pub(super) fn process_by(
     connections: usize,
-    pid: Option<u32>,
+    run: Epoch,
     mut script: impl FnMut(&str, &Value) -> Reply + Send + 'static,
 ) -> ScriptedAgent {
-    let mut app = AppDescription::new("app", "test");
-    app.pid = pid;
     let mut capabilities = Capabilities::default();
     capabilities.methods = METHODS.iter().map(|row| row.name.to_owned()).collect();
-    ScriptedAgent::start_for(
+    ScriptedAgent::start_run(
+        run,
         connections,
-        app,
         capabilities,
         Box::new(move |name, params| match name {
             "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
@@ -1371,150 +1419,337 @@ fn process_by(
     .expect("the stand-in binds its endpoint")
 }
 
-/// A handle read from one process of the app never reaches the next, whichever connection finds
-/// out that the app was replaced: here the one that acts, opened only after it. A window reads
-/// again under its old name, and what was read from the new process is good there.
-#[test]
-fn a_handle_of_a_replaced_app_is_not_sent_to_the_new_one() {
-    let (first, _) = process(Some(1), tapped);
-    let (second, acts) = process(Some(2), tapped);
-    let (third, _) = process(Some(2), tapped);
-    let mut client = Client::start(Grant::default(), vec![first, second, third]);
-    client.call("window_snapshot", json!({}));
+fn tap(element: &str) -> Value {
+    json!({ "target": { "element": element } })
+}
 
-    let tap = |element: &str| json!({ "target": { "element": element } });
-    let result = client.call("element_tap", tap("w1/e3"));
-    assert_eq!(result["structuredContent"]["code"], "stale", "{result}");
-    assert_eq!(result["structuredContent"]["handle"], "w1/e3");
-    let said = result["content"][0]["text"].as_str().expect("a text block");
-    assert!(said.contains("replaced"), "{said}");
-    let error = client.refused("element_tap", tap("e3"));
-    assert_eq!(error["code"], "stale", "in the only window too: {error}");
-    let error = client.refused(
-        "window_snapshot",
-        json!({ "window": "w1", "query": { "root": "e3" } }),
+/// An act that names no handle, so any run may answer it.
+pub(super) fn tap_by_name() -> Value {
+    json!({ "target": { "locator": { "identifier": "go" } } })
+}
+
+/// A handle read from one run of the app never reaches the next, whichever connection finds out
+/// that the app was replaced: here the one that acts, opened only after it. What is read from the
+/// new run says so, in an answer of either form, and is good there, as the app itself names it.
+#[test]
+fn a_handle_of_a_replaced_run_is_refused_on_every_later_call() {
+    let (first, _) = process(run(1), tapped);
+    let (second, acts) = process(run(2), tapped);
+    let (third, _) = process(run(2), tapped);
+    let mut client = Client::start(every_tier(), vec![first, second, third]);
+    let read = client.call("window_snapshot", json!({}));
+    assert_eq!(text_of(&read), "- button [ref=e3@0001] [window=w1@0001]\n");
+
+    let result = client.call("element_tap", tap("w1/e3@0001"));
+    let error = &result["structuredContent"];
+    assert_eq!(error["code"], "stale", "{result}");
+    assert_eq!(error["handle"], "w1/e3@0001");
+    assert_eq!(error["kind"], "element");
+    assert!(
+        !error["message"].to_string().contains("0002"),
+        "nobody is told what to write behind the old handle: {error}"
     );
-    assert_eq!(error["code"], "stale", "a part of it does not: {error}");
+    let said = result["content"][0]["text"].as_str().expect("a text block");
+    assert!(said.contains("was replaced since"), "{said}");
+    let press = |window: &str| json!({ "window": window, "keys": ["Enter"] });
+    for (tool, arguments) in [
+        ("element_tap", tap("e3@0001")),
+        ("element_press_keys", press("w1@0001")),
+        ("element_tap", tap("e3@0003")),
+        ("window_snapshot", json!({ "window": "w1@0001" })),
+        ("window_snapshot", json!({ "query": { "root": "e3@0001" } })),
+        ("window_log", json!({ "window": "w1@0001", "since": 40 })),
+        ("app_trail", json!({ "since": "t40@0001" })),
+    ] {
+        let error = client.refused(tool, arguments);
+        assert_eq!(error["code"], "stale", "{tool}: {error}");
+        assert_eq!(error["retry"], "never", "{tool}: {error}");
+    }
     assert!(acts.lock().is_empty(), "nothing was sent");
 
-    let result = client.call("window_snapshot", json!({ "window": "w1" }));
-    assert_eq!(result["isError"], false, "a window reads again: {result}");
-    for element in ["w1/e3", "e3"] {
-        let result = client.call("element_tap", tap(element));
-        assert_eq!(result["isError"], false, "{result}");
-    }
-    let error = client.refused("element_tap", tap("w1/e4"));
-    assert_eq!(error["code"], "stale", "not read from the new app: {error}");
-    assert_eq!(acts.lock().len(), 2);
-}
-
-/// A handle a call names is good by what its client had been sent when it asked: one sent beside the
-/// read that finds the new app was read from the one before, and so was one sent after a read whose
-/// answer the client gave up.
-#[test]
-fn an_answer_the_client_had_not_seen_makes_no_handle_good() {
-    for is_cancelled in [false, true] {
-        let (called, calls) = mpsc::channel();
-        let (let_go, waits) = mpsc::channel::<()>();
-        let new_app = process_by(1, Some(2), move |name, _| {
-            assert_eq!(name, "window.snapshot");
-            let _ = called.send(());
-            let _ = waits.recv_timeout(LIMIT);
-            Reply::Result(tree_of(&["e3"]))
-        });
-        let (first, _) = process(Some(1), tapped);
-        let (third, acts) = process(Some(2), tapped);
-        let mut client = Client::start(Grant::default(), vec![first, new_app, third]);
-        let tap = json!({ "target": { "element": "w1/e3" } });
-        client.call("element_tap", tap.clone());
-
-        let call = |tool: &str, arguments: Value| json!({ "name": tool, "arguments": arguments });
-        let read = client.send(
-            "tools/call",
-            &call("window_snapshot", json!({ "window": "w1" })),
-        );
-        calls.recv_timeout(LIMIT).expect("the read is made");
-        let result = if is_cancelled {
-            client.write(json!({
-                "jsonrpc": "2.0",
-                "method": "notifications/cancelled",
-                "params": { "requestId": read },
-            }));
-            // Answered after the cancellation was read.
-            client.request("ping", &json!({}));
-            let_go.send(()).expect("the app waits");
-            client.call("element_tap", tap.clone())
-        } else {
-            let act = client.send("tools/call", &call("element_tap", tap.clone()));
-            // Answered after the act was read.
-            client.request("ping", &json!({}));
-            let_go.send(()).expect("the app waits");
-            assert_eq!(client.answer()["id"], read);
-            let mut answer = client.answer();
-            assert_eq!(answer["id"], act);
-            answer["result"].take()
-        };
-        assert_eq!(result["structuredContent"]["code"], "stale", "{result}");
-        assert!(acts.lock().is_empty(), "nothing was sent");
-
-        // The client was told by now; it was sent the element in one case of the two.
-        let result = client.call("element_tap", tap);
-        assert_eq!(result["isError"], is_cancelled, "{result}");
-        assert_eq!(acts.lock().len(), usize::from(!is_cancelled));
-    }
-}
-
-/// An element that was cut from an answer was not read.
-#[test]
-fn an_element_cut_from_an_answer_was_not_read() {
-    let (first, _) = process(Some(1), tapped);
-    let second = process_by(1, Some(2), |_, _| {
-        let button =
-            |n: u32| json!({ "id": format!("e{n}"), "role": "button", "native_role": "button" });
-        let children: Vec<Value> = (3..90).map(button).collect();
-        Reply::Result(json!({
-            "count": 88,
-            "truncated": false,
-            "roots": [{
-                "id": "e2", "role": "window", "native_role": "window", "children": children,
-            }],
-        }))
-    });
-    let (third, acts) = process(Some(2), tapped);
-    let mut client = Client::start(Grant::default(), vec![first, second, third]);
-    let tap = |element: &str| json!({ "target": { "element": element } });
-    client.call("element_tap", tap("w1/e3"));
-    let result = client.call(
-        "window_snapshot",
-        json!({ "window": "w1", "max_tokens": 100 }),
+    // Whoever names no window reads the one there is.
+    let read = client.call("window_snapshot", json!({}));
+    assert_eq!(text_of(&read), "- button [ref=e3@0002] [window=w1@0002]\n");
+    let listed = client.call("window_list", json!({}));
+    assert_eq!(
+        listed["structuredContent"],
+        json!({ "windows": ["w1@0002"] })
     );
-    let said = text_of(&result);
-    assert!(said.contains("[ref=e3]"), "{said}");
-    assert!(!said.contains("e89"), "{said}");
-    let error = client.refused("element_tap", tap("w1/e89"));
-    assert_eq!(error["code"], "stale", "{error}");
-    let result = client.call("element_tap", tap("w1/e3"));
-    assert_eq!(result["isError"], false, "{result}");
-    assert_eq!(acts.lock().len(), 1);
+    for (tool, arguments) in [
+        ("element_tap", tap("w1/e3@0002")),
+        ("element_tap", tap("e3@0002")),
+        ("element_press_keys", press("w1@0002")),
+    ] {
+        let result = client.call(tool, arguments);
+        assert_eq!(result["isError"], false, "{tool}: {result}");
+    }
+    let sent: Vec<Value> = acts
+        .lock()
+        .iter()
+        .map(|(_, params)| {
+            let element = params.pointer("/target/element");
+            element.unwrap_or(&params["window"]).clone()
+        })
+        .collect();
+    assert_eq!(sent, ["w1/e3", "w1/e3", "w1"]);
 }
 
-/// A connection that finds another process closes the one beside it: that one goes on answering
-/// for the app before, and a handle it gave would be sent to the new app as its own.
+/// A handle says which run it is of by itself: a server that was started anew under a living
+/// conversation never saw the run before, and refuses its handles as the one that did would have.
+#[test]
+fn a_server_refuses_a_handle_of_a_run_it_never_met() {
+    let (app, acts) = process(run(2), tapped);
+    let mut client = Client::start(Grant::default(), vec![app]);
+    let error = client.refused("element_tap", tap("w1/e3@0001"));
+    assert_eq!(error["code"], "stale", "{error}");
+    assert!(acts.lock().is_empty(), "nothing was sent");
+    let result = client.call("element_tap", tap("w1/e3@0002"));
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(result["_meta"], Value::Null, "nothing was lost: {result}");
+}
+
+/// A server that reaches one app, then another, then the first again: each time the handles of the
+/// one that answers are good, those of the other are refused, and the change is said.
+#[test]
+fn the_handles_of_a_run_that_answers_again_are_good_again() {
+    let breaks = |nth| process(run(nth), || Reply::Close).0;
+    let mut client = Client::start(
+        Grant::default(),
+        vec![breaks(1), breaks(2), breaks(1), process(run(1), tapped).0],
+    );
+    for (own, other) in [
+        ("e3@0001", None),
+        ("e3@0002", Some("e3@0001")),
+        ("e3@0001", Some("e3@0002")),
+    ] {
+        if let Some(other) = other {
+            // The connection to the run is opened by it.
+            let result = client.call("element_tap", tap(other));
+            assert_eq!(result["structuredContent"]["code"], "stale", "{result}");
+            let said = result["content"][0]["text"].as_str().expect("a text block");
+            assert!(said.contains("read from that one is refused"), "{said}");
+        }
+        // Sent, since the app broke off at it.
+        let error = client.refused("element_tap", tap(own));
+        assert_eq!(error["code"], "gone", "{own}: {error}");
+    }
+    let result = client.call("element_tap", tap("e3@0001"));
+    assert_eq!(result["isError"], false, "{result}");
+}
+
+/// A call that names no one run is refused before anything is connected: a handle with no mark, with
+/// one that is none or with two, handles of two runs, a place in a run beside no handle that says which,
+/// and a handle in a form the schema does not have.
+#[test]
+fn a_call_is_meant_for_one_run() {
+    let mut client = Client::start(every_tier(), Vec::new());
+    let drag =
+        |from: &str, to: &str| json!({ "target": { "element": from }, "to": { "element": to } });
+    let unmarked = "does not say which run";
+    let no_run = "name its `window` too";
+    let at = json!({ "target": { "point": { "at": { "x": 4.0, "y": 5.0 } } } });
+    let input = |source: &Value| json!({ "actions": { "sources": [source] } });
+    let pointer = json!({ "type": "pointer", "id": "m", "actions": [
+        { "type": "move", "to": { "x": 4.0, "y": 5.0 } }, { "type": "down" }, { "type": "up" },
+    ] });
+    let wheel = json!({ "type": "wheel", "id": "w", "actions": [
+        { "type": "scroll", "at": { "x": 4.0, "y": 5.0 }, "delta_y": 9.0 },
+    ] });
+    for (tool, arguments, says) in [
+        ("element_tap", tap("w1/e3"), unmarked),
+        ("element_tap", tap("e3"), unmarked),
+        ("window_snapshot", json!({ "window": "w1" }), unmarked),
+        (
+            "window_snapshot",
+            json!({ "query": { "root": "e3" } }),
+            unmarked,
+        ),
+        ("element_tap", tap("e3@"), "`e3@`"),
+        ("element_tap", tap("e3@2"), "`e3@2`"),
+        ("element_tap", tap("w1@0001/e3@0001"), "more than once"),
+        ("element_tap", tap("@0001"), "`@0001`"),
+        (
+            "element_drag_to",
+            drag("w1/e3@0001", "w1/e4@0002"),
+            "two runs",
+        ),
+        (
+            "element_press_keys",
+            json!({
+                "keys": ["Enter"], "window": "w1@0001", "target": { "element": "e4@0002" },
+            }),
+            "two runs",
+        ),
+        ("window_log", json!({ "since": 4 }), no_run),
+        ("app_trail", json!({ "since": "t40" }), unmarked),
+        ("app_trail", json!({ "since": 40 }), "expected a string"),
+        ("inspect_widget_tree", json!({ "root": "v3.2" }), no_run),
+        ("element_tap", at.clone(), no_run),
+        ("input_perform_actions", input(&pointer), no_run),
+        ("input_inject", input(&wheel), no_run),
+        // A structure written as the list of its fields reads as one, so its point is looked for
+        // once it is read.
+        (
+            "input_inject",
+            json!({ "actions": [[wheel]] }),
+            "with the names of its fields",
+        ),
+        (
+            "element_drag_to",
+            json!({ "target": { "locator": { "role": "button" } }, "to": at["target"] }),
+            no_run,
+        ),
+        (
+            "window_snapshot",
+            json!({ "window": "w1@0001", "query": ["e3"] }),
+            "with the names of its fields",
+        ),
+    ] {
+        let error = client.refused(tool, arguments.clone());
+        assert_eq!(error["code"], "invalid_argument", "{arguments}: {error}");
+        let said = error["message"].as_str().expect("a message");
+        assert!(said.contains(says), "{arguments}: {said}");
+    }
+
+    // Keys go to what holds the focus, whichever run answers.
+    let keys = json!({ "type": "keys", "id": "k", "actions": [] });
+    let row = ROWS.iter().find(|row| row.name == "input.perform_actions");
+    let read = row.expect("a row").read(input(&keys));
+    assert!(read.is_ok(), "{read:?}");
+}
+
+/// A call that was asked for beside the read that finds the new app names a handle of the one
+/// before, whatever the read then answers.
+#[test]
+fn a_call_is_not_sent_into_an_app_that_replaced_the_one_it_was_made_for() {
+    let (first, _) = process(run(1), tapped);
+    let (second, _) = process(run(2), tapped);
+    let (third, acts) = process(run(2), tapped);
+    let mut client = Client::start(Grant::default(), vec![first, second, third]);
+    client.call("element_tap", tap("w1/e3@0001"));
+
+    let call = |tool: &str, arguments: Value| json!({ "name": tool, "arguments": arguments });
+    let read = client.send("tools/call", &call("window_snapshot", json!({})));
+    let act = client.send("tools/call", &call("element_tap", tap("w1/e3@0001")));
+    let answer = client.answer();
+    assert_eq!(answer["id"], read);
+    let answer = client.answer();
+    assert_eq!(answer["id"], act);
+    let error = &answer["result"]["structuredContent"];
+    assert_eq!(error["code"], "stale", "{answer}");
+    assert!(acts.lock().is_empty(), "nothing was sent");
+}
+
+/// A read whose connection broke goes again, and not into the run that replaced the one it was
+/// meant for: that is asked at each try.
+#[test]
+fn a_read_that_goes_again_is_still_meant_for_its_run() {
+    let first = process_by(1, run(1), |_, _| Reply::Close);
+    let (reads, asked) = mpsc::channel();
+    let second = process_by(1, run(2), move |name, _| {
+        let _ = reads.send(name.to_owned());
+        read()
+    });
+    let mut client = Client::start(Grant::default(), vec![first, second]);
+    let inside = json!({ "window": "w1@0001", "query": { "root": "e3@0001" } });
+    let error = client.refused("window_snapshot", inside);
+    assert_eq!(error["code"], "stale", "{error}");
+    assert_eq!(client.role(1), Some(ClientRole::Observer), "it went again");
+    assert!(asked.try_recv().is_err(), "nothing was sent");
+}
+
+/// What an app answers a request that is meant for the run before it with, which reached it over a
+/// connection that stayed: a relay stands between a page and its driver while the page is loaded
+/// again.
+pub(super) fn is_another_run() -> Reply {
+    let error = ErrorObject::new(ErrorCode::Stale, "the request is meant for run 0000001");
+    Reply::Error(error.handle(HandleKind::Process, "0000001"))
+}
+
+/// A run that refuses the requests of the one before looked at none of them. The connection is made
+/// anew, and the call, an act too, goes again when it is meant for whichever run answers; one that
+/// names a handle is refused as every handle of the run before is.
+#[test]
+fn a_call_goes_again_to_the_run_that_stands_behind_a_relay() {
+    for (tool, arguments, code) in [
+        ("window_log", json!({}), Value::Null),
+        ("element_tap", tap_by_name(), Value::Null),
+        ("element_tap", tap("w1/e3@0001"), json!("stale")),
+    ] {
+        let relayed = process_by(1, run(1), |_, _| is_another_run());
+        let (next, acts) = process(run(2), tapped);
+        let mut client = Client::start(Grant::default(), vec![relayed, next]);
+        let result = client.call(tool, arguments);
+        assert_eq!(
+            result["structuredContent"]["code"], code,
+            "{tool}: {result}"
+        );
+        let said = result["content"][0]["text"].as_str().expect("a text block");
+        assert!(said.contains("was replaced since"), "{tool}: {said}");
+        assert_eq!(acts.lock().len(), usize::from(code.is_null()), "{tool}");
+        if tool == "element_tap" {
+            let result = client.call(tool, tap("e3@0002"));
+            assert_eq!(result["isError"], false, "the seat is open: {result}");
+        }
+    }
+}
+
+/// A relay that never lets a request through to its run is not asked for ever.
+#[test]
+fn a_run_that_refuses_twice_is_not_asked_again() {
+    let relayed = || process_by(1, run(1), |_, _| is_another_run());
+    let mut client = Client::start(Grant::default(), vec![relayed(), relayed()]);
+    let error = client.refused("window_log", json!({}));
+    assert_eq!(
+        (&error["code"], &error["kind"]),
+        (&json!("stale"), &json!("process")),
+        "{error}"
+    );
+}
+
+/// What a run held is nothing now that it is replaced, or the connection that made it has ended:
+/// asking says so, and the seat is open for the next call.
+#[test]
+fn a_run_that_is_gone_holds_nothing() {
+    for (ends, says) in [
+        (is_another_run as fn() -> Reply, "was replaced since"),
+        (|| Reply::Close, "broke"),
+    ] {
+        let next = if says == "broke" { run(1) } else { run(2) };
+        let mut has_read = false;
+        let first = process_by(1, run(1), move |_, _| {
+            if std::mem::replace(&mut has_read, true) {
+                return ends();
+            }
+            read()
+        });
+        let mut client = Client::start(every_tier(), vec![first, process(next, read).0]);
+        client.call("window_log", json!({}));
+        let held = client.call("session_holds", json!({}));
+        assert_eq!(held["structuredContent"]["windows"], json!([]), "{held}");
+        let result = client.call("window_log", json!({}));
+        assert_eq!(result["isError"], false, "{result}");
+        let said = result["content"][0]["text"].as_str().expect("a text block");
+        assert!(said.contains(says), "{said}");
+    }
+}
+
+/// A connection that finds another run closes the one beside it: that one goes on answering for the
+/// app before, and what it gave would be read as the new app's.
 #[test]
 fn both_connections_are_to_one_app() {
-    let (first, _) = process(Some(1), tapped);
-    let (second, _) = process(Some(2), tapped);
-    let (third, _) = process(Some(2), tapped);
+    let (first, _) = process(run(1), tapped);
+    let (second, _) = process(run(2), tapped);
+    let (third, _) = process(run(2), tapped);
     let mut client = Client::start(Grant::default(), vec![first, second, third]);
     client.call("window_snapshot", json!({}));
-    let locate = json!({ "target": { "locator": { "identifier": "go" } } });
-    let result = client.call("element_tap", locate);
+    let result = client.call("element_tap", tap_by_name());
     assert_eq!(result["_meta"]["dev.flui/connection"], "replaced");
 
     let first = client.agents.lock().remove(0);
     first.join(LIMIT).expect("the app before is let go");
-    client.agents.lock().insert(0, process(None, tapped).0);
-    let result = client.call("window_snapshot", json!({ "window": "w1" }));
+    client.agents.lock().insert(0, process(run(1), tapped).0);
+    let result = client.call("window_snapshot", json!({ "window": "w1@0002" }));
     assert_eq!(client.role(2), Some(ClientRole::Observer), "{result}");
     assert_eq!(
         result["_meta"],
@@ -1527,54 +1762,198 @@ fn both_connections_are_to_one_app() {
 /// app has nothing of its own to add, least of all that the app is the same.
 #[test]
 fn a_replaced_app_is_said_once() {
-    let breaks = |pid| process(Some(pid), || Reply::Close).0;
-    let answers = |pid| process(Some(pid), tapped).0;
+    let breaks = |nth| process(run(nth), || Reply::Close).0;
+    let answers = |nth| process(run(nth), tapped).0;
     let mut client = Client::start(
         Grant::default(),
         vec![breaks(1), breaks(1), answers(2), answers(2)],
     );
     client.call("window_snapshot", json!({}));
-    let tap = json!({ "target": { "locator": { "identifier": "go" } } });
-    assert_eq!(client.refused("element_tap", tap.clone())["code"], "gone");
+    assert_eq!(client.refused("element_tap", tap_by_name())["code"], "gone");
     // Both connections broke by now; the read goes again to the new app.
     let result = client.call("window_log", json!({}));
     let said = result["content"][0]["text"].as_str().expect("a text block");
     assert!(said.contains("was replaced since"), "{said}");
-    let result = client.call("element_tap", tap);
+    let result = client.call("element_tap", tap_by_name());
     assert_eq!(result["isError"], false, "{result}");
     assert_eq!(result["_meta"], Value::Null, "{result}");
 }
 
-/// The elements a refusal offers a model to choose from were read from the app that refused.
+/// What a refusal names, its subject and the elements a model is to choose from, can be acted on:
+/// each says which run it is of. A name that looks like a handle is left as it is, and so is a
+/// subject that is neither an element nor a window.
 #[test]
 fn an_element_a_refusal_names_can_be_acted_on() {
-    let mut is_first = true;
-    let (second, acts) = process(Some(2), move || {
-        if !std::mem::take(&mut is_first) {
-            return tapped();
-        }
-        let mut error = ErrorObject::new(ErrorCode::Ambiguous, "two match");
-        error.candidates = vec![
-            "- button \"Save [ref=e9]\" [ref=e7] [actions=invoke]".into(),
-            "- button \"Save\" [ref=e8]".into(),
-        ];
-        Reply::Error(error)
+    let refusal = |code| ErrorObject::new(code, "refused");
+    let mut ambiguous = refusal(ErrorCode::Ambiguous);
+    ambiguous.candidates = vec![
+        "- button \"Save [ref=e9]\" [ref=e7] [actions=invoke]".into(),
+        "- button \"Save\" [ref=e8] [window=w1]".into(),
+    ];
+    let mut covered = refusal(ErrorCode::NotActionable);
+    covered.covered_by = Some("- dialog [ref=e6]".into());
+    let gone = refusal(ErrorCode::Gone);
+    let element = gone.clone().handle(HandleKind::Element, "w1/e7");
+    let window = gone.clone().handle(HandleKind::Window, "w2");
+    let entry = gone.clone().handle(HandleKind::TrailEntry, "t47");
+    let recording = gone.handle(HandleKind::Recording, "4");
+    let mut refusals = vec![ambiguous, covered, element, window, entry, recording].into_iter();
+    let (app, acts) = process(run(1), move || {
+        refusals.next().map_or_else(tapped, Reply::Error)
     });
-    let mut client = Client::start(Grant::default(), vec![process(Some(1), tapped).0, second]);
-    client.call("window_snapshot", json!({}));
-    let error = client.refused(
-        "element_tap",
-        json!({ "target": { "locator": { "name": { "match": "exact", "text": "Save" } } } }),
+    let mut client = Client::start(Grant::default(), vec![app]);
+    let error = client.refused("element_tap", tap_by_name());
+    assert_eq!(
+        error["candidates"],
+        json!([
+            "- button \"Save [ref=e9]\" [ref=e7@0001] [actions=invoke]",
+            "- button \"Save\" [ref=e8@0001] [window=w1@0001]",
+        ])
     );
-    assert_eq!(error["code"], "ambiguous", "{error}");
-    let tap = |element: &str| json!({ "target": { "element": element } });
-    for element in ["e7", "w1/e8"] {
-        let result = client.call("element_tap", tap(element));
-        assert_eq!(result["isError"], false, "{element}: {result}");
+    for (field, named) in [
+        ("covered_by", "- dialog [ref=e6@0001]"),
+        ("handle", "w1/e7@0001"),
+        ("handle", "w2@0001"),
+        ("handle", "t47@0001"),
+        ("handle", "4"),
+    ] {
+        let error = client.refused("element_tap", tap_by_name());
+        assert_eq!(error[field], named, "{error}");
     }
-    let error = client.refused("element_tap", tap("e9"));
-    assert_eq!(error["code"], "stale", "a name is no handle: {error}");
-    assert_eq!(acts.lock().len(), 3);
+
+    let result = client.call("element_tap", tap("e8@0001"));
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(acts.lock().len(), 7);
+}
+
+/// Everything an answer names is written with its run: the elements' lines and the JSON beside them,
+/// what went and what was left out, and an answer of a form this server does not know.
+#[test]
+fn every_handle_of_an_answer_names_its_run() {
+    let button =
+        |n: u32| json!({ "id": format!("e{n}"), "role": "button", "native_role": "button" });
+    let children: Vec<Value> = (3..200).map(button).collect();
+    let tree = json!({
+        "count": 198,
+        "roots": [{ "id": "e2", "role": "list", "native_role": "list", "children": children }],
+        "truncated": false,
+        "diagnostics": [
+            {
+                "kind": "duplicate_identifier", "identifier": "e5",
+                "parent": "e2", "elements": ["e3", "e4"],
+            },
+        ],
+    });
+    let act = |snapshot: Value| {
+        json!({
+            "via": "synthetic", "effect": { "kind": "ran" }, "element": "w1/e7",
+            "snapshot": snapshot,
+        })
+    };
+    let delta = act(json!({ "delta": {
+        "from": 1, "to": 2, "gone": ["w1/e7"],
+        "appeared": [{ "id": "e8", "role": "dialog", "native_role": "dialog" }],
+    } }));
+    let whole = act(json!({ "full": {
+        "count": 1, "truncated": false, "roots": [button(3)],
+    } }));
+    let held = json!({
+        "window": "w1", "pointers": [], "keys": [], "gesture": false, "input_queued": false,
+        "span": false, "recordings": [], "subscriptions": [], "build_status": false,
+    });
+    let wait = json!({
+        "end": "unsatisfied", "frames": 9, "scope": "complete",
+        "observation": { "revision": 8, "count": 1, "matched": [button(3)] },
+        "unsettled": [{
+            "reason": "ticker", "window": "w1", "owner": "w1/e6", "cleared_by": "next_frame",
+        }],
+    });
+    let table = [
+        (
+            "window_snapshot",
+            json!({}),
+            tree.clone(),
+            vec![
+                "- list [ref=e2@0001]\n",
+                r#""elements":["e3@0001","e4@0001"],"identifier":"e5""#,
+                r#""parent":"e2@0001""#,
+            ],
+        ),
+        (
+            "window_snapshot",
+            json!({ "max_tokens": 200 }),
+            tree,
+            vec!["more inside e2@0001\n"],
+        ),
+        (
+            "window_snapshot",
+            json!({}),
+            json!({ "forest": "newer", "roots": [button(3)] }),
+            vec![r#""id":"e3@0001""#],
+        ),
+        (
+            "element_locate",
+            json!({ "locator": { "role": "button" } }),
+            json!({
+                "matches": [{ "element": "w1/e3", "revision": 7, "node": button(3) }],
+                "omitted": 0,
+            }),
+            vec!["- button [ref=e3@0001]\n"],
+        ),
+        (
+            "element_tap",
+            tap_by_name(),
+            delta,
+            vec![
+                r#""element":"w1/e7@0001""#,
+                "- dialog [ref=e8@0001]",
+                "gone:\n- e7@0001\n",
+            ],
+        ),
+        (
+            "element_tap",
+            tap_by_name(),
+            whole,
+            vec!["- button [ref=e3@0001]\n"],
+        ),
+        (
+            "wait_until",
+            json!({ "condition": { "appears": { "role": "button" } } }),
+            wait,
+            vec![
+                r#""owner":"w1/e6@0001""#,
+                r#""window":"w1@0001""#,
+                "- button [ref=e3@0001]\n",
+            ],
+        ),
+        (
+            "element_actionability",
+            json!({ "element": "e3@0001" }),
+            json!({ "attached": true, "covered_by": "- dialog \"e7\" [ref=e6]" }),
+            vec![r#""covered_by":"- dialog \"e7\" [ref=e6@0001]""#],
+        ),
+    ];
+    for (tool, arguments, answer, says) in table {
+        let app = process_by(1, run(1), move |_, _| Reply::Result(answer.clone()));
+        let mut client = Client::start(every_tier(), vec![app]);
+        let result = client.call(tool, arguments);
+        let said = text_of(&result);
+        for named in says {
+            assert!(said.contains(named), "{tool}: no {named} in {said}");
+        }
+    }
+
+    let app = process_by(1, run(1), move |name, _| match name {
+        "session.holds" => Reply::Result(json!({ "windows": [held], "app_subscriptions": [] })),
+        _ => read(),
+    });
+    let mut client = Client::start(every_tier(), vec![app]);
+    client.call("window_log", json!({}));
+    let held = client.call("session_holds", json!({}));
+    assert_eq!(
+        held["structuredContent"]["windows"][0]["window"], "w1@0001",
+        "{held}"
+    );
 }
 
 /// The seat of the app's driver may still be held by another client, the server's own last
@@ -1590,37 +1969,19 @@ fn a_seat_that_is_taken_is_waited_for() {
         Grant::default(),
         vec![taken(), taken(), app(|_, _| tapped())],
     );
-    let result = client.call("element_tap", json!({ "target": { "element": "w1/e3" } }));
+    let result = client.call(
+        "element_tap",
+        json!({ "target": { "element": "w1/e3@0001" } }),
+    );
     assert_eq!(result["isError"], false, "{result}");
     assert_eq!(client.role(2), Some(ClientRole::Driver));
-}
-
-/// The new app's window takes an act that names it alone once it answered a read by that name,
-/// and everything the read gave is good.
-#[test]
-fn a_window_read_again_is_the_new_apps() {
-    let app = |pid| process_showing(&["e3", "e4"], 1, Some(pid), tapped).0;
-    let mut client = Client::start(Grant::default(), vec![app(1), app(2), app(2)]);
-    client.call("window_snapshot", json!({}));
-    let press = json!({ "window": "w1", "keys": ["Enter"] });
-    let error = client.refused("element_press_keys", press.clone());
-    assert_eq!(error["code"], "stale", "{error}");
-    assert_eq!(error["handle"], "w1", "{error}");
-
-    client.call("window_snapshot", json!({ "window": "w1" }));
-    let result = client.call("element_press_keys", press);
-    assert_eq!(result["isError"], false, "{result}");
-    for element in ["w1/e3", "w1/e4"] {
-        let result = client.call("element_tap", json!({ "target": { "element": element } }));
-        assert_eq!(result["isError"], false, "{element}: {result}");
-    }
 }
 
 /// An app that is only starting does not answer yet, so it is asked for again; an app that never
 /// answered had nothing to lose.
 #[test]
 fn an_app_that_does_not_answer_yet_is_asked_for_again() {
-    let gone = || process_for(0, None, tapped).0;
+    let gone = || process_for(0, run(1), tapped).0;
     let mut client = Client::start(Grant::default(), vec![gone(), gone(), app(|_, _| tapped())]);
     let result = client.call(
         "element_tap",
@@ -1633,7 +1994,7 @@ fn an_app_that_does_not_answer_yet_is_asked_for_again() {
 /// An app that never answers is not waited for without end, and the error says how to have one.
 #[test]
 fn an_app_that_never_answers_is_gone() {
-    let gone = process_for(0, None, tapped).0;
+    let gone = process_for(0, run(1), tapped).0;
     let mut client = Client::start_on_one(gone);
     let error = client.refused("window_log", json!({}));
     assert_eq!(error["code"], "gone", "{error}");
@@ -1644,66 +2005,23 @@ fn an_app_that_never_answers_is_gone() {
 }
 
 /// A connection that broke to an app that lives on loses what it held and nothing else: the same
-/// process gives a handle the same meaning, so the call that names one goes, and the result says
-/// so.
+/// run gives a handle the same meaning, so the call that names one goes, and the result says so.
 #[test]
 fn a_handle_outlives_a_connection_to_the_same_app() {
-    let (first, _) = process(Some(1), || Reply::Close);
-    let (second, acts) = process(Some(1), tapped);
+    let (first, _) = process(run(1), || Reply::Close);
+    let (second, acts) = process(run(1), tapped);
     let mut client = Client::start(Grant::default(), vec![first, second]);
     let error = client.refused(
         "element_tap",
         json!({ "target": { "locator": { "identifier": "go" } } }),
     );
     assert_eq!(error["code"], "gone", "{error}");
-    let result = client.call("element_tap", json!({ "target": { "element": "w1/e3" } }));
+    let result = client.call("element_tap", tap("w1/e3@0001"));
     assert_eq!(result["isError"], false, "{result}");
     assert_eq!(result["_meta"]["dev.flui/connection"], "replaced");
     let said = result["content"][0]["text"].as_str().expect("a text block");
     assert!(said.contains("still good"), "{said}");
     assert_eq!(acts.lock().len(), 1);
-}
-
-/// A page names no process id. What was read on one connection is good on the one opened beside
-/// it, since a page that goes ends them both.
-#[test]
-fn an_app_that_names_no_process_is_the_same_beside_an_open_connection() {
-    let (page, acts) = process_for(2, None, tapped);
-    let mut client = Client::start_on_one(page);
-    client.call("window_snapshot", json!({}));
-    let result = client.call("element_tap", json!({ "target": { "element": "w1/e3" } }));
-    assert_eq!(result["isError"], false, "{result}");
-    assert_eq!(result["_meta"], Value::Null, "nothing was lost: {result}");
-    assert_eq!(acts.lock().len(), 1);
-}
-
-/// A page that reloaded is another at the same address: the connection it was read on went with
-/// it.
-#[test]
-fn an_app_that_names_no_process_is_another_once_its_connection_broke() {
-    let mut reads = 0;
-    let (page, acts) = process_for(2, None, move || {
-        reads += 1;
-        if reads == 1 { Reply::Close } else { tapped() }
-    });
-    let mut client = Client::start_on_one(page);
-    let tap = json!({ "target": { "element": "w1/e3" } });
-    assert_eq!(client.refused("element_tap", tap.clone())["code"], "gone");
-    assert_eq!(client.refused("element_tap", tap)["code"], "stale");
-    assert_eq!(acts.lock().len(), 1, "the second was not sent");
-}
-
-/// An app that names no process cannot be told from one at another address, so it is taken for a
-/// new one.
-#[test]
-fn an_app_that_names_no_process_is_taken_for_another() {
-    let (first, _) = process(None, tapped);
-    let (second, acts) = process(None, tapped);
-    let mut client = Client::start(Grant::default(), vec![first, second]);
-    client.call("window_snapshot", json!({}));
-    let error = client.refused("element_tap", json!({ "target": { "element": "w1/e3" } }));
-    assert_eq!(error["code"], "stale", "{error}");
-    assert!(acts.lock().is_empty());
 }
 
 /// A connection with no call for the idle time is closed when it holds nothing, so the seat of a
@@ -1721,7 +2039,7 @@ fn an_idle_connection_that_holds_nothing_is_closed() {
         },
         vec![app(nothing_held), app(nothing_held)],
     );
-    let tap = json!({ "target": { "element": "w1/e3" } });
+    let tap = json!({ "target": { "element": "w1/e3@0001" } });
     client.call("element_tap", tap.clone());
     let first = client.agents.lock().remove(0);
     first
@@ -1731,6 +2049,28 @@ fn an_idle_connection_that_holds_nothing_is_closed() {
     let result = client.call("element_tap", tap);
     assert_eq!(result["isError"], false, "{result}");
     assert_eq!(result["_meta"], Value::Null, "{result}");
+}
+
+/// An idle connection whose app was replaced behind a relay holds nothing in the run that answers, so
+/// it is let go as one that holds nothing is.
+#[test]
+fn an_idle_connection_to_a_replaced_run_is_closed() {
+    let relayed = app(|name, _| match name {
+        "session.holds" => is_another_run(),
+        _ => tapped(),
+    });
+    let mut client = Client::start(
+        Grant {
+            idle_timeout: Some(Duration::from_millis(50)),
+            ..Grant::default()
+        },
+        vec![relayed],
+    );
+    client.call("element_tap", tap("w1/e3@0001"));
+    let relayed = client.agents.lock().remove(0);
+    relayed
+        .join(LIMIT)
+        .expect("the server lets the seat go by itself");
 }
 
 /// Each connection goes idle on its own: while a model reads on one, the seat of the other, which
@@ -1758,7 +2098,10 @@ fn a_connection_in_use_outlives_the_idle_one() {
         vec![asked_on(reads), asked_on(acts)],
     );
     client.call("window_log", json!({}));
-    client.call("element_tap", json!({ "target": { "element": "w1/e3" } }));
+    client.call(
+        "element_tap",
+        json!({ "target": { "element": "w1/e3@0001" } }),
+    );
     let since = Instant::now();
     while asked_of_acts.try_recv().is_err() {
         assert!(since.elapsed() < LIMIT, "the idle seat is never let go");
@@ -1796,7 +2139,10 @@ fn a_long_call_does_not_make_the_other_connection_idle() {
         },
         vec![acts, reads],
     );
-    client.call("element_tap", json!({ "target": { "element": "w1/e3" } }));
+    client.call(
+        "element_tap",
+        json!({ "target": { "element": "w1/e3@0001" } }),
+    );
     client.call("window_log", json!({}));
     let answered = Instant::now();
     let asked_at = asked.recv_timeout(LIMIT).expect("it is let go in the end");
@@ -1829,7 +2175,7 @@ fn an_idle_connection_that_holds_something_is_kept() {
         },
         vec![agent],
     );
-    let tap = json!({ "target": { "element": "w1/e3" } });
+    let tap = json!({ "target": { "element": "w1/e3@0001" } });
     client.call("element_tap", tap.clone());
     for _ in 0..3 {
         asks.recv_timeout(LIMIT)
@@ -1879,13 +2225,21 @@ fn what_both_connections_hold_is_one_answer() {
     assert_eq!(result["structuredContent"]["windows"], json!([]));
     assert_eq!(client.role(0), None, "asking what is held opens nothing");
     client.call("window_log", json!({}));
-    client.call("element_tap", json!({ "target": { "element": "w1/e3" } }));
+    client.call(
+        "element_tap",
+        json!({ "target": { "element": "w1/e3@0001" } }),
+    );
     let result = client.call("session_holds", json!({}));
     let mut both = driven;
     both["recordings"] = json!([4, 6]);
+    let mut windows = json!([both, recorded("w2", 5)]);
+    for window in windows.as_array_mut().into_iter().flatten() {
+        let of_run = format!("{}@0001", window["window"].as_str().expect("a handle"));
+        window["window"] = json!(of_run);
+    }
     assert_eq!(
         result["structuredContent"],
-        json!({ "windows": [both, recorded("w2", 5)], "app_subscriptions": [7, 8] })
+        json!({ "windows": windows, "app_subscriptions": [7, 8] })
     );
 }
 
@@ -2068,7 +2422,7 @@ fn a_cancelled_request_is_not_answered() {
         read()
     });
     let mut client = Client::start(Grant::default(), vec![agent]);
-    let log = |since: u64| json!({ "name": "window_log", "arguments": { "since": since } });
+    let log = |since: u64| json!({ "name": "window_log", "arguments": { "window": "w1@0001", "since": since } });
     let first = client.send("tools/call", &log(1));
     calls.recv_timeout(LIMIT).expect("the first call is made");
     let second = client.send("tools/call", &log(2));

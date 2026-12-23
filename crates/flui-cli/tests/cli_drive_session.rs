@@ -183,7 +183,9 @@ pub(super) fn succeeded(command: Child) -> Output {
     output
 }
 
-const STOPPED: [&str; 7] = ["--json", "clock", "set", "--window", "w1", "--rate", "0"];
+const STOPPED: [&str; 7] = [
+    "--json", "clock", "set", "--window", "w1@0001", "--rate", "0",
+];
 
 /// A clock one command stopped is still stopped for the next: both calls reach the app over the
 /// session's connection, whose lease holds the rate until the session is closed. After that a
@@ -204,7 +206,8 @@ fn a_drive_session_keeps_a_hold_between_two_commands() {
     answer(&mut peer, "session.holds", &json!({}), &holds);
     let output = succeeded(held);
     let said: Value = serde_json::from_slice(&output.stdout).expect("a line of JSON");
-    assert_eq!(said["result"], holds, "{said}");
+    let shown = json!({ "windows": [{ "window": "w1@0001", "clock_rate": 0.0 }] });
+    assert_eq!(said["result"], shown, "{said}");
 
     succeeded(project.drive(&["session", "stop"]));
     assert!(peer.is_gone(), "the app let go of what the session held");
@@ -221,7 +224,14 @@ fn a_drive_session_keeps_a_hold_between_two_commands() {
 fn a_drive_session_keeps_its_file_for_as_long_as_it_lives() {
     let project = Project::new();
     let (mut session, mut peer) = project.session();
-    let wait = project.drive(&["wait", "until", "--window", "w1", "--appears", "name=Saved"]);
+    let wait = project.drive(&[
+        "wait",
+        "until",
+        "--window",
+        "w1@0001",
+        "--appears",
+        "name=Saved",
+    ]);
     let (id, method, _) = peer.request();
     assert_eq!(method, "wait.until");
 
@@ -367,7 +377,14 @@ fn a_drive_session_serves_eight_clients_with_its_token_one_request_at_a_time() {
 fn an_answer_goes_through_a_drive_session_whole() {
     let project = Project::new();
     let (_session, mut peer) = project.session();
-    let shot = project.drive(&["window", "screenshot", "--window", "w1", "-o", "shot.png"]);
+    let shot = project.drive(&[
+        "window",
+        "screenshot",
+        "--window",
+        "w1@0001",
+        "-o",
+        "shot.png",
+    ]);
     let rows = vec![98, 0, 238, 255, 250, 250, 252, 255];
     let result = json!({
         "source": "presented", "width": 2, "height": 1, "scale": 2.0, "frame": 7,
@@ -404,7 +421,7 @@ fn a_drive_session_starts_no_recording_nobody_reads() {
     let project = Project::new();
     let (_session, mut peer) = project.session();
     let params = json!({ "window": "w1", "layers": ["input"] });
-    let written = params.to_string();
+    let written = json!({ "window": "w1@0001", "layers": ["input"] }).to_string();
     let refused = project.ended(&["--json", "call", "recording.start", "--params", &written]);
     assert_eq!(refused.status.code(), Some(2));
     let said = String::from_utf8_lossy(&refused.stdout);
@@ -424,7 +441,7 @@ const WAIT_FOR_SAVED: [&str; 7] = [
     "wait",
     "until",
     "--window",
-    "w1",
+    "w1@0001",
     "--appears",
     "name=Saved",
 ];

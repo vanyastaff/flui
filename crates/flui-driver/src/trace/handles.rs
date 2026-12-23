@@ -1,11 +1,11 @@
 //! What the protocol's own schema says stands at each place of a method's parameters and output:
-//! which strings are handles, the positions a replay renumbers, and which are text or a word of
-//! the protocol's, which a redaction tells apart.
+//! which strings are handles, the positions a replay renumbers and a front end marks with the run
+//! they are of, and which are text or a word of the protocol's, which a redaction tells apart.
 //!
-//! A handle is a field whose schema is `WindowId`, `ElementId` or `ElementRef`, alone, optional
-//! or in a list. The same field name can be a handle in one type and text in another (a node's
-//! `id` is an element handle, an input source's `id` is the caller's name for it), so the
-//! position is found by walking the value along its method's schema, never by the field's name.
+//! A handle is a field whose schema is one of [`HANDLES`], alone, optional or in a list. The same
+//! field name can be a handle in one type and text in another (a node's `id` is an element handle,
+//! an input source's `id` is the caller's name for it), so the position is found by walking the value
+//! along its method's schema, never by the field's name.
 //! Where the schema offers alternatives (an optional value, a tagged enum), every one is
 //! followed: no two alternatives of one choice type a field of the same name as a handle in one
 //! and as anything else in the other (`trace::no_alternative_types_a_field_two_ways` holds the
@@ -13,21 +13,34 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use flui_protocol::error::HandleKind;
+
 use flui_protocol::method::{
     EventsSubscribe, EventsUnsubscribe, Method as _, PerfStart, PerfStop, RecordingStart,
     RecordingStop,
 };
+use flui_protocol::trail::TrailEntryId;
+use flui_protocol::tree::{ElementId, ElementRef, WindowId};
 use serde_json::{Map, Value};
 
-/// The definitions a handle's schema refers to.
-const HANDLE_DEFINITIONS: [&str; 3] = [
-    "#/$defs/WindowId",
-    "#/$defs/ElementId",
-    "#/$defs/ElementRef",
-];
+/// The definitions of a handle's schema.
+pub(crate) const HANDLES: [&str; 4] = ["WindowId", "ElementId", "ElementRef", "TrailEntryId"];
+
+/// What `handle` names, a window, an element of one or an entry of the application's trail; `None`
+/// when it is no handle.
+pub(crate) fn kind_of(handle: &str) -> Option<HandleKind> {
+    if handle.parse::<WindowId>().is_ok() {
+        return Some(HandleKind::Window);
+    }
+    if handle.parse::<TrailEntryId>().is_ok() {
+        return Some(HandleKind::TrailEntry);
+    }
+    let is_element = handle.parse::<ElementId>().is_ok() || handle.parse::<ElementRef>().is_ok();
+    is_element.then_some(HandleKind::Element)
+}
 
 /// The definition of what an act is aimed at.
-const TARGET_DEFINITION: &str = "#/$defs/Target";
+const TARGET: &str = "Target";
 
 /// How deep a walk follows a value before it stops: a tree read is far shallower, and a value
 /// past it names no handle a replay pairs.
@@ -40,6 +53,8 @@ pub(crate) struct WireSchema {
     methods: BTreeMap<&'static str, (Value, Value)>,
     event: Value,
     definitions: Map<String, Value>,
+    /// The definitions that have an `x` and a `y` and no extent: a point, or an input event at one.
+    points: Vec<String>,
 }
 
 impl WireSchema {
@@ -65,10 +80,18 @@ impl WireSchema {
         }
         flui_protocol::for_each_method!(method_schemas);
         let event = to_value(generator.subschema_for::<flui_protocol::events::Event>());
+        let definitions = generator.take_definitions(true);
+        let has = |schema: &Value, field: &str| schema["properties"].get(field).is_some();
+        let points = definitions
+            .iter()
+            .filter(|(_, schema)| has(schema, "x") && has(schema, "y") && !has(schema, "width"))
+            .map(|(name, _)| name.clone())
+            .collect();
         Self {
             methods,
             event,
-            definitions: generator.take_definitions(true),
+            definitions,
+            points,
         }
     }
 
@@ -113,7 +136,7 @@ impl WireSchema {
     /// The JSON pointers of the handles in `value`, `method`'s output when `output`, else its
     /// parameters; none for a method the table does not have.
     pub(crate) fn handles(&self, method: &str, output: bool, value: &Value) -> BTreeSet<String> {
-        let mut found = self.places_of(&HANDLE_DEFINITIONS, method, output, value);
+        let mut found = self.places_of(&HANDLES, method, output, value);
         found.retain(|place| value.pointer(place).is_some_and(Value::is_string));
         found
     }
@@ -121,7 +144,15 @@ impl WireSchema {
     /// The JSON pointers of what `params`, the parameters of `method`, are aimed at: an element, a
     /// locator or a point; none for a method the table does not have.
     pub(crate) fn targets(&self, method: &str, params: &Value) -> BTreeSet<String> {
-        self.places_of(&[TARGET_DEFINITION], method, false, params)
+        self.places_of(&[TARGET], method, false, params)
+    }
+
+    /// The JSON pointers of the points of a window that `params`, the parameters of `method`, name:
+    /// the one a target is, and each that raw input goes to. A rectangle is none, as the part of a
+    /// window a picture is taken of.
+    pub(crate) fn points(&self, method: &str, params: &Value) -> BTreeSet<String> {
+        let points: Vec<&str> = self.points.iter().map(String::as_str).collect();
+        self.places_of(&points, method, false, params)
     }
 
     /// The JSON pointers of what one of `definitions` describes in `value`, `method`'s output when
@@ -173,7 +204,8 @@ impl WireSchema {
         if schema
             .get("$ref")
             .and_then(Value::as_str)
-            .is_some_and(|reference| definitions.contains(&reference))
+            .and_then(|reference| reference.strip_prefix("#/$defs/"))
+            .is_some_and(|name| definitions.contains(&name))
         {
             found.insert(pointer);
             return;

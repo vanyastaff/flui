@@ -626,9 +626,9 @@ macro_rules! __method_table {
             /// started) or failed.
             AppReload = "app.reload", Supervisor, Destructive, leaves nothing, Control,
                 $crate::reload::ReloadParams => $crate::reload::ReloadReport;
-            /// The application's code that ran, by entry since a sequence number: the handlers the
-            /// widgets called, the keys taken, the signals written, the views built again and the
-            /// marks.
+            /// The application's code that ran, entry by entry after one an earlier answer named:
+            /// the handlers the widgets called, the keys taken, the signals written, the views
+            /// built again and the marks.
             AppTrail = "app.trail", Agent, ReadOnly, leaves nothing, Control,
                 $crate::trail::TrailParams => $crate::trail::Trail;
             /// Accessibility rules over a window's published tree.

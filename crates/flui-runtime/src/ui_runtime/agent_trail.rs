@@ -67,7 +67,7 @@ pub(super) fn input_waits(state: &PresentationState) -> bool {
 
 /// `app.trail`: what `trail` holds after `params.since`.
 pub(crate) fn read(trail: &Trail, params: wire::TrailParams) -> wire::Trail {
-    let since = params.since.unwrap_or(0);
+    let since = params.since.map_or(0, wire::TrailEntryId::get);
     let max_entries = params
         .max_entries
         .unwrap_or(wire::TrailParams::DEFAULT_MAX_ENTRIES);
@@ -89,7 +89,7 @@ fn to_wire(reading: Reading, since: u64, trail: &Trail) -> wire::Trail {
         omitted,
     } = reading;
     let mut answer = wire::Trail::new(entries.into_iter().map(entry_to_wire).collect());
-    answer.since = since;
+    answer.since = wire::TrailEntryId::from_u64(since);
     answer.dropped = dropped;
     answer.framework = framework;
     answer.omitted = omitted;
@@ -118,7 +118,8 @@ fn entry_to_wire(entry: Entry) -> wire::TrailEntry {
         Ran::Mark { .. } => wire::TrailKind::Mark,
         _ => wire::TrailKind::Unknown,
     };
-    let mut line = wire::TrailEntry::new(seq, kind);
+    let id = wire::TrailEntryId::from_u64(seq).expect("BUG: a trail numbers its entries from 1");
+    let mut line = wire::TrailEntry::new(id, kind);
     line.times = times;
     line.window = window.map(|window: PresentationId| window_of(window));
     line.at = place

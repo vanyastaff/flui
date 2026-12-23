@@ -334,7 +334,7 @@ goes over one connection, which takes the driver's seat at the first call and st
 A client that leaves during a call that takes longer than five seconds cuts its trace short there.
 
 An answer that holds elements is text, a line for each
-(`- button "Save" [ref=e12] [actions=invoke]`), of at most `max_tokens` (8000 when
+(`- button "Save" [ref=e12@7f2m] [actions=invoke]`), of at most `max_tokens` (8000 when
 left out): a larger tree loses its deepest elements, and each place says how many
 and under which handle to read them. Any other answer is JSON, as structured
 content its schema describes. A pixel of a screenshot is a point of the window,
@@ -342,10 +342,13 @@ scaled down where a model would not read the image whole
 ([ADR-0486](../../docs/adr/ADR-0486-a-tool-answers-a-model-in-lines-of-elements-and-an-image-in-window-points-within-a-budget.md)).
 
 An act answers with what it changed in the tree. The first answer over a connection
-that replaced a broken one says so. When the app itself was replaced, a handle that was
-not read from the new one is refused `stale` and nothing is sent. A failure is the
-protocol's error object (`code`, `message`, `retry`,
-`effect`). `window` may be left out when the app has one. The token keeps out other
+that replaced a broken one says so. A restarted app numbers its elements from the start, so each
+handle carries four characters of the run it is of, `e12@7f2m`, and is passed back whole. One of
+another run is refused `stale`, one without them `invalid_argument`, and nothing is sent
+([ADR-0502](../../docs/adr/ADR-0502-a-handle-a-front-end-shows-carries-a-mark-of-its-run.md)).
+A failure is the protocol's error object (`code`, `message`, `retry`,
+`effect`). `window` may be left out when the app has one, but not beside a point, `since` or `root`,
+which are places in one run of the app. The token keeps out other
 users and remote callers, not other processes of the same user.
 
 `app_reload` rebuilds the app and applies the build (`at_least`: `reassemble`,
@@ -389,7 +392,7 @@ the method's parameters:
 
 ```bash
 flui drive window snapshot                                  # the accessibility tree, as an outline
-flui drive element locate --role button                     # - button "Increment" [ref=e5] …
+flui drive element locate --role button                     # - button "Increment" [ref=e5@7f2m] …
 flui drive element tap --name Increment                     # by name, role, identifier or value
 flui drive element type-text --identifier email --text a@b.c
 flui drive wait until --appears "role=label,name^=Saved"    # exits 1 when it never does
@@ -399,13 +402,19 @@ flui drive app reload
 flui drive call wait.until --params @wait.json              # any method, its parameters as JSON
 ```
 
-An element is named by the handle the outline prints (`e5`, or `w1/e5`), by its
+An element is named by the handle the outline prints (`e5@7f2m`), by its
 parts, or by a locator: criteria joined by commas, `name=Save` for the whole
 text, `name*=Save` for a part of it, `name^=Save` for its start, a text with a
 comma in quotes, and `checked`, `disabled=false`, `focused`, `nth=1`, `first`
 and `last`. A parameter with no short form takes the protocol's JSON, in place,
 from a file (`@FILE`) or from standard input (`@-`). `--window` may be left out
-when the app has one.
+when the app has one, but not beside a point (`--at`, or one in `--actions`), a place in a log (`--since`)
+or a node of an inspected tree (`--root`): the window's handle says which run of
+the app the place is in.
+
+Each handle printed ends with a mark of the run it is of (`e5@7f2m`), and a command takes it as it was
+printed. After a restart of the app or a reload of the page the handles read before are refused
+`stale`: read them anew.
 
 The command finds the session as `flui mcp` does. It connects as an observer
 where the call only reads, so it works beside a `flui mcp` or a test that drives
@@ -444,8 +453,8 @@ A session writes down what was done in it, and the trace becomes a test:
 
 ```bash
 flui drive session start --trace login.flui-trace --keep-text &
-flui drive window snapshot                                  # - button "Sign in" [ref=e12] …
-flui drive element tap e12
+flui drive window snapshot                                  # - button "Sign in" [ref=e12@7f2m] …
+flui drive element tap e12@7f2m
 flui drive wait until --appears "role=label,name^=Welcome"
 flui drive session stop                                     # ends the trace
 flui drive trace codegen login.flui-trace -o tests/login.rs # the same, as a Rust test
@@ -476,7 +485,7 @@ input, the gesture decisions it reached and the preference revisions it took)
 to `<file>` as an input recording, the JSON Lines that `flui-testing` reads
 (`RecordingReader`) and replays (`ReplayableRecording`); `-` writes it to
 stdout. It finds the session as `flui mcp` does and connects as an observer,
-so it records beside a `flui mcp` that drives the app. `--window w3` names the
+so it records beside a `flui mcp` that drives the app. `--window w3@7f2m` names the
 window whose runtime is recorded (left out when the app has one). Text the
 rows carry is redacted unless `--keep-text` keeps it, and a replay refuses a
 redacted row. Ctrl-C stops the recording, and closing the window ends it;
@@ -500,7 +509,7 @@ replay refuses the file there.
 presents, from its start until its standard input gives a line or ends: press
 Enter, or close the pipe once a script's steps are done. It finds the session
 as `flui mcp` does and connects as an observer, so it measures beside a
-`flui mcp` that drives the app; `--window w3` names the window (left out when
+`flui mcp` that drives the app; `--window w3@7f2m` names the window (left out when
 the app has one). The window's `perf.stop` report is appended to `<file>` as
 one line of JSON with the scenario, `--run`, `--platform` and `--commit`. A
 frame time there is the work of the thread that builds, lays out and paints the

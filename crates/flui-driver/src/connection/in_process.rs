@@ -32,7 +32,7 @@ use flui_testing::agent_service::{HeadlessAgentService, HeadlessConversation};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use web_time::Instant;
 
-use super::{Call, Events, Heard, PendingReply, Reply, Transport};
+use super::{Call, Events, Heard, PendingReply, Reply, Requests, Transport};
 use crate::error::{Error, Result};
 use crate::launch::HeadlessLaunch;
 
@@ -68,7 +68,7 @@ pub(crate) struct InProcess {
     to_app: Option<Sender<ToApp>>,
     from_app: Receiver<FromApp>,
     thread: Option<JoinHandle<()>>,
-    next_id: u64,
+    requests: Requests,
     events: Events,
     /// Why the app ended, once it did.
     ended: Option<String>,
@@ -93,7 +93,7 @@ impl InProcess {
             to_app: Some(to_app),
             from_app,
             thread: Some(thread),
-            next_id: 1,
+            requests: Requests::default(),
             events: Events::default(),
             ended: None,
             frame,
@@ -113,6 +113,7 @@ impl InProcess {
         let hello = *hello.ok_or_else(|| Error::Protocol {
             message: "the headless app's agent did not answer the hello".into(),
         })?;
+        connection.requests.greeted(&hello);
         Ok((connection, hello))
     }
 
@@ -188,10 +189,9 @@ impl InProcess {
 
 impl Transport for InProcess {
     fn call(&mut self, call: Call) -> Result<Reply> {
-        let id = self.next_id;
-        self.next_id += 1;
+        let (id, line) = self.requests.line(&call)?;
         let mut awaited = PendingReply::answer_to(id);
-        self.send(ToApp::Line(super::request_line(id, &call)?))?;
+        self.send(ToApp::Line(line))?;
         let mut waited = Duration::ZERO;
         let mut frames = 0;
         loop {

@@ -10,7 +10,7 @@ use std::time::Duration;
 use flui_foundation::AtomicIdMint;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::events::{Event, ReloadEvent};
-use flui_protocol::session::{AppDescription, Epoch, RunTag};
+use flui_protocol::session::{AppDescription, Epoch};
 use flui_view::dev_agent::AgentWindow;
 use web_time::Instant;
 
@@ -57,10 +57,6 @@ pub struct ServiceConfig {
     pub token: String,
     /// The run of the app this service is, drawn as the host starts it.
     pub epoch: Epoch,
-    /// The run's count under the supervisor that started the app, read from the launch
-    /// ([`RUN_TAG_ENV`](flui_protocol::launch::RUN_TAG_ENV)); [`RunTag::FIRST`] when it names
-    /// none.
-    pub run_tag: RunTag,
     /// What the hello's answer says of the app.
     pub app: AppDescription,
     /// The bounds the service serves within.
@@ -84,7 +80,6 @@ impl fmt::Debug for ServiceConfig {
         f.debug_struct("ServiceConfig")
             .field("token", &"<redacted>")
             .field("epoch", &self.epoch)
-            .field("run_tag", &self.run_tag)
             .field("app", &self.app)
             .field("limits", &self.limits)
             .field("on_driver_gone", &self.on_driver_gone.is_some())
@@ -152,7 +147,6 @@ pub(super) struct Shared {
     pub(super) process_events: ProcessEvents,
     pub(super) token: String,
     pub(super) epoch: Epoch,
-    pub(super) run_tag: RunTag,
     /// The numbers of the subscriptions to the app's events, across the conversations: a number
     /// one conversation printed never names another's.
     pub(super) app_subscriptions: AtomicIdMint<NonZeroU32>,
@@ -228,7 +222,6 @@ impl Service {
         let ServiceConfig {
             token,
             epoch,
-            run_tag,
             app,
             limits,
             on_driver_gone,
@@ -241,7 +234,6 @@ impl Service {
                 process_events: ProcessEvents::default(),
                 token,
                 epoch,
-                run_tag,
                 app_subscriptions: AtomicIdMint::new(),
                 limits,
                 app,

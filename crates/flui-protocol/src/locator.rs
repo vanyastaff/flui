@@ -591,7 +591,7 @@ pub fn resolve_strict<'m>(
     let candidates = reported
         .take(shown)
         .map(|found| {
-            let line = crate::tree::element_line(&found.node, crate::tree::TextLimit::LEAST);
+            let line = crate::tree::element_line(&found.node, None, crate::tree::TextLimit::LEAST);
             line.trim_end().to_owned()
         })
         .collect::<Vec<String>>();

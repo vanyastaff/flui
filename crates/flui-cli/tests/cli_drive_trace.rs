@@ -23,12 +23,15 @@ use super::peer::Peer;
 struct Shop {
     window: &'static str,
     button: &'static str,
+    /// The element a tap says it pressed, where it was aimed at one by its handle.
+    pressed: &'static str,
     effect: &'static str,
 }
 
 const SHOP: Shop = Shop {
     window: "w1",
     button: "w1/e4",
+    pressed: "w1/e4",
     effect: "ran",
 };
 
@@ -75,10 +78,14 @@ impl Shop {
                 let name = json!({ "match": "exact", "text": "Buy" });
                 json!({ "locator": { "role": "button", "name": name }, "revision": 1 })
             }
-            ElementTap::NAME => json!({
-                "effect": { "kind": self.effect }, "element": self.button, "via": "synthetic",
-                "observed": { "from": 1, "to": 2 },
-            }),
+            ElementTap::NAME => {
+                let by_handle = params["target"]["element"].is_string();
+                let element = if by_handle { self.pressed } else { self.button };
+                json!({
+                    "effect": { "kind": self.effect }, "element": element, "via": "synthetic",
+                    "observed": { "from": 1, "to": 2 },
+                })
+            }
             WaitUntil::NAME => satisfied(),
             other => panic!("nobody asks this of the shop: {other}"),
         }
@@ -111,7 +118,7 @@ fn traced(project: &Project, options: &[&str]) -> (Session, Open) {
 }
 
 const TRACE: &str = "buy-now.flui-trace";
-const TAP: [&str; 4] = ["element", "tap", "--element", "e4"];
+const TAP: [&str; 4] = ["element", "tap", "--element", "e4@0001"];
 const WAIT_FOR_SAVED: [&str; 4] = ["wait", "until", "--appears", "name=Saved"];
 
 fn said(output: &[u8]) -> String {
@@ -200,6 +207,7 @@ fn a_session_is_done_again_in_another_run_of_its_app() {
     let later = Shop {
         window: "w7",
         button: "w7/e9",
+        pressed: "w7/e9",
         ..SHOP
     };
     let replayed = project.drive(&replay);
@@ -231,6 +239,17 @@ fn a_session_is_done_again_in_another_run_of_its_app() {
     assert_eq!(event["matched"], false, "{event}");
     assert_eq!(divergence["expected"], "ran", "{event}");
     assert_eq!(divergence["actual"], "may_have_run", "{event}");
+
+    // The trace does not say which run its handles are of; the app that answers now does.
+    let elsewhere = Shop {
+        pressed: "w7/e8",
+        ..later
+    };
+    let replayed = project.drive(&replay);
+    let _shop = elsewhere.open(&project);
+    let why = refused(&replayed.wait_with_output().expect("it ends"), 1);
+    assert!(why.contains(r#"has "w1/e4", the app"#), "{why}");
+    assert!(why.contains(r#"answers "w7/e8@0001""#), "{why}");
 }
 
 /// A trace may come from elsewhere: what it says of itself reaches no terminal as an instruction.
@@ -281,7 +300,14 @@ fn an_interrupted_session_ends_its_trace() {
     let project = Project::new();
     let (session, _shop) = traced(&project, &[]);
     succeeded(project.drive(&TAP));
-    let never = ["wait", "until", "--window", "w1", "--appears", "name=Never"];
+    let never = [
+        "wait",
+        "until",
+        "--window",
+        "w1@0001",
+        "--appears",
+        "name=Never",
+    ];
     let wait = project.drive(&never);
     let rows = project.dir.path().join(TRACE).join("trace.jsonl");
     let until = Instant::now() + Duration::from_secs(20);
@@ -323,7 +349,7 @@ fn serve(project: &Project, args: &[&str]) -> Child {
 fn what_a_model_did_through_the_server_becomes_a_test() {
     let project = Project::new();
     let mut server = serve(&project, &["--traces", "kept", "--keep-text"]);
-    let tap = json!({ "target": { "element": "w1/e4" } });
+    let tap = json!({ "target": { "element": "w1/e4@0001" } });
     let saved = json!({ "name": { "match": "exact", "text": "Saved" } });
     let wait = json!({ "condition": { "appears": saved } });
     let mut client = server.stdin.take().expect("its input");

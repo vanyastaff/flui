@@ -7,6 +7,7 @@ use flui_driver::rows::Row;
 use flui_protocol::audit::AuditReport;
 use flui_protocol::perf::PerfVerdict;
 use flui_protocol::reload::{ReloadReport, Reloaded};
+use flui_protocol::session::RunMark;
 use flui_protocol::verdict::Verdict;
 use flui_protocol::wait::{WaitEnd, WaitOutcome};
 use flui_protocol::window::{CaptureSource, Screenshot};
@@ -16,10 +17,17 @@ use serde_json::{Value, json};
 use crate::error::CliResult;
 use crate::ui;
 
-/// Prints `answer` of `row` on standard output: a `drive.answer` event with `--json`, else
-/// text a person reads. `file` is where the image that followed it was written.
-pub(super) fn print(row: &Row, answer: &Value, file: Option<&Path>) -> CliResult<()> {
+/// Prints `answer`, which `run` of the app gave to `row`, on standard output, the handles in it
+/// written as that run's: a `drive.answer` event with `--json`, else text a person reads. `file` is
+/// where the image that followed it was written.
+pub(super) fn print(
+    row: &Row,
+    mut answer: Value,
+    run: Option<RunMark>,
+    file: Option<&Path>,
+) -> CliResult<()> {
     if ui::is_json() {
+        row.qualify(&mut answer, run);
         let mut event = json!({ "method": row.name, "result": answer });
         if let Some(file) = file {
             event["file"] = json!(file);
@@ -27,9 +35,9 @@ pub(super) fn print(row: &Row, answer: &Value, file: Option<&Path>) -> CliResult
         ui::emit("drive.answer", &event);
         return Ok(());
     }
-    let said = match file.zip(read::<Screenshot>(answer).ok()) {
+    let said = match file.zip(read::<Screenshot>(&answer).ok()) {
         Some((file, shot)) => image_text(file, &shot),
-        None => text(row, answer),
+        None => text(row, answer, run),
     };
     let mut out = io::stdout().lock();
     match out.write_all(said.as_bytes()).and_then(|()| out.flush()) {
@@ -40,12 +48,14 @@ pub(super) fn print(row: &Row, answer: &Value, file: Option<&Path>) -> CliResult
 }
 
 /// `answer` as text: elements as their lines, anything else as indented JSON.
-fn text(row: &Row, answer: &Value) -> String {
-    row.text(answer, usize::MAX).unwrap_or_else(|| {
-        let mut whole = serde_json::to_string_pretty(answer).expect("BUG: JSON serializes");
-        whole.push('\n');
-        whole
-    })
+fn text(row: &Row, mut answer: Value, run: Option<RunMark>) -> String {
+    if let Some(lines) = row.text(&answer, run, usize::MAX) {
+        return lines;
+    }
+    row.qualify(&mut answer, run);
+    let mut whole = serde_json::to_string_pretty(&answer).expect("BUG: JSON serializes");
+    whole.push('\n');
+    whole
 }
 
 fn read<T: DeserializeOwned>(answer: &Value) -> serde_json::Result<T> {
@@ -114,6 +124,7 @@ fn judge(method: &str, answer: &Value) -> serde_json::Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flui_protocol::session::Epoch;
 
     #[test]
     fn a_check_that_did_not_pass_says_why() {
@@ -186,7 +197,7 @@ mod tests {
     }
 
     /// The text `flui mcp` answers with, whole, since a shell has no context to spare; what holds
-    /// no element is its JSON.
+    /// no element is its JSON. Either names the run its handles are of, where a run gave it.
     #[test]
     fn elements_are_printed_as_lines_and_anything_else_as_json() {
         let button =
@@ -195,17 +206,22 @@ mod tests {
         let tree = json!({
             "count": 5000, "truncated": false, "roots": (1..=5000).map(button).collect::<Vec<_>>(),
         });
-        let said = text(row("window.snapshot"), &tree);
+        let run = "3k77f2m".parse::<Epoch>().expect("an epoch").mark();
+        let said = text(row("window.snapshot"), tree, Some(run));
         assert_eq!(said.lines().count(), 5000);
-        assert!(said.ends_with("- button [ref=e5000]\n"));
+        assert!(said.ends_with("- button [ref=e5000@7f2m]\n"));
         let ran = json!({ "via": "synthetic", "effect": { "kind": "ran" } });
         assert_eq!(
-            text(row("element.tap"), &ran),
+            text(row("element.tap"), ran, Some(run)),
             "{\"effect\":{\"kind\":\"ran\"},\"via\":\"synthetic\"}\n"
         );
         assert_eq!(
-            text(row("window.list"), &json!({ "windows": ["w1"] })),
-            "{\n  \"windows\": [\n    \"w1\"\n  ]\n}\n"
+            text(row("window.list"), json!({ "windows": ["w1"] }), Some(run)),
+            "{\n  \"windows\": [\n    \"w1@7f2m\"\n  ]\n}\n"
+        );
+        assert_eq!(
+            text(row("app.process"), json!({ "pid": 7 }), None),
+            "{\n  \"pid\": 7\n}\n"
         );
     }
 }

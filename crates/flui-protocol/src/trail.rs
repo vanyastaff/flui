@@ -40,17 +40,24 @@ vocabulary! {
     }
 }
 
+crate::tree::handle! {
+    /// An entry of the application's trail, `t47` on the wire. The app numbers its entries from 1
+    /// in the order they run, and anew in every run of it, so a later entry of one run is the greater
+    /// one.
+    TrailEntryId, "t", "^t[1-9][0-9]*$"
+}
+
 /// One entry of a trail, or several alike as one.
 ///
-/// `{"seq": 7, "kind": "write", "at": {"file": "src/lib.rs", "line": 46, "column": 26},
+/// `{"id": "t7", "kind": "write", "at": {"file": "src/lib.rs", "line": 46, "column": 26},
 /// "readers": 1}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct TrailEntry {
-    /// The entry's number in the application's trail, from 1; of several alike, the last one's.
-    pub seq: u64,
+    /// The entry; of several alike, the last one.
+    pub id: TrailEntryId,
     /// What it records.
     pub kind: TrailKind,
     /// How many alike it stands for; 1 when absent.
@@ -110,11 +117,11 @@ const fn once() -> u64 {
 }
 
 impl TrailEntry {
-    /// Entry number `seq`, of `kind`, once, with nothing else known.
+    /// Entry `id`, of `kind`, once, with nothing else known.
     #[must_use]
-    pub const fn new(seq: u64, kind: TrailKind) -> Self {
+    pub const fn new(id: TrailEntryId, kind: TrailKind) -> Self {
         Self {
-            seq,
+            id,
             kind,
             times: 1,
             window: None,
@@ -155,14 +162,15 @@ vocabulary! {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct Trail {
-    /// The entries, in the order each last ran; the last one's `seq` is the next `since`.
+    /// The entries, in the order each last ran; the last one's `id` is the next `since`.
     pub entries: Vec<TrailEntry>,
-    /// The part begins after the entry of this number: the next `since` when `entries` is empty.
+    /// The part begins after this entry, or with the first when absent: the next `since` when
+    /// `entries` is empty.
     #[cfg_attr(
         feature = "serde",
-        serde(default, skip_serializing_if = "crate::skip::is_default")
+        serde(default, skip_serializing_if = "Option::is_none")
     )]
-    pub since: u64,
+    pub since: Option<TrailEntryId>,
     /// Entries of this part, of any window, the bounded trail no longer holds.
     #[cfg_attr(
         feature = "serde",
@@ -204,7 +212,7 @@ impl Trail {
     pub const fn new(entries: Vec<TrailEntry>) -> Self {
         Self {
             entries,
-            since: 0,
+            since: None,
             dropped: 0,
             omitted: 0,
             framework: 0,
@@ -238,12 +246,12 @@ impl Trail {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct TrailParams {
-    /// Entries after this sequence number; every entry still held when absent.
+    /// Entries after this one, as an earlier answer named it; every entry still held when absent.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
-    pub since: Option<u64>,
+    pub since: Option<TrailEntryId>,
     /// Entries to answer at most, the oldest first, several alike as one; 100 when absent.
     #[cfg_attr(
         feature = "serde",
@@ -272,9 +280,9 @@ impl TrailParams {
         }
     }
 
-    /// The same, only the entries after number `since`.
+    /// The same, only the entries after `since`.
     #[must_use]
-    pub const fn since(mut self, since: u64) -> Self {
+    pub const fn since(mut self, since: TrailEntryId) -> Self {
         self.since = Some(since);
         self
     }

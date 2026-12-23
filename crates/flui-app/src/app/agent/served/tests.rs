@@ -605,23 +605,19 @@ fn the_hello_lists_the_native_layer_only_when_the_loop_journals() {
     }
 }
 
-/// Each serving is a run of its own, so a handle of the one before can be told from its own,
-/// under the tag it was launched with. Fails if the host names one epoch for every run, or a
-/// tag other than the launch's.
+/// Each serving is a run of its own, so a handle of the one before can be told from its own. Fails
+/// if the host names one epoch for every run.
 #[test]
-fn each_run_names_an_epoch_of_its_own_and_the_tag_it_was_launched_with() {
+fn each_run_names_an_epoch_of_its_own() {
     let mut epochs = std::collections::BTreeSet::new();
-    for tag in ["1", "1a"] {
+    for _ in 0..2 {
         let address = Address::new();
-        let mut launch = address.launch();
-        launch.run_tag = tag.parse().expect("a run tag");
-        let (agent, _, _) = driver_agent(launch);
+        let (agent, _, _) = driver_agent(address.launch());
         let mut owner = Owner::new(agent);
         let at = address.address;
         let (named, epoch) = std::sync::mpsc::channel();
         owner.drive(move |_| {
             let (_client, welcome) = Client::greeted(&at);
-            assert_eq!(welcome["hello"]["run_tag"], tag, "{welcome}");
             let epoch = welcome["hello"]["epoch"]
                 .as_str()
                 .expect("the hello names the run")
@@ -1773,10 +1769,9 @@ fn the_driver_agent_contains_every_failure() {
 
 #[test]
 fn the_launch_is_read_through_its_keys() {
-    use flui_protocol::launch::{ENDPOINT_ENV, EXIT_ON_DISCONNECT_ENV, RUN_TAG_ENV, TOKEN_ENV};
-    use flui_protocol::session::RunTag;
+    use flui_protocol::launch::{ENDPOINT_ENV, EXIT_ON_DISCONNECT_ENV, TOKEN_ENV};
 
-    use super::launch::{ENDPOINT, EXIT_ON_DISCONNECT, RUN_TAG, TOKEN as TOKEN_KEY};
+    use super::launch::{ENDPOINT, EXIT_ON_DISCONNECT, TOKEN as TOKEN_KEY};
 
     // A desktop reads the variables a driver sets, under the keys an Android
     // launch names its extras with.
@@ -1784,7 +1779,6 @@ fn the_launch_is_read_through_its_keys() {
         (ENDPOINT, ENDPOINT_ENV),
         (TOKEN_KEY, TOKEN_ENV),
         (EXIT_ON_DISCONNECT, EXIT_ON_DISCONNECT_ENV),
-        (RUN_TAG, RUN_TAG_ENV),
     ] {
         assert_eq!(key.environment_variable(), variable, "{key}");
     }
@@ -1794,7 +1788,7 @@ fn the_launch_is_read_through_its_keys() {
         flui_protocol::launch::PAGE_LAUNCH_GLOBAL
     );
 
-    let read_run = |endpoint: Option<&str>, token: &str, exit: Option<&str>, run: Option<&str>| {
+    let read = |endpoint: Option<&str>, token: &str, exit: Option<&str>| {
         Launch::read(|key| {
             let value = if key == ENDPOINT {
                 endpoint
@@ -1802,16 +1796,11 @@ fn the_launch_is_read_through_its_keys() {
                 Some(token)
             } else if key == EXIT_ON_DISCONNECT {
                 exit
-            } else if key == RUN_TAG {
-                run
             } else {
                 panic!("the launch reads no other key: {key}")
             };
             value.map(str::to_owned)
         })
-    };
-    let read = |endpoint: Option<&str>, token: &str, exit: Option<&str>| {
-        read_run(endpoint, token, exit, None)
     };
     let at = "/run/user/agent.sock";
     assert!(read(None, TOKEN, None).is_none(), "no endpoint, no agent");
@@ -1819,23 +1808,6 @@ fn the_launch_is_read_through_its_keys() {
     let plain = read(Some(at), TOKEN, None).expect("a launch");
     assert_eq!(plain.address, at);
     assert!(!plain.exit_on_disconnect());
-    assert_eq!(
-        plain.run_tag,
-        RunTag::FIRST,
-        "a driver that counts no runs starts the first"
-    );
-    assert_eq!(
-        read_run(Some(at), TOKEN, None, Some("1a"))
-            .expect("a launch")
-            .run_tag,
-        "1a".parse::<RunTag>().expect("a tag")
-    );
-    for unread in ["", "0", "01", "1A", "zzzz", "-1"] {
-        assert!(
-            read_run(Some(at), TOKEN, None, Some(unread)).is_none(),
-            "`{unread}` names no run, so the agent stays off rather than answer as another"
-        );
-    }
     assert!(
         read(Some(at), TOKEN, Some("1"))
             .expect("a launch")

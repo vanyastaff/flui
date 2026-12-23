@@ -12,7 +12,7 @@ use flui_foundation::testing::CountingWaker;
 use flui_foundation::trail::Trail;
 use flui_protocol::clock::{ClockParams, ClockRequest};
 use flui_protocol::framing::MAX_LINE;
-use flui_protocol::session::{AppDescription, ClientRole, Epoch, RunTag};
+use flui_protocol::session::{AppDescription, ClientRole, Epoch};
 use flui_protocol::tree::WindowId;
 use flui_protocol::version::PROTOCOL_VERSION;
 use serde_json::{Value, json};
@@ -36,7 +36,6 @@ impl Wire {
             service: Service::new(ServiceConfig {
                 token: TOKEN.to_owned(),
                 epoch: "0000001".parse::<Epoch>().expect("an epoch"),
-                run_tag: RunTag::FIRST,
                 app: AppDescription::new("leases", "headless"),
                 limits: Limits::default(),
                 on_driver_gone: None,
@@ -596,7 +595,6 @@ fn a_driver_gone_hook_finds_the_conversations_leases_ended() {
         service: Service::new(ServiceConfig {
             token: TOKEN.to_owned(),
             epoch: "0000001".parse::<Epoch>().expect("an epoch"),
-            run_tag: RunTag::FIRST,
             app: AppDescription::new("leases", "headless"),
             limits: Limits::default(),
             on_driver_gone: Some(Box::new(hook)),

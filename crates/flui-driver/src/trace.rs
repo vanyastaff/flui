@@ -34,7 +34,7 @@ pub use format::{
     Privacy, ResultRow, Row, TraceError, TraceTarget, TraceWindow,
 };
 #[cfg(all(feature = "mcp", any(unix, windows)))]
-pub(crate) use handles::WireSchema;
+pub(crate) use handles::{HANDLES, WireSchema, kind_of};
 pub use reader::{
     MAX_NATIVE_INDEX_BYTES, MAX_NATIVE_STREAMS, MAX_NATIVE_TOTAL_BYTES, MAX_TRACE_BYTES,
     MAX_TRACE_LINE, MAX_TRACE_ROWS, Step, Trace,

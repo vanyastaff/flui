@@ -1600,7 +1600,7 @@ fn drives_a_page(executable: &Path, dialect: Dialect) {
     let project = tempfile::tempdir().expect("a project directory");
     let session = Session::create_relayed(project.path(), None, Some(project.path()), PAGE_EXPORT)
         .expect("a relayed session");
-    let launch = session.next_run().expect("a first run");
+    let launch = session.next_run();
     let origin = PageOrigin::of(&server.url()).expect("the dev server's origin");
     link.open(&preload(&origin, &launch.values()), &server.url())
         .expect("the page opens");

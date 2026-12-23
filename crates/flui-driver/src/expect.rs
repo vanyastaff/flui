@@ -269,5 +269,7 @@ fn describe_matched(outcome: &WaitOutcome, describe: impl Fn(&Node) -> String) -
 }
 
 fn outline(node: &Node) -> String {
-    element_line(node, TextLimit::WHOLE).trim_end().to_owned()
+    element_line(node, None, TextLimit::WHOLE)
+        .trim_end()
+        .to_owned()
 }

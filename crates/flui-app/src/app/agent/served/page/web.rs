@@ -92,7 +92,6 @@ pub(in super::super) fn listen(
         serves_window_screenshot: true,
         token: launch.token.clone(),
         epoch,
-        run_tag: launch.run_tag,
         app,
         limits: launch.limits,
         on_driver_gone,

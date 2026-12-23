@@ -28,6 +28,7 @@ pub(crate) mod build_report;
 pub(crate) mod drive_session;
 pub(crate) mod forward;
 pub(crate) mod listener;
+pub(crate) mod named_window;
 pub(crate) mod record;
 pub(crate) mod reload_outcome;
 pub(crate) mod run;
@@ -35,7 +36,6 @@ mod serving;
 pub(crate) mod supervisor;
 pub(crate) mod unwritten;
 
-use std::cell::Cell;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write as _};
@@ -47,8 +47,8 @@ use std::time::{Duration, Instant};
 use flui_driver::Driver;
 use flui_protocol::events::Event;
 pub(crate) use flui_protocol::launch::{ENDPOINT_ENV, TOKEN_ENV};
-use flui_protocol::launch::{ENDPOINT_EXTRA, RUN_TAG_ENV, RUN_TAG_EXTRA, TOKEN_EXTRA};
-use flui_protocol::session::{ClientRole, RunTag};
+use flui_protocol::launch::{ENDPOINT_EXTRA, TOKEN_EXTRA};
+use flui_protocol::session::ClientRole;
 
 use self::app_process::AppProcesses;
 use self::forward::AdbForward;
@@ -393,8 +393,6 @@ pub(crate) struct Session {
     /// The run's processes, which `app.process` reads at the run endpoint; none when the run
     /// starts no process of its own to watch.
     processes: Option<AppProcesses>,
-    /// The count of the last run started.
-    last_run: Cell<Option<RunTag>>,
 }
 
 /// What a session holds its endpoint with.
@@ -441,7 +439,6 @@ impl Session {
             file: None,
             driver_feature: None,
             processes: None,
-            last_run: Cell::new(None),
         })
     }
 
@@ -472,7 +469,6 @@ impl Session {
             file: Some(file),
             driver_feature: None,
             processes: None,
-            last_run: Cell::new(None),
         })
     }
 
@@ -551,31 +547,15 @@ impl Session {
         self.driver_feature.as_deref()
     }
 
-    /// The launch of the app's next run, counted. What the run before it left at the endpoint is
-    /// cleared: a socket file a killed app could not remove would fail the next bind.
-    ///
-    /// This is the only way to the values an app is launched with, so no process starts
-    /// uncounted: a tag two runs share would let a handle of the first name an element of the
-    /// second (ADR-0421 §5).
-    ///
-    /// # Errors
-    ///
-    /// The session has started as many runs as it can count.
-    pub(crate) fn next_run(&self) -> CliResult<AppLaunch<'_>> {
-        let tag = match self.last_run.get() {
-            None => RunTag::FIRST,
-            Some(last) => last.next().map_err(|exhausted| CliError::Unsupported {
-                what: "another run in this session".into(),
-                reason: format!("{exhausted}; stop `flui run` and start it again"),
-            })?,
-        };
-        self.last_run.set(Some(tag));
+    /// The launch of the app's next run. What the run before it left at the endpoint is cleared:
+    /// a socket file a killed app could not remove would fail the next bind. This is the only way
+    /// to the values an app is launched with, so no run finds the endpoint taken.
+    pub(crate) fn next_run(&self) -> AppLaunch<'_> {
         self.clear_endpoint();
-        Ok(AppLaunch {
+        AppLaunch {
             endpoint: &self.app_endpoint,
             token: &self.credentials.token,
-            run_tag: tag.to_string(),
-        })
+        }
     }
 
     /// Clears what a run of the app left at the endpoint. An abstract socket and a named pipe
@@ -598,8 +578,6 @@ pub(crate) struct AppLaunch<'a> {
     /// The address the app binds.
     endpoint: &'a str,
     token: &'a str,
-    /// The run's count in the session.
-    run_tag: String,
 }
 
 impl AppLaunch<'_> {
@@ -608,8 +586,7 @@ impl AppLaunch<'_> {
     /// the other features the run builds with.
     pub(crate) fn apply(&self, cmd: &mut Command) {
         cmd.env(ENDPOINT_ENV, self.endpoint)
-            .env(TOKEN_ENV, self.token)
-            .env(RUN_TAG_ENV, &self.run_tag);
+            .env(TOKEN_ENV, self.token);
     }
 
     /// Gives `cmd` (the `simctl launch` that starts the app on an iOS Simulator) the values as the
@@ -617,8 +594,7 @@ impl AppLaunch<'_> {
     /// prefix.
     pub(crate) fn apply_to_simulator(&self, cmd: &mut Command) {
         cmd.env(format!("SIMCTL_CHILD_{ENDPOINT_ENV}"), self.endpoint)
-            .env(format!("SIMCTL_CHILD_{TOKEN_ENV}"), self.token)
-            .env(format!("SIMCTL_CHILD_{RUN_TAG_ENV}"), &self.run_tag);
+            .env(format!("SIMCTL_CHILD_{TOKEN_ENV}"), self.token);
     }
 
     /// The `am start` arguments that hand an Android app the values as the launching intent's
@@ -630,14 +606,10 @@ impl AppLaunch<'_> {
     }
 
     /// The values a page's app is given in its launch object, by key. A page keeps the ones it
-    /// was opened with, its tag with them, however often it is loaded again: each load is a run
-    /// of the app that names an epoch of its own.
-    pub(crate) fn values(&self) -> [(&str, &str); 3] {
-        [
-            (ENDPOINT_EXTRA, self.endpoint),
-            (TOKEN_EXTRA, self.token),
-            (RUN_TAG_EXTRA, &self.run_tag),
-        ]
+    /// was opened with, however often it is loaded again: each load is a run of the app that names
+    /// an epoch of its own.
+    pub(crate) fn values(&self) -> [(&str, &str); 2] {
+        [(ENDPOINT_EXTRA, self.endpoint), (TOKEN_EXTRA, self.token)]
     }
 }
 
@@ -865,32 +837,32 @@ mod tests {
         assert_ne!(credentials.endpoint, other.credentials().endpoint);
     }
 
-    /// The values an app is launched with come from one count, so two runs never share a tag,
-    /// and each finds its endpoint free of what the run before left there.
+    /// Each run is given the session's endpoint and token, in every platform's spelling, and finds
+    /// the endpoint free of what the run before left there.
     #[test]
-    fn each_run_of_a_session_has_a_tag_of_its_own_and_a_clear_endpoint() {
+    fn each_run_of_a_session_finds_its_endpoint_clear() {
         let project = tempfile::tempdir().expect("a project directory");
         let session = Session::create(project.path(), None, None).expect("a session");
-        let tag = |launch: &super::AppLaunch<'_>| {
+        for _ in 0..2 {
+            let launch = session.next_run();
             let mut command = Command::new("app");
             launch.apply(&mut command);
             let given = |key: &str| {
                 command
                     .get_envs()
                     .find(|(name, _)| *name == key)
-                    .and_then(|(_, value)| value?.to_str().map(str::to_owned))
+                    .and_then(|(_, value)| value?.to_str())
             };
-            assert_eq!(given(ENDPOINT_ENV).as_deref(), Some(session.app_endpoint()));
-            assert_eq!(given(TOKEN_ENV), Some(session.credentials().token.clone()));
-            given(RUN_TAG_ENV)
-        };
-        for expected in ["1", "2", "3"] {
-            let launch = session.next_run().expect("a run");
-            assert_eq!(tag(&launch).as_deref(), Some(expected));
+            let token = session.credentials().token.as_str();
+            assert_eq!(given(ENDPOINT_ENV), Some(session.app_endpoint()));
+            assert_eq!(given(TOKEN_ENV), Some(token));
             assert_eq!(
-                launch.values()[2],
-                (RUN_TAG_EXTRA, expected),
-                "a page and an Android app are given the same tag"
+                launch.values(),
+                [
+                    (ENDPOINT_EXTRA, session.app_endpoint()),
+                    (TOKEN_EXTRA, token)
+                ],
+                "a page and an Android app are given the same"
             );
             #[cfg(unix)]
             {
@@ -898,16 +870,6 @@ mod tests {
                 fs::write(session.app_endpoint(), "what a killed app left").expect("a file");
             }
         }
-
-        session
-            .last_run
-            .set(Some("zzz".parse().expect("the last tag")));
-        let refused = session
-            .next_run()
-            .err()
-            .expect("no tag is left")
-            .to_string();
-        assert!(refused.contains("start it again"), "{refused}");
     }
 
     #[test]
@@ -1176,11 +1138,7 @@ mod tests {
             "a client connects to the forwarded port"
         );
         assert_eq!(
-            session
-                .next_run()
-                .expect("a first run")
-                .intent_extras()
-                .collect::<Vec<&str>>(),
+            session.next_run().intent_extras().collect::<Vec<&str>>(),
             [
                 "--es",
                 "flui.agent.endpoint",
@@ -1188,9 +1146,6 @@ mod tests {
                 "--es",
                 "flui.agent.token",
                 session.credentials().token.as_str(),
-                "--es",
-                "flui.agent.run_tag",
-                "1",
             ]
         );
         assert_eq!(

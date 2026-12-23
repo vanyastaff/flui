@@ -60,7 +60,7 @@ fn serve(stream: UnixStream, token: &str) {
     if !hello.contains(token) || !hello.contains(r#""protocol":"__PROTOCOL__""#) {
         return; // the real server closes unread on a wrong token
     }
-    writeln!(writer, r#"{{"hello":{{"protocol":"__PROTOCOL__","epoch":"0000001","run_tag":"1","capabilities":{{"paths":[],"pointers":[],"captures":[],"methods":["window.list","window.snapshot","element.perform_action","clock.set"]}}}}}}"#).unwrap();
+    writeln!(writer, r#"{{"hello":{{"protocol":"__PROTOCOL__","epoch":"0000001","capabilities":{{"paths":[],"pointers":[],"captures":[],"methods":["window.list","window.snapshot","element.perform_action","clock.set"]}}}}}}"#).unwrap();
     for line in lines {
         let Ok(line) = line else { return };
         let id = field(&line, r#""id":"#).expect("id");
@@ -413,7 +413,7 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
     // Both of the server's connections open before the restart, so the calls after it have a
     // dead one each to replace.
     let windows = mcp.call("window_list", json!({}));
-    assert_eq!(windows, Ok(json!({ "windows": ["w1"] })));
+    assert_eq!(windows, Ok(json!({ "windows": ["w1@0001"] })));
     let clock_set = |mcp: &mut Mcp| {
         mcp.call("clock_set", json!({}))
             .expect_err("the fixture has no clock")["code"]
@@ -794,7 +794,7 @@ fn an_agent_reads_and_taps_the_app_run_with_agent_through_mcp() {
 
     let mut mcp = Mcp::start(&app, Some(&target), &[]);
     let windows = mcp.call("window_list", json!({}));
-    assert_eq!(windows, Ok(json!({ "windows": ["w1"] })));
+    assert_eq!(windows, Ok(json!({ "windows": ["w1@0001"] })));
 
     // No `window`: the app has exactly one.
     let tree = mcp
@@ -803,7 +803,7 @@ fn an_agent_reads_and_taps_the_app_run_with_agent_through_mcp() {
     let read = tree.as_str().expect("a tree is read as lines");
     assert!(read.starts_with("- button "), "{read}");
 
-    let act = json!({ "target": { "element": "e1" }, "action": "invoke" });
+    let act = json!({ "target": { "element": "e1@0001" }, "action": "invoke" });
     mcp.call("element_perform_action", act)
         .unwrap_or_else(|error| panic!("{error}"));
     mcp.finish();
@@ -855,7 +855,6 @@ fn mcp_reaches_an_android_app_through_its_forwarded_port() {
         let hello = json!({ "hello": {
             "protocol": PROTOCOL_VERSION,
             "epoch": "0000001",
-            "run_tag": "1",
             "capabilities": {
                 "paths": [], "pointers": [], "captures": [], "methods": ["window.list"],
             },
@@ -874,7 +873,7 @@ fn mcp_reaches_an_android_app_through_its_forwarded_port() {
     let session = session.to_str().expect("UTF-8");
     let mut mcp = Mcp::start(tmp.path(), None, &["--session", session]);
     let windows = mcp.call("window_list", json!({}));
-    assert_eq!(windows, Ok(json!({ "windows": ["w1"] })));
+    assert_eq!(windows, Ok(json!({ "windows": ["w1@0001"] })));
     mcp.finish();
     app.join().expect("the app answered");
 }

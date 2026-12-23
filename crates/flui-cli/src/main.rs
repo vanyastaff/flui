@@ -298,7 +298,7 @@ enum Commands {
         #[arg(value_name = "FILE")]
         output: std::path::PathBuf,
         /// The window whose runtime is recorded, as `flui drive window list`
-        /// names it (`w3`); may be left out when the app has one window
+        /// names it (`w3@7f2m`); may be left out when the app has one window
         #[arg(long, value_name = "WINDOW")]
         window: Option<String>,
         /// Keep the text rows carry (typed text, input-method strings,
@@ -656,7 +656,7 @@ enum PerfSubcommand {
         /// The scenario measured, named as its perf baseline file is
         #[arg(long)]
         scenario: String,
-        /// The window measured, as `flui drive window list` names it (`w3`);
+        /// The window measured, as `flui drive window list` names it (`w3@7f2m`);
         /// may be left out when the app has one window
         #[arg(long, value_name = "WINDOW")]
         window: Option<String>,
@@ -689,7 +689,7 @@ enum PerfSubcommand {
         /// The most views named, 64 at most
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=64))]
         top: u32,
-        /// The window measured, as `flui drive window list` names it (`w3`);
+        /// The window measured, as `flui drive window list` names it (`w3@7f2m`);
         /// may be left out when the app has one window
         #[arg(long, value_name = "WINDOW")]
         window: Option<String>,

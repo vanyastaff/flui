@@ -11,8 +11,9 @@
 use std::fmt::{self, Write as _};
 use std::ops::Range;
 
-use super::Node;
-use super::element_line::{TextLimit, element_line, texts_of, written_len};
+use super::element_line::{Named, TextLimit, element_line, texts_of, written_len};
+use super::{ElementId, Node};
+use crate::session::RunMark;
 
 /// The trees as an outline, one line per element, what an agent reads in
 /// place of the JSON: `- role "name" [ref=e12] [state] [actions=...]`.
@@ -34,7 +35,7 @@ use super::element_line::{TextLimit, element_line, texts_of, written_len};
 /// ```
 #[must_use]
 pub fn outline(roots: &[Node]) -> String {
-    outline_within(roots, usize::MAX).text
+    outline_within(roots, None, usize::MAX).text
 }
 
 /// An outline that may have been cut to its budget.
@@ -49,10 +50,11 @@ pub struct Outline {
     pub cut_texts: usize,
 }
 
-/// The [`outline`] of `roots` in at most `max_bytes`, the roots' own lines aside, which are always
-/// written with each text cut to [`TextLimit::LEAST`] at most: the whole of it when it fits, else
-/// with its longest texts cut, and else its upper levels, each element that was cut followed by a
-/// line that counts what is inside it.
+/// The [`outline`] of `roots` in at most `max_bytes`, each handle followed by `run` where it is
+/// given. The roots' own lines are written whatever the budget, each text cut to
+/// [`TextLimit::LEAST`] at most. The outline is whole when it fits, else its longest texts are cut,
+/// and else it is its upper levels, each element that was cut followed by a line that counts what
+/// is inside it.
 ///
 /// ```
 /// use flui_protocol::{tree::ElementId, tree::Node, wire::Role, tree::outline_within};
@@ -62,7 +64,7 @@ pub struct Outline {
 /// list.children = (3..=100).map(|id| node(id, Role::ListItem)).collect();
 /// let mut root = node(1, Role::Window);
 /// root.children = vec![list, node(101, Role::Button)];
-/// let cut = outline_within(&[root], 160);
+/// let cut = outline_within(&[root], None, 160);
 /// assert_eq!(
 ///     cut.text,
 ///     "- window [ref=e1]\n  - list [ref=e2]\n    - list_item [ref=e3]\n    - list_item [ref=e4]\n    \
@@ -71,8 +73,8 @@ pub struct Outline {
 /// assert_eq!(cut.left_out, 96);
 /// ```
 #[must_use]
-pub fn outline_within(roots: &[Node], max_bytes: usize) -> Outline {
-    let mut plan = Plan::of(roots);
+pub fn outline_within(roots: &[Node], run: Option<RunMark>, max_bytes: usize) -> Outline {
+    let mut plan = Plan::of(roots, run);
     plan.cut_texts(max_bytes);
     plan.spend(max_bytes);
     plan.write()
@@ -81,6 +83,8 @@ pub fn outline_within(roots: &[Node], max_bytes: usize) -> Outline {
 /// An element with what its line costs, in the order of its level.
 struct Entry<'a> {
     node: &'a Node,
+    /// As the lines name it.
+    handle: Named<ElementId>,
     depth: usize,
     line: String,
     /// What the read itself left out of its children.
@@ -110,7 +114,7 @@ impl Entry<'_> {
         if self.children.is_empty() {
             return 0;
         }
-        2 * (self.depth + 1) + Inside(self.inside, self.node).to_string().len()
+        2 * (self.depth + 1) + Inside(self.inside, self.handle).to_string().len()
     }
 }
 
@@ -122,11 +126,12 @@ struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    fn of(roots: &'a [Node]) -> Self {
+    fn of(roots: &'a [Node], run: Option<RunMark>) -> Self {
         let entry = |node: &'a Node, depth| Entry {
             node,
+            handle: Named(node.id, run),
             depth,
-            line: element_line(node, TextLimit::WHOLE),
+            line: element_line(node, run, TextLimit::WHOLE),
             unread: unread(node, depth + 1),
             children: 0..0,
             shown: 0,
@@ -169,7 +174,7 @@ impl<'a> Plan<'a> {
         self.texts = TextLimit::of(texts, whole, budget);
         for entry in &mut self.entries {
             if self.texts.cuts(entry.node) {
-                entry.line = element_line(entry.node, self.texts);
+                entry.line = element_line(entry.node, entry.handle.1, self.texts);
             }
         }
     }
@@ -256,7 +261,7 @@ impl<'a> Plan<'a> {
                     if hidden > 0 {
                         left_out += hidden;
                         indent(&mut text, entry.depth + 1);
-                        let _ = write!(text, "{}", Inside(hidden, entry.node));
+                        let _ = write!(text, "{}", Inside(hidden, entry.handle));
                     }
                     text.push_str(&entry.unread);
                 }
@@ -276,11 +281,11 @@ enum Step {
 }
 
 /// The line that says how many elements inside one were cut.
-struct Inside<'a>(usize, &'a Node);
+struct Inside(usize, Named<ElementId>);
 
-impl fmt::Display for Inside<'_> {
+impl fmt::Display for Inside {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "- … {} more inside {}", self.0, self.1.id)
+        writeln!(f, "- … {} more inside {}", self.0, self.1)
     }
 }
 
@@ -302,6 +307,7 @@ fn unread(node: &Node, depth: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::Epoch;
     use crate::tree::ElementId;
     use crate::wire::Role;
 
@@ -324,19 +330,22 @@ mod tests {
     /// a line of the whole outline, in its order, or counted.
     #[test]
     fn a_cut_outline_keeps_to_its_budget_and_counts_what_it_leaves_out() {
-        for widths in [
-            &[3, 4, 5][..],
-            &[200],
-            &[1, 1, 1, 1, 60],
-            &[40, 2],
-            &[2, 40],
+        let run: Epoch = "3zzzzzz".parse().expect("an epoch");
+        let marked = Some(run.mark());
+        for (run, widths) in [
+            (None, &[3, 4, 5][..]),
+            (marked, &[3, 4, 5]),
+            (marked, &[200]),
+            (None, &[1, 1, 1, 1, 60]),
+            (None, &[40, 2]),
+            (marked, &[2, 40]),
         ] {
             let root = tree(widths);
-            let whole = outline(std::slice::from_ref(&root));
+            let whole = outline_within(std::slice::from_ref(&root), run, usize::MAX).text;
             let elements = whole.lines().count();
             let mut fewest = usize::MAX;
             for budget in (120..whole.len()).step_by(7) {
-                let cut = outline_within(std::slice::from_ref(&root), budget);
+                let cut = outline_within(std::slice::from_ref(&root), run, budget);
                 assert!(
                     cut.text.len() <= budget,
                     "{} bytes of {budget} for {widths:?}",
@@ -365,7 +374,7 @@ mod tests {
             }
             assert!(fewest < elements, "some budget cut {widths:?}");
             assert_eq!(
-                outline_within(std::slice::from_ref(&root), whole.len()).text,
+                outline_within(std::slice::from_ref(&root), run, whole.len()).text,
                 whole
             );
         }
@@ -378,7 +387,7 @@ mod tests {
         let mut root = tree(&[2, 3]);
         let list = tree(&[500]);
         root.children.insert(1, list);
-        let cut = outline_within(&[root], 1_500).text;
+        let cut = outline_within(&[root], None, 1_500).text;
         let beside = cut
             .lines()
             .filter(|line| line.starts_with("    - group"))
@@ -416,7 +425,7 @@ mod tests {
             Some(text.len())
         };
         for budget in [1_200, 1_500, 2_400, 6_000] {
-            let cut = outline_within(std::slice::from_ref(&root), budget);
+            let cut = outline_within(std::slice::from_ref(&root), None, budget);
             assert!(cut.text.len() <= budget, "{} of {budget}", cut.text.len());
             assert!(
                 cut.text.len() > budget - 50,
@@ -440,19 +449,19 @@ mod tests {
             );
         }
         // One that is longer than the budget by itself does not hide what comes after it.
-        let cut = outline_within(std::slice::from_ref(&root), 800);
+        let cut = outline_within(std::slice::from_ref(&root), None, 800);
         assert!(
             cut.text.contains("[ref=e20]") && cut.text.contains("[ref=e22]"),
             "{}",
             cut.text
         );
         assert_eq!(
-            outline_within(std::slice::from_ref(&root), whole.len()).text,
+            outline_within(std::slice::from_ref(&root), None, whole.len()).text,
             whole
         );
 
         // How much was cut is every character that is not there.
-        let line = element_line(&root.children[1], TextLimit::LEAST);
+        let line = element_line(&root.children[1], None, TextLimit::LEAST);
         let (kept, rest) = line.split_once("\"… ").expect("it is cut");
         let more: usize = rest
             .split_once(' ')
@@ -473,7 +482,7 @@ mod tests {
             parent.children = vec![node];
             node = parent;
         }
-        let cut = outline_within(std::slice::from_ref(&node), 4_000);
+        let cut = outline_within(std::slice::from_ref(&node), None, 4_000);
         assert!(cut.text.len() <= 4_000);
         assert!(cut.left_out > 1_000);
     }

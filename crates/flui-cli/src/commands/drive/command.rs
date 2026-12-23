@@ -548,6 +548,18 @@ mod tests {
                 json!({ "window": "w1", "frames": 2 }),
             ),
             (&["call", "session.holds"], "session.holds", json!({})),
+            (
+                &["element", "tap", "--target", "w1/e5@7f2m"],
+                "element.tap",
+                json!({ "target": { "element": "w1/e5@7f2m" } }),
+            ),
+            (
+                &[
+                    "window", "snapshot", "--window", "w1@7f2m", "--root", "e4@7f2m",
+                ],
+                "window.snapshot",
+                json!({ "window": "w1@7f2m", "query": { "root": "e4@7f2m" } }),
+            ),
         ];
         for (line, method, params) in table {
             let call = read(line).unwrap_or_else(|error| panic!("{line:?}: {error}"));
@@ -575,8 +587,17 @@ mod tests {
             (&["wait", "until"], "--appears"),
             (&["wait", "until", "--settled", "--frames", "2"], "--frames"),
             (&["wait", "frames", "--frames", "-2"], "-2"),
-            (&["window", "snapshot", "--window", "3"], "`w3`"),
-            (&["window", "snapshot", "--root", "w1/e5"], "`e12`"),
+            (&["window", "snapshot", "--window", "3"], "`w3@7f2m`"),
+            (
+                &[
+                    "element",
+                    "tap",
+                    "--target",
+                    r#"{"locator":{"rol":"button"}}"#,
+                ],
+                "takes no `target.locator.rol`",
+            ),
+            (&["window", "snapshot", "--root", "w1/e5"], "`e12@7f2m`"),
             (&["call", "element.poke"], "element.poke"),
             (&["element", "locate", "--element", "e5"], "--element"),
             (&["element", "type-text", "--name", "Email"], "--text"),

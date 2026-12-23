@@ -411,7 +411,7 @@ fn perf_views(args: &[&str], asked: u32, views: &Value) -> std::process::Output 
         .current_dir(dir.path())
         .env("FLUI_AGENT_ENDPOINT", dir.path().join("agent.sock"))
         .env("FLUI_AGENT_TOKEN", TOKEN)
-        .args(["perf", "views", "--window", "w2"])
+        .args(["perf", "views", "--window", "w2@0001"])
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -594,6 +594,33 @@ fn a_refusal_at_each_request_fails_the_recorder_with_its_reason() {
     }
 }
 
+/// A window that closed is named as the person did, with its run.
+#[cfg(unix)]
+#[test]
+fn a_refused_span_names_its_window_with_the_run() {
+    use std::os::unix::net::UnixListener;
+
+    use super::peer::Peer;
+
+    let dir = TempDir::new().expect("temp dir");
+    let listener = UnixListener::bind(dir.path().join("agent.sock")).expect("bind");
+    let child = record_command(dir.path(), &dir.path().join("frame-times.jsonl"))
+        .args(["--window", "w9@0001"])
+        .spawn()
+        .expect("spawn flui perf record");
+    let mut peer = Peer::serving(&listener, SERVED);
+    let (id, _, params) = peer.request();
+    assert_eq!(params["window"], "w9");
+    let closed = json!({
+        "code": "unknown_handle", "message": "it closed", "retry": "never",
+        "kind": "window", "handle": "w9",
+    });
+    peer.refuse_with(&id, &closed);
+    let output = child.wait_with_output().expect("the command ends");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("w9@0001"), "{said}");
+}
+
 /// What the recorder refuses before it measures, or cannot keep after: a window handle that does
 /// not parse, no app to connect to, a records file that cannot be written.
 #[cfg(unix)]
@@ -631,7 +658,7 @@ fn the_recorder_refuses_what_it_cannot_measure_or_keep() {
     let listener = UnixListener::bind(dir.path().join("agent.sock")).expect("bind");
     let unwritable = dir.path().join("missing/frame-times.jsonl");
     let mut child = record_command(dir.path(), &unwritable)
-        .args(["--window", "w1"])
+        .args(["--window", "w1@0001"])
         .spawn()
         .expect("spawn flui perf record");
     let mut peer = Peer::serving(&listener, SERVED);

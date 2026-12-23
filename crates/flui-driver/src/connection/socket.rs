@@ -58,7 +58,7 @@ use interprocess::local_socket::traits::Stream as _;
 use interprocess::local_socket::traits::StreamCommon as _;
 use serde_json::Value;
 
-use super::{Call, EventSink, Events, Heard, MAX_REPLY, PendingReply, Reply, Transport};
+use super::{Call, EventSink, Events, Heard, MAX_REPLY, PendingReply, Reply, Requests, Transport};
 use crate::error::{Error, Result};
 
 /// The longest one hello waits for its answer, before the endpoint is opened and greeted again.
@@ -152,7 +152,7 @@ pub(crate) struct SocketConnection {
     /// What the thread reads of this side.
     caller: Arc<CallerState>,
     io: Option<JoinHandle<()>>,
-    next_id: u64,
+    requests: Requests,
     events: Events,
     /// Why the connection broke, once it did.
     broken: Option<String>,
@@ -225,13 +225,14 @@ impl SocketConnection {
             incoming,
             caller: state,
             io: Some(io),
-            next_id: 1,
+            requests: Requests::default(),
             events: Events::default(),
             broken: None,
             held: VecDeque::new(),
             opened: Instant::now(),
         };
         let hello = connection.greet(token, role, answered_by)?;
+        connection.requests.greeted(&hello);
         Ok((connection, hello))
     }
 
@@ -363,11 +364,10 @@ impl SocketConnection {
 
 impl Transport for SocketConnection {
     fn call(&mut self, call: Call) -> Result<Reply> {
-        let id = self.next_id;
-        self.next_id += 1;
+        let (id, line) = self.requests.line(&call)?;
         // The agent holds a request at most a day (a wait's longest timeout) past its reply bound.
         let deadline = Instant::now() + call.budget.min(super::MAX_BUDGET);
-        self.send(super::request_line(id, &call)?, deadline)
+        self.send(line, deadline)
             .map_err(|why| Error::process_gone(why, None))?;
         let mut awaited = PendingReply::answer_to(id);
         loop {

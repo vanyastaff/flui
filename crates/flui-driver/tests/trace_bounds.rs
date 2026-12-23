@@ -933,4 +933,67 @@ mod scripted {
             .join(Duration::from_secs(5))
             .expect("the stand-in ends");
     }
+
+    /// What the app that runs answered otherwise is of its run, the element quoted in a line
+    /// included; what the trace holds is of a run it does not name.
+    #[test]
+    fn what_a_replay_was_answered_is_marked_with_its_run() {
+        let line = "- dialog \"Rename\" [ref=e9]";
+        let answer = |covered_by: Option<&str>| {
+            json!({
+                "attached": true, "visible": true, "stable": true, "enabled": true,
+                "receives": covered_by.is_none(), "revision": 1, "covered_by": covered_by,
+            })
+        };
+        let went = json!({ "code": "gone", "message": "it went" });
+        for (held, at, place) in [
+            (
+                json!({ "ok": answer(Some("- list [ref=e2]")) }),
+                "/covered_by",
+                "",
+            ),
+            (json!({ "error": went }), "", "/covered_by"),
+        ] {
+            let root = tempfile::tempdir().expect("a temporary directory");
+            let dir = root.path().join("covered.flui-trace");
+            std::fs::create_dir_all(&dir).expect("the directory");
+            let mut result = json!({ "seq": 1, "t_ms": 0 });
+            let fields = result.as_object_mut().expect("an object");
+            fields.extend(held.as_object().expect("an object").clone());
+            let rows = [
+                json!({ "flui_trace": 1, "protocol": PROTOCOL_VERSION.to_string(),
+                    "target": { "kind": "attached", "os": "any" }, "isolation": "shared",
+                    "fidelity": { "positions": "exact" }, "started_unix_ms": 0,
+                    "privacy": "keep_text" }),
+                json!({ "command": { "seq": 1, "t_ms": 0, "method": "element.actionability",
+                    "params": { "element": "w1/e3" } } }),
+                json!({ "result": result }),
+                json!({ "end": {} }),
+            ];
+            let rows = rows.map(|row| row.to_string() + "\n").concat();
+            std::fs::write(dir.join("trace.jsonl"), rows).expect("the rows");
+            let agent = ScriptedAgent::start(
+                &["element.actionability"],
+                Box::new(move |_, _| Reply::Result(answer(Some(line)))),
+            )
+            .expect("the stand-in starts");
+            let mut driver = attach(&agent);
+            let report = trace::replay(&Trace::open(&dir).expect("it reads"), &mut driver)
+                .expect("the replay runs");
+            let run = driver.hello().epoch.mark();
+            let mut divergence = report.divergence.expect("another element covers it");
+            assert_eq!(divergence.at, at);
+            let expected = divergence.expected.clone();
+            divergence.qualify(run);
+            assert_eq!(
+                divergence.actual.pointer(place),
+                Some(&json!(format!("- dialog \"Rename\" [ref=e9@{run}]")))
+            );
+            assert_eq!(divergence.expected, expected);
+            drop(driver);
+            agent
+                .join(Duration::from_secs(5))
+                .expect("the stand-in ends");
+        }
+    }
 }

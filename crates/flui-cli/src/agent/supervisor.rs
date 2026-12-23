@@ -23,7 +23,7 @@ use std::time::Duration;
 use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
 use flui_protocol::method::{AppProcess, AppReload, Method};
 use flui_protocol::reload::{ReloadParams, ReloadReport, ReloadTier};
-use flui_protocol::session::{Capabilities, ClientRole, Epoch, HelloReply, RunTag};
+use flui_protocol::session::{Capabilities, ClientRole, Epoch, HelloReply};
 use flui_protocol::version::PROTOCOL_VERSION;
 use serde_json::Value;
 
@@ -127,7 +127,7 @@ impl Answers for Run {
     fn hello(&self, role: ClientRole) -> HelloReply {
         let mut capabilities = Capabilities::default();
         capabilities.methods = self.methods(role).into_iter().map(str::to_owned).collect();
-        HelloReply::new(PROTOCOL_VERSION, self.epoch, RunTag::FIRST).capabilities(capabilities)
+        HelloReply::new(PROTOCOL_VERSION, self.epoch).capabilities(capabilities)
     }
 
     fn take(&mut self, call: Call, role: ClientRole, is_waiting: bool) -> Taken {
@@ -686,7 +686,6 @@ mod tests {
         let (endpoint, _) = serving();
         let (stream, hello) = greeted(&endpoint, "driver");
         let run = |hello: &Value| {
-            assert_eq!(hello["hello"]["run_tag"], "1", "{hello}");
             hello["hello"]["epoch"]
                 .as_str()
                 .expect("the hello names the run")

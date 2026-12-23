@@ -16,7 +16,7 @@ use flui_driver::testing::{AfterLines, Reply, ScriptedAgent};
 use flui_driver::trace::{CodegenOptions, Trace, TraceOptions, TraceSummary, codegen};
 use serde_json::{Value, json};
 
-use crate::mcp::{Client, app};
+use crate::mcp::{Client, app, is_another_run, process_by, run, tap_by_name};
 
 /// An app of one window with a button, which records its input for whoever asks.
 fn shop() -> ScriptedAgent {
@@ -66,7 +66,7 @@ fn traces_in(dir: &Path) -> Grant {
 }
 
 fn tap() -> Value {
-    json!({ "target": { "element": "w1/e4" } })
+    json!({ "target": { "element": "w1/e4@0001" } })
 }
 
 /// Lets the client leave, and answers what came of the traces of its server.
@@ -160,6 +160,61 @@ fn a_connection_has_a_trace_of_its_own() {
     assert_eq!(kept, [numbered(8), numbered(9)]);
 }
 
+/// An app started again has a trace of its own from the call that found it, and one meant for the run
+/// before is in neither: it was not sent.
+#[test]
+fn a_trace_holds_no_call_meant_for_another_run() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let goes = process_by(1, run(1), |name, params| match name {
+        "element.tap" => Reply::Close,
+        _ => answer(name, params),
+    });
+    let started_again = process_by(1, run(2), answer);
+    let mut client = Client::start(traces_in(dir.path()), vec![goes, started_again]);
+    client.refused("element_tap", tap());
+    let result = client.call("element_tap", tap());
+    assert_eq!(result["structuredContent"]["code"], "stale", "{result}");
+    let said = |block: usize| result["content"][block]["text"].as_str().unwrap_or("");
+    assert!(
+        said(0).contains("was replaced since") && said(1).ends_with("mcp-2.flui-trace"),
+        "the model hears both: {result}"
+    );
+    let target = json!({ "element": "w1/e4@0002" });
+    client.call("element_tap", json!({ "target": target }));
+    assert_eq!(calls_kept(client), [["element.tap"], ["element.tap"]]);
+}
+
+/// A call that the run behind a relay refused unlooked at is no step of the trace it was first
+/// written to, which a replay would find answered: it is in the trace of the run that made it.
+#[test]
+fn a_call_another_run_refused_is_a_step_of_the_run_that_made_it() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let relayed = process_by(1, run(1), |name, params| match name {
+        "element.tap" => is_another_run(),
+        _ => answer(name, params),
+    });
+    let stands_behind = process_by(1, run(2), answer);
+    let mut client = Client::start(traces_in(dir.path()), vec![relayed, stands_behind]);
+    client.call("window_log", json!({}));
+    let tapped = client.call("element_tap", tap_by_name());
+    assert_eq!(tapped["isError"], false, "{tapped}");
+    assert_eq!(calls_kept(client), [["window.log"], ["element.tap"]]);
+}
+
+/// The calls each trace has as its steps, what it asked for itself aside.
+fn calls_kept(client: Client) -> Vec<Vec<String>> {
+    let kept = leave(client).into_iter().map(|kept| {
+        let trace = Trace::open(kept.dir.expect("a directory")).expect("it reads");
+        let steps = trace.steps();
+        assert_eq!(kept.commands, steps.len() as u64, "what the person is told");
+        let methods = steps.iter().map(|step| step.command.method.clone());
+        methods
+            .filter(|name| ["window.log", "element.tap"].contains(&&**name))
+            .collect()
+    });
+    kept.collect()
+}
+
 /// A connection with a trace stays however long the model is silent: another would be another trace,
 /// which begins in the middle of what it does.
 #[test]
@@ -195,7 +250,7 @@ fn the_recording_of_a_trace_is_no_hold_of_the_model() {
     let mut client = Client::start(grant, vec![shop()]);
     client.call("element_tap", tap());
     let held = client.call("session_holds", json!({}));
-    let windows = json!([holds_a_recording("w2")]);
+    let windows = json!([holds_a_recording("w2@0001")]);
     assert_eq!(held["structuredContent"]["windows"], windows, "{held}");
 }
 
@@ -306,16 +361,20 @@ fn app_of(windows: Value) -> ScriptedAgent {
 /// on the first.
 #[test]
 fn an_app_of_several_windows_or_none_is_traced() {
-    for (windows, recorded) in [(json!(["w1", "w2"]), true), (json!([]), false)] {
+    for (windows, shown) in [
+        (json!(["w1", "w2"]), json!(["w1@0001", "w2@0001"])),
+        (json!([]), json!([])),
+    ] {
         let dir = tempfile::tempdir().expect("a directory");
         let mut client = Client::start(traces_in(dir.path()), vec![app_of(windows.clone())]);
         let listed = client.call("window_list", json!({}));
-        assert_eq!(listed["structuredContent"]["windows"], windows, "{listed}");
+        assert_eq!(listed["structuredContent"]["windows"], shown, "{listed}");
         let tapped = client.call("element_tap", tap());
         assert_eq!(tapped["isError"], false, "{tapped}");
         let kept = leave(client);
         assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].recording.is_some(), recorded, "{windows}");
+        let is_shown = windows != json!([]);
+        assert_eq!(kept[0].recording.is_some(), is_shown, "{windows}");
     }
 }
 

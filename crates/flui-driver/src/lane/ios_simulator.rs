@@ -383,8 +383,7 @@ impl IosSimulatorLane {
     /// failure to install or launch it.
     #[cfg(unix)]
     pub fn start(&mut self, app: &SimulatorApp) -> Result<Started> {
-        use flui_protocol::launch::{ENDPOINT_ENV, RUN_TAG_ENV, TOKEN_ENV};
-        use flui_protocol::session::RunTag;
+        use flui_protocol::launch::{ENDPOINT_ENV, TOKEN_ENV};
 
         if app.bundle != self.bundle {
             return Err(Error::invalid_argument(format!(
@@ -409,12 +408,11 @@ impl IosSimulatorLane {
         let mut env: Vec<(String, String)> = app
             .env
             .iter()
-            .filter(|(key, _)| ![ENDPOINT_ENV, RUN_TAG_ENV, TOKEN_ENV].contains(&key.as_str()))
+            .filter(|(key, _)| ![ENDPOINT_ENV, TOKEN_ENV].contains(&key.as_str()))
             .cloned()
             .collect();
         env.push((ENDPOINT_ENV.to_owned(), address.clone()));
         env.push((TOKEN_ENV.to_owned(), token.clone()));
-        env.push((RUN_TAG_ENV.to_owned(), RunTag::FIRST.to_string()));
         let launch = XcrunCommand::Launch {
             udid,
             bundle: self.bundle.clone(),

@@ -24,24 +24,34 @@ pub(super) fn of(row: &Row, answer: Result<Answer, Box<ErrorObject>>, budget: Bu
     let answered = answer.and_then(|answer| within(answer, budget));
     let is_error = answered.is_err();
     let structured = match answered {
-        Ok(Answer { value, image: None }) if row.is_lines() => {
-            let lines = row.text(&value, budget.bytes());
-            // An answer newer than this server is passed on as it came, as much as is allowed.
-            content.push(text(
-                lines.unwrap_or_else(|| cut(value.to_string(), budget.bytes())),
-            ));
-            None
-        }
-        Ok(Answer { value, image }) => {
-            content.push(text(value.to_string()));
-            if let Some(image) = image {
-                content.push(json!({
-                    "type": "image",
-                    "mimeType": image::MEDIA,
-                    "data": STANDARD.encode(image),
-                }));
+        Ok(Answer {
+            mut value,
+            image,
+            run,
+        }) => {
+            if let Some(lines) = row.text(&value, run, budget.bytes()) {
+                content.push(text(lines));
+                None
+            } else {
+                row.qualify(&mut value, run);
+                let whole = value.to_string();
+                if row.is_lines() {
+                    // An answer newer than this server is passed on as it came, as much as is
+                    // allowed.
+                    content.push(text(cut(whole, budget.bytes())));
+                    None
+                } else {
+                    content.push(text(whole));
+                    if let Some(image) = image {
+                        content.push(json!({
+                            "type": "image",
+                            "mimeType": image::MEDIA,
+                            "data": STANDARD.encode(image),
+                        }));
+                    }
+                    Some(value)
+                }
             }
-            Some(value)
         }
         Err(error) => {
             let error = error_value(&error);
@@ -54,13 +64,6 @@ pub(super) fn of(row: &Row, answer: Result<Answer, Box<ErrorObject>>, budget: Bu
         result["structuredContent"] = structured;
     }
     result
-}
-
-/// The text of `result`, the answer or the refusal.
-pub(super) fn text_of(result: &Value) -> &str {
-    result["content"][0]["text"]
-        .as_str()
-        .expect("BUG: a result opens with a text")
 }
 
 /// Opens `result` with the `news` of the connections; `lists_holds` when the server lists
@@ -125,9 +128,8 @@ fn said_of(lost: Lost, lists_holds: bool) -> String {
              earlier one held ({holds}). It is the same app: handles read before are still good."
         ),
         Lost::App => format!(
-            "The app was replaced since the last call, or is a page that cannot be told from one \
-             that was: nothing held in the earlier one ({holds}) \
-             is left, and a handle read before is refused. Read the window again."
+            "The app was replaced since the last call: nothing held in the one before ({holds}) is \
+             left, and a handle read from that one is refused. Read the window again."
         ),
     };
     if lists_holds {

@@ -9,19 +9,16 @@ use std::time::Instant;
 use serde_json::Value;
 
 use super::budget::Budget;
-use super::process::{Handles, Read};
-use super::session::{Called, News, Session};
+use super::session::{News, Session};
 use super::{Event, Grant, Host, result};
-use crate::rows::Row;
+use crate::rows::{Arguments, Row};
 
 /// A tool's call, checked.
 #[derive(Debug)]
 pub(super) struct Call {
     pub(super) row: &'static Row,
-    pub(super) arguments: Value,
+    pub(super) arguments: Arguments,
     pub(super) budget: Budget,
-    /// The handles the arguments name, by what the client had been sent when it asked.
-    pub(super) handles: Handles,
 }
 
 /// What a call came to.
@@ -29,8 +26,6 @@ pub(super) struct Call {
 pub(super) struct Made {
     /// The tool's result.
     pub(super) result: Value,
-    /// The handles in it.
-    pub(super) read: Read,
     /// What happened to the connections since the last call.
     pub(super) news: News,
 }
@@ -104,18 +99,10 @@ fn make<H: Host>(asked: &Receiver<Call>, events: &Ending, session: &mut Session<
     loop {
         match receive(asked, session.to_be_tended_at()) {
             Ok(call) => {
-                let Called {
-                    answer,
-                    mut read,
-                    news,
-                } = session.call(call.row, call.arguments, &call.handles);
+                let (answer, news) = session.call(call.row, &call.arguments);
                 let result = result::of(call.row, answer, call.budget);
-                read.keep_shown(result::text_of(&result));
-                if events
-                    .0
-                    .send(Event::Made(Made { result, read, news }))
-                    .is_err()
-                {
+                let made = Made { result, news };
+                if events.0.send(Event::Made(made)).is_err() {
                     return;
                 }
             }

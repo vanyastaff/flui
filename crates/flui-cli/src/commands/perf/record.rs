@@ -34,7 +34,8 @@ pub(crate) struct RecordArgs {
 ///
 /// # Errors
 ///
-/// The window handle does not parse; the app cannot be reached or refuses the span; the
+/// The window handle does not parse or is of another run of the app; the app cannot be reached or
+/// refuses the span; the
 /// records file cannot be written.
 pub(crate) fn execute_record(args: RecordArgs) -> CliResult<()> {
     let report = measure(&args.target, &args.scenario, 0)?;

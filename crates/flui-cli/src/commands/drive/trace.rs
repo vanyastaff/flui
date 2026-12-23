@@ -279,9 +279,12 @@ fn replay(dir: &Path, session: Option<&Path>) -> CliResult<()> {
         ));
     }
     let mut driver = super::connect_to_drive(&super::app(session)?)?;
-    let report = trace::replay(&trace, &mut driver).map_err(|error| {
+    let mut report = trace::replay(&trace, &mut driver).map_err(|error| {
         CliError::Refused(format!("the trace was not replayed: {}", printable(&error)))
     })?;
+    if let Some(divergence) = &mut report.divergence {
+        divergence.qualify(driver.hello().epoch.mark());
+    }
     let unlike = unlike(&report).map(|why| printable(&why));
     ui::emit(
         "drive.replay",

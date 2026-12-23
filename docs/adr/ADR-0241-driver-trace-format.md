@@ -11,7 +11,7 @@
   [ADR-0238](ADR-0238-flui-driver-protocol.md),
   [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md) (§11: the recording a
   trace holds, its input layer and its native streams)
-- **Revised:** 2026-12-23 (§2: the header names the main window, and a command's row holds the locators of what it is aimed at by handle; §1: the recordings are of the UI runtime that hosts that window, and there are none where the app has no window; §7: the reading of the tree an act was asked for with is no part of the test)
+- **Revised:** 2026-12-23 (§2: the header names the main window, a command's row holds the locators of what it is aimed at by handle, and a failure says whether another run refused the command; §1: the recordings are of the UI runtime that hosts that window, and there are none where the app has no window; §7: the reading of the tree an act was asked for with is no part of the test)
 - **Spec:** [flui-driver](../plans/specs/flui-driver/design.md), "Trace"
 
 ## Context
@@ -42,8 +42,9 @@ versioned header (ADR-0215 §3).
      included, and `locators` the ones the app wrote for the elements the params aim at by handle, by their
      place there (ADR-0497 §3);
    - `result{seq, t_ms, ok | error, evidence[], withheld?}`, `withheld` counting the captures the
-     trace left out (item 4) and `error` being `{code | failure, message}`: the wire's code, or the
-     name of the driver's own failure (`interrupted_by_user`, `lane`, `expectation`);
+     trace left out (item 4) and `error` being `{code | failure, another_run?, message}`: the wire's code, or the
+     name of the driver's own failure (`interrupted_by_user`, `lane`, `expectation`), and whether another
+     run of the app refused the command unlooked at, which is then no step of the trace (ADR-0502 §3);
    - `event{t_ms, name, params}`;
    - `gap{rows, reason}`;
    - `end{}`.

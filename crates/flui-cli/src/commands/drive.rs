@@ -34,7 +34,7 @@ use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::method::{
     AppLaunch, Change, Method as _, ServedBy, SessionAttach, SessionClose, SessionHolds, WindowList,
 };
-use flui_protocol::session::{ClientRole, Empty};
+use flui_protocol::session::{ClientRole, Empty, Qualified, RunMark};
 use flui_protocol::window::{Pixels, Screenshot};
 use serde::Deserialize as _;
 use serde_json::{Value, json};
@@ -44,14 +44,11 @@ use crate::agent::{Credentials, run};
 use crate::error::{CliError, CliResult};
 use crate::ui;
 use command::{Call, Task};
-use flui_driver::rows::Row;
+use flui_driver::rows::{Arguments, Row, qualify_refusal};
 use trace::Kept;
 
 /// How long a command waits for the app to accept it: it may still be starting.
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
-
-/// The window a call that names none is checked with before the app is asked which it has.
-const ANY_WINDOW: &str = "w1";
 
 /// Makes the call and prints its answer, keeps the session the calls after it go through, or reads the
 /// trace of one.
@@ -76,7 +73,7 @@ pub(crate) fn execute(args: DriveArgs) -> CliResult<()> {
 fn make(call: Call, session: Option<&Path>) -> CliResult<()> {
     let Call {
         row,
-        mut params,
+        params,
         output,
     } = call;
     let live = if goes_through_a_session(row) {
@@ -87,9 +84,10 @@ fn make(call: Call, session: Option<&Path>) -> CliResult<()> {
     } else {
         None
     };
-    admit(row, &params, live.is_some())?;
-    let answer = if row.method().served_by == ServedBy::Supervisor {
-        ask_the_run(session, row, params)?
+    let arguments = admit(row, params, live.is_some())?;
+    let (answer, run) = if row.method().served_by == ServedBy::Supervisor {
+        let params = params_for(row, &arguments, None)?;
+        (ask_the_run(session, row, params)?, None)
     } else {
         let mut driver = match live {
             Some(live) => live
@@ -97,23 +95,26 @@ fn make(call: Call, session: Option<&Path>) -> CliResult<()> {
                 .map_err(|error| refused(row, &error, error.message.clone()))?,
             None => connect(session, row)?,
         };
+        let run = Some(driver.hello().epoch.mark());
+        let mut params = params_for(row, &arguments, run)?;
         if row.name_window(&mut params, None) {
             let window = only_window(&mut driver, row)?;
             row.name_window(&mut params, Some(&window));
         }
         let (answer, image) = driver
             .call_with_payload(row.name, params)
-            .map_err(|error| refused(row, &error.to_wire(), error.to_string()))?;
+            .map_err(|error| refused_in(row, error, &driver))?;
         if let Some(file) = &output {
             write_image(file, &answer, image).map_err(|why| {
                 let error = ErrorObject::new(ErrorCode::Platform, why.clone());
                 refused(row, &error, why)
             })?;
         }
-        answer
+        (answer, run)
     };
-    answer::print(row, &answer, output.as_deref())?;
-    match answer::unmet(row.name, &answer) {
+    let unmet = answer::unmet(row.name, &answer);
+    answer::print(row, answer, run, output.as_deref())?;
+    match unmet {
         Some(why) => Err(CliError::Refused(why)),
         None => Ok(()),
     }
@@ -215,8 +216,8 @@ fn write_image(file: &Path, answer: &Value, rows: Option<Vec<u8>>) -> Result<(),
 /// Refuses a call before anything is connected: one that begins a session, or ends or reads one
 /// that is not there, one whose parameters are not the method's, one whose answer comes as events
 /// nobody would read, and, unless a drive session `is_held`, one that would set, make or let go a
-/// hold.
-fn admit(row: &Row, params: &Value, is_held: bool) -> CliResult<()> {
+/// hold. Answers with the arguments of one it admits.
+fn admit(row: &Row, params: Value, is_held: bool) -> CliResult<Arguments> {
     let refuse = |why: String, capability: Option<&str>| {
         let mut error = ErrorObject::new(ErrorCode::NotSupported, why.clone());
         error.capability = capability.map(str::to_owned);
@@ -249,16 +250,14 @@ fn admit(row: &Row, params: &Value, is_held: bool) -> CliResult<()> {
         }
         _ => {}
     }
-    let mut named = params.clone();
-    row.name_window(&mut named, Some(ANY_WINDOW));
-    let change = row
-        .change(&named)
+    let arguments = row
+        .read(params)
         .map_err(|why| CliError::Usage(format!("`{}` cannot take this: {why}", row.name)))?;
     if let Some(why) = drive_session::unread(row.method()) {
         return no_command(why);
     }
-    if is_held || change == Change::Passes {
-        return Ok(());
+    if is_held || arguments.change() == Change::Passes {
+        return Ok(arguments);
     }
     let hold = row
         .method()
@@ -328,18 +327,35 @@ fn only_window(driver: &mut Driver, row: &Row) -> CliResult<String> {
             Err(CliError::Refused(none.to_owned()))
         }
         many => {
-            let named: Vec<String> = many.iter().map(ToString::to_string).collect();
+            let run = driver.hello().epoch.mark();
+            let named = many.iter().map(|window| Qualified::new(window, run));
+            let named: Vec<String> = named.map(|window| window.to_string()).collect();
+            let element = Qualified::new(format!("{}/e12", many[0]), run);
             let which = format!(
                 "the app has {} windows ({}): name one with --window, or in the element \
-                 (`{}/e12`)",
+                 (`{element}`)",
                 many.len(),
                 named.join(", "),
-                named[0]
             );
             report(row, &ErrorObject::new(ErrorCode::InvalidArgument, &which));
             Err(CliError::Usage(which))
         }
     }
+}
+
+/// The parameters of a call of `row` to send to `run`, or the refusal of one meant for another.
+fn params_for(row: &Row, arguments: &Arguments, run: Option<RunMark>) -> CliResult<Value> {
+    arguments
+        .for_run(run)
+        .map_err(|error| refused(row, &error, error.message.clone()))
+}
+
+/// The error for a call the app of `driver` refused, the handles it names written as its run's.
+fn refused_in(row: &Row, error: Error, driver: &Driver) -> CliError {
+    let mut wire = error.to_wire();
+    qualify_refusal(&mut wire, driver.hello().epoch.mark());
+    let shown = Error::from_wire(wire.clone()).to_string();
+    refused(row, &wire, shown)
 }
 
 /// The error for a call the app refused: its object goes out as a `drive.error` event with
@@ -414,7 +430,8 @@ mod tests {
             .collect();
         assert_eq!(held.each_ref().map(|(name, _)| *name).as_slice(), holding);
         for (method, params) in held {
-            let refused = admit(row(method), &params, false).expect_err("it would change a hold");
+            let refused =
+                admit(row(method), params.clone(), false).expect_err("it would change a hold");
             assert_eq!(refused.exit_code(), 2, "{method}: {refused}");
             // What comes as events reaches nobody, whoever keeps the connection.
             let is_unread = matches!(
@@ -427,17 +444,17 @@ mod tests {
                 "hold"
             };
             assert!(refused.to_string().contains(says), "{method}: {refused}");
-            let in_a_session = admit(row(method), &params, true);
+            let in_a_session = admit(row(method), params, true);
             assert_eq!(in_a_session.is_err(), is_unread, "{method}");
         }
         let sent = [
             ("clock.set", json!({ "request": { "step_ms": 16 } })),
-            ("element.tap", json!({ "target": { "element": "e5" } })),
+            ("element.tap", json!({ "target": { "element": "e5@7f2m" } })),
             ("window.list", json!({})),
             ("app.reload", json!({})),
         ];
         for (method, params) in sent {
-            admit(row(method), &params, false).unwrap_or_else(|error| panic!("{method}: {error}"));
+            admit(row(method), params, false).unwrap_or_else(|error| panic!("{method}: {error}"));
         }
     }
 
@@ -451,7 +468,7 @@ mod tests {
             ("session.holds", json!({}), "holds nothing"),
         ] {
             let refused =
-                admit(row(method), &params, false).expect_err("a session is not a command's");
+                admit(row(method), params, false).expect_err("a session is not a command's");
             assert_eq!(refused.exit_code(), 2);
             assert!(refused.to_string().contains(says), "{method}: {refused}");
         }
@@ -459,7 +476,7 @@ mod tests {
 
     #[test]
     fn parameters_that_are_not_the_methods_are_refused_unsent() {
-        let refused = admit(row("wait.frames"), &json!({ "frames": "two" }), false)
+        let refused = admit(row("wait.frames"), json!({ "frames": "two" }), false)
             .expect_err("`frames` is a number");
         assert_eq!(refused.exit_code(), 2);
         assert!(refused.to_string().contains("wait.frames"), "{refused}");

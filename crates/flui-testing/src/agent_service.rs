@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use flui_foundation::AtomicIdMint;
 use flui_protocol::framing::Frame;
-use flui_protocol::session::{AppDescription, Epoch, RunTag};
+use flui_protocol::session::{AppDescription, Epoch};
 use flui_runtime::agent::{Limits, Service, ServiceConfig, Session, Status};
 use flui_view::dev_agent::{AgentWindow, DevAgentHook};
 use web_time::Instant;
@@ -54,7 +54,6 @@ impl HeadlessAgentService {
             service: Service::new(ServiceConfig {
                 token: token.into(),
                 epoch,
-                run_tag: RunTag::FIRST,
                 app,
                 limits: Limits {
                     reply_timeout,

@@ -13,6 +13,8 @@
   [ADR-0097](ADR-0097-no-process-global-state-gate.md) (no process-global state);
   [ADR-0486](ADR-0486-a-tool-answers-a-model-in-lines-of-elements-and-an-image-in-window-points-within-a-budget.md)
   (how an answer reads as lines)
+- **Revised:** 2026-12-23 (§2: an entry of the trail is a handle, `t47`,
+  [ADR-0502](ADR-0502-a-handle-a-front-end-shows-carries-a-mark-of-its-run.md))
 
 ## Context and problem statement
 
@@ -100,9 +102,9 @@ thread. A handler that never returns times its act out, and `app.trail` still na
 fails has no trail in its error for the same reason: `app.trail` has it.
 
 Entries that are alike in one answer are one entry with `times`, at the place of the last, so a drag
-of 60 moves is four entries and not 180, and the last `seq` is still the next `since`. An act carries
+of 60 moves is four entries and not 180, and the last `id` is still the next `since`. An act carries
 at most 32 of them and says how many it left out. A text that the budget of a model cut (ADR-0486) may
-have lost an entry that ran before one it wrote, so it gives the number the part began after, and how
+have lost an entry that ran before one it wrote, so it names the entry the part began after, and how
 many entries to ask for.
 
 An act with no handler and no key taken is called unhandled (`Trail::is_unhandled`) only when that is
@@ -113,7 +115,7 @@ recognizer used without a widget, a timer, a future): one shows by the write it 
 The text of an answer (ADR-0486) therefore says that no handler of the application *was seen to run*:
 
 ```text
-ran, up to entry 47, 6 of the framework's own left out:
+ran, up to entry t47@7f2m, 6 of the framework's own left out:
 - handler notes::Home::build at src/lib.rs:46:26
 - write at src/lib.rs:47:19, 1 reader
 - mark count = 4 at src/lib.rs:48:9

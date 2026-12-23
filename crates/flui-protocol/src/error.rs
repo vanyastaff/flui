@@ -119,6 +119,8 @@ vocabulary! {
         Element => "element",
         /// A window, `w3`.
         Window => "window",
+        /// An entry of the application's trail, `t47`.
+        TrailEntry => "trail_entry",
         /// The app's process.
         Process => "process",
         /// An event subscription.

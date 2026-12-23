@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use flui_protocol::native_recording::{MAX_LINE_BYTES, MAX_RECORDING_BYTES, MAX_ROWS};
-use flui_protocol::{record::RecordLayer, record::RecordParams, tree::WindowId};
+use flui_protocol::{record::RecordLayer, record::RecordParams};
 
+use crate::agent::named_window::NamedWindow;
 use crate::agent::observe_app_events;
 use crate::agent::record::{Ending, RecordFailure, Recorded, Recording};
 use crate::error::{CliError, CliResult};
@@ -25,7 +26,7 @@ use flui_driver::trace::native::{FullBound, NativeFiles, WrittenStream};
 pub(crate) struct RecordArgs {
     /// Where the recording goes; `-` is stdout.
     pub(crate) output: PathBuf,
-    /// The window whose runtime is recorded, as the protocol spells it (`w3`).
+    /// The window whose runtime is recorded, as a handle a front end shows (`w3@7f2m`).
     pub(crate) window: Option<String>,
     /// Keep the text the rows carry.
     pub(crate) keep_text: bool,
@@ -40,19 +41,8 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
     let window = args
         .window
         .as_deref()
-        .map(|window| {
-            window.parse::<WindowId>().map_err(|_| {
-                CliError::Usage(format!(
-                    "`{window}` is not a window handle; `flui drive window list` names them (`w3`)"
-                ))
-            })
-        })
+        .map(str::parse::<NamedWindow>)
         .transpose()?;
-    let mut params = RecordParams::input(window).keep_text(args.keep_text);
-    if args.native.is_some() {
-        params.layers.push(RecordLayer::Native);
-    }
-
     let to_stdout = args.output == Path::new("-");
     // Nothing is written until the app has started the recording: one it refuses leaves an
     // earlier recording of the name as it was.
@@ -70,8 +60,14 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
         args.output.display().to_string()
     };
 
+    let is_native = args.native.is_some();
     let (recording, sink) = Recording::new(out, args.native.map(NativeFiles::new));
     let mut app = observe_app_events(args.session.as_deref(), sink)?;
+    let window = window.map(|window| window.in_app(&app)).transpose()?;
+    let mut params = RecordParams::input(window).keep_text(args.keep_text);
+    if is_native {
+        params.layers.push(RecordLayer::Native);
+    }
 
     let interrupted = crate::interrupt::listen();
     interrupted.store(false, Ordering::SeqCst);

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use flui_protocol::envelope::ServerLine;
-use flui_protocol::session::{AppDescription, Epoch, RunTag};
+use flui_protocol::session::{AppDescription, Epoch};
 use flui_protocol::version::PROTOCOL_VERSION;
 use flui_testing::agent_service::HeadlessAgentService;
 use serde_json::{Value, json};
@@ -32,10 +32,7 @@ fn epochs_of_a_service() -> [Epoch; 2] {
         let answer = conversation.transmit().expect("the hello is answered");
         let [line, _] = answer.into_runs();
         match serde_json::from_slice::<ServerLine<Value>>(&line).expect("a line") {
-            ServerLine::Hello { hello } => {
-                assert_eq!(hello.run_tag, RunTag::FIRST, "nothing counts the run");
-                hello.epoch
-            }
+            ServerLine::Hello { hello } => hello.epoch,
             other => panic!("not a hello: {other:?}"),
         }
     };

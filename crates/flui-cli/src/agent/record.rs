@@ -34,6 +34,8 @@ use flui_protocol::record::{
 use flui_protocol::tree::WindowId;
 use serde::Serialize;
 
+use super::named_window::of_its_run;
+
 /// How often a recording looks at whether it was asked to stop.
 const POLL: Duration = Duration::from_millis(100);
 
@@ -128,7 +130,7 @@ impl<W: Write + Send + 'static> Recording<W> {
     ) -> Result<Recorded, RecordFailure> {
         let started = app
             .call::<RecordingStart>(params)
-            .map_err(RecordFailure::Start)?;
+            .map_err(|error| RecordFailure::Start(of_its_run(error, app)))?;
         let ours = RecordStopParams::new(started.window, started.recording);
         let mut is_over = self.written.lock().start(&started);
         while !is_over && !stop() {
@@ -137,7 +139,10 @@ impl<W: Write + Send + 'static> Recording<W> {
         // An app that ended the recording itself let its lease go with it, so a stop would be
         // answered `gone`; one that went is asked, and the refusal says how.
         let ended = self.written.lock().is_over();
-        let stopped = (!ended).then(|| app.call::<RecordingStop>(ours));
+        let stopped = (!ended).then(|| {
+            app.call::<RecordingStop>(ours)
+                .map_err(|error| of_its_run(error, app))
+        });
         // The rows admitted before the stop, and the `end` row, were written before its answer
         // was handed over.
         let (_, lost) = app.take_events();

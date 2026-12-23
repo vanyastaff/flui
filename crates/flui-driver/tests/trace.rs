@@ -1042,7 +1042,7 @@ fn no_alternative_types_a_field_two_ways() {
             else {
                 break;
             };
-            if ["WindowId", "ElementId", "ElementRef"].contains(&name) {
+            if ["WindowId", "ElementId", "ElementRef", "TrailEntryId"].contains(&name) {
                 break;
             }
             match definitions.get(name) {
