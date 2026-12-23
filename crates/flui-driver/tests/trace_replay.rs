@@ -227,11 +227,14 @@ fn a_replay_tells_the_drivers_own_failures_apart() {
     );
 }
 
+/// How a scripted lane ends a run of input early.
+type Ending = fn(ScriptedLane) -> ScriptedLane;
+
 /// The trace names the failure that ended a run however much of it had gone out by then.
 #[test]
 fn a_trace_names_the_failure_that_ended_a_run_partly_sent() {
     let root = tempfile::tempdir().expect("a temporary directory");
-    let runs: [(&str, fn(ScriptedLane) -> ScriptedLane, &str); 3] = [
+    let runs: [(&str, Ending, &str); 3] = [
         (
             "after-the-move",
             |lane| lane.foreign_input_after(1, "a mouse move"),
