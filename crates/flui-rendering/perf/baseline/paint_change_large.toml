@@ -5,6 +5,7 @@
 [paint_change_large]
 allocated_bytes = 0
 allocations = 0
+canvases_measured = 0
 frames_produced = 8
 instructions = 250767
 layers_produced = 8

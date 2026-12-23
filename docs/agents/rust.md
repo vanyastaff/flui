@@ -40,8 +40,9 @@ and `UiRuntimeId` are generational: minted with `new_gen(slab_index, generation)
 - **Names.** A constructor that can fail is `try_new`. A context is bound as `ctx`. A description
   type's builder method has the bare name, without `with_` (ADR-0325; what keeps `with_` is in
   [extending](../extending.md#a-widgets-constructor-and-names)).
-- **Panics.** A production `expect` or `panic!` says `BUG: <invariant>` or names its `try_` twin;
-  libraries return `thiserror` types, applications use `anyhow` ([policy](../PANIC-POLICY.md)).
+- **Panics.** A production `expect` or `panic!` says `BUG: <invariant>` or names its `try_` twin, and a
+  debug check of a caller's contract says what the caller did; libraries return `thiserror` types,
+  applications use `anyhow` ([policy](../PANIC-POLICY.md)).
 - **Types over reading.** Values that are easy to confuse are newtypes, not `type` aliases. A
   generic-return call (`.into()`, `.parse()`, `collect()`) names its target type where the reader
   would have to infer it. A `SAFETY:` comment names the invariant, not the operation.

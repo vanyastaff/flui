@@ -116,7 +116,7 @@ impl ReportSection {
 /// baseline names `flui-rendering`'s perf scenarios hold them under
 /// (`crates/flui-rendering/tests/perf.rs`, `work`), so a moved one is listed
 /// under the pipeline too.
-const PIPELINE_ONLY: [&str; 2] = ["layout_mark_steps", "nodes_acquired"];
+const PIPELINE_ONLY: [&str; 3] = ["layout_mark_steps", "nodes_acquired", "canvases_measured"];
 
 /// One counter of a [`FrameReport`]: its baseline key, the section that
 /// declares it and how it is read.
@@ -479,7 +479,7 @@ mod tests {
                 );
             }
         }
-        for key in ["layout_mark_steps", "nodes_acquired"] {
+        for key in ["layout_mark_steps", "nodes_acquired", "canvases_measured"] {
             assert_eq!(
                 FrameReport::section_of(key),
                 Some(ReportSection::Pipeline),

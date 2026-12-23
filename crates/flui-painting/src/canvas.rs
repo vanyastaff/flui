@@ -460,8 +460,9 @@ impl Canvas {
     /// Returns a reference to the inner display list without consuming
     /// the canvas.
     ///
-    /// A render object out of view may be painted only to learn how far it draws: the list
-    /// then lacks the texts it drew, though [`Self::len`] and [`Self::bounds`] count them.
+    /// A render object out of view may be painted only to learn how far it draws. The list then
+    /// lacks the texts it drew, though [`Self::len`] and [`Self::bounds`] count them, and the
+    /// commands of its bounded drawings ([`Self::draw_within`]), which neither counts.
     pub fn display_list(&self) -> &DisplayList {
         self.read_back()
     }

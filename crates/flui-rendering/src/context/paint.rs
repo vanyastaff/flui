@@ -717,9 +717,10 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     /// canvas that builds no text. That canvas answers
     /// [`len`](Canvas::len) and [`bounds`](Canvas::bounds) as a drawing does,
     /// and the texts are missing from its
-    /// [`display_list`](Canvas::display_list). A painter that takes a command
-    /// it drew for granted there panics, which ends the program where a panic
-    /// does not unwind, as on the Web.
+    /// [`display_list`](Canvas::display_list), as is what was drawn in a
+    /// bounded drawing. A painter that takes a command it drew for granted
+    /// there panics, which ends the program where a panic does not unwind, as
+    /// on the Web.
     ///
     /// A painter that reads the bounds or the transform draws by where its
     /// canvas is, so it is called again for every paint of its repaint

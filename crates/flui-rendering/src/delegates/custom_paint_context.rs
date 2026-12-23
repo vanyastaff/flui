@@ -107,8 +107,8 @@ impl<'a> CustomPaintContext<'a> {
     /// The canvas, with its origin at the top left of the box.
     ///
     /// A painter out of view may be handed one that only measures, whose
-    /// [`display_list`](Canvas::display_list) lacks the texts drawn: see
-    /// [`PaintContext::canvas`] for what a painter may read back.
+    /// [`display_list`](Canvas::display_list) lacks the texts and the bounded
+    /// drawings: see [`PaintContext::canvas`] for what a painter may read back.
     pub fn canvas(&mut self) -> &mut Canvas {
         let canvas = match &mut self.surface {
             Surface::Node(recorder) => recorder.canvas(),

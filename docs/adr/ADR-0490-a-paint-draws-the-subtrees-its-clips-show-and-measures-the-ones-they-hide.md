@@ -240,7 +240,8 @@ differ:
   (`ParagraphLayout::ink`), and never runs
   `draw`, which collects the glyph list; the text a `TextPainter` lays out and each block of a
   `LongTextPainter` go through it alike. The canvas counts what it left unbuilt, so `Canvas::len`,
-  `is_empty` and `bounds` answer as a drawing canvas does. Its list alone lacks the texts. A painter that takes
+  `is_empty` and `bounds` answer as a drawing canvas does, but for a bounded drawing (below). Its list lacks the
+  texts and the commands of the bounded drawings. A painter that takes
   the list (`display_list`, `take_recording`), empties the canvas (`reset`) or puts another in its
   place could draw by an answer a paint would not give, and so could one that asks for the count or the
   bounds after a bounded drawing (below) or a text's shadow, which is known to cast nothing only once it
@@ -287,7 +288,8 @@ have run for a node that is on no screen.
   clip costs its list no command.
 - **`draw` may not start the canvas anew.** One that resets the canvas, takes its recording or puts another
   in its place leaves a canvas a measure, which does not run it, takes for the one that was lent, so the scene
-  would depend on whether the row has shown. A build with debug assertions panics there. In a release build
+  would depend on whether the row has shown. What tells is the canvas after the call: one with fewer commands or
+  with other saves than stood on it at the call. A build with debug assertions panics there. In a release build
   nothing is put back, no bound is counted and the run counts as read back: once painted, only a paint answers
   for the row.
 - **What `draw` reads bounds nothing.** Where its canvas is and what it drew are answers to a drawing that
@@ -315,9 +317,10 @@ These touch each side of the box it takes of them. It judges them under a transf
 clip and no layer open on the canvas, and lets ink past by a twentieth of a unit; a fill of the whole canvas it
 refuses under a turn too. Everything else passes, a glyph, an image, a blur, a path and any shape that is turned
 among it, so a bound that holds is not refused and one that is too small may pass. The words name the painter's
-fault without the `BUG: ` that marks one of FLUI's (`docs/PANIC-POLICY.md`). A release build does not look: ink past the bound is missing where a clip hides the bound, and a frame
-that draws a part of the window again may clear it or leave it, since what the engine draws again is found by
-the bound too (`flui-layer/src/scene/cull.rs`).
+fault without the `BUG: ` that marks one of FLUI's (`docs/PANIC-POLICY.md`). A release build does not look: ink
+past the bound is missing where a clip hides the bound, and a frame that draws a part of the window again may
+clear it or leave it, since what the engine draws again is found by the bound too
+(`flui-layer/src/scene/cull.rs`).
 
 A clip that is open at the call cuts the bound as it cuts a drawing. These state a bound: the coloured box, and
 the containers, the decorated boxes (plain, animated and sliver) and the table rows whose decoration stays in its rect
@@ -599,7 +602,7 @@ Tests of `flui-rendering` (`tests/paint_reach.rs` where no other file is named, 
   over runs of several drawings; random edits (`a_retained_scene_is_a_fresh_one_after_random_edits`) bound most of
   their strips, in a quarter of the runs by any bound; in `flui-objects`, every row of the configuration table is
   painted in a build that checks its bounds, and `a_type_that_bounds_all_it_draws_is_lent_no_canvas_out_of_view`
-  names the types that draw to be measured;
+  names those whose rows draw to be measured, as the table configures them;
 - §4's poisoned nodes: `a_poisoned_row_is_painted_not_measured`,
   `a_panic_after_a_run_that_was_read_back_is_reported` (`tests/measured_children.rs`) and
   `a_mended_strip_under_a_row_that_panics_is_painted_once_the_row_is` (`tests/bounded_drawings.rs`);

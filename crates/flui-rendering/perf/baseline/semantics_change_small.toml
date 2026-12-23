@@ -5,6 +5,7 @@
 [semantics_change_small]
 allocated_bytes = 1368
 allocations = 24
+canvases_measured = 0
 frames_produced = 0
 instructions = 211363
 layers_produced = 0

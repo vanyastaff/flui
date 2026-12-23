@@ -374,7 +374,8 @@ fn a_row_measured_out_of_view_shows_where_a_painted_one_does() {
 }
 
 /// The types that draw on a canvas to learn how far they reach out of view, each with why it
-/// states no bound. The others bound all they draw, or draw nothing of their own.
+/// states no bound. The others, as their rows configure them, bound all they draw or draw nothing
+/// of their own: a `RenderImage` row holds no image, a `RenderTable` one no border.
 const DRAWN_TO_BE_MEASURED: &[(&str, &str)] = &[
     ("RenderErrorBox", "it stands in for a view that failed"),
     ("RenderCustomPaint", "the painter of its row states none"),

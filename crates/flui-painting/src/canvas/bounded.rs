@@ -42,9 +42,10 @@ impl<'canvas> Bounded<'canvas> {
         }
     }
 
-    /// Whether the canvas is still the one the drawing began in. A painter that started it anew,
-    /// or put another in its place, left one with nothing on it to put back: it is what the
-    /// painter made of it.
+    /// Whether what stood on the canvas when the drawing began is still on it. A painter that
+    /// started it anew, or put another in its place, left one with nothing to put back: it is what
+    /// the painter made of it. One put in the place of a canvas with nothing on it, by a drawing
+    /// begun in that one too, passes for it: the bound counts there as it would here.
     fn stands(&self) -> bool {
         self.canvas.bounded_from == Some(self.saves) && self.canvas.display_list.len() >= self.first
     }
@@ -106,10 +107,11 @@ impl Canvas {
     ///
     /// # Panics
     ///
-    /// In a build with debug assertions, where `draw` started the canvas anew or put another in its
-    /// place, and where it surely drew outside `bounds` under no clip on this canvas: a rect, a
-    /// rounded one, an ellipse or a line in a plain colour and under no turn, or a fill of the
-    /// whole canvas. A drawing that passes may still leave its bound.
+    /// In a build with debug assertions, where the canvas has lost a command or a save that stood on
+    /// it when `draw` began, since `draw` started it anew or put another in its place, and where
+    /// `draw` surely drew outside `bounds` under no clip on this canvas: a rect, a rounded one, an
+    /// ellipse or a line in a plain colour and under no turn, or a fill of the whole canvas. A
+    /// drawing that passes may still break either rule.
     ///
     /// ```
     /// use flui_foundation::geometry::{Point, Rect};
