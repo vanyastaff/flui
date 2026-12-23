@@ -1,18 +1,18 @@
 //! Building an artifact in a scratch directory beside its output and
 //! publishing it there by rename, so a build that fails, is cancelled or is
 //! killed leaves the earlier output whole and never a half-made one at the
-//! output path. The iOS packagers and the macOS bundle build through a
-//! [`Publication`]: the tools they run ([`ToolRunner`]) write into its
-//! scratch, a [`CancelToken`] stops the running tool, and
-//! [`Publication::publish`] moves the staged artifact over the output,
-//! keeping the earlier one in the scratch until the move is done.
+//! output path. The iOS packagers, the macOS bundle and the Linux packages
+//! build through a [`Publication`]: the tools they run ([`ToolRunner`])
+//! write into its scratch, a [`CancelToken`] stops the running tool, and
+//! [`Publication::publish`] moves the staged artifact over the output. One
+//! rename replaces a file; a directory takes two, the earlier output kept in
+//! the scratch between them.
 //!
-//! A build killed between the two renames of a publication leaves no output
-//! and the earlier one in its scratch. Each scratch has a lock file beside
-//! it that its build holds while it lives, so the next build of the same
-//! output tells an ended build's scratch from a running one's: it puts the
-//! earlier output back when none is at the output path, and removes the
-//! ended scratch.
+//! A build killed between those two leaves no output and the earlier one in
+//! its scratch. Each scratch has a lock file beside it that its build holds
+//! while it lives, so the next build of the same output tells an ended
+//! build's scratch from a running one's: it puts the earlier output back when
+//! none is at the output path, and removes the ended scratch.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -108,8 +108,6 @@ pub(crate) type RunTool<'a> = dyn FnMut(&str, &[OsString]) -> BuildResult<Vec<u8
 
 /// Runs a tool in a [`Publication`]'s keeping, as [`Publication::run`]
 /// does: a test answers in its place.
-// Only the macOS bundle publication takes a tool this way.
-#[cfg(any(target_os = "macos", test))]
 pub(crate) type StagedTool<'a> =
     dyn FnMut(&mut Publication, &str, &[OsString]) -> BuildResult<Vec<u8>> + 'a;
 
@@ -246,6 +244,16 @@ fn command_line(program: &str, args: &[OsString]) -> String {
         .join(" ")
 }
 
+/// What a publication puts at its output path, and so what it may replace
+/// there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutputKind {
+    /// A bundle or a framework.
+    Directory,
+    /// A package.
+    File,
+}
+
 /// The publication of one output: a scratch directory beside it, the lock
 /// that marks the scratch as this live build's, the tool running in it, and
 /// the cancellation the build shares with its waiter. Dropped before it is
@@ -259,13 +267,14 @@ pub(crate) struct Publication {
     runner: ToolRunner,
     cancel: Option<CancelToken>,
     destination: PathBuf,
+    kind: OutputKind,
     /// What the publication told the person, for the tests.
     #[cfg(test)]
     told: Vec<String>,
 }
 
 impl Publication {
-    /// Begin publishing `file_name` in `parent`, the output's directory:
+    /// Begin publishing the directory `file_name` in `parent`:
     /// refuse an output that is a link or a file, put back the earlier
     /// output a killed build left in its scratch when none is at the output
     /// path, remove the scratch directories ended builds of this output
@@ -282,8 +291,32 @@ impl Publication {
         file_name: &str,
         cancel: Option<CancelToken>,
     ) -> BuildResult<Self> {
+        Self::begin_output(parent, file_name, OutputKind::Directory, cancel)
+    }
+
+    /// Begin publishing the file `file_name` in `parent`, as
+    /// [`Self::begin`] does a directory: it replaces a file or nothing.
+    ///
+    /// # Errors
+    ///
+    /// The output is a link or a directory, or the scratch or its lock cannot
+    /// be made.
+    pub(crate) fn begin_file(
+        parent: &Path,
+        file_name: &str,
+        cancel: Option<CancelToken>,
+    ) -> BuildResult<Self> {
+        Self::begin_output(parent, file_name, OutputKind::File, cancel)
+    }
+
+    fn begin_output(
+        parent: &Path,
+        file_name: &str,
+        kind: OutputKind,
+        cancel: Option<CancelToken>,
+    ) -> BuildResult<Self> {
         let destination = parent.join(file_name);
-        check_destination(&destination)?;
+        check_destination(&destination, kind)?;
         let since_epoch = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
@@ -318,6 +351,7 @@ impl Publication {
             runner,
             cancel,
             destination,
+            kind,
             #[cfg(test)]
             told,
         })
@@ -343,9 +377,8 @@ impl Publication {
     }
 
     /// Give each tool run from now on up to `deadline`: one that waits for a
-    /// service outlasts [`TOOL_DEADLINE`].
-    // Only the macOS bundle publication waits for one.
-    #[cfg(any(target_os = "macos", test))]
+    /// service, or compresses the whole application, outlasts
+    /// [`TOOL_DEADLINE`].
     pub(crate) fn allow(&mut self, deadline: Duration) {
         self.runner.deadline = deadline;
     }
@@ -370,12 +403,12 @@ impl Publication {
     ///
     /// # Errors
     ///
-    /// The build was cancelled, the output became a link or a file, or a
-    /// rename fails (the earlier output is put back, or kept in the scratch
+    /// The build was cancelled, the output became what [`Self::begin`] or
+    /// [`Self::begin_file`] refuses, or a rename fails (the earlier output is put back, or kept in the scratch
     /// when that fails too, where the next build of this output finds it).
     pub(crate) fn publish(mut self, staged: &Path) -> BuildResult<()> {
         self.check_cancel()?;
-        check_destination(&self.destination)?;
+        check_destination(&self.destination, self.kind)?;
         if self
             .cancel
             .as_ref()
@@ -389,16 +422,17 @@ impl Publication {
         Ok(())
     }
 
-    /// Move the output aside into the scratch and `staged` into its place
-    /// with `rename`, putting the earlier output back when the second move
-    /// fails.
+    /// Move `staged` to the output with `rename`: over an earlier file in one
+    /// step, while an earlier directory, which no rename replaces, is moved
+    /// aside into the scratch first and put back when the second move fails.
     fn swap(
         &mut self,
         staged: &Path,
         mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
     ) -> BuildResult<()> {
         let backup = self.path().join(PREVIOUS_OUTPUT);
-        let existed = fs::symlink_metadata(&self.destination).is_ok();
+        let existed =
+            self.kind == OutputKind::Directory && fs::symlink_metadata(&self.destination).is_ok();
         if existed {
             rename(&self.destination, &backup)?;
         }
@@ -582,23 +616,29 @@ fn recover_ended_builds(
     }
 }
 
-/// Refuse an output path that is a symbolic link or a file: what is
-/// published there replaces a directory or nothing.
+/// Refuse an output path that holds something else than a `kind` or nothing:
+/// a symbolic link, or the other kind.
 ///
 /// # Errors
 ///
-/// The output is a link or not a directory, or cannot be inspected.
-fn check_destination(path: &Path) -> BuildResult<()> {
+/// The output is such, or cannot be inspected.
+fn check_destination(path: &Path, kind: OutputKind) -> BuildResult<()> {
+    let refuse = |what: &str| {
+        Err(invalid(format!(
+            "the existing output {} is not a {what}",
+            path.display()
+        )))
+    };
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => Err(invalid(format!(
             "the output {} must not be a symbolic link",
             path.display()
         ))),
-        Ok(meta) if !meta.is_dir() => Err(invalid(format!(
-            "the existing output {} is not a directory",
-            path.display()
-        ))),
-        Ok(_) => Ok(()),
+        Ok(meta) => match kind {
+            OutputKind::Directory if !meta.is_dir() => refuse("directory"),
+            OutputKind::File if !meta.is_file() => refuse("file"),
+            OutputKind::Directory | OutputKind::File => Ok(()),
+        },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
     }

@@ -66,9 +66,11 @@
 //! # page = "platforms/web/index.html"   # the project's own page template
 //! ```
 //!
-//! Unknown keys are ignored on load, so a file from an older version still
-//! parses. There is deliberately no global (per-user) configuration file:
-//! the CLI keeps no state about the user and has no telemetry to configure.
+//! An unknown table is ignored on load, and so is an unknown key of `[app]`,
+//! `[build]`, `[signing]` and `[web]`; every other table refuses a key it does
+//! not know, so a misspelt one is told. There is deliberately no global
+//! (per-user) configuration file: the CLI keeps no state about the user and has
+//! no telemetry to configure.
 
 use crate::app_id::AppId;
 use crate::build::android_signing::AndroidReleaseKey;
@@ -158,7 +160,7 @@ impl SigningConfig {
 pub(crate) struct LinuxConfig {
     /// The menu sections the application is listed under.
     #[serde(default)]
-    pub(crate) categories: crate::build::linux_desktop::Categories,
+    pub(crate) categories: crate::build::linux_categories::Categories,
     /// What the application asks of the Flatpak sandbox beside its window
     /// (`--share=network`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

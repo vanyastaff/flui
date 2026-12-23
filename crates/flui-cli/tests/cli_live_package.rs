@@ -431,15 +431,29 @@ impl Window {
     }
 }
 
+/// A running application, killed when a scenario ends before it does.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // Answers with an error for a process already reaped.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Starts `package`, presses Increment by the keyboard and closes the window:
-/// the application draws, answers the press with another picture and ends as
-/// one a user closed does.
+/// the application draws, answers each of two presses with another picture, so
+/// a button left shown as pressed is no count, and ends as one a user closed
+/// does.
 fn press_increment_and_close(package: &mut Command, class: &str) {
-    let mut application = package
-        .env_remove("WAYLAND_DISPLAY")
-        .spawn()
-        .unwrap_or_else(|error| panic!("{package:?}: {error}"));
-    let window = Window::of(class, &mut application);
+    let mut application = Running(
+        package
+            .env_remove("WAYLAND_DISPLAY")
+            .spawn()
+            .unwrap_or_else(|error| panic!("{package:?}: {error}")),
+    );
+    let window = Window::of(class, &mut application.0);
     let key = |key: &str| {
         stdout_of(Command::new("xdotool").args(["key", key]));
     };
@@ -450,12 +464,14 @@ fn press_increment_and_close(package: &mut Command, class: &str) {
     key("Tab");
     let focused = window.settled("a focused button", |shot| shot != drawn);
     key("space");
-    window.settled("another count", |shot| shot != focused);
+    let one = window.settled("a count of one", |shot| shot != focused);
+    key("space");
+    window.settled("a count of two", |shot| shot != one && shot != focused);
     // The window manager's own chord, which asks the application to close.
     key("alt+F4");
     let deadline = Instant::now() + SETTLE;
     let ended = loop {
-        if let Some(status) = application.try_wait().expect("the application's state") {
+        if let Some(status) = application.0.try_wait().expect("the application's state") {
             break status;
         }
         assert!(Instant::now() < deadline, "it outlived its window");
@@ -464,10 +480,42 @@ fn press_increment_and_close(package: &mut Command, class: &str) {
     assert!(ended.success(), "{package:?} ended with {ended}");
 }
 
+/// An application installed for this user with `flatpak`, removed when the
+/// scenario ends, as it does on a failure too.
+struct Installed<'a>(&'a str);
+
+impl<'a> Installed<'a> {
+    fn from(bundle: &Path, id: &'a str) -> Self {
+        let installed = Self(id);
+        stdout_of(
+            Command::new("flatpak")
+                .args(["--user", "install", "--assumeyes", "--noninteractive"])
+                .arg(bundle),
+        );
+        installed
+    }
+
+    /// What `flatpak info` answers to `question`.
+    fn info(&self, question: &str) -> String {
+        stdout_of(Command::new("flatpak").args(["--user", "info", question, self.0]))
+    }
+}
+
+impl Drop for Installed<'_> {
+    fn drop(&mut self) {
+        let removed = Command::new("flatpak")
+            .args(["--user", "uninstall", "--assumeyes", self.0])
+            .output();
+        if !matches!(&removed, Ok(output) if output.status.success()) {
+            eprintln!("{} is still installed: {removed:?}", self.0);
+        }
+    }
+}
+
 /// The two packages a Linux application ships as outside a distribution run
 /// as their users have them: the AppImage started as a file, the Flatpak
 /// bundle installed with the runtime it names and started in its sandbox.
-/// Each draws, answers a press and closes.
+/// Each draws, answers two presses and closes.
 #[test]
 fn a_linux_release_runs_as_an_appimage_and_as_a_flatpak() {
     if std::env::var_os("FLUI_CLI_LIVE_LINUX").is_none() {
@@ -481,6 +529,17 @@ fn a_linux_release_runs_as_an_appimage_and_as_a_flatpak() {
     let workdir = TempDir::new().expect("scaffold workdir");
     let project = counter_project(workdir.path(), PROJECT);
     name_an_icon(&project);
+    // What the project adds of its own reaches the package: a file it ships and
+    // a permission of the sandbox.
+    std::fs::create_dir_all(project.join("assets")).expect("the assets");
+    std::fs::write(project.join("assets").join("note.txt"), "a note").expect("an asset");
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(project.join("flui.toml"))
+        .and_then(|mut manifest| {
+            manifest.write_all(b"\n[linux]\nflatpak_permissions = [\"--share=network\"]\n")
+        })
+        .expect("ask for the network");
     let packages = built(
         flui().current_dir(&project).args([
             "--json",
@@ -502,11 +561,21 @@ fn a_linux_release_runs_as_an_appimage_and_as_a_flatpak() {
 
     press_increment_and_close(&mut Command::new(appimage), id);
 
-    stdout_of(
-        Command::new("flatpak")
-            .args(["--user", "install", "--assumeyes", "--noninteractive"])
-            .arg(bundle),
+    let installed = Installed::from(bundle, id);
+    let location = PathBuf::from(installed.info("--show-location").trim());
+    assert_eq!(
+        std::fs::read_to_string(location.join("files/bin/flui_assets/assets/note.txt"))
+            .expect("the asset beside the executable"),
+        "a note"
+    );
+    let permissions = installed.info("--show-permissions");
+    let shared = permissions
+        .lines()
+        .find_map(|line| line.strip_prefix("shared="))
+        .unwrap_or_else(|| panic!("no share in:\n{permissions}"));
+    assert!(
+        shared.split(';').any(|share| share == "network"),
+        "{permissions}"
     );
     press_increment_and_close(Command::new("flatpak").args(["--user", "run", id]), id);
-    stdout_of(Command::new("flatpak").args(["--user", "uninstall", "--assumeyes", id]));
 }

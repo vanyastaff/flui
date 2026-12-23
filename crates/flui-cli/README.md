@@ -398,7 +398,7 @@ flui build ios --dry-run                    # how the bundle is signed; compiles
 flui build android --release                # APK signed with [signing.android], no Gradle needed
 flui build android --release --aab          # and the app bundle for Google Play
 flui build windows --release --msix         # MSIX package, identity from flui.toml
-flui build linux --release --appimage       # one executable file for any distribution
+flui build linux --release --appimage       # one executable file, started without an installation
 flui build linux --release --flatpak        # a sandboxed package `flatpak install` takes
 flui build web --release
 flui build desktop --example counter   # inside the FLUI checkout
@@ -649,16 +649,24 @@ for review stays on the App Store Connect site.
 `flui build linux --appimage` writes `<name>-<arch>.AppImage`, a file a user makes executable and
 starts, and `--flatpak` writes `<id>.flatpak`, which `flatpak install` takes. Both hold the
 executable, its assets, the desktop entry and the icon, so `flui.toml` names `[app] id` and
-`[app] icon`; Flatpak also asks for an id of three labels or more. What is missing is said before
-the compile.
+`[app] icon`; Flatpak also asks for an id of three labels or more. What is missing, and a permission
+`flatpak` does not know, is said before the compile. A format that fails leaves the packages of an
+earlier build as they are.
 
 - An AppImage is made by [`appimagetool`](https://github.com/AppImage/appimagetool), which downloads
   the newest runtime an AppImage starts with; `FLUI_APPIMAGE_RUNTIME` names a file to use instead,
-  so that a CI build stays the same. The file carries no libraries: it runs where glibc is as new as
-  the build machine's, so build on the oldest distribution the application supports.
+  so that a CI build stays the same. The file carries no libraries. It takes those of the window system,
+  `libxkbcommon` and the graphics driver from the system that starts it, whose glibc has to be as new
+  as the build machine's, so build on the oldest distribution the application supports.
 - A Flatpak is made by `flatpak` itself, without a manifest or `flatpak-builder`, and runs on
-  `org.freedesktop.Platform` 26.08, which `flatpak install` fetches from Flathub. The sandbox gives
-  the application its window, on Wayland or X11, and the GPU. Everything else is asked for by name:
+  `org.freedesktop.Platform` 26.08, which `flatpak install` fetches from Flathub. It holds the
+  executable this machine compiled, so a build machine with a glibc newer than that runtime's makes a
+  Flatpak that installs and does not start. The sandbox gives the application its window, on Wayland
+  or X11, and the GPU. Everything else is asked for by name.
+
+`[linux] categories` takes the
+[registered categories](https://specifications.freedesktop.org/menu/latest/), a main one among them,
+and your own as `X-Name`:
 
 ```toml
 [linux]
@@ -889,7 +897,8 @@ navigating to a path that is no file (a deep link into the app's routes) with
 the page; a missing asset, a request that is not a navigation and any path
 outside the build directory get a 404.
 
-Unknown keys are ignored. There is no global configuration file
+An unknown table is ignored, and so is an unknown key of `[app]`, `[build]`, `[signing]` and `[web]`; the other
+tables refuse a key they do not know, so a misspelt one is told. There is no global configuration file
 and no telemetry setting, because the CLI stores nothing about you and sends
 nothing anywhere.
 

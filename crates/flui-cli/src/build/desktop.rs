@@ -159,8 +159,8 @@ impl DesktopBuilder {
             output_binary.display()
         ));
 
-        // A Linux desktop learns what the application opens from its desktop
-        // entry and MIME package, staged beside the executable.
+        // A Linux desktop learns the application's icon, its menu sections and
+        // what it opens from the files staged beside the executable.
         if let (Some(triple), Some(bundle)) = (Self::linux_target(ctx)?, &ctx.bundle) {
             let declarations = Self::declarations(ctx, artifacts, &triple)?;
             let executable_name = file_name.to_string_lossy();

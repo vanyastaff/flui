@@ -9,3 +9,11 @@
 - **`flui-cli`**: the desktop entry a Linux build writes names the icon of `[app] icon`, which the
   build puts beside it at 128, 256 and 512 pixels, and a menu section (`Utility` unless
   `[linux] categories` says otherwise).
+- **`flui-cli`**: a Linux build refuses an `[app] icon` that is not an opaque PNG of 1024x1024 pixels,
+  as an iOS build does. It did not read the icon before.
+
+### Fixed
+
+- **`flui-cli`**: a failed command exits with the code its table gives when its message adds a
+  context: `flui build` with 4 for a failed compile, and with 3 for a missing tool, Rust target or
+  Android platform. A failed compile exited with 1.

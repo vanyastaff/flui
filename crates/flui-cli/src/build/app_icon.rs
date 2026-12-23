@@ -70,7 +70,8 @@ impl AppIcon {
         }
         if png::has_transparency(&bytes) {
             return Err(refuse(
-                "it has an alpha channel, which the App Store refuses in an icon: save it opaque"
+                "it has an alpha channel: one icon serves every platform, and the App Store refuses \
+                 one with transparency, so save it opaque"
                     .to_owned(),
             ));
         }

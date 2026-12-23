@@ -6,11 +6,12 @@
 //! executable and its assets in `bin`, and in `share` what the desktop knows
 //! the application by (`linux_desktop`). [`Plan::try_new`] makes every refusal
 //! the project or the host decides before cargo runs; [`Plan::package`] lays
-//! the tree out in a scratch directory beside the output, runs the format's
-//! own tool there and moves the finished file over an earlier one.
+//! the tree out in the scratch of a [`Publication`], runs the format's own tool
+//! there and moves each finished file over an earlier one once all are made.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -18,8 +19,13 @@ use crate::build::assets::PackagedAsset;
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::linux_desktop;
 use crate::build::platform::AppBundle;
-use crate::build::staging::{RunTool, ToolRunner};
+use crate::build::staging::{Publication, RunTool, StagedTool, ToolRunner};
 use crate::declarations::Declarations;
+
+/// How long one tool may take over a package. `flatpak build-bundle`
+/// compresses with one thread, a few megabytes a second, so an application of a
+/// few hundred megabytes outlasts the deadline of a tool that signs or lists.
+const PACKING_DEADLINE: Duration = Duration::from_hours(1);
 
 /// The Flatpak runtime an application runs on, FLUI's libraries among it
 /// (`libwayland`, `libxkbcommon`, the Vulkan loader), and the branch of it
@@ -89,24 +95,39 @@ impl Format {
 pub(crate) struct FlatpakPermission(String);
 
 impl FlatpakPermission {
-    /// The options of `flatpak build-finish` that widen or narrow the sandbox.
-    /// The others change what FLUI states: the command, the runtime.
-    const OPTIONS: [&str; 16] = [
+    /// The options of `flatpak build-finish` that say what the sandbox opens,
+    /// closes or sets. Its others state what FLUI does: the command, the
+    /// runtime. Which values an option takes is `flatpak`'s to say
+    /// ([`ask_flatpak`]).
+    const OPTIONS: [&str; 29] = [
         "share",
         "unshare",
+        "share-if",
         "socket",
         "nosocket",
+        "socket-if",
         "device",
         "nodevice",
+        "device-if",
         "allow",
         "disallow",
+        "allow-if",
         "filesystem",
         "nofilesystem",
-        "talk-name",
-        "own-name",
-        "system-talk-name",
-        "system-own-name",
         "env",
+        "unset-env",
+        "own-name",
+        "talk-name",
+        "no-talk-name",
+        "system-own-name",
+        "system-talk-name",
+        "system-no-talk-name",
+        "a11y-own-name",
+        "add-policy",
+        "remove-policy",
+        "usb",
+        "nousb",
+        "usb-list",
         "persist",
     ];
 }
@@ -127,7 +148,8 @@ impl TryFrom<String> for FlatpakPermission {
             Ok(Self(permission))
         } else {
             Err(format!(
-                "`{}` is not a permission `flatpak build-finish` takes, as `--share=network` is",
+                "`{}` is no option of `flatpak build-finish` that changes the sandbox, as \
+                 `--share=network` is",
                 permission.escape_debug()
             ))
         }
@@ -156,6 +178,13 @@ pub(crate) enum Error {
          [app] icon"
     )]
     NoIcon,
+    #[error(
+        "{APPIMAGE_RUNTIME_ENV} names the file an AppImage starts with, and {} is none",
+        path.display()
+    )]
+    NoRuntimeFile { path: PathBuf },
+    #[error("`flatpak` does not take what [linux] flatpak_permissions asks for: {said}")]
+    Permissions { said: String },
 }
 
 /// What a package is made of, and the formats asked for.
@@ -184,9 +213,23 @@ pub(crate) struct Request<'a> {
     /// The target triple, whose architecture both formats name as it does.
     pub(crate) triple: &'a str,
     pub(crate) permissions: Vec<FlatpakPermission>,
-    pub(crate) appimage_runtime: Option<PathBuf>,
+    /// What [`APPIMAGE_RUNTIME_ENV`] holds: an empty value names no file.
+    pub(crate) appimage_runtime: Option<OsString>,
     /// Finds a tool on the host.
     pub(crate) find: &'a dyn Fn(&str) -> bool,
+    /// Runs a tool on the host ([`run_tool`]).
+    pub(crate) tool: &'a mut RunTool<'a>,
+}
+
+/// Run `program` with `args` before anything is packaged, its output in a
+/// scratch directory of its own.
+///
+/// # Errors
+///
+/// As [`ToolRunner::run`], and when the scratch cannot be made.
+pub(crate) fn run_tool(program: &str, args: &[OsString]) -> BuildResult<Vec<u8>> {
+    let scratch = tempfile::tempdir()?;
+    ToolRunner::new(scratch.path(), None).run(program, args)
 }
 
 impl Plan {
@@ -195,8 +238,9 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// The application declares no id or no icon, Flatpak takes no such id, or
-    /// the host has no tool for a format.
+    /// The application declares no id or no icon, Flatpak takes no such id or
+    /// permission, the runtime file is not there, or the host has no tool for a
+    /// format.
     pub(crate) fn try_new(
         request: Request<'_>,
         bundle: AppBundle,
@@ -209,11 +253,21 @@ impl Plan {
         if bundle.icon.is_none() {
             return Err(Error::NoIcon.into());
         }
-        if request.formats.contains(&Format::Flatpak) && bundle.identifier.split('.').count() < 3 {
+        let flatpak = request.formats.contains(&Format::Flatpak);
+        if flatpak && bundle.identifier.split('.').count() < 3 {
             return Err(Error::ShortId {
                 id: bundle.identifier,
             }
             .into());
+        }
+        let appimage_runtime = request
+            .appimage_runtime
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        if request.formats.contains(&Format::AppImage)
+            && let Some(path) = appimage_runtime.as_ref().filter(|path| !path.is_file())
+        {
+            return Err(Error::NoRuntimeFile { path: path.clone() }.into());
         }
         for format in request.formats {
             let tool = format.tool();
@@ -236,6 +290,9 @@ impl Plan {
             .split_once('-')
             .map_or(request.triple, |(architecture, _)| architecture)
             .to_owned();
+        if flatpak && !request.permissions.is_empty() {
+            ask_flatpak(&request.permissions, &architecture, request.tool)?;
+        }
         Ok(Self {
             formats: request.formats.to_vec(),
             bundle,
@@ -243,71 +300,87 @@ impl Plan {
             declarations,
             assets,
             permissions: request.permissions,
-            appimage_runtime: request.appimage_runtime,
+            appimage_runtime,
         })
     }
 
-    /// Make each package of `executable` in `output_dir`.
+    /// Make each package of `executable`, then put them in `output_dir`: a
+    /// format that fails leaves the earlier packages of them all.
     ///
     /// # Errors
     ///
-    /// The tree cannot be laid out, or a tool fails.
+    /// The tree cannot be laid out, a tool fails, or what stands at an output
+    /// is not a file.
     pub(crate) fn package(
         &self,
         executable: &Path,
         output_dir: &Path,
     ) -> BuildResult<Vec<Package>> {
-        self.formats
-            .iter()
-            .map(|format| {
-                let scratch = tempfile::Builder::new()
-                    .prefix(".flui-package-")
-                    .tempdir_in(output_dir)?;
-                let mut runner = ToolRunner::new(scratch.path(), None);
-                self.make(
-                    *format,
-                    executable,
-                    output_dir,
-                    scratch.path(),
-                    &mut |program, args| runner.run(program, args),
-                )
-            })
-            .collect()
+        self.package_with(executable, output_dir, &mut Publication::run)
     }
 
-    fn make(
+    /// [`Self::package`], each tool run through `tool`.
+    fn package_with(
         &self,
-        format: Format,
         executable: &Path,
         output_dir: &Path,
-        scratch: &Path,
-        tool: &mut RunTool<'_>,
-    ) -> BuildResult<Package> {
+        tool: &mut StagedTool<'_>,
+    ) -> BuildResult<Vec<Package>> {
         let name = executable
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| {
                 BuildError::Other(format!("{} is not a UTF-8 path", executable.display()))
             })?;
+        let mut staged = Vec::with_capacity(self.formats.len());
+        for format in &self.formats {
+            let file_name = self.file_name(*format, name);
+            // As for a macOS bundle, Ctrl-C ends `flui` and the tool together,
+            // and the next build of the package removes what they left.
+            let mut staging = Publication::begin_file(output_dir, &file_name, None)?;
+            staging.allow(PACKING_DEADLINE);
+            let scratch = staging.path().to_path_buf();
+            let made = self.make(*format, executable, name, &scratch, &mut |program, args| {
+                tool(&mut staging, program, args)
+            })?;
+            staged.push((*format, file_name, staging, made));
+        }
+        staged
+            .into_iter()
+            .map(|(format, file_name, staging, made)| {
+                let size_bytes = std::fs::metadata(&made)?.len();
+                staging.publish(&made)?;
+                Ok(Package {
+                    format,
+                    path: output_dir.join(file_name),
+                    size_bytes,
+                })
+            })
+            .collect::<BuildResult<Vec<Package>>>()
+    }
+
+    /// The name of the package of the executable `name`.
+    fn file_name(&self, format: Format, name: &str) -> String {
+        match format {
+            Format::AppImage => format!("{name}-{}.AppImage", self.architecture),
+            Format::Flatpak => format!("{}.flatpak", self.bundle.identifier),
+        }
+    }
+
+    /// Make the package in `scratch`: where it stands there.
+    fn make(
+        &self,
+        format: Format,
+        executable: &Path,
+        name: &str,
+        scratch: &Path,
+        tool: &mut RunTool<'_>,
+    ) -> BuildResult<PathBuf> {
         let root = scratch.join("root");
-        let (made, file_name) = match format {
-            Format::AppImage => (
-                self.appimage(executable, name, &root, scratch, tool)?,
-                format!("{name}-{}.AppImage", self.architecture),
-            ),
-            Format::Flatpak => (
-                self.flatpak(executable, name, &root, scratch, tool)?,
-                format!("{}.flatpak", self.bundle.identifier),
-            ),
-        };
-        let size_bytes = std::fs::metadata(&made)?.len();
-        let path = output_dir.join(file_name);
-        std::fs::rename(made, &path)?;
-        Ok(Package {
-            format,
-            path,
-            size_bytes,
-        })
+        match format {
+            Format::AppImage => self.appimage(executable, name, &root, scratch, tool),
+            Format::Flatpak => self.flatpak(executable, name, &root, scratch, tool),
+        }
     }
 
     /// The tree both formats hold, under `prefix`. The entry it is started by.
@@ -345,12 +418,19 @@ impl Plan {
             &root.join("AppRun"),
         )?;
         let made = scratch.join("made.AppImage");
-        let mut args: Vec<OsString> = vec!["--no-appstream".into()];
+        // `ARCH` picks the runtime, before what the tree's executables say: one
+        // left in the environment, or an asset built for another machine, would
+        // make a file this architecture cannot start.
+        let mut args: Vec<OsString> = vec![
+            format!("ARCH={}", self.architecture).into(),
+            Format::AppImage.tool().into(),
+            "--no-appstream".into(),
+        ];
         if let Some(runtime) = &self.appimage_runtime {
             args.extend(["--runtime-file".into(), runtime.clone().into()]);
         }
         args.extend([root.into(), made.clone().into()]);
-        tool(Format::AppImage.tool(), &args)?;
+        tool("env", &args)?;
         Ok(made)
     }
 
@@ -367,28 +447,11 @@ impl Plan {
     ) -> BuildResult<PathBuf> {
         self.lay_out(executable, name, &root.join("files"))?;
         let id = &self.bundle.identifier;
-        let architecture = &self.architecture;
-        std::fs::write(
-            root.join("metadata"),
-            format!(
-                "[Application]\nname={id}\n\
-                 runtime={RUNTIME}/{architecture}/{RUNTIME_BRANCH}\n\
-                 sdk={SDK}/{architecture}/{RUNTIME_BRANCH}\n"
-            ),
-        )?;
+        std::fs::write(root.join("metadata"), metadata(id, &self.architecture))?;
         let mut run = |args: Vec<OsString>| tool(Format::Flatpak.tool(), &args);
-        let mut finish: Vec<OsString> =
-            vec!["build-finish".into(), format!("--command={name}").into()];
-        finish.extend(WINDOW_PERMISSIONS.map(OsString::from));
-        finish.extend(
-            self.permissions
-                .iter()
-                .map(|permission| OsString::from(&permission.0)),
-        );
-        finish.push(root.into());
-        run(finish)?;
+        run(build_finish(name, &self.permissions, root))?;
         let repository = scratch.join("repository");
-        let architecture: OsString = format!("--arch={architecture}").into();
+        let architecture: OsString = format!("--arch={}", self.architecture).into();
         run(vec![
             "build-export".into(),
             architecture.clone(),
@@ -407,6 +470,56 @@ impl Plan {
             BRANCH.into(),
         ])?;
         Ok(made)
+    }
+}
+
+/// The `metadata` a Flatpak build directory starts from: the application and
+/// the runtime it runs on.
+fn metadata(id: &str, architecture: &str) -> String {
+    format!(
+        "[Application]\nname={id}\n\
+         runtime={RUNTIME}/{architecture}/{RUNTIME_BRANCH}\n\
+         sdk={SDK}/{architecture}/{RUNTIME_BRANCH}\n"
+    )
+}
+
+/// The arguments of `flatpak build-finish` for the build directory `root`,
+/// whose application is started by `command`.
+fn build_finish(command: &str, permissions: &[FlatpakPermission], root: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> =
+        vec!["build-finish".into(), format!("--command={command}").into()];
+    args.extend(WINDOW_PERMISSIONS.map(OsString::from));
+    args.extend(
+        permissions
+            .iter()
+            .map(|permission| OsString::from(&permission.0)),
+    );
+    args.push(root.into());
+    args
+}
+
+/// Have the host's `flatpak` finish an empty build directory with
+/// `permissions`. The values an option takes grow with each release, so the
+/// one that will make the package is asked, before the compile.
+fn ask_flatpak(
+    permissions: &[FlatpakPermission],
+    architecture: &str,
+    tool: &mut RunTool<'_>,
+) -> BuildResult<()> {
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir(root.path().join("files"))?;
+    std::fs::write(
+        root.path().join("metadata"),
+        metadata("com.example.app", architecture),
+    )?;
+    let args = build_finish("app", permissions, root.path());
+    match tool(Format::Flatpak.tool(), &args) {
+        Ok(_) => Ok(()),
+        Err(BuildError::CommandFailed { stderr, .. }) => Err(Error::Permissions {
+            said: stderr.trim().to_owned(),
+        }
+        .into()),
+        Err(error) => Err(error),
     }
 }
 
@@ -432,25 +545,41 @@ mod tests {
         bundle
     }
 
-    fn plan(
-        formats: &[Format],
-        bundle: AppBundle,
-        runtime: Option<&str>,
-        find: &dyn Fn(&str) -> bool,
-    ) -> BuildResult<Plan> {
-        let network = FlatpakPermission::try_from("--share=network".to_owned());
-        Plan::try_new(
-            Request {
-                formats,
-                triple: "x86_64-unknown-linux-gnu",
-                permissions: vec![network.expect("a permission")],
-                appimage_runtime: runtime.map(PathBuf::from),
-                find,
-            },
-            bundle,
-            Declarations::default(),
-            Vec::new(),
-        )
+    /// A tool that must not be run.
+    fn no_tool(program: &str, args: &[OsString]) -> BuildResult<Vec<u8>> {
+        panic!("{program} {args:?} was run")
+    }
+
+    /// A request for `formats` on a host with every tool, which asks for no
+    /// permission.
+    fn request<'a>(formats: &'a [Format], tool: &'a mut RunTool<'a>) -> Request<'a> {
+        Request {
+            formats,
+            triple: "x86_64-unknown-linux-gnu",
+            permissions: Vec::new(),
+            appimage_runtime: None,
+            find: &|_| true,
+            tool,
+        }
+    }
+
+    /// The plan `request` gives for `bundle`, which opens a file type and ships
+    /// one asset.
+    fn plan(request: Request<'_>, bundle: AppBundle) -> BuildResult<Plan> {
+        let declarations = Declarations::of_table(
+            "notes",
+            "schema = 3\n[[file-types]]\nextension = \"note\"\n\
+             mime = \"application/x-notes-note\"\nname = \"Note\"\n",
+        );
+        let asset = PackagedAsset {
+            key: "images/logo.svg".to_owned(),
+            source: Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
+        };
+        Plan::try_new(request, bundle, declarations, vec![asset])
+    }
+
+    fn network() -> Vec<FlatpakPermission> {
+        vec![FlatpakPermission::try_from("--share=network".to_owned()).expect("a permission")]
     }
 
     /// The files under `root`, relative to it, a link with what it names.
@@ -478,44 +607,72 @@ mod tests {
         found
     }
 
-    /// Make `format` with tools that write what they are asked for: the files
-    /// the tool found, and its command lines with the scratch directory cut.
-    fn made(plan: &Plan, format: Format) -> (Package, Vec<String>, Vec<String>) {
+    /// What the tools of one package were given.
+    struct Packed {
+        /// The package's file name.
+        name: String,
+        /// The files the first tool found.
+        files: Vec<String>,
+        metadata: Option<String>,
+        /// The command lines, with the scratch directory cut.
+        ran: Vec<String>,
+    }
+
+    /// `args` after `program`, without the directory `scratch` before a path.
+    fn line(program: &str, args: &[OsString], scratch: &Path) -> String {
+        let args: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
+        format!("{program} {}", args.join(" ")).replace(&format!("{}/", scratch.display()), "")
+    }
+
+    /// Write what a packer whose command line is `line` was asked for.
+    fn pack(line: &str, scratch: &Path) {
+        for made in ["made.AppImage", "made.flatpak"] {
+            if line.contains(made) {
+                std::fs::write(scratch.join(made), b"packed").expect("written");
+            }
+        }
+    }
+
+    /// Make the one package of `plan` with tools that write what they are asked
+    /// for.
+    fn packed(plan: &Plan) -> Packed {
         let output = tempfile::tempdir().expect("temp dir");
         let executable = output.path().join("notes");
         std::fs::write(&executable, b"an ELF").expect("the executable");
-        let scratch = output.path().join("scratch");
-        std::fs::create_dir(&scratch).expect("the scratch");
         let mut files = Vec::new();
+        let mut metadata = None;
         let mut ran = Vec::new();
-        let package = plan
-            .make(
-                format,
-                &executable,
-                output.path(),
-                &scratch,
-                &mut |program, args| {
-                    if files.is_empty() {
-                        files = tree(&scratch.join("root"));
-                    }
-                    let args: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
-                    let line = format!("{program} {}", args.join(" "));
-                    ran.push(line.replace(&format!("{}/", scratch.display()), ""));
-                    for made in ["made.AppImage", "made.flatpak"] {
-                        if line.contains(made) {
-                            std::fs::write(scratch.join(made), b"packed").expect("written");
-                        }
-                    }
-                    Ok(Vec::new())
-                },
-            )
+        let packages = plan
+            .package_with(&executable, output.path(), &mut |staging, program, args| {
+                assert_eq!(staging.deadline(), PACKING_DEADLINE);
+                let root = staging.path().join("root");
+                if files.is_empty() {
+                    files = tree(&root);
+                    metadata = std::fs::read_to_string(root.join("metadata")).ok();
+                }
+                ran.push(line(program, args, staging.path()));
+                pack(ran.last().expect("a line"), staging.path());
+                Ok(Vec::new())
+            })
             .expect("made");
+        let [package] = packages.as_slice() else {
+            panic!("{packages:?}")
+        };
         assert_eq!(
             std::fs::read(&package.path).expect("the package"),
             b"packed"
         );
         assert_eq!(package.size_bytes, 6);
-        (package, files, ran)
+        let name = package
+            .path
+            .strip_prefix(output.path())
+            .expect("in the output directory");
+        Packed {
+            name: name.display().to_string(),
+            files,
+            metadata,
+            ran,
+        }
     }
 
     fn icons(prefix: &str) -> Vec<String> {
@@ -526,64 +683,104 @@ mod tests {
     }
 
     /// An AppImage holds the tree under `usr` and, at its root, what its
-    /// runtime starts and a file manager shows.
+    /// runtime starts and a file manager shows. The tool is told the
+    /// architecture the file is named by.
     #[test]
     fn an_appimage_starts_the_executable_its_assets_are_beside() {
+        let runtime = tempfile::NamedTempFile::new().expect("a runtime file");
+        let named = runtime.path().as_os_str().to_owned();
         for (runtime, option) in [
-            (None, ""),
-            (Some("/tools/runtime"), "--runtime-file /tools/runtime "),
+            (None, String::new()),
+            (Some(OsString::new()), String::new()),
+            (
+                Some(named.clone()),
+                format!("--runtime-file {} ", named.display()),
+            ),
         ] {
-            let plan = plan(&[Format::AppImage], notes(), runtime, &|_| true).expect("a plan");
-            let (package, files, ran) = made(&plan, Format::AppImage);
-            assert!(
-                package.path.ends_with("notes-x86_64.AppImage"),
-                "{package:?}"
-            );
+            let mut unused = no_tool;
+            let request = Request {
+                appimage_runtime: runtime,
+                permissions: network(),
+                ..request(&[Format::AppImage], &mut unused)
+            };
+            let packed = packed(&plan(request, notes()).expect("a plan"));
+            assert_eq!(packed.name, "notes-x86_64.AppImage");
             let mut expected = vec![
                 ".DirIcon".to_owned(),
                 "AppRun -> usr/bin/notes".to_owned(),
                 "com.example.notes.desktop".to_owned(),
                 "com.example.notes.png".to_owned(),
+                "usr/bin/flui_assets/images/logo.svg".to_owned(),
                 "usr/bin/notes".to_owned(),
                 "usr/share/applications/com.example.notes.desktop".to_owned(),
             ];
             expected.extend(icons("usr"));
-            assert_eq!(files, expected);
+            expected.push("usr/share/mime/packages/com.example.notes.xml".to_owned());
+            assert_eq!(packed.files, expected);
             assert_eq!(
-                ran,
+                packed.ran,
                 [format!(
-                    "appimagetool --no-appstream {option}root made.AppImage"
+                    "env ARCH=x86_64 appimagetool --no-appstream {option}root made.AppImage"
                 )]
             );
         }
     }
 
     /// A Flatpak names the runtime it runs on and asks the sandbox for a
-    /// window, the GPU and what the project adds, and no more.
+    /// window, the GPU and what the project adds, and no more. `flatpak` is
+    /// asked about those before the build.
     #[test]
     fn a_flatpak_asks_for_a_window_and_what_the_project_names() {
-        let plan = plan(&[Format::Flatpak], notes(), None, &|_| true).expect("a plan");
-        let (package, files, ran) = made(&plan, Format::Flatpak);
+        let finish = "--share=ipc --socket=wayland --socket=fallback-x11 --device=dri \
+                      --share=network";
+        let mut asked = Vec::new();
+        let mut tool = |program: &str, args: &[OsString]| {
+            let root = Path::new(args.last().expect("the build directory"));
+            assert_eq!(tree(root), ["metadata"]);
+            assert!(root.join("files").is_dir());
+            asked.push(line(program, args, root.parent().expect("a parent")));
+            Ok(Vec::new())
+        };
+        let request = Request {
+            permissions: network(),
+            ..request(&[Format::Flatpak], &mut tool)
+        };
+        let plan = plan(request, notes()).expect("a plan");
+        let packed = packed(&plan);
+        let [asked] = asked.as_slice() else {
+            panic!("{asked:?}")
+        };
         assert!(
-            package.path.ends_with("com.example.notes.flatpak"),
-            "{package:?}"
+            asked.starts_with(&format!("flatpak build-finish --command=app {finish} ")),
+            "{asked}"
         );
+        assert_eq!(packed.name, "com.example.notes.flatpak");
         let mut expected = vec![
+            "files/bin/flui_assets/images/logo.svg".to_owned(),
             "files/bin/notes".to_owned(),
             "files/share/applications/com.example.notes.desktop".to_owned(),
         ];
         expected.extend(icons("files"));
+        expected.push("files/share/mime/packages/com.example.notes.xml".to_owned());
         expected.push("metadata".to_owned());
-        assert_eq!(files, expected);
+        assert_eq!(packed.files, expected);
         assert_eq!(
-            ran,
+            packed.metadata.as_deref(),
+            Some(
+                "[Application]\nname=com.example.notes\n\
+                 runtime=org.freedesktop.Platform/x86_64/26.08\n\
+                 sdk=org.freedesktop.Sdk/x86_64/26.08\n"
+            )
+        );
+        assert_eq!(
+            packed.ran,
             [
-                "flatpak build-finish --command=notes --share=ipc --socket=wayland \
-                 --socket=fallback-x11 --device=dri --share=network root",
-                "flatpak build-export --arch=x86_64 repository root stable",
+                format!("flatpak build-finish --command=notes {finish} root"),
+                "flatpak build-export --arch=x86_64 repository root stable".to_owned(),
                 "flatpak build-bundle --arch=x86_64 \
                  --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo repository \
-                 made.flatpak com.example.notes stable",
+                 made.flatpak com.example.notes stable"
+                    .to_owned(),
             ]
         );
     }
@@ -592,11 +789,8 @@ mod tests {
     #[test]
     fn a_package_no_tool_would_make_is_refused_before_the_build() {
         let both = [Format::AppImage, Format::Flatpak];
-        let refused = |formats: &[Format], bundle: AppBundle, find: &dyn Fn(&str) -> bool| {
-            plan(formats, bundle, None, find)
-                .err()
-                .expect("refused")
-                .to_string()
+        let refused = |request: Request<'_>, bundle: AppBundle| {
+            plan(request, bundle).err().expect("refused").to_string()
         };
         let mut undeclared = notes();
         undeclared.declared = false;
@@ -604,26 +798,109 @@ mod tests {
         no_icon.icon = None;
         let mut short = notes();
         short.identifier = "example.notes".to_owned();
-        assert!(refused(&both, undeclared, &|_| true).contains("[app] id"));
-        assert!(refused(&both, no_icon, &|_| true).contains("[app] icon"));
-        assert!(refused(&both, short.clone(), &|_| true).contains("three labels"));
-        assert!(plan(&[Format::AppImage], short, None, &|_| true).is_ok());
+        for (bundle, wanted) in [
+            (undeclared, "[app] id"),
+            (no_icon, "[app] icon"),
+            (short.clone(), "three labels"),
+        ] {
+            let said = refused(request(&both, &mut no_tool), bundle);
+            assert!(said.contains(wanted), "{said}");
+        }
+        assert!(plan(request(&[Format::AppImage], &mut no_tool), short).is_ok());
         for missing in ["appimagetool", "flatpak"] {
-            let said = refused(&both, notes(), &|tool| tool != missing);
+            let mut unused = no_tool;
+            let request = Request {
+                find: &|tool| tool != missing,
+                ..request(&both, &mut unused)
+            };
+            let said = refused(request, notes());
             assert!(said.contains(missing), "{said}");
+        }
+        let no_file = || Some(OsString::from("/no/such/runtime"));
+        let said = refused(
+            Request {
+                appimage_runtime: no_file(),
+                ..request(&both, &mut no_tool)
+            },
+            notes(),
+        );
+        assert!(
+            said.contains(APPIMAGE_RUNTIME_ENV) && said.contains("/no/such/runtime"),
+            "{said}"
+        );
+        let mut unused = no_tool;
+        let flatpak_alone = Request {
+            appimage_runtime: no_file(),
+            ..request(&[Format::Flatpak], &mut unused)
+        };
+        assert!(plan(flatpak_alone, notes()).is_ok());
+        // What an option takes is for `flatpak` to say, in its own words.
+        let mut tool = |_: &str, _: &[OsString]| {
+            Err(BuildError::CommandFailed {
+                command: "flatpak build-finish".to_owned(),
+                exit_code: 1,
+                stderr: "error: Unknown share type mesh\n".to_owned(),
+            })
+        };
+        let said = refused(
+            Request {
+                permissions: network(),
+                ..request(&both, &mut tool)
+            },
+            notes(),
+        );
+        assert!(
+            said.contains("[linux] flatpak_permissions")
+                && said.ends_with("error: Unknown share type mesh"),
+            "{said}"
+        );
+    }
+
+    /// When one format fails, no package is replaced: neither the earlier one
+    /// of that format nor the one already made of the other.
+    #[test]
+    fn a_format_that_fails_leaves_every_earlier_package() {
+        let output = tempfile::tempdir().expect("temp dir");
+        let executable = output.path().join("notes");
+        std::fs::write(&executable, b"an ELF").expect("the executable");
+        let earlier = ["com.example.notes.flatpak", "notes-x86_64.AppImage"];
+        for name in earlier {
+            std::fs::write(output.path().join(name), b"earlier").expect("a package");
+        }
+        let both = [Format::AppImage, Format::Flatpak];
+        let plan = plan(request(&both, &mut no_tool), notes()).expect("a plan");
+        for (fails, left) in [(true, b"earlier".as_slice()), (false, b"packed")] {
+            let answer =
+                plan.package_with(&executable, output.path(), &mut |staging, program, args| {
+                    let line = line(program, args, staging.path());
+                    if fails && line.contains("build-bundle") {
+                        return Err(BuildError::Other("a full disk".to_owned()));
+                    }
+                    pack(&line, staging.path());
+                    Ok(Vec::new())
+                });
+            assert_eq!(answer.is_err(), fails, "{answer:?}");
+            for name in earlier {
+                let package = std::fs::read(output.path().join(name)).expect("a package");
+                assert_eq!(package, left, "{name}");
+            }
+            assert_eq!(tree(output.path()), [earlier[0], "notes", earlier[1]]);
         }
     }
 
     /// A permission reaches the command line of `flatpak build-finish`, so only
-    /// one that widens or narrows the sandbox is taken.
+    /// an option that changes the sandbox is taken.
     #[test]
-    fn a_permission_is_one_flatpak_knows() {
+    fn a_permission_is_an_option_that_changes_the_sandbox() {
         for (permission, taken) in [
             ("--share=network", true),
             ("--filesystem=xdg-documents:ro", true),
             ("--env=A=b", true),
+            ("--no-talk-name=org.freedesktop.Notifications", true),
+            ("--usb=vnd:0123+dev:4567", true),
             ("--command=sh", false),
             ("--runtime=org.example.Platform", false),
+            ("--env-fd=3", false),
             ("--share=", false),
             ("--share", false),
             ("share=network", false),

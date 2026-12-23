@@ -1,8 +1,10 @@
 //! What a Linux desktop knows the application by (ADR-0307 §4, ADR-0351): a
 //! desktop entry named by the class the application's windows carry, which
-//! names it again as `StartupWMClass` and whose `MimeType` names each URL
-//! scheme as `x-scheme-handler/<scheme>` and each file type's MIME type, and a
-//! shared-mime-info package that gives each file type its extension.
+//! names it again as `StartupWMClass`, files it under its menu sections
+//! (`linux_categories`), names its icon, and whose `MimeType` names each URL
+//! scheme as `x-scheme-handler/<scheme>` and each file type's MIME type; the
+//! icon, at the sizes an icon theme keeps; and a shared-mime-info package that
+//! gives each file type its extension.
 //!
 //! The class is the id `flui.toml` declares, which every `flui` command
 //! compiles the application with (`FLUI_APP_ID`); without a declared id, the
@@ -13,14 +15,13 @@
 //!
 //! `flui build linux` writes them under the output directory at the paths a
 //! package installs them to below its `share` prefix
-//! (`share/applications/<class>.desktop`, `share/mime/packages/<class>.xml`);
-//! installing them, and running `update-desktop-database` and
-//! `update-mime-database`, is the package's. The entry's `Exec` passes what
+//! (`share/applications/<class>.desktop`, `share/icons/hicolor`,
+//! `share/mime/packages/<class>.xml`), and into the packages it makes itself
+//! (`linux_package`). Installing them, and running `update-desktop-database`
+//! and `update-mime-database`, is the package's. The entry's `Exec` passes what
 //! is opened as URIs (`%U`), so files arrive as `file:` URIs.
 
 use std::path::{Path, PathBuf};
-
-use serde::{Deserialize, Serialize};
 
 use crate::app_id::executable_class;
 use crate::build::app_icon::ScaledSide;
@@ -30,71 +31,6 @@ use crate::declarations::Declarations;
 
 /// The icon a launcher shows, among the sizes staged.
 pub(crate) const LAUNCHER_ICON: ScaledSide = ScaledSide::Px256;
-
-/// The menu sections the desktop lists the application under
-/// (`[linux] categories`): registered categories, one of them a main one
-/// (<https://specifications.freedesktop.org/menu-spec/latest/category-registry.html>).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "Vec<String>", into = "Vec<String>")]
-pub(crate) struct Categories(Vec<String>);
-
-impl Categories {
-    /// The registry's main categories, one of which a menu files an entry by.
-    const MAIN: [&str; 13] = [
-        "AudioVideo",
-        "Audio",
-        "Video",
-        "Development",
-        "Education",
-        "Game",
-        "Graphics",
-        "Network",
-        "Office",
-        "Science",
-        "Settings",
-        "System",
-        "Utility",
-    ];
-}
-
-/// An application that names no section is filed under the accessories.
-impl Default for Categories {
-    fn default() -> Self {
-        Self(vec!["Utility".to_owned()])
-    }
-}
-
-impl TryFrom<Vec<String>> for Categories {
-    type Error = String;
-
-    fn try_from(names: Vec<String>) -> Result<Self, String> {
-        let formed = |name: &String| {
-            !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        };
-        if let Some(name) = names.iter().find(|name| !formed(name)) {
-            return Err(format!(
-                "[linux] categories: `{}` is not a category's name",
-                name.escape_debug()
-            ));
-        }
-        if !names.iter().any(|name| Self::MAIN.contains(&name.as_str())) {
-            return Err(format!(
-                "[linux] categories names no main category: add one of {}",
-                Self::MAIN.join(", ")
-            ));
-        }
-        Ok(Self(names))
-    }
-}
-
-impl From<Categories> for Vec<String> {
-    fn from(categories: Categories) -> Self {
-        categories.0
-    }
-}
 
 /// Where the icon theme keeps the application `id`'s icon of `side` pixels
 /// under `prefix`.
@@ -189,15 +125,7 @@ fn desktop_entry(
         name = string_value(bundle.shown_name()),
         exec = string_value(&format!("{} %U", exec_argument(executable))),
         class = string_value(class),
-        categories = bundle
-            .categories
-            .0
-            .iter()
-            .fold(String::new(), |mut list, name| {
-                list.push_str(name);
-                list.push(';');
-                list
-            }),
+        categories = bundle.categories.entry_value(),
     );
     if bundle.icon.is_some() {
         entry.push_str("Icon=");
@@ -285,7 +213,8 @@ fn exec_argument(argument: &str) -> String {
 mod tests {
     use std::path::Path;
 
-    use super::{Categories, exec_argument, stage, string_value};
+    use super::{exec_argument, stage, string_value};
+    use crate::build::linux_categories::Categories;
     use crate::build::platform::AppBundle;
     use crate::declarations::Declarations;
 
@@ -449,24 +378,6 @@ mod tests {
             let picture = image::open(&icon).expect("an icon");
             assert_eq!((picture.width(), picture.height()), (side, side));
         }
-    }
-
-    /// A menu files an entry by a main category; a list without one, or with a
-    /// name that would end the value, is refused.
-    #[test]
-    fn categories_name_a_main_one() {
-        for (names, taken) in [
-            (&["Office"][..], true),
-            (&["TextEditor", "Utility", "X-Example"], true),
-            (&["TextEditor"], false),
-            (&[], false),
-            (&["Office", "X;Exec=evil"], false),
-            (&["Office", ""], false),
-        ] {
-            let named: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
-            assert_eq!(Categories::try_from(named).is_ok(), taken, "{names:?}");
-        }
-        assert_eq!(Vec::from(Categories::default()), ["Utility"]);
     }
 
     /// A name and an executable are each one value of their key, whatever

@@ -44,6 +44,8 @@ on:
       - "crates/flui-cli/src/build/ios_*.rs"
       - "crates/flui-cli/src/build/ipa.rs"
       - "crates/flui-cli/src/build/linux_*.rs"
+      - "crates/flui-cli/src/build/staging.rs"
+      - "crates/flui-cli/src/build/util/png.rs"
 
 permissions:
   contents: read

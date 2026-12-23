@@ -1234,8 +1234,9 @@ fn linux_plan(
         formats: &formats,
         triple,
         permissions: config.map_or_default(|config| config.linux.flatpak_permissions.clone()),
-        appimage_runtime: std::env::var_os(linux_package::APPIMAGE_RUNTIME_ENV).map(PathBuf::from),
+        appimage_runtime: std::env::var_os(linux_package::APPIMAGE_RUNTIME_ENV),
         find: &|tool| which::which(tool).is_ok(),
+        tool: &mut linux_package::run_tool,
     };
     let declarations = block_on(DesktopBuilder::declarations_before_build(ctx, triple))?;
     let assets = crate::build::assets::of_project(&ctx.workspace_root)?;
