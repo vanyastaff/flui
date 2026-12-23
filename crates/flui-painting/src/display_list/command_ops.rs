@@ -404,14 +404,10 @@ impl DrawOp {
             } => {
                 let size = paragraph.size();
                 let layout_box = Rect::from_xywh(offset.dx, offset.dy, size.width, size.height);
-                let sigma = f64::from(sigma.get());
                 match paragraph.ink_bounds() {
-                    Some(ink) if sigma == 0.0 => {
-                        bounded(layout_box.union(&ink.translate_offset(*offset)))
-                    }
                     Some(ink) => Some(DamageExtent::Bounded {
                         rect: layout_box.union(&ink.translate_offset(*offset)),
-                        spread: 3.0 * sigma + 1.0,
+                        spread: sigma.reach(),
                     }),
                     None => Some(DamageExtent::Unbounded),
                 }

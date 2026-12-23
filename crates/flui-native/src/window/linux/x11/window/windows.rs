@@ -14,6 +14,7 @@ use flui_platform::{
 };
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
+use x11rb::protocol::present::CompleteNotifyEvent;
 use x11rb::protocol::xproto::{
     self, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask,
     PropMode, WindowClass,
@@ -21,6 +22,7 @@ use x11rb::protocol::xproto::{
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::compositing::CompositingManager;
+use super::present_events::{Completed, PresentEvents, initialize_present};
 use super::sync::{SyncCounters, initialize_sync};
 use super::{NativeWindow, Record, WindowAtoms, X11Window};
 use crate::host::WindowPositions;
@@ -35,9 +37,9 @@ use crate::owner::wake_deadline::FrameCount;
 use crate::owner::window_delivery::WindowDelivery;
 use crate::owner::window_roster::WindowRoster;
 use crate::window::linux::class::AppClass;
+use crate::window::linux::x11::client_process::{ClientProcess, NameEncoding};
 use crate::window::linux::x11::hints::WM_HINTS;
 use crate::window::linux::x11::placement::device_extent;
-use crate::window::linux::x11::protocols::{ClientProcess, NameEncoding};
 use crate::window::linux::x11::support::{WindowManager, WindowManagerSupport, capabilities};
 use crate::window::plan::{FrameInset, OpenPlan};
 use crate::window::state::WindowStateCell;
@@ -62,6 +64,12 @@ pub struct X11Windows {
     /// The server has the SYNC extension, initialised on the connection: each
     /// window makes the counters a synchronised resize waits on.
     synchronises: bool,
+    /// The server has the Present extension, initialised on the connection:
+    /// each window hears when its frames are shown.
+    hears_presents: bool,
+    /// A window reported when a frame was shown, so the driver's completions
+    /// name frames (`WindowManagerSupport::names_presents`).
+    names_presents: Cell<bool>,
     /// The screen's compositing manager, whose coming and going changes
     /// whether a window tells a covering.
     compositing: CompositingManager,
@@ -146,6 +154,8 @@ impl X11Windows {
                 std::process::id(),
             ),
             synchronises: initialize_sync(connection.xcb()),
+            hears_presents: initialize_present(connection.xcb()),
+            names_presents: Cell::new(false),
             compositing,
             roster: WindowRoster::default(),
             ids: WindowIdMint::new(),
@@ -204,7 +214,8 @@ impl X11Windows {
         // manager's selection leaves unread (`route`).
         self.support.set(
             WindowManagerSupport::read(manager, &supported, &self.atoms.support())
-                .with_compositing(self.compositing.runs(self.connection.xcb())),
+                .with_compositing(self.compositing.runs(self.connection.xcb()))
+                .with_presents(self.names_presents.get()),
         );
     }
 
@@ -448,6 +459,12 @@ impl X11Windows {
             self.frames.clone(),
         ));
         delivery.resume_through_signal(owner.signal(), owner.turn_slot());
+        // Before the window is mapped or a renderer knows it: the first
+        // present is heard, which says how the driver numbers them.
+        let presents = self
+            .hears_presents
+            .then(|| PresentEvents::select(xcb, xid, delivery.presentation_reports()))
+            .flatten();
         let window = Rc::new(X11Window {
             id,
             xid,
@@ -500,6 +517,8 @@ impl X11Windows {
                 .synchronises
                 .then(|| SyncCounters::create(xcb))
                 .flatten(),
+            presents,
+            mapped: Cell::new(false),
             resize_sync: RefCell::default(),
             native: Cell::new(NativeWindow::Live),
         });
@@ -593,6 +612,10 @@ impl X11Windows {
             self.mark_all();
             return;
         }
+        if let Event::PresentCompleteNotify(completed) = event {
+            self.present_completed(completed);
+            return;
+        }
         let xid = match event {
             Event::Expose(event) => event.window,
             Event::ConfigureNotify(event) => event.window,
@@ -611,6 +634,32 @@ impl X11Windows {
                 self.last_focused.set(Some(window.id));
             }
             window.handle(event);
+        }
+    }
+
+    /// The server completed a present of a window: a resize that waited for it
+    /// is answered. The first one that says when a frame was shown tells every
+    /// window that its driver's completions do.
+    fn present_completed(&self, completed: &CompleteNotifyEvent) {
+        let Some(window) = self.window_of(completed.window) else {
+            return;
+        };
+        let Some(presents) = &window.presents else {
+            return;
+        };
+        match presents.completed(self.connection.xcb(), completed, window.mapped.get()) {
+            Completed::Nothing => {}
+            Completed::Taken { present, reported } => {
+                window.present_shown(present);
+                if reported && !self.names_presents.replace(true) {
+                    self.support.set(self.support.get().with_presents(true));
+                    self.mark_all();
+                }
+            }
+            Completed::NamesNoFrame => {
+                window.presents_untold();
+                window.mark_stale();
+            }
         }
     }
 
@@ -756,7 +805,9 @@ impl LoopWindows for X11Windows {
     fn read_stale(&self) {
         // Read now if no window asked for it in this turn.
         let _: WindowManagerSupport = self.support();
-        self.mark_waits_over(Instant::now());
+        let now = Instant::now();
+        self.answer_overdue_resizes(now);
+        self.mark_waits_over(now);
         if !self.unread.take() {
             return;
         }
@@ -778,8 +829,11 @@ impl LoopWindows for X11Windows {
         failure.resume();
     }
 
-    fn mode_deadline(&self) -> Option<Instant> {
+    fn wait_deadline(&self) -> Option<Instant> {
         self.earliest_mode_deadline()
+            .into_iter()
+            .chain(self.earliest_resize_deadline())
+            .min()
     }
 
     fn chrome_event(&self, event: &Event) -> bool {

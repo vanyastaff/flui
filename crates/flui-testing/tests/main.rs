@@ -29,6 +29,8 @@
 static ALLOCATOR: flui_testing::heap::CountingAllocator = flui_testing::heap::CountingAllocator;
 #[path = "a11y_query.rs"]
 mod a11y_query;
+#[path = "agent_service.rs"]
+mod agent_service;
 #[path = "async_driver.rs"]
 mod async_driver;
 #[path = "background_work.rs"]

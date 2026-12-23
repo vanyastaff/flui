@@ -12,13 +12,15 @@
 //! - [`hints`]: the size limits a window asks in `WM_NORMAL_HINTS`, and the
 //!   decorations in `_MOTIF_WM_HINTS`, and the input focus it takes in
 //!   `WM_HINTS`;
+//! - [`client_process`]: the machine and process a window names for a window
+//!   manager that ends one that hangs (`WM_CLIENT_MACHINE`, `_NET_WM_PID`);
 //! - [`placement`]: the window's outer rectangle from its content and the
 //!   frame the window manager put around it, the display it is on, and
 //!   logical numbers as the 16-bit coordinates and extents X11 takes;
-//! - [`protocols`]: what a window answers its window manager with beyond its
-//!   close: the machine its process runs on (`WM_CLIENT_MACHINE`), and when it
-//!   sets the XSync counters a synchronised resize waits on
-//!   (`_NET_WM_SYNC_REQUEST`).
+//! - [`presented`]: which frame each present the server completes showed, and
+//!   when;
+//! - [`resize_sync`]: when a window sets the XSync counters a synchronised
+//!   resize waits on (`_NET_WM_SYNC_REQUEST`).
 //!
 //! The live half:
 //!
@@ -26,7 +28,9 @@
 //!   platform's connection, and [`X11Windows`], the platform's windows, which
 //!   the loop holds as its `LoopWindows` (`owner::linux::x11`);
 
-pub(crate) mod protocols;
+pub(crate) mod client_process;
+pub(crate) mod presented;
+pub(crate) mod resize_sync;
 #[cfg(all(target_os = "linux", feature = "x11"))]
 mod window;
 
@@ -534,6 +538,11 @@ pub(crate) mod support {
         /// selection (EWMH): it redirects the windows, and the server reads
         /// every redirected window unobscured, so a covering is not told.
         pub composited: bool,
+        /// The server's completions of the GPU driver's presents name the
+        /// windows' frames (`presented`): the driver presents through the
+        /// Present extension and numbers a swap chain's presents from 1. Not
+        /// known, and so not said, before a window reported a frame shown.
+        pub names_presents: bool,
     }
 
     impl WindowManagerSupport {
@@ -542,6 +551,16 @@ pub(crate) mod support {
         #[must_use]
         pub(crate) fn with_compositing(self, composited: bool) -> Self {
             Self { composited, ..self }
+        }
+
+        /// This support with the driver's presents naming the frames they
+        /// show (`names_presents`) or not.
+        #[must_use]
+        pub(crate) fn with_presents(self, names_presents: bool) -> Self {
+            Self {
+                names_presents,
+                ..self
+            }
         }
 
         /// The support of `manager`, which lists `supported` in
@@ -563,6 +582,7 @@ pub(crate) mod support {
                 below: lists(atoms.below),
                 paces_frames: lists(atoms.frame_drawn),
                 composited: false,
+                names_presents: false,
             }
         }
 
@@ -615,11 +635,8 @@ pub(crate) mod support {
         // Each capability the window has is named, so one the contract gains
         // is absent here until this host carries it out. What stays as
         // `NONE` has it is the platform's: a material behind the window, the
-        // presentation report (the GPU driver presents through the Present
-        // extension on a connection of its own, and the server reports a
-        // present's completion to that connection alone), the keyboard's
-        // geometry and system gesture edges (X11 has no on-screen keyboard
-        // protocol and no such edges), and a refresh-rate request.
+        // keyboard's geometry and system gesture edges (X11 has no on-screen
+        // keyboard protocol and no such edges), and a refresh-rate request.
         let mut capabilities = WindowCapabilities::NONE.into_parts();
         capabilities.sets_title = Native;
         // A property the window manager and the panel read, as the title is.
@@ -641,6 +658,14 @@ pub(crate) mod support {
             Absent(CapabilityAbsence::NOT_ON_THIS_DEVICE)
         } else {
             Native
+        };
+        // The server says when it showed a present. A redirected window's is
+        // copied into the window's picture then, which the compositing
+        // manager puts on the screen at its next pass.
+        capabilities.reports_presentation = match (support.names_presents, support.composited) {
+            (false, _) => Absent(CapabilityAbsence::NOT_ON_THIS_DEVICE),
+            (true, false) => Native,
+            (true, true) => WindowCapability::Emulated,
         };
         capabilities.app_title_bar = from_the_window_manager(support.moves_and_resizes);
         capabilities.minimizes = from_the_window_manager(support.managed());
@@ -889,6 +914,39 @@ pub(crate) mod support {
             );
         }
 
+        /// A window says it reports presentation once the driver's presents
+        /// name its frames, and that the report is emulated under a compositing
+        /// manager, which shows the frame at a later pass of its own. Red-check:
+        /// answer `Native` whatever the compositing, or before a present names
+        /// its frame.
+        #[test]
+        fn a_window_reports_presentation_once_a_present_names_its_frame() {
+            let support = WindowManagerSupport::read(WindowManager::Extended, &[], &ATOMS);
+            for (names_presents, composited, expected) in [
+                (
+                    false,
+                    false,
+                    WindowCapability::Absent(CapabilityAbsence::NOT_ON_THIS_DEVICE),
+                ),
+                (
+                    false,
+                    true,
+                    WindowCapability::Absent(CapabilityAbsence::NOT_ON_THIS_DEVICE),
+                ),
+                (true, false, WindowCapability::Native),
+                (true, true, WindowCapability::Emulated),
+            ] {
+                let support = support
+                    .with_presents(names_presents)
+                    .with_compositing(composited);
+                assert_eq!(
+                    capabilities(support).reports_presentation(),
+                    expected,
+                    "names presents: {names_presents}, composited: {composited}"
+                );
+            }
+        }
+
         /// Every capability of an X11 window under a window manager that lists
         /// everything, named: a capability the contract gains does not compile
         /// here until this host says whether its window has it, and none is
@@ -927,7 +985,9 @@ pub(crate) mod support {
                     sets_resize_increments: Native,
                     sets_aspect_ratio: Native,
                     sets_icon: Native,
-                    reports_presentation: WindowCapability::NOT_ON_THIS_PLATFORM,
+                    reports_presentation: WindowCapability::Absent(
+                        CapabilityAbsence::NOT_ON_THIS_DEVICE
+                    ),
                     reports_keyboard_inset: WindowCapability::NOT_ON_THIS_PLATFORM,
                     reports_system_gestures: WindowCapability::NOT_ON_THIS_PLATFORM,
                     reports_occlusion: Native,

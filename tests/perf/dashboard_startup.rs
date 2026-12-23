@@ -10,8 +10,9 @@
 //! `reclaim` delivers the system's critical memory-pressure notice to the
 //! settled dashboard: the framework gives back what it can rebuild before any
 //! application subscriber hears it (ADR-0237 decision 9). The bytes it frees
-//! (`freed_bytes`) are held by the files; the build owner's dirty queue and its
-//! rebuild reasons, grown once by the mount, are among them.
+//! (`freed_bytes`) are held by the files: what the text caches keep of the rows'
+//! labels. The build owner's dirty queue holds no room for the rows, since a mount
+//! passes it by, and the pipeline's queues hold one entry for it.
 //!
 //! `idle` rests a mouse over the middle of the orders table, lets the row it
 //! entered settle, and pumps one frame: nothing is built, laid out, painted or
@@ -146,13 +147,12 @@ fn hold_reclaim(scenario: &str, rows: u32) {
     let mut work = report.counters().to_vec();
     work.push(("freed_bytes", freed_bytes));
     let _held = baselines().hold_measured(scenario, &work, &window.cost());
-    // The mount grew the build owner's dirty queue and its rebuild reasons to hold
-    // every row's elements at once: with what else the notice drops, more than
-    // 600 bytes an order row that nothing reads once it settles.
-    let floor = u64::from(rows) * 600;
+    // The text caches grew with the rows' labels:
+    // more than 200 bytes an order row that nothing reads once it settles.
+    let floor = u64::from(rows) * 200;
     assert!(
         freed_bytes >= floor,
-        "the notice gives back the room the mount grew: {freed_bytes} bytes freed, \
+        "the notice gives back the room the rows grew: {freed_bytes} bytes freed, \
          at least {floor} expected"
     );
     assert_eq!(report.pipeline.nodes_laid_out, 0, "nothing is laid out");

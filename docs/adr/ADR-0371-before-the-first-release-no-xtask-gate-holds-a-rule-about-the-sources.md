@@ -18,6 +18,8 @@
 - **Related:** [ADR-0370](ADR-0370-a-pull-request-compiles-for-linux-and-every-other-target-is-mains.md)
   (the pull-request gate this shortens); [ADR-0081](ADR-0081-workspace-tiers-and-reach-facts.md)
   (the tiers, which stay written in each manifest).
+- **Revised:** 2026-12-23 (who checks a change against the rules: its author, and a reader where a defect
+  would cost more than the read; the decision stands)
 
 ## Context and problem statement
 
@@ -39,8 +41,8 @@ shapes they describe still move. Does a rule about the sources need a program of
 
 - Pre-1.0 a bad shape is fixed, not worked around (AGENTS.md): a rule that erodes costs a
   refactor, not a user.
-- A pull request is read by fresh contexts before it merges (AGENTS.md, "Before a merge"), from
-  the same rules these gates stated.
+- A change is checked against the rules these gates stated before it merges: by its author, and by a
+  fresh context where a defect would cost more than the read (AGENTS.md, "Before a merge").
 - One pull request in five paid for the gates' own upkeep.
 - A gate removed stays in the history: one revert brings a rule's program back when a release
   needs it.
@@ -69,8 +71,9 @@ and the `[package.metadata.flui.modules]` table of a manifest.
 
 A rule one of them held is stated where it was: AGENTS.md, the ADR that decided it, the crate's
 `ARCHITECTURE.md`. A manifest's `tier`, `tier-kind`, `order`, `reach-forbid`,
-`allowed-dependents` and its exception lists stay as the statement of the layering. The readers
-of "Before a merge" check a change against these rules; nothing runs them.
+`allowed-dependents` and its exception lists stay as the statement of the layering. The author of a
+change checks it against these rules, and so does its reader where "Before a merge" asks for one;
+nothing runs them.
 
 A rule that needs a program again takes the first rung of ADR-0303 §2 that states it (a type, a
 lint, a tool CI runs, a test of the owning crate). There is no fifth rung until a release makes
@@ -117,7 +120,7 @@ removed with its generator: the manifests are where a crate's tier, kind and ord
 - `the_in_process_checks_include_the_link_check_under_strict` in `checks_contract`
   (`tools/xtask/src/tasks/checks.rs`) lists the checks `cargo xtask checks` runs; a gate added
   back shows there.
-- The rules themselves have no confirmation but the readers of "Before a merge" (Consequences).
+- The rules themselves have no confirmation but the author and the readers of "Before a merge" (Consequences).
 
 ## Pros and cons of the options
 

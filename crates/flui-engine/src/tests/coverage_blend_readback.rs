@@ -68,6 +68,20 @@ const DESTINATION: Color = Color::rgba(200, 120, 60, 255);
 /// blender.
 const SOURCE: Color = Color::rgba(0, 220, 40, 128);
 
+/// What gives a draw the coverage of the rounded clip these oracles blend
+/// through. Both leave the partly covered pixel its area, [`FRINGE_COVERAGE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EdgeClip {
+    /// The slot each instance carries (ADR-0489): the clip is the shape alone.
+    Slot,
+    /// A coverage mask: the shape stands inside a wider rounded one.
+    Mask,
+}
+
+impl EdgeClip {
+    const ALL: [Self; 2] = [Self::Slot, Self::Mask];
+}
+
 /// Takes `canvas` off the device grid: under a shear an edge parallel to the
 /// axes keeps the partial coverage these oracles read (ADR-0425 §3), where on
 /// the grid it fits to a pixel boundary. The shear moves `y` by a ten-thousandth
@@ -79,9 +93,13 @@ fn off_the_grid(canvas: &mut Canvas) {
 }
 
 /// Paints `DESTINATION` over the surface, then `SOURCE` with `mode` through an
-/// anti-aliased rounded clip whose left edge falls mid-column.
-fn blend_through_an_anti_aliased_clip(renderer: &HeadlessRenderer, mode: BlendMode) -> EdgeSamples {
-    try_blend_through_an_anti_aliased_clip(renderer, mode, None)
+/// anti-aliased rounded clip whose left edge falls mid-column, held as `clip` says.
+fn blend_through_an_anti_aliased_clip(
+    renderer: &HeadlessRenderer,
+    clip: EdgeClip,
+    mode: BlendMode,
+) -> EdgeSamples {
+    try_blend_through_an_anti_aliased_clip(renderer, clip, mode, None)
         .expect("the admitted capture must rasterize the scene")
 }
 
@@ -90,6 +108,7 @@ fn blend_through_an_anti_aliased_clip(renderer: &HeadlessRenderer, mode: BlendMo
 /// kind blends it.
 fn gradient_through_an_anti_aliased_clip(
     renderer: &HeadlessRenderer,
+    clip: EdgeClip,
     mode: BlendMode,
     kind: GradientKind,
 ) -> EdgeSamples {
@@ -122,12 +141,13 @@ fn gradient_through_an_anti_aliased_clip(
             end_angle: f64::from(std::f32::consts::TAU),
         },
     };
-    try_blend_through_an_anti_aliased_clip(renderer, mode, Some(shader))
+    try_blend_through_an_anti_aliased_clip(renderer, clip, mode, Some(shader))
         .expect("the admitted capture must rasterize the scene")
 }
 
 fn try_blend_through_an_anti_aliased_clip(
     renderer: &HeadlessRenderer,
+    clip: EdgeClip,
     mode: BlendMode,
     shader: Option<Shader>,
 ) -> crate::Result<EdgeSamples> {
@@ -141,6 +161,15 @@ fn try_blend_through_an_anti_aliased_clip(
         source = source.with_shader(shader);
     }
     let full_surface = Rect::from_xywh(0.0, 0.0, f64::from(SIDE as f32), f64::from(SIDE as f32));
+    let edge = RRect::from_rect_circular(
+        Rect::from_xywh(
+            f64::from(CLIP_LEFT),
+            f64::from(CLIP_TOP),
+            f64::from(CLIP_WIDTH),
+            f64::from(CLIP_HEIGHT),
+        ),
+        f64::from(CLIP_RADIUS),
+    );
 
     let tree = {
         let mut builder = SceneBuilder::new();
@@ -151,19 +180,10 @@ fn try_blend_through_an_anti_aliased_clip(
             &Paint::fill(DESTINATION).with_anti_alias(false),
         );
         canvas.save();
-        canvas.clip_rrect_with(
-            RRect::from_rect_circular(
-                Rect::from_xywh(
-                    f64::from(CLIP_LEFT),
-                    f64::from(CLIP_TOP),
-                    f64::from(CLIP_WIDTH),
-                    f64::from(CLIP_HEIGHT),
-                ),
-                f64::from(CLIP_RADIUS),
-            ),
-            ClipOp::Intersect,
-            Clip::AntiAlias,
-        );
+        if clip == EdgeClip::Mask {
+            canvas.clip_rrect_with(edge.inflate(6.0), ClipOp::Intersect, Clip::AntiAlias);
+        }
+        canvas.clip_rrect_with(edge, ClipOp::Intersect, Clip::AntiAlias);
         canvas.draw_rect(full_surface, &source);
         canvas.restore();
         builder.add_picture(canvas.finish());
@@ -190,6 +210,7 @@ fn coverage_folded(mode: BlendMode, coverage: f32) -> [f32; 4] {
 
 /// The whole contract for one blend mode, asserted against both devices.
 fn assert_partial_coverage_feathers(
+    clip: EdgeClip,
     mode: BlendMode,
     feathering: &HeadlessRenderer,
     folded: &HeadlessRenderer,
@@ -199,7 +220,7 @@ fn assert_partial_coverage_feathers(
     assert_ne!(
         to_rgba8(feathered_fringe),
         to_rgba8(folded_fringe),
-        "{mode:?}: the corrected and folded predictions agree at coverage \
+        "{mode:?} under {clip:?}: the corrected and folded predictions agree at coverage \
          {FRINGE_COVERAGE}, so this scene cannot tell them apart — pick a source \
          colour, destination, or coverage that separates them before trusting a \
          pass here"
@@ -208,7 +229,7 @@ fn assert_partial_coverage_feathers(
     let untouched_destination = premultiplied(DESTINATION, 1.0);
     let at_full_coverage = coverage_correct(mode, 1.0);
 
-    let portable_samples = blend_through_an_anti_aliased_clip(folded, mode);
+    let portable_samples = blend_through_an_anti_aliased_clip(folded, clip, mode);
     assert_pixel(
         portable_samples.outside_the_clip,
         untouched_destination,
@@ -228,17 +249,17 @@ fn assert_partial_coverage_feathers(
         return;
     }
 
-    let feathered_samples = blend_through_an_anti_aliased_clip(feathering, mode);
+    let feathered_samples = blend_through_an_anti_aliased_clip(feathering, clip, mode);
     assert_pixel(
         feathered_samples.outside_the_clip,
         untouched_destination,
-        &format!("{mode:?}, outside the clip"),
+        &format!("{mode:?} under {clip:?}, outside the clip"),
     );
     assert_pixel(
         feathered_samples.fully_covered,
         at_full_coverage,
         &format!(
-            "{mode:?}, fully covered: the correction must not change a pixel the \
+            "{mode:?} under {clip:?}, fully covered: the correction must not change a pixel the \
              clip admits whole"
         ),
     );
@@ -246,7 +267,7 @@ fn assert_partial_coverage_feathers(
         feathered_samples.partially_covered,
         feathered_fringe,
         &format!(
-            "{mode:?}, partially covered: the pixel must read as the mode applied \
+            "{mode:?} under {clip:?}, partially covered: the pixel must read as the mode applied \
              at full strength and then mixed with the untouched destination by \
              coverage {FRINGE_COVERAGE}"
         ),
@@ -271,12 +292,14 @@ fn modes_that_cannot_absorb_coverage_feather_their_partially_covered_edge(
         BlendMode::DstAtop,
         BlendMode::Modulate,
     ] {
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            assert_partial_coverage_feathers(mode, feathering, folded);
-        }))
-        .is_err()
-        {
-            failures.push(mode);
+        for clip in EdgeClip::ALL {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                assert_partial_coverage_feathers(clip, mode, feathering, folded);
+            }))
+            .is_err()
+            {
+                failures.push((mode, clip));
+            }
         }
     }
     assert!(failures.is_empty(), "coverage modes failed: {failures:?}");
@@ -315,10 +338,13 @@ fn folded_modes_match_the_coverage_correct_definition(
         .chain([BlendMode::SrcOver])
     {
         for (device, renderer) in [("folded", native), ("one source", portable)] {
-            for fill in fills {
+            for (clip, fill) in EdgeClip::ALL
+                .into_iter()
+                .flat_map(|clip| fills.map(|fill| (clip, fill)))
+            {
                 let samples = match fill {
-                    None => blend_through_an_anti_aliased_clip(renderer, mode),
-                    Some(kind) => gradient_through_an_anti_aliased_clip(renderer, mode, kind),
+                    None => blend_through_an_anti_aliased_clip(renderer, clip, mode),
+                    Some(kind) => gradient_through_an_anti_aliased_clip(renderer, clip, mode, kind),
                 };
                 if std::panic::catch_unwind(|| {
                     assert_pixel(
@@ -339,7 +365,7 @@ fn folded_modes_match_the_coverage_correct_definition(
                 })
                 .is_err()
                 {
-                    failures.push((mode, device, fill));
+                    failures.push((mode, clip, device, fill));
                 }
             }
         }
@@ -365,34 +391,37 @@ fn dst_out_renders_the_same_with_and_without_a_second_blend_source(
         return;
     }
 
-    let feathered_samples = blend_through_an_anti_aliased_clip(feathering, BlendMode::DstOut);
-    let folded_samples = blend_through_an_anti_aliased_clip(folded, BlendMode::DstOut);
+    for clip in EdgeClip::ALL {
+        let feathered_samples =
+            blend_through_an_anti_aliased_clip(feathering, clip, BlendMode::DstOut);
+        let folded_samples = blend_through_an_anti_aliased_clip(folded, clip, BlendMode::DstOut);
 
-    // Premise: the sampled column really is a partially covered one. Between
-    // the untouched destination and the mode at full strength, and equal to
-    // neither — otherwise the equality below would hold trivially.
-    let untouched = to_rgba8(premultiplied(DESTINATION, 1.0));
-    let at_full_coverage = to_rgba8(coverage_correct(BlendMode::DstOut, 1.0));
-    let fringe = feathered_samples.partially_covered;
-    assert!(
-        (at_full_coverage[0]..untouched[0]).contains(&fringe[0]),
-        "premise: the sampled column must be partially covered — expected a red \
+        // Premise: the sampled column really is a partially covered one. Between
+        // the untouched destination and the mode at full strength, and equal to
+        // neither: otherwise the equality below would hold trivially.
+        let untouched = to_rgba8(premultiplied(DESTINATION, 1.0));
+        let at_full_coverage = to_rgba8(coverage_correct(BlendMode::DstOut, 1.0));
+        let fringe = feathered_samples.partially_covered;
+        assert!(
+            (at_full_coverage[0]..untouched[0]).contains(&fringe[0]),
+            "premise, {clip:?}: the sampled column must be partially covered, expected a red \
          channel strictly between {} (full strength) and {} (untouched), got {}",
-        at_full_coverage[0],
-        untouched[0],
-        fringe[0],
-    );
+            at_full_coverage[0],
+            untouched[0],
+            fringe[0],
+        );
 
-    assert_eq!(
-        feathered_samples.partially_covered, folded_samples.partially_covered,
-        "DstOut's destination factor already absorbs 1 - coverage, so a second \
+        assert_eq!(
+            feathered_samples.partially_covered, folded_samples.partially_covered,
+            "{clip:?}: DstOut's destination factor already absorbs 1 - coverage, so a second \
          blend source must not reach it: correcting it would apply the \
          correction twice"
-    );
-    assert_eq!(
-        feathered_samples.fully_covered, folded_samples.fully_covered,
-        "DstOut at full coverage must be untouched by this change"
-    );
+        );
+        assert_eq!(
+            feathered_samples.fully_covered, folded_samples.fully_covered,
+            "{clip:?}: DstOut at full coverage must be untouched by a second blend source"
+        );
+    }
 }
 
 /// Independent coverage survives transparent source paint and sequential operations.

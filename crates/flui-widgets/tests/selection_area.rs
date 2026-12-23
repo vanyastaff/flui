@@ -231,12 +231,12 @@ pub(crate) fn selection_area_refuses_stale_or_foreign_positions() {
             SelectionArea::new(Text::new("Other")),
         ))
     };
-    let mut laid = mounted(view("Alpha"));
+    let mut laid = mounted(view("Alpha\nBeta"));
     let (mine, foreign) = {
         let tree = consumer(&laid);
         let state = tree.state();
         (
-            runs_of(&paragraph(state, "Alpha")),
+            runs_of(&paragraph(state, "Alpha\nBeta")),
             runs_of(&paragraph(state, "Other")),
         )
     };
@@ -259,12 +259,12 @@ pub(crate) fn selection_area_refuses_stale_or_foreign_positions() {
 
     laid.pump_widget(view("Alpine"));
     let current = runs_of(&paragraph(consumer(&laid).state(), "Alpine"));
-    assert_ne!(current, mine, "the edited text has new runs");
+    assert_eq!(current, mine[..1], "the edit took the second line away");
     assert!(
         refused(laid.invoke_semantics_action(selection_request(
             current[0],
             at(current[0], 0),
-            at(mine[0], 1)
+            at(mine[1], 1)
         ))),
         "a current end with a stale one is refused"
     );

@@ -14,7 +14,8 @@ You run the check the caller names, in the checkout and with the arguments the c
 and report its outcome. You do not fix code, edit files, change the command to make it pass,
 or run checks the caller did not ask for.
 
-- Cargo runs through heli: `cargo heli <cargo arguments>`, in the foreground, one command at a
+- Cargo runs through heli, `cargo heli <cargo arguments>`, or plain `cargo <cargo arguments>` where heli
+  is not installed (a cloud session), in the foreground, one command at a
   time. Builds can take many minutes; wait for them.
 - Write the full output to a file under the session's scratch or temp directory and read it
   with `rg`/`tail`; never print a whole log.

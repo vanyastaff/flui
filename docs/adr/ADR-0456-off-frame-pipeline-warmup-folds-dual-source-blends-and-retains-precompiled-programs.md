@@ -34,8 +34,8 @@
   rebuild, saves once on `step_warmup` completion with zero post-completion allocations, and warms
   the `Rgba16Float` mipmap downsampler.
 - **Sources:** `crates/flui-engine/src/pipelines.rs`,
-  `crates/flui-engine/src/pipelines/deferred.rs`,
-  `crates/flui-engine/src/pipelines/warmup.rs`,
+  `crates/flui-engine/src/replay/pipeline_deferred.rs`,
+  `crates/flui-engine/src/replay/pipeline_warmup.rs`,
   `crates/flui-engine/src/pipelines/variants.rs`,
   `crates/flui-engine/src/pipelines/registered.rs`,
   `crates/flui-engine/src/gpu_context/warmup.rs`,
@@ -353,7 +353,7 @@ for the worker's first set (§6) reports none.
 // crates/flui-engine/src/pipelines.rs
 pub(crate) enum WarmupScope { FirstFrame, EveryKey }
 
-// crates/flui-engine/src/pipelines/deferred.rs
+// crates/flui-engine/src/replay/pipeline_deferred.rs
 pub(crate) enum DeferredPipeline { Programs, FourSample, BackgroundClear, ClipMasks, Filters, /* … */ }
 
 impl PipelineSet {
@@ -367,7 +367,7 @@ impl PipelineSet {
     pub(crate) fn absorb(&mut self, other: Self);
 }
 
-// crates/flui-engine/src/pipelines/warmup.rs
+// crates/flui-engine/src/replay/pipeline_warmup.rs
 pub(crate) enum WarmupStart {
     Library,
     Set(Option<GpuMipmapGenerator>),
@@ -568,6 +568,9 @@ Failure paths:
   warmed, and unwarmed report exactly the list's pipelines and the program's),
   `a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for` (the same on a device
   without the second blend source),
+  `the_adapter_draws_through_every_cache_with_what_the_worker_built` (the warmed frames on the
+  driver of the machine's adapter, which refuses no pipeline of the key space; the counting tests
+  around it run on wgpu's no-op backend),
   `a_format_a_frame_drew_in_is_warmed_from_the_set_the_context_holds`,
   `a_frame_reports_the_clip_mask_and_3d_pipelines_it_builds`,
   `a_second_formats_set_is_built_ahead_of_its_first_frame`,
@@ -589,9 +592,10 @@ Failure paths:
   `a_worker_and_its_frames_compile_each_shader_once`; and in
   `crates/flui-engine/tests/warm_frame_allocations.rs`:
   `step_warmup_after_completion_allocates_nothing_and_wakes_on_new_work`.
-- `crates/flui-engine/src/pipelines/deferred.rs`:
+- `crates/flui-engine/src/replay/pipeline_deferred.rs`:
   `building_every_deferred_pipeline_leaves_none_to_build` (the first set's count, the list's
-  counts and its order), `a_two_source_device_draws_fourteen_modes_with_eight_pipelines`,
+  counts and its order), `the_adapter_builds_every_pipeline_of_a_one_source_device` (the list on the
+  driver of the machine's adapter), `a_two_source_device_draws_fourteen_modes_with_eight_pipelines`,
   `registered_programs_head_the_list_and_are_handed_over_at_once`,
   `absorbing_a_copy_takes_the_registered_pipelines_its_own_list_asks_for`,
   `a_set_absorbs_what_a_copy_of_it_built`,
@@ -607,7 +611,7 @@ Failure paths:
   `a_registration_replaces_the_programs_draws_and_stops_at_the_bound`.
 - `crates/flui-engine/src/pipelines/variants.rs`:
   `the_keyed_modes_are_every_mode_with_a_fixed_function_state`.
-- `crates/flui-engine/src/pipelines/warmup.rs`:
+- `crates/flui-engine/src/replay/pipeline_warmup.rs`:
   `the_first_set_is_handed_over_before_the_rest_of_the_key_space`,
   `widening_a_formats_scope_grows_the_set_the_context_holds`,
   `an_order_is_answered_as_it_asks_whatever_the_worker_holds`,

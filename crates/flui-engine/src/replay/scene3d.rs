@@ -219,7 +219,6 @@ impl GpuReplay {
             op.attachment_to_root,
             false,
             chain,
-            false,
             crate::replay::clip::MaskFootprint::from_scissor(
                 op.scissor,
                 ctx.viewport_size,

@@ -22,6 +22,9 @@ pub mod reconcile_event;
 #[cfg(any(test, feature = "testing"))]
 pub mod test_utils;
 
+pub(crate) use containment::contain_cleanup;
 pub use element_tree::{ElementNode, ElementTree};
-pub(crate) use element_tree::{ProvisionalOrder, SubtreeRemoval, enclosing_sparse_child};
+pub(crate) use element_tree::{
+    InsertedChild, ProvisionalOrder, SubtreeRemoval, enclosing_sparse_child,
+};
 pub use reconcile_event::{RECONCILE_TARGET, ReconcileEvent, ReconcileEventKind};

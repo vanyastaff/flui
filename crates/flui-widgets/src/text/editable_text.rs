@@ -277,7 +277,7 @@ pub struct EditableText {
     ///
     /// The substitution happens where the controller's text becomes the
     /// render view's, so nothing below this widget ever receives the real
-    /// text: `RenderEditable`'s `plain_text`, its `TextPainter`, the layer
+    /// text: `RenderEditable`'s `plain_text`, its text painter, the layer
     /// tree and every diagnostic downstream all carry the mask. That is
     /// stronger than redacting at each of those points, because it cannot be
     /// forgotten at a new one.

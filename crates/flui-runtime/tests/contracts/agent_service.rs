@@ -19,7 +19,8 @@ use flui_protocol::{
     input::PointerDevice, locator::Locator, locator::Target, overlay::BuildState,
     overlay::BuildStatusParams, overlay::Diagnostic, overlay::Diagnostics,
     overlay::MAX_DIAGNOSTICS, overlay::SourceLocation, reload::CodeVersion, reload::ProcessOutcome,
-    reload::ViewsBehind, session::AppDescription, tree::WindowId, wire::ActionName,
+    reload::ViewsBehind, session::AppDescription, session::Epoch, session::RunTag, tree::WindowId,
+    wire::ActionName,
 };
 use flui_runtime::agent::{Limits, Refused, Service, ServiceConfig, Session, Status};
 use flui_runtime::ui_runtime::{NativeForms, NativeLines};
@@ -245,6 +246,37 @@ fn the_service_takes_conversations_up_to_its_limit_and_none_once_stopped() {
         assert_eq!(session.status(), Status::Closed);
     }
     assert_eq!(service.accept(now).err(), Some(Refused::Stopped));
+}
+
+/// One development session attaches all its tools at once: `flui run` with its build reports and
+/// its reload outcomes, two `flui mcp` that read, one of which drives, `flui drive`, `flui perf`
+/// and `flui record`.
+#[test]
+fn the_tools_of_one_development_session_attach_at_once() {
+    let service = service(Limits::default(), None);
+    let waker = CountingWaker::new().shared().waker();
+    let now = Instant::now();
+    let mut attached = vec![greeted(&service, now, &waker)];
+    for tool in [
+        "build reports",
+        "reload outcomes",
+        "a model that reads",
+        "another model",
+        "flui drive",
+        "flui perf",
+        "flui record",
+    ] {
+        let mut session = service
+            .accept(now)
+            .unwrap_or_else(|refused| panic!("{tool} finds no place: {refused:?}"));
+        session.receive(&hello_as(TOKEN, Some("observer")), now);
+        session.poll(now, &waker);
+        assert_eq!(transmitted(&mut session).len(), 1, "{tool} is greeted");
+        attached.push(session);
+    }
+    for session in &attached {
+        assert_eq!(session.status(), Status::Open, "every one of them stays");
+    }
 }
 
 /// The hello's answer to a conversation refused at its hello, and where that leaves it.
@@ -1144,6 +1176,8 @@ fn native_service() -> Service {
         records_native: true,
         serves_window_screenshot: false,
         token: TOKEN.to_owned(),
+        epoch: "0000001".parse::<Epoch>().expect("an epoch"),
+        run_tag: RunTag::FIRST,
         app: AppDescription::new("counter", "headless"),
         limits: Limits::default(),
         on_driver_gone: None,
@@ -1621,7 +1655,8 @@ fn a_request_with_bytes_that_are_no_utf8_in_a_field_nobody_reads_is_answered_by_
 /// holds one.
 #[test]
 fn a_line_that_is_no_request_is_refused_by_the_id_its_object_names() {
-    const BROKEN: &str = "a request is a JSON object with an id, a method and its params";
+    const BROKEN: &str = "a request is a JSON object with an id, a method, its params, and the \
+                          epoch of the hello its handles came with where it names one";
     const NAMELESS: &str = "a request is a JSON object that carries an id: a number or a string";
     let no_utf8 = {
         let mut line = br#"{"id":6,"meparams":{"n"#.to_vec();
@@ -1933,6 +1968,161 @@ fn an_app_subscription_ends_by_its_number_and_an_unknown_number_is_unknown_handl
         Vec::<Value>::new(),
         "an ended subscription reads no later event"
     );
+}
+
+/// A window's number names one hold for the window's life: a recording and a subscription never
+/// share one, and a stopped recording's is not given again. Fails if each kind counts its own,
+/// or a stop frees the number.
+#[test]
+fn a_windows_number_names_one_hold_for_the_windows_life() {
+    let service = service(Limits::default(), None);
+    let (mut host, _agent, _presses) = shown(&service);
+    let waker = CountingWaker::new().shared().waker();
+    let now = Instant::now();
+    let mut session = greeted(&service, now, &waker);
+    let window = listed_window(&mut session, &mut host, now, &waker);
+    let mut ask = |request: Value| {
+        session.receive(&line(&request), now);
+        let mut lines = Vec::new();
+        for _ in 0..4 {
+            session.poll(now, &waker);
+            let _ = host.pump(Duration::from_millis(16));
+            session.poll(now, &waker);
+            lines.extend(transmitted(&mut session));
+            if lines.iter().any(|line| line["id"] == 9) {
+                break;
+            }
+        }
+        let answer = answer_of(&lines, 9).clone();
+        assert!(answer.get("error").is_none(), "{request}: {answer}");
+        answer
+    };
+    let mut given = Vec::new();
+    for _ in 0..2 {
+        let recording = ask(json!({ "id": 9, "method": "recording.start", "params": {
+            "window": window, "layers": ["input"]
+        } }))["result"]["recording"]
+            .clone();
+        let subscription = ask(json!({ "id": 9, "method": "events.subscribe", "params": {
+            "events": [{ "event": "window.frame", "window": window }]
+        } }))["result"]["subscription"]
+            .clone();
+        for number in [&recording, &subscription] {
+            assert!(number.is_u64(), "a number: {number}");
+            assert!(
+                !given.contains(number),
+                "{number} names two holds: {given:?}"
+            );
+            given.push(number.clone());
+        }
+        ask(json!({ "id": 9, "method": "recording.stop", "params": {
+            "window": window, "recording": recording
+        } }));
+    }
+}
+
+/// A request that names another run of the app is refused before its method is looked up or its
+/// parameters read, and presses nothing: its handles are the other run's, whose numbers start
+/// over here. The same request that names this run, or none, is taken. Fails with the check
+/// taken out of `admit`: the press lands in the app that replaced the one it was meant for.
+#[test]
+fn a_request_meant_for_another_run_is_refused_before_its_method_is_looked_up() {
+    let service = service(Limits::default(), None);
+    let (mut host, _agent, presses) = shown(&service);
+    let waker = CountingWaker::new().shared().waker();
+    let now = Instant::now();
+    let (mut session, hello) = greeted_as(&service, now, &waker, None);
+    assert_eq!(hello["hello"]["epoch"], "0000001", "{hello}");
+    assert_eq!(hello["hello"]["run_tag"], "1", "{hello}");
+
+    let press = serde_json::from_slice::<Value>(&press_go(7)).expect("a request");
+    let meant_for = |epoch: &str, mut request: Value| {
+        request["epoch"] = json!(epoch);
+        request
+    };
+    let stray = [
+        meant_for("0000002", press.clone()),
+        meant_for("0000002", json!({ "id": 7, "method": "no.such.method" })),
+        meant_for(
+            "0000002",
+            json!({ "id": 7, "method": "events.unsubscribe", "params": { "unread": [] } }),
+        ),
+    ];
+    for request in stray {
+        session.receive(&line(&request), now);
+        session.poll(now, &waker);
+        let _ = host.pump(Duration::from_millis(16));
+        session.poll(now, &waker);
+        let lines = transmitted(&mut session);
+        let error = &answer_of(&lines, 7)["error"];
+        assert_eq!(error["code"], "stale", "{request}: {lines:?}");
+        assert_eq!(error["retry"], "never", "{lines:?}");
+        assert_eq!(error["kind"], "process", "{lines:?}");
+        assert_eq!(error["handle"], "0000002", "{lines:?}");
+    }
+    assert_eq!(presses.load(Ordering::SeqCst), 0, "a stray press landed");
+
+    for (pressed, request) in [meant_for("0000001", press.clone()), press]
+        .into_iter()
+        .enumerate()
+    {
+        session.receive(&line(&request), now);
+        for _ in 0..4 {
+            session.poll(now, &waker);
+            let _ = host.pump(Duration::from_millis(16));
+        }
+        session.poll(now, &waker);
+        let lines = transmitted(&mut session);
+        assert!(answer_of(&lines, 7).get("error").is_none(), "{lines:?}");
+        assert_eq!(presses.load(Ordering::SeqCst) as usize, pressed + 1);
+    }
+}
+
+/// The app's own subscriptions are numbered by the service, so a number names one of them for
+/// the app's life: another connection's is refused, and a number is not given again once its
+/// subscription ended. Fails if each conversation counts its own: both would hold number 1.
+#[test]
+fn an_app_subscriptions_number_names_one_subscription_for_the_services_life() {
+    let service = service(Limits::default(), None);
+    let waker = CountingWaker::new().shared().waker();
+    let now = Instant::now();
+    let mut first = greeted(&service, now, &waker);
+    let (mut second, _) = greeted_as(&service, now, &waker, Some("observer"));
+    let ask = |session: &mut Session, method: &str, params: Value| {
+        session.receive(
+            &line(&json!({ "id": 1, "method": method, "params": params })),
+            now,
+        );
+        session.poll(now, &waker);
+        answer_of(&transmitted(session), 1).clone()
+    };
+    let subscribe = |session: &mut Session| {
+        let answer = ask(
+            session,
+            "events.subscribe",
+            json!({ "events": [{ "event": "app.reloaded" }] }),
+        );
+        answer["result"]["subscription"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the subscription's number: {answer}"))
+    };
+    let (held, other) = (subscribe(&mut first), subscribe(&mut second));
+    assert_ne!(held, other, "two subscriptions share a number");
+
+    let refused = ask(
+        &mut second,
+        "events.unsubscribe",
+        json!({ "subscription": held }),
+    );
+    assert_eq!(refused["error"]["code"], "unknown_handle", "{refused}");
+    let ended = ask(
+        &mut first,
+        "events.unsubscribe",
+        json!({ "subscription": held }),
+    );
+    assert!(ended.get("error").is_none(), "{ended}");
+    let next = subscribe(&mut first);
+    assert!(![held, other].contains(&next), "{next} was given before");
 }
 
 /// A subscriber that does not read while more `app.reloaded` events are pushed than the service holds

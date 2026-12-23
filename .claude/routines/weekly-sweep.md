@@ -18,12 +18,12 @@ Start from the commits of the last seven days (`git log --since=7.days origin/ma
 crates they touched, then at most five older items the previous report did not list. Look for
 these, each with its `file:line`:
 
-- a use of a form from the "Not" column of AGENTS.md "Current forms", and a concept with two
+- a use of a form from the "Not" column of a "Current forms" table in `docs/agents/`, and a concept with two
   live ways of doing it of which neither is deprecated;
 - a document (an ADR, an `ARCHITECTURE.md`, `docs/`, a field doc) that states what the code does
   not do, or two documents that state one fact differently ("One source per fact");
-- a rule of AGENTS.md or CLAUDE.md that no longer matches the code or the tools it names, or two
-  rules that say one thing in two places;
+- a rule of AGENTS.md, CLAUDE.md or `docs/agents/` that no longer matches the code or the tools it names, two
+  rules that say one thing in two places, or a line AGENTS.md "Changing this file" says should leave;
 - an entry of `docs/gaps.md` whose code has landed, or code that leaves an accepted ADR section
   unbuilt without an entry there.
 

@@ -546,12 +546,13 @@ pub trait ElementBase: Any + 'static {
     /// The build seam is cut so that
     /// `build_into_views` runs the behavior's `build()` and returns the
     /// owned child views WITHOUT touching any child storage: the element
-    /// holds none. The reconcile half is run by
-    /// [`BuildOwner::build_scope`](crate::owner::BuildOwner),
-    /// which feeds the returned views to `reconcile_children_by_id` against
-    /// the slab-resident [`ElementTree`](crate::tree::ElementTree) with a
-    /// fresh `&mut tree` borrow. No `&mut element` is ever live across a
-    /// `&mut tree` child mutation.
+    /// holds none. [`BuildOwner::build_scope`](crate::owner::BuildOwner) turns
+    /// them into elements of the slab-resident
+    /// [`ElementTree`](crate::tree::ElementTree) with a fresh `&mut tree`
+    /// borrow: it mounts them where the element has no children yet, and
+    /// matches them against its children (`reconcile_children_by_id`)
+    /// otherwise. No `&mut element` is ever live across a `&mut tree` child
+    /// mutation.
     ///
     /// Return contract by behavior:
     /// - Stateless / Stateful → `ChildViews::one(child_view)`.

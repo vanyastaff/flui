@@ -134,6 +134,9 @@ tokio = { workspace = true, features = ["sync"] }
 # The driver agent (ADR-0239): the launch's names and the app's introduction.
 # The conversation is flui-runtime's (ADR-0288).
 flui-protocol = { workspace = true }
+# The epoch that tells one run of the app from another to the agent's clients
+# (ADR-0421 §5): the operating system's random source, the page's in a browser.
+getrandom = { workspace = true }
 
 # `CancellationToken`, which the task/worker/service lifecycle layer
 # (ADR-0049) derives from the execution services' cancellation root. Native
@@ -167,6 +170,7 @@ widestring = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
 # The page is handed a payload as text (`Frame::into_page_message`).
 flui-protocol = { workspace = true, features = ["page"] }
+getrandom = { workspace = true, features = ["wasm_js"] }
 
 # Android platform (android_main entry point needs AndroidApp type)
 [target.'cfg(target_os = "android")'.dependencies]

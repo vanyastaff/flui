@@ -176,7 +176,11 @@ mod conversation_tests {
         let mut lines = BufReader::new(stream.try_clone().expect("clone")).lines();
         let hello: Value =
             serde_json::from_str(&lines.next().expect("a hello").expect("a line")).expect("json");
-        writeln!(out, r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}"}}}}"#).expect("hello");
+        writeln!(
+            out,
+            r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}","epoch":"0000001","run_tag":"1"}}}}"#
+        )
+        .expect("hello");
         (hello, lines)
     }
 

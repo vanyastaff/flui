@@ -308,7 +308,7 @@ pub enum WindowFocus {
     #[default]
     Inactive,
     /// The active window of its desktop, the one the user works in, with the
-    /// keyboard held by a window it owns (a Win32 window whose owned popup has
+    /// keyboard held by a window inside it (a Win32 window whose child window has
     /// the focus).
     Active,
     /// The active window, holding the keyboard itself.

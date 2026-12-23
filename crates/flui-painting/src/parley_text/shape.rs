@@ -217,7 +217,7 @@ impl KeptLines {
 
 impl ParagraphLayout {
     /// How many lines the paragraph keeps.
-    pub(super) fn kept(&self) -> usize {
+    pub(crate) fn kept(&self) -> usize {
         self.lines.count
     }
 
@@ -245,6 +245,43 @@ impl ParagraphLayout {
     /// The paragraph's width: the width of [`metrics`](Self::metrics).
     pub(crate) fn width(&self) -> f64 {
         f64::from(self.alignment_width)
+    }
+
+    /// How far right the widest line reaches, its trailing whitespace left out:
+    /// the least width the lines need, whatever box they are placed in.
+    pub(crate) fn reach(&self) -> f32 {
+        self.lines.reach
+    }
+
+    /// Whether the width of its box places the paragraph's lines: whether it is
+    /// laid out again for another box.
+    pub(crate) fn is_placed_in_box(&self) -> bool {
+        self.placed_in_box
+    }
+
+    /// Leaves the last line out of the paragraph, or takes it back. It is the
+    /// empty line, never the only one, that the hard break the text ends in
+    /// opens, and it is left out where the text goes on in another paragraph,
+    /// whose first line it is. Whether that changed the lines, and so what the
+    /// paragraph paints as.
+    pub(crate) fn leave_last_line_out(&mut self, out: bool) -> bool {
+        let count = self.shaping.layout.len() - usize::from(out);
+        if count == self.lines.count {
+            return false;
+        }
+        // An empty line reaches nowhere, so the widths stand.
+        self.lines = KeptLines {
+            widest: self.lines.widest,
+            ..KeptLines::of(
+                &self.shaping.layout,
+                count,
+                self.lines.reach,
+                self.line_height,
+            )
+        };
+        self.placed = OnceLock::new();
+        self.line_layouts = OnceLock::new();
+        true
     }
 
     /// Lays this paragraph out at least `min_width` wide with its lines broken
@@ -1032,6 +1069,31 @@ impl TextContext {
             }
             Err(miss) => miss,
         };
+        let mut layout = self.lay_out(paragraph, before)?;
+        self.shape_cache
+            .offer(miss, paragraph, &mut layout, &mut self.spare_layout);
+        Ok(layout)
+    }
+
+    /// [`relayout`](Self::relayout) of a paragraph that no other shares, a block of a
+    /// text laid out in blocks: it is neither looked for among the kept paragraphs
+    /// nor offered to them, so typing in a long text pushes no label out.
+    pub(crate) fn relayout_unshared(
+        &mut self,
+        paragraph: &ParagraphSpec<'_>,
+        before: Option<ParagraphLayout>,
+    ) -> Result<ParagraphLayout, TextLayoutError> {
+        validate_request(paragraph)?;
+        self.lay_out(paragraph, before)
+    }
+
+    /// Lays out `paragraph`, a valid request, from `before` as
+    /// [`relayout`](Self::relayout) says.
+    fn lay_out(
+        &mut self,
+        paragraph: &ParagraphSpec<'_>,
+        before: Option<ParagraphLayout>,
+    ) -> Result<ParagraphLayout, TextLayoutError> {
         let max_lines = paragraph.max_lines.filter(|&lines| lines > 0);
         let width = break_width(paragraph.max_width);
         let broken = before.and_then(|before| {
@@ -1094,7 +1156,7 @@ impl TextContext {
         if alignment == Some(Alignment::Justify) {
             lines = lines.justified(&shaped.layout);
         }
-        let mut layout = ParagraphLayout {
+        let layout = ParagraphLayout {
             shaping: HeldShaping::Own(Shaping {
                 layout: shaped.layout,
                 text: shaped.text,
@@ -1119,8 +1181,6 @@ impl TextContext {
         if shaped_anew {
             validate_glyphs(&layout)?;
         }
-        self.shape_cache
-            .offer(miss, paragraph, &mut layout, &mut self.spare_layout);
         Ok(layout)
     }
 
@@ -2152,6 +2212,45 @@ mod tests {
         let exact = wrapped(Some(full.line_count)).metrics();
         assert!(!exact.truncated, "keeping every line is no truncation");
         assert!((exact.height - full.height).abs() < 1e-3);
+    }
+
+    /// The empty line after the last break leaves with its height alone, and
+    /// comes back as it was: justified lines stay as wide as they are set. Only
+    /// the first of two equal answers changes the paragraph.
+    #[test]
+    fn the_last_line_is_left_out_and_taken_back() {
+        let spans = [("one two three four five six\n".to_owned(), None)];
+        let mut paragraph = TextContext::new(&FontCollection::new())
+            .shape(&ParagraphSpec {
+                font_weight_adjustment: 0,
+                spans: &spans,
+                default_style: None,
+                font_size: 16.0,
+                max_width: Some(96.0),
+                min_width: 96.0,
+                text_align: crate::typography::TextAlign::Justify,
+                line_height: Some(20.0),
+                direction: TextDirection::Ltr,
+                max_lines: None,
+                ellipsis: None,
+            })
+            .expect("the fixture shapes");
+        let whole = paragraph.metrics();
+        assert!(
+            whole.max_line_width > f64::from(paragraph.reach()),
+            "a line is set wider than its text"
+        );
+
+        assert!(paragraph.leave_last_line_out(true));
+        assert!(!paragraph.leave_last_line_out(true));
+        let left = paragraph.metrics();
+        assert_eq!(left.line_count + 1, whole.line_count);
+        assert!((left.height + 20.0 - whole.height).abs() < 1e-3);
+        assert!((left.max_line_width - whole.max_line_width).abs() < f64::EPSILON);
+
+        assert!(paragraph.leave_last_line_out(false));
+        assert!(!paragraph.leave_last_line_out(false));
+        assert_eq!(format!("{:?}", paragraph.metrics()), format!("{whole:?}"));
     }
 
     /// The content widths are the widest word and the single-line width,

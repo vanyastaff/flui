@@ -164,7 +164,7 @@ struct Written<'a, W: Write> {
     native: Option<&'a mut NativeFiles>,
     /// The window the recording was started on: its number counts in that window alone.
     window: flui_protocol::tree::WindowId,
-    ours: u64,
+    ours: flui_protocol::record::RecordingNumber,
     /// The rows written, as [`RecordSummary::rows`] counts them: the header, the `gap` rows
     /// and the `end` row aside.
     rows: u64,

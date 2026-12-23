@@ -69,13 +69,17 @@ pub(crate) fn write(app: &Path, output: &Path) -> BuildResult<u64> {
 /// A file in `parent` with the permissions a file made there gets, which the
 /// archive keeps: a temporary file is its owner's alone.
 fn staged_file(parent: &Path) -> std::io::Result<tempfile::NamedTempFile> {
-    let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        builder.permissions(fs::Permissions::from_mode(0o666));
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o666))
+            .tempfile_in(parent)
     }
-    builder.tempfile_in(parent)
+    #[cfg(not(unix))]
+    {
+        tempfile::NamedTempFile::new_in(parent)
+    }
 }
 
 fn options(mode: u32) -> SimpleFileOptions {

@@ -37,6 +37,15 @@ cargo-test-args = [
     "routable_derive_ui",          # flui-widgets' routable_ui trybuild suite
     "--skip",
     "cli_create::generated_",
+    # flui-cli's builds of a small application, each run by cargo. A skip names a module, so the
+    # few tests beside them that run no cargo are left out too: a mutant of `image_session` or
+    # `dev_dylib` that survives is judged by `cargo nextest run -p flui-cli run::`.
+    "--skip",
+    "run::image_session::tests::",
+    "--skip",
+    "run::dev_dylib::tests::",
+    "--skip",
+    "build::tests::release_paths::",
     # the facade_it target's facade_consumer module, every test of which builds a project
     "--skip",
     "ordinary_facade_graph_excludes_test_support",
@@ -55,4 +64,6 @@ cargo-test-args = [
     # would redden the baseline); nextest, which gives each a desktop of its own, runs them
     "--skip",
     "windows_desktop::",
+    "--skip",
+    "nvda::",
 ]

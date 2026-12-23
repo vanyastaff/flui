@@ -684,8 +684,9 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
 - **A clip is an immutable expression.** Its geometry captures the validated `f64` affine
   transform at record time and keeps ordered `Intersect` and `Difference` operations. A singular
   `Intersect` is empty and a singular `Difference` leaves membership intact. Non-finite geometry,
-  negative extents or radii, unsupported transforms and coordinates past `GPU_CLIP_LIMIT` (2²⁰)
-  return typed errors, never a clamped shape (`clip_failures_and_singular_membership_recover`).
+  negative extents or radii, unsupported transforms and, in a mask, coordinates past
+  `GPU_CLIP_LIMIT` (2²⁰) return typed errors, never a clamped shape
+  (`clip_failures_and_singular_membership_recover`).
 - **Bounded expressions.** An expression lowers to fixed uniforms of at most `MAX_CLIP_DEPTH`
   nodes and `MAX_CLIP_EDGES` edges. Membership is Boolean on a common 8×8 sample grid before one
   `R8` coverage resolve; an all-hard expression tests the pixel centre once. Cumulative membership
@@ -740,10 +741,26 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   footprint no draw reaches fails closed to the empty mask, and a cached mask answers only crops
   it contains (`a_partial_frame_resolves_clip_coverage_only_inside_its_damage`). Preparation keeps
   bindings within one submission encoder.
-- **A clip that contains its draws needs no mask.** Integral hard rectangles use the root scissor
-  for the draw families that install it, analytic shadows included; fractional edges,
-  anti-aliasing, curves and attachment rebases keep masks except where every pixel the draws
-  write lies in the clip's interior (`MaskInterior`,
+- **A chain says what cuts its draws** (`ClipForm`,
+  [ADR-0489](../../docs/adr/ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)),
+  told link by link as it is recorded: the scissor for hard upright rectangles on whole root
+  pixels, the slot for one rounded shape among them, a mask for every other chain. Both passes ask
+  `replay/flush/run_clip.rs` what cuts a run: a shadow, which has no slot, and a run that isolates
+  its coverage read a mask where the form is not theirs to read
+  (`a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip`,
+  `a_chain_is_cut_by_what_its_draws_carry`). A slot gives a pixel the area its shape covers of it
+  (`clipShapeArea`), what a mask counts by samples: whole after one comparison for a pixel level
+  with no corner, and by its four quarters on the edge
+  (`a_slot_gives_a_pixel_the_area_a_side_leaves_of_it`,
+  `a_slot_is_near_the_area_of_its_shape_at_a_corner`,
+  `a_rounded_clip_thinner_than_a_pixel_leaves_its_area`). A slot holds its shape about the shape's
+  centre (`ClipSlotLayout`), so coordinates far from the origin cost it no precision
+  (`a_rounded_clip_far_from_the_origin_cuts_where_it_stands`). A shape over 2²¹ pixels across, one
+  skewed by more than 1.1, or one squeezed until a corner bends within a fifth of a pixel takes a
+  mask where a mask holds it, since there the mask is the nearer (`is_as_near_as_a_mask`,
+  `a_rounded_clip_of_any_size_cuts_where_its_corners_are`).
+- **A clip that contains its draws needs no mask.** Under a chain only a mask holds, none is
+  resolved where every pixel the draws write lies in the clip's interior (`MaskInterior`,
   `a_clip_that_contains_its_draws_resolves_no_mask`). That verdict is kept with the clip's masks
   (`CropBinding::Contained`), so a later segment under the same clip is not lowered again
   (`a_contained_clip_is_lowered_once_across_segment_barriers`,
@@ -755,13 +772,11 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   `rsuperellipse_slot`): a rounded rectangle with area takes the circular slot where every corner
   is circular and no wider than half the shorter side and the elliptical slot otherwise, a
   superellipse takes the circular slot under that bound, and neither answers for any other
-  superellipse or for a box without area. The state stack installs what it answers
-  and `ClipChain::is_one_rounded_link` asks it, so early-Z admits the
-  runs a slot clips. A draw under any other rounded clip reads the chain's mask, or nothing where
+  superellipse or for a box without area. The state stack installs what it answers and `ClipForm`
+  asks it. A draw under any other rounded clip reads the chain's mask, or nothing where
   the clip contains it (`a_rounded_clip_installs_the_slot_that_is_its_shape`,
   `a_draw_a_rounded_clip_contains_keeps_every_pixel`,
-  `a_rounded_clip_without_area_leaves_nothing_of_its_draw`,
-  `a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip_without_a_slot`).
+  `a_rounded_clip_without_area_leaves_nothing_of_its_draw`).
 - **A scaled attachment resamples geometry** in its own sample domain instead of resizing a
   root-resolution mask.
 - **Every pipeline of the engine's own compiles under optimised FXC**, which a release build on

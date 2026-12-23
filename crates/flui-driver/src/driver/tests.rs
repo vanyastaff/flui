@@ -7,7 +7,7 @@ use std::time::Duration;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::error::Retry;
 use flui_protocol::method::{self, Method as _};
-use flui_protocol::session::{Capabilities, HelloReply, Isolation};
+use flui_protocol::session::{Capabilities, Epoch, HelloReply, Isolation, RunTag};
 use flui_protocol::version::PROTOCOL_VERSION;
 use serde_json::json;
 
@@ -21,18 +21,17 @@ type Sent = Arc<CrossThreadMutex<Vec<(&'static str, bool)>>>;
 /// A transport whose agent serves `methods` and answers no call: each call fails as one whose
 /// budget ran out, by the `repeats` it was sent with.
 struct Silent {
-    hello: HelloReply,
     sent: Sent,
 }
 
 impl Transport for Silent {
-    fn hello(&self) -> &HelloReply {
-        &self.hello
-    }
-
     fn call(&mut self, call: Call) -> Result<Reply> {
         self.sent.lock().push((call.method, call.repeats));
         Err(unanswered(&call))
+    }
+
+    fn is_open(&mut self) -> bool {
+        true
     }
 
     fn take_events(&mut self) -> (Vec<flui_protocol::events::Event>, u64) {
@@ -49,12 +48,14 @@ fn silent(methods: &[&str]) -> (Driver, Sent) {
     let mut capabilities = Capabilities::default();
     capabilities.methods = methods.iter().map(|method| (*method).to_owned()).collect();
     let sent = Sent::default();
+    let epoch = "0000001".parse::<Epoch>().expect("an epoch");
+    let hello = HelloReply::new(PROTOCOL_VERSION, epoch, RunTag::FIRST).capabilities(capabilities);
     let transport = Silent {
-        hello: HelloReply::new(PROTOCOL_VERSION).capabilities(capabilities),
         sent: Arc::clone(&sent),
     };
     let driver = Driver::new(
         Box::new(transport),
+        hello,
         None,
         Isolation::InProcess,
         Duration::from_millis(5),

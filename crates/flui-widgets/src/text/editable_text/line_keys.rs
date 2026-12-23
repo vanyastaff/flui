@@ -253,21 +253,24 @@ impl LineKeys {
         let before = controller.revision();
         let aim = self.aim.get().filter(|aim| aim.revision == before);
         let x = aim.map(|aim| aim.x);
-        let (to, x) = match self
-            .with_layout(controller, |editable| editable.step_by_line(from, step, x))
-        {
-            Some(Some(moved)) => (moved.position, Some(moved.x)),
-            // No line that way: an Apple or an Android field goes on to the
-            // end of the text, any other stays.
-            Some(None) if is_apple(platform) || platform == TargetPlatform::Android => {
-                (text_end(controller, forward), x)
-            }
-            Some(None) => (from, x),
-            None => (
-                TextPosition::downstream(step_in_text(&controller.text(), from.offset, forward)),
-                None,
-            ),
-        };
+        let (to, x) =
+            match self.with_layout(controller, |editable| editable.step_by_line(from, step, x)) {
+                Some(Some(moved)) => (moved.position, Some(moved.x)),
+                // No line that way: an Apple or an Android field goes on to the
+                // end of the text, any other stays.
+                Some(None) if is_apple(platform) || platform == TargetPlatform::Android => {
+                    (text_end(controller, forward), x)
+                }
+                Some(None) => (from, x),
+                None => (
+                    TextPosition::downstream(step_in_text(
+                        &controller.shared_text(),
+                        from.offset,
+                        forward,
+                    )),
+                    None,
+                ),
+            };
         controller.move_caret_to(to, extend);
         // A listener that edited in reply ends the run.
         let revision = controller.revision();
@@ -284,7 +287,7 @@ impl LineKeys {
             .with_layout(controller, |editable| editable.line_range_at(caret))
             .flatten()
             .unwrap_or_else(|| {
-                let text = controller.text();
+                let text = controller.shared_text();
                 line_start(&text, caret.offset)..line_break_after(&text, caret.offset)
             });
         if forward && !line.is_empty() {
@@ -303,13 +306,12 @@ impl LineKeys {
         controller: &TextEditingController,
         ask: impl FnOnce(&RenderEditable) -> R,
     ) -> Option<R> {
-        let text = controller.text();
+        let text = controller.shared_text();
         with_editable_global(
             self.pipeline.as_ref()?,
             &self.inner_anchor,
             |editable, _| {
-                (editable.painter().has_layout() && editable.plain_text() == text)
-                    .then(|| ask(editable))
+                (editable.has_layout() && *editable.plain_text() == *text).then(|| ask(editable))
             },
         )
     }

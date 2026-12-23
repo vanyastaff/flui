@@ -977,6 +977,7 @@ mod coverage;
 pub(super) mod early_z;
 pub(crate) mod ordered;
 mod path_meshes;
+mod run_clip;
 
 #[cfg(all(test, feature = "testing"))]
 mod image_cache_tests {

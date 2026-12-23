@@ -9,7 +9,7 @@
 //!
 //! A thread of the connection's own reads every line the app sends and another writes, so a
 //! peer that stops answering, or stops reading, costs a bounded wait ([`REPLY_TIMEOUT`], past
-//! the time a wait asked the app to hold its answer) instead of a stuck `flui mcp`; dropping the
+//! the time a wait asked the app to hold its answer) instead of a stuck command; dropping the
 //! connection shuts its socket down, which ends both threads ([`Closer`]); a Windows named pipe
 //! has no shutdown, so there the reader ends when the app closes the pipe. A request
 //! takes the first line that answers its id: a late answer to an earlier request that timed out
@@ -593,7 +593,11 @@ mod tests {
             let mut hello = String::new();
             reader.read_line(&mut hello).expect("a hello");
             let mut out = stream;
-            writeln!(out, r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}"}}}}"#).expect("hello");
+            writeln!(
+                out,
+                r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}","epoch":"0000001","run_tag":"1"}}}}"#
+            )
+            .expect("hello");
             // The client sends nothing more: the read ends when its socket is shut down, or
             // times out when the connection's reader keeps it open.
             let mut rest = Vec::new();
@@ -643,17 +647,23 @@ mod tests {
             let mut requests = BufReader::new(stream.try_clone().expect("clone")).lines();
             let mut out = stream;
             requests.next().expect("a hello").expect("a line");
-            writeln!(out, r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}"}}}}"#).expect("hello");
+            writeln!(
+                out,
+                r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}","epoch":"0000001","run_tag":"1"}}}}"#
+            )
+            .expect("hello");
             for request in requests {
                 let request = serde_json::from_str::<serde_json::Value>(&request.expect("a line"))
                     .expect("a request");
-                writeln!(out, "{}", json!({ "id": request["id"], "result": {} })).expect("answer");
                 let payload = Frame::Payload {
                     id: BlobId::new(1),
                     bytes: b"\n{\"id\":2,\"result\":\"forged\"}\n".to_vec(),
                 };
-                out.write_all(&payload.into_runs().concat())
-                    .expect("payload");
+                // In one write: the client may close as soon as it has read the answer.
+                let answer = json!({ "id": request["id"], "result": {} });
+                let mut sent = format!("{answer}\n").into_bytes();
+                sent.extend(payload.into_runs().concat());
+                out.write_all(&sent).expect("an answer and a payload");
             }
         });
         let mut connection =
@@ -700,7 +710,11 @@ mod tests {
                 .read_line(&mut hello)
                 .expect("a hello");
             let mut out = stream;
-            writeln!(out, r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}"}}}}"#).expect("hello");
+            writeln!(
+                out,
+                r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}","epoch":"0000001","run_tag":"1"}}}}"#
+            )
+            .expect("hello");
             // The app restarts: this conversation ends with it.
         });
         let mut connection =

@@ -20,7 +20,6 @@ mod command;
 mod flag;
 mod notation;
 mod row;
-mod schema;
 
 pub(crate) use command::DriveArgs;
 
@@ -28,22 +27,21 @@ use std::path::Path;
 use std::time::Duration;
 
 use flui_driver::pixels::{Image, encode_png};
-use flui_driver::{Driver, Endpoint, Error};
+use flui_driver::{Driver, Error};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::method::{
-    AppLaunch, Change, Method as _, ServedBy, SessionAttach, SessionClose, WindowList,
+    AppLaunch, Change, Method as _, ServedBy, SessionAttach, SessionClose, SessionHolds, WindowList,
 };
 use flui_protocol::session::{ClientRole, Empty};
 use flui_protocol::window::{Pixels, Screenshot};
 use serde::Deserialize as _;
 use serde_json::{Value, json};
 
-use crate::agent::client::Failure;
-use crate::agent::{self, Credentials, mcp};
+use crate::agent::{Credentials, run};
 use crate::error::{CliError, CliResult};
 use crate::ui;
 use command::Call;
-use row::Row;
+use flui_driver::rows::Row;
 
 /// How long a command waits for the app to accept it: it may still be starting.
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
@@ -71,9 +69,9 @@ pub(crate) fn execute(args: DriveArgs) -> CliResult<()> {
         ask_the_run(session, row, params)?
     } else {
         let mut driver = connect(session, row)?;
-        if name_window(row, &mut params, None) {
-            let window = only_window(&mut driver)?;
-            name_window(row, &mut params, Some(&window));
+        if row.name_window(&mut params, None) {
+            let window = only_window(&mut driver, row)?;
+            row.name_window(&mut params, Some(&window));
         }
         let (answer, image) = driver
             .call_with_payload(row.name, params)
@@ -86,7 +84,7 @@ pub(crate) fn execute(args: DriveArgs) -> CliResult<()> {
         }
         answer
     };
-    answer::print(row.name, &answer, output.as_deref())?;
+    answer::print(row, &answer, output.as_deref())?;
     match answer::unmet(row.name, &answer) {
         Some(why) => Err(CliError::Refused(why)),
         None => Ok(()),
@@ -127,6 +125,11 @@ fn admit(row: &Row, params: &Value) -> CliResult<()> {
                 "each command attaches to the app its session file names (`--session`)".into(),
             ));
         }
+        SessionHolds::NAME => {
+            return Err(one_command(
+                "a command holds nothing: what it makes ends with it".into(),
+            ));
+        }
         SessionClose::NAME => {
             return Err(one_command(
                 "each command ends its own session, and `flui run` the app".into(),
@@ -135,8 +138,9 @@ fn admit(row: &Row, params: &Value) -> CliResult<()> {
         _ => {}
     }
     let mut named = params.clone();
-    name_window(row, &mut named, Some(ANY_WINDOW));
-    let change = (row.change)(&named)
+    row.name_window(&mut named, Some(ANY_WINDOW));
+    let change = row
+        .change(&named)
         .map_err(|why| CliError::Usage(format!("`{}` cannot take this: {why}", row.name)))?;
     if change == Change::Passes {
         return Ok(());
@@ -154,10 +158,7 @@ fn admit(row: &Row, params: &Value) -> CliResult<()> {
 /// Connects to the app, in the driver's seat only for a call an observer may not make.
 fn connect(session: Option<&Path>, row: &Row) -> CliResult<Driver> {
     let credentials = Credentials::find(session).map_err(CliError::Missing)?;
-    let endpoint = match credentials.endpoint {
-        agent::Endpoint::Local(address) => Endpoint::Local(address),
-        agent::Endpoint::Forwarded(address) => Endpoint::Forwarded(address),
-    };
+    let endpoint = credentials.endpoint.into();
     let connected = if ClientRole::Observer.may_call(row.method().effect) {
         Driver::observe(&endpoint, &credentials.token, CONNECT_WAIT)
     } else {
@@ -173,96 +174,44 @@ fn connect(session: Option<&Path>, row: &Row) -> CliResult<Driver> {
 
 /// Makes a call the run serves, at the run endpoint its session file names.
 fn ask_the_run(session: Option<&Path>, row: &Row, params: Value) -> CliResult<Value> {
-    let failed = |failure| match failure {
-        Failure::Wire(error) => {
-            let message = error["message"].as_str().unwrap_or("the run refused it");
-            let message = message.to_owned();
-            ui::emit(
-                "drive.error",
-                &json!({ "method": row.name, "error": error }),
-            );
-            CliError::Refused(message)
+    run::call(session, row.name, params).map_err(|error| {
+        report(row, &error);
+        // No run took it; one that may have is an app whose state has to be read.
+        if error.code == ErrorCode::Gone && error.effect.is_none() {
+            CliError::Missing(error.message)
+        } else {
+            CliError::Refused(error.message)
         }
-        Failure::Transport(why) | Failure::Unsent(why) => CliError::Missing(why),
-    };
-    mcp::connect(session, true)
-        .and_then(|mut run| run.request(row.name, params, mcp::RELOAD_WAIT))
-        .map_err(failed)
+    })
 }
 
-/// The app's window, for a call that names none.
-fn only_window(driver: &mut Driver) -> CliResult<String> {
+/// The app's window, for a call of `row` that names none.
+fn only_window(driver: &mut Driver, row: &Row) -> CliResult<String> {
     let windows = driver
         .call::<WindowList>(Empty {})
-        .map_err(|error| CliError::Refused(error.to_string()))?
+        .map_err(|error| refused(row, &error.to_wire(), error.to_string()))?
         .windows;
     match windows.as_slice() {
         [only] => Ok(only.to_string()),
-        [] => Err(CliError::Refused(
-            "the app has no window with content yet".into(),
-        )),
+        [] => {
+            let none = "the app has no window with content yet";
+            let error = ErrorObject::new(ErrorCode::NotFound, none);
+            report(row, &error);
+            Err(CliError::Refused(none.to_owned()))
+        }
         many => {
             let named: Vec<String> = many.iter().map(ToString::to_string).collect();
-            Err(CliError::Usage(format!(
+            let which = format!(
                 "the app has {} windows ({}): name one with --window, or in the element \
                  (`{}/e12`)",
                 many.len(),
                 named.join(", "),
                 named[0]
-            )))
+            );
+            report(row, &ErrorObject::new(ErrorCode::InvalidArgument, &which));
+            Err(CliError::Usage(which))
         }
     }
-}
-
-/// Writes `window` where `params` need one and name none, and says whether there is such a
-/// place: the method's own `window`, the window of a point, and the window of an element
-/// written as `e12`.
-fn name_window(row: &Row, params: &mut Value, window: Option<&str>) -> bool {
-    let mut lacking = false;
-    let Some(object) = params.as_object_mut() else {
-        return false;
-    };
-    let schema = (row.schema)();
-    let needs = schema::Shape::root(&schema)
-        .properties()
-        .any(|property| property.name == "window" && property.required);
-    if needs && !object.contains_key("window") {
-        lacking = true;
-        if let Some(window) = window {
-            object.insert("window".to_owned(), Value::from(window));
-        }
-    }
-    let mut complete = |place: &mut Value| {
-        let Some(element) = place.as_str().filter(|element| !element.contains('/')) else {
-            return;
-        };
-        lacking = true;
-        if let Some(window) = window {
-            *place = Value::from(format!("{window}/{element}"));
-        }
-    };
-    if let Some(element) = object.get_mut("element") {
-        complete(element);
-    }
-    for target in ["target", "to"] {
-        if let Some(element) = object.get_mut(target).and_then(|it| it.get_mut("element")) {
-            complete(element);
-        }
-    }
-    for target in ["target", "to"] {
-        let point = object
-            .get_mut(target)
-            .and_then(|it| it.get_mut("point"))
-            .and_then(Value::as_object_mut)
-            .filter(|point| !point.contains_key("window"));
-        if let Some(point) = point {
-            lacking = true;
-            if let Some(window) = window {
-                point.insert("window".to_owned(), Value::from(window));
-            }
-        }
-    }
-    lacking
 }
 
 /// The error for a call the app refused: its object goes out as a `drive.error` event with
@@ -291,47 +240,6 @@ mod tests {
 
     fn row(name: &str) -> &'static Row {
         Row::find(name).expect("a method of the table")
-    }
-
-    /// A call that names no window names the app's one wherever the protocol wants it, and one
-    /// that names a window keeps it.
-    #[test]
-    fn a_call_that_names_no_window_is_given_the_apps_one() {
-        let table = [
-            ("window.list", json!({}), json!({})),
-            ("wait.settled", json!({}), json!({ "window": "w4" })),
-            (
-                "wait.settled",
-                json!({ "window": "w2" }),
-                json!({ "window": "w2" }),
-            ),
-            (
-                "element.drag_to",
-                json!({ "target": { "element": "e5" }, "to": { "point": { "at": { "x": 1, "y": 2 } } } }),
-                json!({
-                    "target": { "element": "w4/e5" },
-                    "to": { "point": { "window": "w4", "at": { "x": 1, "y": 2 } } },
-                }),
-            ),
-            (
-                "element.actionability",
-                json!({ "element": "w1/e5" }),
-                json!({ "element": "w1/e5" }),
-            ),
-            (
-                "element.tap",
-                json!({ "target": { "locator": { "role": "button" } } }),
-                json!({ "target": { "locator": { "role": "button" } } }),
-            ),
-        ];
-        for (method, written, sent) in table {
-            let mut params = written.clone();
-            let lacked = name_window(row(method), &mut params, None);
-            assert_eq!(params, written, "asking changes nothing");
-            assert_eq!(lacked, written != sent, "{method} {written}");
-            name_window(row(method), &mut params, Some("w4"));
-            assert_eq!(params, sent, "{method}");
-        }
     }
 
     /// Over the whole table: a call that only reads or plays is sent, and one that would set,
@@ -365,7 +273,7 @@ mod tests {
             ("recording.start", json!({ "layers": ["input"] })),
             ("recording.stop", json!({ "recording": 1 })),
         ];
-        let holding: Vec<&str> = row::ROWS
+        let holding: Vec<&str> = flui_driver::rows::ROWS
             .iter()
             .filter(|row| {
                 use flui_protocol::method::Leaves;
@@ -397,6 +305,7 @@ mod tests {
             ("app.launch", json!({ "target": "x" }), "flui run --agent"),
             ("session.attach", json!({}), "--session"),
             ("session.close", json!({}), "flui run"),
+            ("session.holds", json!({}), "holds nothing"),
         ] {
             let refused = admit(row(method), &params).expect_err("a session is not a command's");
             assert_eq!(refused.exit_code(), 2);

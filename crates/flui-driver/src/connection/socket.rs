@@ -103,7 +103,6 @@ pub(crate) struct SocketConnection {
     /// What the thread reads of this side.
     caller: Arc<CallerState>,
     io: Option<JoinHandle<()>>,
-    hello: HelloReply,
     next_id: u64,
     events: Events,
     /// Why the connection broke, once it did.
@@ -124,7 +123,7 @@ impl SocketConnection {
         role: ClientRole,
         wait: Duration,
         alive: &mut dyn FnMut() -> bool,
-    ) -> Result<Self> {
+    ) -> Result<(Self, HelloReply)> {
         // A wait past what an `Instant` names waits for as long as the app lives.
         let deadline = Instant::now().checked_add(wait);
         let stream = loop {
@@ -156,25 +155,25 @@ impl SocketConnection {
             incoming,
             caller: state,
             io: Some(io),
-            hello: HelloReply::new(flui_protocol::version::PROTOCOL_VERSION),
             next_id: 1,
             events: Events::default(),
             broken: None,
             held: VecDeque::new(),
             opened: Instant::now(),
         };
-        connection.greet(token, role)?;
-        Ok(connection)
+        let hello = connection.greet(token, role)?;
+        Ok((connection, hello))
     }
 
-    fn greet(&mut self, token: &str, role: ClientRole) -> Result<()> {
+    /// Present `token`: what the agent introduces itself with.
+    fn greet(&mut self, token: &str, role: ClientRole) -> Result<HelloReply> {
         self.send(super::hello_line(token, role)?)?;
         let deadline = Instant::now() + HELLO_TIMEOUT;
         loop {
             let Some(line) = self.receive(Some(deadline)).map_err(|why| Error::Protocol {
                 message: format!(
-                    "the app closed the connection at the hello ({why}): the token is wrong, or the \
-                     endpoint is not a FLUI agent"
+                    "the app closed the connection at the hello ({why}): the token is wrong, it \
+                     serves as many clients as it can, or the endpoint is not a FLUI agent"
                 ),
             })?
             else {
@@ -183,10 +182,7 @@ impl SocketConnection {
                 });
             };
             match PendingReply::default().hear(line)? {
-                Heard::Hello(hello) => {
-                    self.hello = *hello;
-                    return Ok(());
-                }
+                Heard::Hello(hello) => return Ok(*hello),
                 Heard::Answer(Err(refused)) => return Err(refused),
                 Heard::Event(event) => self.events.push(event),
                 Heard::Answer(Ok(_)) | Heard::Other => {}
@@ -263,13 +259,19 @@ impl SocketConnection {
         self.broken = Some(why.clone());
         Err(why)
     }
+
+    /// Keeps the events among the lines already read, so nothing the app sent before is left out,
+    /// and learns of a break they end with.
+    fn keep_events(&mut self) {
+        while let Ok(Some(line)) = self.receive(None) {
+            if let Ok(Heard::Event(event)) = PendingReply::default().hear(line) {
+                self.events.push(event);
+            }
+        }
+    }
 }
 
 impl Transport for SocketConnection {
-    fn hello(&self) -> &HelloReply {
-        &self.hello
-    }
-
     fn call(&mut self, call: Call) -> Result<Reply> {
         let id = self.next_id;
         self.next_id += 1;
@@ -281,7 +283,7 @@ impl Transport for SocketConnection {
             let line = match self.receive(Some(deadline)) {
                 Ok(Some(line)) => line,
                 Ok(None) => return Err(super::unanswered(&call)),
-                Err(why) => return Err(Error::process_gone(why, None)),
+                Err(why) => return Err(super::broken_off(&call, why)),
             };
             match awaited.hear(line)? {
                 Heard::Answer(answer) => return answer,
@@ -296,13 +298,13 @@ impl Transport for SocketConnection {
         }
     }
 
+    fn is_open(&mut self) -> bool {
+        self.keep_events();
+        self.broken.is_none()
+    }
+
     fn take_events(&mut self) -> (Vec<Event>, u64) {
-        // Lines already read go to the queue first, so nothing the app sent before is left out.
-        while let Ok(Some(line)) = self.receive(None) {
-            if let Ok(Heard::Event(event)) = PendingReply::default().hear(line) {
-                self.events.push(event);
-            }
-        }
+        self.keep_events();
         self.events.take()
     }
 

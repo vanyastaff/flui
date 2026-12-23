@@ -1,0 +1,308 @@
+//! The blocks of a long text: how much text each holds, where it lies and its
+//! layout.
+
+use std::cell::RefCell;
+use std::ops::Range;
+use std::sync::{Arc, OnceLock};
+
+use flui_foundation::TextEdit;
+use smallvec::SmallVec;
+
+use super::cut::{Extent, cut, starts_paragraph};
+use crate::display_list::ShapedParagraph;
+use crate::parley_text::ParagraphLayout;
+use crate::text_layout::SpanPaint;
+use crate::text_painter::decor::SpanDecor;
+
+/// A block's layout and what is painted of it, built the first time it is.
+#[derive(Debug)]
+pub(super) struct LaidBlock {
+    pub(super) layout: ParagraphLayout,
+    glyphs: RefCell<Option<Glyphs>>,
+    decor: OnceLock<Option<Box<SpanDecor>>>,
+}
+
+/// A block's glyphs with its first line `lead` below their top.
+#[derive(Debug)]
+struct Glyphs {
+    lead: f32,
+    paragraph: Arc<ShapedParagraph>,
+}
+
+impl LaidBlock {
+    fn new(layout: ParagraphLayout) -> Self {
+        Self {
+            layout,
+            glyphs: RefCell::new(None),
+            decor: OnceLock::new(),
+        }
+    }
+
+    /// The block's glyphs with its first line `lead` below their top, built again
+    /// only for another `lead`. They take the colour they are drawn in: no style is
+    /// shaped with one.
+    ///
+    /// The cell is free while they are built: collecting glyphs reports through
+    /// `tracing`, whose subscriber may paint the same text.
+    pub(super) fn glyphs(&self, lead: f32) -> Arc<ShapedParagraph> {
+        if let Some(built) = &*self.glyphs.borrow()
+            && built.lead == lead
+        {
+            return Arc::clone(&built.paragraph);
+        }
+        let paragraph = Arc::new(self.layout.to_shaped(None).lowered(lead));
+        let replaced = self.glyphs.replace(Some(Glyphs {
+            lead,
+            paragraph: Arc::clone(&paragraph),
+        }));
+        drop(replaced);
+        paragraph
+    }
+
+    /// What `paint`, the whole text's, draws besides glyphs, if anything. Its
+    /// shadows are left out: the painter casts them from the glyphs.
+    pub(super) fn decor(&self, paint: SpanPaint<'_>) -> Option<&SpanDecor> {
+        let bars = SpanPaint {
+            shadows: None,
+            ..paint
+        };
+        self.decor
+            .get_or_init(|| SpanDecor::of_paints(std::iter::once(bars)))
+            .as_deref()
+    }
+}
+
+/// A few whole paragraphs of the text in one layout, and where they lie in it.
+///
+/// Its measures stand while [`laid`](Self::laid) does; where it lies among the
+/// lines and down the text is set by [`Blocks::place`].
+#[derive(Debug)]
+pub(super) struct Block {
+    /// Its first byte in the text.
+    pub(super) start: usize,
+    extent: Extent,
+    /// How many lines are above it.
+    pub(super) first_line: usize,
+    /// How far down the text it starts.
+    pub(super) top: f64,
+    lines: usize,
+    height: f64,
+    reach: f32,
+    pub(super) laid: Option<Box<LaidBlock>>,
+}
+
+impl Block {
+    fn new(start: usize, extent: Extent) -> Self {
+        Self {
+            start,
+            extent,
+            first_line: 0,
+            top: 0.0,
+            lines: 0,
+            height: 0.0,
+            reach: 0.0,
+            laid: None,
+        }
+    }
+
+    /// Its bytes in the text.
+    pub(super) fn text(&self) -> Range<usize> {
+        self.start..self.start + self.extent.len
+    }
+
+    /// Its lines among the text's.
+    pub(super) fn lines(&self) -> Range<usize> {
+        self.first_line..self.first_line + self.lines
+    }
+
+    /// How far down the text it ends.
+    pub(super) fn bottom(&self) -> f64 {
+        self.top + self.height
+    }
+
+    /// How far right its widest line reaches.
+    pub(super) fn reach(&self) -> f32 {
+        self.reach
+    }
+
+    /// Takes `layout`, of this block's text, in place of the one it had. The
+    /// empty line that the break a block ends in opens is the next block's
+    /// first, so only the text's `last` block keeps it.
+    pub(super) fn take(&mut self, mut layout: ParagraphLayout, last: bool) {
+        layout.leave_last_line_out(!last);
+        self.measure(&layout);
+        self.laid = Some(Box::new(LaidBlock::new(layout)));
+    }
+
+    fn measure(&mut self, layout: &ParagraphLayout) {
+        self.lines = layout.kept();
+        self.height = layout.metrics().height;
+        self.reach = layout.reach();
+    }
+}
+
+/// The blocks of one text, in order: one at least. No two neighbours fit in one
+/// (see [`Extent::fits`]), so there are fewer than twice as many as in a text freshly
+/// cut.
+#[derive(Debug)]
+pub(super) struct Blocks(Vec<Block>);
+
+impl Blocks {
+    pub(super) fn of(text: &str) -> Self {
+        let mut start = 0;
+        let mut blocks: Vec<Block> = cut(text)
+            .map(|extent| {
+                let block = Block::new(start, extent);
+                start += extent.len;
+                block
+            })
+            .collect();
+        if blocks.is_empty() {
+            blocks.push(Block::new(0, Extent::default()));
+        }
+        Self(blocks)
+    }
+
+    pub(super) fn all(&self) -> &[Block] {
+        &self.0
+    }
+
+    pub(super) fn all_mut(&mut self) -> &mut [Block] {
+        &mut self.0
+    }
+
+    /// Cuts again what `edit`, which made `text` of the text these are the blocks
+    /// of, touched. Every other block keeps its layout. Returns a layout that is
+    /// gone, for its buffers.
+    pub(super) fn edit(&mut self, text: &str, edit: &TextEdit) -> Option<ParagraphLayout> {
+        let TextEdit {
+            removed, inserted, ..
+        } = edit;
+        let edit_end = removed.start + inserted;
+        let mut first = self.holding(removed.start);
+        // What the edit puts first may go on with the break the block before ends
+        // in: a LF after a CR.
+        if !starts_paragraph(text, self.0[first].start) {
+            first -= 1;
+        }
+        // A block that starts where the edit ends is touched only if no paragraph
+        // starts there any more. The empty block of an empty text always is: it
+        // stands for text only while there is none.
+        let mut end = self.holding(removed.end);
+        if self.0[end].start != removed.end
+            || self.0[end].extent.len == 0
+            || !starts_paragraph(text, edit_end)
+        {
+            end += 1;
+        }
+        let from = self.0[first].start;
+        let to = self.0[first..end]
+            .last()
+            .map_or(from, |block| block.text().end);
+        let to = to - removed.len() + inserted;
+
+        // Two neighbours that one block can hold become one, so edits leave no
+        // trail of small blocks.
+        let mut blocks: SmallVec<[Extent; 4]> = cut(&text[from..to]).collect();
+        let before = first.checked_sub(1).map(|index| self.0[index].extent);
+        let after = self.0.get(end).map(|block| block.extent);
+        if let (Some(before), Some(head)) = (before, blocks.first_mut())
+            && before.and(*head).fits()
+        {
+            *head = before.and(*head);
+            first -= 1;
+        }
+        if let (Some(after), Some(tail)) = (after, blocks.last_mut())
+            && tail.and(after).fits()
+        {
+            *tail = tail.and(after);
+            end += 1;
+        }
+        if let (Some(before), Some(after), true) = (before, after, blocks.is_empty())
+            && before.and(after).fits()
+        {
+            blocks.push(before.and(after));
+            first -= 1;
+            end += 1;
+        }
+        if text.is_empty() {
+            blocks.push(Extent::default());
+        }
+
+        let mut start = self.0[first].start;
+        let count = blocks.len();
+        let blocks = blocks.into_iter().map(|extent| {
+            let block = Block::new(start, extent);
+            start += extent.len;
+            block
+        });
+        let dropped = self
+            .0
+            .splice(first..end, blocks)
+            .filter_map(|block| block.laid)
+            .last();
+        for block in &mut self.0[first + count..] {
+            block.start = block.start - removed.len() + inserted;
+        }
+        // A block that has become the last has its empty line back.
+        if let Some(last) = self.0.last_mut()
+            && let Some(laid) = &mut last.laid
+            && laid.layout.leave_last_line_out(false)
+        {
+            laid.glyphs = RefCell::new(None);
+            last.lines = laid.layout.kept();
+            last.height = laid.layout.metrics().height;
+        }
+        dropped.map(|laid| laid.layout)
+    }
+
+    /// Sets where every block lies among the lines and down the text.
+    pub(super) fn place(&mut self) {
+        let (mut line, mut top) = (0, 0.0);
+        for block in &mut self.0 {
+            (block.first_line, block.top) = (line, top);
+            line += block.lines;
+            top = block.bottom();
+        }
+    }
+
+    /// Forgets what `style`'s blocks paint besides their glyphs, for another
+    /// style that shapes alike.
+    pub(super) fn repaint(&mut self) {
+        for laid in self.0.iter_mut().filter_map(|block| block.laid.as_mut()) {
+            laid.decor = OnceLock::new();
+        }
+    }
+
+    /// The index of the block that holds the text from byte `offset` on: at a
+    /// cut the one after it.
+    pub(super) fn holding(&self, offset: usize) -> usize {
+        self.0
+            .partition_point(|block| block.start <= offset)
+            .saturating_sub(1)
+    }
+
+    /// The index of the block that holds line `line`, `None` past the last one.
+    pub(super) fn holding_line(&self, line: usize) -> Option<usize> {
+        let index = self.0.partition_point(|block| block.lines().end <= line);
+        (index < self.0.len()).then_some(index)
+    }
+
+    /// The index of the block at `y` down the text: the first above it and the
+    /// last below.
+    pub(super) fn at(&self, y: f64) -> usize {
+        self.0
+            .partition_point(|block| y >= block.bottom() || y.is_nan())
+            .min(self.0.len() - 1)
+    }
+
+    /// The first block that reaches below `top` and the one after the last that
+    /// starts above `bottom`: in that order, or the other way round where none
+    /// does both.
+    pub(super) fn reaching(&self, top: f64, bottom: f64) -> (usize, usize) {
+        (
+            self.0.partition_point(|block| block.bottom() <= top),
+            self.0.partition_point(|block| block.top < bottom),
+        )
+    }
+}

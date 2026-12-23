@@ -62,8 +62,10 @@
 #[cfg(driver_agent)]
 mod served;
 
-// A build without the server links nothing of its sockets, which the manifest cannot say: it knows
-// neither the profile nor the features (cargo's `unused_dependencies`).
+// A build without the server links nothing of its sockets and draws no epoch, which the manifest
+// cannot say: it knows neither the profile nor the features (cargo's `unused_dependencies`).
+#[cfg(not(driver_agent))]
+use getrandom as _;
 #[cfg(all(any(unix, windows), not(driver_agent)))]
 use interprocess as _;
 #[cfg(all(windows, not(driver_agent)))]

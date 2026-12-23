@@ -1,9 +1,10 @@
 # Review instructions
 
-What to look for lives in `AGENTS.md`, which `CLAUDE.md` imports: its "Review guidelines",
-"Recurring defects", "Design stance", "Code for the next reader" and "Definition of Done"
-sections. Read them before the
-diff. This file sets severity, evidence and scope for Claude Code Review.
+What to look for lives in `AGENTS.md`, which `CLAUDE.md` imports (its "Review guidelines", "Before each
+push: the recurring defects", "Design stance", "Code for the next reader" and "Definition of Done"
+sections), and in the file under `docs/agents/` of each area the diff touches ("Current forms" and
+"Rules a reader holds"; `AGENTS.md` "Rules by area" maps them). Read them before the diff. This file
+sets severity, evidence and scope for Claude Code Review.
 
 ## Evidence
 
@@ -29,7 +30,7 @@ Important is a defect a user or a later change would hit:
   than the code or unheld by the test or assertion it names (an identifier missing at `HEAD`, a 1D
   or single-channel probe for a 2D multi-channel filter, one variant tested where several are
   claimed);
-- new code that uses a form from the "Not" column of `AGENTS.md`'s "Current forms", or a
+- new code that uses a form from the "Not" column of an area's "Current forms", or a
   replacement or reversal whose old form still has users or records that teach it.
 
 Shape, naming and idiom (a transliterated Dart shape, a setter/getter pair, a grab-bag name, a
@@ -38,9 +39,11 @@ most five Nits per review.
 
 ## Left to the gates
 
-CI already fails on these, so a review spends its findings elsewhere: formatting, clippy
-lints (bare `unwrap()` included), spelling, links, workflow lint, and every rule in the
-"What the compiler and gates enforce" table of `AGENTS.md`.
+CI already fails on these, so a review spends its findings elsewhere: formatting, clippy lints (bare
+`unwrap()`, `mem::forget`, `catch_unwind`, a std lock, an exhaustive public enum and a lint exception
+without a reason included), spelling, links, workflow lint, the prose stop-list of the added Markdown
+and comment lines, a number two ADRs share, a `tests/*.rs` file no target compiles, and what a test of
+the owning crate already asserts.
 
 These paths get findings only when near-certain and severe:
 

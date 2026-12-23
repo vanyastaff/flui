@@ -157,7 +157,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     }),
     ("RenderEditable", || {
         box_node(
-            RenderEditable::new(TextSpan::new("edit me"), TextDirection::Ltr)
+            RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr)
                 .with_caret_byte_offset(3)
                 .with_show_caret(true)
                 .with_caret_width(2.0)
@@ -954,7 +954,7 @@ fn a_sliver_layout_builder_describes_what_it_is_built_from() {
 fn handled() -> TreeNode {
     let mut paragraph = RenderParagraph::new(TextSpan::new("selected"), TextDirection::Ltr);
     let _ = paragraph.set_selection_handles(Some(LayerLink::new()), Some(LayerLink::new()));
-    let mut editable = RenderEditable::new(TextSpan::new("edit me"), TextDirection::Ltr);
+    let mut editable = RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr);
     let _ = editable.set_selection_handles(Some(LayerLink::new()), Some(LayerLink::new()));
     box_node(RenderFlex::column())
         .child(box_node(paragraph))

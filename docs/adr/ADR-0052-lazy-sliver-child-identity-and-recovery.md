@@ -81,13 +81,13 @@ laid out.
    `SparseChildren` bound them the same way and substitute the same error view
    at the same index.
 
-   Recovery differs by what the failure left behind, which is why
-   `ElementTree::insert_reporting_child` reports an `InsertedChild` rather
-   than a bare id. A **minted** node — the ordinary fresh mount — is in the
-   slab and parented but announced nowhere: `insert` emits the `Mount` event,
-   registers the `GlobalKey` and applies ancestor parent-data only *after*
-   `mount`, and never writes the parent's `child_ids` at all. So the report is
-   the only handle to it, and `discard_unannounced` retires it — a
+   What the failure left in the tree is the insert's to take out again
+   (`ElementTree::withdraw_insert`), so its caller has nothing to undo, and it
+   differs by how the child got there (`InsertedChild`). A **minted** node, the
+   ordinary fresh mount, is in the slab and parented but announced nowhere:
+   `insert` emits the `Mount` event and tells the observer as its last step,
+   and never writes the parent's `child_ids` at all. `discard_unannounced`
+   retires it: a
    `remove_finalized` with the unmount observation suppressed, since
    announcing the removal of a node no observer saw mount would break
    ADR-0040's causal ordering. A **retaken** one differs in every respect: the

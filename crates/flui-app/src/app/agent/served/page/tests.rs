@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use flui_foundation::testing::CountingWaker;
 use flui_protocol::framing::{BlobId, Frame, MAX_PAYLOAD};
-use flui_protocol::session::AppDescription;
+use flui_protocol::session::{AppDescription, Epoch, RunTag};
 use flui_protocol::version::PROTOCOL_VERSION;
 use flui_runtime::agent::{Limits, Service, ServiceConfig};
 use flui_runtime::snapshot::{WindowSnapshotFormat, WindowSnapshotPixels};
@@ -175,6 +175,8 @@ fn service_recording(limits: Limits, records_native: bool) -> (Service, Arc<Atom
         records_native,
         serves_window_screenshot: false,
         token: TOKEN.to_owned(),
+        epoch: "0000001".parse::<Epoch>().expect("an epoch"),
+        run_tag: RunTag::FIRST,
         app: AppDescription::new("page", "web"),
         limits,
         on_driver_gone: Some(Box::new(move || {
@@ -202,6 +204,8 @@ fn a_page_hands_its_script_the_payload_behind_an_answer() {
         records_native: false,
         serves_window_screenshot: true,
         token: TOKEN.to_owned(),
+        epoch: "0000001".parse::<Epoch>().expect("an epoch"),
+        run_tag: RunTag::FIRST,
         app: AppDescription::new("page", "web"),
         limits: Limits::default(),
         on_driver_gone: None,

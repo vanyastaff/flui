@@ -373,10 +373,9 @@ where
     /// Run this view type's build half and return its OWNED child view(s).
     ///
     /// It runs only the build half (`build_or_recover` / `build_proxy_style`
-    /// producer) and returns the
-    /// owned child views; the reconcile half is run by
-    /// [`BuildOwner::build_scope`](crate::owner::BuildOwner), which feeds the
-    /// returned views to the slab id-reconciler with a fresh `&mut tree`.
+    /// producer) and returns the owned child views, which
+    /// [`BuildOwner::build_scope`](crate::owner::BuildOwner) mounts, or
+    /// matches against the children the element has, with a fresh `&mut tree`.
     /// The element holds no child storage, so this method never touches a
     /// child graph and there is no double-borrow with the slab.
     ///
@@ -1402,7 +1401,7 @@ where
         // them. The RenderObject-attach side-effects already ran in
         // `on_mount` (they touch the pipeline owner / render tree, not the
         // element slab); here we only surface the element-child views for
-        // the slab id-reconciler to reconcile in `build_scope`.
+        // `build_scope` to mount or match.
         let mut child_views = crate::view::ChildViews::none();
         if core.view().has_children() {
             core.view().visit_child_views(&mut |child_view| {
@@ -1444,8 +1443,9 @@ where
 
     /// A view swap pushes nothing here. The dispatch that swapped the view
     /// marked the element dirty, and every caller of an element update
-    /// schedules a dirty child (the dense and sparse reconcilers, and the
-    /// `GlobalKey` retakes through the reconcile result), so `build_into_views`
+    /// schedules a dirty child (the dense and sparse reconcilers, and what
+    /// inserts a child a `GlobalKey` retake brought: the reconcile through its
+    /// result, a first build at once), so `build_into_views`
     /// runs in the same drain and pushes the configuration once, with the tree
     /// borrowed so that `RenderObjectContext::depend_on` resolves. Pushing a
     /// tree-less configuration here as well would publish a stand-in value

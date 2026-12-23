@@ -1,0 +1,188 @@
+//! Drawing the blocks in view as the one paragraph they are.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use flui_foundation::geometry::Offset;
+use smallvec::SmallVec;
+
+use super::blocks::LaidBlock;
+use super::{Block, Laid, LongTextPainter};
+use crate::canvas::Canvas;
+use crate::display_list::ShapedParagraph;
+use crate::parley_text::DecoratedStretch;
+use crate::styling::Color;
+use crate::text_layout::SpanPaint;
+use crate::text_painter::decor::{SpanDecor, paint_shadow, shadow_reach};
+use crate::text_painter::decoration::{self, Drawn, Pass};
+use crate::typography::TextDecoration;
+
+/// How many blocks in view need no room on the heap: a screen of text shows about
+/// that many.
+const INLINE_BLOCKS: usize = 8;
+
+/// Glyphs in view, and the shadows they cast, are drawn from one place down the
+/// text, a multiple of this at or above the first of them, and how far below it a
+/// block starts is in the baselines of its glyphs. A raster rounds a paragraph's
+/// place and the baselines in it apart
+/// ([`ShapedRun::placed_glyphs`](crate::ShapedRun::placed_glyphs)), so a place for
+/// each block would set the lines on both sides of a cut a pixel too near or too
+/// far at a scale that makes the place no whole pixel, and a shadow a pixel off its
+/// glyphs. Within the first of these lengths every line lands where it does in one
+/// paragraph.
+///
+/// A baseline is an `f32`, which up to twice this length tells a 128th of a pixel
+/// apart; a view that shows more takes the next place there.
+const PLACES: f64 = 65_536.0;
+
+/// The most em an accent, a tail or marks stacked over a letter reach out of the
+/// line that holds them. A pile of a dozen marks fits; what a taller one leaves
+/// is painted only while its block is in view.
+const GLYPH_REACH: f64 = 4.0;
+
+/// The most em a decoration of the font's own thickness reaches out of its line.
+/// The second line of a double one ends three thicknesses from where the first
+/// starts, and fonts recommend about a sixteenth of an em.
+const DECORATION_REACH: f64 = 0.5;
+
+/// A block in view, and where it is drawn.
+struct Shown<'a> {
+    block: &'a Block,
+    laid: &'a LaidBlock,
+    decor: Option<&'a SpanDecor>,
+    /// Its top-left, which its bars are drawn from.
+    at: Offset<f64>,
+    glyphs: Arc<ShapedParagraph>,
+    /// Where its glyphs are drawn from, and their shadows with them.
+    place: Offset<f64>,
+}
+
+impl LongTextPainter {
+    /// Paints the part of the text between `shown.start` and `shown.end` down it,
+    /// with the text's top-left at `offset`: what a viewport shows. Blocks are
+    /// painted whole, so a caller clips.
+    ///
+    /// `ranges` are drawn as
+    /// [`TextPainter::paint_with_decorations`](crate::TextPainter::paint_with_decorations)
+    /// draws them, and the layers lie as they do there over the whole text at
+    /// once: every background, then every shadow, the lines under the glyphs, the
+    /// glyphs and the lines over them, so that no block's covers another's.
+    ///
+    /// # Panics
+    ///
+    /// Panics without a [layout](Self::has_layout).
+    #[expect(clippy::panic, reason = "documented precondition: layout() runs first")]
+    pub fn paint(
+        &self,
+        canvas: &mut Canvas,
+        offset: Offset<f64>,
+        shown: Range<f64>,
+        ranges: &[(Range<usize>, TextDecoration)],
+    ) {
+        let Laid::Whole(laid_as, _) = &self.laid else {
+            panic!("BUG: LongTextPainter::layout() must be called before paint()");
+        };
+        let paint = SpanPaint::of(&self.style);
+        let ink = ink_reach(f64::from(laid_as.resolved.font_size), &paint, ranges);
+        let (first, end) = self.blocks.reaching(shown.start - ink, shown.end + ink);
+        let mut place = f64::NEG_INFINITY;
+        let blocks: SmallVec<[Shown<'_>; INLINE_BLOCKS]> = (first..end)
+            .map(|index| {
+                let (block, laid) = self.laid(index);
+                if block.top - place >= 2.0 * PLACES {
+                    place = (block.top / PLACES).floor() * PLACES;
+                }
+                Shown {
+                    block,
+                    laid,
+                    decor: laid.decor(paint),
+                    at: Offset::new(offset.dx, offset.dy + block.top),
+                    glyphs: laid.glyphs(narrowed(block.top - place)),
+                    place: Offset::new(offset.dx, offset.dy + place),
+                }
+            })
+            .collect();
+
+        for shown in &blocks {
+            if let Some(decor) = shown.decor {
+                decor.paint_backgrounds(canvas, &shown.laid.layout, shown.at);
+            }
+        }
+        for shadow in paint.shadows.unwrap_or_default() {
+            for shown in blocks.iter().filter(|shown| shown.glyphs.runs().len() > 0) {
+                paint_shadow(canvas, &shown.glyphs, shown.place, shadow);
+            }
+        }
+
+        let color = paint.glyph.unwrap_or(Color::BLACK);
+        let decorated: SmallVec<[_; INLINE_BLOCKS]> = blocks
+            .iter()
+            .map(|shown| {
+                let layout = &shown.laid.layout;
+                let mut stretches: std::borrow::Cow<'_, [DecoratedStretch<Drawn>]> = shown
+                    .decor
+                    .map_or(std::borrow::Cow::Borrowed(&[]), |decor| {
+                        decor.decorated(layout, color)
+                    });
+                for (range, decoration) in ranges {
+                    let range = within(shown.block, range);
+                    if range.is_empty() {
+                        continue;
+                    }
+                    stretches
+                        .to_mut()
+                        .extend(layout.decorated_stretches(&|site| {
+                            site.text_byte.filter(|byte| range.contains(byte))?;
+                            Drawn::of(*decoration, site.glyph, color)
+                        }));
+                }
+                stretches
+            })
+            .collect();
+        for (stretches, shown) in decorated.iter().zip(&blocks) {
+            decoration::draw(canvas, stretches, shown.at, Pass::UnderGlyphs);
+        }
+        for shown in &blocks {
+            canvas.draw_paragraph(&shown.glyphs, shown.place, color);
+        }
+        for (stretches, shown) in decorated.iter().zip(&blocks) {
+            decoration::draw(canvas, stretches, shown.at, Pass::OverGlyphs);
+        }
+    }
+}
+
+/// How far ink reaches above and below the line that leaves it, whose font is `em`
+/// tall, of a text that is painted as `paint` with `ranges` decorated: a glyph, a
+/// shadow it casts, or a decoration.
+fn ink_reach(em: f64, paint: &SpanPaint<'_>, ranges: &[(Range<usize>, TextDecoration)]) -> f64 {
+    let shadow = paint
+        .shadows
+        .unwrap_or_default()
+        .iter()
+        .map(shadow_reach)
+        .fold(0.0, f64::max);
+    let decoration = ranges
+        .iter()
+        .map(|(_, decoration)| *decoration)
+        .chain(paint.decoration)
+        .map(|decoration| f64::from(decoration.thickness.get()))
+        .fold(0.0, f64::max);
+    (em * GLYPH_REACH + shadow).max(em * DECORATION_REACH * decoration)
+}
+
+/// How far below its place a block's first line is, as the glyphs take it.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a length under twice PLACES narrows to a baseline's f32"
+)]
+fn narrowed(lead: f64) -> f32 {
+    lead as f32
+}
+
+/// The part of the text's bytes `range` that `block` holds, in its own bytes.
+fn within(block: &Block, range: &Range<usize>) -> Range<usize> {
+    let text = block.text();
+    let start = range.start.clamp(text.start, text.end);
+    let end = range.end.clamp(start, text.end);
+    start - text.start..end - text.start
+}

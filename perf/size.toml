@@ -13,5 +13,5 @@ counter_wasm_bytes = 15447622
 crates_android = 224
 crates_linux = 276
 crates_macos = 210
-crates_wasm32 = 179
+crates_wasm32 = 180
 crates_windows = 209

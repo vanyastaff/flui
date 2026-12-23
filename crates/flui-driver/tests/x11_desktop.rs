@@ -19,8 +19,8 @@ use flui_driver::protocol::wire::Role;
 use flui_driver::steps::OsEvent;
 use flui_driver::{Driver, Error, InputPath, InputPolicy, Locator, expect};
 
-use crate::linux_desktop::{Desktop, app_window, certify, foreign_motion_on, pointer_to};
-use crate::scenarios;
+use crate::linux_desktop::{Desktop, app_window, foreign_motion_on, pointer_to};
+use crate::scenarios::{self, certify};
 
 /// Waits for the app's window to show its controls.
 fn shown(driver: &mut Driver) {

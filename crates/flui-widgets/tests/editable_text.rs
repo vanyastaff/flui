@@ -838,6 +838,49 @@ pub(crate) mod native_actions {
         assert_eq!(fixture.changed.borrow().len(), 1, "a selection is no edit");
     }
 
+    /// NVDA takes the caret in one call and moves the range it got in the next. An edit published
+    /// between the two leaves the range standing in the line it was taken in; were it gone, NVDA
+    /// would get an error and say nothing of the letter erased.
+    pub(crate) fn a_position_a_screen_reader_holds_outlives_an_edit() {
+        let mut fixture = Fixture::with_field("Ada", false);
+        let controller = fixture.controller.borrow().clone();
+        controller.set_caret_byte_offset(2);
+        fixture.pump();
+        let id = fixture.id();
+        let caret = |reader: &accesskit_consumer::Tree| {
+            reader
+                .state()
+                .node_by_tree_local_id(id, TreeId::ROOT)
+                .expect("the field is published")
+                .text_selection()
+                .expect("the field has a caret")
+                .downgrade()
+        };
+        let held = caret(&fixture.reader());
+
+        for (edit, text) in [
+            (TextEditingController::backspace as fn(&_), "Aa"),
+            (
+                |controller: &TextEditingController| controller.insert_str("nn"),
+                "Anna",
+            ),
+        ] {
+            edit(&controller);
+            fixture.pump();
+            let reader = fixture.reader();
+            let still = held
+                .upgrade(reader.state())
+                .unwrap_or_else(|| panic!("the range is gone once the text is {text:?}"));
+            assert_eq!(still.node().document_range().text(), text);
+            assert_eq!(still.start().to_global_usv_index(), 2);
+            assert_ne!(
+                caret(&reader),
+                held,
+                "the caret moved from where it was held"
+            );
+        }
+    }
+
     /// A cluster longer than a run's character may hold and a line longer
     /// than a run may hold are cut, and the field still reads whole.
     pub(crate) fn a_long_cluster_and_a_long_line_read_whole() {
@@ -3661,11 +3704,8 @@ pub(crate) fn a_field_lays_its_line_out_in_the_ambient_direction() {
     let laid_out = |t: &mut Tester| {
         let (_, laid_out) = t
             .frame()
-            .read_all::<RenderEditable, (Option<TextDirection>, f64)>(|editable| {
-                (
-                    editable.painter().text_direction(),
-                    editable.caret_offset().dx,
-                )
+            .read_all::<RenderEditable, (TextDirection, f64)>(|editable| {
+                (editable.text_direction(), editable.caret_offset().dx)
             })
             .into_iter()
             .next()
@@ -3675,7 +3715,7 @@ pub(crate) fn a_field_lays_its_line_out_in_the_ambient_direction() {
 
     let mut t = Tester::mount(Directionality::new(TextDirection::Rtl, field()));
     let (direction, caret_x) = laid_out(&mut t);
-    assert_eq!(direction, Some(TextDirection::Rtl));
+    assert_eq!(direction, TextDirection::Rtl);
     assert!(
         caret_x > 700.0,
         "a right-to-left field's empty line starts at its right edge, the caret at {caret_x}"
@@ -3683,11 +3723,7 @@ pub(crate) fn a_field_lays_its_line_out_in_the_ambient_direction() {
 
     t.replace_root(Directionality::new(TextDirection::Ltr, field()));
     let (direction, caret_x) = laid_out(&mut t);
-    assert_eq!(
-        direction,
-        Some(TextDirection::Ltr),
-        "the flip reaches the field"
-    );
+    assert_eq!(direction, TextDirection::Ltr, "the flip reaches the field");
     assert!(
         caret_x < 10.0,
         "a left-to-right field's empty line starts at its left edge, the caret at {caret_x}"
