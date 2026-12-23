@@ -422,51 +422,8 @@ fn expected_destination_mounts() -> Vec<(ReconcileEventKind, u64, String)> {
         .collect()
 }
 
-fn assert_destination_emits_only_final_mounts(
-    events: &[flui_view::testing::CollectedEvent],
-    destination: ElementId,
-    failed_view_type_id: TypeId,
-) {
-    let destination_events: Vec<_> = events
-        .iter()
-        .filter(|event| event.parent == destination.as_u64())
-        .map(|event| (event.kind, event.slot, event.view_type_id.clone()))
-        .collect();
-    assert_eq!(
-        destination_events,
-        expected_destination_mounts(),
-        "the destination stream must describe the ten final slots in order"
-    );
-    assert!(
-        events.iter().all(|event| {
-            event.parent != destination.as_u64() || event.kind != ReconcileEventKind::Reparent
-        }),
-        "a failed retake never emits a successful Reparent"
-    );
-    assert!(
-        events.iter().all(|event| {
-            event.parent != destination.as_u64()
-                || event.view_type_id != format!("{failed_view_type_id:?}")
-        }),
-        "the panicking view has no successful disposition in the destination stream"
-    );
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| {
-                event.parent == destination.as_u64()
-                    && event.kind == ReconcileEventKind::Mount
-                    && event.slot == FAILED_SLOT as u64
-                    && event.view_type_id == format!("{:?}", TypeId::of::<ErrorView>())
-            })
-            .count(),
-        1,
-        "the failed destination slot emits exactly one substitute Mount"
-    );
-}
-
 #[serial]
-pub(crate) fn failed_dense_mount_production_reconcile_emits_only_final_slots() {
+pub(crate) fn a_failed_first_build_emits_the_child_and_then_its_substitute() {
     let mut tree = ElementTree::new();
     let mut owner = BuildOwner::new();
     let pipeline = PipelineCell::new(PipelineOwner::new(
@@ -485,11 +442,23 @@ pub(crate) fn failed_dense_mount_production_reconcile_emits_only_final_slots() {
 
     let events = capture(|| owner.build_scope(&mut tree));
 
-    assert_destination_emits_only_final_mounts(
-        &events,
-        root_id,
-        TypeId::of::<DensePanicsOnCreate>(),
+    // The child mounts, fails as its first build creates the render object, and
+    // the error view mounts in its slot before the next sibling does.
+    let mut expected = expected_destination_mounts();
+    expected.insert(
+        FAILED_SLOT,
+        (
+            ReconcileEventKind::Mount,
+            FAILED_SLOT as u64,
+            format!("{:?}", TypeId::of::<DensePanicsOnCreate>()),
+        ),
     );
+    let emitted: Vec<_> = events
+        .iter()
+        .filter(|event| event.parent == root_id.as_u64())
+        .map(|event| (event.kind, event.slot, event.view_type_id.clone()))
+        .collect();
+    assert_eq!(emitted, expected);
 }
 
 pub(crate) fn object_keys_follow_retained_allocations_through_reorder() {

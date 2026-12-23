@@ -209,10 +209,7 @@ impl ElementTree {
                 frontier
                     .iter()
                     .map(|&(element_id, render_id)| {
-                        let slot = self.get(element_id).and_then(|node| {
-                            let parent = self.get(node.parent()?)?;
-                            parent.element().child_sliver_slot(node.slot)
-                        });
+                        let slot = self.render_place(element_id).sliver_slot;
                         (render_id, slot)
                     })
                     .collect();
@@ -457,26 +454,16 @@ impl ElementTree {
     }
 
     /// Move a lazy sliver's resident child to a new logical index without
-    /// remounting it: the node's slot becomes `new_slot`, and the inherited
-    /// `sliver_slot` is re-derived down its composite chain (the same walk a
-    /// GlobalKey relocation runs). The caller re-stamps the render
-    /// descendants afterwards, since `stamp_sliver_logical_index` reads the new
-    /// index. Ordering is load-bearing: the ancestry walk derives each child's
-    /// `sliver_slot` from its parent's slot, so the slot is written first, and
-    /// the enclosing sliver host is marked so its render children settle into
-    /// the updated index order.
-    pub(crate) fn relocate_sparse_child(
-        &mut self,
-        id: ElementId,
-        new_slot: usize,
-        owner: &crate::ElementOwner<'_>,
-    ) {
+    /// remounting it: the node's slot becomes `new_slot`, which a render object
+    /// created below it later reads, and the enclosing sliver host is marked so
+    /// its render children settle into the updated index order. The caller
+    /// re-stamps the render descendants that exist (`stamp_logical_index`).
+    pub(crate) fn relocate_sparse_child(&mut self, id: ElementId, new_slot: usize) {
         let mut parent = None;
         if let Some(node) = self.get_mut(id) {
             node.slot = new_slot;
             parent = node.parent();
         }
-        self.recompute_subtree_ancestry(id, owner.child_manager_registry);
         if let Some(parent_id) = parent {
             self.mark_render_reorder_needed_for(parent_id);
         }
@@ -514,21 +501,12 @@ impl ElementTree {
             let Some(node) = self.get(id) else {
                 continue;
             };
-            let node_slot = node.slot;
-            let (parent_map, depth, parent_render_id, sliver_slot) = match node.parent {
-                Some(parent_id) => self.get(parent_id).map_or_else(
-                    || (InheritedScope::EMPTY, 0, None, None),
-                    |parent| {
-                        (
-                            parent.inherited.clone(),
-                            parent.depth() + 1,
-                            parent.element().child_render_id(),
-                            parent.element().child_sliver_slot(node_slot),
-                        )
-                    },
-                ),
-                None => (InheritedScope::EMPTY, 0, None, None),
-            };
+            let (parent_map, depth) = node
+                .parent
+                .and_then(|parent_id| self.get(parent_id))
+                .map_or((InheritedScope::EMPTY, 0), |parent| {
+                    (parent.inherited.clone(), parent.depth() + 1)
+                });
             let scope = {
                 let node = self.get(id).expect("id resolved at loop top");
                 compute_inherited_scope(&parent_map, node.element(), id)
@@ -536,8 +514,6 @@ impl ElementTree {
             let node = self.get_mut(id).expect("id resolved at loop top");
             node.inherited = scope;
             node.set_depth(depth);
-            node.element_mut().set_parent_render_id(parent_render_id);
-            node.element_mut().set_sliver_slot(sliver_slot);
             self.extend_owned_children(id, registry, &mut stack);
         }
     }
@@ -594,7 +570,7 @@ pub(super) fn preflight_render_relocation(
     let frontier = collect_render_frontier(tree, candidate_id)?;
 
     if let Some(pipeline) = &candidate_pipeline {
-        let destination_render_parent = destination.element().child_render_id();
+        let destination_render_parent = tree.render_parent_below(new_parent);
         let is_valid = pipeline.with(|owner| {
             let render_tree = owner.render_tree();
             let mut moved_render_nodes = flui_foundation::SlotSet::new();

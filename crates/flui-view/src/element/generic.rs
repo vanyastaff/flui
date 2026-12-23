@@ -38,10 +38,9 @@
 //! }
 //! ```
 
-use flui_rendering::parent_data::SliverSlot;
 use std::{any::TypeId, cell::Cell, marker::PhantomData, rc::Rc};
 
-use flui_foundation::{ElementId, ListenerCallback, RenderId};
+use flui_foundation::{ElementId, ListenerCallback};
 use flui_rendering::pipeline::PipelineCell;
 
 use super::arity::ElementArity;
@@ -56,7 +55,7 @@ use crate::{
 /// per `Element<V, A, B>` instantiation.
 ///
 /// Why this split exists: the lifecycle methods (`mount`/`unmount`/
-/// `activate`/`deactivate`/`set_pipeline_owner`/`set_parent_render_id`)
+/// `activate`/`deactivate`/`set_pipeline_owner`)
 /// run only when nodes mount or move — never per frame — yet as generic
 /// methods their bodies (dominated by `tracing` callsite machinery) were
 /// duplicated into every one of the 130+ view-type instantiations in
@@ -88,30 +87,8 @@ pub(crate) struct CoreState {
     /// since `PipelineCell` is already a concrete, non-generic type.
     pub(super) pipeline_owner: Option<PipelineCell>,
 
-    /// Parent's RenderId for tree structure.
-    pub(super) parent_render_id: Option<RenderId>,
-
-    /// The lazy-sliver logical index this element's render object (or the
-    /// render object of its first render descendant) carries, when this
-    /// element sits between a sparse sliver host and that render object.
-    ///
-    /// Seeded at insert from the parent's `ElementBase::child_sliver_slot`
-    /// and passed through composite elements exactly like
-    /// `parent_render_id`; a render element consumes it (stamps its
-    /// `SliverMultiBoxAdaptorParentData` at mount) and hands `None` to its
-    /// own children.
-    pub(super) sliver_slot: Option<SliverSlot>,
-
     /// This element's own `ElementId`, stamped at slab insertion.
     pub(super) self_id: Option<ElementId>,
-
-    /// The element-tree parent this element was mounted under, as handed to
-    /// `mount`. Meaningful only while `on_mount` runs: the mount decision it
-    /// feeds (`RenderBehavior`'s adoption) happens there. A retake or
-    /// reparent re-parents through `set_parent_render_id` directly and never
-    /// re-runs `on_mount`, so this field goes stale for everything after the
-    /// mount frame — nothing may read it as current tree state.
-    pub(super) element_parent: Option<ElementId>,
 
     /// Handle for scheduling THIS element's rebuild from a listener callback
     /// fired outside a frame; captured at mount.
@@ -129,10 +106,7 @@ impl CoreState {
             depth: 0,
             dirty: Cell::new(true),
             pipeline_owner: None,
-            parent_render_id: None,
-            sliver_slot: None,
             self_id: None,
-            element_parent: None,
             external_scheduler: None,
             site: flui_foundation::CreationSite::unknown(),
         }
@@ -143,12 +117,7 @@ impl CoreState {
             u32::try_from(depth).expect("BUG: an element tree is never 2^32 elements deep");
     }
 
-    fn mount(
-        &mut self,
-        parent: Option<ElementId>,
-        owner: &mut crate::ElementOwner<'_>,
-        view_type: TypeId,
-    ) {
+    fn mount(&mut self, owner: &mut crate::ElementOwner<'_>, view_type: TypeId) {
         debug_assert!(
             self.lifecycle.is_initial(),
             "BUG: mount from {:?} — mount runs once, \
@@ -156,7 +125,6 @@ impl CoreState {
             self.lifecycle
         );
         self.lifecycle = Lifecycle::Active;
-        self.element_parent = parent;
         self.dirty.set(true);
 
         // Capture the handle that lets an out-of-frame listener tick schedule
@@ -221,15 +189,6 @@ impl CoreState {
         self.pipeline_owner = Some(owner);
         tracing::debug!(
             "ElementCore::set_pipeline_owner received PipelineCell for view_type={:?}",
-            view_type
-        );
-    }
-
-    fn set_parent_render_id(&mut self, parent_id: Option<RenderId>, view_type: TypeId) {
-        self.parent_render_id = parent_id;
-        tracing::debug!(
-            "ElementCore::set_parent_render_id parent_id={:?} for view_type={:?}",
-            parent_id,
             view_type
         );
     }
@@ -383,7 +342,7 @@ where
     ///
     /// # Arguments
     ///
-    /// * `parent` - The parent ElementId (if any)
+    /// * `_parent` - The parent ElementId (if any); not stored
     /// * `_slot` - The element's sibling slot index; not stored
     /// * `owner` - Split-borrow handle into the BuildOwner. Kept on the
     ///   signature so behavior `on_mount` hooks can register global keys,
@@ -392,11 +351,11 @@ where
     #[inline]
     pub fn mount(
         &mut self,
-        parent: Option<ElementId>,
+        _parent: Option<ElementId>,
         _slot: usize,
         owner: &mut crate::ElementOwner<'_>,
     ) {
-        self.state.mount(parent, owner, TypeId::of::<V>());
+        self.state.mount(owner, TypeId::of::<V>());
     }
 
     /// Unmount this element (permanently removed).
@@ -523,45 +482,6 @@ where
         self.state.set_pipeline_owner(owner, TypeId::of::<V>());
     }
 
-    /// Set the parent's RenderId for tree structure.
-    ///
-    /// # Arguments
-    ///
-    /// * `parent_id` - The parent's RenderId
-    #[inline]
-    pub fn set_parent_render_id(&mut self, parent_id: Option<RenderId>) {
-        self.state
-            .set_parent_render_id(parent_id, TypeId::of::<V>());
-    }
-
-    /// The `RenderId` that this element's *children* should attach their
-    /// `RenderObject`s under.
-    ///
-    /// Propagation contract: when the slab inserts a child below this
-    /// element, the child's `set_parent_render_id` receives this value.
-    /// For a component element (Stateless/Stateful/Proxy/Inherited) it is
-    /// the `parent_render_id` this element itself received — the nearest
-    /// ancestor `RenderObject` is passed straight through. A
-    /// `RenderObjectElement` overrides the effective value at the
-    /// `ElementBase` layer (it returns its own `render_id`), since its
-    /// children attach under *it*. Defaults here to the pass-through.
-    pub fn child_parent_render_id(&self) -> Option<RenderId> {
-        self.state.parent_render_id
-    }
-    /// The lazy-sliver logical index this element carries, if it sits
-    /// between a sparse sliver host and the render object that will carry
-    /// that index. See `CoreState::sliver_slot`.
-    #[inline]
-    pub fn sliver_slot(&self) -> Option<SliverSlot> {
-        self.state.sliver_slot
-    }
-    /// Seed (or clear) the inherited lazy-sliver slot. Called by the slab at
-    /// the same seams as [`Self::set_parent_render_id`].
-    #[inline]
-    pub fn set_sliver_slot(&mut self, slot: Option<SliverSlot>) {
-        self.state.sliver_slot = slot;
-    }
-
     // ========================================================================
     // Getters (eliminates trivial getters ~10 lines)
     // ========================================================================
@@ -672,11 +592,6 @@ where
         self.state.pipeline_owner.as_ref()
     }
 
-    /// Get the parent RenderId, if set.
-    pub fn parent_render_id(&self) -> Option<RenderId> {
-        self.state.parent_render_id
-    }
-
     // `ElementCore` owns no child graph. Children are slab-resident;
     // traverse them via `tree.get(id).child_ids()` on the single
     // [`ElementTree`](crate::tree::ElementTree).
@@ -694,7 +609,6 @@ where
             .field("depth", &self.state.depth)
             .field("dirty", &self.state.dirty.get())
             .field("has_pipeline_owner", &self.state.pipeline_owner.is_some())
-            .field("parent_render_id", &self.state.parent_render_id)
             .finish_non_exhaustive()
     }
 }

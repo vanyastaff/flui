@@ -1,5 +1,6 @@
 //! Removal and unmount of subtrees, including the inherited-dependency and unmount-hook bookkeeping they run.
 
+use flui_foundation::generation::Release;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ElementId, RenderId};
 
@@ -125,7 +126,6 @@ impl ElementTree {
         let providers = owner.unmount_inherited_dependent(dependent);
         self.release_inherited_providers(dependent, providers);
         owner.clear_pending_dependency_change(dependent);
-        owner.release_reactive(dependent);
         // A keep-alive lease normally releases through its own `Drop` when the
         // holder's state drops. An element can be torn down without that
         // happening in the same step, and a stranded holder would keep
@@ -136,6 +136,8 @@ impl ElementTree {
         // held child any more. A hold is resolved from its holder when eviction
         // asks, so an unmounted child simply stops being resolved to.
         owner.keep_alive.forget_holder(dependent);
+        // Last: a signal value of the element is dropped here, and may panic.
+        owner.release_reactive(dependent);
     }
 
     /// Appends `id`'s complete owned child graph to `out`, in child order:
@@ -296,29 +298,55 @@ impl ElementTree {
         // Refuse an exhausted identity before lifecycle, dependency or slot changes.
         let next_generation = self.next_generation(index);
 
-        // Eager path for un-keyed elements. Drop any stale
-        // `did_change_dependencies` flag — the dependent
-        // leaves the active tree before its rebuild ever runs.
-        self.unmount_inherited_dependencies(id, owner);
-        self.nodes[index].element_mut().unmount(owner);
-        self.run_unmount_hooks(index, id, owner);
+        // Eager path for un-keyed elements.
+        self.unmount_and_free(index, id, next_generation, owner, true, FirstPanic::new())
+    }
 
-        // ADR-0040: `Element::unmount` ran and the slot is about to free —
-        // one of the two primitives every unmount path bottoms out in.
-        crate::owner::emit_observation(owner.tree_observer, |o| {
-            o.element_unmounted(&flui_foundation::observe::ElementUnmounted::new(id));
-        });
+    /// Unmount the live element `id` of slot `index` and free the slot: the end
+    /// of every removal, which `failure` does not stop.
+    ///
+    /// # Panics
+    ///
+    /// Raises the first panic of a destructor or an unmount hook of the
+    /// application, `failure` before any here, once the element has left the
+    /// tree.
+    fn unmount_and_free(
+        &mut self,
+        index: usize,
+        id: ElementId,
+        next_generation: Release,
+        owner: &mut crate::ElementOwner<'_>,
+        announce: bool,
+        mut failure: FirstPanic,
+    ) -> Option<ElementNode> {
+        // Drops any stale `did_change_dependencies` flag as well: the dependent
+        // leaves the tree before its rebuild ever runs.
+        failure.contain(|| self.unmount_inherited_dependencies(id, owner));
+        failure.contain(|| self.nodes[index].element_mut().unmount(owner));
+        failure.contain(|| self.run_unmount_hooks(index, id, owner));
+        if announce {
+            // ADR-0040: `Element::unmount` ran and the slot is about to free.
+            failure.contain(|| {
+                crate::owner::emit_observation(owner.tree_observer, |o| {
+                    o.element_unmounted(&flui_foundation::observe::ElementUnmounted::new(id));
+                });
+            });
+        }
 
         let node = self.nodes.remove(index);
         self.dirty_render_order.remove(id);
         owner.element_counts.unmounted_one();
-        // The nonfallible commit follows the preflight above.
+        // The nonfallible commit follows the preflight of the caller.
         self.generations.commit(next_generation);
-
         if self.root == Some(id) {
             self.root = None;
         }
 
+        if failure.is_held() {
+            failure.retire(node);
+            failure.resume();
+            return None;
+        }
         Some(node)
     }
 
@@ -628,38 +656,19 @@ impl ElementTree {
         // a partially-unmounted element. A key another element has taken
         // since (a replacement of another view type mounted while this one
         // waited in the inactive queue) stays with that element.
-        if let Some(key) = self.nodes[index].registered_global_key.take()
-            && owner
-                .element_for_global_key(key.as_ref())
-                .is_none_or(|holder| holder == id)
-        {
-            owner.unregister_global_key(key.as_ref());
-        }
-
-        // Drop any stale `did_change_dependencies` flag —
-        // the dependent leaves the tree before its rebuild ever runs.
-        self.unmount_inherited_dependencies(id, owner);
-        self.nodes[index].element_mut().unmount(owner);
-        self.run_unmount_hooks(index, id, owner);
-
-        // ADR-0040: the second of the two unmount primitives (finalize
-        // drains, subtree evictions, root detach all bottom out here).
-        if announce {
-            crate::owner::emit_observation(owner.tree_observer, |o| {
-                o.element_unmounted(&flui_foundation::observe::ElementUnmounted::new(id));
+        let mut failure = FirstPanic::new();
+        if let Some(key) = self.nodes[index].registered_global_key.take() {
+            failure.contain(|| {
+                if owner
+                    .element_for_global_key(key.as_ref())
+                    .is_none_or(|holder| holder == id)
+                {
+                    owner.unregister_global_key(key.as_ref());
+                }
+                drop(key);
             });
         }
 
-        let node = self.nodes.remove(index);
-        self.dirty_render_order.remove(id);
-        owner.element_counts.unmounted_one();
-        // The nonfallible commit follows the preflight above.
-        self.generations.commit(next_generation);
-
-        if self.root == Some(id) {
-            self.root = None;
-        }
-
-        Some(node)
+        self.unmount_and_free(index, id, next_generation, owner, announce, failure)
     }
 }

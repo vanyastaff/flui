@@ -24,8 +24,8 @@ use crate::{
 /// The state follows the rules of `StatefulBehavior`: `create_state` and
 /// `init_state` run at the first build, from the view the element holds
 /// then, and `dispose` runs only for a state whose `init_state` returned.
-/// The render object follows the rules of `RenderBehavior`: it is created
-/// and adopted at mount and removed at unmount.
+/// The render object follows the rules of `RenderBehavior`: the first build
+/// creates it, once the state is initialized, and the unmount removes it.
 pub struct StatefulRenderBehavior<V: StatefulRenderView> {
     /// `None` until `create_state` and `init_state` have both returned.
     state: Option<V::State>,
@@ -93,12 +93,6 @@ where
         self.publication.take_scope_stale()
     }
 
-    fn on_mount(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
-        render_custody::mount(&mut self.render_id, core, owner, |ctx| {
-            core.view().create_render_object(ctx)
-        });
-    }
-
     fn build_into_views(
         &mut self,
         core: &mut ElementCore<V, A>,
@@ -128,14 +122,21 @@ where
         let state = self.state.as_ref().expect(
             "BUG: an initialized StatefulRenderElement holds the state its first build created",
         );
-        render_custody::push(
-            self.render_id,
-            core,
-            owner,
-            |ctx, render_object: &mut V::RenderObject| {
-                state.update_render_object(core.view(), ctx, render_object)
-            },
-        );
+        // Created with the state's part of the configuration, the object owes no push
+        // in this build (ADR-0492).
+        match self.render_id {
+            None => render_custody::create(&mut self.render_id, core, owner, |ctx| {
+                core.view().create_render_object(state, ctx)
+            }),
+            Some(render_id) => render_custody::push(
+                render_id,
+                core,
+                owner,
+                |ctx, render_object: &mut V::RenderObject| {
+                    state.update_render_object(core.view(), ctx, render_object)
+                },
+            ),
+        }
 
         // One handle on the shared view serves `provide` and `child`, taken before
         // the reactive phase is armed: between the two hooks nothing the

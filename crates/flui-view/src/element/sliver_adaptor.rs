@@ -27,12 +27,11 @@
 //!
 //! # Lifecycle
 //!
-//! 1. **mount**: [`SliverAdaptorBehavior::on_mount`] creates the render object
-//!    (via the inner `RenderBehavior`) and then registers
+//! 1. **first build**: [`SliverAdaptorBehavior::create`] creates the render
+//!    object (via the inner `RenderBehavior`) and then registers
 //!    `Rc::clone(&self.manager)` in `BuildOwner::child_manager_registry` keyed
-//!    by the sliver's `RenderId`. Registration happens in the adaptor's own
-//!    `on_mount`, not in the generic `behavior.rs:789` site, because that
-//!    generic site has no way to reach this element's child-manager.
+//!    by the sliver's `RenderId`. The generic `RenderBehavior` has no way to
+//!    reach this element's child-manager.
 //! 2. **service**: `BuildOwner::service_child_requests` drains the
 //!    `PipelineOwner`'s pending buffers, groups by `RenderId`, and calls
 //!    [`SliverAdaptorManager::service`] — which evicts out-of-band children
@@ -634,9 +633,8 @@ impl<R: LazyMultiBoxRender> View for SliverMultiBoxAdaptor<R> {
     fn create_element(self: std::rc::Rc<Self>) -> crate::element::ElementKind {
         // Creates the adaptor element with the custom behavior instead of the
         // generic `RenderBehavior::new()` produced by `impl_render_view!`.
-        // This is required so on_mount registers the ChildManager — which the
-        // generic RenderBehavior does not do; that registration must happen
-        // in this element's own on_mount instead. Routes through the
+        // This is required so its first build registers the ChildManager, which
+        // the generic RenderBehavior does not do. Routes through the
         // `RenderVariable` variant via the blanket impl below.
         crate::element::ElementKind::RenderVariable(Box::new(SliverAdaptorElement::<R>::new(
             std::rc::Rc::clone(&self),
@@ -668,8 +666,8 @@ impl<R: LazyMultiBoxRender> crate::element::RenderElementBase for SliverAdaptorE
 pub(crate) struct SliverAdaptorManager<R: LazyMultiBoxRender> {
     /// Sparse logical-index → ElementId map for built children.
     sparse_children: SparseChildren,
-    /// The element id of the adaptor host element. `None` until `on_mount`
-    /// stamps it; the host is always mounted before `service` runs.
+    /// The element id of the adaptor host element. `None` until the host's
+    /// first build stamps it, which comes before `service` runs.
     host_element_id: Option<ElementId>,
     /// Item factory. `Rc` so it's shared with [`SliverMultiBoxAdaptor<R>`]
     /// and the behavior without cloning the closure.
@@ -752,7 +750,6 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
         // new index. Evicting first destroyed such a resident and the
         // request pass mounted fresh state.
         let refresh_did_work = if self.needs_resident_refresh {
-            self.needs_resident_refresh = false;
             let outcome = self.sparse_children.reconcile(
                 ReconcileSource {
                     builder: &*self.builder,
@@ -766,6 +763,9 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
                 owner,
                 pipeline,
             );
+            // Spent once every resident is refreshed: a pass that panicked on
+            // the way is owed again.
+            self.needs_resident_refresh = false;
             let clamped = outcome
                 .end_reached_at
                 .is_some_and(|end| self.clamp_render_item_count(end, pipeline));
@@ -939,15 +939,12 @@ impl<R: LazyMultiBoxRender> SliverAdaptorManager<R> {
 ///
 /// Wraps [`RenderBehavior<SliverMultiBoxAdaptor<R>>`] (which handles
 /// render-object creation and removal) and additionally:
-/// - **mount**: stamps `host_element_id` on the manager and registers it in
-///   `BuildOwner::child_manager_registry` keyed by the sliver's `RenderId`.
+/// - **first build**: stamps `host_element_id` on the manager and registers it in
+///   `BuildOwner::child_manager_registry` keyed by the sliver's `RenderId`, which
+///   the generic `RenderBehavior` cannot do: it does not reach the manager.
 /// - **unmount**: retires the host after the owned-child walk visits residents (needed
 ///   because the host's own `child_ids` stays empty, so the normal
 ///   dense-unmount walk can't reach them) and unregisters from the registry.
-///
-/// Registration happens in the adaptor's own `on_mount`, not in the generic
-/// `behavior.rs:789` site, because that generic site has no way to reach
-/// this element's child-manager.
 pub(crate) struct SliverAdaptorBehavior<R: LazyMultiBoxRender> {
     /// This delegate's semantic-set mapping, cached off the view.
     ///
@@ -959,7 +956,7 @@ pub(crate) struct SliverAdaptorBehavior<R: LazyMultiBoxRender> {
     semantics: SemanticSetMapping,
     /// Handles the render object's creation / update / removal.
     inner: RenderBehavior<SliverMultiBoxAdaptor<R>>,
-    /// Shared manager; `Rc` lets `on_mount` insert a clone into the registry
+    /// Shared manager; `Rc` lets `create` insert a clone into the registry
     /// without moving out of `self`.
     manager: Rc<RefCell<SliverAdaptorManager<R>>>,
 }
@@ -1004,55 +1001,37 @@ impl<R: LazyMultiBoxRender> SliverAdaptorBehavior<R> {
     }
 }
 
-impl<R: LazyMultiBoxRender> ElementBehavior<SliverMultiBoxAdaptor<R>, Variable>
-    for SliverAdaptorBehavior<R>
+impl<R: LazyMultiBoxRender> SliverAdaptorBehavior<R>
 where
     flui_rendering::storage::RenderNode:
         From<Box<dyn flui_rendering::traits::RenderObject<SliverProtocol>>>,
 {
-    fn debug_kind(&self) -> &'static str {
-        R::KIND
-    }
-
-    /// Returns empty — the dense reconciler must not touch lazy children.
-    ///
-    /// The inner `RenderBehavior::build_into_views` also returns
-    /// `ChildViews::none()` because `SliverMultiBoxAdaptor::has_children() = false`; we forward
-    /// for the `should_build` guard and `clear_dirty` side effect.
-    fn build_into_views(
-        &mut self,
-        core: &mut ElementCore<SliverMultiBoxAdaptor<R>, Variable>,
-        owner: &mut ElementOwner<'_>,
-    ) -> crate::view::ChildViews {
-        self.inner.build_into_views(core, owner)
-    }
-
     /// Creates the render object, registers the manager, and stamps
     /// `host_element_id` on the manager for later `service` calls.
-    fn on_mount(
+    fn create(
         &mut self,
         core: &mut ElementCore<SliverMultiBoxAdaptor<R>, Variable>,
         owner: &mut ElementOwner<'_>,
     ) {
         // Step 1: create the render object via the inner RenderBehavior.
-        self.inner.on_mount(core, owner);
+        self.inner.create(core, owner);
 
         // Step 2: stamp the host element id on the manager now that the element
-        // is slab-stamped (set_self_id fires before on_mount in ElementTree::insert).
+        // is slab-stamped (`ElementTree::insert` does it before any build).
         if let Some(self_id) = core.self_id() {
             self.manager.borrow_mut().host_element_id = Some(self_id);
         } else {
             tracing::warn!(
-                "SliverAdaptorBehavior::on_mount: no self_id stamped — \
+                "SliverAdaptorBehavior::create: no self_id stamped; \
                  ChildManager service will be a no-op"
             );
         }
 
         // Step 3: register the manager keyed by the sliver's RenderId. This
-        // registration belongs here, not in generic behavior.rs:789, since
+        // registration belongs here, not in the generic `RenderBehavior`, since
         // only this behavior knows about the child-manager registry. The
-        // manager's own `render_id` is stamped here too — independent of
-        // whether `self_id` was available above — so a manager that IS
+        // manager's own `render_id` is stamped here too, independent of
+        // whether `self_id` was available above, so a manager that IS
         // registered always has the `render_id` its `item_count` /
         // `clamp_render_item_count` need; those two half-states must not
         // travel together.
@@ -1073,11 +1052,38 @@ where
                 // a pure-element test). `service_child_requests` will find no
                 // entry for this sliver and skip it gracefully.
                 tracing::warn!(
-                    "SliverAdaptorBehavior::on_mount: no render_id yet (no PipelineOwner) — \
+                    "SliverAdaptorBehavior::create: no render_id yet (no PipelineOwner); \
                      child manager not registered"
                 );
             }
         }
+    }
+}
+
+impl<R: LazyMultiBoxRender> ElementBehavior<SliverMultiBoxAdaptor<R>, Variable>
+    for SliverAdaptorBehavior<R>
+where
+    flui_rendering::storage::RenderNode:
+        From<Box<dyn flui_rendering::traits::RenderObject<SliverProtocol>>>,
+{
+    fn debug_kind(&self) -> &'static str {
+        R::KIND
+    }
+
+    /// Returns empty: the dense reconciler must not touch lazy children.
+    ///
+    /// The inner `RenderBehavior::build_into_views` also returns
+    /// `ChildViews::none()` because `SliverMultiBoxAdaptor::has_children() = false`; we forward
+    /// for the `should_build` guard and `clear_dirty` side effect.
+    fn build_into_views(
+        &mut self,
+        core: &mut ElementCore<SliverMultiBoxAdaptor<R>, Variable>,
+        owner: &mut ElementOwner<'_>,
+    ) -> crate::view::ChildViews {
+        if self.inner.render_id.is_none() {
+            self.create(core, owner);
+        }
+        self.inner.build_into_views(core, owner)
     }
 
     /// Unregisters the manager and removes the render object after the owned
@@ -1973,7 +1979,7 @@ mod tests {
     }
 
     /// Construct a bare `SliverAdaptorManager<RenderSliverList>` for direct
-    /// unit-testing (bypassing the behavior's `on_mount` wiring).
+    /// unit-testing (bypassing the behavior's `create` wiring).
     fn list_manager(host: ElementId, item_count: usize) -> SliverAdaptorManager<RenderSliverList> {
         SliverAdaptorManager {
             sparse_children: SparseChildren::new(),

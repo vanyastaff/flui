@@ -247,15 +247,15 @@ pub struct ElementOwner<'a> {
     /// Registry of live lazy-sliver `ChildManager`s, keyed by sliver `RenderId`.
     ///
     /// Carried as a reference to the `Arc` (same pattern as `external_inbox`)
-    /// so `SliverAdaptorBehavior::on_mount` / `on_unmount` can mutate the
+    /// so `SliverAdaptorBehavior`'s first build and unmount can mutate the
     /// registry without re-borrowing `BuildOwner`. `service_child_requests` on
     /// `BuildOwner` reads it after all `ElementOwner` borrows drop.
     pub(crate) child_manager_registry: &'a ChildManagerRegistry,
 
     /// Split-borrow view of `BuildOwner::layout_builder_registry`,
     /// so a build-during-layout element can register its
-    /// `(RenderId -> ElementId + LayoutConstraintsCell)` entry at mount and drop
-    /// it at unmount — the same shape as `child_manager_registry`.
+    /// `(RenderId -> ElementId + LayoutConstraintsCell)` entry at its first
+    /// build and drop it at unmount, in the shape of `child_manager_registry`.
     pub(crate) layout_builder_registry: &'a LayoutBuilderRegistry,
 
     /// The exact focus manager owned by the surrounding `BuildOwner`.
@@ -805,10 +805,10 @@ impl ElementOwner<'_> {
 
     /// Register a `ChildManager` for the given sliver render id.
     ///
-    /// Called from `SliverAdaptorBehavior::on_mount` (F8 — NOT from the
-    /// generic `RenderBehavior::on_mount`).  Idempotent: re-registering the
-    /// same `render_id` with a new manager replaces the old entry (last-write
-    /// wins; a single sliver has exactly one live manager at a time).
+    /// Called from the first build of a `SliverAdaptorBehavior`. Idempotent:
+    /// re-registering the same `render_id` with a new manager replaces the old
+    /// entry (last-write wins; a single sliver has exactly one live manager at
+    /// a time).
     /// Tell the lazy sliver whose render node is `host_render_id` — if one is
     /// registered — that `child` was grafted away by a `GlobalKey` retake.
     ///
@@ -864,12 +864,10 @@ impl ElementOwner<'_> {
 
     /// Register a build-during-layout node.
     ///
-    /// Called from a layout-builder element's `on_mount` — the only lifecycle
-    /// hook handed an `&mut ElementOwner`, and therefore the only normal hook
-    /// that can register the render id, element id, and constraints cell as one
-    /// atomic mount-time fact. A later [`RebuildHandle`](crate::RebuildHandle)
-    /// can schedule the element, but it deliberately cannot mutate this
-    /// registry.
+    /// Called from the first build of a layout-builder element, which creates
+    /// the render object and so knows its id, the element's and the constraints
+    /// cell together. A later [`RebuildHandle`](crate::RebuildHandle) can
+    /// schedule the element, but it deliberately cannot mutate this registry.
     ///
     /// `cell` must be the same `Rc` the render object registered under
     /// `render_id` publishes into. The registry is payload-blind (a

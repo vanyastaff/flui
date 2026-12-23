@@ -5,33 +5,42 @@ use std::any::Any;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use flui_foundation::ViewKey;
 use flui_foundation::panic::payload_text;
+use flui_foundation::{Listenable, ViewKey};
 use flui_objects::RenderSizedBox;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::parent_data::BoxParentData;
+
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::LifecycleHook;
 use flui_view::{
-    BoxedView, BuildContext, ErrorViewBuilder, GlobalKey, IntoView, LifecycleContext,
-    ParentDataView, RebuildReason, RenderView, StatefulView, View, ViewExt, ViewState,
+    AnimatedView, BoxedView, BuildContext, ErrorViewBuilder, GlobalKey, IntoView, LifecycleContext,
+    ParentDataView, RebuildReason, RenderView, StatefulView, StatelessView, View, ViewExt,
+    ViewState,
 };
 
-use crate::first_build::{
-    BuildLog, FailsToMount, FailsToStart, Keyed, PanicsWhenDropped, Row, Trees,
-};
+use crate::first_build::{BuildLog, FailsToMount, FailsToStart, PanicsWhenDropped, Row, Trees};
 
-/// A `GlobalKey` that cannot be copied while `fails` is set, so its element is
-/// mounted and never registered.
+/// Which copies of a [`FailsToCopy`] cannot be made.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Copies {
+    AllMade,
+    /// None is made: an element under the key is mounted and never registered.
+    NoneMade,
+    /// The one after so many others fails, and every later one is made.
+    OneFailsAfter(usize),
+}
+
+/// A `GlobalKey` some copies of which cannot be made.
 struct FailsToCopy {
-    fails: Rc<Cell<bool>>,
+    copies: Rc<Cell<Copies>>,
 }
 
 impl ViewKey for FailsToCopy {
     fn key_eq(&self, other: &dyn ViewKey) -> bool {
         (other as &dyn Any)
             .downcast_ref::<Self>()
-            .is_some_and(|other| Rc::ptr_eq(&self.fails, &other.fails))
+            .is_some_and(|other| Rc::ptr_eq(&self.copies, &other.copies))
     }
 
     fn key_hash(&self) -> u64 {
@@ -39,9 +48,16 @@ impl ViewKey for FailsToCopy {
     }
 
     fn clone_key(&self) -> Box<dyn ViewKey> {
-        assert!(!self.fails.get(), "the key cannot be copied");
+        let (fails, next) = match self.copies.get() {
+            Copies::OneFailsAfter(0) => (true, Copies::AllMade),
+            Copies::OneFailsAfter(copies) => (false, Copies::OneFailsAfter(copies - 1)),
+            Copies::NoneMade => (true, Copies::NoneMade),
+            Copies::AllMade => (false, Copies::AllMade),
+        };
+        self.copies.set(next);
+        assert!(!fails, "the key cannot be copied");
         Box::new(Self {
-            fails: Rc::clone(&self.fails),
+            copies: Rc::clone(&self.copies),
         })
     }
 
@@ -63,6 +79,28 @@ struct KeyedRow {
 impl View for KeyedRow {
     fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
         flui_view::element::ElementKind::render_variable(Rc::new(Row::default()))
+    }
+
+    fn key(&self) -> Option<&dyn ViewKey> {
+        Some(&*self.key)
+    }
+}
+
+/// A component over a row, under the key a [`KeyedRow`] takes from it.
+#[derive(Clone)]
+struct KeyedHolder {
+    key: Rc<FailsToCopy>,
+}
+
+impl StatelessView for KeyedHolder {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Row::default().boxed()
+    }
+}
+
+impl View for KeyedHolder {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateless(self)
     }
 
     fn key(&self) -> Option<&dyn ViewKey> {
@@ -99,14 +137,14 @@ flui_view::impl_parent_data_view!(Placed);
 /// A component whose state cannot start, or take a new view, while `fails` is
 /// set, and which panics when dropped while `armed` is.
 #[derive(Clone)]
-struct Guarded {
-    key: Option<GlobalKey<Guard>>,
-    fails: Rc<Cell<bool>>,
-    armed: Rc<Cell<bool>>,
+pub(crate) struct Guarded {
+    pub(crate) key: Option<GlobalKey<Guard>>,
+    pub(crate) fails: Rc<Cell<bool>>,
+    pub(crate) armed: Rc<Cell<bool>>,
 }
 
 /// The state of a [`Guarded`].
-struct Guard {
+pub(crate) struct Guard {
     fails: Rc<Cell<bool>>,
     _guard: PanicsWhenDropped,
 }
@@ -151,9 +189,9 @@ impl View for Guarded {
 /// A render element over `child` that cannot configure its render object again
 /// while `fails` is set.
 #[derive(Clone)]
-struct FailsToPush {
-    fails: Rc<Cell<bool>>,
-    child: BoxedView,
+pub(crate) struct FailsToPush {
+    pub(crate) fails: Rc<Cell<bool>>,
+    pub(crate) child: BoxedView,
 }
 
 impl RenderView for FailsToPush {
@@ -245,6 +283,39 @@ impl View for NoRenderObjectError {
     }
 }
 
+/// An error view that fails as it is mounted, once its element stands in the tree.
+#[derive(Clone)]
+struct NothingToListenToError;
+
+/// The state of a [`NothingToListenToError`].
+struct Stateless;
+
+impl StatefulView for NothingToListenToError {
+    type State = Stateless;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Stateless {
+        Stateless
+    }
+}
+
+impl ViewState<NothingToListenToError> for Stateless {
+    fn build(&self, _view: &NothingToListenToError, _ctx: &dyn BuildContext) -> impl IntoView {
+        Row::default()
+    }
+}
+
+impl AnimatedView for NothingToListenToError {
+    fn listenable(&self) -> Rc<dyn Listenable> {
+        panic!("the error view has nothing to listen to")
+    }
+}
+
+impl View for NothingToListenToError {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::animated(self)
+    }
+}
+
 /// A child that fails while it is built, whose error view cannot be mounted
 /// either, leaves its place empty and its parent waiting: the next build mounts
 /// the child, whether a first build or the queue built it, and the siblings
@@ -253,10 +324,13 @@ impl View for NoRenderObjectError {
 fn an_error_view_that_cannot_be_mounted_leaves_the_parent_queued() {
     // One fails before it has an element, the other once its element stands in the tree.
     let no_element: ErrorViewBuilder = |_| NoElementError.boxed();
-    let no_render_object: ErrorViewBuilder = |_| NoRenderObjectError.boxed();
+    let nothing_to_listen_to: ErrorViewBuilder = |_| NothingToListenToError.boxed();
     let errors = [
         (no_element, "the error view has no element"),
-        (no_render_object, "the error view has no render object"),
+        (
+            nothing_to_listen_to,
+            "the error view has nothing to listen to",
+        ),
     ];
     for ((error_view, message), (built_before, after)) in errors
         .into_iter()
@@ -312,56 +386,129 @@ fn an_error_view_that_cannot_be_mounted_leaves_the_parent_queued() {
     }
 }
 
-/// A child that fails after it was mounted, as its key is copied for the tree
-/// or its parent data is made, leaves no element, no render object and no key
-/// behind, however often its parent is built. The build that succeeds attaches
-/// the only one, whether that is a first build again or, with a sibling before
-/// the child, a reconcile.
+/// A child that fails after it was mounted, as its key is copied for the tree,
+/// leaves no element and no key behind, however often its parent is built. The
+/// build that succeeds mounts the only one, whether that is a first build again
+/// or, with a sibling before the child, a reconcile.
 #[test]
 fn a_child_that_fails_after_it_mounted_leaves_nothing_behind() {
     for before in [0, 1] {
-        for (key_fails, message) in [
-            (true, "the key cannot be copied"),
-            (false, "the parent data cannot be made"),
-        ] {
-            let key_fails = Rc::new(Cell::new(key_fails));
-            let data_fails = Rc::new(Cell::new(true));
-            let mut trees = Trees::new();
-            let mut children = vec![Row::default().boxed(); before];
-            children.push(
-                Placed {
-                    fails: Rc::clone(&data_fails),
-                    child: KeyedRow {
-                        key: Rc::new(FailsToCopy {
-                            fails: Rc::clone(&key_fails),
-                        }),
-                    }
-                    .boxed(),
-                }
-                .boxed(),
-            );
-            trees.declare(vec![row(children)]);
-            for _ in 0..2 {
-                assert_eq!(failure(&mut trees), message);
-                let row = trees.children(trees.root)[0];
-                let children = trees.children(row);
-                assert_eq!(children.len(), before + 1);
-                assert_eq!(trees.children(children[before]), [], "the place is empty");
-                assert_eq!(trees.tree.len(), 2 + children.len());
-                assert_eq!(trees.render_children(row).len(), before);
-                assert_eq!(trees.owner.dirty_count(), 1, "the parent waits");
+        let copies = Rc::new(Cell::new(Copies::NoneMade));
+        let mut trees = Trees::new();
+        let mut children = vec![Row::default().boxed(); before];
+        children.push(
+            KeyedRow {
+                key: Rc::new(FailsToCopy {
+                    copies: Rc::clone(&copies),
+                }),
             }
-
-            key_fails.set(false);
-            data_fails.set(false);
-            trees.build();
-
+            .boxed(),
+        );
+        trees.declare(vec![row(children)]);
+        for _ in 0..2 {
+            assert_eq!(failure(&mut trees), "the key cannot be copied");
             let row = trees.children(trees.root)[0];
-            assert_eq!(trees.children(row).len(), before + 1);
-            trees.assert_render_children_follow_slots(row);
-            assert_eq!(trees.owner.dirty_count(), 0);
+            assert_eq!(trees.children(row).len(), before, "the place is empty");
+            assert_eq!(trees.tree.len(), 2 + before);
+            assert_eq!(trees.render_children(row).len(), before);
+            assert_eq!(trees.owner.dirty_count(), 1, "the parent waits");
         }
+
+        copies.set(Copies::AllMade);
+        trees.build();
+
+        let row = trees.children(trees.root)[0];
+        assert_eq!(trees.children(row).len(), before + 1);
+        trees.assert_render_children_follow_slots(row);
+        assert_eq!(trees.owner.dirty_count(), 0);
     }
+}
+
+/// A `GlobalKey` a child took from an element of another type goes back to that element when the
+/// child cannot join its parent after all.
+#[test]
+fn a_child_that_cannot_join_its_parent_gives_back_the_key_it_took() {
+    // The copy the child holds is made before it takes the key, the one its parent declares it
+    // with after.
+    for made in [0, 1] {
+        let copies = Rc::new(Cell::new(Copies::AllMade));
+        let key = Rc::new(FailsToCopy {
+            copies: Rc::clone(&copies),
+        });
+        let holder = KeyedHolder {
+            key: Rc::clone(&key),
+        }
+        .boxed();
+        let mut trees = Trees::new();
+        trees.declare(vec![row(Vec::new()), row(vec![holder.clone()])]);
+        trees.build();
+        let held = trees.children(trees.children(trees.root)[1])[0];
+        assert_eq!(trees.owner.element_for_global_key(&*key), Some(held));
+
+        copies.set(Copies::OneFailsAfter(made));
+        let taking = KeyedRow {
+            key: Rc::clone(&key),
+        };
+        trees.declare(vec![row(vec![taking.boxed()]), row(vec![holder])]);
+        assert_eq!(failure(&mut trees), "the key cannot be copied");
+
+        let taker = trees.children(trees.root)[0];
+        assert_eq!(trees.children(taker), [], "the child did not join it");
+        assert_eq!(
+            trees.owner.element_for_global_key(&*key),
+            Some(held),
+            "{made} copies made"
+        );
+    }
+}
+
+/// A render object whose place cannot give it its parent data is taken out of
+/// the render tree again. The panic is the ancestor's, so no error view stands
+/// in for the child: its element waits, and its next build creates the render
+/// object with the parent data, in its place among its siblings.
+#[test]
+fn a_render_object_without_its_parent_data_is_created_again() {
+    let fails = Rc::new(Cell::new(true));
+    let mut trees = Trees::new();
+    trees.declare(vec![row(vec![
+        Row::default().boxed(),
+        Placed {
+            fails: Rc::clone(&fails),
+            child: Row::default().boxed(),
+        }
+        .boxed(),
+        Row::default().boxed(),
+    ])]);
+    for _ in 0..2 {
+        assert_eq!(failure(&mut trees), "the parent data cannot be made");
+        let row = trees.children(trees.root)[0];
+        let placed = trees.children(row)[1];
+        let child = trees.children(placed)[0];
+        let element = trees.tree.get(child).expect("the child waits").element();
+        assert_eq!(element.render_id(), None);
+        assert!(element.is_dirty());
+        assert!(trees.owner.take_recovered_panics().is_empty());
+    }
+
+    fails.set(false);
+    trees.build();
+
+    let row = trees.children(trees.root)[0];
+    assert_eq!(trees.render_children(row).len(), 3);
+    let placed = trees.children(row)[1];
+    let child = trees.children(placed)[0];
+    let render_id = trees
+        .tree
+        .get(child)
+        .and_then(|node| node.element().render_id())
+        .expect("the child owns a render object");
+    assert_eq!(trees.render_children(row)[1], render_id, "in slot order");
+    let has_parent_data = trees.pipeline.with(|pipeline| {
+        let render_object = pipeline.render_tree().get(render_id);
+        render_object.is_some_and(|node| node.parent_data().is_some())
+    });
+    assert!(has_parent_data);
+    assert_eq!(trees.owner.dirty_count(), 0);
 }
 
 /// An element a `GlobalKey` brings to a place where its parent data cannot be
@@ -369,12 +516,20 @@ fn a_child_that_fails_after_it_mounted_leaves_nothing_behind() {
 /// the build that succeeds mounts another one.
 #[test]
 fn a_retaken_child_that_fails_under_its_new_parent_leaves_nothing_behind() {
-    // The parent that gives the child up is built before the one that takes it, or after.
-    for (from, to) in [(0, 1), (1, 0)] {
+    // The parent that gives the child up is built before the one that takes it, or after; the
+    // state of the child is dropped with a panic of its own, or without one.
+    for ((from, to), panics) in [
+        ((0, 1), false),
+        ((1, 0), false),
+        ((0, 1), true),
+        ((1, 0), true),
+    ] {
         let fails = Rc::new(Cell::new(true));
-        let child = Keyed {
-            key: GlobalKey::new(),
-            log: BuildLog::default(),
+        let armed = Rc::new(Cell::new(false));
+        let child = Guarded {
+            key: Some(GlobalKey::new()),
+            fails: Rc::default(),
+            armed: Rc::clone(&armed),
         }
         .boxed();
         let mut trees = Trees::new();
@@ -392,8 +547,10 @@ fn a_retaken_child_that_fails_under_its_new_parent_leaves_nothing_behind() {
             child,
         };
         trees.declare(rows(to, placed.boxed()));
+        armed.set(panics);
         for _ in 0..2 {
             assert_eq!(failure(&mut trees), "the parent data cannot be made");
+            assert!(!armed.get(), "the state was dropped");
             assert!(trees.tree.get(moved).is_none(), "the child left the tree");
             let new_parent = trees.children(trees.root)[to];
             assert_eq!(trees.render_children(new_parent).len(), 0);
@@ -416,7 +573,7 @@ fn a_retaken_child_that_fails_under_its_new_parent_leaves_nothing_behind() {
 
 /// An error view that cannot stand where the child stood, because the place
 /// gives no parent data, leaves the place empty and the parent waiting, as one
-/// that cannot be mounted does.
+/// that cannot be mounted does, though the panic is not its own.
 #[test]
 fn an_error_view_that_fails_after_it_mounted_leaves_the_parent_queued() {
     let fails = Rc::new(Cell::new(true));
@@ -439,7 +596,8 @@ fn an_error_view_that_fails_after_it_mounted_leaves_the_parent_queued() {
         assert_eq!(trees.children(placed), []);
         assert_eq!(trees.tree.len(), 2, "neither view left an element");
         assert_eq!(trees.owner.dirty_count(), 1, "the parent waits");
-        assert!(trees.owner.take_recovered_panics().is_empty());
+        let records = trees.owner.take_recovered_panics();
+        assert_eq!(records.len(), 1, "the child's own failure: {records:?}");
     }
 
     fails.set(false);
@@ -545,77 +703,4 @@ fn a_failed_child_that_panics_when_dropped_leaves_its_place_to_the_error_view() 
         trees.assert_render_children_follow_slots(trees.root);
         assert_eq!(trees.owner.dirty_count(), 0);
     }
-}
-
-/// A state that cannot be dropped stops no removal: everything the parent gave
-/// up is gone when the panic goes on, and the next build finds an empty parent.
-#[test]
-fn a_state_that_panics_when_dropped_leaves_nothing_of_its_subtree() {
-    let armed = Rc::new(Cell::new(false));
-    let mut trees = Trees::new();
-    trees.declare(vec![row(vec![
-        Row::default().boxed(),
-        Guarded {
-            key: None,
-            fails: Rc::default(),
-            armed: Rc::clone(&armed),
-        }
-        .boxed(),
-    ])]);
-    trees.build();
-
-    armed.set(true);
-    trees.declare(Vec::new());
-    assert_eq!(failure(&mut trees), "the view cannot be dropped");
-
-    assert_eq!(trees.tree.len(), 1, "the root alone");
-    assert_eq!(trees.render_children(trees.root).len(), 0);
-    trees.build();
-    assert_eq!(trees.children(trees.root), []);
-    assert_eq!(trees.owner.dirty_count(), 0);
-}
-
-/// Nor does it stop the sweep that ends the frame, which unmounts what left the
-/// tree under a `GlobalKey` and was not taken back.
-#[test]
-fn a_state_that_panics_when_dropped_stops_no_sweep() {
-    let armed = [Rc::new(Cell::new(false)), Rc::new(Cell::new(false))];
-    let mut trees = Trees::new();
-    trees.declare(
-        armed
-            .iter()
-            .map(|armed| {
-                Guarded {
-                    key: Some(GlobalKey::new()),
-                    fails: Rc::default(),
-                    armed: Rc::clone(armed),
-                }
-                .boxed()
-            })
-            .collect(),
-    );
-    trees.build();
-    trees.declare(Vec::new());
-    trees.build();
-    assert_eq!(
-        trees.tree.len(),
-        5,
-        "the root, both states and their rows wait"
-    );
-
-    // Whichever is dropped first, the other one follows.
-    for armed in &armed {
-        armed.set(true);
-    }
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        trees.owner.finalize_tree(&mut trees.tree);
-    }))
-    .expect_err("the panic goes on");
-
-    assert_eq!(
-        payload_text(payload.as_ref()),
-        Some("the view cannot be dropped")
-    );
-    assert!(armed.iter().all(|armed| !armed.get()), "both were dropped");
-    assert_eq!(trees.tree.len(), 1, "the root alone");
 }

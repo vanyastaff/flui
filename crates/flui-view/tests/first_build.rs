@@ -345,7 +345,7 @@ impl Trees {
             .to_vec()
     }
 
-    fn slot(&self, id: ElementId) -> usize {
+    pub(crate) fn slot(&self, id: ElementId) -> usize {
         self.tree.get(id).expect("the element is live").slot()
     }
 
@@ -366,7 +366,7 @@ impl Trees {
     pub(crate) fn assert_render_children_follow_slots(&self, parent: ElementId) {
         let render_of = |id: ElementId| {
             let element = self.tree.get(id).expect("the element is live").element();
-            element.child_render_id()
+            element.render_id()
         };
         let expected: Vec<_> = self
             .children(parent)
@@ -545,6 +545,60 @@ fn a_child_that_fails_in_a_first_build_leaves_its_place_to_the_error_view() {
     assert_eq!(trees.children(trees.root).len(), 3);
     trees.assert_render_children_follow_slots(trees.root);
     assert_eq!(trees.owner.dirty_count(), 0);
+}
+
+/// An error view that fails too, itself or in something it builds, has nothing to stand in for it:
+/// it leaves the place it took, the panic goes on, and every later build tries the child again.
+#[test]
+fn an_error_view_that_fails_too_leaves_its_place_to_the_child() {
+    fn fails() -> BoxedView {
+        FailsToStart {
+            fails: Rc::new(Cell::new(true)),
+            log: BuildLog::default(),
+        }
+        .boxed()
+    }
+    let builders: [flui_view::ErrorViewBuilder; 2] = [
+        |_| fails(),
+        |_| {
+            Row {
+                children: vec![fails()],
+            }
+            .boxed()
+        },
+    ];
+    for error_view in builders {
+        let mut trees = Trees::new();
+        trees.owner.capabilities_mut().error_view_builder = Some(error_view);
+        let elements = trees.tree.len();
+        let child_fails = Rc::new(Cell::new(true));
+        let log = BuildLog::default();
+        trees.declare(vec![
+            FailsToStart {
+                fails: Rc::clone(&child_fails),
+                log: Rc::clone(&log),
+            }
+            .boxed(),
+        ]);
+
+        for _ in 0..2 {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
+                .expect_err("the panic goes on");
+            let records = trees.owner.take_recovered_panics();
+            assert_eq!(records.len(), 1, "the element it replaced: {records:?}");
+            assert_eq!(trees.children(trees.root), []);
+            assert_eq!(trees.tree.len(), elements, "neither view left an element");
+            assert_eq!(trees.owner.dirty_count(), 1, "the root waits");
+        }
+
+        child_fails.set(false);
+        trees.build();
+
+        assert_eq!(*log.borrow(), ["started"]);
+        assert_eq!(trees.children(trees.root).len(), 1);
+        trees.assert_render_children_follow_slots(trees.root);
+        assert_eq!(trees.owner.dirty_count(), 0);
+    }
 }
 
 /// A `GlobalKey` two parents declare in one first build stands under the later

@@ -79,11 +79,11 @@ fn should_build_traced(state: &CoreState, behavior_name: &'static str) -> bool {
 /// data alone.
 ///
 /// Two callers, one invariant ("every direct render child of a sparse
-/// sliver host carries its logical index"): `RenderBehavior::on_mount`
-/// stamps at adoption for freshly-mounted render objects, however deep
-/// below the sparse child they sit; `SparseChildren::ensure` stamps the
-/// first render descendants of a subtree that arrived by GlobalKey
-/// relocation, which never re-mounts.
+/// sliver host carries its logical index"): `render_custody::create`
+/// stamps a render object as it attaches, however deep below the sparse
+/// child it sits; `SparseChildren::ensure` stamps the first render
+/// descendants of a subtree that arrived by GlobalKey relocation, whose
+/// render objects exist already.
 ///
 /// A node that already carries `SliverMultiBoxAdaptorParentData` — a
 /// relocated child that was laid out under its previous host — has only its

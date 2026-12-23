@@ -1,0 +1,267 @@
+//! What a lazy sliver keeps when a panic stops the pass that builds and evicts its children: every
+//! child that is still in the tree, and the work it did not come to, which the next frame does
+//! without being asked again.
+
+use std::any::TypeId;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use flui_foundation::ElementId;
+use flui_foundation::geometry::Size;
+use flui_foundation::panic::payload_text;
+use flui_objects::RenderSizedBox;
+use flui_rendering::RenderUpdateImpact;
+use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::protocol::BoxProtocol;
+use flui_view::__runtime::LifecycleHook;
+use flui_view::element::SliverList;
+use flui_view::{BoxedView, ErrorView, RenderView, View, ViewExt};
+
+use crate::failed_inserts::{FailsToPush, Guarded, NoElementError};
+use crate::first_build::{FailsToMount, PanicsWhenDropped};
+use crate::lazy_update_containment::{ITEM_EXTENT, LazyList, LazyViewport};
+
+/// An item over `child` that logs its index each time it takes a new view.
+#[derive(Clone)]
+struct Item {
+    index: usize,
+    updated: Rc<RefCell<Vec<usize>>>,
+    child: Option<BoxedView>,
+}
+
+impl RenderView for Item {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> Self::RenderObject {
+        RenderSizedBox::new(None, Some(ITEM_EXTENT))
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> RenderUpdateImpact {
+        self.updated.borrow_mut().push(self.index);
+        RenderUpdateImpact::NONE
+    }
+
+    fn has_children(&self) -> bool {
+        self.child.is_some()
+    }
+
+    fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
+        if let Some(child) = &self.child {
+            visitor(child);
+        }
+    }
+}
+
+impl View for Item {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::render_variable(self)
+    }
+}
+
+/// A viewport over `count` items made by `item`.
+fn viewport(count: usize, item: impl Fn(usize) -> BoxedView + 'static) -> LazyViewport {
+    LazyViewport {
+        sliver: SliverList::new(
+            count,
+            ITEM_EXTENT,
+            Rc::new(move |index| (index < count).then(|| item(index))),
+        ),
+    }
+}
+
+/// The message of the panic that leaves `frame`.
+#[track_caller]
+fn failure(frame: impl FnOnce()) -> String {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(frame))
+        .expect_err("the panic goes on");
+    payload_text(payload.as_ref())
+        .expect("a panic with a message")
+        .to_owned()
+}
+
+fn standing(list: &LazyList) -> Vec<(usize, ElementId)> {
+    let residents = list.residents();
+    residents
+        .into_iter()
+        .map(|(index, id, _)| (index, id))
+        .collect()
+}
+
+/// A refresh that stops at a resident is owed until every resident has taken the new view: the
+/// next frame repeats it, though the list has got no other delegate since.
+#[test]
+fn a_refresh_that_stops_is_done_again_by_the_next_frame() {
+    let updated = Rc::new(RefCell::new(Vec::new()));
+    let item = {
+        let updated = Rc::clone(&updated);
+        move |index| {
+            Item {
+                index,
+                updated: Rc::clone(&updated),
+                child: None,
+            }
+            .boxed()
+        }
+    };
+    let mut list = LazyList::over(&viewport(4, item.clone()));
+    list.owner.capabilities_mut().error_view_builder = Some(|_| NoElementError.boxed());
+    let before = standing(&list);
+    assert_eq!(before.len(), 4);
+    updated.borrow_mut().clear();
+
+    // The item at index 1 becomes one of another type, which cannot be mounted.
+    let fails = Rc::new(Cell::new(true));
+    let refreshed = viewport(4, {
+        let fails = Rc::clone(&fails);
+        move |index| {
+            if index == 1 {
+                FailsToMount {
+                    fails: Rc::clone(&fails),
+                    _guard: Rc::new(PanicsWhenDropped {
+                        armed: Rc::default(),
+                    }),
+                }
+                .boxed()
+            } else {
+                item(index)
+            }
+        }
+    });
+    let error = "the error view has no element";
+    assert_eq!(failure(|| list.show(&refreshed)), error);
+    assert_eq!(standing(&list), [before[0], before[2], before[3]]);
+    assert_eq!(failure(|| list.run_frame()), error);
+    assert_eq!(standing(&list), [before[0], before[2], before[3]]);
+
+    fails.set(false);
+    list.run_frame();
+
+    let after = standing(&list);
+    assert_eq!(
+        [after[0], after[2], after[3]],
+        [before[0], before[2], before[3]]
+    );
+    assert_eq!(after[1].0, 1);
+    let mut updated = updated.borrow().clone();
+    updated.sort_unstable();
+    updated.dedup();
+    assert_eq!(
+        updated,
+        [0, 2, 3],
+        "each resident took the new delegate's view"
+    );
+}
+
+/// A resident whose state panics as the band leaves it behind is gone, and its index is built again
+/// when the band comes back.
+#[test]
+fn an_eviction_that_panics_leaves_its_index_to_the_item() {
+    const EVICTED: usize = 20;
+    let armed = Rc::new(Cell::new(false));
+    let mut list = LazyList::over(&viewport(60, {
+        let armed = Rc::clone(&armed);
+        move |index| {
+            let armed = if index == EVICTED {
+                Rc::clone(&armed)
+            } else {
+                Rc::default()
+            };
+            let child = Guarded {
+                key: None,
+                fails: Rc::default(),
+                armed,
+            };
+            Item {
+                index,
+                updated: Rc::default(),
+                child: Some(child.boxed()),
+            }
+            .boxed()
+        }
+    }));
+    let height = |list: &mut LazyList, height: f64| {
+        list.pipeline.with_mut(|pipeline| {
+            pipeline.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, height))));
+        });
+    };
+    let at = |list: &LazyList| {
+        standing(list)
+            .into_iter()
+            .find(|(index, _)| *index == EVICTED)
+    };
+    let evicted = at(&list).expect("the band reaches the item").1;
+
+    armed.set(true);
+    height(&mut list, 20.0);
+    assert_eq!(failure(|| list.run_frame()), "the view cannot be dropped");
+    assert!(
+        list.tree.get(evicted).is_none(),
+        "the resident left the tree"
+    );
+
+    height(&mut list, 200.0);
+    list.run_frame();
+
+    let (_, mounted) = at(&list).expect("the band reaches the item again");
+    assert_ne!(mounted, evicted);
+    assert!(list.owner.take_recovered_panics().is_empty());
+}
+
+/// A resident that fails, and whose state panics as it leaves for that, leaves its index to the
+/// error view: the second panic goes no further. It fails as the refresh hands it its new view, or
+/// in the rebuild that follows.
+#[test]
+fn a_failed_resident_that_panics_when_dropped_leaves_its_index_to_the_error_view() {
+    const FAILING: usize = 1;
+    for in_own_rebuild in [false, true] {
+        let fails = Rc::new(Cell::new(false));
+        let armed = Rc::new(Cell::new(false));
+        let delegate = || {
+            let (fails, armed) = (Rc::clone(&fails), Rc::clone(&armed));
+            viewport(3, move |index| {
+                let guarded = |fails: &Rc<Cell<bool>>, armed: &Rc<Cell<bool>>| Guarded {
+                    key: None,
+                    fails: Rc::clone(fails),
+                    armed: Rc::clone(armed),
+                };
+                if index != FAILING {
+                    guarded(&Rc::default(), &Rc::default()).boxed()
+                } else if in_own_rebuild {
+                    FailsToPush {
+                        fails: Rc::clone(&fails),
+                        child: guarded(&Rc::default(), &armed).boxed(),
+                    }
+                    .boxed()
+                } else {
+                    guarded(&fails, &armed).boxed()
+                }
+            })
+        };
+        let mut list = LazyList::over(&delegate());
+        let before = standing(&list);
+
+        fails.set(true);
+        armed.set(true);
+        list.show(&delegate());
+
+        assert!(!armed.get(), "the state was dropped, and panicked");
+        let after = list.residents();
+        assert_eq!(after.len(), 3);
+        assert_eq!((after[0].1, after[2].1), (before[0].1, before[2].1));
+        assert_eq!(after[FAILING].2, TypeId::of::<ErrorView>());
+        assert!(list.tree.get(before[FAILING].1).is_none());
+        let records = list.owner.take_recovered_panics();
+        let [record] = &records[..] else {
+            panic!("one failed resident, one record: {records:?}");
+        };
+        assert_eq!(record.hook, LifecycleHook::Update);
+    }
+}

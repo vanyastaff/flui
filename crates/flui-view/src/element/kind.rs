@@ -540,22 +540,6 @@ impl ElementBase for ElementKind {
         self.element().pipeline_owner()
     }
 
-    fn child_render_id(&self) -> Option<flui_foundation::RenderId> {
-        self.element().child_render_id()
-    }
-
-    fn set_parent_render_id(&mut self, parent_id: Option<flui_foundation::RenderId>) {
-        self.element_mut().set_parent_render_id(parent_id);
-    }
-    fn child_sliver_slot(&self, slot: usize) -> Option<SliverSlot> {
-        self.element().child_sliver_slot(slot)
-    }
-    fn set_sliver_slot(&mut self, slot: Option<SliverSlot>) {
-        self.element_mut().set_sliver_slot(slot);
-    }
-    fn sliver_slot(&self) -> Option<SliverSlot> {
-        self.element().sliver_slot()
-    }
     fn sliver_slot_for_child(&self, logical: usize) -> SliverSlot {
         self.element().sliver_slot_for_child(logical)
     }

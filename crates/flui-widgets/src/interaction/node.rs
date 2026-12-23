@@ -1023,10 +1023,15 @@ impl StatefulRenderView for InteractiveNode {
         }
     }
 
-    /// The object registers nothing here: its targets deliver to what the
-    /// state acquires in `init_state`, so the first build registers them.
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        RenderInteractive::new(RenderListener::new(None, self.behavior))
+    /// The parts are made as a later build makes a part that was absent.
+    fn create_render_object(
+        &self,
+        state: &Self::State,
+        ctx: &RenderObjectContext<'_>,
+    ) -> Self::RenderObject {
+        let mut object = RenderInteractive::new(RenderListener::new(None, self.behavior));
+        let _: RenderUpdateImpact = state.update_render_object(self, ctx, &mut object);
+        object
     }
 
     fn did_unmount_render_object(

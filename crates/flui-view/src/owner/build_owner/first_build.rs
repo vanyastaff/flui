@@ -11,6 +11,7 @@
 //! reorder. The children of a component the queue built do: their render parent may already hold
 //! the render objects of later siblings.
 
+use super::build_pass::BuildPlace;
 use super::{BuildOwner, raise};
 use crate::RebuildReason;
 use crate::context::DependentRecord;
@@ -112,7 +113,6 @@ impl BuildOwner {
                 view,
                 parent_id,
                 slot,
-                attaches_in_order,
                 &mut self.element_owner_in_pass(owed_frame),
             );
             parent.next += 1;
@@ -144,7 +144,10 @@ impl BuildOwner {
             let built = self.run_build_half(
                 tree,
                 id,
-                Some((parent_id, slot)),
+                BuildPlace {
+                    location: Some((parent_id, slot)),
+                    attaches_in_order,
+                },
                 false,
                 owed_frame,
                 records,

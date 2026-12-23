@@ -2,19 +2,21 @@
 
 use std::any::Any;
 
-use flui_foundation::{ElementId, ViewKey};
+use flui_foundation::{ElementId, RenderId, ViewKey};
 use flui_rendering::pipeline::PipelineCell;
 use smallvec::SmallVec;
 
 use crate::owner::LifecycleHook;
-use crate::view::{BoxedView, View};
+use crate::view::{BoxedView, ElementBase, View};
 
 use super::super::containment::{ChildHookPanic, contain_cleanup, contain_window};
 use super::global_key_retake::{
     GlobalKeyRetake, RetakeDestination, global_key_of, register_global_key_with_collision_check,
     try_retake_global_key,
 };
-use super::{ElementNode, ElementTree, InheritedScope, SubtreeRemoval, compute_inherited_scope};
+use super::{
+    ElementNode, ElementTree, InheritedScope, RenderPlace, SubtreeRemoval, compute_inherited_scope,
+};
 
 /// What an insert did with the child it was asked to produce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,18 +39,13 @@ impl InsertedChild {
     }
 }
 
-/// Where an insert stands among its parent's other children: the child order
-/// committed so far, which the `GlobalKey` retake preflight consults to decide
-/// whether a candidate can be relocated into this parent, and whether a render
-/// object attached now needs its render parent reordered.
+/// The child order of a parent committed so far, which the `GlobalKey` retake
+/// preflight consults to decide whether a candidate can be relocated into this
+/// parent.
 #[derive(Clone, Copy)]
 pub(crate) struct ProvisionalOrder<'a> {
     reconciled_prefix: &'a [ElementId],
     unclaimed_old_slots: &'a [Option<ElementId>],
-    /// Whether a render object the insert attaches stands after every sibling
-    /// before it in slot order, so its render parent needs no reorder once the
-    /// build ends.
-    attaches_in_order: bool,
 }
 
 impl<'a> ProvisionalOrder<'a> {
@@ -56,15 +53,13 @@ impl<'a> ProvisionalOrder<'a> {
     pub(crate) const NONE: Self = Self {
         reconciled_prefix: &[],
         unclaimed_old_slots: &[],
-        attaches_in_order: false,
     };
 
     /// The next child of a first build, after the children `earlier`.
-    const fn during_first_build(earlier: &'a [ElementId], attaches_in_order: bool) -> Self {
+    const fn during_first_build(earlier: &'a [ElementId]) -> Self {
         Self {
             reconciled_prefix: earlier,
             unclaimed_old_slots: &[],
-            attaches_in_order,
         }
     }
 
@@ -76,7 +71,6 @@ impl<'a> ProvisionalOrder<'a> {
         Self {
             reconciled_prefix,
             unclaimed_old_slots,
-            attaches_in_order: false,
         }
     }
 }
@@ -334,13 +328,24 @@ impl ElementTree {
         payload: Box<dyn Any + Send>,
         owner: &mut crate::ElementOwner<'_>,
     ) -> ! {
+        self.vacate_child(parent, old_child, owner);
+        std::panic::resume_unwind(payload)
+    }
+
+    /// Leave the place of `child` in the child list of `parent` empty, and queue `parent` for the
+    /// build that mounts the child it declares there again.
+    pub(crate) fn vacate_child(
+        &mut self,
+        parent: ElementId,
+        child: ElementId,
+        owner: &mut crate::ElementOwner<'_>,
+    ) {
         if let Some(node) = self.get_mut(parent) {
-            node.release_child(old_child);
+            node.release_child(child);
             node.element_mut().mark_needs_build();
             let depth = node.depth();
             owner.schedule_build_for(parent, depth, crate::RebuildReason::InitialMount);
         }
-        std::panic::resume_unwind(payload)
     }
 
     /// Mount `view` as the next child of `parent`, whose child list holds the
@@ -349,15 +354,12 @@ impl ElementTree {
     /// The step of a first build ([`BuildOwner`](crate::owner::BuildOwner) mounts and
     /// builds a new subtree depth first), where a reconcile would have no old
     /// child to match. Substitutes the error view for a child whose mount
-    /// panics, as a reconcile does. `attaches_in_order` says that every render
-    /// object below `parent`'s render ancestor that comes before this child in
-    /// slot order is attached and none after it is.
+    /// panics, as a reconcile does.
     pub(crate) fn mount_next_child(
         &mut self,
         view: &BoxedView,
         parent: ElementId,
         slot: usize,
-        attaches_in_order: bool,
         owner: &mut crate::ElementOwner<'_>,
     ) -> InsertedChild {
         let _reconcile_guard = self.begin_reconcile(parent);
@@ -371,7 +373,7 @@ impl ElementTree {
             parent,
             slot,
             owner,
-            ProvisionalOrder::during_first_build(&earlier, attaches_in_order),
+            ProvisionalOrder::during_first_build(&earlier),
             "mounting child in a first build",
         );
         self.get_mut(parent)
@@ -464,13 +466,13 @@ impl ElementTree {
         let ProvisionalOrder {
             reconciled_prefix,
             unclaimed_old_slots,
-            attaches_in_order,
         } = order;
         // ADV-1 state migration. Before creating a fresh element,
         // check whether `view` has a `GlobalKey` that points at an
         // existing element. If it is inactive, pull it back; if it is still
         // active under a different parent, forget it from that parent and move
         // it here. In both cases the `ElementId` and state survive.
+        let mut displaced = None;
         if let Some(key) = global_key_of(view) {
             let destination = RetakeDestination {
                 parent,
@@ -484,7 +486,8 @@ impl ElementTree {
                     return Ok(InsertedChild::Retaken(retaken_id));
                 }
                 GlobalKeyRetake::RetakePanicked(panic) => return Err(panic),
-                GlobalKeyRetake::Rejected => {
+                GlobalKeyRetake::Rejected { holder } => {
+                    displaced = Some(holder);
                     // The candidate exists but could not be relocated (it is
                     // not idle, has no render frontier to move, or lives in
                     // another pipeline). Fall through to a fresh mount rather
@@ -511,41 +514,22 @@ impl ElementTree {
         let mount_result = contain_window(|| -> ElementId {
             let mut element = view.create_shared_element();
 
-            // Read the parent's render-tree propagation context in ONE fresh,
-            // immediately-dropped `&ElementTree` borrow, then apply it to the
-            // freshly-created child BEFORE mount.
-            //
-            // A child needs the `PipelineOwner` + parent `RenderId` set
-            // *before* it mounts, because
-            // `RenderBehavior::on_mount` creates its `RenderObject` only when a
-            // `PipelineOwner` is already in scope. Children are
-            // slab-resident, so that propagate-before-mount ordering lives
-            // here: read `pipeline_owner()` / `child_render_id()` off the
-            // parent node, hand them to the child, then mount.
-            let (
-                parent_depth,
-                parent_owner,
-                child_parent_render_id,
-                child_sliver_slot,
-                parent_inherited,
-            ) = match self.get(parent) {
+            // The child takes the pipeline owner, the depth and the inherited
+            // scope of its parent before it mounts, so a mount hook sees them.
+            // Where its render object stands is read off the tree when its first
+            // build creates one (`render_place`).
+            let (parent_depth, parent_owner, parent_inherited) = match self.get(parent) {
                 Some(node) => (
                     node.depth(),
                     node.element().pipeline_owner(),
-                    node.element().child_render_id(),
-                    node.element().child_sliver_slot(slot),
                     node.inherited.clone(),
                 ),
-                None => (0, None, None, None, InheritedScope::EMPTY),
+                None => (0, None, InheritedScope::EMPTY),
             };
 
             if let Some(pipeline_owner) = parent_owner {
                 element.element_mut().set_pipeline_owner(pipeline_owner);
             }
-            element
-                .element_mut()
-                .set_parent_render_id(child_parent_render_id);
-            element.element_mut().set_sliver_slot(child_sliver_slot);
 
             let mut node = ElementNode::new(element, Some(parent), slot);
             node.set_depth(parent_depth + 1);
@@ -585,8 +569,6 @@ impl ElementTree {
                 compute_inherited_scope(&parent_inherited, node.element(), id)
             };
 
-            // Mount the element (PipelineOwner + parent RenderId already set,
-            // so `RenderBehavior::on_mount` can create its RenderObject).
             self.nodes[slab_index]
                 .element_mut()
                 .mount(Some(parent), slot, owner);
@@ -609,13 +591,37 @@ impl ElementTree {
             }
         };
 
-        if let Err(payload) =
-            contain_window(|| self.join_parent(id, view, parent, slot, attaches_in_order, owner))
-        {
+        if let Err(payload) = contain_window(|| self.join_parent(id, view, parent, slot, owner)) {
             self.withdraw_insert(parent, InsertedChild::Minted(id), owner);
+            if let Some(holder) = displaced {
+                self.give_global_key_back(view, holder, owner);
+            }
             std::panic::resume_unwind(payload);
         }
         Ok(InsertedChild::Minted(id))
+    }
+
+    /// Register the `GlobalKey` of `view` for `holder` again, the element an
+    /// insert took it from before it failed: a holder still in the tree is
+    /// found by its key as before.
+    #[cold]
+    #[inline(never)]
+    fn give_global_key_back(
+        &self,
+        view: &BoxedView,
+        holder: ElementId,
+        owner: &mut crate::ElementOwner<'_>,
+    ) {
+        if self.get(holder).is_none() {
+            return;
+        }
+        contain_cleanup(|| {
+            if let Some(key) = global_key_of(view)
+                && owner.element_for_global_key(key).is_none()
+            {
+                owner.register_global_key(key, holder);
+            }
+        });
     }
 
     /// Take the element of a failed insert out of the tree again, with the
@@ -636,16 +642,14 @@ impl ElementTree {
         });
     }
 
-    /// The end of a fresh mount: the mounted `id` takes its `GlobalKey` and the
-    /// parent data of its place, has its render parent reordered if it owes
-    /// that, and is announced, last, as a child of `parent`.
+    /// The end of a fresh mount: the mounted `id` takes its `GlobalKey` and is
+    /// announced, last, as a child of `parent`.
     fn join_parent(
         &mut self,
         id: ElementId,
         view: &BoxedView,
         parent: ElementId,
         slot: usize,
-        attaches_in_order: bool,
         owner: &mut crate::ElementOwner<'_>,
     ) {
         // Register the GlobalKey → id mapping, and record the declaration
@@ -657,22 +661,6 @@ impl ElementTree {
             }
             register_global_key_with_collision_check(self, owner, key, id);
             owner.reserve_global_key(parent, id, key);
-        }
-
-        // A freshly-attached render child reads the parent-data its nearest
-        // ancestor `ParentDataView` (`Expanded`, `Positioned`) contributes.
-        self.apply_ancestor_parent_data(id);
-
-        // A render-bearing child appended itself to its render parent in
-        // *attach* order, which matches element-slot order only when every
-        // sibling before it is already built. Otherwise flag a post-build
-        // reorder so the render children settle into slot order regardless.
-        if !attaches_in_order
-            && self
-                .get(id)
-                .is_some_and(|node| node.element().render_id().is_some())
-        {
-            self.mark_render_reorder_needed_for(parent);
         }
 
         // A fresh child node appeared at (parent, slot). Emit `Mount` HERE —
@@ -703,10 +691,22 @@ impl ElementTree {
     /// Install or update the nearest ancestor `ParentDataView`'s typed
     /// configuration on `child_id`'s render node.
     ///
-    /// No-op unless `child_id` owns a render node. Walks strictly upward from
-    /// the child, taking the *nearest* `parent_data_config()` and stopping the
-    /// search at the first ancestor render object (the render parent that reads
-    /// the data during layout). The nearest config wins.
+    /// No-op unless `child_id` owns a render node.
+    pub(super) fn apply_ancestor_parent_data(&self, child_id: ElementId) {
+        let Some(child) = self.get(child_id) else {
+            return;
+        };
+        if let Some(render_id) = child.element().render_id()
+            && let Some(pipeline_owner) = child.element().pipeline_owner()
+        {
+            let place = self.render_place(child_id);
+            self.contribute_parent_data(child_id, render_id, place, &pipeline_owner);
+        }
+    }
+
+    /// Hand the render object `render_id` of the element `child_id`, which stands
+    /// at `place`, the typed configuration of the `ParentDataView` there. The
+    /// nearest one above the child wins; without one this does nothing.
     /// Existing data is mutated through the typed hook so layout-owned fields
     /// survive; its returned impact controls the render-parent dirty work.
     ///
@@ -718,48 +718,17 @@ impl ElementTree {
     /// ancestry) — the same failure in debug and release — rather than reaching
     /// layout's `RawBoxLayoutContext::from_erased` TypeId assert.
     ///
-    /// Average case O(1) — for a plain render child the very first ancestor is
-    /// the render parent, so the walk stops in one hop and never touches the
-    /// pipeline owner. Worst case O(proxy-nesting depth) between the render
-    /// child and its render parent.
-    ///
     /// The element tree and render tree are disjoint stores. The typed element
     /// hook reads widget configuration while the pipeline checkout mutates only
     /// the render node.
-    pub(super) fn apply_ancestor_parent_data(&mut self, child_id: ElementId) {
-        let Some(child) = self.get(child_id) else {
-            return;
-        };
-        let Some(child_render_id) = child.element().render_id() else {
-            return;
-        };
-        let pipeline_owner = child.element().pipeline_owner();
-        let mut cursor = child.parent();
-
-        let mut nearest_parent_data_element: Option<ElementId> = None;
-        let mut parent_render_id: Option<flui_foundation::RenderId> = None;
-        while let Some(ancestor_id) = cursor {
-            let Some(node) = self.get(ancestor_id) else {
-                break;
-            };
-            if let Some(render_id) = node.element().render_id() {
-                parent_render_id = Some(render_id);
-                break;
-            }
-            if nearest_parent_data_element.is_none()
-                && node.element().parent_data_type_id().is_some()
-            {
-                nearest_parent_data_element = Some(ancestor_id);
-            }
-            cursor = node.parent();
-        }
-
-        // Nothing to apply unless a ParentDataView sits between this render
-        // child and its render parent.
-        let Some(parent_data_element_id) = nearest_parent_data_element else {
-            return;
-        };
-        let Some(pipeline_owner) = pipeline_owner else {
+    pub(crate) fn contribute_parent_data(
+        &self,
+        child_id: ElementId,
+        child_render_id: RenderId,
+        place: RenderPlace,
+        pipeline_owner: &PipelineCell,
+    ) {
+        let Some(parent_data_element_id) = place.parent_data else {
             return;
         };
 
@@ -788,7 +757,7 @@ impl ElementTree {
         // Ancestry is formatted only inside the assert failure path — not on
         // every successful ParentDataView attach/update.
         pipeline_owner.with_mut(|owner| {
-            if let Some(parent_render_id) = parent_render_id
+            if let Some(parent_render_id) = place.parent
                 && let Some(parent_node) = owner.render_tree().get(parent_render_id)
             {
                 assert!(
@@ -833,9 +802,10 @@ impl ElementTree {
             let Some(node) = self.get(id) else {
                 break;
             };
+            // The element a build has taken out of its slot has no name to give.
             let label = node
-                .element()
-                .parent_data_debug_type_name()
+                .element_opt()
+                .and_then(ElementBase::parent_data_debug_type_name)
                 .unwrap_or("Element");
             parts.push(format!("{label}#{id}"));
             cursor = node.parent();

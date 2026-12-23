@@ -207,9 +207,10 @@ fn tree_with_parents(
         ))),
         &mut owner.borrow_mut().element_owner_mut(),
     );
+    build(tree, owner, root);
     (0..parent_count)
         .map(|slot| {
-            tree.borrow_mut().insert(
+            let parent = tree.borrow_mut().insert(
                 &SlotHost {
                     children: Vec::new(),
                 }
@@ -217,9 +218,19 @@ fn tree_with_parents(
                 root,
                 slot,
                 &mut owner.borrow_mut().element_owner_mut(),
-            )
+            );
+            build(tree, owner, parent);
+            parent
         })
         .collect()
+}
+
+/// Builds the element `id`, just mounted.
+fn build(tree: &Rc<RefCell<ElementTree>>, owner: &Rc<RefCell<BuildOwner>>, id: ElementId) {
+    let depth = tree.borrow().get(id).expect("the element is live").depth();
+    let mut owner = owner.borrow_mut();
+    owner.schedule_build_for(id, depth, flui_view::RebuildReason::InitialMount);
+    owner.build_scope(&mut tree.borrow_mut());
 }
 
 /// Attaches a child carrying `key` under `parent`.

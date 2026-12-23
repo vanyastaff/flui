@@ -52,7 +52,7 @@ use crate::{ElementOwner, tree::ElementTree};
 /// Each manager is its own `Rc<RefCell<…>>` so `service_child_requests` can
 /// clone the managers it services out of the registry and release the
 /// registry's borrow before calling `service`: the service call may register
-/// or unregister managers (`on_mount`/`on_unmount`) without a re-entrant
+/// or unregister managers (a first build, an unmount) without a re-entrant
 /// borrow.
 pub(crate) type ChildManagerRegistry = RefCell<FxHashMap<RenderId, Rc<RefCell<dyn ChildManager>>>>;
 

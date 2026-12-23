@@ -10,8 +10,9 @@
 //!   publishes its `SliverConstraints` into a shared [`SliverConstraintsCell`]
 //!   on every layout pass and takes its child's geometry.
 //! - This module: the element that owns the cell, registers
-//!   `RenderId -> (ElementId, cell)` at mount, and, between layout passes,
-//!   rebuilds its child by handing what was published to the user builder.
+//!   `RenderId -> (ElementId, cell)` at its first build, and, between layout
+//!   passes, rebuilds its child by handing what was published to the user
+//!   builder.
 //!
 //! The element is the box element's twin rather than a generic over protocol,
 //! constraints, cell and render object: the box element hard-codes all four,
@@ -187,8 +188,8 @@ impl RenderView for SliverLayoutBuilder {
     type Protocol = SliverProtocol;
     type RenderObject = RenderSliverLayoutBuilder;
 
-    /// Mints the render object and the cell it publishes into, once per mount;
-    /// `on_mount` reads the cell back out of the render object, so a view
+    /// Mints the render object and the cell it publishes into, once per element;
+    /// the first build reads the cell back out of the render object, so a view
     /// rebuilt by its parent never orphans the cell the registry holds.
     fn create_render_object(&self, _ctx: &crate::RenderObjectContext<'_>) -> Self::RenderObject {
         RenderSliverLayoutBuilder::new(Rc::new(SliverConstraintsCell::new(self.builder.input())))
@@ -283,8 +284,8 @@ pub(crate) type SliverLayoutBuilderElement =
 /// entry and a `build_into_views` that reads the published constraints.
 pub(crate) struct SliverLayoutBuilderBehavior {
     inner: RenderBehavior<SliverLayoutBuilder>,
-    /// The cell shared with the render object; `None` until `on_mount` reads
-    /// it back out of the freshly created render object.
+    /// The cell shared with the render object; `None` until the first build
+    /// reads it back out of the render object it created.
     cell: Option<Rc<SliverConstraintsCell>>,
 }
 
@@ -306,6 +307,54 @@ impl SliverLayoutBuilderBehavior {
             inner: RenderBehavior::new(),
             cell: None,
         }
+    }
+}
+
+impl SliverLayoutBuilderBehavior {
+    /// Create the render object, then register its cell under its `RenderId`.
+    fn create(
+        &mut self,
+        core: &mut ElementCore<SliverLayoutBuilder, Variable>,
+        owner: &mut ElementOwner<'_>,
+    ) {
+        self.inner.create(core, owner);
+
+        let Some(render_id) = self.inner.render_id else {
+            tracing::warn!(
+                "SliverLayoutBuilderBehavior::create: no render object was created \
+                 (no PipelineOwner?); the layout-builder seam is inert for this element"
+            );
+            return;
+        };
+
+        let cell = core.pipeline_owner().and_then(|pipeline| {
+            pipeline.with(|owner| {
+                owner
+                    .render_object::<RenderSliverLayoutBuilder>(render_id)
+                    .map(|render_object| Rc::clone(render_object.cell()))
+            })
+        });
+
+        let Some(cell) = cell else {
+            tracing::warn!(
+                ?render_id,
+                "SliverLayoutBuilderBehavior::create: could not read the constraints cell \
+                 back from the render object"
+            );
+            return;
+        };
+
+        // `self_id` is stamped by `ElementTree::insert`, before any build.
+        let Some(self_id) = core.self_id() else {
+            tracing::warn!(
+                ?render_id,
+                "SliverLayoutBuilderBehavior::create: no self_id stamped; cannot register"
+            );
+            return;
+        };
+
+        self.cell = Some(Rc::clone(&cell));
+        owner.register_layout_builder(render_id, self_id, cell);
     }
 }
 
@@ -332,6 +381,9 @@ impl ElementBehavior<SliverLayoutBuilder, Variable> for SliverLayoutBuilderBehav
     ) -> crate::view::ChildViews {
         if !should_build_with_trace(core, "SliverLayoutBuilderBehavior") {
             return crate::view::ChildViews::none();
+        }
+        if self.inner.render_id.is_none() {
+            self.create(core, owner);
         }
 
         let Some(constraints) = self.cell.as_ref().and_then(|cell| cell.constraints()) else {
@@ -360,52 +412,6 @@ impl ElementBehavior<SliverLayoutBuilder, Variable> for SliverLayoutBuilderBehav
             SliverErrorAdapter { child: child_view }.boxed()
         };
         single_child_views(core, child_view, "SliverLayoutBuilderBehavior")
-    }
-
-    /// Create the render object, then register its cell under its `RenderId`.
-    fn on_mount(
-        &mut self,
-        core: &mut ElementCore<SliverLayoutBuilder, Variable>,
-        owner: &mut ElementOwner<'_>,
-    ) {
-        self.inner.on_mount(core, owner);
-
-        let Some(render_id) = self.inner.render_id else {
-            tracing::warn!(
-                "SliverLayoutBuilderBehavior::on_mount: no render object was created \
-                 (no PipelineOwner?); the layout-builder seam is inert for this element"
-            );
-            return;
-        };
-
-        let cell = core.pipeline_owner().and_then(|pipeline| {
-            pipeline.with(|owner| {
-                owner
-                    .render_object::<RenderSliverLayoutBuilder>(render_id)
-                    .map(|render_object| Rc::clone(render_object.cell()))
-            })
-        });
-
-        let Some(cell) = cell else {
-            tracing::warn!(
-                ?render_id,
-                "SliverLayoutBuilderBehavior::on_mount: could not read the constraints cell \
-                 back from the render object"
-            );
-            return;
-        };
-
-        // `self_id` is stamped by `ElementTree::insert` before `on_mount` runs.
-        let Some(self_id) = core.self_id() else {
-            tracing::warn!(
-                ?render_id,
-                "SliverLayoutBuilderBehavior::on_mount: no self_id stamped; cannot register"
-            );
-            return;
-        };
-
-        self.cell = Some(Rc::clone(&cell));
-        owner.register_layout_builder(render_id, self_id, cell);
     }
 
     /// Unregister before the render object is disposed; the registry's pruning

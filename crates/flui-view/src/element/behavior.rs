@@ -523,7 +523,7 @@ where
     }
 
     /// Return the `RenderId` of this behavior's `RenderObject` if it has
-    /// one — i.e. if this is `RenderBehavior<V>` and `on_mount` ran with
+    /// one, i.e. if this is `RenderBehavior<V>` and its first build ran with
     /// a `PipelineOwner` in scope.
     ///
     /// Default returns `None`; only `RenderBehavior<V>` overrides this
@@ -537,12 +537,10 @@ where
     /// Whether this element hosts lazy (sparse) sliver children whose
     /// insert slot is their logical data-source index.
     ///
-    /// Only the lazy-sliver adaptor behaviors answer `true`. The slab reads
-    /// it through [`ElementBase::child_sliver_slot`] to seed the inherited
-    /// slot that [`RenderBehavior::on_mount`] stamps into the child's
-    /// `SliverMultiBoxAdaptorParentData` — the moment the child adopts itself.
-    ///
-    /// [`ElementBase::child_sliver_slot`]: crate::view::ElementBase::child_sliver_slot
+    /// Only the lazy-sliver adaptor behaviors answer `true`. A render object
+    /// created below such a host carries the slot of the host's direct child
+    /// in its `SliverMultiBoxAdaptorParentData` from the moment it attaches
+    /// (`ElementTree::render_place`).
     fn hosts_sparse_children(&self) -> bool {
         false
     }
@@ -1309,7 +1307,8 @@ where
 
 /// Behavior for RenderView elements.
 ///
-/// Manages RenderObject creation, mounting, and RenderTree integration.
+/// Its first build creates the render object and inserts it into the render
+/// tree, every later build updates it, and the unmount removes it.
 #[derive(Debug)]
 pub struct RenderBehavior<V: RenderView> {
     /// The RenderObject ID in RenderTree.
@@ -1340,15 +1339,38 @@ impl<V: RenderView> Default for RenderBehavior<V> {
 }
 
 impl<V: RenderView> RenderBehavior<V> {
+    /// Create the render object and insert it, configured in full by
+    /// `RenderView::create_render_object` (`render_custody::create`).
+    ///
+    /// It runs in the first build of the element that finds no render object,
+    /// which reads the tree as every later build does. The behaviors that wrap
+    /// this one and register something under the render id call it from their
+    /// own first build.
+    pub(crate) fn create<A>(
+        &mut self,
+        core: &ElementCore<V, A>,
+        owner: &mut crate::ElementOwner<'_>,
+    ) where
+        A: ElementArity,
+        flui_rendering::storage::RenderNode:
+            From<Box<dyn flui_rendering::traits::RenderObject<V::Protocol>>>,
+    {
+        super::render_custody::create(&mut self.render_id, core, owner, |ctx| {
+            core.view().create_render_object(ctx)
+        });
+    }
+
     /// Push the current view's configuration onto the live render object
     /// through `RenderView::update_render_object` (`render_custody::push`).
     ///
     /// It runs from `build_into_views`: a render element that took a new view
     /// (the dispatch marks it dirty, and every update caller schedules a dirty
     /// child) and one an inherited provider notified both reach it, so the hook
-    /// runs once per rebuild. The two behaviors that build their child
-    /// themselves (`LayoutBuilder`, the persistent headers) call it from
-    /// `on_update` instead, with a tree-less context.
+    /// runs once per rebuild. The behaviors that build their child themselves
+    /// (`LayoutBuilder`, the persistent headers) call it from `on_update`
+    /// instead, with a tree-less context. An update that arrives before the
+    /// first build pushes nothing: that build creates the render object from
+    /// the view the element holds then.
     pub(crate) fn push_config<A>(
         &mut self,
         core: &ElementCore<V, A>,
@@ -1356,8 +1378,11 @@ impl<V: RenderView> RenderBehavior<V> {
     ) where
         A: ElementArity,
     {
+        let Some(render_id) = self.render_id else {
+            return;
+        };
         super::render_custody::push(
-            self.render_id,
+            render_id,
             core,
             owner,
             |ctx, render_object: &mut V::RenderObject| {
@@ -1378,12 +1403,11 @@ where
         "RenderObjectElement"
     }
 
-    /// Expose the behavior's `RenderId` (set by `on_mount` once a
-    /// `PipelineOwner` is in scope) so [`BuildContext::find_render_object`]
+    /// Expose the behavior's `RenderId` so [`BuildContext::find_render_object`]
     /// can surface it to the dispatch boundary.
     ///
-    /// Returns `None` until `on_mount` has run with a PipelineOwner, so an
-    /// unmounted render element is never found as an ancestor.
+    /// Returns `None` until the first build has run with a `PipelineOwner`,
+    /// which comes before that of any element below.
     fn render_id(&self) -> Option<flui_foundation::RenderId> {
         self.render_id
     }
@@ -1398,10 +1422,7 @@ where
         }
 
         // Collect the render element's child views, shared as the view holds
-        // them. The RenderObject-attach side-effects already ran in
-        // `on_mount` (they touch the pipeline owner / render tree, not the
-        // element slab); here we only surface the element-child views for
-        // `build_scope` to mount or match.
+        // them, for `build_scope` to mount or match.
         let mut child_views = crate::view::ChildViews::none();
         if core.view().has_children() {
             core.view().visit_child_views(&mut |child_view| {
@@ -1409,20 +1430,20 @@ where
             });
         }
 
-        // Every rebuild pushes the configuration: a swapped view (`on_update`
-        // pushes nothing) and an inherited-data change both arrive here, with
-        // the tree borrowed so `update_render_object`'s `depend_on` resolves.
-        self.push_config(core, owner);
+        // The first build creates the render object from the view the element
+        // holds then, and every later one pushes the configuration: a swapped
+        // view (`on_update` pushes nothing) and an inherited-data change both
+        // arrive here, with the tree borrowed so `depend_on` resolves in
+        // `create_render_object` and `update_render_object` alike.
+        if self.render_id.is_none() {
+            self.create(core, owner);
+        } else {
+            self.push_config(core, owner);
+        }
 
         finish_render_build(core.state(), self.render_id, child_views.len());
 
         child_views
-    }
-
-    fn on_mount(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
-        super::render_custody::mount(&mut self.render_id, core, owner, |ctx| {
-            core.view().create_render_object(ctx)
-        });
     }
 
     /// Runs `RenderView::did_unmount_render_object` contained, then removes

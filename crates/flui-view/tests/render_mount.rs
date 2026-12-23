@@ -156,7 +156,7 @@ fn a_mounted_subtree_queues_its_root_alone() {
         );
         let root = tree
             .get(root_id)
-            .and_then(|node| node.element().child_render_id())
+            .and_then(|node| node.element().render_id())
             .expect("the root element created its render object");
         pipeline.with(|pipeline| {
             assert_eq!(pipeline.render_tree().len(), nodes);
@@ -183,13 +183,15 @@ fn a_child_of_a_render_parent_that_is_gone_enters_the_render_tree_as_a_root() {
         assert_eq!(pipeline.remove_render_object(root), 1);
     });
 
-    let (_, log) = flui_testing::log_capture::capture(|| {
-        tree.insert(
+    let ((), log) = flui_testing::log_capture::capture(|| {
+        let child = tree.insert(
             &Nest::new(0, 0).boxed(),
             root_id,
             0,
             &mut owner.element_owner_mut(),
-        )
+        );
+        owner.schedule_build_for(child, 1, RebuildReason::InitialMount);
+        owner.build_scope(&mut tree);
     });
     assert_eq!(
         log.at_level(tracing::Level::ERROR)
@@ -232,14 +234,14 @@ fn an_element_whose_render_object_panics_on_detach_leaves_whole() {
             .iter()
             .map(|&child| {
                 tree.get(child)
-                    .and_then(|child| child.element().child_render_id())
+                    .and_then(|child| child.element().render_id())
             })
             .collect::<Option<Vec<_>>>()
             .expect("every child holds its render object")
     };
     let root_render = tree
         .get(root_id)
-        .and_then(|node| node.element().child_render_id())
+        .and_then(|node| node.element().render_id())
         .expect("the root created its render object");
 
     for _ in 0..2 {

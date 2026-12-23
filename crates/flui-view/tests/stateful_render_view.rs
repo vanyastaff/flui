@@ -110,9 +110,13 @@ impl StatefulRenderView for Fade {
         }
     }
 
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
+    fn create_render_object(
+        &self,
+        state: &FadeState,
+        _ctx: &RenderObjectContext<'_>,
+    ) -> Self::RenderObject {
         self.wires.log.borrow_mut().push("create");
-        RenderOpacity::new(self.opacity)
+        RenderOpacity::new(self.opacity * state.wires.factor.get())
     }
 
     fn did_unmount_render_object(
@@ -219,14 +223,15 @@ fn opacities(harness: &Harness) -> Vec<f64> {
 #[test]
 fn a_stateful_render_view_is_one_element_with_its_state_and_render_object() {
     let wires = Wires::new();
+    wires.factor.set(0.5);
     let mut harness = mount(Fade::new(0.5, &wires));
 
     assert_eq!(
         wires.take_log(),
-        ["create", "init", "update", "provide", "child"],
-        "the render object exists at mount; the state initializes at the first build"
+        ["init", "create", "provide", "child"],
+        "the first build initializes the state, then creates the render object from it"
     );
-    assert_eq!(opacities(&harness), [0.5]);
+    assert_eq!(opacities(&harness), [0.25], "the state's part is in it");
     assert_eq!(
         wires.seen.get(),
         Some(7),
@@ -321,12 +326,12 @@ fn a_state_that_failed_to_initialize_is_not_disposed() {
 
     assert_eq!(
         wires.take_log(),
-        ["create", "init", "release"],
-        "nothing of the state runs after its init_state failed; the render object is released"
+        ["init"],
+        "nothing runs after init_state failed: no render object is created"
     );
     assert!(
         opacities(&harness).is_empty(),
-        "the element is replaced, and its render object goes with it"
+        "the element is replaced before it creates a render object"
     );
 }
 
@@ -345,10 +350,7 @@ fn an_update_panic_replaces_the_element_and_the_next_frame_runs() {
     assert_eq!(opacities(&harness), [] as [f64; 0]);
 
     harness.swap_root(Fade::new(0.3, &wires));
-    assert_eq!(
-        wires.take_log(),
-        ["create", "init", "update", "provide", "child"]
-    );
+    assert_eq!(wires.take_log(), ["init", "create", "provide", "child"]);
     assert_eq!(opacities(&harness), [0.3]);
 }
 

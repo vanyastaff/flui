@@ -102,12 +102,12 @@ fn is_another_type(tree: &ElementTree, existing: ElementId, id: ElementId) -> bo
 ///
 /// Answers with the migrated element, the [`ChildHookPanic`] its own
 /// containment window caught, or that no element can be retaken, and the caller
-/// creates a fresh one.
+/// creates a fresh one, which takes the key from the holder a rejection names.
 pub(super) enum GlobalKeyRetake {
     Absent,
     Retaken(ElementId),
     RetakePanicked(ChildHookPanic),
-    Rejected,
+    Rejected { holder: ElementId },
 }
 
 pub(super) struct RetakeDestination<'a> {
@@ -128,7 +128,9 @@ pub(super) fn try_retake_global_key(
         return GlobalKeyRetake::Absent;
     };
     if !can_retake_global_key_candidate(tree, candidate_id, view) {
-        return GlobalKeyRetake::Rejected;
+        return GlobalKeyRetake::Rejected {
+            holder: candidate_id,
+        };
     }
 
     let retaken = if owner.is_inactive(candidate_id) {
@@ -137,7 +139,9 @@ pub(super) fn try_retake_global_key(
         retake_active_global_key(tree, owner, key, view, candidate_id, destination)
     };
     match retaken {
-        None => GlobalKeyRetake::Rejected,
+        None => GlobalKeyRetake::Rejected {
+            holder: candidate_id,
+        },
         Some(Ok(id)) => GlobalKeyRetake::Retaken(id),
         Some(Err(panic)) => GlobalKeyRetake::RetakePanicked(panic),
     }
@@ -208,12 +212,6 @@ fn retake_inactive_global_key(
     relocation.detached_render_subtrees = owner.remove_inactive(candidate_id);
 
     let parent_depth = tree.get(new_parent).map_or(0, ElementNode::depth);
-    let child_parent_render_id = tree
-        .get(new_parent)
-        .and_then(|node| node.element().child_render_id());
-    let child_sliver_slot = tree
-        .get(new_parent)
-        .and_then(|node| node.element().child_sliver_slot(new_slot));
 
     // Route through the staleness-checked accessor. The candidate came from the
     // live GlobalKey registry and was soft-removed (slot kept, generation NOT
@@ -223,9 +221,6 @@ fn retake_inactive_global_key(
         node.parent = Some(new_parent);
         node.slot = new_slot;
         node.set_depth(parent_depth + 1);
-        node.element_mut()
-            .set_parent_render_id(child_parent_render_id);
-        node.element_mut().set_sliver_slot(child_sliver_slot);
     }
 
     let relocated = RelocatedElement {
@@ -317,24 +312,13 @@ fn retake_active_global_key(
     tree.mark_render_reorder_needed_for(from_parent);
     detach_render_relocation(&mut relocation);
 
-    let (parent_depth, child_parent_render_id, child_sliver_slot) =
-        tree.get(new_parent).map_or((0, None, None), |node| {
-            (
-                node.depth(),
-                node.element().child_render_id(),
-                node.element().child_sliver_slot(new_slot),
-            )
-        });
-
+    let parent_depth = tree.get(new_parent).map_or(0, ElementNode::depth);
     tree.deactivate_subtree(candidate_id, owner);
     {
         let node = tree.get_mut(candidate_id)?;
         node.parent = Some(new_parent);
         node.slot = new_slot;
         node.set_depth(parent_depth + 1);
-        node.element_mut()
-            .set_parent_render_id(child_parent_render_id);
-        node.element_mut().set_sliver_slot(child_sliver_slot);
     }
 
     let relocated = RelocatedElement {

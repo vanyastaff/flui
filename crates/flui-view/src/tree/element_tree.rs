@@ -31,12 +31,14 @@ mod global_key_retake;
 mod mounting;
 mod removal;
 mod render_children;
+mod render_place;
 
 pub use element_node::ElementNode;
 pub(crate) use mounting::{InsertedChild, ProvisionalOrder};
 use removal::RemovalScratch;
 pub(crate) use removal::SubtreeRemoval;
 pub(crate) use render_children::enclosing_sparse_child;
+pub(crate) use render_place::RenderPlace;
 
 /// Slab-based Element tree storage.
 ///
@@ -630,18 +632,9 @@ mod tests {
             Some(pipeline.clone()),
             &mut owner.element_owner_mut(),
         );
-        let donor = tree.insert(
-            &UnitRenderHost.boxed(),
-            root,
-            0,
-            &mut owner.element_owner_mut(),
-        );
-        let destination = tree.insert(
-            &UnitRenderHost.boxed(),
-            root,
-            1,
-            &mut owner.element_owner_mut(),
-        );
+        owner.build_alone(&mut tree, root);
+        let donor = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), root, 0);
+        let destination = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), root, 1);
         let key = GlobalKey::<()>::new();
         let keyed = KeyedTransparentView { key };
         let candidate = tree.insert(
@@ -650,36 +643,11 @@ mod tests {
             0,
             &mut owner.element_owner_mut(),
         );
-        let first_boundary = tree.insert(
-            &UnitRenderHost.boxed(),
-            candidate,
-            0,
-            &mut owner.element_owner_mut(),
-        );
-        let second_boundary = tree.insert(
-            &UnitRenderHost.boxed(),
-            candidate,
-            1,
-            &mut owner.element_owner_mut(),
-        );
-        let nested = tree.insert(
-            &UnitRenderHost.boxed(),
-            first_boundary,
-            0,
-            &mut owner.element_owner_mut(),
-        );
-        let prefix = tree.insert(
-            &UnitRenderHost.boxed(),
-            destination,
-            0,
-            &mut owner.element_owner_mut(),
-        );
-        let suffix = tree.insert(
-            &UnitRenderHost.boxed(),
-            destination,
-            2,
-            &mut owner.element_owner_mut(),
-        );
+        let first_boundary = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), candidate, 0);
+        let second_boundary = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), candidate, 1);
+        let nested = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), first_boundary, 0);
+        let prefix = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), destination, 0);
+        let suffix = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), destination, 2);
         tree.get_mut(root)
             .expect("root")
             .set_child_ids(&[donor, destination]);
@@ -1119,6 +1087,7 @@ mod tests {
                 Some(pipeline),
                 &mut owner.element_owner_mut(),
             );
+            owner.build_alone(&mut tree, root);
             let shallow_donor =
                 tree.insert(&theme(10).boxed(), root, 0, &mut owner.element_owner_mut());
             let hop1 = tree.insert(&leaf("h1").boxed(), root, 1, &mut owner.element_owner_mut());
@@ -1228,36 +1197,22 @@ mod tests {
             Some(pipeline.clone()),
             &mut owner.element_owner_mut(),
         );
+        owner.build_alone(&mut tree, root);
 
         let mut branches = Vec::with_capacity(500);
         let mut target_wrapper = None;
         let mut target_branch = None;
         let mut target_late = None;
         for index in 0..500_usize {
-            let branch = tree.insert(
-                &UnitRenderHost.boxed(),
-                root,
-                index,
-                &mut owner.element_owner_mut(),
-            );
+            let branch = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), root, index);
             let wrapper = tree.insert(
                 &leaf("w").boxed(),
                 branch,
                 0,
                 &mut owner.element_owner_mut(),
             );
-            let first = tree.insert(
-                &UnitRenderHost.boxed(),
-                wrapper,
-                0,
-                &mut owner.element_owner_mut(),
-            );
-            let second = tree.insert(
-                &UnitRenderHost.boxed(),
-                branch,
-                1,
-                &mut owner.element_owner_mut(),
-            );
+            let first = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), wrapper, 0);
+            let second = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), branch, 1);
             tree.get_mut(wrapper).unwrap().set_child_ids(&[first]);
             tree.get_mut(branch)
                 .unwrap()
@@ -1280,12 +1235,7 @@ mod tests {
         let branch = target_branch.unwrap();
         let wrapper = target_wrapper.unwrap();
         let (first, second) = target_late.unwrap();
-        let inserted = tree.insert(
-            &UnitRenderHost.boxed(),
-            wrapper,
-            1,
-            &mut owner.element_owner_mut(),
-        );
+        let inserted = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), wrapper, 1);
         tree.get_mut(wrapper)
             .unwrap()
             .set_child_ids(&[first, inserted]);
@@ -1388,30 +1338,11 @@ mod tests {
                 Some(pipeline.clone()),
                 &mut owner.element_owner_mut(),
             );
-            let outer = tree.insert(
-                &UnitRenderHost.boxed(),
-                root,
-                0,
-                &mut owner.element_owner_mut(),
-            );
-            let inner = tree.insert(
-                &UnitRenderHost.boxed(),
-                outer,
-                0,
-                &mut owner.element_owner_mut(),
-            );
-            let leaf_a = tree.insert(
-                &UnitRenderHost.boxed(),
-                inner,
-                0,
-                &mut owner.element_owner_mut(),
-            );
-            let leaf_b = tree.insert(
-                &UnitRenderHost.boxed(),
-                inner,
-                1,
-                &mut owner.element_owner_mut(),
-            );
+            owner.build_alone(&mut tree, root);
+            let outer = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), root, 0);
+            let inner = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), outer, 0);
+            let leaf_a = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), inner, 0);
+            let leaf_b = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), inner, 1);
             tree.get_mut(root).unwrap().set_child_ids(&[outer]);
             tree.get_mut(outer).unwrap().set_child_ids(&[inner]);
             tree.get_mut(inner)
@@ -1454,12 +1385,13 @@ mod tests {
                 Some(pipeline.clone()),
                 &mut owner.element_owner_mut(),
             );
+            owner.build_alone(&mut tree, root);
             let key = GlobalKey::<()>::new();
-            let keyed_parent = tree.insert(
+            let keyed_parent = owner.insert_built(
+                &mut tree,
                 &KeyedRenderHost { key: key.clone() }.boxed(),
                 root,
                 0,
-                &mut owner.element_owner_mut(),
             );
             let wrapper = tree.insert(
                 &leaf("w").boxed(),
@@ -1467,18 +1399,8 @@ mod tests {
                 0,
                 &mut owner.element_owner_mut(),
             );
-            let second = tree.insert(
-                &UnitRenderHost.boxed(),
-                keyed_parent,
-                1,
-                &mut owner.element_owner_mut(),
-            );
-            let late_first = tree.insert(
-                &UnitRenderHost.boxed(),
-                wrapper,
-                0,
-                &mut owner.element_owner_mut(),
-            );
+            let second = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), keyed_parent, 1);
+            let late_first = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), wrapper, 0);
             tree.get_mut(wrapper).unwrap().set_child_ids(&[late_first]);
             tree.get_mut(keyed_parent)
                 .unwrap()
@@ -1526,30 +1448,21 @@ mod tests {
                 Some(pipeline.clone()),
                 &mut owner.element_owner_mut(),
             );
-            let donor = tree.insert(
-                &UnitRenderHost.boxed(),
-                root,
-                0,
-                &mut owner.element_owner_mut(),
-            );
+            owner.build_alone(&mut tree, root);
+            let donor = owner.insert_built(&mut tree, &UnitRenderHost.boxed(), root, 0);
             let sliver_view = crate::element::SliverList::list(
                 24.0,
                 (0..10).map(|_| leaf("s").boxed()).collect(),
             );
-            let sliver = tree.insert(
-                &sliver_view.boxed(),
-                root,
-                1,
-                &mut owner.element_owner_mut(),
-            );
+            let sliver = owner.insert_built(&mut tree, &sliver_view.boxed(), root, 1);
             tree.get_mut(root).unwrap().set_child_ids(&[donor, sliver]);
 
             let key = GlobalKey::<()>::new();
-            let candidate = tree.insert(
+            let candidate = owner.insert_built(
+                &mut tree,
                 &KeyedRenderHost { key: key.clone() }.boxed(),
                 donor,
                 0,
-                &mut owner.element_owner_mut(),
             );
             tree.get_mut(donor).unwrap().set_child_ids(&[candidate]);
             let _ = tree.reorder_render_children_after_build(&mut arena);
@@ -1603,7 +1516,7 @@ mod tests {
             // Now relocate `sparse_component` from logical slot 2 to slot 8 and restamp:
             // `relocate_sparse_child` marks `sliver` so `reorder_render_children_after_build`
             // settles `[existing_sparse (5), retaken_render (8)]`.
-            tree.relocate_sparse_child(sparse_component, 8, &owner.element_owner_mut());
+            tree.relocate_sparse_child(sparse_component, 8);
             pipeline.with_mut(|p| {
                 crate::element::behavior_commons::stamp_sliver_slot(
                     p,

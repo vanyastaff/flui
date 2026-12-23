@@ -49,6 +49,8 @@ mod child_requests;
 mod external_scheduler;
 mod first_build;
 mod global_keys;
+#[cfg(test)]
+mod hand_assembled;
 mod inactive_elements;
 mod layout_scopes;
 mod presentation_handles;
@@ -220,6 +222,11 @@ pub struct BuildOwner {
     /// so mounting one row at a time allocates no path a row.
     growing_path: first_build::GrowingPath,
 
+    /// The error views the current drain put in the place of failed elements.
+    /// One of these that fails, itself or below, is not replaced but leaves the
+    /// tree: a drain that kept replacing it would never end.
+    failure_substitutes: Vec<ElementId>,
+
     /// Remaining mid-drain absorb budget of the current frame, for elements
     /// that re-enter it more than once ([`MAX_MID_DRAIN_ABSORBS`]). Reset at every
     /// [`Self::build_scope`] entry and shared by every drain that frame
@@ -280,8 +287,8 @@ pub struct BuildOwner {
     element_counts: ElementCounts,
 
     /// Registry of live lazy-sliver [`ChildManager`](crate::element::child_manager::ChildManager)s, one per live adaptor
-    /// element. Keyed by the sliver's `RenderId`; populated at mount and
-    /// cleared at unmount by `SliverAdaptorBehavior` via the
+    /// element. Keyed by the sliver's `RenderId`; populated at the first build
+    /// and cleared at unmount by `SliverAdaptorBehavior` via the
     /// `ElementOwner::register_child_manager` / `unregister_child_manager`
     /// split-borrow methods.
     ///
@@ -468,6 +475,7 @@ impl BuildOwner {
             landed_builds: Vec::new(),
             dependent_records: Vec::new(),
             growing_path: first_build::GrowingPath::default(),
+            failure_substitutes: Vec::new(),
             mid_drain_absorbs_left: MAX_MID_DRAIN_ABSORBS,
             mid_drain_cap_streak: false,
             built_this_frame: SlotSet::new(),
@@ -1225,10 +1233,11 @@ mod tests {
             Some(pipeline),
             &mut owner.element_owner_mut(),
         );
-        settle_initial_builds(&mut tree, &mut owner);
+        owner.build_alone(&mut tree, root);
         let scope_a = insert_child(&mut tree, &mut owner, root, 0);
         let scope_b = insert_child(&mut tree, &mut owner, root, 1);
-        settle_initial_builds(&mut tree, &mut owner);
+        owner.build_alone(&mut tree, scope_a);
+        owner.build_alone(&mut tree, scope_b);
         let _scope_a_cell = owner.register_layout_builder_for_test(RenderId::new(81), scope_a);
         let _scope_b_cell = owner.register_layout_builder_for_test(RenderId::new(82), scope_b);
 

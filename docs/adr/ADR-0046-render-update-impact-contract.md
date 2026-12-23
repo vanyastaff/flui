@@ -282,29 +282,19 @@ not manufactured invalidation.
 
 ### 4. `RenderBehavior` validates, mutates, releases the borrow, then applies
 
-`RenderBehavior::on_update` is an Active-element operation. Inspection of the
-current lifecycle paths found no legitimate non-Active invocation: ordinary
-reconciliation updates Active elements, and GlobalKey retake paths activate a
-candidate before calling `update`. Therefore a `RenderId` without a
-`PipelineOwner` is a broken invariant, not evidence of detachment, and panics
-with `BUG: active RenderBehavior must have a PipelineOwner during update`; a
-`PipelineOwner` without a `RenderId` panics with `BUG: RenderBehavior with a
-PipelineOwner must own a RenderId during update`. The one tolerated state is an
-element mounted with neither, a render-less test tree, which minted no render
-object in `on_mount`: the update logs at trace level and does nothing
-(`crates/flui-view/src/element/behavior.rs:1243`). Absence of the corresponding
-node or a concrete render-object type mismatch panics with an `expect("BUG: …")`
-message naming that invariant.
+An element's first build creates its render object from the view it holds then
+(ADR-0492), and every later build pushes the view through `render_custody::push`,
+which only an element that owns a render object reaches. A `RenderId` without a
+`PipelineOwner` is therefore a broken invariant, not evidence of detachment, and
+so is an id that no longer names a live node of the view's render object type:
+both panic with a `BUG: ` message naming the invariant.
 
-Across two non-overlapping `PipelineCell::with_mut` transactions,
-`RenderBehavior`:
+`PipelineCell::update_render_object`:
 
-1. requires its `PipelineOwner`;
-2. requires its owned `RenderId`;
-3. requires the live node and the expected `V::RenderObject` type;
-4. calls `V::update_render_object` and captures the impact;
-5. ends the first transaction and its mutable node/render-object borrow;
-6. opens a second transaction and calls
+1. checks the render object out of its slot, so no borrow of the pipeline is
+   held;
+2. calls `V::update_render_object` and captures the impact;
+3. puts the object back and applies the impact through
    `PipelineOwner::apply_render_update_impact`.
 
 This ordering prevents an aliasing workaround and makes application impossible

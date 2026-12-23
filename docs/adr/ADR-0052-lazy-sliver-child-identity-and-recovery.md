@@ -57,10 +57,10 @@ laid out.
    matches at all). A move out of the band without the callback loses state,
    as in Flutter; that limit is documented on the API.
 2. **Relocation is one tree operation** (`ElementTree::relocate_sparse_child`):
-   the slot is written first, the inherited `sliver_slot` is re-derived down the
-   composite chain, then the render descendants are re-stamped in place — so a
-   later `set_state` inside a moved item mounts its render child under the new
-   index. The band walk's uniqueness `debug_assert!` guards the invariant.
+   the slot is written first, then the render descendants are re-stamped in
+   place. A render object created later inside a moved item reads the slot from
+   the tree (`ElementTree::render_place`), so it takes the new index. The band
+   walk's uniqueness `debug_assert!` guards the invariant.
 3. **The wrapper's key is salted** (`SaltedKey`): equal only to another salt of
    an equal item key, hashed apart, never `is_global_key`. A delegate's
    `find_index_by_key` sees the item's own key through `SaltedKey::unsalt`.
@@ -75,11 +75,12 @@ laid out.
    diagnostics in every build.
 5. **The boundary covers the item's mount and update, not just its builder.**
    `build_item_or_error` sees only the call that produces the *view*; the
-   panic an item can still throw is in its own `View::create_render_object`
-   (which `ElementTree::insert` reaches through `RenderBehavior::on_mount`) or
-   `update_render_object` (through `on_update`). Both call sites in
-   `SparseChildren` bound them the same way and substitute the same error view
-   at the same index.
+   panics an item can still throw are in its own `View::create_element`, which
+   `ElementTree::insert` calls, and in the hooks its update and its builds run
+   (`create_render_object` and `update_render_object` among them, ADR-0492).
+   Both call sites in `SparseChildren` bound the mount and the update, the
+   build pass bounds a build (`replace_failed_resident`), and all of them
+   substitute the same error view at the same index.
 
    What the failure left in the tree is the insert's to take out again
    (`ElementTree::withdraw_insert`), so its caller has nothing to undo, and it
@@ -109,11 +110,10 @@ laid out.
    reports, and substitutes nothing — so a single bad item takes its
    neighbours with it, while a bad *builder* one line away is recovered per
    item by `_createErrorWidget`. FLUI gives both stages the same per-item
-   containment. What it does not claim to make recoverable is a panic from
-   inside `on_mount`'s `with_mut` (render-tree adoption, the sliver-index
-   stamp): those are FLUI-internal `BUG:` paths, and one would strand a render
-   node. The user-code case this exists for cannot reach them —
-   `create_render_object` runs before that `with_mut`.
+   containment. A panic from the insertion of the created object into the render
+   tree (a `BUG:` path, or the object's own `attach`) is contained with
+   `create_render_object`: the element records the render id as soon as the node
+   is in the tree, so its removal takes the node with it.
 
 6. **A losing list forgets a grafted child** (`ChildManager::forget_child`,
    driven from the active `GlobalKey` retake): its bookkeeping drops the

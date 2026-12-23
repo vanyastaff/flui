@@ -93,6 +93,7 @@ fn fixture() -> Fixture {
         Some(pipeline.clone()),
         &mut owner.element_owner_mut(),
     );
+    owner.build_alone(&mut tree, host);
     Fixture {
         tree,
         owner,
@@ -118,14 +119,16 @@ fn seed(fx: &mut Fixture, ids: &[(usize, u32)]) -> Vec<flui_foundation::ElementI
     let mut out = Vec::new();
     for &(index, id) in ids {
         let mut element_owner = fx.owner.element_owner_mut();
-        out.push(fx.sparse.ensure(
+        let id = fx.sparse.ensure(
             index,
             &KeyedBox::new(id).boxed(),
             fx.host,
             &mut fx.tree,
             &mut element_owner,
             &fx.pipeline,
-        ));
+        );
+        fx.owner.build_alone(&mut fx.tree, id);
+        out.push(id);
     }
     out
 }
@@ -235,33 +238,6 @@ fn keyless_residents_outside_the_band_are_carried_over_not_rebuilt() {
     );
 }
 
-/// A render view whose `create_render_object` panics — the user code
-/// `ElementTree::insert` reaches through `RenderBehavior::on_mount`, one
-/// level past the builder boundary.
-#[derive(Clone)]
-struct PanicsOnCreate;
-
-impl RenderView for PanicsOnCreate {
-    type Protocol = flui_rendering::protocol::BoxProtocol;
-    type RenderObject = RenderSizedBox;
-    fn create_render_object(&self, _ctx: &crate::RenderObjectContext<'_>) -> Self::RenderObject {
-        panic!("create_render_object boom")
-    }
-    fn update_render_object(
-        &self,
-        _ctx: &crate::RenderObjectContext<'_>,
-        _render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        flui_rendering::RenderUpdateImpact::NONE
-    }
-}
-
-impl View for PanicsOnCreate {
-    fn create_element(self: std::rc::Rc<Self>) -> crate::element::ElementKind {
-        crate::element::ElementKind::render_variable(self)
-    }
-}
-
 /// The type of the view an element was mounted from.
 fn view_type_of(fx: &Fixture, id: flui_foundation::ElementId) -> std::any::TypeId {
     fx.tree
@@ -271,10 +247,6 @@ fn view_type_of(fx: &Fixture, id: flui_foundation::ElementId) -> std::any::TypeI
         .view_type_id()
 }
 
-/// The boundary one level up from the builder: a panic inside the item's
-/// own `create_render_object` substitutes the error view at that index and
-/// leaves every other index mounted. Without it the panic unwinds out of
-/// `reconcile`, through the service pass, and takes the frame down.
 /// Mount `view` at `index` the way the band walker does.
 fn ensure_at(fx: &mut Fixture, index: usize, view: &BoxedView) -> flui_foundation::ElementId {
     let mut element_owner = fx.owner.element_owner_mut();
@@ -286,68 +258,6 @@ fn ensure_at(fx: &mut Fixture, index: usize, view: &BoxedView) -> flui_foundatio
         &mut element_owner,
         &fx.pipeline,
     )
-}
-
-fn a_child_panicking_in_create_render_object_is_replaced_at_that_index_only() {
-    let mut fx = fixture();
-    ensure_at(&mut fx, 0, &KeyedBox::new(0).boxed());
-    ensure_at(&mut fx, 1, &PanicsOnCreate.boxed());
-    ensure_at(&mut fx, 2, &KeyedBox::new(2).boxed());
-
-    assert_eq!(fx.sparse.len(), 3, "every index is resident");
-    let failed = fx.sparse.get(1).expect("index 1 is resident");
-    assert_eq!(
-        view_type_of(&fx, failed),
-        std::any::TypeId::of::<crate::view::ErrorView>(),
-        "the failing index carries the error view"
-    );
-    for index in [0, 2] {
-        let ok = fx.sparse.get(index).expect("neighbour is resident");
-        assert_eq!(
-            view_type_of(&fx, ok),
-            std::any::TypeId::of::<KeyedBox>(),
-            "a neighbour of the failing index is untouched"
-        );
-    }
-
-    let recovered_panics = fx.owner.take_recovered_panics();
-    assert_eq!(
-        recovered_panics.len(),
-        1,
-        "exactly one panic must be recorded for the one failing mount"
-    );
-    assert_eq!(recovered_panics[0].hook, crate::owner::LifecycleHook::Mount);
-    // A window-level record, not a behavior-level one:
-    // `RenderBehavior::on_mount` does not catch/record its own panic
-    // (unlike `StatefulBehavior::on_activate`), so the staged handoff
-    // stays unset and `mount_or_substitute` pushes this `Substituted`
-    // record itself.
-    match recovered_panics[0].at {
-        crate::owner::RecoveredAt::Substituted {
-            element,
-            substitute,
-            parent,
-            slot,
-            ..
-        } => {
-            assert_eq!(parent, fx.host);
-            assert_eq!(slot, 1);
-            assert_eq!(
-                substitute, failed,
-                "the substitute named in the record is the ErrorView actually mounted at \
-                     that index"
-            );
-            assert!(
-                element.is_some(),
-                "create_render_object panics after the child is minted (`InsertedChild::Minted`), \
-                     so there is a stranded element to name"
-            );
-        }
-        other => panic!(
-            "expected a Substituted record for a window-level create_render_object panic, \
-                 got {other:?}"
-        ),
-    }
 }
 
 fn a_panicking_builder_counts_as_present_for_that_index_only() {
@@ -482,10 +392,6 @@ fn sparse_reconcile_containment_matrix() {
             (
                 "keyless_residents_outside_the_band_are_carried_over_not_rebuilt",
                 keyless_residents_outside_the_band_are_carried_over_not_rebuilt as fn(),
-            ),
-            (
-                "a_child_panicking_in_create_render_object_is_replaced_at_that_index_only",
-                a_child_panicking_in_create_render_object_is_replaced_at_that_index_only as fn(),
             ),
             (
                 "a_panicking_builder_counts_as_present_for_that_index_only",
