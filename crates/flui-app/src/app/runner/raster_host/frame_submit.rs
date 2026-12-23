@@ -95,7 +95,7 @@ impl RasterHost {
         }
         let shown = publication.scene.id();
         let cadence = publication.cadence;
-        let keep_image = slot.take_keep_image();
+        let keep_image = slot.owes_kept_image();
         let mut snapshot =
             SceneSnapshot::from_version(stamp, publication.base, damage, publication.scene);
         if keep_image {
@@ -125,6 +125,9 @@ impl RasterHost {
                 return SubmitVerdict::Failed;
             }
         };
+        if keep_image {
+            slot.kept_image_submitted(epoch);
+        }
         let frame = PendingFrame {
             epoch,
             shown,
@@ -176,6 +179,7 @@ impl RasterHost {
             Self::after_presented_for_snapshots(
                 placed,
                 address,
+                epoch,
                 &mut self.snapshot_deliveries,
                 &mut self.snapshot_redraws,
             );
@@ -370,7 +374,7 @@ impl RasterHost {
         // base either (after a panicked render, whose next frame the executor
         // draws in full anyway, that costs one more full frame).
         let mut torn = false;
-        let mut presented_any = false;
+        let mut presented: Option<FrameEpoch> = None;
         for settlement in &settlements {
             torn |= settlement.panicked;
             let Some(slot) = placed.slots.get_mut(&address) else {
@@ -417,7 +421,7 @@ impl RasterHost {
                 verdict
             };
             if verdict == SubmitVerdict::Presented {
-                presented_any = true;
+                presented = presented.max(Some(settlement.epoch));
             }
             into.push(
                 flui_runtime::sink::FrameSettlement::new(address, settlement.epoch, verdict)
@@ -457,10 +461,11 @@ impl RasterHost {
             &mut self.snapshot_deliveries,
             &mut self.snapshot_redraws,
         );
-        if presented_any {
+        if let Some(presented) = presented {
             Self::after_presented_for_snapshots(
                 placed,
                 address,
+                presented,
                 &mut self.snapshot_deliveries,
                 &mut self.snapshot_redraws,
             );

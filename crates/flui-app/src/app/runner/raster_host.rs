@@ -355,9 +355,9 @@ struct HostSlot {
     /// Pending snapshot tickets for this window, bounded at
     /// `MAX_PENDING_SNAPSHOTS` (4).
     pending_snapshots: Vec<snapshot::PendingSnapshotTicket>,
-    /// Whether the next frame submitted for this window must draw in full into
-    /// its retained image for a `NoImage` snapshot retry (ADR-0472 §2).
-    keep_image_owed: bool,
+    /// The frame drawn in full into the window's retained image that its waiting
+    /// snapshots are sent again after (ADR-0472 §2).
+    kept_image: snapshot::KeptImageFrame,
 }
 
 /// What the owner keeps of a frame a raster thread holds, to settle it.
@@ -573,13 +573,14 @@ impl RasterHost {
     }
 
     /// Earliest non-frame owner-turn deadline this host owes: an inline
-    /// executor's idle release, a paced fragment-program sync retry, or a
-    /// pending inline snapshot map poll (ADR-0472 §3).
+    /// executor's idle release, a paced fragment-program sync retry, or the
+    /// windows' snapshots (a pending inline map's poll, the end of a wait for a
+    /// kept image, ADR-0472 §2, §3).
     pub(crate) fn turn_deadline(&self) -> Option<Instant> {
         [
             self.idle_release_at(),
             self.program_retry_at(),
-            self.snapshot_poll_at(),
+            self.snapshot_turn_at(),
         ]
         .into_iter()
         .flatten()
@@ -596,7 +597,7 @@ impl RasterHost {
         {
             placed.turn_executor();
         }
-        self.poll_and_drain_snapshots();
+        self.poll_and_drain_snapshots(now);
     }
 
     /// Whether an idle release became owed since the loop was last asked for
