@@ -239,13 +239,9 @@ impl EdgeRects {
                         continue;
                     };
                     let [left, top, right, bottom] = batch.mesh_bounds;
-                    let start = batch.instance_start as usize;
-                    for draw in &segment.resident_mesh_instances
-                        [start..start + batch.instance_count as usize]
-                    {
-                        let [m00, m01, m10, m11, tx, ty] = draw.affine;
+                    for draw in segment.mesh_instances(batch) {
                         let corners = [[left, top], [right, top], [left, bottom], [right, bottom]]
-                            .map(|[x, y]| [m00 * x + m10 * y + tx, m01 * x + m11 * y + ty]);
+                            .map(|corner| draw.place(corner));
                         self.add(Bounds::of(corners), scissor)?;
                     }
                 }

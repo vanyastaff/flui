@@ -183,9 +183,9 @@ carry `single_coverage: SingleCoverage`:
   Every `RecordedRun` therefore holds at most `65_535` single-coverage steps, and `ordered::pass_end`
   caps each pass's `cursor..pass_end` slice at `65_535` steps while always advancing `cursor` by at
   least one run. A `65_536`-th step closes the pass and opens a seeded continuation pass whose
-  transient depth clears back to `0.0` and restarts `stroke_step` at `0`.
+  transient depth clears back to `0.0` and restarts its step at `0`.
 
-`CountedPass` (`frame/encoder.rs`) exposes the depth attachment state granted when the pass opened,
+`CountedPass` (`device/encoder.rs`) exposes the depth attachment state granted when the pass opened,
 mirroring `CountedPass::samples`:
 
 ```rust
@@ -198,6 +198,7 @@ pub(crate) enum StrokeDepth {
 impl CountedPass<'_> {
     pub(crate) fn samples(&self) -> Samples;
     pub(crate) fn stroke_depth(&self) -> StrokeDepth;
+    pub(crate) fn step_single_coverage(&mut self, depth: PassDepth, size: (u32, u32));
 }
 ```
 
@@ -208,17 +209,16 @@ answers `Absent` and replay binds depth-free pipelines (`depth_stencil: None`) i
 
 Inside a pass where `pass.stroke_depth() == StrokeDepth::Present` (with the pass's viewport extent
 `(pass_w, pass_h)` within its attachment's pixel dimensions: `viewport_size` on content passes,
-`pass_vp` in `replay_shader_fill`, `crop.region` in `isolation_pass`), replay keeps
-`stroke_step: u16 = 0`:
+`pass_vp` in `replay_shader_fill`, `crop.region` in `isolation_pass`), the pass itself counts its
+steps from `0`, so every route that draws in it takes the next one:
 
-- Before encoding a `SingleCoverage::Required` batch, replay advances `stroke_step += 1` (in
-  `1..=65_535`), computes `z = f32::from(stroke_step) / 65535.0`, calls
-  `pass.set_viewport(0.0, 0.0, pass_w as f32, pass_h as f32, z, z)`, binds the single-coverage
-  pipeline (`depth_compare: CompareFunction::Greater, depth_write_enabled: true`), and issues
-  `draw_indexed`.
-- After a `SingleCoverage::Required` run (before any non-stroke run, fill or seed draw), replay
-  restores `pass.set_viewport(0.0, 0.0, pass_w as f32, pass_h as f32, 0.0, 1.0)`; non-stroke
-  pipelines in that pass use `depth_compare: CompareFunction::Always, depth_write_enabled: false`.
+- Before encoding a `SingleCoverage::Required` batch, replay calls `pass.step_single_coverage`,
+  which advances the step (in `1..=65_535`), computes `z = f32::from(step) / 65535.0` and sets the
+  viewport to the pass's extent at depth `z..=z`. Replay binds the single-coverage pipeline
+  (`depth_compare: CompareFunction::Greater, depth_write_enabled: true`) and issues `draw_indexed`.
+- A draw that is not `SingleCoverage::Required` leaves the viewport where the last stroke put it:
+  its pipeline in that pass uses `depth_compare: CompareFunction::Always, depth_write_enabled:
+  false`, so the depth it draws at decides nothing, and a stroke costs one viewport change, not two.
 
 Why `set_viewport(0.0, 0.0, pass_w as f32, pass_h as f32, z, z)` is exact on all six backends:
 
@@ -239,7 +239,7 @@ Why `set_viewport(0.0, 0.0, pass_w as f32, pass_h as f32, z, z)` is exact on all
   between them.
 - Neither WGSL shaders, `record/cache/splice.rs` nor `ADR-0466`'s `ResidentMesh` buffers store or
   patch a depth coordinate: a kept chunk spliced into a pass after any number of earlier
-  translucent strokes receives the pass's next `stroke_step` at replay.
+  translucent strokes receives the pass's next step at replay.
 
 ### §3. Transient `Depth16Unorm` attachment in `SampleAttachments`, atomic admission, and passes
 
@@ -270,15 +270,13 @@ Why `set_viewport(0.0, 0.0, pass_w as f32, pass_h as f32, z, z)` is exact on all
   `op.single_coverage == SingleCoverage::Required`, `replay_shader_fill` opens its one-sample pass
   on `pass_target` requesting `(Samples::One, StrokeDepth::Present)` at `pass_target`'s backing
   texture dimensions (`pass_target.view.texture().width(), height()`) from `SampleAttachments`; when
-  `pass.stroke_depth() == StrokeDepth::Present`, it sets
-  `pass.set_viewport(0.0, 0.0, pass_vp.0 as f32, pass_vp.1 as f32, z, z)` at `stroke_step = 1`
-  (`z = 1.0 / 65535.0`).
+  `pass.stroke_depth() == StrokeDepth::Present`, it takes
+  the pass's first step over `pass_vp` (`z = 1.0 / 65535.0`).
 - **Portable coverage isolation (`isolation_pass`, `replay/flush/coverage.rs:202-231`):** when an
   isolated `Tess` or `Gradient` mesh batch has `SingleCoverage::Required`, `isolation_pass`
   requests a `(crop.region.width(), crop.region.height(), Depth16Unorm, Samples::One)` attachment
-  from `SampleAttachments`; when granted (`pass.stroke_depth() == StrokeDepth::Present`), it calls
-  `pass.set_viewport(0.0, 0.0, crop.region.width() as f32, crop.region.height() as f32, z, z)` at
-  `stroke_step = 1`, within `crop.region`'s attachment bounds, and when refused by the hard limit
+  from `SampleAttachments`; when granted (`pass.stroke_depth() == StrokeDepth::Present`), it takes
+  the pass's first step over `crop.region`'s size, and when refused by the hard limit
   it opens with `depth_stencil_attachment: None` (`StrokeDepth::Absent`) and binds the depth-free
   isolation pipeline.
 - **Atomic pair admission and hard-limit downgrade:** `SampleAttachments` charges `Depth16Unorm`
