@@ -14,6 +14,7 @@ layout_passes = 0
 layout_roots = 0
 nodes_acquired = 0
 nodes_laid_out = 0
+nodes_measured = 0
 nodes_painted = 16
 reallocations = 0
 scene_ops = 8

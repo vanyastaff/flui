@@ -236,6 +236,10 @@ objc2-core-graphics = { workspace = true, features = [
     "CGRemoteOperation",
 ] }
 
+# The recordings of real input methods: the journal's codec, which replays one.
+[target.'cfg(any(windows, target_os = "linux"))'.dev-dependencies]
+flui-native = { workspace = true, features = ["testing"] }
+
 # The Windows tests' own foreign input.
 [target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = [
@@ -250,7 +254,6 @@ windows = { workspace = true, features = [
 # free display); the X11 tests' own foreign input is a second XTEST client. The Wayland lane's
 # tests play the compositor's EIS server with `reis`'s server half.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-flui-native = { workspace = true, features = ["testing"] }
 x11rb = { workspace = true, features = ["xtest"] }
 reis = "0.7"
 enumflags2 = "0.7"

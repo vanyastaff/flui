@@ -344,9 +344,9 @@ open run whenever the render object painting the next run changes, so a parent
 that paints before and after an inline child yields three pictures, and a render
 object that repaints changes only its own pictures
 (`a_picture_run_holds_one_render_objects_output`). Two runs of one render object
-still merge, when nothing between them paints (a child that draws nothing), except under a
-fragment clip at a parent of several children: the mark taken before each child seals the
-parent's open run (ADR-0411 §3). The
+still merge, when nothing between them paints (a child that draws nothing), except around a
+repaint boundary child, slotted or not (ADR-0490 §6), and under a fragment clip at a parent of
+several children: the mark taken before each of these seals the parent's open run (ADR-0490 §3). The
 composer brackets each nonempty run with save/restore when merging them. Raw
 command concatenation is insufficient: a clip recorded without an explicit save
 remains active during replay and would incorrectly clip the parent's next run.
@@ -357,27 +357,32 @@ clip, an unclipped child, and the resumed parent run through a real frame and GP
 ### A paint leaves out what a fragment clip hides
 
 The paint walk returns how far each subtree's ink reaches (`Reach`, `src/pipeline/owner/paint/reach.rs`)
-and carries down the rect the fragment clips open around a child leave visible (`Cull`). At a
-parent with several children, a child whose reach misses that
-rect by more than a device pixel (and at least a logical one of the content) is not in the
-boundary's content
-([ADR-0411](../../docs/adr/ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md)): a clean
-one with a kept reach is not walked, and any other is painted and then taken out through
-`Composer::leave_out`. The content therefore depends on the tree alone, not on which paints came
-before, which is what `Tester::recompute` compares.
+and carries down the rect that shows through the fragment clips open around a child (`Cull`), each
+clip's own grown by a device pixel (and at least a logical one of the content). At a parent with
+several children, a child of which no part shows there is not in the boundary's content
+([ADR-0490](../../docs/adr/ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md)): a clean
+one whose kept reach is hidden is not walked; one that owes a paint and is laid out where the clips
+hide its box is measured (`src/pipeline/owner/paint/measure.rs`): its nodes record their fragments as
+they do in a paint, on a `flui_painting::MeasuringCanvas`, which answers the extent of each run and
+keeps neither the run nor a paragraph's glyphs, and nothing enters the content; any other is
+painted, and taken out through `FragmentComposer::leave_out` when no part of it showed. What shows is
+decided run by run (`Walked::shown`), not by the reach of the whole, which may be the wider one a
+measure answers. So the content depends on the tree alone, not on which paints came before, which is
+what `Tester::recompute` compares. A subtree that holds a repaint boundary, or anything else the
+scene reads besides its pixels, cannot be measured and is painted. What a measure reads of a caller's
+(an annotation's value, a recorded paragraph) goes to the scene's owner and drops once the pipeline
+is free (`FragmentComposer::let_go`).
 
 A repaint boundary child is placed by its content's reach, moved to where it sits and grown by a
 viewport's 250-unit cache extent (`KEPT_BOUNDARY_MARGIN`), and is left out past that: the pass
-takes back its serve (`Composer::take_back`), and it keeps no record and no retained layer, so a
-mark for paint inside it walks on to the boundary above
-([ADR-0442](../../docs/adr/ADR-0442-a-paint-leaves-out-a-hidden-repaint-boundary-past-a-cache-extent.md)).
+takes back its serve (`FragmentComposer::take_back`), and it keeps no record and no retained layer, so a
+mark for paint inside it walks on to the boundary above (ADR-0490 §6).
 A parent keeps the placement its record's reach gave until it is painted again; a boundary served
 alone whose reach moved marks the records above it stale (`reach_stale`), and the first content up
-the chain that placed one under a clip is painted again next frame. A row that slotted a boundary
-the clips let show is `Pinned`.
+the chain that placed one under a clip is painted again next frame.
 
 Three things keep a subtree in whatever the clips are. It is `Pinned` when the scene reads it
-besides its pixels: a leader, a follower, an annotated region, a shader mask
+besides its pixels: a leader, a follower, an annotated region, a mesh surface, a shader mask
 or a backdrop filter, a paint that read its anchor. A transform scope or the node's own transform
 effect opens the cull below it, since the clip is not mapped through the transform. And a clip
 declared as an effect (`paint_effects`) narrows nothing, because a composited-layer update
@@ -385,7 +390,7 @@ replaces it without a paint.
 
 The device pixel is measured where the child is (`Edge`): by the pixel ratio at the content's
 root, wider under a transform scope that shrinks, and without a measure under a node's own
-transform effect, where a clip then hides only what drew nothing. An update of a node's effects
+transform effect, where a clip then hides nothing. An update of a node's effects
 that keeps their kinds patches the content and records nothing. One the content cannot be
 patched for (an effect comes or goes, the node was left out) is served by a paint, and that
 paint records the chunks below the node again, since a transform that comes or goes moves
@@ -1368,7 +1373,7 @@ which every reader of the path would have had to sum and every new kind of hit s
 
 **Rule:** no lock on per-node render storage touched during paint; the bookkeeping layer (`RenderState<P>`), not the user-implementable trait surface, holds state bits ("compile-time over runtime").
 
-**Choice:** `RenderFlags::WAS_REPAINT_BOUNDARY` (bit 10, [`src/storage/flags.rs`](src/storage/flags.rs)) records whether the node was a repaint boundary in its last paint. The crate-private `RenderNode::set_was_repaint_boundary` writes it, and `RenderState<P>::was_repaint_boundary` reads it. The paint phase (`paint_subtree` in [`src/pipeline/owner/paint.rs`](src/pipeline/owner/paint.rs)) writes the bit through `state().flags()`, a `RenderFlagsCell`, so it never takes the trait object. `RenderObject` has no `set_was_repaint_boundary` method.
+**Choice:** `RenderFlags::WAS_REPAINT_BOUNDARY` (bit 10, [`src/storage/flags.rs`](src/storage/flags.rs)) records whether the node was a repaint boundary in its last paint. The crate-private `RenderNode::set_was_repaint_boundary` writes it, and `RenderState<P>::was_repaint_boundary` reads it. The paint phase (`enter_node` in [`src/pipeline/owner/paint/node.rs`](src/pipeline/owner/paint/node.rs), run by a paint and by a measure) writes the bit through `state().flags()`, a `RenderFlagsCell`, so it never takes the trait object. `RenderObject` has no `set_was_repaint_boundary` method.
 
 **Alternatives:** a trait method needs `&mut` access to the trait object during paint to flip one bool — rejected. A per-tree side table — rejected, it would be a second source of truth for state already kept on `RenderState<P>`.
 
@@ -1395,7 +1400,7 @@ reported through `PipelineOwner::take_paint_panics` (ADR-0478).
 object never aborts the process. Specifically:
 
 - `RenderEntry::layout` ([`src/storage/entry.rs`](src/storage/entry.rs)) wraps `render_object.perform_layout_raw(...)` and returns `RenderResult<P::Geometry>`. On the panic path, state is left untouched (`NEEDS_LAYOUT` stays set) so the next frame can retry. The retry is not unbounded: the pipeline counts consecutive layout failures per node and poisons nodes that fail structurally or exhaust the budget ([`src/pipeline/owner/poison.rs`](src/pipeline/owner/poison.rs)); a poisoned node is skipped in later walks until `mark_needs_layout` freshly invalidates it or `PipelineOwner::reassemble`, which lifts every node's poison after a hot reload, runs. A dirty root that fails ends its pass, not its batch: the relayout roots after it go back to the queue, and so does the root itself while it has budget left, so the retry of the failed frame lays them out and attempts the root again (`a_failed_dirty_root_keeps_the_rest_of_its_batch`). What a reader can tell apart afterwards, and where: a poisoned node that once committed keeps that geometry, `RenderNode::geometry_box()` is `Some(last committed)`, while one that never succeeded reads `None` and is served as `Size::ZERO`; the parent that consumed the stand-in carries `RenderNode::geometry_degraded()`; and the node's own layout-call counter shows the poison skipped the re-attempt. Pinned by `a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero` (`tests/layout_poison.rs`), whose doc states the two mutations that turn it red. The never-committed half (`None`, served as `Size::ZERO`): **Unasserted:** no test pins this.
-- `PipelineOwner::<PaintPhase>::paint_subtree_impl` ([`src/pipeline/owner/paint.rs`](src/pipeline/owner/paint.rs)) runs `render_node.paint_raw(&mut recorder, text, ...)` (the fragment recorder and the node's text source) together with the node's own effect-layer build, `own_effect_layers(render_node.paint_effects(), origin)`, under ONE `flui_foundation::panic::catch`. Both run only after the walk's three return gates (`skip_paint`, `needs_layout`, the sliver visibility cull): a gated-out node never builds a `PaintEffects` descriptor it will not use. Building it there matters: reached outside those gates, a node whose `needs_layout` flag is still set carries stale geometry, its last committed size, or `Size::ZERO` if it has never been laid out, so its descriptor would be built against a size this pass never computed. A panic in either half, the node's own `paint_effects`, or the walk's resolution of a `PaintClip::PathTarget` inside `own_effect_layers`'s clip arm, clears the node's effects, abandons what its recorder held, records the node in the pass's caught set and paints its hole: its box filled with `error_fill`, no effects, an empty child order, so its subtree is out of the picture, the input regions and the semantics; the hit walk hands a node in `PaintPoison` no child. The walk returns no error.
+- `PipelineOwner::record_node` ([`src/pipeline/owner/paint/node.rs`](src/pipeline/owner/paint/node.rs)), which a paint and a measure of a hidden subtree share, runs `render_node.paint_raw(&mut recorder, text, ...)` (the fragment recorder and the node's text source) together with the node's own effect-layer build, `own_effect_layers(render_node.paint_effects(), origin)`, under ONE `flui_foundation::panic::catch`. Both run only after the three return gates of `enter_node` in the same file (`skip_paint`, `needs_layout`, the sliver visibility cull): a gated-out node never builds a `PaintEffects` descriptor it will not use. Building it there matters: reached outside those gates, a node whose `needs_layout` flag is still set carries stale geometry, its last committed size, or `Size::ZERO` if it has never been laid out, so its descriptor would be built against a size this pass never computed. A panic in either half, the node's own `paint_effects`, or the walk's resolution of a `PaintClip::PathTarget` inside `own_effect_layers`'s clip arm, clears the node's effects, hands what its recorder held to the scene's owner (it drops once the pipeline is free), records the node in the pass's caught set and paints its hole: its box filled with `error_fill`, no effects, an empty child order, so its subtree is out of the picture, the input regions and the semantics; the hit walk hands a node in `PaintPoison` no child. A panic in a measure is caught the same way, except of a painter that had read its commands back, which the paint that follows calls again (ADR-0490 §4). The walk returns no error.
 - `PipelineOwner::<PaintPhase>::layer_patches_for` ([`src/pipeline/owner/paint.rs`](src/pipeline/owner/paint.rs)), the composited-layer-update patch arm, runs the same `own_effect_layers(node.paint_effects(), slots.origin)` rebuild, once per target being patched into a published boundary's content, under its own catch. A panic records the target in the caught set at the `LayerUpdate` site and answers `None`, as a structural shape mismatch does: the boundary repaints, and the repaint finds the target caught and fills its box without asking its paint again.
 - `PipelineOwner::reassemble` ([`src/pipeline/owner/reassemble.rs`](src/pipeline/owner/reassemble.rs)) runs what it does not own under one `FirstPanic`: the host's wake each mark delivers, each object's `reassemble` hook, which runs after every node has its marks, its cleared layout cache and its lifted poisons, and the subscriber of its event. One that panics keeps no node from its marks and no later hook from running, and the first panic is raised when the last of them has returned: a reload has no frame to discard and no `RenderResult` to return, so the panic is not turned into `Poisoned` (`a_panicking_reassemble_hook_leaves_every_node_reassembled`, `a_reassemble_reaches_every_node_when_a_wake_or_a_hook_panics`, `a_reassemble_with_semantics_on_reaches_every_node_when_its_wake_panics`). That holds for one owner's tree: the runtime's loop over its presentations stops at the first that raises.
 
@@ -2034,14 +2039,15 @@ control, checking published extents and the cached items' committed geometry.
 | `layout_mark_steps` | `DirtyTracker::commit_needs_layout`, per node it marks | nodes the layout-invalidation walks marked; a walk stops where an earlier one settled the path, so N sibling marks cost N + depth (`sibling_layout_marks_share_one_ancestor_walk`, `tests/layout_dirty_root.rs`) |
 | `nodes_laid_out` | `SubtreeArena`'s box and sliver record sites, drained in `layout_dirty_root` | nodes past the clean-child short-circuit; a cache hit and an intrinsic query do not count |
 | `nodes_acquired` | `SubtreeArena`'s walk entry sites | render nodes the layout walks entered, including nodes served from a cache |
-| `nodes_painted` | `FragmentComposer`, next to `paint_raw` | nodes whose `paint_raw` ran; a boundary kept as it is is not a paint |
+| `nodes_painted` | `FragmentComposer`, after the `paint_raw` of a paint | nodes a paint walked, one it took out again because a clip hides it included; a boundary kept as it is is not a paint, and a node only measured is in `nodes_measured` |
+| `nodes_measured` | `FragmentComposer`, after the `paint_raw` of a measure | nodes a measure walked to learn how far a subtree whose box a clip hides reaches (ADR-0490 §4); one painted after it is in `nodes_painted` too |
 | `layers_produced` | `FragmentComposer::seal_picture`, `push_layer`, and `refresh_boundary`'s patched effects | scene entries created fresh this pass, including effects a composited-layer update patches into a republished content |
 | `layers_reused` | `FragmentComposer::seal_picture` and `refresh_boundary`'s unpatched entries | chunks a repaint kept, for the render objects that owed no paint and for those whose paint recorded the same commands again, and entries a composited-layer update shares unchanged with the content it replaces |
 | `scene_ops` | `SceneWriter` buffered patch operations | publishes, placements and retirements buffered by paint (ADR-0304 §3) |
 | `semantics_nodes_updated` | `run_semantics`, from `SemanticsOwner::flush`'s return | nodes in the delivered accessibility update; 0 when the diff is empty |
 | `frames_produced` | `run_frame` | frames whose paint pass committed its scene work |
 
-The composer's counts are folded into the owner only on `run_paint`'s commit path, so a paint pass that fails partway adds nothing. Every field is a plain integer (a `Cell` on the `!Send` layout arena): no atomics, no locks. `perf_counters_are_live_on_a_full_reassemble` (`crates/flui-widgets/tests/perf.rs`) pins that every counter but the damage, depth, mount, creation, hit-test and shaping ones moves on a full frame, `layers_reused` included, since the repaint records the same commands (not that each of a counter's
+The composer's counts are folded into the owner only on `run_paint`'s commit path, so a paint pass that fails partway adds nothing. Every field is a plain integer (a `Cell` on the `!Send` layout arena): no atomics, no locks. `perf_counters_are_live_on_a_full_reassemble` (`crates/flui-widgets/tests/perf.rs`) pins that every counter but `nodes_measured` and the damage, depth, mount, creation, hit-test and shaping ones moves on a full frame, `layers_reused` included, since the repaint records the same commands (not that each of a counter's
 increment sites does), and `perf_scrolling_a_10k_list_one_screen_lays_out_only_the_band` bounds `nodes_laid_out` by the band; the exact per-counter rules above are unasserted.
 
 `PipelineOwner::probes()` ([`src/testing/probes.rs`](src/testing/probes.rs)) adds three totals only a test reads, compiled only with the `testing` feature, so a build without it carries neither the fields nor their bumps: `render_objects_created`, bumped in `attach_inserted_node`, which every insertion path calls once per node it inserts, and `hit_test_nodes_visited`, bumped where the box and the sliver hit-test walks enter a node, so a delivery's walk, a resting pointer's hover check after a frame and a hit-slop retry each count the nodes they enter (`a_hit_test_counts_the_nodes_it_enters`); and `hit_test_child_rects_read`, bumped where `ChildRects` reads a child's rect for a parent's search (ADR-0440), which a node count cannot see because a search enters only the child under the position however many rects it reads (`harness_flex_hit_search_matches_the_linear_scan`). `PipelineCounters` does not carry them.

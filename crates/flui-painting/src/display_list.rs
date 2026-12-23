@@ -26,6 +26,7 @@ mod payload;
 pub use blur::BlurSigma;
 pub use command::{DrawCommand, DrawCommandBuf, DrawOp};
 pub use command_ops::DamageExtent;
+pub(crate) use command_ops::{paragraph_box, paragraph_extent, paragraph_shadow_extent};
 pub use fingerprint::CommandValues;
 pub use finite::RefusedOps;
 pub(crate) use finite::{PaintVerdict, TransformRefusal};
@@ -205,22 +206,48 @@ impl DisplayList {
     }
 
     /// Empties the list and keeps its room, so a buffer a scene let go of is
-    /// recorded into again without allocating. The payloads, which run no
-    /// user code, drop first and the commands last, once the empty state is
-    /// committed, so a destructor that panics leaves an empty list
-    /// (ADR-0306 §7). The commands are emptied outside the list: a panic
-    /// there leaves the list its fresh empty buffer and drops the commands
-    /// still standing as the taken buffer unwinds.
+    /// recorded into again without allocating. The commands and the payloads
+    /// drop last, once the empty state is committed, so a destructor of either
+    /// that panics (a payload's scene can hold a caller's font bytes) leaves an
+    /// empty list (ADR-0306 §7). Both are emptied outside the list: a panic
+    /// there leaves the list its fresh empty buffers and drops what still
+    /// stands as the taken ones unwind.
     pub fn clear(&mut self) {
         self.bounds = None;
         self.damage = None;
         self.volatile = None;
         self.refused = RefusedOps::default();
         self.transforms.clear();
-        self.payloads.clear();
         let mut commands = std::mem::take(&mut self.commands);
+        let mut payloads = std::mem::take(&mut self.payloads);
         commands.clear();
         self.commands = commands;
+        payloads.clear();
+        self.payloads = payloads;
+    }
+
+    /// Whether dropping the list can run a caller's code: it holds a paragraph, whose font
+    /// bytes may be a caller's `Arc<dyn AsRef<[u8]>>`, or a scene, whose materials hold lists
+    /// recorded elsewhere.
+    #[must_use]
+    pub fn holds_callers_value(&self) -> bool {
+        self.commands
+            .iter()
+            .any(|command| command.op.holds_callers_value())
+    }
+
+    /// Whether every value of a caller's the list holds ([`Self::holds_callers_value`]) is one
+    /// `kept` holds too, at the same command: while `kept` stands, dropping the list runs no
+    /// caller's code. A scene is told apart always, as its lists may be another recording.
+    #[must_use]
+    pub fn shares_callers_values(&self, kept: &Self) -> bool {
+        self.commands.iter().enumerate().all(|(at, command)| {
+            !command.op.holds_callers_value()
+                || kept
+                    .commands
+                    .get(at)
+                    .is_some_and(|kept| command.op.shares_paragraph(&kept.op))
+        })
     }
 
     /// The commands the list holds room for without allocating.
@@ -433,6 +460,14 @@ impl DisplayList {
             }
             Replacement::Marker(op) => self.push(transform, op),
         }
+    }
+
+    /// Counts a draw that records no command under `ctm`, which is finite: its `bounds` and its
+    /// `extent`, both in its own space, are what recording the draw would have added to
+    /// [`bounds`](Self::bounds) and [`damage_extent`](Self::damage_extent).
+    pub(crate) fn note(&mut self, ctm: &Matrix4, bounds: Rect<f64>, extent: DamageExtent) {
+        accumulate_bounds(&mut self.bounds, ctm.transform_rect(&bounds));
+        accumulate_damage(&mut self.damage, extent.transformed(ctm));
     }
 
     /// Counts a draw refused before constructing its op (for instance, a shadow

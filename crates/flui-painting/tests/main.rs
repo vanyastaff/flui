@@ -493,6 +493,14 @@ fn text_rewrap_contract() {
                 tr::a_recoloured_layout_broken_again_paints_its_new_colours,
             ),
             (
+                "a_measuring_canvas_learns_the_extent_a_drawing_has",
+                tr::a_measuring_canvas_learns_the_extent_a_drawing_has,
+            ),
+            (
+                "a_measure_collects_no_glyph",
+                tr::a_measure_collects_no_glyph,
+            ),
+            (
                 "a_recolour_before_the_first_drawing_is_drawn",
                 tr::a_recolour_before_the_first_drawing_is_drawn,
             ),
@@ -1058,8 +1066,8 @@ fn recording_contract() {
                 recording::paint_fingerprint_distinguishes_extended_colours,
             ),
             (
-                "a_canvas_reports_that_its_placement_was_used_until_its_recording_ends",
-                recording::a_canvas_reports_that_its_placement_was_used_until_its_recording_ends,
+                "a_recording_moves_with_its_start_until_the_painter_uses_where_it_is",
+                recording::a_recording_moves_with_its_start_until_the_painter_uses_where_it_is,
             ),
             (
                 "a_list_draws_as_another_that_holds_the_same_values",
@@ -1080,6 +1088,30 @@ fn recording_contract() {
             (
                 "a_destructor_that_panics_during_reset_leaves_the_canvas_empty",
                 recording::a_destructor_that_panics_during_reset_leaves_the_canvas_empty,
+            ),
+            (
+                "a_measure_hands_back_what_a_callers_code_may_drop",
+                recording::a_measure_hands_back_what_a_callers_code_may_drop,
+            ),
+            (
+                "a_list_tells_which_paragraphs_another_holds",
+                recording::a_list_tells_which_paragraphs_another_holds,
+            ),
+            (
+                "a_painter_that_reads_or_replaces_a_measure_is_told_of",
+                recording::a_painter_that_reads_or_replaces_a_measure_is_told_of,
+            ),
+            (
+                "a_count_a_shadow_may_not_be_in_is_told_of",
+                recording::a_count_a_shadow_may_not_be_in_is_told_of,
+            ),
+            (
+                "a_buffer_handed_to_a_measure_leaves_its_extent",
+                recording::a_buffer_handed_to_a_measure_leaves_its_extent,
+            ),
+            (
+                "a_measuring_canvas_keeps_room_up_to_a_bound",
+                recording::a_measuring_canvas_keeps_room_up_to_a_bound,
             ),
             (
                 "a_destructor_that_panics_during_clear_leaves_the_list_empty",
@@ -1159,10 +1191,6 @@ fn damage_extent_contract() {
             (
                 "a_mask_filter_extent_spreads_by_its_blur",
                 damage_extent::a_mask_filter_extent_spreads_by_its_blur,
-            ),
-            (
-                "a_text_shadow_extent_spreads_by_its_blur",
-                damage_extent::a_text_shadow_extent_spreads_by_its_blur,
             ),
             (
                 "fill_style_lines_and_points_reach_their_stroke_width",
@@ -1519,6 +1547,10 @@ fn text_paint_attributes_contract() {
             (
                 "refused_shadows_are_dropped_and_the_rest_painted",
                 tpa::refused_shadows_are_dropped_and_the_rest_painted,
+            ),
+            (
+                "a_span_without_a_glyph_leaves_the_next_its_shadow",
+                tpa::a_span_without_a_glyph_leaves_the_next_its_shadow,
             ),
             (
                 "blur_sigma_converts_and_bounds_a_blur_radius",
@@ -1979,6 +2011,10 @@ fn long_text_contract() {
             (
                 "a_viewport_paints_the_blocks_it_shows",
                 lt::a_viewport_paints_the_blocks_it_shows,
+            ),
+            (
+                "a_measured_view_reaches_where_it_is_drawn_and_collects_no_glyph",
+                lt::a_measured_view_reaches_where_it_is_drawn_and_collects_no_glyph,
             ),
             (
                 "lines_far_down_keep_their_distances_at_any_scale",

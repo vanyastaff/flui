@@ -48,7 +48,9 @@
 - **Revised:** 2026-12-07: §2 keeps the chunk of a paint that is not clean when its run draws as
   the previous chunk (`DisplayList::draws_as`), since by flags alone every ancestor a mark walked
   through recorded its background again. 2026-12-23: §4 has a node's stored bounds and kernel follow
-  from the version alone; they grew by the maximum and shrank only when the node was published again.
+  from the version alone; they grew by the maximum and shrank only when the node was published
+  again. §8's writer releases what a refused update gave up with the next apply, no longer only
+  when a patch opens.
 
 ## Context and problem statement
 
@@ -258,7 +260,8 @@ impl SceneWriter<'_> {
     pub fn chunk(&mut self, owner: RenderId, ordinal: u32, version: ContentVersion,
         commands: &mut DisplayList) -> Arc<Chunk>;
     // a composited-layer update: `content`'s stream shared, the named effects replaced;
-    // a refused one leaves its layers with the owner until the next patch opens
+    // a refused one leaves its layers with the owner, which drops them with what the next
+    // apply or completion releases, or when the next patch opens
     pub fn with_effects(&mut self, content: &BoundaryContent,
         replaced: impl IntoIterator<Item = (EntryIndex, Layer)>)
         -> Result<Arc<BoundaryContent>, EntryIndex>;

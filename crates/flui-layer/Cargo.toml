@@ -49,6 +49,8 @@ criterion = { workspace = true }
 flui-layer = { path = ".", features = ["testing"] }
 # `tests/` count allocations with `testing::heap::CountingAllocator`.
 flui-foundation = { workspace = true, features = ["testing"] }
+# A paragraph whose font bytes are a caller's (`testing::paragraph_with_font_bytes`).
+flui-painting = { workspace = true, features = ["testing"] }
 # The persistent table's model test against `BTreeMap`.
 proptest = { workspace = true }
 

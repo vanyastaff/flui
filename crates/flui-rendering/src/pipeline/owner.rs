@@ -364,11 +364,11 @@ pub struct PipelineOwner {
     /// with no root that retires the scene, retires each one still in the
     /// version it patches, and its report clears the list.
     abandoned_nodes: Vec<flui_layer::SceneNodeId>,
-    /// Nodes of removed boundaries, retired by the paint that republishes
-    /// the parent that named them; a removal after a paint pass, and the
+    /// Boundaries that left the tree, their nodes retired by the paint that republishes
+    /// the parent that named them: a removal after a paint pass, and the
     /// report of that pass for a boundary it painted, append to the list the
     /// pass read.
-    orphaned_nodes: Vec<flui_layer::SceneNodeId>,
+    orphans: Vec<paint::Orphan>,
     /// The buffers a subtree removal walks and empties, kept between removals
     /// so a scrolled-off item allocates no id lists once they have grown.
     subtree_buffers: crate::storage::SubtreeBuffers,

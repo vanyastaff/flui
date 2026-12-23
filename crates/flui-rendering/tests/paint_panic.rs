@@ -17,7 +17,7 @@ use flui_rendering::{
     error::error_fill,
     parent_data::{BoxParentData, SliverPhysicalParentData},
     pipeline::{PAINT_PANIC_REPORT_BOUND, PaintPanicSite, PipelineOwner},
-    testing::{FrameRun, Probe, RenderTester, SceneHost, box_node, sliver_node, tree},
+    testing::{DrawList, FrameRun, Probe, RenderTester, SceneHost, box_node, sliver_node, tree},
     traits::{PaintEffects, PaintOpacity, RenderBox, RenderSliver},
     view::ScrollPosition,
 };
@@ -1381,28 +1381,35 @@ impl RenderBox for DropsBadly {
     }
 }
 
-/// What a node recorded before its paint panicked drops after the panic is recorded and under
-/// containment: a destructor that panics there is discarded, and the node is filled, poisoned
-/// and reported with its paint's panic.
+/// What a node recorded before its paint panicked drops with what the frame releases, once the
+/// pass has committed the panic: a destructor that panics there reaches the host as one of a
+/// content the scene replaced does, and the node is filled, poisoned and reported with its
+/// paint's panic all the same.
 ///
-/// Fails against a walk that drops the node's recording before it records the panic, or outside
-/// containment: the destructor's panic unwinds out of the pass and the node is never poisoned.
+/// Fails against a walk that drops the recording itself: the destructor's panic takes the place
+/// of the paint's, or nobody is told of it.
 #[test]
 fn a_recording_whose_destructor_panics_keeps_the_paints_panic() {
-    let run = RenderTester::mount(box_node(DropsBadly).label("drops"))
-        .with_size(Size::new(40.0, 40.0))
-        .try_run_frame()
-        .expect("both panics are contained in the node");
-    let drops = run.id("drops");
-    assert_eq!(
-        run.draw_list().rects_of(error_fill()),
-        [Rect::from_ltwh(0.0, 0.0, 40.0, 40.0)]
-    );
-    assert!(run.owner().is_paint_poisoned(drops));
-    let [panic] = run.paint_panics() else {
-        panic!("one report, got {:?}", run.paint_panics());
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let (drops, _) = tree::mount(&mut owner, box_node(DropsBadly));
+    owner.set_root_id(Some(drops));
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(40.0, 40.0))));
+    let mut scene = SceneHost::new();
+    let released = flui_foundation::panic::catch(|| scene.run_frame(&mut owner))
+        .expect_err("the annotation is dropped by the frame");
+    assert_eq!(released.text(), Some("PanicsOnDrop: dropped"));
+    assert!(owner.is_paint_poisoned(drops));
+    let reports = owner.take_paint_panics().panics;
+    let [panic] = reports.as_slice() else {
+        panic!("one report, got {reports:?}");
     };
     assert_eq!(panic.payload_text.as_deref(), Some("DropsBadly: paint"));
+
+    let shown = DrawList::of_scene(Some(scene.version()), |_| true);
+    assert_eq!(
+        shown.rects_of(error_fill()),
+        [Rect::from_ltwh(0.0, 0.0, 40.0, 40.0)]
+    );
 }
 
 /// Every runner that paints without a `try_` form panics on a frame in which a render object's

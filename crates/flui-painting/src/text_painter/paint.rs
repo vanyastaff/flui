@@ -10,8 +10,9 @@ use crate::typography::{
 use flui_foundation::geometry::Offset;
 
 use super::decoration::{self, Drawn, Pass};
+use super::footprint::Footprint;
 use super::{TextLayoutCache, TextPainter, built_once};
-use crate::Canvas;
+use crate::canvas::Canvas;
 
 impl TextPainter {
     /// The cached layout a cursor query reads.
@@ -229,9 +230,15 @@ impl TextPainter {
         }
         decoration::draw(canvas, &stretches, offset, Pass::UnderGlyphs);
         // The very paragraph this painter measured: what the engine
-        // rasterises is, by identity, what was laid out.
-        let paragraph = built_once(&cache.paragraph, || cache.layout.painted(root));
-        canvas.draw_paragraph(paragraph, offset, color);
+        // rasterises is, by identity, what was laid out. Its glyphs are
+        // collected for a drawing alone.
+        canvas.draw_or_measure(
+            || Footprint::of(&cache.layout).glyphs_at(offset),
+            |canvas| {
+                let painted = built_once(&cache.paragraph, || cache.layout.painted(root));
+                canvas.draw_paragraph(painted, offset, color);
+            },
+        );
         decoration::draw(canvas, &stretches, offset, Pass::OverGlyphs);
     }
 }

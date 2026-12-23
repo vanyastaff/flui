@@ -1437,7 +1437,8 @@ A recording of the `native` layer also joins the `NativeLines` the host attached
 runtime nobody attached refuses the layer `not_supported`). The fan-out is shared with the
 journal's thread, so it is behind a mutex that is held only to queue or keep a line, never across
 a waker: the queues it filled are woken after it lets go. It keeps each stream's header and last 64 setup
-lines in both forms, so a recording that joins later begins each stream with them, after a
+lines in both forms, of the rows about one state the last of each kind (a read that failed leaves
+the last one observed), so a recording that joins later begins each stream with them, after a
 `gap` for what the bound let go, and `wants()` tells the journal which forms of an ordinary row
 the live recordings want, so a form nobody wants is not made. Native lines share the
 lease's stream but take at most 768 of its places: past that a line is counted against its
