@@ -18,7 +18,7 @@ mod device;
 mod failure_matrix;
 mod fixtures;
 mod gesture_conformance;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod input_method_recording;
 #[cfg(target_os = "linux")]
 mod input_methods;
@@ -35,6 +35,8 @@ mod linux_desktop;
 #[cfg(target_os = "macos")]
 mod macos_desktop;
 mod macos_lane;
+#[cfg(windows)]
+mod microsoft_ime;
 #[cfg(windows)]
 mod nvda;
 mod nvda_log;
