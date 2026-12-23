@@ -30,26 +30,31 @@ impl Observation {
     /// Run `handler` for each `name` that `center` posts, on the posting
     /// thread: the main thread for the workspace, application and distributed
     /// centres, and possibly another for the default centre, which is why the
-    /// handler must be `Send + Sync`.
+    /// handler must be `Send + Sync`. The handler runs inside the block's
+    /// `os_entry`, which meets a panic of it with `after_panic`: the caller's
+    /// choice, since what a panic leaves depends on whose code the handler
+    /// runs.
     pub(crate) fn new(
         center: Retained<NSNotificationCenter>,
         name: &NSNotificationName,
+        after_panic: AfterPanic<(), ()>,
         handler: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let active = Arc::new(AtomicBool::new(true));
         let block = {
             let active = Arc::clone(&active);
             RcBlock::new(move |_: NonNull<NSNotification>| {
-                os_entry(
-                    "a notification observer",
-                    (),
-                    AfterPanic::Answer(|()| ()),
-                    || {
-                        if active.load(Ordering::Acquire) {
-                            handler();
-                        }
-                    },
-                );
+                // `AfterPanic` is not `Copy`; its answer is a plain `fn`,
+                // copied for each delivery.
+                let after_panic = match &after_panic {
+                    AfterPanic::Answer(answer) => AfterPanic::Answer(*answer),
+                    AfterPanic::Abort => AfterPanic::Abort,
+                };
+                os_entry("a notification observer", (), after_panic, || {
+                    if active.load(Ordering::Acquire) {
+                        handler();
+                    }
+                });
             })
         };
         // SAFETY: no object filter and no queue, so the block runs on the

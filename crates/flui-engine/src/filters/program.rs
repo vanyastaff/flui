@@ -222,7 +222,6 @@ pub(crate) fn apply_program_filter(
     device: &Arc<wgpu::Device>,
     encoder: &mut crate::device::encoder::FrameEncoder,
     viewport_bind_group: &wgpu::BindGroup,
-    clip_table_bind_group: &wgpu::BindGroup,
 ) -> bool {
     let Some(slots) = resolve_program_slots(&pass.shader, resources) else {
         return false;
@@ -322,7 +321,6 @@ pub(crate) fn apply_program_filter(
     rpass.set_pipeline(render_pipe);
     rpass.set_bind_group(0, viewport_bind_group, &[]);
     rpass.set_bind_group(1, &bg1, &[]);
-    rpass.set_bind_group(2, clip_table_bind_group, &[0]);
     rpass.draw(0..6, 0..1);
     true
 }

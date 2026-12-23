@@ -98,6 +98,7 @@ impl WindowsHost for Windows {
             chrome: window,
             accessibility,
             modal_loops: Rc::default(),
+            held_paints: Rc::default(),
         }
     }
 

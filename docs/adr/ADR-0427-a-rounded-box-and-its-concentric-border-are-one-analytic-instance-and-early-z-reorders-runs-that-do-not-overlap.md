@@ -138,10 +138,10 @@ early-Z), drawn by `shadow_z` from the same shader.
 A clipped run is admitted when its scissor or its slot is the clip
 ([ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)):
 its chain is rectangles on whole pixels its instances' scissors hold, with at most one rounded
-shape among them, which its instances' `clip_id` names. A clip table entry carries both
-horizontal and vertical semi-axes per corner (`radii`, `radii_y`), so the table names any
-rounded rectangle with positive area up to 2^62 across, circular or elliptical (`RRECT` or `RRECT_ELLIPTICAL`). A box without area installs no entry,
-and its segment takes the ordered path. Compact rounded and glyph instances carry `clip_id` and their scissor, packed as
+shape among them, which its instances' `clip_id` names. A clip table entry carries both semi-axes of
+each corner (`ClipSlot`), so the table names any rounded rectangle with positive area up to 2^62
+across, circular or elliptical. A box without area installs no entry, and its segment takes the ordered
+path. Compact rounded and glyph instances carry `clip_id` and their scissor, packed as
 four `u16` attachment texels, which the vertex shader applies by clamping the quad; a segment
 with a clip table draws them with the clipped Z variants, and an unclipped segment keeps the
 unclipped ones, so the common case pays no clip arithmetic.
@@ -203,7 +203,7 @@ fails the stroke.
 - `several_rounded_clips_in_a_frame_cut_at_their_own_corners`
   (`crates/flui-engine/src/painter/tests/rounded_clip.rs`) reads back three clipped cards a frame
   against their contours and counts the masks: none for a rounded rectangle the table names,
-  one a card for any other; `a_rounded_clip_installs_the_slot_that_is_its_shape`
+  one a card for any other; `a_rounded_clip_installs_the_slot_of_its_shape`
   (`crates/flui-engine/src/record/state_stack.rs`) holds which shapes those are.
 - `arc_reads_its_rounded_clip_from_the_table` (`crates/flui-engine/src/painter/tests.rs`) holds
   §2. §4 gets a stroke readback of a sharp join under a limit below its miter ratio when it is

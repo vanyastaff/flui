@@ -41,9 +41,9 @@ use flui_protocol::reload::{
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use flui_foundation::sync::CrossThreadMutex;
@@ -97,7 +97,7 @@ pub(crate) fn execute(
     ui::info(format!("Target device: {}", style(target.label()).cyan()))?;
     // A run that rebuilds on saves serves its reloads too (ADR-0401 §2): a desktop application,
     // an Android device or a browser, with hot reload.
-    let serves_reloads = hot_reload && !release;
+    let serves_reloads = hot_reload && !release && target.rebuilds_on_saves();
     let (agent, run_endpoint) = if agent {
         let (session, run_endpoint) = start_agent_session(
             &selected,
@@ -112,11 +112,16 @@ pub(crate) fn execute(
     };
     ui::emit(
         "run.start",
-        &serde_json::json!({ "device": target.id(), "mode": mode, "hot_reload": hot_reload && !release }),
+        &serde_json::json!({ "device": target.id(), "mode": mode, "hot_reload": serves_reloads }),
     );
 
     if let Target::IosSimulator(udid) = &target {
-        return super::ios::run(udid, release, profile.as_deref());
+        let result = super::ios::run(udid, release, profile.as_deref(), agent.as_ref());
+        ui::emit(
+            "run.stop",
+            &serde_json::json!({ "interrupted": matches!(result, Err(CliError::Interrupted)) }),
+        );
+        return result;
     }
 
     // The overlay is the agent's, which a build keeps only with debug assertions: `dev`'s.
@@ -326,12 +331,14 @@ fn serve_reloads(session: &mut Session, watches_process: bool) -> CliResult<Opti
     Ok(Some(endpoint))
 }
 
-/// What `--agent` needs before anything is built: this desktop, an Android
-/// device or a browser with a remote protocol of its own, and an application.
-/// Then the session (endpoint, token, session file) it will launch the app
-/// with; an Android app's endpoint is an abstract socket that `adb forward`
-/// carries a loopback port to, a page's app's a global this command reaches
-/// through the browser. A debug build serves the agent as it is; a profile
+/// What `--agent` needs before anything is built: this desktop, an iOS
+/// Simulator, an Android device or a browser with a remote protocol of its
+/// own, and an application. Then the session (endpoint, token, session file)
+/// it will launch the app with; an Android app's endpoint is an abstract
+/// socket that `adb forward` carries a loopback port to, a page's app's a
+/// global this command reaches through the browser, and a simulator's app
+/// binds the desktop's Unix socket, since it runs on the Mac's own file
+/// system. A debug build serves the agent as it is; a profile
 /// without debug assertions builds with the `driver` feature. A run that `serves_reloads` names its
 /// run endpoint in the file before `run.agent.ready` reports it.
 fn start_agent_session(
@@ -349,15 +356,6 @@ fn start_agent_session(
             reason: "it has no remote protocol of its own (WebDriver BiDi or the DevTools \
                      protocol) to reach the page through; run it in Firefox, Chrome, Chromium \
                      or Edge (docs/gaps.md#the-driver-agent-cannot-reach-a-page-in-safari)"
-                .into(),
-        });
-    }
-    if let Target::IosSimulator(_) = target {
-        return Err(CliError::Unsupported {
-            what: format!("`flui run --agent` on {}", target.label()),
-            reason: "the iOS run launches the app once through `simctl` and carries no agent \
-                     endpoint to it; run it on this desktop, an Android device or a browser \
-                     (docs/gaps.md#the-driver-agent-cannot-reach-an-app-in-the-ios-simulator)"
                 .into(),
         });
     }
@@ -589,6 +587,12 @@ impl Target {
         matches!(self, Self::Host)
     }
 
+    /// Whether a run on it can rebuild and reload the app on saves: everywhere but the iOS
+    /// Simulator, whose run builds and launches the app once.
+    const fn rebuilds_on_saves(&self) -> bool {
+        !matches!(self, Self::IosSimulator(_))
+    }
+
     fn id(&self) -> String {
         match self {
             Self::Host => host_device_id(),
@@ -817,9 +821,19 @@ fn run_once(
     with_asset_root(&mut cmd, &root);
 
     ui::step("Building and running...")?;
-    let interrupted = install_interrupt_flag();
+    run_to_exit(
+        cmd,
+        "Failed to spawn application",
+        crate::interrupt::listen(),
+    )
+}
+
+/// Start `cmd`, whose process lives as long as the app, and wait for it: `run.app.start`, its
+/// output, then `run.app.exit`, or `run.app.stop` once a raised `interrupted`
+/// ([`crate::interrupt::listen`]) ended it.
+pub(super) fn run_to_exit(cmd: Command, failure: &str, interrupted: &AtomicBool) -> CliResult<()> {
     // No `app.process`: this run ends with the app, and serves no run endpoint.
-    let mut child = spawn_child(cmd, "Failed to spawn application", None)?;
+    let mut child = spawn_child(cmd, failure, None)?;
     announce_started(&child, "Application started");
     loop {
         // The flag first: on a terminal Ctrl-C reaches the whole foreground
@@ -1059,7 +1073,7 @@ trait ReloadStrategy {
 /// returns an error — so a failed `flui run` never leaves an orphaned app.
 /// The endpoint goes after it, answering what it still owes `shutting_down`.
 fn dev_loop(strategy: &mut dyn ReloadStrategy, endpoint: Option<RunEndpoint>) -> CliResult<()> {
-    let interrupted = install_interrupt_flag();
+    let interrupted = crate::interrupt::listen();
     let keys = KeyReader::start();
 
     ui::step("Building project...")?;
@@ -1283,61 +1297,6 @@ fn print_key_legend(strategy: &dyn ReloadStrategy) -> CliResult<()> {
         ),
     )?;
     Ok(())
-}
-
-/// The process-wide "the run was asked to stop" flag: Ctrl-C, or `SIGTERM` on Unix.
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-
-/// Ctrl-C, and on Unix the `SIGTERM` a supervisor or `kill` sends, set [`INTERRUPTED`] instead of
-/// killing the CLI outright: the app must be stopped and reported first, or a recording ended.
-/// Ctrl-C reaches the app too, in the terminal's process group; `SIGTERM` reaches the CLI alone,
-/// which would leave the app running. The listener is installed once per process; a later caller
-/// reuses it.
-pub(crate) fn install_interrupt_flag() -> &'static AtomicBool {
-    static INSTALL: Once = Once::new();
-    INSTALL.call_once(|| {
-        // A tiny current-thread runtime on its own thread hosts the async
-        // signal listener; the loop itself stays synchronous.
-        std::thread::Builder::new()
-            .name("flui-ctrl-c".into())
-            .spawn(|| {
-                // `enable_all`, not `enable_io`: on Unix the signal driver
-                // rides on the I/O driver, but on Windows `ctrl_c` uses the
-                // console handler and tokio's `signal` feature does not even
-                // expose `enable_io` there.
-                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                else {
-                    let _ = crate::ui::warning(
-                        "could not start the Ctrl-C listener; default handling applies".to_string(),
-                    );
-                    return;
-                };
-                runtime.block_on(async {
-                    #[cfg(unix)]
-                    tokio::spawn(flag_termination());
-                    while tokio::signal::ctrl_c().await.is_ok() {
-                        INTERRUPTED.store(true, Ordering::SeqCst);
-                    }
-                });
-            })
-            .ok();
-    });
-    &INTERRUPTED
-}
-
-/// Sets [`INTERRUPTED`] at each `SIGTERM`; where the CLI cannot listen for one, it keeps its default
-/// and ends the CLI.
-#[cfg(unix)]
-async fn flag_termination() {
-    use tokio::signal::unix::{SignalKind, signal};
-
-    if let Ok(mut terminated) = signal(SignalKind::terminate()) {
-        while terminated.recv().await.is_some() {
-            INTERRUPTED.store(true, Ordering::SeqCst);
-        }
-    }
 }
 
 // ============================================================================
@@ -2769,7 +2728,7 @@ pub(crate) fn execute_scene(
         .watch(&scene_src, true)
         .map_err(|e| CliError::context(e, "Failed to watch scene crate"))?;
 
-    let interrupted = install_interrupt_flag();
+    let interrupted = crate::interrupt::listen();
     loop {
         let paths = match watcher.recv_timeout(Duration::from_millis(200)) {
             Ok(paths) => paths,

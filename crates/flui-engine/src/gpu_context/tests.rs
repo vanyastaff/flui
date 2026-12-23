@@ -2673,6 +2673,79 @@ fn each_swap_chain_counts_its_presents_from_none() {
     );
 }
 
+/// The window hears of each swap chain right before its first present, once,
+/// with the frames it holds: the one a suboptimal texture is replaced with, and
+/// those a resize and a change of the frame latency make. It hears of each change
+/// of the latency as it is made too, whether or not a present follows, and that it
+/// has no chain once the surface is released. A host counts its room from there
+/// (ADR-0495).
+///
+/// Red-check: tell it at every present and three chains become five; tell it
+/// after `pre_present_notify` and each chain is counted one present late; tell it
+/// of the latency with the next present alone, and it never hears of the change
+/// taken back.
+#[cfg(feature = "testing")]
+#[test]
+fn each_swap_chain_is_told_of_before_its_first_present() {
+    use crate::executor::RasterBackend as _;
+    use crate::testing::{AnnouncedSwapChain, ScriptedAcquire};
+    use flui_foundation::FrameLatency::{Balanced, Low};
+
+    let scene = square_and_glyph();
+    let (mut context, slot, shown, _refused) =
+        noop_context_with_a_scripted_window(ScriptedAcquire::Suboptimal);
+    let mut frame = drawn_frame();
+    let mut present = |context: &mut GpuContext| {
+        window_frame(
+            context,
+            slot,
+            frame,
+            &scene,
+            DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+        )
+        .0
+        .expect("the frame presents");
+        frame = frame_after(frame);
+    };
+    present(&mut context);
+    present(&mut context);
+    context
+        .resize_slot(slot, (64, 32))
+        .expect("the size configures the surface");
+    present(&mut context);
+    context.set_frame_latency(slot, Low);
+    context.set_frame_latency(slot, Balanced);
+    context.set_frame_latency(slot, Low);
+    present(&mut context);
+    context.release(slot);
+
+    let told: Vec<_> = shown
+        .announced_swap_chains()
+        .iter()
+        .map(
+            |&AnnouncedSwapChain {
+                 presents_before,
+                 latency,
+                 ..
+             }| (presents_before, latency),
+        )
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (0, Some(Balanced)),
+            (1, Some(Balanced)),
+            (3, Some(Balanced)),
+            (4, Some(Low)),
+            (4, Some(Balanced)),
+            (4, Some(Low)),
+            (4, Some(Low)),
+            (5, None)
+        ],
+        "(presents before the chain, the frames it holds)"
+    );
+}
+
 /// A suboptimal texture is presented, then its surface is configured again
 /// and the same scene presented once more in full: two passes of one frame,
 /// which name it to the window twice and whose counters add. A surface that

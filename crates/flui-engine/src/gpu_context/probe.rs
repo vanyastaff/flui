@@ -95,8 +95,10 @@ impl GpuContext {
         let (_, answered) = answered.map_err(|tried| {
             tracing::warn!(
                 target: "flui.gpu",
-                event = "gpu_probe",
-                elapsed_ms,
+                {
+                    event.public = "gpu_probe",
+                    elapsed_ms,
+                },
                 "no GPU backend gave a device"
             );
             Error::NoSupportedGpu { tried }
@@ -110,9 +112,12 @@ impl GpuContext {
             attempt,
         } = answered;
         let first_surface = match (first, surface) {
-            (Some((leased, target)), Some(surface)) => {
-                Some(PendingSurface::new(leased, target, surface))
-            }
+            (Some((leased, target)), Some(surface)) => Some(PendingSurface::new(
+                leased,
+                target,
+                surface,
+                display.waits_for_room(),
+            )),
             _ => None,
         };
         let factory = SurfaceFactory::new(instance.clone(), display);
@@ -128,12 +133,14 @@ impl GpuContext {
         if let Some(report) = device.report() {
             tracing::info!(
                 target: "flui.gpu",
-                event = "gpu_probe",
-                backend = %report.backend,
-                adapter = %report.adapter,
-                kind = %report.kind,
-                reduced_limits = ?report.reduced_limits,
-                elapsed_ms,
+                {
+                    event.public = "gpu_probe",
+                    backend.public = %report.backend,
+                    adapter.public = %report.adapter,
+                    kind.public = %report.kind,
+                    reduced_limits.public = ?report.reduced_limits,
+                    elapsed_ms,
+                },
                 "GPU backend selected"
             );
         }
@@ -159,7 +166,7 @@ async fn answer(
         display,
         attempt.backends,
         wgpu::BackendOptions {
-            dx12: dx12_options(),
+            dx12: dx12_options(display.waits_for_room()),
             ..Default::default()
         },
     ));

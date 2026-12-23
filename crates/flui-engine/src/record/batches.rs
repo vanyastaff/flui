@@ -330,8 +330,8 @@ impl DrawBatcher {
 
     // ===== Segment accumulation primitives =====
 
-    /// Fast-path SDF clip interning from `state`: returns `0` in one 1-byte load
-    /// when no SDF clip is active, avoiding 72-byte `ResolvedClip` construction.
+    /// Fast-path SDF clip interning from `state`: returns `0` in one 4-byte load
+    /// when no SDF clip is active, avoiding a copy of the 80-byte `ClipSlot`.
     #[inline]
     pub(crate) fn intern_state_clip(target: &mut RecordTarget<'_>, state: &GpuStateStack) -> u32 {
         if !state.has_sdf_clip() {
@@ -345,7 +345,7 @@ impl DrawBatcher {
     #[cold]
     pub(crate) fn intern_clip(
         target: &mut RecordTarget<'_>,
-        clip: crate::record::state_stack::ResolvedClip,
+        clip: crate::record::clip_slot::ClipSlot,
     ) -> u32 {
         if let Some(id) = target.segment.clip_table.intern(clip) {
             return id;
@@ -565,6 +565,7 @@ impl DrawBatcher {
                 single_coverage,
             },
             state.clip_chain_ref(),
+            None,
         );
 
         // Draw-order contract: close the segment after any non-SrcOver blend.
@@ -743,11 +744,15 @@ mod tests {
     /// without clearing its clip table, and the last intern panics.
     #[test]
     fn a_full_clip_table_of_an_empty_segment_takes_the_next_clip() {
-        let clip = |x: f32| crate::record::state_stack::ResolvedClip {
-            rrect: [x, 0.0, 10.0, 10.0, 2.0, 2.0, 2.0, 2.0],
-            radii_y: [2.0; 4],
-            kind: [1, 0, 0, 0],
-            device_to_local: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        let clip = |x: f32| {
+            let bounds = flui_foundation::geometry::Rect::from_xywh(f64::from(x), 0.0, 10.0, 10.0);
+            crate::record::clip_slot::ClipSlot::rrect(
+                flui_foundation::geometry::RRect::from_rect_circular(bounds, 2.0),
+                &glam::DMat4::IDENTITY,
+                false,
+            )
+            .expect("a box of ten by ten has a slot")
+            .slot
         };
         let mut segment = Box::new(DrawSegment::new());
         let mut order = Vec::new();

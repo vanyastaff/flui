@@ -622,7 +622,7 @@ fn translucent_strokes_share_their_content_pass() {
         let device = crate::tests::support::noop_device();
         let mut segment = DrawSegment::new();
         let chain = crate::record::clip_chain::ClipChain::default();
-        let clip = crate::record::state_stack::ResolvedClip::NONE;
+        let clip = crate::record::clip_slot::ClipSlot::NONE;
         for i in 0..65_536_u32 {
             segment.push_tess_batch(
                 TessellatedBatch {
@@ -634,6 +634,7 @@ fn translucent_strokes_share_their_content_pass() {
                     single_coverage: SingleCoverage::Required,
                 },
                 &chain,
+                None,
             );
         }
         assert_eq!(

@@ -4,12 +4,12 @@
 //! ring (`GpuFrameTime`, no readback copy in the timed command buffer) across
 //! three fragment-bound workloads:
 //!
-//! 1. Unclipped circular `draw_rrect` instances (`clip_id == 0`) in a segment
-//!    that carries a clip table (`RECT_INSTANCED` + `include/clip.wgsl`).
+//! 1. Unclipped circular `draw_rrect` instances beside a clipped one
+//!    (`RECT_INSTANCED_UNCLIPPED`).
 //! 2. Circular `draw_rrect` instances under an anti-aliased circular
-//!    `ClipRRect` (`clip_id == 1`, `clip_kind == 1`).
+//!    `ClipRRect` (`RECT_INSTANCED` + `include/clip.wgsl`).
 //! 3. Tessellated mesh triangles filled by `LINEAR_GRADIENT` (`is_mesh == true`,
-//!    `clip_id == 0`).
+//!    `clip_id == 0`), whose shader holds the clip.
 
 use std::{rc::Rc, time::Duration};
 
@@ -122,9 +122,8 @@ fn scene_of(list: &DisplayList) -> Scene {
 fn unclipped_rrects_in_clipped_segment(size: (i32, i32), count: usize) -> DisplayList {
     let (w, h) = (f64::from(size.0), f64::from(size.1));
     let mut canvas = Canvas::new();
-    // One small clipped draw populates slot 1 of the segment's clip table, so
-    // the segment replays through `RECT_INSTANCED` rather than the unclipped
-    // pipeline while the full-screen draws below carry `clip_id == 0`.
+    // One small clipped draw gives the segment a clip table, beside which the
+    // full-screen draws below still take the pipeline that holds no clip.
     let corner = Rect::from_xywh(0.0, 0.0, 16.0, 16.0);
     canvas.save();
     canvas.clip_rrect(RRect::from_rect_circular(corner, 4.0));

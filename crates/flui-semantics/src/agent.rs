@@ -995,12 +995,14 @@ pub(crate) enum Published {
 
 mod actionability;
 mod delta;
+mod focus;
 mod locate;
 mod wait;
 
 pub use actionability::ActionabilityReading;
 pub(crate) use actionability::shown_bounds;
 pub use delta::TreeSnapshot;
+pub use focus::FocusReading;
 pub use locate::WireLocateError;
 pub use wait::{Evaluation, EventSet, WaitFacts, counts_frames};
 

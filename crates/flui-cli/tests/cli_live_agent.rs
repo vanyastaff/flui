@@ -6,9 +6,7 @@
 //! runs on, an Android device or emulator, a browser, an iOS Simulator. It is
 //! gated behind `FLUI_CLI_LIVE_DEVICE` (`desktop` or a device id from
 //! `flui devices`) because it builds and launches a real application; the
-//! nightly platform workflow sets it on each runner. Where FLUI cannot yet
-//! drive the device, the scenario fails as that device's entry of
-//! `docs/gaps.md` ([`KNOWN_GAPS`]), and fails outright once the entry closes.
+//! nightly platform workflow sets it on each runner.
 //!
 //! On Linux, macOS and Windows a second scenario saves two edits of the counter while it runs and
 //! reads the count kept across both reloads.
@@ -28,13 +26,6 @@ use tempfile::TempDir;
 
 use crate::cli_agent::Mcp;
 
-/// The `docs/gaps.md` entry the scenario fails as on a device platform (as
-/// `flui devices --json` names it) where FLUI cannot drive an app yet.
-const KNOWN_GAPS: &[(&str, &str)] = &[(
-    "ios",
-    "the-driver-agent-cannot-reach-an-app-in-the-ios-simulator",
-)];
-
 /// How long the app may take to build and answer the agent: `run.app.start`
 /// comes before the build on the desktop, and a cold build of the counter
 /// takes minutes. The job's own timeout bounds a hung one.
@@ -50,28 +41,12 @@ pub(crate) fn flui() -> Command {
     command
 }
 
-fn repo_root() -> PathBuf {
+pub(crate) fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
         .expect("BUG: crates/flui-cli sits two levels under the workspace root")
         .to_path_buf()
-}
-
-/// The platform `flui devices --json` names `device` on, `desktop` for this
-/// machine.
-fn platform_of(device: &str) -> String {
-    let output = flui()
-        .args(["--json", "devices"])
-        .output()
-        .expect("run flui devices");
-    let listing = String::from_utf8_lossy(&output.stdout);
-    listing
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|event| event["event"] == "device" && event["id"] == device)
-        .and_then(|event| event["platform"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| panic!("`flui devices` lists no device {device:?}:\n{listing}"))
 }
 
 /// The counter project `name` generated against this checkout, with the workspace's
@@ -208,12 +183,24 @@ impl Drop for Session {
 }
 
 /// Fails the scenario if `flui run` reported, since the last look, that the
-/// app ended or the run failed: waiting longer for `what` cannot help.
+/// app ended, panicked, drew what its GPU refuses or never ran: waiting longer
+/// for `what` cannot help. A panic at an entry of the operating system is
+/// contained and the app goes on, and so it does without a pipeline its GPU
+/// refused, so its log is the one place that shows either.
 fn assert_running(run: &mpsc::Receiver<Value>, what: &str) {
     while let Ok(event) = run.try_recv() {
         if matches!(event["event"].as_str(), Some("run.app.exit" | "error")) {
             panic!("the app ended before the {what}: {event}");
         }
+        let line = event["line"].as_str().unwrap_or_default();
+        assert!(
+            !(event["event"] == "run.app.log" && line.contains(" panicked at ")),
+            "the app panicked before the {what}: {line}"
+        );
+        assert!(
+            !(event["event"] == "run.app.log" && line.contains("wgpu uncaptured error")),
+            "the GPU refused a call of the app before the {what}: {line}"
+        );
         // A failed build leaves `flui run` watching for an edit no scenario makes.
         assert!(
             !(event["event"] == "run.build.done" && event["ok"] == false),
@@ -223,7 +210,7 @@ fn assert_running(run: &mpsc::Receiver<Value>, what: &str) {
 }
 
 /// Every node of `tree`, depth first.
-fn nodes(tree: &Value) -> Vec<&Value> {
+pub(crate) fn nodes(tree: &Value) -> Vec<&Value> {
     fn walk<'a>(node: &'a Value, into: &mut Vec<&'a Value>) {
         into.push(node);
         for child in node["children"].as_array().into_iter().flatten() {
@@ -352,7 +339,7 @@ pub(crate) fn connect(
 }
 
 /// The handle of the button named `name` that accepts `invoke`.
-fn button(tree: &Value, name: &str) -> Option<String> {
+pub(crate) fn button(tree: &Value, name: &str) -> Option<String> {
     nodes(tree)
         .into_iter()
         .find(|node| {
@@ -374,30 +361,11 @@ fn an_agent_presses_the_counter_on_a_live_device() {
         );
         return;
     };
-    let platform = platform_of(&device);
-    let known_gap = KNOWN_GAPS
-        .iter()
-        .find(|(on, _)| *on == platform)
-        .map(|&(_, gap)| gap);
     let workdir = TempDir::new().expect("scaffold workdir");
     let project = counter_project(workdir.path(), "flui_live_agent");
 
     // Dropped last, after `mcp`: on every exit, a failed assertion included.
     let (received, _run, started) = launch(&project, &device, Edits::Ignored, &[]);
-
-    if let Some(gap) = known_gap {
-        match started {
-            Err(message) if message.contains(&format!("docs/gaps.md#{gap}")) => {
-                eprintln!("expected failure: docs/gaps.md#{gap} is open on {platform}");
-                return;
-            }
-            Err(message) => panic!("the scenario failed as {message}, expected docs/gaps.md#{gap}"),
-            Ok(_) => panic!(
-                "docs/gaps.md#{gap} is closed on {platform}: remove it from KNOWN_GAPS and \
-                 update the entry"
-            ),
-        }
-    }
     started.unwrap_or_else(|message| panic!("{message}"));
 
     let mut mcp = connect(&project, None, &received);

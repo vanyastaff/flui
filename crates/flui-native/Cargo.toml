@@ -382,9 +382,6 @@ web-sys = { version = "0.3", features = [
     "FileList",
     "Blob",
     # Rendering
-    "CanvasRenderingContext2d",
-    # An image cursor's pixels, drawn into a canvas to encode them
-    "ImageData",
     "DomRect",
     "DomRectList",
     # Display
@@ -815,6 +812,8 @@ sha2 = { workspace = true }
 # backend there without a feature this crate does not ship.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 proptest = { workspace = true }
+# Reads back the PNG the web host writes for a cursor image (`window::cursor_png`).
+png = { workspace = true }
 
 # libFuzzer's runtime, for the fuzz targets below. Named under `cfg(fuzzing)`,
 # which only `.cargo/fuzz.toml` sets, so no other build compiles it.
@@ -1037,6 +1036,9 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
     "objc2-core-foundation",
     "objc2-metal",
 ] }
+# The AppKit activation case finds its other application by process id
+# (`NSRunningApplication.runningApplicationWithProcessIdentifier:`).
+objc2-app-kit = { workspace = true, features = ["libc"] }
 
 # Tier H, the hosts: it programs the OS cycles directly, so the tier forbids
 # only the render spine above it (`reach-forbid`). The `flui-semantics` edge

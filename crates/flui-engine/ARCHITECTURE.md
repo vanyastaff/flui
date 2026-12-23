@@ -102,6 +102,13 @@ the same row do not import each other.
 each `<filter>/generated.rs` is the `include!` shim plus `const` layout assertions that fail the
 build when the generated struct drifts from the hand-written one.
 
+One text of each shader serves every backend, so each is written for the narrowest one, GLES 3.0
+and WebGL2: no query of a texture's level count (the instance or the uniform carries it) and uniform
+blocks of whole 16-byte rows (`every_shader_text_is_accepted_by_gles_3_0_and_webgl2`). A pass over
+several targets gives them all one blend state and write mask for the same reason, which
+`PipelineDevice::create_render_pipeline` asserts in a debug build on every backend. The
+second-source texts are apart: only a device with dual-source blending builds them.
+
 ## The frame path
 
 ```text
@@ -213,12 +220,14 @@ worker records 3D scenes (ADR-0432).
 | `DeviceDomain::shader_modules` | `ShaderModules`, a `CrossThreadMutex` over the modules by source text | Shared by the warm-up worker, the painters' pipeline sets and the presentation blit, so each of the engine's shaders is compiled once a device (`PipelineDevice::shader_module`, ADR-0456 §5). The lock is held for a lookup or an insert, never while a source compiles. A frame out of memory empties it, and a rebuilt device starts with a new one; an application's program compiles outside it |
 | `RasterExecutor` shared state | a mutex per `SlotInbox`; in `SharedState` a mutex for the device record and one for the held failure, a `Doorbell` (two mutexes and a condvar), atomics, and the bounded `crossbeam_channel` lifecycle queue (`LIFECYCLE_CAPACITY`) | The mutexes are held only to swap values and nothing that can run user code runs under them; the executor only `try_recv`s the queue |
 
-- **Three production `unsafe` sites under `deny(unsafe_code)`, each with its own `expect`.**
+- **Four production `unsafe` sites under `deny(unsafe_code)`, each with its own `expect`.**
   `pipelines::store::create_cache` builds the driver's pipeline cache only from the store's
   envelope, which names the adapter's `pipeline_cache_key` and carries an `FxHasher` digest, so a
   torn or foreign value never reaches wgpu (`GpuContext::load_pipeline_cache` passes the contract
-  on as an `unsafe fn`); `surface::present::dxgi_frame_statistics` (Windows) reads DXGI
-  statistics through `Surface::as_hal` and destroys nothing; `resources::external_textures::import`
+  on as an `unsafe fn`); `surface::swap_chain::dxgi_frame_statistics` (Windows) reads DXGI
+  statistics through `Surface::as_hal`, and `surface::swap_chain::dxgi_room` duplicates the swap
+  chain's waitable object there for the host (ADR-0495); neither destroys anything;
+  `resources::external_textures::import`
   imports a producer's memory through wgpu's hal (ADR-0444). There is no manual `Send` or `Sync`
   impl. `deny`, not `forbid`, because `wgsl_bindgen`'s wrappers declare an unused
   `unsafe fn from_raw`.
@@ -560,13 +569,18 @@ chunk replays it instead of recording again.
 - **The splice** gives the recording the entry's clip chain, scissor and SDF clip, drops glyphs
   wholly outside the entry scissor by the recording rule (`batches::outside_scissor`), rebases
   arena offsets, runs the merge rules at its seams, skips the glyph pass when the scissor holds
-  the recording's `GridExtent`, and charges the frame's `RecordingBudget`. One recording serves a
-  chunk scrolled under a fixed clip (`scroll_one_row_under_fixed_clip`) and one drawn under two
-  clips (`a_chunk_under_two_clips_draws_each_from_one_recording`).
+  the recording's `GridExtent`, gives each run the box of what it draws, moved and cut with it, so
+  sealing measures only the runs with a draw recorded in the frame and those of a recording moved
+  2^20 pixels from the origin (ADR-0488), and charges the frame's `RecordingBudget`. One recording
+  serves a chunk scrolled under a fixed clip
+  (`scroll_one_row_under_fixed_clip`) and one drawn under two clips
+  (`a_chunk_under_two_clips_draws_each_from_one_recording`).
 - **Invalidation.** A recording holds the generation of each glyph and image it placed
   (ADR-0461 §3). A hit checks each and marks it used (`GlyphAtlas::retain`,
-  `TextureCache::retain`); one evicted, or placed again since by an atlas reset, a repack or the
-  atlas's own LRU, is a miss, and the recording is made again
+  `TextureCache::retain`), but for the glyphs while neither glyph page can evict: the pages'
+  generation then answers for all of them
+  (`a_recording_visits_its_glyphs_only_when_a_page_can_evict`). One evicted, or placed again since
+  by an atlas reset, a repack or the atlas's own LRU, is a miss, and the recording is made again
   (`a_recording_over_an_image_placed_again_records_again_and_draws_it`). The epoch advances only
   for a font-source switch, whose new atlas packs from its first texel, and for a raster panic
   (ADR-0304 §10); either drops every entry. The target format is not an input: no recording
@@ -749,16 +763,21 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   its coverage read a mask where the form is not theirs to read
   (`a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip`,
   `a_chain_is_cut_by_what_its_draws_carry`). A slot gives a pixel the area its shape covers of it
-  (`clipShapeArea`), what a mask counts by samples: whole after one comparison for a pixel level
-  with no corner, and by its four quarters on the edge
+  (`clipShapeCoverage`), what a mask counts by samples: one comparison for a pixel level with no
+  corner, the nearest side's exact part of one on a side, and in a corner the part the nearest
+  tangent leaves less the sliver up to the curve
   (`a_slot_gives_a_pixel_the_area_a_side_leaves_of_it`,
   `a_slot_is_near_the_area_of_its_shape_at_a_corner`,
-  `a_rounded_clip_thinner_than_a_pixel_leaves_its_area`). A slot holds its shape about the shape's
-  centre (`ClipSlotLayout`), so coordinates far from the origin cost it no precision
-  (`a_rounded_clip_far_from_the_origin_cuts_where_it_stands`). A shape over 2²¹ pixels across, one
-  skewed by more than 1.1, or one squeezed until a corner bends within a fifth of a pixel takes a
-  mask where a mask holds it, since there the mask is the nearer (`is_as_near_as_a_mask`,
-  `a_rounded_clip_of_any_size_cuts_where_its_corners_are`).
+  `a_rounded_clip_thinner_than_a_pixel_leaves_its_area`). It holds each side by its own coordinate
+  in pixels, summed in `f64` (`ClipSlot`), so neither the size of a shape nor its distance from the
+  origin costs a side its precision (`a_rounded_clip_far_from_the_origin_cuts_where_it_stands`,
+  `a_rounded_clip_of_any_size_cuts_where_its_corners_are`); a corner is held to the `f32` of its
+  radius, 3 levels of 255 at 10^5 pixels. A corner far longer than wide, a square corner whose sides
+  lean and opposite corners past each other both ways take a mask where a mask holds them
+  (`FittedSlot::is_near`), and a clip squeezed under a pixel leaves nothing beside its box
+  (`a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it`). A run of rectangles, circles or
+  glyphs that no rounded clip cuts takes the pipeline whose shader holds none, in the ordered pass
+  too (`an_unclipped_run_beside_a_clipped_one_takes_the_pipeline_without_a_clip`).
 - **A clip that contains its draws needs no mask.** Under a chain only a mask holds, none is
   resolved where every pixel the draws write lies in the clip's interior (`MaskInterior`,
   `a_clip_that_contains_its_draws_resolves_no_mask`). That verdict is kept with the clip's masks
@@ -766,15 +785,13 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   (`a_contained_clip_is_lowered_once_across_segment_barriers`,
   `integral_hard_rect_clip_needs_no_mask_texture`,
   `shared_clip_snapshot_survives_segment_barriers_with_one_mask_budget`).
-- **A draw carries its rounded clip only where its slot is the shape.** The per-draw slot of the
-  clip table holds each corner's radii, and a draw with no mask bound is clipped by its slot
-  alone. One function lays a shape out as a slot (`clip_geometry::rrect_slot`,
-  `rsuperellipse_slot`): a rounded rectangle with area takes the circular slot where every corner
-  is circular and no wider than half the shorter side and the elliptical slot otherwise, a
-  superellipse takes the circular slot under that bound, and neither answers for any other
-  superellipse or for a box without area. The state stack installs what it answers and `ClipForm`
-  asks it. A draw under any other rounded clip reads the chain's mask, or nothing where
-  the clip contains it (`a_rounded_clip_installs_the_slot_that_is_its_shape`,
+- **One value is the rounded clip a draw carries.** `ClipSlot` is the entry of a segment's clip table
+  and the uniform of a path batch, in the layout the shader's `ClipShape` has. It is made from the
+  shape and its mapping in one place (`ClipSlot::rrect`, `ClipSlot::rsuperellipse`): every rounded
+  rectangle and superellipse with area has one, whatever its corners. The state stack installs it
+  and `ClipForm` asks whether it is near the shape. A draw under any other rounded clip reads the
+  chain's mask, or nothing where the clip contains it
+  (`a_rounded_clip_installs_the_slot_of_its_shape`,
   `a_draw_a_rounded_clip_contains_keeps_every_pixel`,
   `a_rounded_clip_without_area_leaves_nothing_of_its_draw`).
 - **A scaled attachment resamples geometry** in its own sample domain instead of resizing a
@@ -867,7 +884,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `(BlendKey, Samples)`. A mode with a fixed-function state of its own is `BlendKey::Fixed`. On
   a device with `DUAL_SOURCE_BLENDING` the seven `FOLDED_MODES` share `BlendKey::Folded`, whose
   fragment stage reads the draw's mode: a gradient's from bits 8 to 12 of its instance flags
-  (`folded_mode_flags`), a shape's from the second word of its batch's clip uniform (ADR-0456
+  (`folded_mode_flags`), a shape's from the high bits of its batch's clip uniform (ADR-0456
   §2). A `GradientRun` carries the mode beside the scissor, and the fragment emits premultiplied
   colour.
 - **Stops are bounded.** Stops live in an `Rgba32Float` texture (GLES 3.0 and WebGL2 have no
@@ -1157,10 +1174,11 @@ and a glyph run is a primitive family of the segment.
   shadow to the slots' unchanged positions: it rasterizes no glyph and drops none
   (`a_grow_to_4096_copies_every_slot_and_rasterizes_no_glyph`).
 - **A full glyph page grows before it evicts** (ADR-0480). A new glyph takes the page's free
-  space, else a grown page, else at the device limit the room of the least recently used slots
-  an earlier frame drew, else it is dropped for the frame. Below the limit nothing is evicted, so
-  windows sharing the atlas keep their glyphs and kept recordings across each other's frames
-  (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`,
+  space, else a grown page, else, at the device limit, the room of the least recently used slots
+  an earlier frame drew, else it is dropped for the frame
+  (`the_frame_that_brings_a_page_to_its_limit_keeps_what_it_drew`). Below the limit nothing is
+  evicted, so windows sharing the atlas keep their glyphs and kept recordings across each other's
+  frames (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`,
   `the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_page_limit`). The
   frame counter advances in each frame's memory pass, once per frame of any slot, and only
   protects the frame being recorded; the pages' age to the memory ledger is the ledger's draw tick

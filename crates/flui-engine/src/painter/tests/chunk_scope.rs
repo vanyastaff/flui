@@ -610,16 +610,17 @@ fn a_rewound_chunk_releases_its_glyph_slot_pins() {
         let ok_scope = painter.begin_list();
         painter.glyph_atlas.log_slots();
         painter.draw_paragraph(&sibling_para, Point::new(0.0, 0.0), Color::WHITE);
-        let sibling_keys = painter
+        let sibling = painter
             .glyph_atlas
             .take_slot_log()
             .expect("sibling glyphs logged");
+        let sibling_keys = painter.glyph_atlas.keys_of(&sibling);
         assert!(
             !sibling_keys.is_empty(),
             "precondition: sibling glyph placed"
         );
         assert_eq!(ok_scope.finish(painter, None), None);
-        for (key, _) in &sibling_keys {
+        for key in &sibling_keys {
             assert!(
                 painter.glyph_atlas.is_pinned_this_frame(*key),
                 "completed sibling's glyph stays pinned"
@@ -630,14 +631,15 @@ fn a_rewound_chunk_releases_its_glyph_slot_pins() {
         painter.glyph_atlas.log_slots();
         painter.draw_paragraph(&sibling_para, Point::new(0.0, 0.0), Color::WHITE);
         painter.draw_paragraph(&faulted_para, Point::new(24.0, 0.0), Color::WHITE);
-        let bad_keys = painter
+        let bad = painter
             .glyph_atlas
             .take_slot_log()
             .expect("faulted list's glyphs logged");
-        let faulted_only: Vec<_> = bad_keys
-            .iter()
-            .map(|(key, _)| *key)
-            .filter(|key| !sibling_keys.iter().any(|(sibling, _)| sibling == key))
+        let faulted_only: Vec<_> = painter
+            .glyph_atlas
+            .keys_of(&bad)
+            .into_iter()
+            .filter(|key| !sibling_keys.contains(key))
             .collect();
         assert!(
             !faulted_only.is_empty(),
@@ -657,7 +659,7 @@ fn a_rewound_chunk_releases_its_glyph_slot_pins() {
             bad_scope.finish(painter, None).map(|fault| fault.kind),
             Some(LayerFault::Geometry)
         );
-        for (key, _) in &sibling_keys {
+        for key in &sibling_keys {
             assert!(
                 painter.glyph_atlas.is_pinned_this_frame(*key),
                 "sibling's pin survives a later list's rewind"

@@ -91,6 +91,8 @@ use status_bar::FluiViewController;
 pub(crate) use status_bar::IOSSystemChrome;
 
 mod pointer_lock;
+#[cfg(target_abi = "sim")]
+pub(crate) mod simulator_metal;
 
 /// Where a content view stands between its scene attachments, which decides
 /// whether it may report metrics and for which window.

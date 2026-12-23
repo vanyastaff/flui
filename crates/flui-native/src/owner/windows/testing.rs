@@ -12,8 +12,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 
 use flui_foundation::DataTransferId;
 use flui_platform::transfer::data::{
-    DragTransport, DropFeedback, NullDragTransport, RepresentationIndex, TransferLimits,
-    TransferRequest,
+    DragTransport, DropConclusion, DropFeedback, NullDragTransport, RepresentationIndex,
+    TransferLimits, TransferRequest,
 };
 use flui_platform::transfer::drag::{DragError, OsDragRequest, OsDragStart, PlatformDragSource};
 use flui_platform::{DisplayId, DisplaySnapshot, SystemPreferences};
@@ -70,6 +70,7 @@ impl<C: ClassHooks> WindowsHost for QuietHost<C> {
             chrome: Rc::new(NoChrome),
             accessibility: Rc::new(NoBridges),
             modal_loops: Rc::default(),
+            held_paints: Rc::default(),
         }
     }
 
@@ -262,7 +263,7 @@ impl DragTransport for NoDrag {
 
     fn update_drop_feedback(&self, _id: DataTransferId, _feedback: DropFeedback) {}
 
-    fn conclude_drop(&self, _id: DataTransferId) {}
+    fn conclude_drop(&self, _id: DataTransferId, _conclusion: DropConclusion) {}
 }
 
 impl PlatformDragSource for NoDrag {

@@ -156,45 +156,6 @@ fn mapping_binding(
     })
 }
 
-fn image_isolation_binding(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    clip_table: &crate::record::clip_table::ClipTable,
-    region: TexelRect,
-    viewport: (u32, u32),
-    resources: &mut GpuResources,
-) -> wgpu::BindGroup {
-    let data = crop_mapping(region, viewport);
-    let none_entry = crate::record::clip_table::GpuClipEntry::NONE;
-    let clip_bytes = if clip_table.is_unclipped_only() {
-        bytemuck::bytes_of(&none_entry)
-    } else {
-        clip_table.as_bytes()
-    };
-    let clip_slice = resources.uniform_pool_mut().alloc_padded(
-        clip_bytes,
-        crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
-    );
-    let mapping_slice = resources
-        .uniform_pool_mut()
-        .alloc_padded(bytemuck::cast_slice(&data), 32);
-    resources.count_bind_group_creation();
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Image isolation clip and crop mapping"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: clip_slice.as_binding_resource(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: mapping_slice.as_binding_resource(),
-            },
-        ],
-    })
-}
-
 fn isolation_pass<'a>(
     encoder: &'a mut crate::device::encoder::FrameEncoder,
     resources: &mut GpuResources,
@@ -376,10 +337,9 @@ impl GpuReplay {
                 let (mapping_layout, pipeline) = ctx
                     .pipelines
                     .image_isolation(ctx.device, filter_binding.is_some());
-                let mapping = image_isolation_binding(
+                let mapping = mapping_binding(
                     ctx.device,
                     mapping_layout,
-                    &segment.clip_table,
                     crop.region,
                     ctx.viewport_size,
                     ctx.resources,
@@ -655,10 +615,9 @@ impl GpuReplay {
                 )?;
                 ctx.pipelines
                     .ensure_gradient_isolation(ctx.device, kind, StrokeDepth::Absent);
-                let mapping = image_isolation_binding(
+                let mapping = mapping_binding(
                     ctx.device,
                     ctx.pipelines.gradients.isolation_bind_group_layout(),
-                    &segment.clip_table,
                     region,
                     ctx.viewport_size,
                     ctx.resources,

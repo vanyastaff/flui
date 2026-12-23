@@ -6,7 +6,7 @@
 // decisions each platform's frame callback makes each wake are unit
 // testable without a live event loop. See the frame-pacing ADR for the
 // full design: a PRESENTED frame is paced at display cadence by the
-// backend's own pacing signal (the blocking Fifo present on X11 and Win32,
+// backend's own pacing signal (the room in the swap chain on X11 and Win32,
 // the compositor's frame callback on Wayland,
 // the display-pass cadence on native AppKit); these functions cover what
 // happens on
@@ -319,8 +319,9 @@ impl BackgroundPace {
 }
 
 /// How much of the display period the fallback wake waits after the last
-/// present. Slightly under a full period on purpose: on a stack whose
-/// present DOES block at vsync the block absorbs the difference and keeps
+/// present. Slightly under a full period on purpose: where the frame waits
+/// for room in its swap chain, in the host or in the present, that wait
+/// absorbs the difference and keeps
 /// the pump phase-locked to the display; a full period would slide later
 /// each frame and beat against vsync (a periodic dropped frame), and on a
 /// non-blocking stack the ~5 % surplus is simply absorbed by the

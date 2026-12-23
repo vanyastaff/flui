@@ -38,6 +38,8 @@ mod cli_drive;
 mod cli_errors;
 #[path = "cli_live_agent.rs"]
 mod cli_live_agent;
+#[path = "cli_live_device.rs"]
+mod cli_live_device;
 #[path = "cli_live_package.rs"]
 mod cli_live_package;
 #[path = "cli_live_talkback.rs"]
@@ -54,6 +56,8 @@ mod cli_run;
 mod cli_skills;
 #[path = "cli_test.rs"]
 mod cli_test;
+#[path = "cli_test_processes.rs"]
+mod cli_test_processes;
 mod platform_floor;
 
 #[path = "../src/test_cases.rs"]

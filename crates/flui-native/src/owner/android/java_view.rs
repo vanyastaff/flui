@@ -105,8 +105,14 @@ pub(crate) trait ViewTransfer:
     /// of this activity, or has ended (`None`).
     fn set_own(&self, allowed: Option<flui_platform::transfer::data::TransferActions>);
 
-    /// The action FLUI's target took when FLUI's own drag dropped on it, once.
-    fn take_local_drop(&self) -> Option<flui_platform::transfer::data::TransferActions>;
+    /// The action FLUI's target took when FLUI's own drag dropped on it and what
+    /// became of the drop, once.
+    fn take_own_drop(
+        &self,
+    ) -> Option<(
+        flui_platform::transfer::data::TransferActions,
+        flui_platform::transfer::data::DropConclusion,
+    )>;
 
     /// The system drag source of a window over `view`, at `api`: the drags
     /// that window starts are the view's (`View.startDragAndDrop`).
@@ -168,6 +174,8 @@ pub(crate) enum ViewEvent {
     /// A drag over the view.
     Drag(DragDropEvent),
     /// The drag this view started ended; `result` is whether a target took it.
+    /// One that dropped on this activity's own target ends once the target
+    /// concludes the drop.
     DragEnded {
         /// `DragEvent.getResult()`.
         result: bool,

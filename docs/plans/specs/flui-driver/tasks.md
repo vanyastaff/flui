@@ -147,7 +147,7 @@ graph LR
      takes or releases state, with `flui drive call` for such a row, and with the one driver's
      seat a holding command occupies? (first read 1; second read 12, 13)
   5. **Events and recordings over MCP.** Rows arrive with no reader and queue without a bound
-     (`crates/flui-cli/src/agent/client.rs`). Which medium delivers them: a file the server
+     in the client `flui mcp` had then. Which medium delivers them: a file the server
      writes, the revision's `subscriptions/listen`, polled journals? What marks a listened
      resource after a redial or an `events.gap`? Should the app refuse a filter for an event it
      sends unasked or never emits? Are resources and prompts wanted at all before a client

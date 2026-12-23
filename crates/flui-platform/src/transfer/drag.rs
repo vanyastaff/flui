@@ -265,7 +265,9 @@ pub enum OsDragStart {
 pub enum OsDragEnd {
     /// A target took the drop with this action.
     Dropped(TransferActions),
-    /// No target took it, or the user cancelled.
+    /// No target took it, the user cancelled, or the target that took it did not get the data
+    /// ([`DropConclusion::Failed`](super::data::DropConclusion::Failed)): the source keeps what it
+    /// offered.
     Cancelled,
 }
 

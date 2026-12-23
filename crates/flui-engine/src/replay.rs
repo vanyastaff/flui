@@ -199,9 +199,9 @@ pub(super) struct GpuReplay {
     pub(super) output_headroom: f32,
     pub(super) filter_attachment_depth: usize,
     pub(super) viewport_bind_group: wgpu::BindGroup,
-    /// Static bind group with all-unclipped `ClipTable` (`clip_table[0] = GpuClipEntry::NONE`).
+    /// Static bind group with all-unclipped `ClipTable` (`clip_table[0] = ClipSlot::NONE`).
     pub(super) identity_clip_table_bind_group: wgpu::BindGroup,
-    /// The clip binding of a path batch with no clip (`ResolvedClip::NONE`), made by the first
+    /// The clip binding of a path batch with no clip (`ClipSlot::NONE`), made by the first
     /// flush that draws one.
     pub(super) unclipped_path_bind_group: Option<wgpu::BindGroup>,
     /// Transient frame-wide ramp texture of gradient stops.
@@ -314,7 +314,7 @@ impl GpuReplay {
             &crate::pipelines::samplers::LINEAR,
         );
 
-        let identity_clip_entries = [crate::record::clip_table::GpuClipEntry::NONE;
+        let identity_clip_entries = [crate::record::clip_slot::ClipSlot::NONE;
             crate::record::clip_table::MAX_SEGMENT_CLIPS];
         let identity_clip_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Identity Segment Clip Table Buffer"),
@@ -847,12 +847,12 @@ impl GpuReplay {
                     let use_nearest = img_shader.filter_quality == Some(FilterQuality::None);
                     // A `KTX2` image keeps its own levels at every quality, so the
                     // quality, not the level count, decides whether they are read.
-                    let use_mip_lod = matches!(
-                        img_shader.filter_quality,
-                        Some(FilterQuality::Medium | FilterQuality::High)
-                    ) && mip_count > 1;
+                    let mip_levels = match img_shader.filter_quality {
+                        Some(FilterQuality::Medium | FilterQuality::High) => mip_count,
+                        _ => 0,
+                    };
                     let flag_bits = crate::pipelines::fragment_program::ImageShaderFlags {
-                        mip_lod: use_mip_lod,
+                        mip_levels,
                         standalone: is_standalone,
                         mesh: is_mesh,
                         bicubic: img_shader.filter_quality == Some(FilterQuality::High),
@@ -947,7 +947,6 @@ impl GpuReplay {
                     pass.set_pipeline(render_pipe);
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                     pass.set_bind_group(1, &bg1, &[]);
-                    pass.set_bind_group(2, &self.identity_clip_table_bind_group, &[0]);
                     if let Some((ref vb, ref ib, index_count)) = mesh_buffers {
                         pass.set_vertex_buffer(0, vb.slice(..));
                         pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -1079,7 +1078,6 @@ impl GpuReplay {
                     pass.set_pipeline(render_pipe);
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                     pass.set_bind_group(1, &bg1, &[]);
-                    pass.set_bind_group(2, &self.identity_clip_table_bind_group, &[0]);
                     if let Some((ref vb, ref ib, index_count)) = mesh_buffers {
                         pass.set_vertex_buffer(0, vb.slice(..));
                         pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);

@@ -414,7 +414,7 @@ impl<J> Reads<J> {
     }
 
     /// Whether a request for `offer` is still to be answered.
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     #[must_use]
     pub(super) fn owes(&self, offer: DataTransferId) -> bool {
         self.waiting.iter().any(|wanted| wanted.offer == offer)
@@ -580,11 +580,6 @@ pub(super) trait ReadSource: Clone + Send + 'static {
     /// come back early where the platform can. On the cancel worker, which may
     /// block here.
     fn cancel(&self, ticket: NonZeroU64);
-
-    /// Requests may have been answered, for a host that waits for them
-    /// ([`Reads::owes`]). On the thread that answered them, the owner's
-    /// included.
-    fn settled(&self) {}
 }
 
 /// What the reads of a [`ReadSource`] read.
@@ -593,10 +588,7 @@ type JobOf<S> = <<S as ReadSource>::Held as HoldsReads>::Job;
 /// Do what a change of the reads of `source` left ([`settle`]), on the real
 /// clock and real threads.
 pub(super) fn run<S: ReadSource>(source: &S, after: After<JobOf<S>>) {
-    let mut failure = FirstPanic::new();
-    failure.contain(|| settle(source.held(), after, Instant::now, |job| spawn(source, job)));
-    failure.contain(|| source.settled());
-    failure.resume();
+    settle(source.held(), after, Instant::now, |job| spawn(source, job));
 }
 
 /// Start the thread `job` names.

@@ -26,6 +26,14 @@
 //!   over every complete line it read, and those the stream has ready up to [`INCOMING_BYTES`] bytes
 //!   more, before why it ended, which names what was not handed over; a send that finds the
 //!   thread ended keeps the lines it reads off the channel to learn why.
+//! - **An event has one reader.** With a sink ([`EventSink`]) each event goes to it on the thread, in the
+//!   order the app sent it, before anything behind it is read: an answer that reaches the caller
+//!   finds every event sent before it with the sink. A sink that blocks stops the reading, so
+//!   the app's bound applies to it as to a caller. A sink that panics loses the event it held,
+//!   which is counted with the events dropped. A line that cannot be read may have been an event, so
+//!   it ends a conversation with a sink there, and no event reaches the sink past a hole. Without a
+//!   sink the caller takes the events: the call that meets such a line fails, and one met between
+//!   two calls is counted with the events dropped.
 //! - A call takes the first line that answers its id: a late answer to an earlier call that timed
 //!   out is passed over.
 
@@ -33,26 +41,40 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use flui_foundation::panic::catch;
 use flui_protocol::endpoint::{PollPace, PolledStream};
+use flui_protocol::envelope::ServerLine;
 use flui_protocol::events::Event;
 use flui_protocol::framing::{Frame, FrameReader, FramingError, MAX_PAYLOAD};
 use flui_protocol::session::{ClientRole, HelloReply};
 use interprocess::local_socket::Stream;
 use interprocess::local_socket::traits::Stream as _;
+use serde_json::Value;
 
-use super::{Call, Events, Heard, MAX_REPLY, PendingReply, Reply, Transport};
+use super::{Call, EventSink, Events, Heard, MAX_REPLY, PendingReply, Reply, Transport};
 use crate::error::{Error, Result};
 
-/// How long the hello's answer may take.
+/// The longest one hello waits for its answer, before the endpoint is opened and greeted again.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The shortest, however little is left of the caller's wait: an app that is starting is slow to
+/// answer, and a wait shorter than its answer would never meet it.
+const HELLO_LEAST: Duration = Duration::from_secs(2);
 
 /// How long a connection to a forwarded port may take to open.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long to wait before opening an endpoint nothing listens at once more.
+const REOPEN: Duration = Duration::from_millis(50);
+
+/// How long to wait before greeting an endpoint that closed the conversation once more: it may be
+/// full, and each attempt costs it a client.
+const REGREET: Duration = Duration::from_millis(200);
 
 /// How long the connection's thread waits for a line to send while the app sends nothing: how
 /// soon it sees input on a pipe that cannot wake it, and the driver leaving.
@@ -95,10 +117,35 @@ impl std::fmt::Display for Endpoint {
 /// ended.
 type Incoming = std::result::Result<Frame, String>;
 
+/// What the connection's thread is handed.
+enum ToSend {
+    /// A line for the app.
+    Line(Vec<u8>),
+    /// Who takes the events from here on.
+    Sink(EventSink),
+}
+
+/// Why an attempt to connect met no app.
+enum NotMet {
+    /// Nothing listens, or what listens has not answered: an app that is starting.
+    Unheard(Error),
+    /// What listens closed the conversation at the hello: `adb` for an app that has not bound its
+    /// socket, an app being replaced, an endpoint with no room for a client.
+    Closed(Error),
+    /// The app answered, and does not serve this client.
+    Refused(Error),
+}
+
+impl From<Error> for NotMet {
+    fn from(error: Error) -> Self {
+        Self::Refused(error)
+    }
+}
+
 /// A conversation over a socket.
 pub(crate) struct SocketConnection {
-    /// Lines for the connection's thread; dropping it is the driver leaving.
-    outgoing: Option<mpsc::Sender<Vec<u8>>>,
+    /// For the connection's thread; dropping it is the driver leaving.
+    outgoing: Option<mpsc::Sender<ToSend>>,
     incoming: mpsc::Receiver<Incoming>,
     /// What the thread reads of this side.
     caller: Arc<CallerState>,
@@ -114,9 +161,9 @@ pub(crate) struct SocketConnection {
 }
 
 impl SocketConnection {
-    /// Connect to `endpoint` and present `token` in `role`, retrying a refused connection until
-    /// `wait` has passed or `alive` says the app it waits for is gone: a launched app may still be
-    /// starting.
+    /// Connect to `endpoint` and present `token` in `role`, trying again while nothing answers
+    /// there until `wait` has passed or `alive` says the app it waits for is gone: a launched app may
+    /// still be starting.
     pub(crate) fn connect(
         endpoint: &Endpoint,
         token: &str,
@@ -126,21 +173,41 @@ impl SocketConnection {
     ) -> Result<(Self, HelloReply)> {
         // A wait past what an `Instant` names waits for as long as the app lives.
         let deadline = Instant::now().checked_add(wait);
-        let stream = loop {
-            match Io::open(endpoint) {
-                Ok(stream) => break stream,
-                Err(error)
-                    if deadline.is_some_and(|deadline| Instant::now() >= deadline) || !alive() =>
-                {
-                    return Err(Error::Io(io::Error::new(
-                        error.kind(),
-                        format!("could not connect to the app's agent at {endpoint}: {error}"),
-                    )));
-                }
-                Err(_) => thread::sleep(Duration::from_millis(50)),
+        loop {
+            let begun = Instant::now();
+            let answered_by = deadline
+                .map_or(begun + HELLO_TIMEOUT, |deadline| {
+                    deadline.min(begun + HELLO_TIMEOUT)
+                })
+                .max(begun + HELLO_LEAST);
+            let (error, pause) = match Self::meet(endpoint, token, role, answered_by) {
+                Ok(met) => return Ok(met),
+                Err(NotMet::Refused(error)) => return Err(error),
+                Err(NotMet::Unheard(error)) => (error, REOPEN),
+                Err(NotMet::Closed(error)) => (error, REGREET),
+            };
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) || !alive() {
+                return Err(error);
             }
-        };
-        let (outgoing, to_send) = mpsc::channel::<Vec<u8>>();
+            thread::sleep(pause);
+        }
+    }
+
+    /// One attempt to connect to `endpoint` and be greeted there by `answered_by`.
+    fn meet(
+        endpoint: &Endpoint,
+        token: &str,
+        role: ClientRole,
+        answered_by: Instant,
+    ) -> std::result::Result<(Self, HelloReply), NotMet> {
+        let stream = Io::open(endpoint).map_err(|error| {
+            let error = Error::Io(io::Error::new(
+                error.kind(),
+                format!("could not connect to the app's agent at {endpoint}: {error}"),
+            ));
+            NotMet::Unheard(error)
+        })?;
+        let (outgoing, to_send) = mpsc::channel::<ToSend>();
         let (frames, incoming) = mpsc::sync_channel::<Incoming>(INCOMING_ROOM);
         let state = Arc::new(CallerState::default());
         let caller = HandOver {
@@ -149,7 +216,8 @@ impl SocketConnection {
         };
         let io = thread::Builder::new()
             .name("flui-driver-connection".into())
-            .spawn(move || converse(&stream, &to_send, &caller))?;
+            .spawn(move || converse(&stream, to_send, &caller))
+            .map_err(Error::from)?;
         let mut connection = Self {
             outgoing: Some(outgoing),
             incoming,
@@ -161,57 +229,74 @@ impl SocketConnection {
             held: VecDeque::new(),
             opened: Instant::now(),
         };
-        let hello = connection.greet(token, role)?;
+        let hello = connection.greet(token, role, answered_by)?;
         Ok((connection, hello))
     }
 
-    /// Present `token`: what the agent introduces itself with.
-    fn greet(&mut self, token: &str, role: ClientRole) -> Result<HelloReply> {
-        self.send(super::hello_line(token, role)?)?;
-        let deadline = Instant::now() + HELLO_TIMEOUT;
-        loop {
-            let Some(line) = self.receive(Some(deadline)).map_err(|why| Error::Protocol {
+    /// Present `token`: what the agent introduces itself with by `deadline`.
+    fn greet(
+        &mut self,
+        token: &str,
+        role: ClientRole,
+        deadline: Instant,
+    ) -> std::result::Result<HelloReply, NotMet> {
+        let closed = |why: &dyn std::fmt::Display| {
+            let error = Error::Protocol {
                 message: format!(
                     "the app closed the connection at the hello ({why}): the token is wrong, it \
                      serves as many clients as it can, or the endpoint is not a FLUI agent"
                 ),
-            })?
-            else {
-                return Err(Error::Protocol {
+            };
+            NotMet::Closed(error)
+        };
+        self.send(super::hello_line(token, role)?, deadline)
+            .map_err(|why| closed(&why))?;
+        loop {
+            let Some(line) = self.receive(Some(deadline)).map_err(|why| closed(&why))? else {
+                return Err(NotMet::Unheard(Error::Protocol {
                     message: "the app did not answer the hello".into(),
-                });
+                }));
             };
             match PendingReply::default().hear(line)? {
                 Heard::Hello(hello) => return Ok(*hello),
-                Heard::Answer(Err(refused)) => return Err(refused),
+                Heard::Answer(Err(refused)) => return Err(NotMet::Refused(refused)),
                 Heard::Event(event) => self.events.push(event),
                 Heard::Answer(Ok(_)) | Heard::Other => {}
             }
         }
     }
 
-    fn send(&mut self, line: Vec<u8>) -> Result<()> {
+    /// Hand every event to `sink` from here on. The app sends none before a call asks it to, so a
+    /// sink that is set before the first call has them all.
+    pub(crate) fn hand_events_to(&mut self, sink: EventSink) {
+        // A thread that has ended drops the sink, as one that ends later does.
+        if let Some(outgoing) = &self.outgoing {
+            let _ = outgoing.send(ToSend::Sink(sink));
+        }
+    }
+
+    /// Hands `line` to the thread; `Err` with why the connection broke when none of it was sent.
+    /// Learning why waits until `deadline` for the lines that came before the break.
+    fn send(&mut self, line: Vec<u8>, deadline: Instant) -> std::result::Result<(), String> {
         if let Some(why) = &self.broken {
-            return Err(Error::process_gone(why.clone(), None));
+            return Err(why.clone());
         }
         let sent = self
             .outgoing
             .as_ref()
-            .is_some_and(|outgoing| outgoing.send(line).is_ok());
+            .is_some_and(|outgoing| outgoing.send(ToSend::Line(line)).is_ok());
         if sent {
             return Ok(());
         }
-        // The thread ended: why is on its channel, after the lines it handed over before. Those
-        // lines are kept for the caller, and the first failure is the one reported.
-        let why = loop {
-            match self.take(None) {
+        // The conversation ended: why is on the thread's channel, after the lines it hands over
+        // before. Those lines are kept for the caller, and the first failure is the one reported.
+        loop {
+            match self.take(Some(deadline)) {
                 Ok(Some(line)) => self.held.push_back(line),
-                Err(why) => break why,
-                // The thread ended, so its channel is closed: `take` answers the end.
-                Ok(None) => break "the connection to the app closed".to_owned(),
+                Err(why) => return Err(why),
+                Ok(None) => return Err("the connection to the app closed".to_owned()),
             }
-        };
-        Err(Error::process_gone(why, None))
+        }
     }
 
     /// The next line, waiting until `deadline` for it (not at all with `None`): `Ok(None)` when
@@ -261,11 +346,14 @@ impl SocketConnection {
     }
 
     /// Keeps the events among the lines already read, so nothing the app sent before is left out,
-    /// and learns of a break they end with.
+    /// and learns of a break they end with. A line that cannot be read may have been an event, and is
+    /// counted as one dropped.
     fn keep_events(&mut self) {
         while let Ok(Some(line)) = self.receive(None) {
-            if let Ok(Heard::Event(event)) = PendingReply::default().hear(line) {
-                self.events.push(event);
+            match PendingReply::default().hear(line) {
+                Ok(Heard::Event(event)) => self.events.push(event),
+                Ok(_) => {}
+                Err(_) => self.events.count_dropped(1),
             }
         }
     }
@@ -275,10 +363,11 @@ impl Transport for SocketConnection {
     fn call(&mut self, call: Call) -> Result<Reply> {
         let id = self.next_id;
         self.next_id += 1;
-        self.send(super::request_line(id, &call)?)?;
-        let mut awaited = PendingReply::answer_to(id);
         // The agent holds a request at most a day (a wait's longest timeout) past its reply bound.
         let deadline = Instant::now() + call.budget.min(super::MAX_BUDGET);
+        self.send(super::request_line(id, &call)?, deadline)
+            .map_err(|why| Error::process_gone(why, None))?;
+        let mut awaited = PendingReply::answer_to(id);
         loop {
             let line = match self.receive(Some(deadline)) {
                 Ok(Some(line)) => line,
@@ -298,13 +387,15 @@ impl Transport for SocketConnection {
         }
     }
 
-    fn is_open(&mut self) -> bool {
+    fn ended(&mut self) -> Option<String> {
         self.keep_events();
-        self.broken.is_none()
+        self.broken.clone()
     }
 
     fn take_events(&mut self) -> (Vec<Event>, u64) {
         self.keep_events();
+        self.events
+            .count_dropped(self.caller.lost.swap(0, Ordering::AcqRel));
         self.events.take()
     }
 
@@ -399,6 +490,8 @@ enum Stop {
     Broken(String),
     /// The app sent what cannot be framed: the reader names it from then on.
     Unframed,
+    /// The app sent a line that is not one of the protocol's to a session whose events go to a sink.
+    Unread(String),
 }
 
 /// What the thread took in from the app at one look.
@@ -448,6 +541,13 @@ fn write_whole(
                 ) => {}
             Err(error) => return Err(broken(error.to_string())),
         }
+        // Asked after a write that found no room, never after `take_in`: a sink that held an event for
+        // long gave the app that long to make some.
+        if progress.elapsed() >= stall_limit {
+            return Err(Stop::Broken(
+                "the app stopped reading what the driver sends".to_owned(),
+            ));
+        }
         match take_in()? {
             TakenIn::Payload => {
                 progress = Instant::now();
@@ -455,11 +555,6 @@ fn write_whole(
             }
             TakenIn::Other => pace.moved(),
             TakenIn::Nothing => {}
-        }
-        if progress.elapsed() >= stall_limit {
-            return Err(Stop::Broken(
-                "the app stopped reading what the driver sends".to_owned(),
-            ));
         }
         if !pace.again() {
             thread::sleep(Duration::from_millis(1));
@@ -476,6 +571,8 @@ struct CallerState {
     /// Whether the driver has left. The channel of lines says so too, but not to a thread that is
     /// writing one.
     left: AtomicBool,
+    /// How many events the sink lost by panicking over them.
+    lost: AtomicU64,
 }
 
 /// The thread's side of the hand-over: frames wait for the caller up to [`INCOMING_ROOM`] of them
@@ -534,20 +631,29 @@ fn frame_len(frame: &Frame) -> usize {
 
 /// The connection's thread: send what the driver hands over, hand over what the app sends, until
 /// the driver leaves or the conversation ends. See the [module docs](self).
-fn converse(stream: &Io, to_send: &mpsc::Receiver<Vec<u8>>, caller: &HandOver) {
+fn converse(stream: &Io, to_send: mpsc::Receiver<ToSend>, caller: &HandOver) {
     let mut conversation = Conversation {
         stream,
         caller,
+        sink: None,
         reader: FrameReader::new(MAX_REPLY, MAX_PAYLOAD),
         chunk: vec![0_u8; 64 << 10],
         waiting: None,
         pace: PollPace::default(),
     };
-    match conversation.run(to_send) {
+    let stop = conversation.run(&to_send);
+    // Closed before anybody can hear of the end: a request made from then on is refused as not
+    // sent, never taken for one that may have run.
+    // It may hold a sink nobody took, whose captures are the caller's code.
+    let _ = catch(|| drop(to_send));
+    match stop {
         Stop::DriverLeft => {}
         Stop::Broken(why) => conversation.finish(Some(why)),
         // The reader's refusal ends the conversation, and `finish` names it.
         Stop::Unframed => conversation.finish(None),
+        Stop::Unread(why) => {
+            conversation.caller.send(Err(why));
+        }
     }
     stream.shutdown();
 }
@@ -556,6 +662,8 @@ fn converse(stream: &Io, to_send: &mpsc::Receiver<Vec<u8>>, caller: &HandOver) {
 struct Conversation<'a> {
     stream: &'a Io,
     caller: &'a HandOver,
+    /// Who takes the events, when it is not the caller.
+    sink: Option<EventSink>,
     reader: FrameReader,
     /// Where a read goes first.
     chunk: Vec<u8>,
@@ -566,13 +674,13 @@ struct Conversation<'a> {
 
 impl Conversation<'_> {
     /// Sends and takes in, until something stops it.
-    fn run(&mut self, to_send: &mpsc::Receiver<Vec<u8>>) -> Stop {
+    fn run(&mut self, to_send: &mpsc::Receiver<ToSend>) -> Stop {
         loop {
-            // Send what the driver handed over; its channel closing is the driver leaving.
+            // Take what the driver handed over; its channel closing is the driver leaving.
             loop {
                 match to_send.try_recv() {
-                    Ok(line) => {
-                        if let Err(stop) = self.send(&line) {
+                    Ok(handed) => {
+                        if let Err(stop) = self.obey(handed) {
                             return stop;
                         }
                     }
@@ -592,13 +700,23 @@ impl Conversation<'_> {
                 continue;
             }
             match to_send.recv_timeout(IDLE) {
-                Ok(line) => {
-                    if let Err(stop) = self.send(&line) {
+                Ok(handed) => {
+                    if let Err(stop) = self.obey(handed) {
                         return stop;
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Stop::DriverLeft,
+            }
+        }
+    }
+
+    fn obey(&mut self, handed: ToSend) -> std::result::Result<(), Stop> {
+        match handed {
+            ToSend::Line(line) => self.send(&line),
+            ToSend::Sink(sink) => {
+                self.sink = Some(sink);
+                Ok(())
             }
         }
     }
@@ -651,13 +769,42 @@ impl Conversation<'_> {
         })
     }
 
+    /// `frame`, unless it is an event for the sink, which has it now; or why no line after it can be
+    /// trusted to the sink: one that is not the protocol's may have been an event.
+    fn past_sink(&mut self, frame: Frame) -> std::result::Result<Option<Frame>, String> {
+        let (Some(sink), Frame::Line(line)) = (&mut self.sink, &frame) else {
+            return Ok(Some(frame));
+        };
+        let event = match serde_json::from_slice::<ServerLine<Value>>(line) {
+            Ok(ServerLine::Event(event)) => event,
+            Ok(_) => return Ok(Some(frame)),
+            Err(error) => {
+                return Err(format!(
+                    "the app sent a line that is not one of the protocol's: {error}"
+                ));
+            }
+        };
+        // A driver that left waits for the event the sink holds, not for those behind it.
+        if self.caller.state.left.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        if catch(|| sink(event)).is_err() {
+            self.caller.state.lost.fetch_add(1, Ordering::AcqRel);
+        }
+        Ok(None)
+    }
+
     /// Hand over the whole frames, while the caller has room.
     fn hand_over(&mut self) -> std::result::Result<(), Stop> {
         loop {
             let frame = match self.waiting.take() {
                 Some(frame) => frame,
                 None => match self.reader.next_frame() {
-                    Ok(Some(frame)) => frame,
+                    Ok(Some(frame)) => match self.past_sink(frame) {
+                        Ok(Some(frame)) => frame,
+                        Ok(None) => continue,
+                        Err(why) => return Err(Stop::Unread(why)),
+                    },
                     Ok(None) => return Ok(()),
                     Err(_) => return Err(Stop::Unframed),
                 },
@@ -688,7 +835,13 @@ impl Conversation<'_> {
             let frame = match self.waiting.take() {
                 Some(frame) => frame,
                 None => match self.reader.next_frame() {
-                    Ok(Some(frame)) => frame,
+                    Ok(Some(frame)) => match self.past_sink(frame) {
+                        Ok(Some(frame)) => frame,
+                        Ok(None) => continue,
+                        Err(why) => {
+                            break Some(format!("{why}, and nothing after it is handed over"));
+                        }
+                    },
                     Ok(None) => {
                         // Once the bound is spent, one byte more tells whether the app sent
                         // anything past it.
@@ -740,8 +893,13 @@ impl Conversation<'_> {
     }
 }
 
-/// The endpoint's name for `address`, as the app binds it.
-pub(crate) fn local_name(address: &str) -> io::Result<interprocess::local_socket::Name<'_>> {
+/// The name of the local endpoint at `address`, for the side that binds it and the side that
+/// connects to it.
+///
+/// # Errors
+///
+/// `address` is no name of a local endpoint on this system.
+pub fn local_name(address: &str) -> io::Result<interprocess::local_socket::Name<'_>> {
     #[cfg(windows)]
     {
         use interprocess::local_socket::{GenericNamespaced, ToNsName as _};
@@ -841,6 +999,19 @@ mod tests {
                 .is_err_and(|stop| says(stop, "stopped reading")),
             "{outcome:?}"
         );
+    }
+
+    /// What the app sends may keep the thread for longer than the stall limit, in a sink that holds
+    /// an event: the line is tried again after it, not given up on.
+    #[test]
+    fn a_long_look_at_what_came_is_followed_by_another_write() {
+        let line = b"{\"id\":1}\n";
+        let pipe = ScriptedPipe::new([], [PipeAnswer::WouldBlock, PipeAnswer::Bytes(line.len())]);
+        let outcome = write_whole(&pipe, line, STALL, || {
+            std::thread::sleep(STALL * 2);
+            Ok(TakenIn::Other)
+        });
+        assert_eq!(outcome, Ok(()));
     }
 
     /// A stream that takes a byte at a time, with no room between, is written to for longer
@@ -955,12 +1126,13 @@ mod tests {
         use flui_protocol::framing::{BlobId, Frame};
 
         use super::super::{
-            CallerState, Endpoint, HandOver, INCOMING_ROOM, Incoming, Io, WRITE_TIMEOUT, converse,
+            CallerState, Endpoint, HandOver, INCOMING_ROOM, Incoming, Io, ToSend, WRITE_TIMEOUT,
+            converse,
         };
 
         /// What the thread is given and gives.
         struct Driver {
-            lines: mpsc::Sender<Vec<u8>>,
+            lines: mpsc::Sender<ToSend>,
             frames: mpsc::Receiver<Incoming>,
             state: Arc<CallerState>,
             thread: JoinHandle<()>,
@@ -981,7 +1153,7 @@ mod tests {
                 frames,
                 state: Arc::clone(&state),
             };
-            let thread = std::thread::spawn(move || converse(&stream, &to_send, &caller));
+            let thread = std::thread::spawn(move || converse(&stream, to_send, &caller));
             let driver = Driver {
                 lines,
                 frames: incoming,
@@ -1029,7 +1201,10 @@ mod tests {
             let (driver, mut app) = connected();
             let mut request = vec![b'x'; 4 << 20];
             request.push(b'\n');
-            driver.lines.send(request).expect("the thread serves");
+            driver
+                .lines
+                .send(ToSend::Line(request))
+                .expect("the thread serves");
             // The write has begun, and the rest of it has no room.
             app.read_exact(&mut [0]).expect("the request begins");
             let events = app.try_clone().expect("clone");

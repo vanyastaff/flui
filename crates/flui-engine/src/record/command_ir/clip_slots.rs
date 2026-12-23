@@ -1,7 +1,7 @@
 //! Whether the draws of a run carry the rounded clip of their chain.
 
 use super::{DrawRun, DrawSegment};
-use crate::record::state_stack::ResolvedClip;
+use crate::record::clip_slot::ClipSlot;
 
 impl DrawSegment {
     /// Whether every draw of `run` names a slot of the clip table, or holds
@@ -10,7 +10,7 @@ impl DrawSegment {
     ///
     /// [`ClipForm::Slot`]: crate::record::clip_chain::ClipForm::Slot
     pub(crate) fn draws_carry_a_slot(&self, run: &DrawRun) -> bool {
-        let holds = |clip: &ResolvedClip| *clip != ResolvedClip::NONE;
+        let holds = |clip: &ClipSlot| !clip.is_none();
         match run {
             DrawRun::Rect(range) => self.rect_batch.instances[range.clone()]
                 .iter()

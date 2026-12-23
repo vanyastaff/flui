@@ -10,7 +10,7 @@ use std::time::Duration;
 use flui_foundation::panic::payload_text;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_platform::TargetPlatform;
-use flui_protocol::input::Direction;
+use flui_protocol::input::{Direction, TypeMode};
 use flui_protocol::locator::StateFilter;
 use flui_protocol::tree::Node;
 use flui_protocol::wait::UnsettledReason;
@@ -222,7 +222,7 @@ fn a_scroll_brings_the_element_it_names_into_view() {
 }
 
 #[test]
-fn typed_text_is_committed_into_the_field_it_names() {
+fn typed_text_takes_the_place_of_what_its_field_holds_or_goes_in_at_the_caret() {
     let field = EditableText::new(
         TextEditingController::new(),
         flui_interaction::focus::FocusNode::with_debug_label("title"),
@@ -233,6 +233,13 @@ fn typed_text_is_committed_into_the_field_it_names() {
     t.type_text(&title, "Notes");
     t.expect(&title, matcher::value("Notes"));
     t.expect(&title, matcher::focused());
+    // Typed again it takes the place of what the field holds; inserted, it goes in at the caret.
+    t.type_text(&title, "Notes");
+    t.expect(&title, matcher::value("Notes"));
+    t.type_text_with(&title, " on Rust", TypeMode::Insert);
+    t.expect(&title, matcher::value("Notes on Rust"));
+    t.type_text(&title, "");
+    t.expect(&title, matcher::value(""));
     t.finish();
 }
 

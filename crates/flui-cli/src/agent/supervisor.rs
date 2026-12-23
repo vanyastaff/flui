@@ -407,7 +407,7 @@ impl Client {
             return;
         };
         if let Err(stale) = request.check_run(admission.epoch) {
-            self.send(&ServerLine::<Empty>::answer(request.id, Err(stale)));
+            self.send(&ServerLine::<Empty>::answer(request.id, Err(*stale)));
             return;
         }
         if request.method == AppProcess::NAME {
@@ -565,6 +565,7 @@ mod tests {
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::time::Duration;
 
+    use flui_driver::{Error, local_name};
     use flui_protocol::endpoint::PolledStream;
     use flui_protocol::overlay::Diagnostics;
     use flui_protocol::reload::{ReloadReport, ReloadTier, Reloaded};
@@ -575,7 +576,7 @@ mod tests {
 
     use super::RunEndpoint;
     use crate::agent::app_process::{AppProcesses, exited_with};
-    use crate::agent::client::{Connection, Failure, name};
+
     use crate::agent::listener::polled;
     use crate::agent::{Credentials, Endpoint};
     use crate::testing::ready_within;
@@ -609,17 +610,36 @@ mod tests {
         }
     }
 
-    fn code(outcome: &Result<Value, Failure>) -> Option<&str> {
-        match outcome {
-            Err(Failure::Wire(error)) => error["code"].as_str(),
-            _ => None,
-        }
-    }
+    /// A client that sends whatever line it is given: a driver keeps back a call the endpoint's
+    /// hello does not name.
+    struct Client(Stream);
 
-    fn message(outcome: &Result<Value, Failure>) -> &str {
-        match outcome {
-            Err(Failure::Wire(error)) => error["message"].as_str().unwrap_or_default(),
-            _ => "",
+    impl Client {
+        fn greeting(endpoint: &RunEndpoint, role: &str) -> Self {
+            let stream = Stream::connect(local_name(endpoint.address()).unwrap()).expect("connect");
+            let client = Self(stream);
+            let protocol = flui_protocol::version::PROTOCOL_VERSION;
+            let hello = client.ask(&json!({
+                "hello": { "token": TOKEN, "protocol": protocol, "role": role }
+            }));
+            assert!(hello["hello"].is_object(), "{hello}");
+            client
+        }
+
+        /// The error `method` is answered with.
+        fn refused(&self, method: &str, params: &Value) -> Value {
+            let mut answer = self.ask(&json!({ "id": 1, "method": method, "params": params }));
+            answer["error"].take()
+        }
+
+        /// The line that answers `line`.
+        fn ask(&self, line: &Value) -> Value {
+            writeln!(&self.0, "{line}").expect("the line is sent");
+            let mut answer = String::new();
+            BufReader::new(&self.0)
+                .read_line(&mut answer)
+                .expect("an answer");
+            serde_json::from_str(&answer).expect("a line of JSON")
         }
     }
 
@@ -629,9 +649,10 @@ mod tests {
     fn a_reload_reaches_the_loop_and_its_client_reads_the_report() {
         let (endpoint, credentials) = serving();
         let client = std::thread::spawn(move || {
-            let mut connection = Connection::connect(&credentials, ClientRole::Driver, WAIT)
+            let mut run = credentials
+                .connect(ClientRole::Driver, WAIT)
                 .expect("the hello is answered");
-            connection.request("app.reload", json!({ "at_least": "restart" }), WAIT)
+            run.call_value("app.reload", json!({ "at_least": "restart" }))
         });
         let request = taken(&endpoint);
         assert_eq!(request.at_least(), Some(ReloadTier::Restart));
@@ -647,17 +668,19 @@ mod tests {
     fn a_reload_the_run_drops_is_answered_shutting_down() {
         let (endpoint, asked) = serving();
         let client = std::thread::spawn(move || {
-            let mut connection =
-                Connection::connect(&asked, ClientRole::Driver, WAIT).expect("hello");
-            connection.request("app.reload", json!({}), WAIT)
+            let mut run = asked.connect(ClientRole::Driver, WAIT).expect("hello");
+            run.call_value("app.reload", json!({}))
         });
         drop(taken(&endpoint));
         let outcome = client.join().expect("the client");
-        assert_eq!(code(&outcome), Some("shutting_down"), "{outcome:?}");
+        assert!(
+            matches!(outcome, Err(Error::ShuttingDown { .. })),
+            "{outcome:?}"
+        );
 
         // The run ends with a request the loop never took: the endpoint's last turns read it
         // and answer it `shutting_down`. The client has sent it before the run ends.
-        let stream = Stream::connect(name(endpoint.address()).unwrap()).expect("connect");
+        let stream = Stream::connect(local_name(endpoint.address()).unwrap()).expect("connect");
         let mut writer = &stream;
         let protocol = flui_protocol::version::PROTOCOL_VERSION;
         writeln!(
@@ -681,30 +704,30 @@ mod tests {
     #[test]
     fn the_endpoint_refuses_what_it_may_not_run_before_the_loop_sees_it() {
         let (endpoint, credentials) = serving();
-        let mut observer =
-            Connection::connect(&credentials, ClientRole::Observer, WAIT).expect("hello");
-        let outcome = observer.request("app.reload", json!({}), WAIT);
-        assert_eq!(code(&outcome), Some("not_driver"), "{outcome:?}");
+        let observer = Client::greeting(&endpoint, "observer");
+        let error = observer.refused("app.reload", &json!({}));
+        assert_eq!(error["code"], "not_driver", "{error}");
 
-        let mut driver =
-            Connection::connect(&credentials, ClientRole::Driver, WAIT).expect("hello");
-        let outcome = driver.request("window.list", json!({}), WAIT);
-        assert_eq!(code(&outcome), Some("not_supported"), "{outcome:?}");
-        assert!(
-            message(&outcome).contains("serves `app.reload` alone"),
-            "{outcome:?}"
-        );
-        let outcome = observer.request("window.list", json!({}), WAIT);
-        assert!(
-            message(&outcome).contains("serves nothing this connection may call"),
-            "{outcome:?}"
-        );
-        let outcome = driver.request("app.reload", json!({ "at_least": "hot" }), WAIT);
-        assert_eq!(code(&outcome), Some("invalid_argument"), "{outcome:?}");
+        let driver = Client::greeting(&endpoint, "driver");
+        for (client, says) in [
+            (&driver, "serves `app.reload` alone"),
+            (&observer, "serves nothing this connection may call"),
+        ] {
+            let error = client.refused("window.list", &json!({}));
+            assert_eq!(error["code"], "not_supported", "{error}");
+            let message = error["message"].as_str().unwrap_or_default();
+            assert!(message.contains(says), "{error}");
+        }
+        let error = driver.refused("app.reload", &json!({ "at_least": "hot" }));
+        assert_eq!(error["code"], "invalid_argument", "{error}");
 
         let mut stranger = credentials;
         stranger.token = "a5".repeat(32);
-        assert!(Connection::connect(&stranger, ClientRole::Driver, Duration::ZERO).is_err());
+        assert!(
+            stranger
+                .connect(ClientRole::Driver, Duration::ZERO)
+                .is_err()
+        );
         assert!(
             endpoint.next_request().is_none(),
             "nothing reached the loop"
@@ -731,7 +754,7 @@ mod tests {
         // The refusal is read under the run's own greeting wait: under the short one below a
         // test thread descheduled between its connect and its hello is closed as silent.
         let endpoint = RunEndpoint::start(TOKEN.to_owned(), None).expect("the endpoint starts");
-        let newer = Stream::connect(name(endpoint.address()).unwrap()).expect("connect");
+        let newer = Stream::connect(local_name(endpoint.address()).unwrap()).expect("connect");
         let mut writer = &newer;
         writeln!(
             writer,
@@ -744,8 +767,9 @@ mod tests {
 
         let endpoint = RunEndpoint::serve(TOKEN.to_owned(), None, Duration::from_millis(200))
             .expect("the endpoint starts");
-        let silent = polled(Stream::connect(name(endpoint.address()).unwrap()).expect("connect"))
-            .expect("non-blocking");
+        let silent =
+            polled(Stream::connect(local_name(endpoint.address()).unwrap()).expect("connect"))
+                .expect("non-blocking");
         assert!(
             closed_within(&silent, Duration::from_secs(5)),
             "a client that sends no hello is closed"
@@ -753,7 +777,7 @@ mod tests {
 
         let endpoint = RunEndpoint::start(TOKEN.to_owned(), None).expect("the endpoint starts");
         let connect = || {
-            polled(Stream::connect(name(endpoint.address()).unwrap()).expect("connect"))
+            polled(Stream::connect(local_name(endpoint.address()).unwrap()).expect("connect"))
                 .expect("non-blocking")
         };
         let held = (0..super::MAX_CLIENTS)
@@ -775,7 +799,7 @@ mod tests {
     #[test]
     fn a_second_reload_on_one_connection_is_busy_until_the_first_is_answered() {
         let (endpoint, _) = serving();
-        let stream = Stream::connect(name(endpoint.address()).unwrap()).expect("connect");
+        let stream = Stream::connect(local_name(endpoint.address()).unwrap()).expect("connect");
         let mut writer = &stream;
         let mut lines = BufReader::new(&stream).lines();
         let protocol = flui_protocol::version::PROTOCOL_VERSION;
@@ -816,7 +840,7 @@ mod tests {
         let protocol = flui_protocol::version::PROTOCOL_VERSION;
         let deadline = std::time::Instant::now() + WAIT;
         loop {
-            let stream = Stream::connect(name(endpoint.address()).unwrap()).expect("connect");
+            let stream = Stream::connect(local_name(endpoint.address()).unwrap()).expect("connect");
             let mut writer = &stream;
             writeln!(
                 writer,
@@ -1041,7 +1065,7 @@ mod tests {
 
         let (_dir, address) = crate::agent::private_endpoint("behind").expect("an endpoint");
         let listener = bind(&address).expect("bind");
-        let peer = Stream::connect(name(&address).expect("a name")).expect("connect");
+        let peer = Stream::connect(local_name(&address).expect("a name")).expect("connect");
         let served = until_ready(WAIT, "accepted client", || listener.accept()).expect("accept");
         let (answer, answered) = mpsc::channel::<ReloadReport>();
         let mut client = Client {

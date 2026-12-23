@@ -122,7 +122,6 @@ impl GpuReplay {
                     tint,
                     src_uv_min: [uv[0], uv[1]],
                     src_uv_max: [uv[2], uv[3]],
-                    clip: None,
                     foreground_is_coverage,
                 };
                 ctx.pipelines.ensure_filters(ctx.device);

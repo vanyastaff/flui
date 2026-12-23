@@ -4,8 +4,9 @@
 
 use std::rc::Rc;
 use std::sync::atomic::AtomicU32;
+use std::time::Duration;
 
-use flui_foundation::RenderId;
+use flui_foundation::{ManualClock, RenderId};
 use flui_protocol::method;
 use flui_protocol::{
     act::ActOutcome, act::EffectKind, input::InputPath, snapshot::ChangedField, snapshot::Snapshot,
@@ -17,6 +18,7 @@ use super::LeasedWindow;
 use flui_view::dev_agent::AgentAnswer;
 
 use super::agent_semantics::{act_params, counter, find, frame, read};
+use super::pump_transaction::manual_clock_ui_runtime;
 use super::*;
 
 static_assertions::assert_impl_all!(AgentAnswer<ActOutcome>: Send);
@@ -232,4 +234,34 @@ fn a_lease_end_answers_the_reading_its_action_owes_without_it() {
             .is_empty(),
         "no reading stays owed"
     );
+}
+
+/// A window hidden before the frame that takes an action's reading draws none: the action is
+/// answered without it a second after it ran, not at once, since the window drew as it ran, and
+/// not only at the end of the caller's own timeout.
+#[test]
+fn a_window_hidden_before_the_reading_answers_the_action_without_it_in_a_second() {
+    let clock = ManualClock::new();
+    let ui_runtime = manual_clock_ui_runtime(&clock);
+    let presses = counter(&ui_runtime, None);
+    let id = ui_runtime.presentation_id();
+    let window = ui_runtime
+        .leased_window(id)
+        .expect("the ui_runtime hosts its primary presentation");
+    frame(&ui_runtime, &mut ScriptedSink::always_presents());
+    let mut reply = tap_and_read(&ui_runtime, &window, Snapshot::Delta);
+    let _report = ui_runtime.drain_commands();
+    assert_eq!(presses.load(Ordering::Relaxed), 1, "the action ran");
+    ui_runtime.set_presentation_hidden(id, true);
+
+    clock.advance(Duration::from_millis(900));
+    let _ = ui_runtime.drain_owner_inbox();
+    assert!(reply.try_take().is_none(), "the window may be shown again");
+    clock.advance(Duration::from_millis(200));
+    let _ = ui_runtime.drain_owner_inbox();
+    let outcome = reply
+        .try_take()
+        .expect("a second is up")
+        .expect("the action ran");
+    assert!(outcome.readback_failed, "{outcome:?}");
 }

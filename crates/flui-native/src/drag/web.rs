@@ -10,7 +10,12 @@
 //! asynchronously. Every answer the browser waits on is given in its event:
 //! `dragenter` and `dragover` are cancelled only when the input callback
 //! prevents their default and, for `dragover`, the target's cached feedback
-//! accepts, with `dropEffect` naming the one accepted action.
+//! accepts, with `dropEffect` naming the one accepted action. The drop event
+//! returns with what became of the drop by then, which is all its source ever
+//! hears; Chromium does not pass even that on, and tells the source the answer
+//! of the last `dragover`. A drag that a canvas of the page started hears of a
+//! drop on another from the drop itself. Files are read after the drop event, so
+//! a drag that carries any is never a move.
 //!
 //! A window's [`WebDragSource`] starts an HTML drag. The browser starts one
 //! only from its own drag gesture on a draggable element, decided at its
@@ -42,8 +47,8 @@
 #[forbid(unsafe_code)]
 mod mapping {
     use flui_platform::transfer::data::{
-        DropFeedback, Mime, RepresentationDescriptor, TransferActions, TransferFormat,
-        TransferPayload,
+        DropConclusion, DropFeedback, Mime, RepresentationDescriptor, TransferActions,
+        TransferFormat, TransferPayload,
     };
     use flui_platform::transfer::drag::{OsDragProvider, OsDragTerms};
 
@@ -51,12 +56,16 @@ mod mapping {
         MAX_OFFERED_TYPES, MAX_TYPE_LEN, format_of, offered_types, payload_of_bytes,
     };
 
-    /// The actions an `effectAllowed` value permits. `uninitialized` (a drag
-    /// from outside the page) and unknown values permit every action, as the
-    /// browser does for them.
+    /// The actions an `effectAllowed` value permits a drag that carries files
+    /// or none. `uninitialized` (a drag from outside the page) and unknown
+    /// values permit every action, as the browser does for them.
+    ///
+    /// Files are never moved: a page reads one only after the drop event, and by
+    /// then the source was told how the drop ended. One told of a move would
+    /// delete a file that the target may yet fail to read.
     #[must_use]
-    pub(super) fn allowed_of(effect_allowed: &str) -> TransferActions {
-        match effect_allowed {
+    pub(super) fn allowed_of(effect_allowed: &str, carries_files: bool) -> TransferActions {
+        let mut allowed = match effect_allowed {
             "none" => TransferActions::empty(),
             "copy" => TransferActions::COPY,
             "move" => TransferActions::MOVE,
@@ -65,7 +74,11 @@ mod mapping {
             "copyLink" => TransferActions::COPY | TransferActions::LINK,
             "linkMove" => TransferActions::LINK | TransferActions::MOVE,
             _ => TransferActions::all(),
+        };
+        if carries_files {
+            allowed.remove(TransferActions::MOVE);
         }
+        allowed
     }
 
     /// The `effectAllowed` value that permits `actions`; `"none"` for none.
@@ -98,6 +111,24 @@ mod mapping {
             Some(action) if action == TransferActions::MOVE => "move",
             Some(action) if action == TransferActions::LINK => "link",
             _ => "none",
+        }
+    }
+
+    /// The `dropEffect` a drop event returns with, which the HTML standard makes
+    /// what the source hears at its `dragend`: the `effect` the drop had, unless
+    /// the target failed to get what it asked for. A source that hears of a move
+    /// deletes its original, so a move the target has not concluded by then is
+    /// told as no drop at all: the worst of that is a second copy. Chromium tells
+    /// the source the effect of the last `dragover` instead.
+    #[must_use]
+    pub(super) fn told_effect(
+        effect: &'static str,
+        conclusion: Option<DropConclusion>,
+    ) -> &'static str {
+        match conclusion {
+            Some(DropConclusion::Failed) => "none",
+            None if effect == "move" => "none",
+            Some(DropConclusion::Taken) | None => effect,
         }
     }
 
@@ -281,9 +312,9 @@ use flui_foundation::{DataTransferId, geometry::Point};
 use flui_platform::{
     DragDropEvent, PlatformInput, Unsupported, UnsupportedReason,
     transfer::data::{
-        DataTransferOffer, DragTransport, DropFeedback, Mime, RepresentationDescriptor,
-        RepresentationIndex, TransferActions, TransferError, TransferFormat, TransferLimits,
-        TransferPayload, TransferRequest,
+        DataTransferOffer, DragTransport, DropConclusion, DropFeedback, Mime,
+        RepresentationDescriptor, RepresentationIndex, TransferActions, TransferError,
+        TransferFormat, TransferLimits, TransferPayload, TransferRequest,
     },
     transfer::drag::{
         DragError, OsDragEnd, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
@@ -303,7 +334,7 @@ use crate::{
 #[cfg(target_arch = "wasm32")]
 use mapping::{
     DomSource, action_of, allowed_of, drop_effect, effect_allowed_of, offered, payload_of,
-    serve_stored,
+    serve_stored, told_effect,
 };
 
 /// The `DataTransfer` type of `Files`, which names the files of a drag, not
@@ -340,6 +371,12 @@ struct Offers {
 #[cfg(target_arch = "wasm32")]
 pub struct WebTransfer {
     offers: RefCell<Offers>,
+    /// The drop whose event is being dispatched and what its target concluded so
+    /// far: what the event returns with is what the source hears.
+    dropping: Cell<Option<(DataTransferId, Option<DropConclusion>)>>,
+    /// The action the last drop on one of the page's canvases came to, empty when its target did not
+    /// take it: how a drag that started on one of them ended, whatever the browser says of it.
+    landed: Cell<Option<TransferActions>>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -526,7 +563,10 @@ impl DragTransport for WebTransfer {
         }
     }
 
-    fn conclude_drop(&self, id: DataTransferId) {
+    fn conclude_drop(&self, id: DataTransferId, conclusion: DropConclusion) {
+        if self.dropping.get() == Some((id, None)) {
+            self.dropping.set(Some((id, Some(conclusion))));
+        }
         self.close_offer(id);
     }
 }
@@ -766,7 +806,8 @@ fn register(
                 let Some(data) = transfer_of(&event) else {
                     return;
                 };
-                let allowed = allowed_of(&data.effect_allowed());
+                let carries_files = data.types().includes(&FILES_TYPE.into(), 0);
+                let allowed = allowed_of(&data.effect_allowed(), carries_files);
                 let position = drag_position(&event);
                 let (input, id) = if let Some((id, _)) = hover.get() {
                     (
@@ -833,23 +874,39 @@ fn register(
                 let Some((id, allowed)) = hover.take() else {
                     return;
                 };
-                let action = action_of(drop_effect(transfer.feedback(id), allowed));
+                let effect = drop_effect(transfer.feedback(id), allowed);
+                let action = action_of(effect);
+                let data = transfer_of(&event);
                 if action.is_empty() {
                     let result = delivery
                         .dispatch_input(PlatformInput::DragDrop(DragDropEvent::Exited { id }));
                     transfer.close_offer(id);
+                    transfer.landed.set(Some(action));
+                    if let Some(data) = &data {
+                        data.set_drop_effect(effect);
+                    }
                     answer(&event, result);
                     return;
                 }
-                if let Some(data) = transfer_of(&event) {
-                    transfer.materialize(id, &data);
+                if let Some(data) = &data {
+                    transfer.materialize(id, data);
                 }
+                transfer.dropping.set(Some((id, None)));
                 let result =
                     delivery.dispatch_input(PlatformInput::DragDrop(DragDropEvent::Dropped {
                         id,
                         action,
                         position: Some(drag_position(&event)),
                     }));
+                let concluded = transfer
+                    .dropping
+                    .take()
+                    .and_then(|(_, concluded)| concluded);
+                let told = told_effect(effect, concluded);
+                transfer.landed.set(Some(action_of(told)));
+                if let Some(data) = &data {
+                    data.set_drop_effect(told);
+                }
                 answer(&event, result);
             }),
         )?;
@@ -885,11 +942,12 @@ fn register(
         )?;
     }
     {
-        let source = Rc::clone(&source);
+        let (transfer, source) = (Rc::clone(transfer), Rc::clone(&source));
         registration.listen(
             canvas.as_ref(),
             "dragstart",
             Rc::new(move |event: web_sys::Event| {
+                transfer.landed.set(None);
                 if !source.begin(transfer_of(&event).as_ref()) {
                     event.prevent_default();
                 }
@@ -897,20 +955,23 @@ fn register(
         )?;
     }
     {
-        let source = Rc::clone(&source);
+        let (transfer, source) = (Rc::clone(transfer), Rc::clone(&source));
         registration.listen(
             canvas.as_ref(),
             "dragend",
             Rc::new(move |event: web_sys::Event| {
                 let effect = transfer_of(&event).map(|data| data.drop_effect());
+                let landed = transfer.landed.take();
                 let allowed = match &*source.outgoing.borrow() {
                     Outgoing::Running { allowed, .. } => *allowed,
                     _ => return,
                 };
-                let action = effect
-                    .as_deref()
-                    .map_or(TransferActions::empty(), action_of)
-                    & allowed;
+                let told = || {
+                    effect
+                        .as_deref()
+                        .map_or(TransferActions::empty(), action_of)
+                };
+                let action = landed.unwrap_or_else(told) & allowed;
                 source.end(if action.is_empty() {
                     OsDragEnd::Cancelled
                 } else {

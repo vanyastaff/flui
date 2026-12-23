@@ -68,8 +68,8 @@ use flui_foundation::geometry::Bounds;
 use flui_platform::ImeEvent;
 use flui_platform::PlatformTextInput;
 use flui_platform::text::store::{
-    CommitGate, CompositionEnd, LockOutcome, OwnerCalls, SelectionUi, TextChange, TextStore,
-    TextStoreError, TextStoreHost, TextStoreObserver, commit_composition_in_place,
+    CommitGate, CompositionEnd, EditCommand, LockOutcome, OwnerCalls, SelectionUi, TextChange,
+    TextStore, TextStoreError, TextStoreHost, TextStoreObserver, commit_composition_in_place,
     project_ime_event,
 };
 
@@ -1406,6 +1406,52 @@ impl TextInputOwner {
             .active
             .as_ref()
             .is_some_and(|client| client.token == token)
+    }
+
+    /// Whether a field holds the presentation's text input, so that an event dispatched now
+    /// reaches one.
+    #[must_use]
+    pub fn has_client(&self) -> bool {
+        let state = self.state.borrow();
+        state.lifecycle == OwnerLifecycle::Open && state.active.is_some()
+    }
+
+    /// Ask the active client's field to perform `command`, as the platform's edit menu asks it
+    /// ([`TextStore::perform_edit_command`]): whether it did. `false` with no active client.
+    ///
+    /// The field's own code runs with nothing of this owner borrowed.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the first failure: one parked in this presentation's gate before the call, then one
+    /// a grant the command ran parked, then the command's own.
+    pub fn perform_edit_command(&self, command: EditCommand) -> bool {
+        self.gate
+            .owner_entry(|| self.perform_edit_command_entered(command))
+    }
+
+    fn perform_edit_command_entered(&self, command: EditCommand) -> bool {
+        let store = {
+            let state = self.state.borrow();
+            (state.lifecycle == OwnerLifecycle::Open)
+                .then(|| {
+                    state
+                        .active
+                        .as_ref()
+                        .map(|active| Rc::clone(&active.client.store))
+                })
+                .flatten()
+        };
+        let Some(store) = store else {
+            return false;
+        };
+        let mut calls = OwnerCalls::new();
+        calls.take_parked(&self.gate);
+        let performed = calls.run_parking(&self.gate, || store.perform_edit_command(command));
+        // The command may have detached the client and left this clone the store's last owner.
+        calls.retire_parking(&self.gate, store);
+        calls.resume();
+        performed == Some(true)
     }
 }
 

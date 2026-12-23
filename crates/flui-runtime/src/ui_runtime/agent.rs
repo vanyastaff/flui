@@ -35,7 +35,8 @@ use flui_protocol::{
     wait::WaitOutcome, wire::ActionName,
 };
 use flui_semantics::{
-    Placement, SemanticsActionError, TreeSnapshot, WireActionError, WireLocateError, WireReadError,
+    FocusReading, Placement, SemanticsActionError, TreeSnapshot, WireActionError, WireLocateError,
+    WireReadError,
 };
 use flui_view::__runtime::{AgentPort, LeaseId, Reply, WindowCall};
 use flui_view::dev_agent::{AgentWindow, WindowLease};
@@ -284,10 +285,22 @@ pub(crate) enum AgentError {
     /// Input a held act queued failed with this answer.
     #[error("{}", .0.message)]
     InputFailed(Box<ErrorObject>),
+    /// An act that types stopped for this reason after it had moved the focus, or sent part of the
+    /// tap that moves it: no text and no key went out, and the window may show what the focus did.
+    #[error("{0}")]
+    AfterFocus(Box<AgentError>),
     /// The input an act queued did not play within the act's timeout: no frame started it by the
-    /// deadline, or the window stopped drawing before it played out.
-    #[error("the window drew no frames to play the act's input within its timeout")]
+    /// deadline, or the window stopped drawing before it played out. An act that types answers it
+    /// too where the input queued ahead of its own, or an edit of the platform's, was not over.
+    #[error(
+        "no frame played the act's input within its timeout: the window drew none, or other input \
+         was ahead of it"
+    )]
     InputTimedOut,
+    /// Another act of the window was giving its own target the keyboard focus, which one act has at
+    /// a time, until this one's timeout ran out.
+    #[error("another act was giving its target the keyboard focus until this act's timeout")]
+    FocusTaken,
 }
 
 impl AgentError {
@@ -308,10 +321,10 @@ impl AgentError {
             | Self::NumbersSpent { .. }
             | Self::TreeBusy(_)
             | Self::SnapshotBusy => ErrorCode::Busy,
-            Self::InputPartial { failure, .. } => failure.code(),
+            Self::InputPartial { failure, .. } | Self::AfterFocus(failure) => failure.code(),
             Self::InputFailed(answer) => answer.code,
             Self::NotActionable { .. } => ErrorCode::NotActionable,
-            Self::InputTimedOut | Self::SnapshotTimedOut => ErrorCode::Timeout,
+            Self::InputTimedOut | Self::FocusTaken | Self::SnapshotTimedOut => ErrorCode::Timeout,
             Self::RuntimeGone => ErrorCode::ShuttingDown,
             Self::DriverSeatTaken | Self::NotDriver { .. } => ErrorCode::NotDriver,
             Self::PresentationGone
@@ -351,6 +364,7 @@ impl AgentError {
             | Self::InputQueueFull
             | Self::TooManyActs
             | Self::InputTimedOut
+            | Self::FocusTaken
             | Self::TooManyLeases
             | Self::RuntimeLeasesFull
             | Self::DriverSeatTaken
@@ -359,6 +373,7 @@ impl AgentError {
             | Self::SnapshotTimedOut => Retry::Soon,
             Self::NoMatch | Self::NotActionable { .. } => Retry::WhenAppears,
             Self::InputFailed(answer) => answer.retry,
+            Self::AfterFocus(failure) => failure.retry(),
             _ => Retry::Never,
         }
     }
@@ -404,6 +419,11 @@ impl AgentError {
                 ));
             }
             Self::InputFailed(answer) => return *answer,
+            Self::AfterFocus(failure) => {
+                return failure
+                    .into_error(window)
+                    .effect(Effect::new(EffectKind::Incidental));
+            }
             Self::NotActionable { failed, covered_by } => {
                 ErrorObject::not_actionable(message, failed, covered_by)
             }
@@ -854,6 +874,8 @@ pub(super) struct ReadingOwed {
     snapshot: Snapshot,
     /// The tree the action started on, for a delta.
     before: Option<TreeSnapshot>,
+    /// The field whose text the answer carries, whatever the reading ([`ActOutcome::value`]).
+    value_of: Option<ElementId>,
 }
 
 impl ReadingOwed {
@@ -868,7 +890,15 @@ impl ReadingOwed {
             outcome,
             snapshot,
             before,
+            value_of: None,
         }
+    }
+
+    /// The answer carries the text the field `element` holds once the frame has passed.
+    #[must_use]
+    pub(super) fn value_of(mut self, element: Option<ElementId>) -> Self {
+        self.value_of = element;
+        self
     }
 }
 
@@ -903,16 +933,18 @@ pub(crate) struct PendingActRead {
     lease: LeaseId,
     /// On the presentation's clock, when the act that owes it promised an answer by: a turn
     /// without a frame at or past it answers without the reading
-    /// ([`UiRuntime::expire_act_reads`]). `None` for `element.perform_action`, which no act holds.
+    /// ([`UiRuntime::expire_act_reads`]). `None` for `input.inject`, which promises none.
     answer_by: Option<Instant>,
 }
 
 impl PendingActRead {
     /// The window or the frame is gone before the reading could be taken, or no
     /// frame came by the act's promise: the action still ran, and the outcome
-    /// says the tree could not be read back when a reading was asked for.
+    /// says the tree could not be read back when a reading, or the text the act typed into, was
+    /// owed.
     pub(crate) fn abandon(mut self) {
-        self.owed.outcome.readback_failed = self.owed.snapshot != Snapshot::None;
+        self.owed.outcome.readback_failed =
+            self.owed.snapshot != Snapshot::None || self.owed.value_of.is_some();
         let element = self.owed.outcome.element.map(|element| element.element);
         send_reply(&self.reply, element, Ok(self.owed.outcome));
     }
@@ -923,6 +955,69 @@ pub(super) fn placement_of(state: &PresentationState, window: WindowId) -> Place
     state
         .pipeline()
         .with(|pipeline| Placement::new(pipeline.device_pixel_ratio(), window))
+}
+
+/// The text the field `element` publishes in `state`'s committed tree, `None` for one that
+/// publishes none, as a password field, or has left the tree.
+///
+/// # Errors
+///
+/// The tree cannot be read.
+fn field_value(
+    state: &PresentationState,
+    placement: Placement,
+    element: ElementId,
+) -> Result<Option<String>, AgentError> {
+    let query = ReadQuery::new().root(element).max_nodes(1);
+    let read = state.pipeline().with(|pipeline| {
+        pipeline
+            .semantics_owner()
+            .ok_or(AgentError::NoTreeYet)?
+            .read_wire(&query, placement)
+            .map_err(|error| AgentError::from_read(error, true))
+    });
+    match read {
+        Ok(tree) => Ok(tree.roots.into_iter().next().and_then(|field| field.value)),
+        Err(AgentError::NodeNotFound { .. }) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether `state`'s committed tree shows the focus its window has now. The input goes to the
+/// window's focus and the target is looked for in the tree, so an act that typed on a tree a later
+/// move has passed would type into another field.
+///
+/// It does when the last frame began after the last move, and also when nothing is left to draw:
+/// a move inside a frame that the rest of the frame drew, or one nothing shows, owes no other.
+pub(super) fn focus_is_drawn(state: &PresentationState) -> bool {
+    state.focus_drawn.get() == state.focus_manager().transitions()
+        || !(state.is_redraw_pending() || state.has_pending_work_snapshot())
+}
+
+/// Where the keyboard focus stands against `element` in `state`'s committed tree.
+pub(super) fn focus_against(
+    state: &PresentationState,
+    element: ElementId,
+) -> Result<FocusReading, AgentError> {
+    state.pipeline().with(|pipeline| {
+        pipeline
+            .semantics_owner()
+            .ok_or(AgentError::NoTreeYet)?
+            .focus_against(element)
+            .map_err(|error| AgentError::from_read(error, true))
+    })
+}
+
+/// The node that holds the keyboard focus in `state`'s committed tree, `None` with it on nothing the
+/// tree shows.
+pub(super) fn focused_element(state: &PresentationState) -> Result<Option<ElementId>, AgentError> {
+    state.pipeline().with(|pipeline| {
+        pipeline
+            .semantics_owner()
+            .ok_or(AgentError::NoTreeYet)?
+            .focused_element()
+            .map_err(|error| AgentError::from_read(error, true))
+    })
 }
 
 /// The owner half of `window.snapshot`: the committed tree as wire nodes.
@@ -1088,11 +1183,19 @@ pub(super) fn actionability(
         !state.has_pending_work_snapshot(),
         reading.facts.rect,
     );
+    let mut reading = match previous {
+        Some(_) => read(previous)?,
+        None => reading,
+    };
+    // An element the tree lost has no place against the focus.
+    let stands = focus_is_drawn(state)
+        .then(|| focus_against(state, params.element.element).ok())
+        .flatten();
+    reading.facts.focus = stands.map(|stands| stands.place);
+    reading.facts.editable =
+        stands.is_some_and(|stands| stands.on_line().is_some()) && state.text_input().has_client();
     Ok(ActionabilityRead {
-        reading: match previous {
-            Some(_) => read(previous)?,
-            None => reading,
-        },
+        reading,
         compared: previous.is_some(),
     })
 }
@@ -1144,11 +1247,9 @@ pub(super) fn act(
     let mut outcome = ActOutcome::new(InputPath::Semantic, Effect::new(EffectKind::Ran));
     outcome.element = Some(ElementRef::new(window, element));
     Ok(match snapshot {
-        Snapshot::Delta | Snapshot::Full => Served::Reading(ReadingOwed {
-            outcome,
-            snapshot,
-            before,
-        }),
+        Snapshot::Delta | Snapshot::Full => {
+            Served::Reading(ReadingOwed::new(outcome, snapshot, before))
+        }
         _ => Served::Answered(outcome),
     })
 }
@@ -1327,6 +1428,7 @@ impl UiRuntime {
                 mut outcome,
                 snapshot,
                 before,
+                value_of,
             } = owed;
             let asked = snapshot;
             let reading = match (snapshot, before, &now) {
@@ -1348,7 +1450,12 @@ impl UiRuntime {
                 }
                 _ => None,
             };
-            outcome.readback_failed = reading.is_none() && asked != Snapshot::None;
+            let value = value_of
+                .map(|field| field_value(state, placement, field))
+                .transpose();
+            outcome.readback_failed =
+                (reading.is_none() && asked != Snapshot::None) || value.is_err();
+            outcome.value = value.ok().flatten().flatten();
             outcome.snapshot = reading;
             let element = outcome.element.map(|element| element.element);
             send_reply(&reply, element, Ok(outcome));

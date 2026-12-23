@@ -9,6 +9,7 @@ pub(crate) mod present;
 #[cfg(feature = "testing")]
 pub(crate) mod scripted;
 pub(crate) mod slot;
+pub(crate) mod swap_chain;
 pub(crate) mod target;
 
 pub(crate) use crate::device::color;

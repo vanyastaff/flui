@@ -8,6 +8,10 @@ use assert_cmd::cargo::cargo_bin_cmd;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+/// The methods the app of a span serves.
+#[cfg(unix)]
+const SERVED: &[&str] = &["window.list", "perf.start", "perf.stop"];
+
 /// One record line: `scenario`'s report on run `run` of the Linux leg, its 90th percentile `p90`.
 fn record(run: u64, scenario: &str, p90: f64) -> Value {
     json!({
@@ -312,7 +316,7 @@ fn a_recorded_span_is_a_records_line_the_trend_reads() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn flui perf record");
-    let mut peer = Peer::accept(&listener);
+    let mut peer = Peer::serving(&listener, SERVED);
     assert!(peer.hello.contains("\"observer\""), "{}", peer.hello);
     let (id, method, _) = peer.request();
     assert_eq!(method, "window.list");
@@ -414,7 +418,7 @@ fn perf_views(args: &[&str], asked: u32, views: &Value) -> std::process::Output 
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn flui perf views");
-    let mut peer = Peer::accept(&listener);
+    let mut peer = Peer::serving(&listener, SERVED);
     assert!(peer.hello.contains("\"observer\""), "{}", peer.hello);
     let (id, method, params) = peer.request();
     assert_eq!(
@@ -529,27 +533,27 @@ fn a_refusal_at_each_request_fails_the_recorder_with_its_reason() {
         (
             "window.list",
             Err("no window yet"),
-            "the app did not list its windows: no window yet",
+            "the app did not list its windows: busy: no window yet",
         ),
         (
             "window.list",
             Ok(json!({ "nope": 1 })),
-            "the app's window list did not parse",
+            "did not list its windows: protocol: the answer to `window.list` does not read as its output",
         ),
         (
             "perf.start",
             Err("a span is running"),
-            "the app did not start the span: a span is running",
+            "the app did not start the span: busy: a span is running",
         ),
         (
             "perf.stop",
             Err("no span"),
-            "the app did not stop the span: no span",
+            "the app did not stop the span: busy: no span",
         ),
         (
             "perf.stop",
             Ok(json!({ "frames": "many" })),
-            "the app's perf.stop answer is not a report",
+            "did not stop the span: protocol: the answer to `perf.stop` does not read as its output",
         ),
     ];
     for (failing, answer, said) in cases {
@@ -559,7 +563,7 @@ fn a_refusal_at_each_request_fails_the_recorder_with_its_reason() {
         let mut child = record_command(dir.path(), &records)
             .spawn()
             .expect("spawn flui perf record");
-        let mut peer = Peer::accept(&listener);
+        let mut peer = Peer::serving(&listener, SERVED);
         for (method, normal) in [
             ("window.list", json!({ "windows": ["w1"] })),
             ("perf.start", json!({})),
@@ -630,7 +634,7 @@ fn the_recorder_refuses_what_it_cannot_measure_or_keep() {
         .args(["--window", "w1"])
         .spawn()
         .expect("spawn flui perf record");
-    let mut peer = Peer::accept(&listener);
+    let mut peer = Peer::serving(&listener, SERVED);
     let (id, method, _) = peer.request();
     assert_eq!(method, "perf.start");
     peer.answer(&id, &json!({}));

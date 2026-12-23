@@ -1310,7 +1310,8 @@ leaves the next windows' waits answered. The stability check remembers the two e
 held act reads and room for polls beside them (`AgentStability`), forgetting the element read
 longest ago.
 
-An act's deadline is a promise: every act is answered by it, the input it queued included. The
+An act's deadline is a promise: every act is answered by it, the input it queued included (an act
+that types moves it on, once, by the time its focus takes to play and to show). The
 input an act queues (a gesture's injection, `type_text` and `press_keys`, a scroll step) carries
 the act's deadline. At the first pass at or past it (an owner turn without a frame in a window
 that draws none, after the acts whose deadline passed are attempted; a frame boundary, after its
@@ -1374,6 +1375,18 @@ lease in its role, opened on the window's first call (`Leases` in `agent/dispatc
 counts a gesture's act timeout and the time its input plays in the reply's deadline
 (`Routed::holds_for`). Pinned by `tests/contracts/agent_gestures.rs` and
 `tests/contracts/agent_gesture_unwinding.rs`.
+
+**Acts that type.** `element.type_text`, and `element.press_keys` with a target, are held as a
+gesture is, and then until their target holds the keyboard focus (`agent_typing.rs`, ADR-0400 §2).
+The committed tree answers whether it does, and only while it shows the focus the window has:
+`FocusManager::transitions` counts the moves of the focus, and a frame that completed notes the
+count it began at (`PresentationState::focus_drawn`). A tree behind that count holds the act for the
+next frame, unless no frame is owed: a move inside a frame that the rest of it drew, or one nothing
+shows, asks for no other. One held act of a window moves the focus at a time
+(`HeldAct::moves_focus`), and the input starts in the attempt that passed the check, at a boundary
+with nothing of the window queued ahead of it. That boundary's turn is then spent
+(`UiRuntime::play_injection`), so a key pressed there is released in a later frame. Pinned by
+`tests/contracts/agent_typing.rs`.
 
 **Input journal.** Once `dev_agent_window` has made the presentation's agent slot, every input
 routed to the presentation is journaled in the slot (`agent_journal.rs`): the platform's and the

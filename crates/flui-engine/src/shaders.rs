@@ -88,25 +88,45 @@ macro_rules! coverage_shaders {
 // supplies `VertexOutput`, `shadeFragment` and `vertexStage`, a plain function
 // that both `vs_main` and `vs_isolation` call (WGSL forbids calling an entry
 // point); the macro supplies `foldedBlendMode`, where the folded-modes entry
-// reads the draw's mode: a shape's batch clip uniform (`kind.y`), a gradient's
+// reads the draw's mode: a shape's in the high bits of its batch clip uniform, a gradient's
 // instance flags; `include/coverage.wgsl` and the entry-point files supply
 // everything else.
 
-/// Shared SDF + clipped prelude (`include/sdf.wgsl` + `include/clip.wgsl`).
+/// A prelude of `include/sdf.wgsl` and one clip: what cuts the draws of the shader it heads.
+///
+/// - `carried`: the shape a draw carries, or the mask bound to its pass (`include/clip.wgsl`).
+/// - `carried_only`: the shape alone, in a pass that binds no mask.
+/// - `masked`: the mask alone (`include/clip_masked.wgsl`).
+/// - `unclipped`: nothing (`include/clip_unclipped.wgsl`).
 macro_rules! clip_prelude {
-    () => {
+    (carried) => {
         concat!(
             wgsl_source!("include/sdf.wgsl"),
+            wgsl_source!("include/clip_shape.wgsl"),
+            wgsl_source!("include/clip_mask_read.wgsl"),
             wgsl_source!("include/clip.wgsl")
         )
     };
-}
-
-/// Shared SDF + unclipped fast-path prelude (`include/sdf.wgsl` + `include/clip_unclipped.wgsl`).
-macro_rules! clip_unclipped_prelude {
-    () => {
+    (carried_only) => {
         concat!(
             wgsl_source!("include/sdf.wgsl"),
+            wgsl_source!("include/clip_shape.wgsl"),
+            wgsl_source!("include/clip_mask_none.wgsl"),
+            wgsl_source!("include/clip.wgsl")
+        )
+    };
+    (masked) => {
+        concat!(
+            wgsl_source!("include/sdf.wgsl"),
+            wgsl_source!("include/clip_shape.wgsl"),
+            wgsl_source!("include/clip_mask_read.wgsl"),
+            wgsl_source!("include/clip_masked.wgsl")
+        )
+    };
+    (unclipped) => {
+        concat!(
+            wgsl_source!("include/sdf.wgsl"),
+            wgsl_source!("include/clip_shape.wgsl"),
             wgsl_source!("include/clip_unclipped.wgsl")
         )
     };
@@ -141,7 +161,7 @@ macro_rules! coverage_correct_shader {
     (gradient $module:literal, $vertex:literal) => {
         crate::shaders::keys::CoverageShaderSources {
             folded: concat!(
-                clip_prelude!(),
+                clip_prelude!(carried),
                 wgsl_source!("include/clip_table.wgsl"),
                 wgsl_source!("include/coverage.wgsl"),
                 wgsl_source!("gradients/stops.wgsl"),
@@ -149,18 +169,16 @@ macro_rules! coverage_correct_shader {
                 wgsl_source!("include/fragment_folded.wgsl"),
             ),
             isolation: concat!(
-                clip_prelude!(),
-                wgsl_source!("include/clip_table.wgsl"),
+                clip_prelude!(masked),
                 wgsl_source!("include/coverage.wgsl"),
                 wgsl_source!("gradients/stops.wgsl"),
                 wgsl_source!($module),
                 wgsl_source!("include/fragment_isolation.wgsl"),
-                "@group(2) @binding(1) var<uniform> isolation_mapping:IsolationMapping;\n",
                 $vertex,
             ),
             second_source: concat!(
                 "enable dual_source_blending;\n",
-                clip_prelude!(),
+                clip_prelude!(carried),
                 wgsl_source!("include/clip_table.wgsl"),
                 wgsl_source!("include/coverage.wgsl"),
                 wgsl_source!("gradients/stops.wgsl"),
@@ -173,27 +191,26 @@ macro_rules! coverage_correct_shader {
     ($module:literal, $vertex:literal) => {
         crate::shaders::keys::CoverageShaderSources {
             folded: concat!(
-                clip_prelude!(),
+                clip_prelude!(carried),
                 wgsl_source!("include/coverage.wgsl"),
                 wgsl_source!($module),
                 wgsl_source!("include/fragment_folded.wgsl"),
             ),
             isolation: concat!(
-                clip_prelude!(),
+                clip_prelude!(masked),
                 wgsl_source!("include/coverage.wgsl"),
                 wgsl_source!($module),
                 wgsl_source!("include/fragment_isolation.wgsl"),
-                "@group(2) @binding(0) var<uniform> isolation_mapping:IsolationMapping;\n",
                 $vertex,
             ),
             second_source: concat!(
                 "enable dual_source_blending;\n",
-                clip_prelude!(),
+                clip_prelude!(carried),
                 wgsl_source!("include/coverage.wgsl"),
                 wgsl_source!($module),
                 wgsl_source!("include/fragment_second_source.wgsl"),
             ),
-            folded_mode_reader: "fn foldedBlendMode(input: VertexOutput) -> u32 { return clip.kind.y; }\n",
+            folded_mode_reader: "fn foldedBlendMode(input: VertexOutput) -> u32 { return clip.kind >> CLIP_MODE_SHIFT; }\n",
         }
     };
 }
@@ -245,35 +262,30 @@ pub(crate) const FRAGMENT_FOLDED_MODES: &str = wgsl_source!("include/fragment_fo
 
 // Instanced rendering
 //
-// Every shader that evaluates a per-instance SDF clip is prepended with
-// `include/clip.wgsl`. WGSL has no include directive, but module-scope
-// declarations are order-independent, so plain concatenation is the whole
-// mechanism. These three shaders each carried a byte-for-byte copy of the
-// clip helpers; a distance function copied per shader drifts silently, and
-// the same `ClipRRect` would then round different primitives by different
-// amounts with nothing failing.
-//
-// Arcs read the clip table like every other instanced shape (ADR-0427 §2).
+// Every shader that cuts its draws takes the clip from `clip_prelude!`, so the same `ClipRRect`
+// cuts every kind of draw alike. WGSL has no include directive, but module-scope declarations are
+// order-independent, so plain concatenation is the whole mechanism. Arcs read the clip table like
+// every other instanced shape (ADR-0427 §2).
 //
 // `concat!` takes the `wgsl_source!` calls directly rather than a named
-// `CLIP_SDF` const: it concatenates literals, which a macro call expands to
+// const: it concatenates literals, which a macro call expands to
 // and a `const` is not.
 
 shader_texts! {
     /// Instanced rectangle rendering shader.
     RECT_INSTANCED = concat!(
-        clip_prelude!(),
+        clip_prelude!(carried),
         wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("rect_instanced.wgsl")
     );
     /// Instanced rectangle fast-path shader (no per-fragment clip evaluation).
     RECT_INSTANCED_UNCLIPPED = concat!(
-        clip_unclipped_prelude!(),
+        clip_prelude!(unclipped),
         wgsl_source!("rect_instanced.wgsl")
     );
     /// Instanced rounded box with four elliptical corners (ADR-0427 §1).
     RECT_ELLIPTICAL = concat!(
-        clip_prelude!(),
+        clip_prelude!(carried),
         wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("rect_elliptical.wgsl")
     );
@@ -282,26 +294,26 @@ shader_texts! {
     /// Compact 68-byte axis-aligned rounded box or band for early-Z pass 2
     /// in a segment with no clip table.
     RECT_ROUNDED_Z = concat!(
-        clip_unclipped_prelude!(),
+        clip_prelude!(unclipped),
         wgsl_source!("include/texel_scissor.wgsl"),
         wgsl_source!("rect_rounded_z.wgsl")
     );
     /// [`RECT_ROUNDED_Z`] reading the segment's clip table (ADR-0427 §3).
     RECT_ROUNDED_Z_CLIPPED = concat!(
-        clip_prelude!(),
+        clip_prelude!(carried_only),
         wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("include/texel_scissor.wgsl"),
         wgsl_source!("rect_rounded_z.wgsl")
     );
     /// Instanced circle rendering shader.
     CIRCLE_INSTANCED = concat!(
-        clip_prelude!(),
+        clip_prelude!(carried),
         wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("circle_instanced.wgsl")
     );
     /// Instanced circle fast-path shader (no per-fragment clip evaluation).
     CIRCLE_INSTANCED_UNCLIPPED = concat!(
-        clip_unclipped_prelude!(),
+        clip_prelude!(unclipped),
         wgsl_source!("circle_instanced.wgsl")
     );
     /// Compact 32-byte uniform circle shader for Early-Z pass 2.
@@ -311,18 +323,18 @@ shader_texts! {
     );
     /// Instanced arc rendering shader.
     ARC_INSTANCED = concat!(
-        clip_prelude!(),
+        clip_prelude!(carried),
         wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("arc_instanced.wgsl")
     );
     /// Analytical shadow shader with shared final clip coverage.
     SHADOW = concat!(
-        clip_prelude!(),
+        clip_prelude!(masked),
         wgsl_source!("effects/shadow.wgsl")
     );
     /// Instanced texture rendering shader.
     TEXTURE_INSTANCED = concat!(
-        clip_prelude!(),
+        clip_prelude!(carried),
         wgsl_source!("include/clip_table.wgsl"),
         image_sample_in_group!(1),
         "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
@@ -333,8 +345,7 @@ shader_texts! {
     );
     /// Image color and independent clip coverage over a cropped attachment.
     TEXTURE_ISOLATION = concat!(
-        clip_prelude!(),
-        wgsl_source!("include/clip_table.wgsl"),
+        clip_prelude!(masked),
         image_sample_in_group!(1),
         "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
         "fn postFilterSampledImage(t: vec4<f32>) -> vec4<f32> { return t; }\n",
@@ -344,7 +355,7 @@ shader_texts! {
     );
     /// Decoded source filtering preserves floating channels until composition.
     TEXTURE_FILTERED = concat!(
-        clip_prelude!(),
+        clip_prelude!(carried),
         wgsl_source!("include/clip_table.wgsl"),
         image_sample_in_group!(1),
         composed_wgsl!("image_source_filter"),
@@ -354,8 +365,7 @@ shader_texts! {
     );
     /// [`TEXTURE_FILTERED`] over a cropped attachment, as [`TEXTURE_ISOLATION`].
     TEXTURE_FILTERED_ISOLATION = concat!(
-        clip_prelude!(),
-        wgsl_source!("include/clip_table.wgsl"),
+        clip_prelude!(masked),
         image_sample_in_group!(1),
         composed_wgsl!("image_source_filter"),
         wgsl_source!("cubic.wgsl"),
@@ -367,7 +377,7 @@ shader_texts! {
     /// an image's range, and no `Image` reaches it: `image_sample` returns the
     /// texel.
     TEXTURE_YUV = concat!(
-        clip_prelude!(),
+        clip_prelude!(carried),
         wgsl_source!("include/clip_table.wgsl"),
         "fn image_gain_map_lod(s: vec2<f32>) -> f32 { return 0.0; }\n",
         "fn image_sample_lod(t: vec4<f32>, uv: vec2<f32>, s: sampler, h: f32, l: f32) -> vec4<f32> { return t; }\n",
@@ -380,28 +390,28 @@ shader_texts! {
     );
     /// Instanced glyph rendering shader (the glyph atlas' consumer).
     GLYPH_INSTANCED = concat!(
-        clip_prelude!(),
+        clip_prelude!(carried),
         wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("include/glyph_coverage.wgsl"),
         wgsl_source!("glyph_instanced.wgsl")
     );
     /// Instanced glyph fast-path shader (no per-fragment clip evaluation).
     GLYPH_INSTANCED_UNCLIPPED = concat!(
-        clip_unclipped_prelude!(),
+        clip_prelude!(unclipped),
         wgsl_source!("include/glyph_coverage.wgsl"),
         wgsl_source!("glyph_instanced.wgsl")
     );
     /// Compact 60-byte axis-aligned glyph shader for early-Z pass 2 in a
     /// segment with no clip table.
     GLYPH_COMPACT_Z = concat!(
-        clip_unclipped_prelude!(),
+        clip_prelude!(unclipped),
         wgsl_source!("include/texel_scissor.wgsl"),
         wgsl_source!("include/glyph_coverage.wgsl"),
         wgsl_source!("glyph_compact_z.wgsl")
     );
     /// [`GLYPH_COMPACT_Z`] reading the segment's clip table (ADR-0427 §3).
     GLYPH_COMPACT_Z_CLIPPED = concat!(
-        clip_prelude!(),
+        clip_prelude!(carried_only),
         wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("include/texel_scissor.wgsl"),
         wgsl_source!("include/glyph_coverage.wgsl"),
@@ -409,7 +419,7 @@ shader_texts! {
     );
     /// Unclipped folded linear gradient shader for Early-Z pass.
     LINEAR_GRADIENT_UNCLIPPED = concat!(
-        clip_unclipped_prelude!(),
+        clip_prelude!(unclipped),
         wgsl_source!("include/coverage.wgsl"),
         wgsl_source!("gradients/stops.wgsl"),
         wgsl_source!("gradients/linear.wgsl"),
@@ -447,8 +457,7 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     LUT_3D = wgsl_source!("effects/lut_3d.wgsl");
     /// Tiled and transformed `Shader::Image` rounded quad (`pipelines::custom_shader`).
     IMAGE_SHADER = concat!(
-        clip_prelude!(),
-        wgsl_source!("include/clip_table.wgsl"),
+        clip_prelude!(masked),
         wgsl_source!("include/coverage.wgsl"),
         wgsl_source!("blend_math.wgsl"),
         wgsl_source!("cubic.wgsl"),
@@ -507,8 +516,7 @@ pub(crate) const GLYPH_COVERAGE_PROBE: &str = concat!(
 
 /// Stripped host prefix prepended before a `FragmentProgram`'s WGSL body.
 pub(crate) const FRAGMENT_PROGRAM_PREFIX: &str = concat!(
-    clip_prelude!(),
-    wgsl_source!("include/clip_table.wgsl"),
+    clip_prelude!(masked),
     wgsl_source!("include/coverage.wgsl"),
     wgsl_source!("cubic.wgsl"),
     wgsl_source!("include/tiled_image.wgsl"),
@@ -537,11 +545,28 @@ pub(crate) fn clamp_plus_constant(format: wgpu::TextureFormat) -> [(&'static str
     [("clamp_plus", if float_target { 0.0 } else { 1.0 })]
 }
 
+/// The value of `const name: u32 = <value>u;` in `source`.
+#[cfg(test)]
+pub(crate) fn wgsl_u32_const(source: &str, name: &str) -> u32 {
+    let declaration = format!("const {name}: u32 = ");
+    source
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(declaration.as_str()))
+        .and_then(|value| {
+            value
+                .trim_end_matches(';')
+                .trim_end_matches('u')
+                .parse()
+                .ok()
+        })
+        .unwrap_or_else(|| panic!("the shader declares {name}"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use super::{COVERAGE_SHADERS, TEXTS};
+    use super::{COVERAGE_SHADERS, FRAGMENT_PROGRAM_PREFIX, FRAGMENT_PROGRAM_SUFFIX, TEXTS};
 
     /// Every text a pipeline can compile, by the name a failure reports.
     fn compiled_texts() -> Vec<(String, String)> {
@@ -558,6 +583,17 @@ mod tests {
             texts.push((format!("{name}.folded_modes"), sources.folded_modes()));
             texts.push((format!("{name}.isolation"), sources.isolation.to_owned()));
         }
+        // The host's part of an application's fragment program, around a body of its own.
+        texts.push((
+            "FRAGMENT_PROGRAM".to_owned(),
+            format!(
+                "{FRAGMENT_PROGRAM_PREFIX}\
+                 fn flui_fragment(_c: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {{\n\
+                 return textureSampleLevel(flui_slot_tex_0, flui_slot_sampler_0, uv, 0.0);\n\
+                 }}\n\
+                 {FRAGMENT_PROGRAM_SUFFIX}"
+            ),
+        ));
         texts
     }
 
@@ -604,6 +640,82 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// GLES 3.0 and WebGL2 compile what naga writes of a text as GLSL ES 3.00, which lacks some
+    /// of what WGSL has (a query of a texture's level count, for one), and WebGL2 and a GLES over
+    /// ANGLE bind only uniform blocks of whole 16-byte rows. A pipeline whose text either refuses
+    /// is not built there, and its draws leave nothing.
+    ///
+    /// The texts are the same on every target, and naga writes GLSL only in a build whose wgpu has
+    /// a GLES backend.
+    #[cfg(any(target_os = "linux", target_os = "android", feature = "gles"))]
+    #[test]
+    fn every_shader_text_is_accepted_by_gles_3_0_and_webgl2() {
+        use wgpu::naga::back::{PipelineConstants, glsl, pipeline_constants::process_overrides};
+        use wgpu::naga::proc::BoundsCheckPolicies;
+        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+        use wgpu::naga::{AddressSpace, ShaderStage};
+
+        let mut refused = Vec::new();
+        for (name, text) in compiled_texts() {
+            // Texts with a second blend source are for pipelines that only a device with
+            // `DUAL_SOURCE_BLENDING` builds.
+            if name.ends_with(".second_source") || name.ends_with(".folded_modes") {
+                continue;
+            }
+            let module = wgpu::naga::front::wgsl::parse_str(&text).expect("every text parses");
+            let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
+                .validate(&module)
+                .expect("every text validates");
+            for (_, variable) in module.global_variables.iter() {
+                if variable.space != AddressSpace::Uniform {
+                    continue;
+                }
+                let bytes = module.types[variable.ty].inner.size(module.to_ctx());
+                if !bytes.is_multiple_of(16) {
+                    refused.push(format!("{name}: {:?} is {bytes} bytes", variable.name));
+                }
+            }
+            for entry in &module.entry_points {
+                if entry.stage == ShaderStage::Compute {
+                    continue;
+                }
+                let (module, info) = process_overrides(
+                    &module,
+                    &info,
+                    Some((entry.stage, entry.name.as_str())),
+                    &PipelineConstants::default(),
+                )
+                .expect("a text's overrides have defaults");
+                let options = glsl::Options {
+                    version: glsl::Version::Embedded {
+                        version: 300,
+                        is_webgl: true,
+                    },
+                    ..Default::default()
+                };
+                let pipeline = glsl::PipelineOptions {
+                    shader_stage: entry.stage,
+                    entry_point: entry.name.clone(),
+                    multiview: None,
+                };
+                let mut output = String::new();
+                let written = glsl::Writer::new(
+                    &mut output,
+                    &module,
+                    &info,
+                    &options,
+                    &pipeline,
+                    BoundsCheckPolicies::default(),
+                )
+                .and_then(|mut writer| writer.write());
+                if let Err(error) = written {
+                    refused.push(format!("{name}.{}: {error}", entry.name));
+                }
+            }
+        }
+        assert!(refused.is_empty(), "{refused:#?}");
     }
 
     /// The glyph shaders read an MSDF slot over the distance range the atlas

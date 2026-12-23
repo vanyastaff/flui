@@ -2,7 +2,8 @@
 //! content view (the owner's `content_view`) hands its input, translated
 //! into the owned pointer vocabulary (`events`). A left press on a move
 //! area of a title bar the application draws moves the window instead
-//! (`title_bar`).
+//! (`title_bar`). The keyboard layout and its change, the table's input
+//! position, are the loop's (`keyboard_layout`).
 
 use std::cell::{Cell, RefCell};
 
@@ -174,3 +175,4 @@ fn marked_first_click(input: flui_platform::PlatformInput) -> flui_platform::Pla
 }
 
 mod events;
+mod keyboard_layout;

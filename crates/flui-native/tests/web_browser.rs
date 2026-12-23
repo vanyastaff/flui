@@ -28,8 +28,9 @@ use flui_platform::text::store::{
     utf16::{Utf16Offset, Utf16Range},
 };
 use flui_platform::transfer::data::{
-    DataTransferOffer, DropFeedback, Mime, RepresentationDescriptor, RepresentationIndex,
-    TransferActions, TransferError, TransferFormat, TransferLimits, TransferPayload,
+    DataTransferOffer, DropConclusion, DropFeedback, Mime, RepresentationDescriptor,
+    RepresentationIndex, TransferActions, TransferError, TransferFormat, TransferLimits,
+    TransferPayload,
 };
 use flui_platform::transfer::drag::{
     DragError, DragSessionKey, OsDragEnd, OsDragRequest, OsDragStart, OsDragTerms, ProcessNonce,
@@ -44,6 +45,9 @@ wasm_bindgen_test_configure!(run_in_browser);
 
 #[path = "web_browser/http.rs"]
 mod http;
+
+#[path = "web_browser/page.rs"]
+mod page;
 
 #[path = "web_browser/accessibility.rs"]
 mod accessibility;
@@ -573,6 +577,17 @@ async fn wait(millis: u32) {
         .expect("a timeout resolves");
 }
 
+/// Waits for `met` to hold, two seconds at most, and says whether it did.
+async fn until(met: impl Fn() -> bool) -> bool {
+    for _ in 0..100 {
+        if met() {
+            return true;
+        }
+        wait(20).await;
+    }
+    met()
+}
+
 /// Returns once the page has drawn two frames and their observers have run.
 /// What the browser sends with a frame (a `scroll` event, the entries of a
 /// `ResizeObserver`) has arrived by then, and so has what the answer to it
@@ -597,6 +612,8 @@ struct CanvasWindow {
     /// What a drop target under every hover would accept, as a runtime
     /// caches it while the hover is dispatched.
     accept: Rc<Cell<Option<TransferActions>>>,
+    /// What the target of a drop concludes inside its event, if it does.
+    conclude: Rc<Cell<Option<DropConclusion>>>,
     /// Run inside the dispatch of the next pointer press.
     on_press: PressHook,
 }
@@ -614,11 +631,13 @@ impl CanvasWindow {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let answer = Rc::new(Cell::new(DispatchEventResult::resolved(false, true)));
         let accept = Rc::new(Cell::new(None));
+        let conclude = Rc::new(Cell::new(None));
         let on_press: PressHook = Rc::default();
-        let (record, reply, accepting, pressed) = (
+        let (record, reply, accepting, concluding, pressed) = (
             Rc::clone(&seen),
             Rc::clone(&answer),
             Rc::clone(&accept),
+            Rc::clone(&conclude),
             Rc::clone(&on_press),
         );
         let transfer = flui_native::testing::data_transfer(&platform);
@@ -635,6 +654,11 @@ impl CanvasWindow {
                         accept: accepting.get(),
                     },
                 );
+            }
+            if let PlatformInput::DragDrop(DragDropEvent::Dropped { id, .. }) = &input
+                && let Some(conclusion) = concluding.get()
+            {
+                transfer.conclude_drop(*id, conclusion);
             }
             if matches!(input, PlatformInput::Pointer(PointerEvent::Down(_))) {
                 let run = pressed.borrow_mut().take();
@@ -655,6 +679,7 @@ impl CanvasWindow {
             seen,
             answer,
             accept,
+            conclude,
             on_press,
         }
     }
@@ -1191,7 +1216,7 @@ async fn an_html_drag_over_the_canvas_is_offered_and_dropped() {
     else {
         panic!("enter, move, drop: {events:?}");
     };
-    assert_eq!(*allowed, TransferActions::COPY | TransferActions::MOVE);
+    assert_eq!(*allowed, TransferActions::COPY, "files are never moved");
     assert_eq!(*action, TransferActions::COPY);
     assert_eq!(offer.id(), *id);
     let transfer = flui_native::testing::data_transfer(&window.platform);
@@ -1235,13 +1260,100 @@ async fn an_html_drag_over_the_canvas_is_offered_and_dropped() {
             .await,
         Err(TransferError::TooLarge { .. })
     ));
-    transfer.conclude_drop(*id);
+    transfer.conclude_drop(*id, DropConclusion::Taken);
     assert!(matches!(
         transfer
             .request(*id, text_index(offer), TransferLimits::default())
             .await,
         Err(TransferError::StaleOffer(_))
     ));
+}
+
+/// The source hears at its `dragend` the effect the drop event returned with: the
+/// action once the target has what it asked for, none when it does not, and none
+/// for a move whose data is still being read, since its source would delete the
+/// original.
+#[wasm_bindgen_test]
+fn a_drop_event_returns_with_what_its_target_concluded() {
+    let window = CanvasWindow::open();
+    for (action, conclusion, told) in [
+        (TransferActions::MOVE, Some(DropConclusion::Taken), "move"),
+        (TransferActions::MOVE, Some(DropConclusion::Failed), "none"),
+        (TransferActions::MOVE, None, "none"),
+        (TransferActions::COPY, None, "copy"),
+    ] {
+        window.accept.set(Some(action));
+        window.conclude.set(conclusion);
+        begin_drag(r#"[["text/plain","hello"]]"#, "[]", "copyMove");
+        drag_answer("dragenter");
+        drag_answer("dragover");
+        let drop = drag_answer("drop");
+        assert_eq!(drop.drop_effect, told, "{action:?}, {conclusion:?}");
+    }
+}
+
+/// A drag that a canvas of the page started hears what a drop on another came to from that drop,
+/// whatever effect its `dragend` names: Chromium names the last `dragover`'s answer there. One that
+/// dropped elsewhere has the browser's word alone, and not the drop of the drag before it.
+#[wasm_bindgen_test]
+fn a_drag_of_the_page_hears_its_drop_on_a_canvas_from_the_drop() {
+    const MOVE: TransferActions = TransferActions::MOVE;
+    let window = CanvasWindow::open();
+    let transfer = flui_native::testing::data_transfer(&window.platform);
+    let source = window
+        .window
+        .drag_source()
+        .expect("the web starts HTML drags");
+    window.accept.set(Some(MOVE));
+    for (what, accepts, conclusion, end) in [
+        (
+            "taken",
+            true,
+            Some(DropConclusion::Taken),
+            OsDragEnd::Dropped(MOVE),
+        ),
+        (
+            "failed",
+            true,
+            Some(DropConclusion::Failed),
+            OsDragEnd::Cancelled,
+        ),
+        ("still being taken", true, None, OsDragEnd::Cancelled),
+        ("declined at the drop", false, None, OsDragEnd::Cancelled),
+    ] {
+        window.conclude.set(conclusion);
+        let ended = Rc::new(RefCell::new(Vec::new()));
+        for on_canvas in [true, false] {
+            if !on_canvas {
+                // The drop of another page's drag, which ends before this one starts.
+                begin_drag(r#"[["text/plain","hello"]]"#, "[]", "copyMove");
+                for kind in ["dragenter", "dragover", "drop"] {
+                    drag_answer(kind);
+                }
+            }
+            press_mouse("pointerdown", 40.0, 30.0);
+            source
+                .start(os_drag_request(&ended))
+                .expect("a press can start a drag");
+            assert!(!started().prevented, "{what}: the HTML drag runs");
+            if on_canvas {
+                drop(window.drag_events());
+                drag_answer("dragenter");
+                assert_eq!(drag_answer("dragover").drop_effect, "move", "{what}");
+                let events = window.drag_events();
+                let Some(DragDropEvent::Entered { offer, .. }) = events.first() else {
+                    panic!("{what}: the drag enters: {events:?}");
+                };
+                if !accepts {
+                    transfer.update_drop_feedback(offer.id(), DropFeedback { accept: None });
+                }
+                drag_answer("drop");
+            }
+            drag_end("move");
+            press_mouse("pointercancel", 40.0, 30.0);
+        }
+        assert_eq!(*ended.borrow(), [end, OsDragEnd::Dropped(MOVE)], "{what}");
+    }
 }
 
 fn text_index(offer: &DataTransferOffer) -> RepresentationIndex {
