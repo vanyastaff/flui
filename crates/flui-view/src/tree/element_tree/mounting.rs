@@ -40,9 +40,10 @@ impl InsertedChild {
     }
 }
 
-/// The partial child order a reconcile has committed so far, which the
-/// `GlobalKey` retake preflight consults to decide whether a candidate can be
-/// relocated into this parent. Empty for an insert outside a reconcile.
+/// Where an insert stands among its parent's other children: the child order
+/// committed so far, which the `GlobalKey` retake preflight consults to decide
+/// whether a candidate can be relocated into this parent, and whether a render
+/// object attached now needs its render parent reordered.
 #[derive(Clone, Copy)]
 pub(crate) struct ProvisionalOrder<'a> {
     reconciled_prefix: &'a [ElementId],
@@ -60,6 +61,15 @@ impl<'a> ProvisionalOrder<'a> {
         unclaimed_old_slots: &[],
         attaches_in_order: false,
     };
+
+    /// The next child of a first build, after the children `earlier`.
+    const fn during_first_build(earlier: &'a [ElementId], attaches_in_order: bool) -> Self {
+        Self {
+            reconciled_prefix: earlier,
+            unclaimed_old_slots: &[],
+            attaches_in_order,
+        }
+    }
 
     /// The order committed so far by dense reconciliation.
     pub(in crate::tree) const fn during_reconcile(
@@ -264,14 +274,14 @@ impl ElementTree {
             view.key().is_none(),
             "BUG: a failure replacement must be keyless",
         );
-        let (old_child, parent_depth, render_notification) = {
+        let (index, old_child, parent_depth, render_notification) = {
             let parent_node = self
                 .get(parent)
                 .expect("BUG: a failure replacement parent must remain live");
-            let old_child = *parent_node
-                .child_ids()
-                .get(slot)
+            let index = self
+                .child_index(parent_node, slot)
                 .expect("BUG: a failure replacement slot must exist on its parent");
+            let old_child = parent_node.child_ids()[index];
             let parent_element = parent_node.element();
             let render_notification = parent_element.render_id().map(|render_id| {
                 let pipeline = parent_element
@@ -279,7 +289,7 @@ impl ElementTree {
                     .expect("BUG: an active render replacement parent must have a PipelineOwner");
                 (pipeline, render_id)
             });
-            (old_child, parent_node.depth(), render_notification)
+            (index, old_child, parent_node.depth(), render_notification)
         };
         let old_node = self
             .get(old_child)
@@ -294,7 +304,7 @@ impl ElementTree {
         let replacement = self.insert(view, parent, slot, owner);
         self.get_mut(parent)
             .expect("BUG: a replacement parent must remain live through child mount")
-            .commit_child_replacement(slot, old_child, replacement);
+            .commit_child_replacement(index, old_child, replacement);
         self.mark_render_reorder_needed_for(parent);
         if let Some((pipeline, render_id)) = render_notification {
             pipeline.with_mut(|owner| owner.note_render_children_reordered(render_id));
@@ -335,26 +345,63 @@ impl ElementTree {
             parent,
             slot,
             owner,
-            ProvisionalOrder {
-                reconciled_prefix: &earlier,
-                unclaimed_old_slots: &[],
-                attaches_in_order,
-            },
-            "mounting child during reconcile",
+            ProvisionalOrder::during_first_build(&earlier, attaches_in_order),
+            "mounting child in a first build",
         );
         self.get_mut(parent)
             .expect("BUG: a parent whose child is being mounted stays in the tree")
-            .child_ids
-            .push(inserted.id());
+            .push_child(inserted.id(), slot);
         inserted
     }
 
-    /// Make room for exactly `count` children of `parent`, which has none yet:
-    /// growing the list a push at a time would round it up.
+    /// Make room for exactly `count` children of `parent`, which has none yet.
     pub(crate) fn reserve_children(&mut self, parent: ElementId, count: usize) {
         if let Some(node) = self.get_mut(parent) {
-            node.child_ids.reserve_exact(count);
+            node.reserve_children(count);
         }
+    }
+
+    /// Where the child standing at `slot` is in `parent`'s child list: at
+    /// `slot` itself unless a child before it left for another parent.
+    fn child_index(&self, parent: &ElementNode, slot: usize) -> Option<usize> {
+        let children = parent.child_ids();
+        if children.len() == parent.child_slots() {
+            return (slot < children.len()).then_some(slot);
+        }
+        children
+            .iter()
+            .position(|&child| self.get(child).is_some_and(|node| node.slot() == slot))
+    }
+
+    /// The children of `parent` by slot, `None` at a slot whose child left for
+    /// another parent since the last build.
+    ///
+    /// What a child is matched by is where the last build put it, not how many
+    /// children before it are still here: a `GlobalKey` may take a child before
+    /// or after its old parent is built again, and both orders match the
+    /// children it leaves behind alike.
+    pub(in crate::tree) fn children_by_slot(
+        &self,
+        parent: &ElementNode,
+    ) -> SmallVec<[Option<ElementId>; 8]> {
+        let children = parent.child_ids();
+        let slots = parent.child_slots();
+        if children.len() == slots {
+            return children.iter().copied().map(Some).collect();
+        }
+        let mut by_slot = SmallVec::with_capacity(slots);
+        for &child in children {
+            if let Some(node) = self.get(child) {
+                while by_slot.len() < node.slot() {
+                    by_slot.push(None);
+                }
+            }
+            by_slot.push(Some(child));
+        }
+        while by_slot.len() < slots {
+            by_slot.push(None);
+        }
+        by_slot
     }
 
     /// [`insert`](Self::insert)'s fallible core: a caught panic comes back as `Err` instead of

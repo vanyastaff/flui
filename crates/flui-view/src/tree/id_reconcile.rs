@@ -1,15 +1,14 @@
 //! Id-based keyed child reconciliation over the slab-resident
-//! [`ElementTree`] — the **production** child reconciler.
+//! [`ElementTree`]: the reconciler of every element that already has
+//! children.
 //!
-//! # The production reconciler
-//!
-//! This is the reconciler the production build path runs:
-//! [`BuildOwner::build_scope`](crate::owner::BuildOwner)
-//! feeds each dirty element's freshly-built child views to
-//! [`reconcile_children_by_id`], which permutes the parent's
-//! [`ElementNode::child_ids`](super::ElementNode) list, reusing /
-//! inserting / removing real slab nodes through the [`ElementTree`]
-//! accessors. The single element graph is the slab.
+//! [`BuildOwner::build_scope`](crate::owner::BuildOwner) feeds the child views
+//! such an element's build returned to [`reconcile_children_by_id`], which
+//! permutes the parent's [`ElementNode::child_ids`](super::ElementNode) list,
+//! reusing / inserting / removing real slab nodes through the [`ElementTree`]
+//! accessors. An element without children has nothing to match: its first
+//! build mounts them (`owner/build_owner/first_build.rs`). The single element
+//! graph is the slab.
 //!
 //! It also emits one typed [`ReconcileEvent`] per child disposition on
 //! the live path, so the `flui.tree.reconcile` stability boundary
@@ -140,21 +139,17 @@ pub(crate) fn reconcile_children_by_id(
     };
     let old_ids: SmallVec<[ElementId; INLINE_CHILDREN]> =
         SmallVec::from_slice(parent_node.child_ids());
-    // `parent_node` borrow ends here (not used again before re-borrow).
 
-    // ── Step 2: snapshot the old children's match keys. Each `tree.get`
-    // is a fresh borrow that ends at the end of its statement; we copy
-    // out only owned data (the key hash) so the matching loop below
-    // holds no slab borrow. Ids whose slot no longer resolves are
-    // dropped from consideration (defensive against a stale entry).
-    let old_len = old_ids.len();
-    let new_len = new_views.len();
-
-    // `Some(id)` while the slot is still a claim candidate; `take()`n to
-    // `None` once a new view claims it — a working buffer of per-slot
-    // claim candidates.
+    // ── Step 2: the claim candidates, one a slot of the previous build.
+    // `Some(id)` while the child at that slot is unclaimed; `None` once a new
+    // view claims it, and from the start where the child left for another
+    // parent: an empty slot ends the scans of phases 1 and 2, as a child of
+    // another type does.
     let mut old_slots: SmallVec<[Option<ElementId>; INLINE_CHILDREN]> =
-        old_ids.iter().copied().map(Some).collect();
+        tree.children_by_slot(parent_node);
+    // `parent_node` borrow ends here (not used again before re-borrow).
+    let old_len = old_slots.len();
+    let new_len = new_views.len();
 
     // The reconciled id list, built front-to-back in new-view order.
     let mut result: SmallVec<[ElementId; INLINE_CHILDREN]> = SmallVec::with_capacity(new_len);

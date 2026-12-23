@@ -7,7 +7,7 @@
 //! child, and the child is reached through the view its parent just returned.
 //!
 //! A sibling mounts once everything before it in the child list is built, so render objects attach
-//! in slot order and a render parent built here needs no reorder afterwards.
+//! in slot order and no mount here marks its render parent for a reorder.
 
 use super::{BuildOwner, raise};
 use crate::RebuildReason;
@@ -20,8 +20,10 @@ use flui_foundation::{ElementId, RebuildReasons};
 /// Why every element of a first build is built.
 const FIRST_BUILD: RebuildReasons = RebuildReasons::from_reason(RebuildReason::InitialMount);
 
-/// An element whose children are being mounted: those before `next` are in its child list, each
-/// built with its whole subtree or queued because a `GlobalKey` brought it here.
+/// An element whose children are being mounted. Those before `next` are settled: built with their
+/// whole subtree, replaced by an error view that waits in the queue, or brought here by a
+/// `GlobalKey`, which queues what is dirty; and a `GlobalKey` below a later one may have taken one
+/// away again.
 struct GrowingElement {
     id: ElementId,
     views: ChildViews,
@@ -45,9 +47,10 @@ impl BuildOwner {
     /// Mount `views` as the children of `root`, whose child list is empty, and build everything
     /// below them.
     ///
-    /// A child whose lifecycle hook panics is replaced by the error view, which waits in the dirty
-    /// queue. Any other panic leaves the elements that miss a child queued, so that the next drain
-    /// mounts the rest, and then propagates.
+    /// A child that panics while it mounts leaves its place to the error view, built here. One
+    /// whose lifecycle hook panics while it is built is replaced by the error view, which waits in
+    /// the dirty queue. Any other panic leaves the elements that miss a child queued, so that the
+    /// next drain mounts the rest, and then propagates.
     pub(super) fn build_first_children(
         &mut self,
         tree: &mut ElementTree,
@@ -82,7 +85,11 @@ impl BuildOwner {
         let mut caught = FirstPanic::new();
         let grown = caught.contain(|| self.grow(tree, &mut path, owed_frame, records));
         if grown.is_none() {
-            self.requeue_growing_path(tree, &mut path, root, root_reasons);
+            self.requeue_growing_path(tree, &path, root, root_reasons);
+            // The views no child was mounted from are dropped here, and a view is user code.
+            for element in path.elements {
+                caught.contain(|| drop(element));
+            }
             raise(caught);
         }
         self.growing_path = path;
@@ -135,13 +142,24 @@ impl BuildOwner {
                 reasons = u64::from(FIRST_BUILD.bits()),
             );
             let _rebuild_entered = rebuild_span.enter();
-            let built =
-                self.run_build_half(tree, id, Some((parent_id, slot)), false, owed_frame, records);
+            let built = self.run_build_half(
+                tree,
+                id,
+                Some((parent_id, slot)),
+                false,
+                owed_frame,
+                records,
+            );
             let views = match built {
                 Ok(built) => built.views,
                 Err(caught) => {
-                    self.replace_failed_lifecycle_element(tree, id, Some((parent_id, slot)), caught)
-                        .unwrap_or_else(|caught| raise(caught));
+                    self.replace_failed_lifecycle_element(
+                        tree,
+                        id,
+                        Some((parent_id, slot)),
+                        caught,
+                    )
+                    .unwrap_or_else(|caught| raise(caught));
                     path.building = None;
                     continue;
                 }
@@ -180,21 +198,25 @@ impl BuildOwner {
     fn requeue_growing_path(
         &mut self,
         tree: &mut ElementTree,
-        path: &mut GrowingPath,
+        path: &GrowingPath,
         root: ElementId,
         root_reasons: RebuildReasons,
     ) {
         let unfinished = path
             .elements
-            .drain(..)
+            .iter()
             .filter(|element| element.next < element.views.len())
             .map(|element| element.id);
-        for id in unfinished.chain(path.building.take()) {
+        for id in unfinished.chain(path.building) {
             tree.mark_needs_build(id);
             let Some(depth) = tree.get(id).map(crate::tree::ElementNode::depth) else {
                 continue;
             };
-            let reasons = if id == root { root_reasons } else { FIRST_BUILD };
+            let reasons = if id == root {
+                root_reasons
+            } else {
+                FIRST_BUILD
+            };
             match self.dirty_reasons.entry(id) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     entry.insert(reasons);

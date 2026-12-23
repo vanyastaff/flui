@@ -261,24 +261,52 @@ has none of these, and its parent has just handed over its view. Queued, each
 one would cost a heap entry and a table entry on the way in and out, and the room
 both grow for the largest mount would stay with the owner.
 
-**Order:** render objects attach in slot order, so a render parent built here
-is not marked for the reorder that a reconcile owes. The parent is still built
-before the child. Of two siblings the earlier is built with its whole subtree
-first.
+**Order:** render objects attach in slot order, so a mount here does not mark
+its render parent for the reorder that a reconcile owes. The parent is still
+built before the child. Of two siblings the earlier is built with its whole
+subtree first.
 
 **Limits:** a child that a `GlobalKey` brings in was built before: when dirty
-it goes through the queue. An error view that replaces a failed child does too.
-The path from the first element to the current one is a stack of the owner's,
-not the thread's, so the depth of a tree is not bounded by the thread's stack.
-The inbox is absorbed once the subtree is built, so several children that
-notify one ancestor cost it one rebuild; one that notifies an element of a
-subtree built before it is a re-entry and charges the budget below.
+it goes through the queue. The path from the first element to the current one is
+a stack of the owner's, not the thread's, so the depth of a tree is not bounded
+by the thread's stack. The inbox is absorbed once the subtree is built, so
+several children that notify one ancestor cost it one rebuild, and a child that
+changes a shared listenable reaches the listeners of every subtree built before
+it, each of which is rebuilt once more in this drain
+(`children_that_notify_one_ancestor_cost_it_one_rebuild`,
+`a_late_sibling_reaches_every_listener_mounted_before_it`).
 
-**Failure:** a lifecycle hook that panics leaves its element's place to the
-error view, as in the queue. Any other panic queues every element of the path
+**Failure:** a child whose `create_element` or `create_render_object` panics is
+never mounted: the error view mounts in its place and is built there. One whose
+lifecycle hook panics during its build is replaced by the error view, which
+waits in the queue and marks the render parent for a reorder, as everything the
+queue replaces does. Any other panic queues every element of the path
 that still misses a child, and the one that was building, and then goes on:
 the next `build_scope` mounts what is missing and builds no finished element
-again (`a_first_build_that_panics_is_finished_by_the_next_one`).
+again (`a_first_build_that_panics_is_finished_by_the_next_one`). The views no
+child was mounted from are dropped after that, each contained, since their
+`Drop` is user code
+(`a_view_that_panics_when_dropped_loses_neither_the_rebuild_nor_the_first_panic`).
+
+### A child keeps its slot when a sibling leaves
+
+**Rule:** a `GlobalKey` that takes a child out of a parent's list leaves the
+child's slot empty until the parent is built again
+(`ElementNode::release_child`). The next reconcile sees the children at the
+slots the last build gave them, `None` where one left
+(`ElementTree::children_by_slot`), and an empty slot ends its positional scans
+as a child of another type does. A child is looked up by its slot, never by its
+position in the list (`ElementTree::child_index`).
+
+**Reason:** the new parent may be built before or after the old one. Matched by
+position, the children behind the one that left would move up a slot when it left
+first, and take over each other's state; matched by slot, both orders give the
+same children (`a_donor_matches_its_children_alike_before_and_after_the_move`).
+In a parent that is still mounting, a child mounted after the loss stands at its
+view's slot, one past its position, and a failure there is replaced at that slot
+(`a_child_that_fails_beside_a_child_that_left_leaves_its_place_to_the_error_view`).
+The empty slots cost no memory: `ElementNode` keeps the number of slots beside
+its depth.
 
 ### Same-drain absorption of a mid-drain external schedule
 
@@ -315,17 +343,17 @@ at every `build_scope` entry). The budget is genuinely per FRAME, not per
 layout-builder fixpoint's own `drain_prepared_build_target` calls, and
 `service_child_requests_impl`'s lazy-sliver "second build_scope" pass —
 reaches `build_scope_impl` directly instead of `build_scope`, so none of
-them re-runs the reset. The budget charges only a RE-ENTRY — a `Vacant`
-absorb for an id already recorded in `BuildOwner::built_this_frame` (it
+them re-runs the reset. A RE-ENTRY is a `Vacant`
+absorb for an id already recorded in `BuildOwner::built_this_frame`: it
 already completed a build in this `build_scope` call, so this landing is
-some element being notified again after that build — the common case is
-the SAME element rescheduling itself, but a child notifying its
-already-built parent, or an A↔B ping-pong, charges identically) — never a
-first-time absorb, however many independent elements get notified in one
-frame: each id can be a first-time absorb at most once, so that case is
-inherently finite (a page whose N unrelated parents each retarget an
-implicit animation in one frame performs N legitimate first-time absorbs,
-none of them charged). On exhaustion, the id is left in the inbox for the
+some element being notified again after that build, by itself, by a child,
+by the other half of an A↔B ping-pong, or by an element built later that
+changed what it listens to. The budget charges the second and every later
+re-entry of an id (`BuildOwner::reentered_this_frame`), never its first and
+never a first-time absorb: each of those happens at most once an id, so they
+are finite however many elements one notification reaches, and capping them
+would paint a frame in which some listeners show the new value and the rest
+the old one. On exhaustion, the id is left in the inbox for the
 next `build_scope` (the existing `has_dirty_elements` gate already
 schedules that frame) and a `tracing::warn!` fires once per streak,
 re-arming only after a frame that ends with budget left — there is no
@@ -353,8 +381,8 @@ change added), so a re-entry — a `Vacant` landing for an id that already
 completed a build in this `build_scope` call — looks identical whether it
 is that same element rescheduling itself, a child notifying its
 already-built parent, or one half of an A↔B ping-pong. FLUI therefore
-rebuilds a re-entered element once per re-entry, up to
-`MAX_MID_DRAIN_ABSORBS`. Coalescing them would need
+rebuilds a re-entered element once per re-entry: the first freely, the later
+ones up to `MAX_MID_DRAIN_ABSORBS` a frame. Coalescing them would need
 `RebuildHandle`'s inbox entry to also record "was this scheduled during a
 build the current drain has not yet reconciled," which is out of scope.
 
@@ -362,8 +390,8 @@ The re-entries are visible in `BuildOwner::last_frame_build_report`:
 `elements_built` counts distinct elements (the size of `built_this_frame`),
 so a re-entered element counts once there, while `builds_run` counts every
 completed build, so it counts once per build. The two differ exactly by the
-frame's re-entries, which is why the perf baseline records both.
-**Unasserted:** no test pins this.
+frame's re-entries, which is why the perf baseline records both
+(`children_that_notify_one_ancestor_cost_it_one_rebuild`).
 
 That report starts again at every build pass, so a frame whose focus repair
 rebuilds within it (`WidgetsBinding::rebuild_within_frame`) keeps only its

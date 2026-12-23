@@ -6,4 +6,15 @@
   subtrees therefore no longer interleave: a parent's still run before its children's, and all of
   the earlier sibling's subtree before the later sibling. Rebuilds keep the order of the queue.
   Switching to a page of 300 rows runs 8 % fewer instructions, and back to one with 28 elements a
-  row 13 % fewer. The dirty queue no longer grows with a mount.
+  row 13 % fewer. The dirty queue no longer grows with a mount: the first large rebuild grows the
+  room the mount used to, once.
+- **`flui-view`**: an element notified once after it was built is rebuilt in the same frame, however
+  many elements the notification reaches. A widget that sets a shared controller in its `init_state`
+  reaches every listener mounted before it; the frame's limit of 16 now counts only elements that
+  come back a second time.
+
+### Fixed
+
+- **`flui-view`**: a parent that lost a child to a `GlobalKey` elsewhere matches its remaining
+  children by the slots they were built at. They no longer take over each other's state when the
+  child moves before the old parent is built again.

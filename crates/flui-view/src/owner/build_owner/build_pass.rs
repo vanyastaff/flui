@@ -9,20 +9,19 @@ use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ElementId, RebuildReasons, SlotSet};
 use std::sync::Arc;
 
-/// Upper bound on RE-ENTRY mid-drain absorbs per frame.
+/// Upper bound on the mid-drain absorbs a frame grants to elements that were
+/// already built twice in it.
 ///
 /// A "re-entry" is a `Vacant` landing for an id that already completed a
-/// build in this `build_scope` call — most often that same element
-/// rescheduling itself from inside its own `build`, but identically a child
-/// notifying its already-built parent, or one half of an A↔B ping-pong. The
-/// FIRST time any id lands in a frame is always free, however many
-/// independent elements do it (a page whose N unrelated parents each
-/// retarget an implicit animation in one frame performs N first-time
-/// absorbs, all legitimate) — see [`BuildOwner::built_this_frame`]. Only an
-/// id that keeps getting notified again after each of its own builds spends
-/// this budget, so 16 is already a pathological tree, not a realistic one:
-/// a downward notification (parent notifies a descendant below it) costs
-/// nothing beyond its own first-time absorb.
+/// build in this `build_scope` call: the element rescheduling itself from
+/// inside its own `build`, a child notifying its already-built parent, one
+/// half of an A↔B ping-pong, or a listener notified by an element built after
+/// it. The first landing of an id in a frame is free
+/// ([`BuildOwner::built_this_frame`]), and so is its first re-entry
+/// ([`BuildOwner::reentered_this_frame`]): both are bounded by the number of
+/// elements, however many of them one notification reaches. Only an id that
+/// keeps being notified after each of its own builds spends this budget, so
+/// 16 is already a pathological tree, not a realistic one.
 pub(super) const MAX_MID_DRAIN_ABSORBS: usize = 16;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -329,7 +328,9 @@ impl BuildOwner {
         //   1. Take a `&mut element` borrowed FROM the tree, run the
         //      behavior's build half (`build_into_views`), capture the
         //      OWNED child views, and DROP the element borrow.
-        //   2. With a FRESH `&mut tree` borrow, feed those views to the
+        //   2. With a FRESH `&mut tree` borrow, mount those views and build
+        //      everything below them (`Self::build_first_children`) where the
+        //      element has no children, and otherwise feed them to the
         //      id-reconciler, which inserts / updates / removes the
         //      slab-resident child nodes.
         //
@@ -484,9 +485,12 @@ impl BuildOwner {
             let BuiltViews { views, recovered } = match built {
                 Ok(built) => built,
                 Err(caught) => {
-                    if let Err(caught) =
-                        self.replace_failed_lifecycle_element(tree, id, replacement_location, caught)
-                    {
+                    if let Err(caught) = self.replace_failed_lifecycle_element(
+                        tree,
+                        id,
+                        replacement_location,
+                        caught,
+                    ) {
                         self.dirty_elements.requeue(dirty);
                         raise(caught)
                     }
@@ -856,13 +860,14 @@ impl BuildOwner {
     ///
     /// A RE-ENTRY is a Vacant landing for an id that already completed a
     /// build in this `build_scope` call — [`Self::built_this_frame`] is how
-    /// that is recognized. The common shape is an element rescheduling
-    /// itself from inside its own build, but a child notifying its
-    /// already-built parent, or one half of an A↔B ping-pong, land here
+    /// that is recognized. An element rescheduling itself from inside its own
+    /// build, a child notifying its already-built parent, one half of an A↔B
+    /// ping-pong and a listener of something a later element changed land here
     /// identically. Every other Vacant id is a first-time absorb this frame
-    /// and is free, however many independent listeners fire (each id can
-    /// only be a first-time absorb once, so the free case is finite). A
-    /// re-entry spends one [`Self::mid_drain_absorbs_left`]; at zero the id
+    /// and is free, and so is the first re-entry of each id
+    /// ([`Self::reentered_this_frame`]): each happens once an id, so the free
+    /// cases are finite however many listeners fire. Every further re-entry
+    /// spends one [`Self::mid_drain_absorbs_left`]; at zero the id
     /// is held in `capped_leftover` for the rest of this drain (the existing
     /// `has_dirty_elements` gate already schedules the next `build_scope`
     /// once it is flushed back — see `Self::drain_build_scope`) and a
@@ -872,9 +877,9 @@ impl BuildOwner {
     ///
     /// # Why `capped_leftover` is the caller's, not the inbox's
     ///
-    /// Once the budget hits zero, every further re-entry for the rest of the
-    /// drain is capped too — a self-rescheduler that keeps re-entering re-hits
-    /// this every pop. Putting each one straight back into `self.external_inbox`
+    /// Once the budget hits zero, every further charged re-entry for the rest
+    /// of the drain is capped too: a self-rescheduler that keeps re-entering
+    /// re-hits this every pop. Putting each one straight back into `self.external_inbox`
     /// would mean every LATER pop's `drain()` pulls the same already-capped
     /// ids back out, re-locks, and re-inserts them again, for no new
     /// information. Accumulating them in `capped_leftover` — the
@@ -925,7 +930,7 @@ impl BuildOwner {
                 absorbed += 1;
                 continue;
             }
-            if self.built_this_frame.contains(id) {
+            if self.built_this_frame.contains(id) && !self.reentered_this_frame.insert(id) {
                 let Some(remaining) = self.mid_drain_absorbs_left.checked_sub(1) else {
                     newly_capped_ids.push(id);
                     capped_leftover.merge(id, reasons);

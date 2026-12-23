@@ -404,20 +404,14 @@ fn retake_active_global_key(
     // GlobalKey lives, and the frame boundary reports a genuine duplicate
     // through the reservation ledger. Refusing here would convert that
     // report into a fresh mount and lose it.
-    if let Some(old_parent) = tree.get_mut(from_parent) {
-        if let Some(pos) = old_parent
-            .child_ids
-            .iter()
-            .position(|&child| child == candidate_id)
-        {
-            old_parent.child_ids.remove(pos);
-        } else {
-            tracing::warn!(
-                ?candidate_id,
-                ?from_parent,
-                "active GlobalKey candidate was registered under a parent that no longer lists it"
-            );
-        }
+    if let Some(old_parent) = tree.get_mut(from_parent)
+        && !old_parent.release_child(candidate_id)
+    {
+        tracing::warn!(
+            ?candidate_id,
+            ?from_parent,
+            "active GlobalKey candidate was registered under a parent that no longer lists it"
+        );
     }
     tree.mark_render_reorder_needed_for(from_parent);
     detach_render_relocation(&mut relocation);

@@ -648,20 +648,21 @@ fn mount_sparse_child(
     // inside the guard `reconcile_children_by_id` installs — which
     // `begin_reconcile` asserts against.
     let _reconcile_guard = tree.begin_reconcile(host);
-    let child = tree.mount_or_substitute(
-        view,
-        host,
-        logical_index,
-        owner,
-        ProvisionalOrder::NONE,
-        format!("mounting lazy sliver child {logical_index}"),
-    )
-    .id();
+    let child = tree
+        .mount_or_substitute(
+            view,
+            host,
+            logical_index,
+            owner,
+            ProvisionalOrder::NONE,
+            format!("mounting lazy sliver child {logical_index}"),
+        )
+        .id();
     stamp_logical_index(tree, pipeline, host, child, logical_index);
 
     // `ElementTree::insert` (via `ElementCore::mount`) sets the child's
-    // `dirty = true` but does NOT push it onto the build heap — only
-    // `id_reconcile.rs` does that through `schedule_build_for`.  Without
+    // `dirty = true` but does NOT push it onto the build heap: the caller that
+    // inserts it does, through `schedule_build_for`.  Without
     // this explicit push the follow-up `build_scope` in
     // `BuildOwner::service_child_requests` drains an empty heap and the
     // child's own subtree (e.g. Padding(Text)) never expands.

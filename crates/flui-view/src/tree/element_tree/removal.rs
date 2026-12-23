@@ -263,7 +263,7 @@ impl ElementTree {
             };
             if let Some(parent_id) = former_parent {
                 if let Some(parent) = self.get_mut(parent_id) {
-                    parent.child_ids.retain(|child_id| *child_id != id);
+                    parent.release_child(id);
                 }
                 self.mark_render_reorder_needed_for(parent_id);
             }

@@ -3,6 +3,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::{ElementId, ViewKey};
 use flui_objects::RenderSizedBox;
@@ -11,8 +13,8 @@ use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
 use flui_view::{
-    BoxedView, BuildContext, GlobalKey, IntoView, LifecycleContext, RebuildReason, RenderView,
-    StatefulView, StatelessView, View, ViewExt, ViewState,
+    BoxedView, BuildContext, GlobalKey, IntoView, LifecycleContext, RebuildHandle, RebuildReason,
+    RenderView, StatefulView, StatelessView, View, ViewExt, ViewState,
 };
 
 /// The names of the views built so far, in order.
@@ -81,10 +83,12 @@ impl View for Named {
     }
 }
 
-/// A component whose state cannot be initialized while `fails` is set.
+/// A component whose state cannot be initialized while `fails` is set, logging
+/// the build of one that was.
 #[derive(Clone)]
 struct FailsToStart {
     fails: Rc<Cell<bool>>,
+    log: BuildLog,
 }
 
 /// The state of a [`FailsToStart`].
@@ -107,7 +111,8 @@ impl ViewState<FailsToStart> for Starting {
         assert!(!self.fails.get(), "the state cannot start");
     }
 
-    fn build(&self, _view: &FailsToStart, _ctx: &dyn BuildContext) -> impl IntoView {
+    fn build(&self, view: &FailsToStart, _ctx: &dyn BuildContext) -> impl IntoView {
+        view.log.borrow_mut().push("started");
         Row::default().boxed()
     }
 }
@@ -150,6 +155,133 @@ impl View for Keyed {
 
     fn key(&self) -> Option<&dyn ViewKey> {
         Some(&self.key)
+    }
+}
+
+/// A value and the elements that show it.
+#[derive(Default)]
+struct Channel {
+    value: Cell<u32>,
+    listeners: RefCell<Vec<RebuildHandle>>,
+}
+
+/// A component that shows the value of `channel` in `shown`, once a build, over
+/// `child`.
+#[derive(Clone)]
+struct Listens {
+    channel: Rc<Channel>,
+    shown: Rc<RefCell<Vec<u32>>>,
+    child: BoxedView,
+}
+
+/// The state of a [`Listens`].
+struct Listening;
+
+impl StatefulView for Listens {
+    type State = Listening;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Listening {
+        self.channel
+            .listeners
+            .borrow_mut()
+            .push(ctx.rebuild_handle());
+        Listening
+    }
+}
+
+impl ViewState<Listens> for Listening {
+    fn build(&self, view: &Listens, _ctx: &dyn BuildContext) -> impl IntoView {
+        view.shown.borrow_mut().push(view.channel.value.get());
+        view.child.clone()
+    }
+}
+
+impl View for Listens {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateful(self)
+    }
+}
+
+/// A component that raises the value of `channel` as its state starts.
+#[derive(Clone)]
+struct Raises {
+    channel: Rc<Channel>,
+}
+
+/// The state of a [`Raises`].
+struct Raising {
+    channel: Rc<Channel>,
+}
+
+impl StatefulView for Raises {
+    type State = Raising;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Raising {
+        Raising {
+            channel: Rc::clone(&self.channel),
+        }
+    }
+}
+
+impl ViewState<Raises> for Raising {
+    fn init_state(&mut self, _ctx: &dyn LifecycleContext) {
+        self.channel.value.set(self.channel.value.get() + 1);
+        for listener in &*self.channel.listeners.borrow() {
+            listener.schedule(RebuildReason::StateChange);
+        }
+    }
+
+    fn build(&self, _view: &Raises, _ctx: &dyn BuildContext) -> impl IntoView {
+        Row::default().boxed()
+    }
+}
+
+impl View for Raises {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateful(self)
+    }
+}
+
+/// Panics when dropped, once, while `armed`.
+struct PanicsWhenDropped {
+    armed: Rc<Cell<bool>>,
+}
+
+impl Drop for PanicsWhenDropped {
+    fn drop(&mut self) {
+        assert!(!self.armed.replace(false), "the view cannot be dropped");
+    }
+}
+
+/// A view that makes no element while `fails` is set.
+#[derive(Clone)]
+struct FailsToMount {
+    fails: Rc<Cell<bool>>,
+    _guard: Rc<PanicsWhenDropped>,
+}
+
+impl View for FailsToMount {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        assert!(!self.fails.get(), "the element cannot be made");
+        flui_view::element::ElementKind::render_variable(Rc::new(Row::default()))
+    }
+}
+
+/// A component that makes its child in its build, which nothing else holds.
+#[derive(Clone)]
+struct MakesChild {
+    make: Rc<dyn Fn() -> BoxedView>,
+}
+
+impl StatelessView for MakesChild {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        (self.make)()
+    }
+}
+
+impl View for MakesChild {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateless(self)
     }
 }
 
@@ -207,16 +339,20 @@ impl Trees {
             .to_vec()
     }
 
-    /// Asserts that the render tree under the root holds one render object an
+    fn slot(&self, id: ElementId) -> usize {
+        self.tree.get(id).expect("the element is live").slot()
+    }
+
+    /// Asserts that the render object of `parent` holds one render object an
     /// element child, in slot order.
     #[track_caller]
-    fn assert_render_children_follow_slots(&self) {
+    fn assert_render_children_follow_slots(&self, parent: ElementId) {
         let render_of = |id: ElementId| {
             let element = self.tree.get(id).expect("the element is live").element();
             element.child_render_id()
         };
         let expected: Vec<_> = self
-            .children(self.root)
+            .children(parent)
             .into_iter()
             .map(|child| {
                 // A component's render object is the first one below it.
@@ -231,9 +367,12 @@ impl Trees {
                 render_of(id).expect("a render element owns its render object")
             })
             .collect();
-        let root = render_of(self.root).expect("the root owns its render object");
+        let render_parent = render_of(parent).expect("the parent owns its render object");
         self.pipeline.with(|pipeline| {
-            assert_eq!(pipeline.render_tree().children(root), &expected[..]);
+            assert_eq!(
+                pipeline.render_tree().children(render_parent),
+                &expected[..]
+            );
         });
     }
 }
@@ -271,7 +410,7 @@ fn a_first_build_goes_depth_first_in_slot_order() {
 
     assert_eq!(*log.borrow(), ["a", "a.0", "b", "b.0", "b.1", "c"]);
     assert_eq!(trees.children(trees.root).len(), 3);
-    trees.assert_render_children_follow_slots();
+    trees.assert_render_children_follow_slots(trees.root);
     assert_eq!(trees.owner.dirty_count(), 0);
 }
 
@@ -315,6 +454,7 @@ fn a_first_build_that_panics_is_finished_by_the_next_one() {
                 children: vec![
                     FailsToStart {
                         fails: Rc::clone(&fails),
+                        log: Rc::clone(&log),
                     }
                     .boxed(),
                     named("inner after", &log, Row::default()),
@@ -347,9 +487,17 @@ fn a_first_build_that_panics_is_finished_by_the_next_one() {
     fails.set(false);
     trees.build();
 
-    assert_eq!(*log.borrow(), ["before", "around", "after", "inner after"]);
-    assert_eq!(trees.children(trees.root).len(), 3);
-    trees.assert_render_children_follow_slots();
+    assert_eq!(
+        *log.borrow(),
+        ["before", "around", "after", "started", "inner after"]
+    );
+    let [_, around, _] = trees.children(trees.root)[..] else {
+        panic!("the root misses a child: {:?}", trees.children(trees.root));
+    };
+    trees.assert_render_children_follow_slots(trees.root);
+    let row = trees.children(around)[0];
+    assert_eq!(trees.children(row).len(), 2);
+    trees.assert_render_children_follow_slots(row);
     assert_eq!(trees.owner.dirty_count(), 0);
     assert!(trees.owner.take_recovered_panics().is_empty());
 }
@@ -364,6 +512,7 @@ fn a_child_that_fails_in_a_first_build_leaves_its_place_to_the_error_view() {
         named("before", &log, Row::default()),
         FailsToStart {
             fails: Rc::new(Cell::new(true)),
+            log: Rc::clone(&log),
         }
         .boxed(),
         named("after", &log, Row::default()),
@@ -377,7 +526,7 @@ fn a_child_that_fails_in_a_first_build_leaves_its_place_to_the_error_view() {
     };
     assert_eq!(record.hook, LifecycleHook::InitState);
     assert_eq!(trees.children(trees.root).len(), 3);
-    trees.assert_render_children_follow_slots();
+    trees.assert_render_children_follow_slots(trees.root);
     assert_eq!(trees.owner.dirty_count(), 0);
 }
 
@@ -419,14 +568,8 @@ fn a_key_declared_twice_in_one_first_build_stands_under_the_later_parent() {
     };
     let row = trees.children(claimant)[0];
     assert_eq!(trees.children(row).len(), 1, "the later parent holds it");
-    assert_eq!(
-        trees
-            .tree
-            .get(last)
-            .map(flui_view::__runtime::ElementNode::slot),
-        Some(2)
-    );
-    trees.assert_render_children_follow_slots();
+    assert_eq!(trees.slot(last), 2);
+    trees.assert_render_children_follow_slots(trees.root);
 
     trees.owner.finalize_tree(&mut trees.tree);
     assert_eq!(trees.owner.take_global_key_diagnostics().len(), 1);
@@ -472,5 +615,335 @@ fn a_dirty_element_moved_into_a_first_build_is_built_in_that_pass() {
         "the element moved, state and all"
     );
     assert_eq!(trees.children(moved), subtree);
+    assert_eq!(trees.owner.dirty_count(), 0);
+}
+
+/// A child that fails beside one a `GlobalKey` took away is still found by its
+/// slot, which is past its position in the shortened list.
+#[test]
+fn a_child_that_fails_beside_a_child_that_left_leaves_its_place_to_the_error_view() {
+    let log = BuildLog::default();
+    let key = GlobalKey::<KeyedState>::new();
+    let keyed = || {
+        Keyed {
+            key: key.clone(),
+            log: Rc::clone(&log),
+        }
+        .boxed()
+    };
+    let mut trees = Trees::new();
+    trees.declare(vec![
+        keyed(),
+        named(
+            "claims it too",
+            &log,
+            Row {
+                children: vec![keyed()],
+            },
+        ),
+        FailsToStart {
+            fails: Rc::new(Cell::new(true)),
+            log: Rc::clone(&log),
+        }
+        .boxed(),
+    ]);
+    trees.build();
+
+    let records = trees.owner.take_recovered_panics();
+    let [record] = &records[..] else {
+        panic!("one panic, one record: {records:?}");
+    };
+    assert_eq!(record.hook, LifecycleHook::InitState);
+    let [_, error] = trees.children(trees.root)[..] else {
+        panic!(
+            "the root lost the keyed child and shows the error view: {:?}",
+            trees.children(trees.root)
+        );
+    };
+    assert_eq!(trees.slot(error), 2);
+    trees.assert_render_children_follow_slots(trees.root);
+    assert_eq!(trees.owner.dirty_count(), 0);
+}
+
+/// What a child of the parent that loses the keyed one is, by its position in
+/// one build.
+#[derive(Clone, Copy)]
+enum Child {
+    Keyed,
+    Component,
+    Render,
+}
+
+/// The children a `GlobalKey` leaves behind are matched by the slots they were
+/// built at, whichever of the two parents is built first.
+#[test]
+fn a_donor_matches_its_children_alike_before_and_after_the_move() {
+    use Child::{Component, Keyed as K, Render};
+
+    // The donor's children in its two builds, and which of the first ones
+    // stands at each slot of the second.
+    type Case = (&'static [Child], &'static [Child], &'static [Option<usize>]);
+    let cases: [Case; 4] = [
+        (
+            &[K, Component, Component],
+            &[Component, Component, Component],
+            &[None, Some(1), Some(2)],
+        ),
+        (
+            &[Component, K, Component],
+            &[Component, Component, Component],
+            &[Some(0), None, Some(2)],
+        ),
+        (&[Component, K], &[Render, Component], &[None, None]),
+        (&[Component, K], &[Component], &[Some(0)]),
+    ];
+    for (case, (before, after, expected)) in cases.into_iter().enumerate() {
+        for donor_first in [true, false] {
+            let log = BuildLog::default();
+            let key = GlobalKey::<KeyedState>::new();
+            let keyed = || {
+                Keyed {
+                    key: key.clone(),
+                    log: Rc::clone(&log),
+                }
+                .boxed()
+            };
+            let donor = |children: &[Child]| {
+                Row {
+                    children: children
+                        .iter()
+                        .map(|child| match child {
+                            K => keyed(),
+                            Component => named("component", &log, Row::default()),
+                            Render => Row::default().boxed(),
+                        })
+                        .collect(),
+                }
+                .boxed()
+            };
+            let mut trees = Trees::new();
+            trees.declare(vec![donor(before)]);
+            trees.build();
+            let donor_id = trees.children(trees.root)[0];
+            let built = trees.children(donor_id);
+
+            // The new parent holds the child deeper than the donor stands.
+            let taker = named(
+                "taker",
+                &log,
+                Row {
+                    children: vec![keyed()],
+                },
+            );
+            trees.declare(if donor_first {
+                vec![donor(after), taker]
+            } else {
+                vec![taker, donor(after)]
+            });
+            trees.build();
+            trees.owner.finalize_tree(&mut trees.tree);
+
+            assert!(trees.children(trees.root).contains(&donor_id));
+            let matched: Vec<Option<usize>> = trees
+                .children(donor_id)
+                .iter()
+                .map(|child| built.iter().position(|old| old == child))
+                .collect();
+            assert_eq!(matched, expected, "case {case}, donor first: {donor_first}");
+            trees.assert_render_children_follow_slots(donor_id);
+            assert!(trees.owner.take_global_key_diagnostics().is_empty());
+        }
+    }
+}
+
+/// A component a `GlobalKey` left empty mounts its next child between the
+/// render objects its siblings already hold.
+#[test]
+fn a_component_that_lost_its_child_mounts_the_next_one_in_its_slot() {
+    let log = BuildLog::default();
+    let key = GlobalKey::<KeyedState>::new();
+    let keyed = || {
+        Keyed {
+            key: key.clone(),
+            log: Rc::clone(&log),
+        }
+        .boxed()
+    };
+    let mut trees = Trees::new();
+    let loses = named(
+        "loses it",
+        &log,
+        Keyed {
+            key: key.clone(),
+            log: Rc::clone(&log),
+        },
+    );
+    let sibling = Row::default().boxed();
+    trees.declare(vec![loses.clone(), sibling.clone()]);
+    trees.build();
+    let component = trees.children(trees.root)[0];
+
+    let taker = Row {
+        children: vec![keyed()],
+    }
+    .boxed();
+    trees.declare(vec![loses, sibling.clone(), taker.clone()]);
+    trees.build();
+    trees.owner.finalize_tree(&mut trees.tree);
+    assert_eq!(trees.children(component), []);
+
+    trees.declare(vec![
+        named("loses it", &log, Row::default()),
+        sibling,
+        taker,
+    ]);
+    trees.build();
+
+    assert_eq!(trees.children(trees.root)[0], component);
+    assert_eq!(trees.children(component).len(), 1);
+    trees.assert_render_children_follow_slots(trees.root);
+}
+
+/// A sibling that changes a shared value as it starts reaches every listener
+/// mounted before it in the same pass: no two of them show different values.
+#[test]
+fn a_late_sibling_reaches_every_listener_mounted_before_it() {
+    const LISTENERS: usize = 300;
+    let channel = Rc::new(Channel::default());
+    let shown: Vec<_> = (0..LISTENERS)
+        .map(|_| Rc::new(RefCell::new(Vec::new())))
+        .collect();
+    let log = BuildLog::default();
+    let mut trees = Trees::new();
+    let mut children: Vec<BoxedView> = shown
+        .iter()
+        .map(|shown| {
+            named(
+                "row",
+                &log,
+                Listens {
+                    channel: Rc::clone(&channel),
+                    shown: Rc::clone(shown),
+                    child: Row::default().boxed(),
+                },
+            )
+        })
+        .collect();
+    children.push(
+        Raises {
+            channel: Rc::clone(&channel),
+        }
+        .boxed(),
+    );
+    trees.declare(children);
+    trees.build();
+
+    for (listener, shown) in shown.iter().enumerate() {
+        assert_eq!(*shown.borrow(), [0, 1], "listener {listener}");
+    }
+    assert_eq!(trees.owner.pending_external_builds(), 0);
+    assert_eq!(trees.owner.dirty_count(), 0);
+}
+
+/// Children that notify one ancestor while they start cost it one rebuild
+/// between them, which the report shows as a build beyond the elements built.
+#[test]
+fn children_that_notify_one_ancestor_cost_it_one_rebuild() {
+    let channel = Rc::new(Channel::default());
+    let shown = Rc::new(RefCell::new(Vec::new()));
+    let raises = || {
+        Raises {
+            channel: Rc::clone(&channel),
+        }
+        .boxed()
+    };
+    let mut trees = Trees::new();
+    trees.declare(vec![
+        Listens {
+            channel: Rc::clone(&channel),
+            shown: Rc::clone(&shown),
+            child: Row {
+                children: vec![raises(), raises(), raises()],
+            }
+            .boxed(),
+        }
+        .boxed(),
+    ]);
+    trees.build();
+
+    assert_eq!(*shown.borrow(), [0, 3]);
+    let report = trees.owner.last_frame_build_report();
+    assert_eq!(report.builds_run, report.elements_built + 1);
+}
+
+/// A mount changes what a saved premise was taken from and owes the frame that
+/// shows it, though none of its elements was scheduled.
+#[test]
+fn a_mount_owes_a_frame_and_outdates_the_premise() {
+    for (rows, frames, premise_holds) in [(0, 0, true), (2, 1, false)] {
+        let mut trees = Trees::new();
+        trees.declare(vec![Row::default().boxed(); rows]);
+        let requested = Arc::new(AtomicUsize::new(0));
+        let request = Arc::clone(&requested);
+        trees.owner.set_on_build_scheduled(move || {
+            request.fetch_add(1, Ordering::Relaxed);
+        });
+        let premise = trees.owner.build_premise();
+        trees.build();
+
+        assert_eq!(
+            requested.load(Ordering::Relaxed),
+            frames,
+            "frames requested by a mount of {rows} rows"
+        );
+        assert_eq!(
+            trees.owner.accepts_build_premise(&premise),
+            premise_holds,
+            "the premise saved before a mount of {rows} rows"
+        );
+    }
+}
+
+/// A view no element was made from is dropped once its parent waits for the
+/// next build, and a panic of its `Drop` does not replace the one that stopped
+/// the mount.
+#[test]
+fn a_view_that_panics_when_dropped_loses_neither_the_rebuild_nor_the_first_panic() {
+    let fails = Rc::new(Cell::new(true));
+    let armed = Rc::new(Cell::new(true));
+    let mut trees = Trees::new();
+    trees.owner.capabilities_mut().error_view_builder =
+        Some(|_| panic!("the error view cannot be made"));
+    let (child_fails, child_armed) = (Rc::clone(&fails), Rc::clone(&armed));
+    trees.declare(vec![
+        MakesChild {
+            make: Rc::new(move || {
+                FailsToMount {
+                    fails: Rc::clone(&child_fails),
+                    _guard: Rc::new(PanicsWhenDropped {
+                        armed: Rc::clone(&child_armed),
+                    }),
+                }
+                .boxed()
+            }),
+        }
+        .boxed(),
+    ]);
+
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
+        .expect_err("the panic of the error view factory goes on");
+    assert_eq!(
+        flui_foundation::panic::payload_text(payload.as_ref()),
+        Some("the error view cannot be made")
+    );
+    assert!(!armed.get(), "the view was dropped, and panicked");
+    let component = trees.children(trees.root)[0];
+    assert_eq!(trees.children(component), []);
+    assert_eq!(trees.owner.dirty_count(), 1, "the component waits");
+
+    fails.set(false);
+    trees.build();
+
+    assert_eq!(trees.children(component).len(), 1);
     assert_eq!(trees.owner.dirty_count(), 0);
 }

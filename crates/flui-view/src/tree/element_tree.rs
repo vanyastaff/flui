@@ -726,15 +726,16 @@ mod tests {
         });
 
         let _guard = tree.begin_reconcile(destination);
-        let moved = tree.mount_or_substitute(
-            &keyed.boxed(),
-            destination,
-            1,
-            &mut owner.element_owner_mut(),
-            ProvisionalOrder::during_reconcile(&[prefix], &[Some(suffix)]),
-            "retaking child during reconcile test",
-        )
-        .id();
+        let moved = tree
+            .mount_or_substitute(
+                &keyed.boxed(),
+                destination,
+                1,
+                &mut owner.element_owner_mut(),
+                ProvisionalOrder::during_reconcile(&[prefix], &[Some(suffix)]),
+                "retaking child during reconcile test",
+            )
+            .id();
         assert_eq!(moved, candidate);
         assert!(
             owner.take_recovered_panics().is_empty(),

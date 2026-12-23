@@ -30,7 +30,13 @@ pub struct ElementNode {
     pub(crate) parent: Option<ElementId>,
     /// Depth in the tree (root = 0). Private so every write goes through
     /// [`Self::set_depth`], which also stamps the element.
-    depth: usize,
+    ///
+    /// Narrower than the `usize` it is read as, so that `child_slots` fits
+    /// beside it.
+    depth: u32,
+    /// How many children the last build of this element declared, which is more
+    /// than [`Self::child_ids`] lists once a `GlobalKey` took one of them away.
+    child_slots: u32,
     /// Slot index within parent's children.
     pub(crate) slot: usize,
     /// The `GlobalKey` registered for this element, if any.
@@ -53,20 +59,22 @@ pub struct ElementNode {
     /// This node's slab-id-based child list — the single, authoritative
     /// element child graph.
     ///
-    /// Written by the production id-based reconciler
-    /// [`reconcile_children_by_id`](super::super::id_reconcile::reconcile_children_by_id),
-    /// which `build_scope` drives once per dirty element; read by every
-    /// child traversal in the framework (build, mount, unmount,
-    /// dirty-collection). The old per-element `Box<dyn ElementBase>` child
-    /// storage is gone — elements no longer own children.
+    /// Filled a child at a time by the first build of this element
+    /// ([`ElementTree::mount_next_child`](super::ElementTree::mount_next_child)) and
+    /// written whole by every later one
+    /// ([`reconcile_children_by_id`](super::super::id_reconcile::reconcile_children_by_id));
+    /// read by every child traversal in the framework (build, mount, unmount,
+    /// dirty-collection).
     ///
-    /// Ordering is meaningful: entry `i` is the element occupying child
-    /// slot `i` after the most recent id-reconcile, matching the new
-    /// view order.
+    /// In the order of the views the last build returned. Entry `i` stands at
+    /// slot `i` until a child leaves for another parent
+    /// ([`Self::release_child`]); the children after it keep their slots, so a
+    /// child is found by its slot through
+    /// [`ElementTree::child_index`](super::ElementTree::child_index).
     ///
     /// Two ids sit inline, in the bytes a `Vec` header takes, so a leaf, a
     /// single-child wrapper and a pair allocate no list.
-    pub(crate) child_ids: SmallVec<[ElementId; 2]>,
+    child_ids: SmallVec<[ElementId; 2]>,
     /// The set of [`InheritedView`](crate::view::InheritedView) providers in
     /// scope at this node — `provider view TypeId → provider ElementId` — so
     /// `BuildContext::depend_on_inherited` / `get_inherited` resolve the
@@ -100,6 +108,7 @@ impl ElementNode {
             kind: Some(kind),
             parent,
             depth: 0,
+            child_slots: 0,
             slot,
             registered_global_key: None,
             child_ids: SmallVec::new(),
@@ -119,7 +128,7 @@ impl ElementNode {
     /// The only writer of the depth. A node is only `&`-borrowed while its
     /// element is extracted for a build, so a write never meets that hole.
     pub(crate) fn set_depth(&mut self, depth: usize) {
-        self.depth = depth;
+        self.depth = u32::try_from(depth).expect("BUG: a tree is shallower than 2^32 levels");
         debug_assert!(
             self.kind.is_some(),
             "BUG: ElementNode::set_depth during the build_scope take/put window"
@@ -188,7 +197,7 @@ impl ElementNode {
 
     /// Get the depth in the tree.
     pub fn depth(&self) -> usize {
-        self.depth
+        self.depth as usize
     }
 
     /// Get the slot index.
@@ -227,10 +236,9 @@ impl ElementNode {
 
     /// Borrow this node's parallel, id-based child list.
     ///
-    /// The slice is ordered by child slot (entry `i` is slot `i`). It is
-    /// the read side of the id-based child model maintained by the id-based
-    /// reconciler (`super::id_reconcile::reconcile_children_by_id`); the
-    /// single element graph.
+    /// The slice is in slot order. Entry `i` stands at slot `i` unless a
+    /// `GlobalKey` took a child before it to another parent, which leaves the
+    /// slots of the others as they were until this element is built again.
     ///
     /// Public because it is the only way to observe a parent's own view of
     /// its children — [`Self::parent`] answers the child's side, and the two
@@ -262,19 +270,58 @@ impl ElementNode {
             self.child_ids.clear();
             self.child_ids.extend_from_slice(ids);
         }
+        self.set_child_slots(ids.len());
+    }
+
+    fn set_child_slots(&mut self, slots: usize) {
+        self.child_slots =
+            u32::try_from(slots).expect("BUG: an element declares fewer than 2^32 children");
+    }
+
+    /// How many slots this node's children stand in: the number of views its
+    /// last build declared, including the slots of children that left since.
+    pub(crate) fn child_slots(&self) -> usize {
+        self.child_slots as usize
+    }
+
+    /// Make room for exactly `count` children of a node that has none yet:
+    /// growing the list a push at a time would round it up.
+    pub(super) fn reserve_children(&mut self, count: usize) {
+        self.child_ids.reserve_exact(count);
+    }
+
+    /// Append `child`, which stands at `slot`, after every child listed.
+    pub(super) fn push_child(&mut self, child: ElementId, slot: usize) {
+        debug_assert!(
+            slot >= self.child_ids.len(),
+            "BUG: a child is appended after the ones before its slot"
+        );
+        self.child_ids.push(child);
+        self.set_child_slots(slot + 1);
+    }
+
+    /// Take `child` out of the list and leave its slot empty: the children
+    /// after it stand where the last build put them, and the next one matches
+    /// its views against those slots. Returns whether the child was listed.
+    pub(crate) fn release_child(&mut self, child: ElementId) -> bool {
+        let index = self.child_ids.iter().position(|&listed| listed == child);
+        if let Some(index) = index {
+            self.child_ids.remove(index);
+        }
+        index.is_some()
     }
 
     pub(super) fn commit_child_replacement(
         &mut self,
-        slot: usize,
+        index: usize,
         expected_old: ElementId,
         replacement: ElementId,
     ) {
         assert!(
-            self.child_ids.get(slot) == Some(&expected_old),
+            self.child_ids.get(index) == Some(&expected_old),
             "BUG: a replacement slot must still contain its preflighted old child after mount",
         );
-        self.child_ids[slot] = replacement;
+        self.child_ids[index] = replacement;
     }
 }
 
