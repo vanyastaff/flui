@@ -92,6 +92,11 @@ fn the_portal_on_a_bus_answers_every_service_as_the_linux_plugin_does() {
     for (service, on_bus, platform) in answers {
         assert_eq!(on_bus, platform, "{service}");
     }
+    assert_eq!(
+        answer::<flui_system::os::OsCapability>(&on_bus),
+        Ok(()),
+        "what the system is needs no portal"
+    );
 }
 
 #[test]

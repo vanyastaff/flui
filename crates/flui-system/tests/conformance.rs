@@ -368,7 +368,12 @@ fn the_os_names_itself_and_the_users_home(subject: Subject) {
     if let Some(os) = bench.handle::<OsCapability>() {
         let info = os.info();
         assert_ne!(info.name, "");
-        assert!(info.version.major > 0, "{info:?}");
+        // A Linux distribution may state no version.
+        assert!(
+            info.version
+                .map_or(cfg!(target_os = "linux"), |version| version.major > 0),
+            "{info:?}"
+        );
     }
     let Some(dirs) = bench.handle::<UserDirCapability>() else {
         return;
