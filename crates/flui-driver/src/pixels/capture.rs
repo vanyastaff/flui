@@ -1,7 +1,8 @@
 //! A window's captures, stable captures, masks and baseline comparisons, as [`Window`] methods.
 //!
-//! Each is a command of a trace: `capture.<source>` for a capture, `pixels.expect_baseline` and
-//! `pixels.check` for the comparisons. The trace keeps the pixels compared as its evidence when it
+//! Each is a command of a trace: the method its source names for a capture (`window.screenshot`,
+//! `window.rendered_screenshot`, `os.screenshot`), `pixels.capture_stable`, `pixels.expect_baseline`,
+//! and `pixels.check` for a watched window. The trace keeps the pixels compared as its evidence when it
 //! keeps captures (`TraceOptions::keep_captures`, `keep_text`), and counts them when it does not.
 
 use std::time::Duration;
@@ -74,7 +75,9 @@ impl BaselineOptions {
 #[derive(Serialize)]
 struct CaptureCommand<'a> {
     window: WindowId,
-    source: CaptureSource,
+    /// Where the pixels come from; none for one capture, whose method is named for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<CaptureSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stable_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -97,7 +100,7 @@ impl Window<'_> {
         let id = self.id;
         let command = CaptureCommand {
             window: id,
-            source,
+            source: None,
             stable_ms: None,
             frames: None,
             baseline: None,
@@ -127,14 +130,14 @@ impl Window<'_> {
         let id = self.id;
         let command = CaptureCommand {
             window: id,
-            source,
+            source: Some(source),
             stable_ms: Some(millis(timeout)),
             frames: None,
             baseline: None,
         };
         let mut kept = None;
         self.driver
-            .command(capture_method(source), command, |driver, _| {
+            .command(method_name::CAPTURE_STABLE, command, |driver, _| {
                 let capture = stable(driver, id, source, timeout, &[])?;
                 driver.trace_evidence(capture.image());
                 let meta = Meta::of(&capture);
@@ -162,7 +165,7 @@ impl Window<'_> {
         let id = self.id;
         let command = CaptureCommand {
             window: id,
-            source,
+            source: Some(source),
             stable_ms: None,
             frames: Some(frames),
             baseline: None,
@@ -221,7 +224,7 @@ impl Window<'_> {
         let timeout = options.timeout.unwrap_or(self.driver.timeout);
         let command = CaptureCommand {
             window: id,
-            source: options.source,
+            source: Some(options.source),
             stable_ms: Some(millis(timeout)),
             frames: None,
             baseline: Some(name),
@@ -256,6 +259,7 @@ impl Window<'_> {
 mod method_name {
     pub(super) const OS: &str = "os.screenshot";
     pub(super) const CHECK: &str = "pixels.check";
+    pub(super) const CAPTURE_STABLE: &str = "pixels.capture_stable";
     pub(super) const EXPECT_BASELINE: &str = "pixels.expect_baseline";
 }
 

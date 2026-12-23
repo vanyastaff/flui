@@ -4,28 +4,50 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flui_protocol::error::Retry;
 use flui_protocol::input_recording::REDACTED;
-use flui_protocol::method::{self, Method as _};
+use flui_protocol::method::{
+    self, EventsSubscribe, Method as _, PerfStop, RecordingStart, RecordingStop, SessionHolds,
+};
 use flui_protocol::version::ProtocolVersion;
 use serde_json::Value;
 
 use super::format::{Positions, Privacy, TraceError};
-use super::handles::{HoldNumber, RecordedHold, WireSchema};
+use super::handles::{HeldAs, Hold, WireSchema};
 use super::reader::Trace;
 use super::redact::{self, holds_redaction};
 use crate::driver::Driver;
 use crate::error::{Error, Result};
 use crate::scenario::WindowSpec;
 
-/// Fields a replay never compares: the times and frame counts of a run, and the numbers
-/// `session.holds` lists, one of which was the recording the trace itself held.
-const VOLATILE: &[&str] = &[
-    "t_ms",
-    "frame",
-    "frames",
-    "recordings",
-    "subscriptions",
-    "app_subscriptions",
+/// Fields a replay never compares: the times and frame counts of a run.
+const VOLATILE: &[&str] = &["t_ms", "frame", "frames"];
+
+/// The lists of `session.holds` that name holds by their numbers, each with the method that starts
+/// one.
+const HELD: [(&str, &str); 3] = [
+    ("recordings", RecordingStart::NAME),
+    ("subscriptions", EventsSubscribe::NAME),
+    ("app_subscriptions", EventsSubscribe::NAME),
 ];
+
+/// The fields of `method`'s answer that are the run's own and never compared: the number of what
+/// it left held, which is paired, the environment a recording starts in, which another host has
+/// otherwise, and what a recording or a perf span measured, which is the run's pace.
+fn of_the_run(method: &str) -> &'static [&'static str] {
+    match method {
+        RecordingStart::NAME => &["recording", "header"],
+        RecordingStop::NAME => &["rows", "lost_rows", "native_lost_rows"],
+        EventsSubscribe::NAME => &["subscription"],
+        PerfStop::NAME => &[
+            "frame_time",
+            "refresh_period_ms",
+            "dropped",
+            "janky",
+            "input_to_present",
+            "worst",
+        ],
+        _ => &[],
+    }
+}
 
 /// Fields a replay compares only at exact fidelity: where things were.
 const POSITIONS: &[&str] = &["rect", "surface_rect", "point", "at", "x", "y"];
@@ -39,7 +61,7 @@ pub struct ReplayReport {
     /// The commands not sent, each with why.
     pub skipped: Vec<Skipped>,
     /// The command the replay refused to send, which ended it: one that would send redacted
-    /// text.
+    /// text, or stop what the trace did not start.
     pub refused: Option<Skipped>,
     /// The first result that differed; none when every compared result matched.
     pub divergence: Option<Divergence>,
@@ -107,18 +129,22 @@ pub struct Divergence {
 ///   names stands for the one the replay's result names in its place, and a later command's
 ///   parameters are sent with the replay's handle. Only the positions the method's own schema
 ///   types as a handle are read as handles (`handles`): a text, a locator's name or an input
-///   source's id that looks like one (`e1`) is text. The number of a recording or a subscription
-///   stands for the replay's the same way. Locators are sent as written, so the replay
+///   source's id that looks like one (`e1`) is text. Locators are sent as written, so the replay
 ///   resolves them again.
+/// - **Holds** (a recording, a subscription, a perf span): the number of one stands for the
+///   replay's the same way, in the stop that names it and in what `session.holds` lists. A stop of
+///   one that no command of the trace started ends the replay there, refused: its number may be
+///   another hold's here. A hold from before the trace is not compared.
 /// - **Redacted text** is never sent: a command of a redacted trace whose parameters hold the
 ///   redaction mark ends the replay there, refused (ADR-0215 §5, ADR-0241 §4); the trace does not
 ///   hold what was typed. A trace recorded with `keep_text` replays it.
-/// - **Times and frames** (`t_ms`, `frame`, `frames`) are left out of the comparison.
+/// - **Times and frames** (`t_ms`, `frame`, `frames`) are left out of the comparison, and so are
+///   the environment a recording starts in, the rows it counted and the times a perf span measured.
 /// - **Positions** (`rect`, `surface_rect`, `point`, `at`, `x`, `y`) are compared only when the
 ///   header's fidelity is exact.
 /// - **Text** in a redacted trace is compared redacted: the replay's result is redacted the same
 ///   way first, and the report counts the texts it could not compare.
-/// - A failure compares by its wire code, or by the name of the driver's own failure.
+/// - **A failure** compares by its wire code, or by the name of the driver's own failure.
 ///
 /// The first result that differs ends the replay with a [`Divergence`]; a command the trace holds no
 /// answer to is sent and ends it too. A command whose method is not in the protocol's table (a
@@ -199,16 +225,33 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             });
             break;
         }
+        let stopped = Hold::stopped_by(row.name)
+            .and_then(|hold| Some((hold, hold.stopped(&command.params)?)));
+        // The number of a hold the trace did not start may name one the replay did start, and a
+        // stop that succeeded in the trace has nothing to stop here.
+        if let Some((_, held)) = &stopped
+            && !handles.holds.contains_key(held)
+            && (held.number.is_some() || step.result.is_some_and(|result| result.ok.is_some()))
+        {
+            report.refused = Some(Skipped {
+                seq: command.seq,
+                method: command.method.clone(),
+                reason: "it stops a recording, a subscription or a perf span that no command of \
+                         the trace started, so the replay has none to stop in its place"
+                    .into(),
+            });
+            break;
+        }
         let mut params = command.params.clone();
         handles.substitute(
             &mut params,
             &schema.handles(row.name, false, &command.params),
         );
-        if let Some(hold) = HoldNumber::named_by(row.name)
-            && let Some(named) = hold.read(&command.params)
-            && let Some(number) = handles.holds.get(&named)
+        if let Some((hold, held)) = &stopped
+            && let Some(field) = hold.number
+            && let Some(Some(number)) = handles.holds.get(held)
         {
-            params[hold.field] = Value::from(*number);
+            params[field] = Value::from(*number);
         }
         // What the target says is compared, and reported, as the trace would keep it.
         let answered = match driver.call_value(row.name, params) {
@@ -225,33 +268,40 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             report.unanswered = Some(command.seq);
             break;
         };
-        let minted = HoldNumber::minted_by(row.name);
-        if let Some(hold) = minted
-            && let Some(recorded) = recorded.ok.as_ref().and_then(|ok| hold.read(ok))
-            && let Some((.., number)) = answered.as_ref().ok().and_then(|ok| hold.read(ok))
+        // The trace's own text is redacted again: one written before a field joined the redaction
+        // holds what the replay's answer has lost.
+        let expected = recorded.ok.clone().map(|mut ok| {
+            if redacted {
+                redact::output(&schema, row.name, &mut ok);
+            }
+            ok
+        });
+        if let Some(hold) = Hold::started_by(row.name)
+            && let (Some(then), Ok(now)) = (&expected, &answered)
+            && let Some(held) = hold.started(&command.params, then)
         {
-            handles.holds.insert(recorded, number);
+            let number = hold
+                .started(&command.params, now)
+                .and_then(|now| now.number);
+            handles.holds.insert(held, number);
         }
         let mut compare = Compare {
             positions,
             handles: &mut handles,
-            handle_positions: recorded
-                .ok
+            handle_positions: expected
                 .as_ref()
                 .map_or_default(|ok| schema.handles(row.name, true, ok)),
-            minted: minted.map(|hold| hold.field),
+            own: of_the_run(row.name),
+            lists_holds: row.name == SessionHolds::NAME,
             redacted_texts: 0,
         };
-        let divergence = match (&recorded.ok, &recorded.error, answered) {
+        let divergence = match (&expected, &recorded.error, answered) {
             (Some(expected), _, Ok(actual)) => compare.values(expected, &actual),
-            (_, Some(expected), Err(actual)) => {
-                let (expected, actual) = (expected.cause(), actual.cause());
-                (expected != actual).then(|| Mismatch {
-                    at: "/error".into(),
-                    expected,
-                    actual,
-                })
-            }
+            (_, Some(expected), Err(actual)) => (!expected.same_cause(&actual)).then(|| Mismatch {
+                at: "/error".into(),
+                expected: expected.cause(),
+                actual: actual.cause(),
+            }),
             (Some(expected), _, Err(actual)) => Some(Mismatch {
                 at: String::new(),
                 expected: expected.clone(),
@@ -288,8 +338,8 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
 struct Handles {
     recorded_to_actual: BTreeMap<String, String>,
     actual_to_recorded: BTreeMap<String, String>,
-    /// The replay's number of each recording and subscription the trace names.
-    holds: BTreeMap<RecordedHold, u64>,
+    /// What the trace started, with the number the replay's own start answered, where it has one.
+    holds: BTreeMap<HeldAs, Option<u64>>,
 }
 
 impl Handles {
@@ -360,13 +410,46 @@ struct Compare<'a> {
     handles: &'a mut Handles,
     /// Where the recorded result holds handles, as JSON pointers.
     handle_positions: BTreeSet<String>,
-    /// The field of the result that holds the number of what the call left held, paired already.
-    minted: Option<&'static str>,
+    /// The fields of the result that are the run's own ([`of_the_run`]).
+    own: &'static [&'static str],
+    /// Whether the result lists what is held ([`HELD`]).
+    lists_holds: bool,
     /// The strings that are the redaction mark on both sides.
     redacted_texts: u64,
 }
 
 impl Compare<'_> {
+    /// The numbers the list `key` of `session.holds` has for `window`, as the replay numbers them:
+    /// those the trace's commands started, of each side. A hold from before the trace, as its own
+    /// recording is, is no command's work, and the two runs need not agree on it.
+    fn held(
+        &self,
+        key: &str,
+        window: Option<&str>,
+        expected: &Value,
+        actual: &Value,
+    ) -> Option<(Vec<u64>, Vec<u64>)> {
+        let (_, started_by) = HELD.iter().find(|(list, _)| *list == key)?;
+        let paired: BTreeMap<u64, u64> = self
+            .handles
+            .holds
+            .iter()
+            .filter(|(held, _)| held.started_by == *started_by && held.window.as_deref() == window)
+            .filter_map(|(held, number)| Some((held.number?, (*number)?)))
+            .collect();
+        let numbers = |list: &Value| -> Option<Vec<u64>> {
+            list.as_array()?.iter().map(Value::as_u64).collect()
+        };
+        let mut expected: Vec<u64> = numbers(expected)?
+            .iter()
+            .filter_map(|number| paired.get(number).copied())
+            .collect();
+        expected.sort_unstable();
+        let mut actual = numbers(actual)?;
+        actual.retain(|number| paired.values().any(|paired| paired == number));
+        Some((expected, actual))
+    }
+
     fn values(&mut self, expected: &Value, actual: &Value) -> Option<Mismatch> {
         self.walk(String::new(), expected, actual)
     }
@@ -384,14 +467,28 @@ impl Compare<'_> {
                 let keys: std::collections::BTreeSet<&String> =
                     left.keys().chain(right.keys()).collect();
                 for key in keys {
-                    let paired = at.is_empty() && self.minted == Some(key.as_str());
-                    if paired
+                    let own = at.is_empty() && self.own.contains(&key.as_str());
+                    if own
                         || VOLATILE.contains(&key.as_str())
                         || (!self.positions && POSITIONS.contains(&key.as_str()))
                     {
                         continue;
                     }
                     let child = format!("{at}/{}", key.replace('~', "~0").replace('/', "~1"));
+                    if self.lists_holds
+                        && let (Some(then), Some(now)) = (left.get(key), right.get(key))
+                        && let window = left.get("window").and_then(Value::as_str)
+                        && let Some((expected, actual)) = self.held(key, window, then, now)
+                    {
+                        if expected != actual {
+                            return Some(Mismatch {
+                                at: child,
+                                expected: expected.into(),
+                                actual: actual.into(),
+                            });
+                        }
+                        continue;
+                    }
                     match (left.get(key), right.get(key)) {
                         (Some(left), Some(right)) => {
                             if let Some(mismatch) = self.walk(child, left, right) {

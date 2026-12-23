@@ -188,6 +188,15 @@ impl TraceError {
         }
     }
 
+    /// Whether `actual`, a replay's failure, has this recorded one's cause. A trace that names no
+    /// cause, as one written before `failure` was, says only that the failure was the driver's own.
+    pub(crate) fn same_cause(&self, actual: &Self) -> bool {
+        match (&self.code, &self.failure) {
+            (None, None) => actual.code.is_none(),
+            _ => self.cause() == actual.cause(),
+        }
+    }
+
     /// What failed, as a replay compares it: the wire code, or the driver's own failure by name.
     pub(crate) fn cause(&self) -> Value {
         match (&self.code, &self.failure) {

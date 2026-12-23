@@ -1197,10 +1197,10 @@ fn input_row(row: serde_json::Value) -> serde_json::Value {
     })
 }
 
+/// A stand-in app that serves the input and native layers of a recording: it sends the lines of
+/// one native stream and then `lines` once the recording starts.
 #[cfg(any(unix, windows))]
-#[test]
-fn a_trace_holds_the_apps_native_recording_and_reads_it_back_without_the_core() {
-    use flui_driver::protocol::native_recording::{Backend, Row as NativeRow};
+fn native_app(lines: Vec<serde_json::Value>) -> flui_driver::testing::ScriptedAgent {
     use flui_driver::protocol::record::RecordLayer;
     use flui_driver::protocol::session::Capabilities;
     use flui_driver::testing::{AfterLines, Reply, ScriptedAgent};
@@ -1217,7 +1217,7 @@ fn a_trace_holds_the_apps_native_recording_and_reads_it_back_without_the_core() 
     .to_vec();
     capabilities.record = vec![RecordLayer::Input, RecordLayer::Native];
     let mut asked_native = false;
-    let agent = ScriptedAgent::start_with(
+    ScriptedAgent::start_with(
         capabilities,
         Box::new(move |method, params| match method {
             "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
@@ -1227,19 +1227,19 @@ fn a_trace_holds_the_apps_native_recording_and_reads_it_back_without_the_core() 
             })),
             "recording.start" => {
                 asked_native = params["layers"] == json!(["input", "native"]);
+                let mut sent = vec![
+                    native_line(json!({ "header": { "flui_native_recording": 4, "backend": "win32" } })),
+                    native_line(json!({ "row": { "row": "click_settings" } })),
+                    native_line(json!({ "gap": { "rows": 2 } })),
+                ];
+                sent.extend(lines.iter().cloned());
                 Reply::ResultThenLines {
                     result: json!({
                         "recording": 1,
                         "window": "w1",
                         "header": { "flui_recording": 6, "clock": "monotonic", "windows": [{ "window": 1, "scale_factor": 2.0 }] },
                     }),
-                    lines: vec![
-                        native_line(json!({ "header": { "flui_native_recording": 4, "backend": "win32" } })),
-                        native_line(json!({ "row": { "row": "click_settings" } })),
-                        native_line(json!({ "gap": { "rows": 2 } })),
-                        input_row(json!({ "deadline": { "window": 1, "t": 5, "member": 1 } })),
-                        json!({ "event": "events.gap", "params": { "missed": 3 } }),
-                    ],
+                    lines: sent,
                     then: AfterLines::Serve,
                 }
             }
@@ -1252,9 +1252,38 @@ fn a_trace_holds_the_apps_native_recording_and_reads_it_back_without_the_core() 
             _ => Reply::Close,
         }),
     )
-    .expect("the stand-in starts");
-    let mut driver =
-        Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(5)).expect("attached");
+    .expect("the stand-in starts")
+}
+
+/// A driver attached to `agent`.
+#[cfg(any(unix, windows))]
+fn attached(agent: &flui_driver::testing::ScriptedAgent) -> Driver {
+    Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(5)).expect("attached")
+}
+
+/// A report of one check that passed.
+#[cfg(any(unix, windows))]
+fn passed() -> Report {
+    let mut report = Report::new();
+    report.push(flui_driver::protocol::report::Check::new(
+        "recorded",
+        flui_driver::protocol::report::Outcome::Passed,
+    ));
+    report
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn a_trace_holds_the_apps_native_recording_and_reads_it_back_without_the_core() {
+    use flui_driver::protocol::native_recording::{Backend, Row as NativeRow};
+    use flui_driver::protocol::record::RecordLayer;
+    use serde_json::json;
+
+    let agent = native_app(vec![
+        input_row(json!({ "deadline": { "window": 1, "t": 5, "member": 1 } })),
+        json!({ "event": "events.gap", "params": { "missed": 3 } }),
+    ]);
+    let mut driver = attached(&agent);
     let root = tempfile::tempdir().expect("a temporary directory");
     let dir = trace_dir(&root, "native");
     driver
@@ -1263,11 +1292,7 @@ fn a_trace_holds_the_apps_native_recording_and_reads_it_back_without_the_core() 
     driver
         .windows()
         .expect("a command between the start and the stop");
-    let mut report = Report::new();
-    report.push(flui_driver::protocol::report::Check::new(
-        "recorded",
-        flui_driver::protocol::report::Outcome::Passed,
-    ));
+    let mut report = passed();
     let summary = driver
         .finish_trace(&mut report)
         .expect("the trace finishes");
@@ -1333,6 +1358,72 @@ fn a_trace_holds_the_apps_native_recording_and_reads_it_back_without_the_core() 
     assert_eq!(
         (event.name.as_str(), &event.params),
         ("events.gap", &json!({ "missed": 3 }))
+    );
+    drop(driver);
+    agent
+        .join(Duration::from_secs(5))
+        .expect("the stand-in ends");
+}
+
+/// The native layer's files are the trace's own, so a passing run removes them with the rest.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_passing_run_removes_the_native_layer_too() {
+    let agent = native_app(Vec::new());
+    let mut driver = attached(&agent);
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "native");
+    driver
+        .start_trace(TraceOptions::new(&dir).mode(TraceMode::RetainOnFailure))
+        .expect("the trace starts");
+    let summary = driver
+        .finish_trace(&mut passed())
+        .expect("the trace finishes");
+    assert_eq!(summary.native.len(), 1, "it held a native stream");
+    assert_eq!(summary.dir, None);
+    assert!(!dir.exists(), "{:?}", std::fs::read_dir(&dir));
+    drop(driver);
+    agent
+        .join(Duration::from_secs(5))
+        .expect("the stand-in ends");
+}
+
+/// The rows of the trace's recording that arrive while the caller takes its events are the
+/// trace's all the same.
+#[cfg(any(unix, windows))]
+#[test]
+fn taking_events_loses_no_row_of_the_recording() {
+    use serde_json::json;
+
+    const ROWS: u64 = 400;
+    let rows =
+        (0..ROWS).map(|t| input_row(json!({ "deadline": { "window": 1, "t": t, "member": 1 } })));
+    let agent = native_app(rows.collect());
+    let mut driver = attached(&agent);
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "taken");
+    driver
+        .start_trace(TraceOptions::new(&dir))
+        .expect("the trace starts");
+    let input = dir.join("input.jsonl");
+    let written = || {
+        let text = std::fs::read_to_string(&input).unwrap_or_default();
+        text.lines().count() as u64
+    };
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while written() <= ROWS && std::time::Instant::now() < end {
+        let (events, dropped) = driver.take_events();
+        assert!(events.is_empty() && dropped == 0, "{events:?}");
+    }
+    driver
+        .finish_trace(&mut passed())
+        .expect("the trace finishes");
+    let text = std::fs::read_to_string(&input).expect("the recording");
+    assert_eq!(
+        text.lines()
+            .filter(|line| line.contains("deadline"))
+            .count() as u64,
+        ROWS
     );
     drop(driver);
     agent

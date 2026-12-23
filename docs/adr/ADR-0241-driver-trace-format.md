@@ -53,10 +53,10 @@ versioned header (ADR-0215 §3).
    a replay resolves again.
    - A value is read along the protocol's own schema of its method or event. A string the schema
      closes (a word of the vocabulary, a handle, a pattern) is kept, and so is free text the
-     protocol itself writes, field by field; free text of the app or the person, and a string the
-     schema has no place for, become the redaction mark. A command whose parameters its method does
-     not read is refused by the app, so nothing says what they hold: every string and number in it
-     is replaced.
+     protocol itself writes, field by field; free text of the app or the person, and all the schema
+     does not describe, numbers included, become the redaction mark. A text match is the caller's
+     only where the schema has one. A command whose parameters its method does not read is refused
+     by the app, so nothing says what they hold: every string and number in it is replaced.
    - A key is named by the character it types, so a key or a chord that may have typed one is
      replaced; a key that types nothing (`Enter`) and a shortcut (`Control+a`) are kept. The caret
      of a composition counts its characters, so it goes with the text.
@@ -68,10 +68,13 @@ versioned header (ADR-0215 §3).
    reader refuses a newer major version with the version it found.
 6. A replay re-issues commands and compares results modulo volatile fields (times, frame ids).
    - The names a run mints are paired by first appearance: handles, and the numbers of recordings
-     and subscriptions, so a stop names the recording the replay's own start answered.
+     and subscriptions, in the stop that names one and in what `session.holds` lists. A stop of a
+     hold no command of the trace started ends the replay, refused at that row: its number may be
+     another hold's in the replay.
    - It compares input positions only when the header's `fidelity.positions` is `exact`, and
      otherwise only order and kinds. A failure is compared by its code or its name, never by its
-     message. Events and captures are not compared.
+     message. Events, captures, the environment a recording starts in, and what a recording or a
+     perf span measured are not compared.
    - It refuses a target whose window size differs from the header's, and it never sends redacted
      text: a redacted row ends the replay, refused at that row. A command the trace holds no answer
      to is sent and ends it too, since the app may be anywhere after it.
@@ -90,8 +93,8 @@ versioned header (ADR-0215 §3).
      statement it would be when that is one line), text the trace redacted, an element or a second
      window named by a handle of the recorded run, the stop of what the test does not start,
      parameters too deep for `serde_json::json!`.
-   - The header also says how many commands the trace sent through the operating system's input,
-     which the test sends to the app itself.
+   - The header also says how many commands went through the operating system's input in the trace
+     without the test asking for it, and how many require it, for which the test needs a lane.
    - What a trace holds reaches the test only inside a literal or, escaped, inside a comment: a
      trace may come from elsewhere, and none of its text becomes code.
    - Neither codegen nor a replay reads raw coordinates when a locator is present.
@@ -135,7 +138,9 @@ divergence and a deliberately changed app diverging at the expected `seq`; a rep
 redacted row; a trace cut short, unanswered or empty never matching
 (`a_trace_cut_short_unanswered_or_empty_never_matches_its_replay`,
 `a_replay_stops_at_a_command_that_was_never_answered`); the run's own numbers
-(`a_replay_sends_its_own_number_of_a_recording_and_a_subscription`) and failures
+(`a_replay_sends_its_own_number_of_a_recording_and_a_subscription`,
+`a_replay_stops_nothing_the_trace_did_not_start`,
+`a_replay_sees_a_hold_the_app_did_not_let_go`) and failures
 (`a_replay_tells_the_drivers_own_failures_apart`); a report without the app's text
 (`a_replay_of_a_redacted_trace_reports_no_text`).
 
@@ -143,7 +148,8 @@ Its `trace_codegen` tests: codegen output compiling and passing
 (`codegen_writes_the_checked_in_test_from_a_trace`), and each rule of item 7
 (`codegen_writes_no_statement_the_trace_does_not_bear_out`, `codegen_asserts_every_wait_it_writes`,
 `codegen_asserts_every_check_that_held`, `codegen_stops_what_the_test_started`,
+`codegen_stops_the_perf_span_the_test_started`, `codegen_names_no_answer_the_test_does_not_use`,
 `codegen_does_not_type_what_a_trace_redacted`, `codegen_sends_no_handle_of_the_recorded_run`,
 `codegen_marks_a_call_nested_deeper_than_the_macro_takes`,
-`a_generated_test_says_when_the_trace_sent_input_through_the_system`,
+`a_generated_test_says_when_input_goes_through_the_system`,
 `a_traces_text_never_becomes_code_of_the_test`).

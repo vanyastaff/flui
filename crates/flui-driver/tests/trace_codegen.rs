@@ -78,7 +78,7 @@ fn code(test: &str) -> Vec<&str> {
 /// The code of a test that does nothing but launch its app.
 const LAUNCH_ALONE: [&str; 4] = [
     "fn generated() -> flui_driver::Result<()> {",
-    "let mut driver = Driver::launch(Launch::headless(app))?;",
+    "let _driver = Driver::launch(Launch::headless(app))?;",
     "Ok(())",
     "}",
 ];
@@ -466,27 +466,117 @@ fn codegen_stops_what_the_test_started() {
     );
     assert!(
         test.contains(
-            "// not generated: recording.stop (seq 7): it names a recording or a subscription \
-             the test does not start"
+            "// not generated: recording.stop (seq 7): it stops a recording, a subscription or a \
+             perf span the test does not start"
         ),
         "{test}"
     );
 }
 
-/// The generated test sends its input to the app, so it says when the trace's went through the
-/// operating system.
+/// A window has one perf span, stopped by the window alone: a stop is written after the test's own
+/// start of one, and marked when a span ran before the trace.
 #[test]
-fn a_generated_test_says_when_the_trace_sent_input_through_the_system() {
-    let tapped = |via: &str| {
+fn codegen_stops_the_perf_span_the_test_started() {
+    let window = json!({ "window": "w5" });
+    let stop = [
+        command(3, "perf.stop", window.clone()),
+        ok(3, json!({ "frames": 2 })),
+    ];
+    let [list, listed] = windows();
+    let mut rows = vec![list, listed];
+    rows.extend(stop.clone());
+    let test = generate(&rows);
+    assert_eq!(code(&test), LAUNCH_ALONE, "{test}");
+    assert!(
+        test.contains("// not generated: perf.stop (seq 3): it stops a recording, a subscription"),
+        "{test}"
+    );
+
+    let [list, listed] = windows();
+    let mut rows = vec![
+        list,
+        listed,
+        command(2, "perf.start", window),
+        ok(2, json!({})),
+    ];
+    rows.extend(stop);
+    let test = generate(&rows);
+    let calls: Vec<&str> = code(&test)
+        .into_iter()
+        .filter(|line| line.contains("call_value"))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "driver.call_value(\"perf.start\", serde_json::json!({\"window\": window}))?;",
+            "driver.call_value(\"perf.stop\", serde_json::json!({\"window\": window}))?;",
+        ],
+        "{test}"
+    );
+}
+
+/// An answer no statement of the test reads is held by no variable, which `-D warnings` refuses.
+#[test]
+fn codegen_names_no_answer_the_test_does_not_use() {
+    let [list, listed] = windows();
+    let test = generate(&[
+        list,
+        listed,
+        command(
+            2,
+            "recording.start",
+            json!({ "window": "w5", "layers": ["input"] }),
+        ),
+        ok(2, json!({ "window": "w5", "recording": 7 })),
+        command(
+            3,
+            "recording.stop",
+            json!({ "window": "w5", "recording": 7 }),
+        ),
+        json!({ "result": { "seq": 3, "t_ms": 0, "error": { "code": "gone", "message": "it closed" } } }),
+    ]);
+    assert!(
+        code(&test)[3].starts_with("driver.call_value(\"recording.start\", "),
+        "{test}"
+    );
+    assert!(
+        test.contains("// not generated: recording.stop (seq 3): it failed in the trace"),
+        "{test}"
+    );
+}
+
+/// The generated test sends its input to the app unless a command says otherwise, so it says when
+/// the trace's went through the operating system, and when the test needs a lane for its own.
+#[test]
+fn a_generated_test_says_when_input_goes_through_the_system() {
+    let target = json!({ "locator": { "identifier": "save" } });
+    let tapped = |via: &str, params: Value| {
         once(
             "element.tap",
-            json!({ "target": { "locator": { "identifier": "save" } } }),
+            params,
             json!({ "via": via, "effect": { "kind": "ran" } }),
         )
     };
-    let note = "//! In the trace 1 command(s) went through the operating system's input";
-    assert!(tapped("os").contains(note), "{}", tapped("os"));
-    assert!(!tapped("synthetic").contains("operating system"));
+    let plain = json!({ "target": target });
+    let went = "//! 1 of its command(s) went through the operating system's input in the trace";
+    let needs = "//! 1 of its command(s) require the operating system's input";
+    let test = tapped("os", plain.clone());
+    assert!(test.contains(went) && !test.contains(needs), "{test}");
+    let test = tapped("synthetic", plain);
+    assert!(!test.contains("operating system"), "{test}");
+
+    let required = json!({ "target": target, "via": { "prefer": "os", "require": true } });
+    let test = tapped("os", required);
+    assert!(test.contains(needs) && !test.contains(went), "{test}");
+    assert!(
+        code(&test)[2].contains("\"via\": {\"prefer\": \"os\", \"require\": true}"),
+        "it is sent as recorded: {test}"
+    );
+
+    // A command the test does not send says nothing of its input.
+    let test = tapped("os", json!({ "target": { "element": "w5/e4" } }));
+    assert_eq!(code(&test), LAUNCH_ALONE, "{test}");
+    assert!(!test.contains("operating system"), "{test}");
 }
 
 /// The main window is known from the first list of windows, also for a command before it.

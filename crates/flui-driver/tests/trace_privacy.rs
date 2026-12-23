@@ -191,6 +191,9 @@ fn text_put_where_the_protocol_has_none_is_redacted() {
         json!({ "target": target, "text": 4711 }),
         json!({ "target": target, "text": "x", "note": "hunter2" }),
         json!({ "target": target, "text": "x", "was": { "match": "exact", "text": "hunter2" } }),
+        // A text match spread over the call, which the app reads by its `text` alone.
+        json!({ "target": target, "match": "exact", "text": "hunter2" }),
+        json!({ "target": target, "text": "x", "pin": 4711 }),
     ];
     let trace = record(&mut counter(), &dir, TraceOptions::new(&dir), |driver| {
         for call in calls.clone() {

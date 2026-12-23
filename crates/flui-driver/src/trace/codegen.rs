@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use flui_protocol::input::InputPath;
+use flui_protocol::input::{InputPath, InputPolicy};
 use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
 use flui_protocol::method::{self, Leaves, Method as _};
 use flui_protocol::verdict::Verdict;
@@ -13,7 +13,7 @@ use flui_protocol::wire::Checked;
 use serde_json::Value;
 
 use super::format::Privacy;
-use super::handles::{HoldNumber, RecordedHold, WireSchema};
+use super::handles::{HeldAs, Hold, WireSchema};
 use super::reader::{Step, Trace};
 use super::redact::holds_redaction;
 use crate::error::{Error, Result};
@@ -67,8 +67,9 @@ impl CodegenOptions {
 /// - one not in the protocol's method table yet (a pixel check), and a session's start or end. A
 ///   replay skips the same two and lists them.
 ///
-/// The test sends input the way its `launch` does, which is through the app: the header says how
-/// many commands of the trace went through the operating system instead.
+/// The test sends its input to the app itself unless a recorded command asks for the operating
+/// system's. The header says how many commands went through it in the trace without the test asking
+/// for it, and how many require it, for which the test needs a lane.
 ///
 /// Locators are never resolved to coordinates or handles, so the test finds the elements again.
 /// Nothing a trace holds reaches the test but inside a literal or, escaped, inside a comment, so a
@@ -76,33 +77,33 @@ impl CodegenOptions {
 ///
 /// # Errors
 ///
-/// [`Error::InvalidArgument`] for a test name that is not a Rust identifier, or is `expect`, which
-/// the test may import.
+/// [`Error::InvalidArgument`] for a test name that is not a Rust identifier, or is `expect` or
+/// `Ok`, which the test calls.
 pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
     let name = &options.test_name;
-    if !is_identifier(name) || name == "expect" {
+    if !is_identifier(name) || SHADOWED.contains(&name.as_str()) {
         return Err(Error::invalid_argument(format!(
-            "a test's name is a Rust identifier other than `expect`, which the test may import, \
-             not `{name}`"
+            "a test's name is a Rust identifier other than `expect` and `Ok`, which the test \
+             calls, not `{name}`"
         )));
     }
     let steps = trace.steps();
-    let named =
-        |step: &Step<'_>| HoldNumber::named_by(&step.command.method)?.read(&step.command.params);
     let mut run = Run {
         schema: WireSchema::of_the_protocol(),
         redacted: trace.header().privacy == Privacy::Redact,
         main: steps.iter().find_map(listed_main_window),
-        named: steps.iter().filter_map(named).collect(),
         started: BTreeMap::new(),
     };
-    let mut body = String::new();
+    let mut body: Vec<String> = Vec::new();
+    // The starts whose answer no variable holds yet, each with its line: one gets a variable when
+    // a stop names it, so the test holds no answer it does not use.
+    let mut unnamed: BTreeMap<HeldAs, usize> = BTreeMap::new();
     let mut uses = Uses::default();
     uses.name("Driver");
     if options.launch.contains("Launch::") {
         uses.name("Launch");
     }
-    let mut not_generated = 0_u64;
+    let (mut statements, mut not_generated, mut through_os, mut need_lane) = (0, 0, 0, 0);
     for step in &steps {
         if let Some(main) = listed_main_window(step) {
             run.main = Some(main);
@@ -110,23 +111,34 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
         match run.statement(step) {
             Statement::LeftOut => {}
             Statement::Code(code) => {
-                for line in &code.lines {
-                    let _ = writeln!(body, "    {line}");
+                statements += 1;
+                if requires_os(&step.command.params) {
+                    need_lane += 1;
+                } else if went_through_os(step) {
+                    through_os += 1;
                 }
+                body.extend(code.lines);
                 uses.join(code.uses);
+                if let Some(held) = code.starts {
+                    unnamed.insert(held, body.len() - 1);
+                }
+                if let Some((held, variable)) = code.stops
+                    && let Some(line) = unnamed.remove(&held)
+                {
+                    body[line] = format!("let {variable} = {}", body[line]);
+                }
             }
             Statement::NotGenerated { reason, would_be } => {
                 not_generated += 1;
-                let _ = write!(
-                    body,
-                    "    // not generated: {} (seq {}): {reason}",
+                let mut line = format!(
+                    "// not generated: {} (seq {}): {reason}",
                     in_comment(&step.command.method),
                     step.command.seq
                 );
                 if let Some(code) = would_be {
-                    let _ = write!(body, "; it would be `{}`", code.lines.join(" "));
+                    let _ = write!(line, "; it would be `{}`", code.lines.join(" "));
                 }
-                body.push('\n');
+                body.push(line);
             }
         }
     }
@@ -150,12 +162,18 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
              was sent; the test does not do what they did."
         );
     }
-    let through_os = steps.iter().filter(|step| went_through_os(step)).count();
     if through_os > 0 {
         let _ = writeln!(
             out,
-            "//! In the trace {through_os} command(s) went through the operating system's input; \
-             the test sends them to the app itself, so it does not cover that path."
+            "//! {through_os} of its command(s) went through the operating system's input in the \
+             trace, which the test does not ask for: with no lane it sends them to the app itself."
+        );
+    }
+    if need_lane > 0 {
+        let _ = writeln!(
+            out,
+            "//! {need_lane} of its command(s) require the operating system's input, as the \
+             trace's did, so the test needs a lane: attach one with `Driver::with_lane`."
         );
     }
     if !trace.is_complete() {
@@ -173,15 +191,25 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
     }
     out.push_str("\n#[test]\n");
     let _ = writeln!(out, "fn {name}() -> flui_driver::Result<()> {{");
+    let driver = if statements > 0 {
+        "mut driver"
+    } else {
+        "_driver"
+    };
     let _ = writeln!(
         out,
-        "    let mut driver = Driver::launch({})?;",
+        "    let {driver} = Driver::launch({})?;",
         options.launch
     );
-    out.push_str(&body);
+    for line in &body {
+        let _ = writeln!(out, "    {line}");
+    }
     out.push_str("    Ok(())\n}\n");
     Ok(out)
 }
+
+/// The functions the test calls by their bare names, which a test of the name would hide.
+const SHADOWED: &[&str] = &["Ok", "expect"];
 
 /// The words of Rust's grammar that no function is named: its keywords in edition 2024, strict and
 /// reserved.
@@ -232,11 +260,16 @@ enum Statement {
     },
 }
 
-/// Lines of the test and what they use.
+/// Lines of the test, what they use and what they leave held.
 #[derive(Default)]
 struct Code {
     lines: Vec<String>,
     uses: Uses,
+    /// What the last line starts.
+    starts: Option<HeldAs>,
+    /// What the last line stops by the number a start answered, and the variable it reads the
+    /// number from.
+    stops: Option<(HeldAs, String)>,
 }
 
 /// What the test imports.
@@ -267,10 +300,8 @@ struct Run {
     /// The main window's handle: the first of the last list of windows the app answered, or of
     /// the first one to come.
     main: Option<String>,
-    /// The recordings and subscriptions a later command of the trace names.
-    named: BTreeSet<RecordedHold>,
-    /// Those the test starts, by the variable that holds the answer of the start.
-    started: BTreeMap<RecordedHold, String>,
+    /// What the test starts, by the command that did.
+    started: BTreeMap<HeldAs, u64>,
 }
 
 impl Run {
@@ -309,13 +340,9 @@ impl Run {
         let written = self.written(row.name, &command.params, repeats.is_some(), check);
         match (shortfall(step, check), written) {
             (None, Ok(mut code)) => {
-                if let Some(hold) = started_by(row.name, step)
-                    && self.named.contains(&hold)
-                    && let Some(call) = code.lines.last_mut()
-                {
-                    let variable = format!("{}_{}", hold.0, command.seq);
-                    *call = format!("let {variable} = {call}");
-                    self.started.insert(hold, variable);
+                code.starts = started_by(row.name, step);
+                if let Some(held) = &code.starts {
+                    self.started.insert(held.clone(), command.seq);
                 }
                 Statement::Code(code)
             }
@@ -386,16 +413,21 @@ impl Run {
             code.lines
                 .push("let window = driver.main_window()?.id();".to_owned());
         }
-        if let Some(number) = HoldNumber::named_by(method) {
-            let variable = number.read(params).and_then(|hold| self.started.get(&hold));
-            let Some(variable) = variable else {
+        if let Some(hold) = Hold::stopped_by(method) {
+            let held = hold.stopped(params);
+            let Some((held, seq)) = held.and_then(|held| {
+                let seq = *self.started.get(&held)?;
+                Some((held, seq))
+            }) else {
                 return Err(
-                    "it names a recording or a subscription the test does not start, by the \
-                     recorded run's number",
+                    "it stops a recording, a subscription or a perf span the test does not start",
                 );
             };
-            let field = number.field;
-            names.insert(format!("/{field}"), format!("{variable}[{field:?}]"));
+            if let Some(field) = hold.number {
+                let variable = format!("{field}_{seq}");
+                names.insert(format!("/{field}"), format!("{variable}[{field:?}]"));
+                code.stops = Some((held, variable));
+            }
         }
         let params = json_code(params, String::new(), &names);
         let call = format!("driver.call_value({method:?}, serde_json::json!({params}))?;");
@@ -450,9 +482,16 @@ fn went_through_os(step: &Step<'_>) -> bool {
     answer.and_then(|ok| ok.get("via")).and_then(Value::as_str) == Some(InputPath::Os.name())
 }
 
-/// The recording or the subscription `step`, a call to `method`, started.
-fn started_by(method: &str, step: &Step<'_>) -> Option<RecordedHold> {
-    HoldNumber::minted_by(method)?.read(step.result?.ok.as_ref()?)
+/// Whether `params` say to send the input through the operating system or not at all.
+fn requires_os(params: &Value) -> bool {
+    let policy = params.get("via");
+    let policy = policy.and_then(|via| serde_json::from_value::<InputPolicy>(via.clone()).ok());
+    policy == Some(InputPolicy::require(InputPath::Os))
+}
+
+/// What `step`, a call to `method`, left held.
+fn started_by(method: &str, step: &Step<'_>) -> Option<HeldAs> {
+    Hold::started_by(method)?.started(&step.command.params, step.result?.ok.as_ref()?)
 }
 
 /// Why `step` did not do in the trace what its statement would claim, if it did not: it was not

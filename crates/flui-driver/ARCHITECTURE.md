@@ -482,8 +482,8 @@ app's trees, frames and input, and this crate composes that with what only the O
   back through `flui-protocol`'s schema, without the core.
 - **Redaction follows the protocol's schema** (`trace::redact` over `trace::handles::WireSchema`).
   A string whose schema closes it (a word, a handle, a pattern) is kept; free text is redacted
-  under the names of `trace::TEXT_FIELDS`, a command's `TextMatch` kept as the caller's own; a
-  string where the schema has none, and every string and number of a command its method does not
+  under the names of `trace::TEXT_FIELDS`, a command's `TextMatch` kept as the caller's own; what
+  the schema does not describe, and every string and number of a command its method does not
   read, are redacted, since nothing says what they are.
   `trace::every_text_field_of_the_wire_is_redacted_or_named_as_kept` holds every free string field
   of the schema to one side of the list, so a new field cannot join the wire unread. A string that
@@ -508,8 +508,8 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **A replay reads handles only where the method's schema has one** (`trace::handles` walks
   each value along the protocol's own schema of its method, made with `schemars`): a text, a
   locator's name or an input source's id shaped like `e1` is text, though a node's `id` is a
-  handle. The numbers of recordings and subscriptions are plain integers in the schema, so
-  `trace::handles::HoldNumber` names their fields.
+  handle. The numbers of recordings and subscriptions are plain integers in the schema, and a perf
+  span has none, so `trace::handles::Hold` names each start with its stop.
   `trace::no_field_the_trace_redacts_holds_a_handle` keeps the names the redaction goes by off
   every name that is a handle anywhere.
 - **The verdict rule is one function.** `flui_protocol::report::Report::verdict`: `fail` when a

@@ -855,6 +855,11 @@ impl Driver {
     pub fn take_events(&mut self) -> (Vec<Event>, u64) {
         self.drain_into_trace();
         let (mut events, dropped) = self.kept_events.take();
+        if self.trace.is_some() {
+            // What arrived after the drain is read at the next one, which hands the trace the rows
+            // of its recording first.
+            return (events, dropped);
+        }
         let (more, more_dropped) = self.connection.take_events();
         events.extend(more);
         (events, dropped.saturating_add(more_dropped))

@@ -14,7 +14,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flui_protocol::method::{
-    EventsSubscribe, EventsUnsubscribe, Method as _, RecordingStart, RecordingStop,
+    EventsSubscribe, EventsUnsubscribe, Method as _, PerfStart, PerfStop, RecordingStart,
+    RecordingStop,
 };
 use serde_json::{Map, Value};
 
@@ -236,6 +237,16 @@ impl<'a> Place<'a> {
             .place(self.schemas.iter().filter_map(|schema| schema.get("items")))
     }
 
+    /// Whether the protocol describes what stands here.
+    pub(crate) fn is_known(&self) -> bool {
+        !self.schemas.is_empty()
+    }
+
+    /// Whether a text match stands here, whose `match` is a word of the protocol's.
+    pub(crate) fn is_text_match(&self) -> bool {
+        self.field("match").string() == Some(WireString::Closed)
+    }
+
     /// What a string that stands here is; none when the protocol has no string here.
     pub(crate) fn string(&self) -> Option<WireString> {
         let mut found = None;
@@ -259,50 +270,82 @@ impl<'a> Place<'a> {
     }
 }
 
-/// What a call leaves held under a number its window mints: the run's, as a handle is, though its
-/// schema is a plain integer.
+/// A call that leaves something held until a later call names it: by the number its window minted,
+/// which is the run's as a handle is, though its schema is a plain integer, or by the window
+/// alone, which holds one.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct HoldNumber {
-    /// The field that names it, in the answer that mints it and the parameters that name it.
-    pub(crate) field: &'static str,
-    /// The method whose answer mints it.
-    minted_by: &'static str,
-    /// The method whose parameters name it.
-    named_by: &'static str,
+pub(crate) struct Hold {
+    /// The field its number stands in, in the answer that starts it and the parameters that stop
+    /// it; none for a hold a window has once.
+    pub(crate) number: Option<&'static str>,
+    started_by: &'static str,
+    stopped_by: &'static str,
 }
 
-const HOLD_NUMBERS: [HoldNumber; 2] = [
-    HoldNumber {
-        field: "recording",
-        minted_by: RecordingStart::NAME,
-        named_by: RecordingStop::NAME,
+const HOLDS: [Hold; 3] = [
+    Hold {
+        number: Some("recording"),
+        started_by: RecordingStart::NAME,
+        stopped_by: RecordingStop::NAME,
     },
-    HoldNumber {
-        field: "subscription",
-        minted_by: EventsSubscribe::NAME,
-        named_by: EventsUnsubscribe::NAME,
+    Hold {
+        number: Some("subscription"),
+        started_by: EventsSubscribe::NAME,
+        stopped_by: EventsUnsubscribe::NAME,
+    },
+    Hold {
+        number: None,
+        started_by: PerfStart::NAME,
+        stopped_by: PerfStop::NAME,
     },
 ];
 
-/// A hold of a recorded run: the field its number stands in, the window that minted it (none for
-/// a subscription to the app's events) and the number there.
-pub(crate) type RecordedHold = (&'static str, Option<String>, u64);
+/// One hold of a run.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct HeldAs {
+    /// The method that starts it.
+    pub(crate) started_by: &'static str,
+    /// The window that holds it; none for a subscription to the app's events.
+    pub(crate) window: Option<String>,
+    /// Its number there, where it has one.
+    pub(crate) number: Option<u64>,
+}
 
-impl HoldNumber {
-    /// The number `method`'s answer mints, when it mints one.
-    pub(crate) fn minted_by(method: &str) -> Option<&'static Self> {
-        HOLD_NUMBERS.iter().find(|hold| hold.minted_by == method)
+impl Hold {
+    /// The hold a call to `method` starts, when it starts one.
+    pub(crate) fn started_by(method: &str) -> Option<&'static Self> {
+        HOLDS.iter().find(|hold| hold.started_by == method)
     }
 
-    /// The number `method`'s parameters name, when they name one.
-    pub(crate) fn named_by(method: &str) -> Option<&'static Self> {
-        HOLD_NUMBERS.iter().find(|hold| hold.named_by == method)
+    /// The hold a call to `method` stops, when it stops one.
+    pub(crate) fn stopped_by(method: &str) -> Option<&'static Self> {
+        HOLDS.iter().find(|hold| hold.stopped_by == method)
     }
 
-    /// The hold `value`, such an answer or such parameters, names.
-    pub(crate) fn read(&self, value: &Value) -> Option<RecordedHold> {
-        let number = value.get(self.field)?.as_u64()?;
+    /// What a start of `params` that answered `answer` left held.
+    pub(crate) fn started(&self, params: &Value, answer: &Value) -> Option<HeldAs> {
+        self.read(if self.number.is_some() {
+            answer
+        } else {
+            params
+        })
+    }
+
+    /// What a stop of `params` names.
+    pub(crate) fn stopped(&self, params: &Value) -> Option<HeldAs> {
+        self.read(params)
+    }
+
+    fn read(&self, value: &Value) -> Option<HeldAs> {
+        let number = match self.number {
+            Some(field) => Some(value.get(field)?.as_u64()?),
+            None => None,
+        };
         let window = value.get("window").and_then(Value::as_str);
-        Some((self.field, window.map(str::to_owned), number))
+        Some(HeldAs {
+            started_by: self.started_by,
+            window: window.map(str::to_owned),
+            number,
+        })
     }
 }

@@ -1,5 +1,6 @@
 //! What a replay compares, and what it says of a trace it cannot compare whole.
 
+use flui_driver::pixels::CaptureSource;
 use flui_driver::protocol::input::InputPath;
 use flui_driver::protocol::input_recording::REDACTED;
 use flui_driver::testing::ScriptedLane;
@@ -250,4 +251,157 @@ fn a_replay_of_a_redacted_trace_reports_no_text() {
         actual.contains("roots") && !actual.contains("Count"),
         "{actual}"
     );
+}
+
+/// The numbers of a window's recordings and subscriptions come from one count, so a stop of one
+/// that started before the trace may name one the replay started: it is not sent.
+#[test]
+fn a_replay_stops_nothing_the_trace_did_not_start() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "before");
+    let mut driver = stepper(1);
+    let window = driver.main_window().expect("a window").id();
+    let subscribe = json!({ "events": [{ "event": "window.frame", "window": window }] });
+    let before = driver
+        .call_value("events.subscribe", subscribe.clone())
+        .expect("a subscription before the trace");
+    let trace = record(&mut driver, &dir, TraceOptions::new(&dir), |driver| {
+        // The window is named inside the trace too, so its handle is paired.
+        driver.main_window()?;
+        driver.call_value("events.subscribe", subscribe)?;
+        driver.call_value("events.unsubscribe", before).map(drop)
+    });
+    let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+    let refused = report.refused.as_ref();
+    let refused = refused.unwrap_or_else(|| panic!("the stop is refused: {report:?}"));
+    assert_eq!(refused.method, "events.unsubscribe");
+    assert!(
+        !report.matched() && report.divergence.is_none(),
+        "{report:?}"
+    );
+}
+
+/// A hold the app keeps past its stop shows in `session.holds`; the trace's own recording, which
+/// it holds too, does not.
+#[test]
+fn a_replay_sees_a_hold_the_app_did_not_let_go() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "held");
+    record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
+        let window = driver.main_window()?.id();
+        let subscribed = driver.call_value(
+            "events.subscribe",
+            json!({ "events": [{ "event": "window.frame", "window": window }] }),
+        )?;
+        driver.call_value("events.unsubscribe", subscribed)?;
+        driver.call_value("session.holds", json!({})).map(drop)
+    });
+    // The replay does not send the stop, as an app that lost it would act.
+    let path = dir.join("trace.jsonl");
+    let text = std::fs::read_to_string(&path).expect("the rows");
+    let stop = text
+        .lines()
+        .position(|line| line.contains("events.unsubscribe"))
+        .expect("the stop");
+    let kept: Vec<&str> = text
+        .lines()
+        .enumerate()
+        .filter(|(index, _)| *index != stop && *index != stop + 1)
+        .map(|(_, line)| line)
+        .collect();
+    std::fs::write(&path, kept.join("\n") + "\n").expect("the rows");
+    let trace = Trace::open(&dir).expect("it reads");
+    let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+    let divergence = report.divergence.expect("the subscription is still held");
+    assert_eq!(divergence.at, "/windows/0/subscriptions");
+    assert_eq!(divergence.expected, json!([]));
+    assert_eq!(divergence.actual.as_array().map(Vec::len), Some(1));
+}
+
+/// What a recording starts from is the host's, as `session.capabilities` is: another host has
+/// other preferences.
+#[test]
+fn a_replay_compares_no_environment_a_recording_starts_in() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "environment");
+    record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
+        let window = driver.main_window()?.id();
+        driver
+            .call_value(
+                "recording.start",
+                json!({ "window": window, "layers": ["input"] }),
+            )
+            .map(drop)
+    });
+    rewrite(&dir, |row| {
+        if let Some(header) = row.pointer_mut("/result/ok/header") {
+            header["preferences"] = json!({ "revision": 7 });
+            header["windows"][0]["window"] = 9.into();
+        }
+    });
+    let trace = Trace::open(&dir).expect("it reads");
+    let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+    assert!(report.matched(), "{report:?}");
+}
+
+/// A trace written before the driver named its own failures and redacted every text of today's
+/// still matches an app that did not change.
+#[test]
+fn a_replay_reads_a_trace_of_an_older_driver() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "older");
+    let interrupted = || {
+        let (lane, _) = ScriptedLane::new(Isolation::Shared);
+        stepper(1)
+            .with_os_input_lock(root.path().join("os-input.lock"))
+            .with_input_policy(InputPolicy::require(InputPath::Os))
+            .with_lane(lane.foreign_input_after(1, "a mouse move"))
+            .expect("the lane starts")
+    };
+    record(
+        &mut interrupted(),
+        &dir,
+        TraceOptions::new(&dir),
+        |driver| {
+            let mut window = driver.main_window()?;
+            window.read()?;
+            window
+                .locate(Locator::identifier("increment"))
+                .tap()
+                .expect_err("the user interrupts it");
+            Ok(())
+        },
+    );
+    let mut texts = 0;
+    rewrite(&dir, |row| {
+        if let Some(error) = row.pointer_mut("/result/error") {
+            let fields = error.as_object_mut().expect("an error");
+            fields.remove("failure").expect("the failure's name");
+        }
+        if let Some(name) = row.pointer_mut("/result/ok/roots/0/children/0/name") {
+            *name = "Count: 0".into();
+            texts += 1;
+        }
+    });
+    assert_eq!(texts, 1, "the read names the count");
+    let trace = Trace::open(&dir).expect("it reads");
+    let report = trace::replay(&trace, &mut interrupted()).expect("the replay runs");
+    assert!(report.matched(), "{report:?}");
+}
+
+/// A capture's command holds no text, so a redacted trace of one replays, even where the app
+/// serves none.
+#[test]
+fn a_replay_sends_the_captures_of_a_redacted_trace() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "captures");
+    let trace = record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
+        for source in [CaptureSource::Presented, CaptureSource::Rendered] {
+            // Served or not, it is a command of the trace.
+            let _ = driver.main_window()?.capture(source);
+        }
+        Ok(())
+    });
+    let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+    assert!(report.matched(), "{report:?}");
 }
