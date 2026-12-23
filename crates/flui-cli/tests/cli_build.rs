@@ -915,3 +915,91 @@ fn an_msix_test_package_is_announced_before_the_compile() {
         assert!(announced < compiling, "{stderr}");
     }
 }
+
+/// A build that misses a program exits as `flui doctor` would, 3, and not as
+/// the project's own failure, whichever program it starts first.
+#[cfg(unix)]
+#[test]
+fn a_build_without_a_toolchain_is_the_environments_failure() {
+    let project = TempDir::new().expect("empty temp dir");
+    std::fs::write(
+        project.path().join("flui.toml"),
+        "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n",
+    )
+    .expect("a flui.toml");
+    std::fs::write(
+        project.path().join("Cargo.toml"),
+        "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
+    )
+    .expect("a manifest");
+    let nothing = TempDir::new().expect("empty temp dir");
+    for (platform, missing) in [
+        (&["windows", "--msix"][..], "cargo not found"),
+        (&["web"], "rustc not found"),
+    ] {
+        flui()
+            .current_dir(project.path())
+            .env("PATH", nothing.path())
+            .env_remove("CARGO")
+            .env_remove("RUSTC")
+            .arg("build")
+            .args(platform)
+            .assert()
+            .code(3)
+            .stderr(predicates::str::contains(missing));
+    }
+}
+
+/// An AppImage is named by the executable cargo writes, which is not always
+/// the package's name: a directory that stands there is refused before the
+/// compile.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_appimage_is_named_by_the_executable_before_the_compile() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let project = TempDir::new().expect("empty temp dir");
+    let bin = TempDir::new().expect("empty temp dir");
+    let write = |path: &str, content: &str| {
+        let path = project.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("a directory");
+        std::fs::write(path, content).expect("a file");
+    };
+    write(
+        "flui.toml",
+        "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n\
+         icon = \"icon.png\"\n",
+    );
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"my-app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+         [[bin]]\nname = \"notes\"\npath = \"src/main.rs\"\n[workspace]\n",
+    );
+    write("src/main.rs", "fn main() {}\n");
+    image::RgbImage::new(1024, 1024)
+        .save(project.path().join("icon.png"))
+        .expect("an icon");
+    for tool in ["appimagetool", "file"] {
+        let tool = bin.path().join(tool);
+        std::fs::write(&tool, "#!/bin/sh\nexit 1\n").expect("a tool");
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))
+            .expect("an executable tool");
+    }
+    // The triple `flui build linux` names on every host.
+    let package = "notes-x86_64.AppImage";
+    std::fs::create_dir_all(project.path().join("out").join(package)).expect("a directory");
+    let path = std::env::join_paths(std::iter::once(bin.path().to_path_buf()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .expect("a PATH");
+    flui()
+        .current_dir(project.path())
+        .env("PATH", path)
+        .args(["build", "linux", "--appimage", "--output", "out"])
+        .assert()
+        .code(4)
+        .stderr(predicates::str::contains(format!(
+            "{package} is not a file"
+        )));
+    assert!(!project.path().join("target").exists());
+}

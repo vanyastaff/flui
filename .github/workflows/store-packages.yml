@@ -17,6 +17,10 @@ name: Store packages
 #               icon. The archive holds what App Store Connect reads before
 #               anything else: a device build, its icon in an asset catalog,
 #               the SDK that made it. It is unsigned, so nothing installs it.
+#   linux-packages: `flui build linux --release --appimage --flatpak` of the
+#               same counter. The AppImage is started as a file, the Flatpak
+#               installed with the runtime it names, and the scenario presses
+#               Increment in both and closes them, on an Xvfb with openbox.
 #
 # The scenarios are crates/flui-cli/tests/cli_live_package.rs. What needs a
 # store account (a distribution certificate, an upload, a review) is not here:
@@ -39,6 +43,9 @@ on:
       - "crates/flui-cli/src/build/apple_icon.rs"
       - "crates/flui-cli/src/build/ios_*.rs"
       - "crates/flui-cli/src/build/ipa.rs"
+      - "crates/flui-cli/src/build/linux_*.rs"
+      - "crates/flui-cli/src/build/staging.rs"
+      - "crates/flui-cli/src/build/util/png.rs"
 
 permissions:
   contents: read
@@ -152,9 +159,75 @@ jobs:
           FLUI_CLI_LIVE_IPA: "1"
         run: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=cli_live_package::an_ios_release_is_archived_with_what_app_store_connect_reads)"
 
+  linux-packages:
+    name: AppImage and Flatpak
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      # `appimagetool` downloads the newest runtime unless it is given one.
+      APPIMAGETOOL_VERSION: 1.9.1
+      APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+      APPIMAGE_RUNTIME_VERSION: "20251108"
+      APPIMAGE_RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9
+
+      # The X server and the libraries the AppImage loads from the host, as in
+      # nightly-platforms.yml; the Flatpak brings its own. FUSE mounts the
+      # AppImage, as it does for a user.
+      - name: Install Flatpak, an X11 desktop and what drives it
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            flatpak dbus fuse3 desktop-file-utils openbox xdotool imagemagick
+            xvfb libxcb1 libxkbcommon-x11-0 libxkbcommon0 mesa-vulkan-drivers libegl-mesa0
+            libgl1-mesa-dri
+
+      - name: Install appimagetool
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/appimage"
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/appimagetool" \
+            "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
+          curl -fsSL -o "$tools/runtime" \
+            "https://github.com/AppImage/type2-runtime/releases/download/${APPIMAGE_RUNTIME_VERSION}/runtime-x86_64"
+          sha256sum --check <<EOF
+          ${APPIMAGETOOL_SHA256}  $tools/appimagetool
+          ${APPIMAGE_RUNTIME_SHA256}  $tools/runtime
+          EOF
+          chmod +x "$tools/appimagetool"
+          echo "$tools" >> "$GITHUB_PATH"
+          echo "FLUI_APPIMAGE_RUNTIME=$tools/runtime" >> "$GITHUB_ENV"
+
+      - name: cargo fetch (the scenario's app builds offline)
+        run: cargo fetch --locked
+
+      # openbox gives a new window the keyboard and closes it on Alt+F4.
+      - name: Both packages of a release
+        env:
+          FLUI_CLI_LIVE_LINUX: "1"
+          WAYLAND_DISPLAY: ""
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
+          dbus-run-session --
+          bash -c 'openbox & exec cargo nextest run -p flui-cli --locked --no-capture --test cli_it
+          -E "test(=cli_live_package::a_linux_release_runs_as_an_appimage_and_as_a_flatpak)"'
+
   report:
     name: report
-    needs: [app-bundle, ios-archive]
+    needs: [app-bundle, ios-archive, linux-packages]
     if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-26.04
     permissions:

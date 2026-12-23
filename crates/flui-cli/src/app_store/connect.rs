@@ -785,6 +785,14 @@ mod tests {
         let message = refused(vec![found(), Reply::Told(403, json!({}))]);
         assert!(message.contains("403"), "{message}");
 
+        let message = refused(vec![
+            found(),
+            announced(),
+            cut(archive.size, 100),
+            Reply::Told(403, json!({})),
+        ]);
+        assert!(message.contains("storage answered 403"), "{message}");
+
         let message = refused(vec![Reply::Told(
             200,
             json!({ "data": [
@@ -795,6 +803,33 @@ mod tests {
             message.contains("no application com.example.notes"),
             "{message}"
         );
+    }
+
+    /// An identifier goes into the question's address as it stands, so one
+    /// that holds more than an identifier may is never asked about.
+    #[test]
+    fn an_identifier_that_would_change_the_question_is_refused() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let archive = notes(dir.path());
+        for (bundle_id, asked) in [
+            ("com.example.notes&limit=1", false),
+            ("com.example.notes_2", false),
+            ("com.example.notes-2", true),
+        ] {
+            let mut store = script([Reply::Told(200, json!({ "data": [] }))]);
+            let refused = connect(dir.path(), &mut store)
+                .upload(
+                    &Archive {
+                        bundle_id: bundle_id.to_owned(),
+                        ..archive.clone()
+                    },
+                    &mut |_| {},
+                )
+                .expect_err("no such application")
+                .to_string();
+            assert!(refused.contains(bundle_id), "{refused}");
+            assert_eq!(store.asked.len(), usize::from(asked), "{bundle_id}");
+        }
     }
 
     /// The build is asked after at widening intervals until App Store Connect
@@ -831,6 +866,11 @@ mod tests {
             })
         );
         assert_eq!(store.waited, [10, 20, 40]);
+        let (question, _) = &store.asked[0];
+        assert_eq!(
+            format!("{} {}", question.method, question.url),
+            "GET https://api.appstoreconnect.apple.com/v1/buildUploads/build-7"
+        );
 
         let mut store = script([state("FAILED")]);
         let refused = connect(dir.path(), &mut store)
@@ -842,6 +882,21 @@ mod tests {
             "{refused}"
         );
         assert!(refused.contains("SDK version issue (90725)"), "{refused}");
+
+        let silent = json!({ "data": { "id": "build-7", "attributes": {
+            "state": { "state": "FAILED" },
+        }}});
+        for (answer, said) in [
+            (Reply::Told(200, silent), "gave no reason"),
+            (Reply::Told(404, json!({})), "answered 404"),
+        ] {
+            let mut store = script([answer]);
+            let refused = connect(dir.path(), &mut store)
+                .verdict(&upload, limit)
+                .expect_err("no verdict")
+                .to_string();
+            assert!(refused.contains(said), "{refused}");
+        }
 
         let mut store = script((0..5).map(|_| state("PROCESSING")));
         assert_eq!(

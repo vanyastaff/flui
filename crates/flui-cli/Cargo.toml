@@ -141,6 +141,9 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 # (no password editor, no fuzzy matcher).
 console = "0.16"
 dialoguer = { version = "0.12", default-features = false }
+# Reads the icon `[app] icon` names and writes the smaller ones a desktop shows
+# (`build/app_icon.rs`).
+png = { workspace = true }
 # `deflate`: an app bundle is an upload, whose libraries go in compressed.
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 
