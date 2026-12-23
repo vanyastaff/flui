@@ -708,20 +708,23 @@ mod doorbell {
 
         // Nine 8.333 ms waits take >= 70 ms (proving `signalled` was cleared
         // and the thread did not spin) and < 120 ms (below the ~140 ms a
-        // 15.6 ms coarse clock tick takes on Windows). A host whose own
-        // sleeps run longer paces the waits no better: a macOS guest on a
-        // hosted runner coalesces timers to tens of milliseconds, so there
-        // the waits are held to half again what nine sleeps took. Windows
-        // sleeps on a high-resolution timer, which leaves its bound at 120 ms.
+        // 15.6 ms coarse clock tick takes on Windows). macOS alone gives way: a
+        // guest on a hosted runner coalesces timers to tens of milliseconds, so
+        // its own sleeps pace no better, and there the waits are held to half
+        // again what nine sleeps took.
         const TRACK: Duration = Duration::from_micros(8_333);
         let mut paced = false;
         let mut last = (Duration::ZERO, Duration::ZERO);
         for _ in 0..ATTEMPTS {
-            let start = Instant::now();
-            for _ in 0..9 {
-                std::thread::sleep(TRACK);
-            }
-            let bound = Duration::from_millis(120).max(start.elapsed() * 3 / 2);
+            let bound = if cfg!(target_os = "macos") {
+                let start = Instant::now();
+                for _ in 0..9 {
+                    std::thread::sleep(TRACK);
+                }
+                Duration::from_millis(120).max(start.elapsed() * 3 / 2)
+            } else {
+                Duration::from_millis(120)
+            };
             let start = Instant::now();
             for _ in 0..9 {
                 bell.wait(Some(TRACK));

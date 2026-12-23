@@ -521,17 +521,20 @@ fn optimized_fxc_device(label: &str) -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
     (Arc::new(device), Arc::new(queue))
 }
 
-/// Every pipeline a frame can ask a format's set for builds on Direct3D 12 from the shaders an
-/// application's release build has. A pipeline FXC refuses there is an invalid one that ends the
-/// first frame drawing with it, and a debug build, whose shaders FXC leaves alone, never shows it.
+/// Every pipeline a frame can ask a format's set for, and both that present it, build on
+/// Direct3D 12 from the shaders an application's release build has. A pipeline FXC refuses there
+/// is an invalid one that ends the first frame drawing with it, and a debug build, whose shaders
+/// FXC leaves alone, never shows it.
 #[cfg(target_os = "windows")]
 #[test]
 fn a_release_build_makes_every_pipeline_on_direct3d_12() {
     use crate::{
-        device::pipeline_device::PipelineDevice, replay::pipeline_library::PipelineLibrary,
+        blit::SurfaceBlitter,
+        device::{domain::DeviceDomain, pipeline_device::PipelineSource},
+        replay::pipeline_library::PipelineLibrary,
     };
 
-    let (device, _queue) = optimized_fxc_device("optimized FXC pipelines");
+    let (device, queue) = optimized_fxc_device("optimized FXC pipelines");
     let mut refused = Vec::new();
     let mut attempt = |what: String, build: &mut dyn FnMut()| {
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -547,10 +550,11 @@ fn a_release_build_makes_every_pipeline_on_direct3d_12() {
             refused.push(format!("{what}: {error}"));
         }
     };
+    let source = PipelineSource::default();
     let mut library = None;
     attempt("the set a first frame draws with".to_owned(), &mut || {
         library = Some(PipelineLibrary::new(
-            PipelineDevice::uncached(&device),
+            source.ahead(&device),
             wgpu::TextureFormat::Rgba8Unorm,
         ));
     });
@@ -563,6 +567,11 @@ fn a_release_build_makes_every_pipeline_on_direct3d_12() {
             set.build_deferred(&device, which);
         });
     }
+    // A refused overlay pipeline leaves only the overlay out (ADR-0459 §4), so it is none of these.
+    let mut presentation = SurfaceBlitter::on_domain(DeviceDomain::new(Arc::clone(&device), queue));
+    attempt("presentation".to_owned(), &mut || {
+        presentation.warm_format(wgpu::TextureFormat::Bgra8Unorm);
+    });
     assert!(
         refused.is_empty(),
         "{} refused:\n{}",

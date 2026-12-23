@@ -753,11 +753,12 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   `a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip_without_a_slot`).
 - **A scaled attachment resamples geometry** in its own sample domain instead of resizing a
   root-resolution mask.
-- **Every pipeline compiles under optimised FXC**, which a release build on Direct3D 12 uses; a
-  debug build asks for no optimisation, so it never shows a pipeline only the optimiser refuses
-  (`a_release_build_makes_every_pipeline_on_direct3d_12`, on Windows, builds the whole key space
-  without the DEBUG flag). The shared clip helpers initialise their results, use one return path
-  and take derivatives before their terminal discard
+- **Every pipeline of the engine's own compiles under optimised FXC**, which a release build on
+  Direct3D 12 uses; a debug build asks for no optimisation, so it never shows a pipeline only the
+  optimiser refuses (`a_release_build_makes_every_pipeline_on_direct3d_12`, on Windows, builds
+  the whole key space and the presentation without the DEBUG flag; the debug overlay, which a
+  refusal only leaves out, is not among them). The shared clip helpers initialise their results,
+  use one return path and take derivatives before their terminal discard
   (`optimized_fxc_tessellated_clip_readback`, a row of
   `surface_selection_and_layer_compositing_read_back_as_specified`), and a texture's shader discards
   nothing of its own on their answer: a second discard there is an internal error of the compiler.

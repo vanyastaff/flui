@@ -186,9 +186,10 @@ test-group = 'nested-cargo'
 # memory of each alone, measured 2026-12-22; every other test over 6 s stays under 0.9 GB).
 # Four at once pass a 16 GB machine: the kernel kills one, or the runner is lost.
 # Two at a time peak near 10 GB, and they start first, since the longest takes
-# minutes. A module whose tests start that worker joins the filter.
+# minutes. A module whose tests start that worker joins the filter, and so does a test that
+# builds a key space itself.
 [[profile.default.overrides]]
-filter = 'binary_id(flui-engine) & test(/^(gpu_context::warm_up_tests|replay::pipeline_(deferred|warmup)::tests)::/)'
+filter = 'binary_id(flui-engine) & (test(/^(gpu_context::warm_up_tests|replay::pipeline_(deferred|warmup)::tests)::/) | test(=tests::compositing_readback::a_release_build_makes_every_pipeline_on_direct3d_12))'
 test-group = 'gpu-key-space'
 priority = 90
 
@@ -316,5 +317,5 @@ test-group = 'xdnd-selection'
 slow-timeout = { period = "300s", terminate-after = 6 }
 
 [[profile.warp.overrides]]
-filter = 'not test(/^(gpu_context::warm_up_tests|replay::pipeline_(deferred|warmup)::tests)::/)'
+filter = '(binary_id(flui-engine) & not test(/^(gpu_context::warm_up_tests|replay::pipeline_(deferred|warmup)::tests)::/) & not test(=tests::compositing_readback::a_release_build_makes_every_pipeline_on_direct3d_12)) | binary_id(flui-engine::painter_warm_path_allocation) | binary_id(flui::facade_it)'
 test-group = '@global'

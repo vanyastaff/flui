@@ -145,12 +145,14 @@ fn a_float_image_is_charged_at_eight_bytes_a_pixel() {
 /// and texture memory counters once submissions retire (ADR-0461 Confirmation).
 ///
 /// `wgpu` counts what the driver placed, and Direct3D 12 places a texture or a
-/// buffer at 64 KiB and a four-sample texture at 4 MiB, so each class here holds
-/// megabytes: in a scene of small ones the rounding alone would pass 5%.
+/// buffer at 64 KiB and a four-sample texture at 4 MiB, so the textures here hold
+/// megabytes: in a scene of small ones the rounding alone would pass 5%. The
+/// buffers, the uniform ring and the glyph tables take kilobytes in any scene,
+/// far under 5%, and only their presence is held.
 ///
-/// Red-check: double-count or omit an image atlas page, multisample attachment,
-/// offscreen target, or buffer pool allocation in `MemoryLedger`, and the
-/// ledger total diverges past 5% from `device.get_internal_counters()`.
+/// Red-check: double-count or omit an image atlas page, a multisample attachment
+/// or an offscreen target in `MemoryLedger`, and the ledger total diverges past
+/// 5% from `device.get_internal_counters()`.
 #[test]
 fn ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent() {
     use flui_foundation::geometry::{Offset, Point};
@@ -232,7 +234,7 @@ fn ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent() {
     assert!(
         memory.holder(MemoryHolderKind::OffscreenTargets) == 1024 * 1024 * 4
             && memory.holder(MemoryHolderKind::Images) >= 2 * 2048 * 2048 * 4
-            && memory.holder(MemoryHolderKind::LayerTextures) >= 1024 * 512 * 4
+            && memory.holder(MemoryHolderKind::LayerTextures) == 1024 * 512 * 4
             && memory.holder(MemoryHolderKind::Glyphs) > 0
             && memory.holder(MemoryHolderKind::Buffers) > 0
             && memory.holder(MemoryHolderKind::Uniforms) > 0,
