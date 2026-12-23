@@ -496,8 +496,8 @@ device pixels, where the scene maps a scope out:
   add one device pixel for each moving translation they cross. Every path that maps out reads
   the links: the cull, a placement's damage, and `entry_reach` (`:978`) of a child boundary
   that is repainted alone. Nothing is stored on the layer, so a flip leaves nothing stale; an
-  ancestor's stored kernel grows by maximum and is recomputed by `Publish`, as ADR-0304 §4 has
-  it.
+  ancestor's stored kernel follows from the version, as ADR-0304 §4 has it, so it loses the pixel
+  when the motion ends.
 
 A moving matrix that is not a translation adds half a pixel times its largest scale, rounded
 up, once `Carried` is built; until then it is drawn at its true matrix and adds nothing.
@@ -724,9 +724,9 @@ Each line follows `commit` (`animated_transform.rs:335-384`) and the setters of
   render object, the layer value in the scene, the link a footprint maps through, the `Ctm` on
   the engine's stack. Three of them outlive a frame, and each is refreshed by the level above
   it: the sample by the source's notification, `RenderTransform`'s motion by the rebuild that
-  states it, the layer by the mark the sample's commit sends. A scope's stored kernel grows by
-  maximum and `Publish` recomputes it. The link and the `Ctm` are built in the frame that reads
-  them.
+  states it, the layer by the mark the sample's commit sends. A scope's stored kernel is refitted by
+  every patch that changes what it was folded from (ADR-0304 §4). The link and the `Ctm` are built in
+  the frame that reads them.
 
 ### §8 A clip under a scale below 1
 

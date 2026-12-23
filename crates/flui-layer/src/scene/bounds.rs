@@ -56,7 +56,8 @@ enum Why {
 impl BoundsRefit {
     /// Brings `next`'s stored bounds up to date with the patch that made it
     /// from `base`, whose stored bounds are. `moved` holds the followers
-    /// whose transform the patch changed, by their address in either version.
+    /// whose transform the patch changed, by their address in either version;
+    /// `reads` counts the effects and slots of the contents folded.
     pub(super) fn run(
         &mut self,
         base: &VersionInner,
@@ -64,6 +65,7 @@ impl BoundsRefit {
         facts: &PatchFacts<'_>,
         moved: &[(Address, Address)],
         table: &mut TableCost,
+        reads: &mut u64,
     ) {
         self.waiting.clear();
         for &key in facts.touched.as_slice() {
@@ -106,7 +108,11 @@ impl BoundsRefit {
                 Why::Child(_) => grown(base, next, node, &self.changed),
                 Why::Content => None,
             };
-            let scope = taken.unwrap_or_else(|| Geometry::new(next).subtree_scope(node));
+            let scope = taken.unwrap_or_else(|| {
+                let geometry = Geometry::new(next);
+                *reads += geometry.structural_len(node) as u64;
+                geometry.subtree_scope(node)
+            });
             let (bounds, kernel) = (scope.local.bounds(), scope.kernel);
             let stands = next.record(node).is_some_and(|record| {
                 record.subtree() == bounds && record.kernel().to_bits() == kernel.to_bits()

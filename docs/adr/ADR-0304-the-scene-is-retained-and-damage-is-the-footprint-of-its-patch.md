@@ -47,7 +47,8 @@
   [ADR-0097](ADR-0097-no-process-global-state-gate.md) (the lineage mint is a granted `counter`)
 - **Revised:** 2026-12-07: §2 keeps the chunk of a paint that is not clean when its run draws as
   the previous chunk (`DisplayList::draws_as`), since by flags alone every ancestor a mark walked
-  through recorded its background again.
+  through recorded its background again. 2026-12-23: §4 has a node's stored bounds and kernel follow
+  from the version alone; they grew by the maximum and shrank only when the node was published again.
 
 ## Context and problem statement
 
@@ -331,9 +332,11 @@ footprint. A patch refits the nodes whose content, transform or children's bound
 deepest first. Content that changed is folded over its effects and slots, O(entries). Where the
 content stands, the change of a child is taken on its own, O(depth), as long as another part of the
 parent reaches as far as the child did on each side the child gave up: the parent's bound lies
-further out there, or one of the slots next to it holds that side too, as the rows of a list do; a
-child that alone held a side and drew back from it, or one under a map that mixes the four sides,
-has the parent folded. A footprint is a rect over what may be scattered or turned, so it can
+further out there, or one of the slots next to it holds that side too, as the rows of a list do.
+Otherwise the parent is folded, and so it is when the child's kernel changed, when a map that mixes
+the four sides, a filter or a clip that cuts the child away stands above its slot, and when half of
+the parent's effects and slots changed at once (`bounds_reads` counts the entries folded). A
+footprint is a rect over what may be scattered or turned, so it can
 over-report and never under-reports. A clip on the chain from the surface to a node cuts the
 node's footprint by the whole
 pixels it touches once mapped to the surface, since

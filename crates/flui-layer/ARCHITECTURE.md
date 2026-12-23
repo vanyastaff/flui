@@ -252,9 +252,12 @@ read under the version before and the version after. A node record keeps its sub
 its own space: its content folded over its children's bounds, whatever patches led there, so a
 boundary that drew far away once weighs on no later footprint. `BoundsRefit` (`src/scene/bounds.rs`)
 brings them up to date deepest node first. A content that changed is folded in one pass over its
-effects and slots; where the content stands, a child's change is taken from the parent's bounds, the
-child and its nearest slots, and the parent is folded only when the child alone held a side it drew
-back from. A footprint is a rect, so it can over-report and never under-reports. A
+effects and slots (`bounds_reads`); where the content stands, a child's change is taken from the
+parent's bounds, the child and its nearest slots. The parent is folded instead when the child drew
+back from a side that neither the bound nor those slots show another part to hold, when its kernel
+changed, when a turn, a filter or a clip that cuts it away stands above its slot, and when half the
+parent's effects and slots changed. A footprint is a rect, so it can over-report and never
+under-reports. A
 republished content pairs its entries by key (a chunk and an effect by owner and ordinal, a slot
 by its node); a changed chunk or effect, or an unpaired entry, damages its old and new scope, and
 kept entries outside the longest increasing run of their old order damage both positions. A
@@ -272,8 +275,9 @@ its own to the maximum of its children's, a sum along a chain), and a
 footprint adds it once mapped to the surface. The region then closes over the filtered nodes of
 both versions. A follower under `LeaderClip::Hide` is damaged when the patch changes a node on its
 leader's branch, and so is every follower whose chains pass through it, since hidden it hides
-them. A scope's footprint folds only its effects and slots, from the last back and without
-recursion, each effect starting from its direct chunks' union; a clip over
+them. A scope's footprint folds only its effects and slots, in one pass in paint order that keeps
+the effects open around the entry it reads, each effect starting from its direct chunks' union; a
+clip over
 filters with a kernel bounds their scope by the clip, and a clip that cuts its scope away whole
 keeps the strip of itself within one device pixel of it (`edge_of`), judged by the least scale of
 the maps between the clip and the surface that the fold knows (a map out of the plane keeps the

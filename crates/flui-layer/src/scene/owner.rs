@@ -148,6 +148,7 @@ pub struct ScenePublication {
 struct ApplyCost {
     table: TableCost,
     depth_updates: u64,
+    slot_reads: u64,
     footprint: FootprintCost,
 }
 
@@ -581,6 +582,32 @@ impl SceneOwner {
         self.cost.footprint.filter_input_reads
     }
 
+    /// Slots every apply so far read to attach and detach the children of
+    /// republished contents: each such content's own, old and new, and none of
+    /// a content whose effects alone changed.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn slot_reads(&self) -> u64 {
+        self.cost.slot_reads
+    }
+
+    /// Effects and slots every apply so far folded to bring the stored bounds
+    /// up to date: those of each content folded whole, none of a parent that
+    /// took its child's change alone.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn bounds_reads(&self) -> u64 {
+        self.cost.footprint.bounds_reads
+    }
+
+    /// Chains to the surface every apply so far read for the boundaries it
+    /// placed: one in either version for a run of them in one parent.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn placed_chains(&self) -> u64 {
+        self.cost.footprint.placed_chains
+    }
+
     /// The last applied patch's damage against the version before it: the
     /// footprint of its operations, closed over what filters read
     /// (ADR-0304 §4). The pending log folds it into a publication.
@@ -662,6 +689,7 @@ impl SceneOwner {
             mut next,
             cost,
             depth_updates,
+            slot_reads,
             damage,
             footprint,
             replaced: replaced_contents,
@@ -701,6 +729,7 @@ impl SceneOwner {
         self.cost.table.copies += cost.copies;
         self.cost.table.created += cost.created;
         self.cost.depth_updates += depth_updates;
+        self.cost.slot_reads += slot_reads;
         self.cost.footprint.add(footprint);
         // A patch applied for another surface than the last one: its pixels
         // are not the ones the damage is relative to.

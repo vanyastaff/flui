@@ -8,10 +8,11 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_layer::{
     BoundaryContent, Bounds, ClipRectLayer, ContentVersion, DamageRect, DamageRegion, Effect,
-    FullReason, ImageFilterLayer, Placement, SceneError, SceneNodeId, SceneOp, SceneOwner,
-    SceneVersion, Spring, SpringTrack, TrackSample, TrackTime, TransformLayer, TransformTrack,
+    FullReason, ImageFilterLayer, OpacityLayer, Placement, SceneError, SceneNodeId, SceneOp,
+    SceneOwner, SceneVersion, Spring, SpringTrack, TrackSample, TrackTime, TransformLayer,
+    TransformTrack,
 };
-use flui_painting::paint::ImageFilter;
+use flui_painting::paint::{ImageFilter, ImageSampling, ImageTransform};
 
 use crate::scene_damage::{Model, Rng, SURFACE, chunk, effect, initial, mutate, publish};
 
@@ -26,23 +27,56 @@ fn bounds(version: &SceneVersion, node: SceneNodeId) -> (Bounds, f64) {
     version.node(node).expect("a live node").subtree_bounds()
 }
 
+/// A turn by a quarter, exactly: `Matrix4::rotation_z` leaves a rounding of
+/// the cosine where this has 0, and mixes a rect's sides by that much.
+fn quarter_turn() -> Matrix4 {
+    Matrix4::new(
+        0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    )
+}
+
 /// The effects a bound crosses in every way a chain has: those the full diff
-/// bounds, a turn, a quarter turn, a mirror, and a blur, whose kernel a clip
-/// spends.
+/// bounds, two turns, an exact quarter turn, a mirror, a blur, whose kernel a
+/// clip spends, and a motion track, under which nothing has a bound.
 fn any_effect(rng: &mut Rng) -> Effect {
-    let turned = |radians: f64| {
+    let turned = |turn: Matrix4| {
         Effect::from(TransformLayer::at_rest(
-            Matrix4::translation(300.0, 200.0, 0.0) * Matrix4::rotation_z(radians),
+            Matrix4::translation(300.0, 200.0, 0.0) * turn,
         ))
     };
-    match rng.below(9) {
-        0 => turned(0.3),
-        1 => turned(std::f64::consts::FRAC_PI_2),
-        2 => Effect::from(TransformLayer::at_rest(Matrix4::scaling(-1.0, 1.0, 1.0))),
-        3 => Effect::from(ImageFilterLayer::new(ImageFilter::blur(3.0))),
-        4 => Effect::from(ClipRectLayer::hard_edge(rng.rect())),
+    match rng.below(40) {
+        0..=3 => turned(Matrix4::rotation_z(0.3)),
+        4 | 5 => turned(Matrix4::rotation_z(std::f64::consts::FRAC_PI_2)),
+        6..=9 => turned(quarter_turn()),
+        10..=13 => Effect::from(TransformLayer::at_rest(Matrix4::scaling(-1.0, 1.0, 1.0))),
+        14..=17 => Effect::from(ImageFilterLayer::new(ImageFilter::blur(3.0))),
+        18..=23 => Effect::from(ClipRectLayer::hard_edge(rng.rect())),
+        24 => sliding(),
+        25 => Effect::from(ImageFilterLayer::new(turning_filter())),
         _ => effect(rng),
     }
+}
+
+/// A filter that shows its source turned.
+fn turning_filter() -> ImageFilter {
+    let (sin, cos) = 0.3_f64.sin_cos();
+    ImageFilter::Transform {
+        transform: ImageTransform::try_new(cos, sin, -sin, cos, 0.0, 0.0)
+            .expect("a turn has an inverse"),
+        sampling: ImageSampling::Linear,
+    }
+}
+
+/// A slide on a spring, whose place no bound knows while it runs.
+fn sliding() -> Effect {
+    let spring = Spring::try_with_damping_ratio(1.0, 400.0, 1.0).expect("a spring");
+    let start = TrackTime::from_nanos(5_000_000);
+    let track = SpringTrack::try_released(spring, start, TrackSample::resting(200.0), 0.0, 0.5)
+        .expect("a spring track");
+    Effect::from(TransformLayer::tracked(
+        Matrix4::IDENTITY,
+        TransformTrack::translation(track.into(), track.into()),
+    ))
 }
 
 /// `model`'s scene, placed as `version` places it, published by one patch of
@@ -54,50 +88,228 @@ fn afresh(model: &Model, version: &SceneVersion) -> (SceneOwner, Vec<SceneNodeId
     ids.resize_with(model.ids.len(), || writer.mint_node());
     let copy = model.over(ids.clone());
     for (at, &node) in ids.iter().enumerate() {
+        if model.gone[at] {
+            continue;
+        }
         writer.push(publish(node, copy.content(at)));
-    }
-    for (&from, &to) in model.ids.iter().zip(&ids) {
         writer.push(SceneOp::Place {
-            node: to,
-            placement: version.node(from).expect("a live node").placement(),
+            node,
+            placement: version
+                .node(model.ids[at])
+                .expect("a live node")
+                .placement(),
         });
     }
     owner.apply(SURFACE).expect("the model applies afresh");
     (owner, ids)
 }
 
-/// Random trees under every kind of effect, changed by random patches: after
-/// each, every boundary's stored bounds and kernel are those of an owner that
-/// published the same scene in one patch.
+/// Random trees under every kind of effect, changed by random patches that
+/// repaint, move, add and retire boundaries: after each, every boundary's
+/// stored bounds and kernel are those of an owner that published the same
+/// scene in one patch.
 pub(crate) fn stored_bounds_are_a_function_of_the_version() {
     let mut drew_back = 0_u32;
+    let mut gone = 0_usize;
     for case in 0..4_000_u64 {
         let seed = 0x3C6E_F372_FE94_F82B ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         let mut rng = Rng(seed);
         let mut owner = SceneOwner::new();
-        let mut model = Model::of(any_effect, 24);
+        let mut model = Model::reshaped(any_effect, 24);
         initial(&mut rng, &mut owner, &mut model);
         for step in 0..6 {
             let before = owner.current().clone();
             mutate(&mut rng, &mut owner, &mut model, false);
             let version = owner.current();
             let (fresh, ids) = afresh(&model, version);
-            for (&node, &again) in model.ids.iter().zip(&ids) {
+            for (at, (&node, &again)) in model.ids.iter().zip(&ids).enumerate() {
+                if model.gone[at] {
+                    continue;
+                }
                 let stored = bounds(version, node);
                 assert_eq!(
                     stored,
                     bounds(fresh.current(), again),
                     "case {case} (seed {seed:#x}) step {step}: node {node:?}"
                 );
-                if let (Bounds::Finite(was), Bounds::Finite(is)) =
-                    (bounds(&before, node).0, stored.0)
-                {
+                let was = before.node(node).map(|node| node.subtree_bounds().0);
+                if let (Some(Bounds::Finite(was)), Bounds::Finite(is)) = (was, stored.0) {
                     drew_back += u32::from(was != is && was.contains_rect(&is));
                 }
             }
         }
+        gone += model.gone.iter().filter(|gone| **gone).count();
     }
     assert!(drew_back > 0, "no boundary ever drew back");
+    assert!(gone > 0, "no boundary was ever retired");
+}
+
+/// Rows of a list under the effect `over`, 20 pixels each below the last,
+/// each showing its own rect, in a boundary the root slots.
+struct ListScene {
+    owner: SceneOwner,
+    list: SceneNodeId,
+    content: Arc<BoundaryContent>,
+    rows: Vec<SceneNodeId>,
+}
+
+const ROW: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 100.0, 20.0);
+
+fn row_top(at: usize) -> f64 {
+    20.0 * f64::from(u32::try_from(at).expect("a short list"))
+}
+
+impl ListScene {
+    fn showing(rects: &[Rect<f64>], over: Option<Effect>) -> Self {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let list = writer.mint_node();
+        let rows: Vec<_> = rects.iter().map(|_| writer.mint_node()).collect();
+        let mut around = BoundaryContent::builder();
+        around.slot(list);
+        writer.push(publish(root, around.finish()));
+        let mut content = BoundaryContent::builder();
+        if let Some(over) = over {
+            content.push_effect(over, RenderId::new(1), 0);
+        }
+        for &row in &rows {
+            content.slot(row);
+        }
+        let content = Arc::new(content.finish());
+        writer.push(SceneOp::Publish {
+            node: list,
+            content: Arc::clone(&content),
+        });
+        for (at, (&row, &rect)) in rows.iter().zip(rects).enumerate() {
+            let version = writer.next_content_version().expect("a version");
+            writer.push(publish(row, badge_content(None, rect, version)));
+            writer.push(place(row, 0.0, row_top(at)));
+        }
+        owner.apply(SURFACE).expect("a list of rows");
+        Self {
+            owner,
+            list,
+            content,
+            rows,
+        }
+    }
+
+    /// Repaints row `at` as `rect`.
+    fn show_row(&mut self, at: usize, rect: Rect<f64>) {
+        let mut writer = self.owner.writer();
+        let version = writer.next_content_version().expect("a version");
+        writer.push(publish(self.rows[at], badge_content(None, rect, version)));
+        self.owner.apply(SURFACE).expect("a row repaints");
+    }
+
+    fn bounds(&self) -> (Bounds, f64) {
+        bounds(self.owner.current(), self.list)
+    }
+}
+
+/// One row of a list repaints at a time, wider and then back, under every
+/// kind of effect all the rows share: the list's bound is each time that of a
+/// list published with its rows as they are. Under a turn or a turning filter
+/// a corner of the rows' box is none of a row's, so no row answers for it.
+pub(crate) fn rows_under_one_effect_keep_the_lists_bound() {
+    let at_rest = |matrix: Matrix4| Effect::from(TransformLayer::at_rest(matrix));
+    let filter = |filter: ImageFilter| Effect::from(ImageFilterLayer::new(filter));
+    let clip = |rect: Rect<f64>| Effect::from(ClipRectLayer::hard_edge(rect));
+    let turn = Matrix4::rotation_z(0.3);
+    for (named, over) in [
+        ("no effect", None),
+        ("a turn", Some(at_rest(turn))),
+        ("a quarter turn", Some(at_rest(quarter_turn()))),
+        ("a mirror", Some(at_rest(Matrix4::scaling(-1.0, 1.0, 1.0)))),
+        ("a blur", Some(filter(ImageFilter::blur(3.0)))),
+        ("a turning filter", Some(filter(turning_filter()))),
+        (
+            "a clip across the rows",
+            Some(clip(Rect::from_ltrb(30.0, 5.0, 300.0, 155.0))),
+        ),
+        (
+            "a clip between the rows",
+            Some(clip(Rect::from_ltrb(150.0, 30.0, 180.0, 60.0))),
+        ),
+    ] {
+        let mut rects = [ROW; 8];
+        let mut list = ListScene::showing(&rects, over.clone());
+        for (at, rect) in [
+            (6, Rect::from_ltrb(200.0, 0.0, 400.0, 20.0)),
+            (3, Rect::from_ltrb(200.0, 0.0, 300.0, 20.0)),
+            (6, ROW),
+            (3, ROW),
+            (3, Rect::from_ltrb(20.0, 0.0, 60.0, 20.0)),
+            (0, Rect::from_ltrb(40.0, 8.0, 50.0, 12.0)),
+            (7, Rect::from_ltrb(40.0, 8.0, 50.0, 12.0)),
+        ] {
+            rects[at] = rect;
+            list.show_row(at, rect);
+            assert_eq!(
+                list.bounds(),
+                ListScene::showing(&rects, over.clone()).bounds(),
+                "{named}: row {at} shows {rect:?}"
+            );
+        }
+    }
+}
+
+/// What a patch reads does not grow with what stands beside it: rows placed
+/// anew read one chain in either version, a row that repaints inside its list
+/// folds only itself, and an effect update reads no slot.
+pub(crate) fn a_patch_reads_what_it_changes() {
+    for rows in [40, 400] {
+        let faded = |alpha: f64| Effect::from(OpacityLayer::new(alpha));
+        let mut list = ListScene::showing(&vec![ROW; rows], Some(faded(1.0)));
+
+        let chains = list.owner.placed_chains();
+        let mut writer = list.owner.writer();
+        for (at, &row) in list.rows.iter().enumerate() {
+            writer.push(place(row, 0.0, row_top(at) - 5.0));
+        }
+        list.owner.apply(SURFACE).expect("the list scrolls");
+        assert_eq!(
+            list.owner.placed_chains() - chains,
+            2,
+            "{rows} rows of one list: its chain before and after"
+        );
+
+        let reads = list.owner.bounds_reads();
+        list.show_row(rows / 2, Rect::from_ltrb(0.0, 0.0, 90.0, 20.0));
+        assert_eq!(
+            list.owner.bounds_reads() - reads,
+            0,
+            "{rows} rows: a row holds no slot, and its list takes its change alone"
+        );
+
+        let turned = Effect::from(TransformLayer::at_rest(quarter_turn()));
+        let mut aside = ListScene::showing(&vec![ROW; rows], Some(turned));
+        let reads = aside.owner.bounds_reads();
+        aside.show_row(rows / 2, Rect::from_ltrb(0.0, 0.0, 90.0, 20.0));
+        assert_eq!(
+            aside.owner.bounds_reads() - reads,
+            0,
+            "{rows} rows on their side: a quarter turn keeps the sides apart"
+        );
+
+        let slots = list.owner.slot_reads();
+        let (effect, _) = list.content.effect_layers().next().expect("the opacity");
+        let mut writer = list.owner.writer();
+        let updated = writer
+            .with_effects(&list.content, [(effect, faded(0.5))])
+            .expect("an effect entry");
+        writer.push(SceneOp::Publish {
+            node: list.list,
+            content: updated,
+        });
+        list.owner.apply(SURFACE).expect("the list fades");
+        assert_eq!(
+            list.owner.slot_reads() - slots,
+            0,
+            "{rows} rows: a fade attaches and detaches nothing"
+        );
+    }
 }
 
 /// A page boundary holding a card boundary holding a badge boundary, each
@@ -178,16 +390,6 @@ fn covering(l: f64, t: f64, r: f64, b: f64) -> DamageRect {
 /// boundaries above it repaints the badge's old and new place, not the
 /// window; while it slides the page has no bound.
 pub(crate) fn a_settled_track_leaves_its_ancestors_bounded() {
-    let spring = Spring::try_with_damping_ratio(1.0, 400.0, 1.0).expect("a spring");
-    let start = TrackTime::from_nanos(5_000_000);
-    let track = SpringTrack::try_released(spring, start, TrackSample::resting(200.0), 0.0, 0.5)
-        .expect("a spring track");
-    let sliding = || {
-        Effect::from(TransformLayer::tracked(
-            Matrix4::IDENTITY,
-            TransformTrack::translation(track.into(), track.into()),
-        ))
-    };
     let mut scene = Scene::new(Some(sliding()));
     assert_eq!(
         scene.move_page(),

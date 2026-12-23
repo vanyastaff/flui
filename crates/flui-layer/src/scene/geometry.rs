@@ -217,9 +217,10 @@ impl Scope {
     }
 
     /// The scope as [`Self::through`] answers it, where each of its four
-    /// sides crosses every step of `links` on its own: a move, a scale, a
-    /// quarter turn, a cut and an extent each take a side to a side whatever
-    /// the other three are, and keep the outermost of several the outermost.
+    /// sides crosses every step of `links` on its own: a move, a scale, an
+    /// exact quarter turn (`keeps_sides`), a cut and an extent each take a side
+    /// to a side whatever the other three are, and keep the outermost of
+    /// several the outermost.
     /// So the outermost of what siblings draw there is what the union of
     /// them draws, read a sibling at a time.
     ///
@@ -340,7 +341,10 @@ fn plane_part(matrix: &Matrix4) -> Option<[f64; 4]> {
 }
 
 /// Whether `matrix` takes each side of an upright rect to a side of an
-/// upright rect: a move, a scale, a mirror and a quarter turn do.
+/// upright rect, whatever the other three are: a move, a scale, a mirror and a
+/// quarter turn whose cosine is 0 do. `Matrix4::rotation_z` of a quarter turn
+/// keeps a rounding of the cosine (6e-17), which mixes the sides by that much,
+/// and a bound taken by side would differ from the folded one in its last bits.
 fn keeps_sides(matrix: &Matrix4) -> bool {
     plane_part(matrix).is_some_and(|[a, b, c, d]| (b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0))
 }
@@ -868,11 +872,12 @@ impl<'v> Geometry<'v> {
     ///
     /// Only the scope's effects and slots are folded: each effect's inside
     /// starts from the union of its direct chunks, and the whole content's
-    /// from that of its top-level chunks, which the content holds. One pass
-    /// from the last of them back folds each into its parent's, so a chain of
-    /// effects of any depth costs no stack. `outer` is the least a length in
-    /// the space that holds the scope grows on its way to the surface, as far
-    /// as the caller knows it (`least_scale_of`), 1 where it does not.
+    /// from that of its top-level chunks, which the content holds. One pass in
+    /// paint order keeps the effects open around the entry it reads
+    /// ([`Self::fold`]), so a chain of effects of any depth costs no call
+    /// stack. `outer` is the least a length in the space that holds the scope
+    /// grows on its way to the surface, as far as the caller knows it
+    /// (`least_scale_of`), 1 where it does not.
     fn scope(
         self,
         key: NodeKey,
@@ -1077,6 +1082,11 @@ impl<'v> Geometry<'v> {
     /// children's stored bounds, and its filters' device kernel.
     pub(crate) fn subtree_scope(self, key: NodeKey) -> Scope {
         self.scope(key, None, None, 1.0)
+    }
+
+    /// How many effects and slots [`Self::subtree_scope`] of `key` folds.
+    pub(crate) fn structural_len(self, key: NodeKey) -> usize {
+        self.record(key).content().structural().len()
     }
 
     /// A landing of `key`'s entries under this version; `fold` lands its

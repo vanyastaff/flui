@@ -65,6 +65,7 @@ pub(super) struct Built {
     pub(super) next: VersionInner,
     pub(super) cost: TableCost,
     pub(super) depth_updates: u64,
+    pub(super) slot_reads: u64,
     pub(super) damage: DamageRegion,
     pub(super) footprint: FootprintCost,
     pub(super) replaced: Contents,
@@ -80,6 +81,8 @@ pub(super) struct Patch<'a> {
     next: VersionInner,
     cost: TableCost,
     depth_updates: u64,
+    /// Slots read to attach and detach the children of republished contents.
+    slot_reads: u64,
 }
 
 impl<'a> Patch<'a> {
@@ -106,6 +109,7 @@ impl<'a> Patch<'a> {
             next,
             cost: TableCost::default(),
             depth_updates: 0,
+            slot_reads: 0,
         };
         for op in ops {
             patch.op(op)?;
@@ -153,6 +157,7 @@ impl<'a> Patch<'a> {
             next: patch.next,
             cost: patch.cost,
             depth_updates: patch.depth_updates,
+            slot_reads: patch.slot_reads,
             damage,
             footprint: footprint_cost,
             replaced,
@@ -284,6 +289,7 @@ impl<'a> Patch<'a> {
                 self.scratch.named.insert(child.key());
             }
             for child in before.slots() {
+                self.slot_reads += 1;
                 // The base's own content: every slot is of this lineage.
                 let key = child.key();
                 if self.scratch.named.contains(key) {
@@ -317,6 +323,7 @@ impl<'a> Patch<'a> {
                 self.scratch.named.insert(child.key());
             }
             for child in after.slots() {
+                self.slot_reads += 1;
                 self.claim(parent, child)?;
             }
         }

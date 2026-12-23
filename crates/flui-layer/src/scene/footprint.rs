@@ -44,6 +44,10 @@ pub(crate) struct FootprintCost {
     pub(crate) pairing_reads: u64,
     /// Entries folded to read the inputs of foreground image filters.
     pub(crate) filter_input_reads: u64,
+    /// Effects and slots folded to bring the stored bounds up to date.
+    pub(crate) bounds_reads: u64,
+    /// Chains to the surface read for the placed boundaries.
+    pub(crate) placed_chains: u64,
 }
 
 impl FootprintCost {
@@ -56,6 +60,8 @@ impl FootprintCost {
         self.filter_input_reads = self
             .filter_input_reads
             .saturating_add(other.filter_input_reads);
+        self.bounds_reads = self.bounds_reads.saturating_add(other.bounds_reads);
+        self.placed_chains = self.placed_chains.saturating_add(other.placed_chains);
     }
 }
 
@@ -154,7 +160,7 @@ pub(crate) fn patch_damage(
         closures,
     } = scratch;
     moved_followers(base, next, facts, &mut cost, pairs, moved);
-    bounds.run(base, next, facts, moved, table);
+    bounds.run(base, next, facts, moved, table, &mut cost.bounds_reads);
 
     let (old, new) = (Geometry::new(base), Geometry::new(next));
     let mut footprints = Footprints::new(rects);
@@ -183,6 +189,7 @@ pub(crate) fn patch_damage(
     // The boundaries a scroll places stand in one parent, one after another:
     // each version's chain into it is folded once for the run.
     let (mut from, mut to) = (None, None);
+    let chains = &mut cost.placed_chains;
     for &key in facts.placed.as_slice() {
         if Some(key) == facts.skip {
             continue;
@@ -191,8 +198,8 @@ pub(crate) fn patch_damage(
             continue;
         };
         if before.placement() != after.placement() {
-            footprints.add(placed_reach(old, &mut from, key, facts.share));
-            footprints.add(placed_reach(new, &mut to, key, facts.share));
+            footprints.add(placed_reach(old, &mut from, key, facts.share, chains));
+            footprints.add(placed_reach(new, &mut to, key, facts.share, chains));
         }
     }
     for &(before, after) in moved.iter() {
@@ -212,20 +219,24 @@ pub(crate) fn patch_damage(
 
 /// Where the subtree of the placed boundary `key` lands in one version,
 /// read through `landing`, the last placed boundary's parent, while the
-/// parent is the same; `share` off reads it through its own chain.
+/// parent is the same; `share` off reads it through its own chain. `chains`
+/// counts the chains read.
 fn placed_reach<'v>(
     geometry: Geometry<'v>,
     landing: &mut Option<ContentLanding<'v>>,
     key: NodeKey,
     share: bool,
+    chains: &mut u64,
 ) -> Reach {
     let Some(parent) = geometry.parent(key).filter(|_| share) else {
+        *chains += 1;
         return geometry.subtree_reach(key);
     };
     if landing
         .as_ref()
         .is_none_or(|landing| landing.node() != parent)
     {
+        *chains += 1;
         *landing = Some(geometry.landing(parent, share));
     }
     landing

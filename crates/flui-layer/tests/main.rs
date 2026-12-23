@@ -633,6 +633,14 @@ fn scene_bounds_follow_the_scene() {
                 b::a_child_that_drew_back_shrinks_its_ancestors,
             ),
             (
+                "rows_under_one_effect_keep_the_lists_bound",
+                b::rows_under_one_effect_keep_the_lists_bound,
+            ),
+            (
+                "a_patch_reads_what_it_changes",
+                b::a_patch_reads_what_it_changes,
+            ),
+            (
                 "an_effect_update_still_holds_its_children",
                 b::an_effect_update_still_holds_its_children,
             ),
