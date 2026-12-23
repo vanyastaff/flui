@@ -19,6 +19,8 @@
     )
 )]
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod activation;
 pub(crate) mod geometry;
 #[cfg(target_os = "ios")]
 pub(crate) mod ios;
