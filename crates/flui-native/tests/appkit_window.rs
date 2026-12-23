@@ -101,6 +101,10 @@ mod cases {
             "each_display_reports_the_colour_appkit_reports",
             each_display_reports_the_colour_appkit_reports,
         ),
+        (
+            "the_keyboard_layout_is_read_and_its_change_heard",
+            the_keyboard_layout_is_read_and_its_change_heard,
+        ),
     ];
 
     /// The snapshot names a display the way System Settings does, from
@@ -172,6 +176,54 @@ mod cases {
                 display.name
             );
         }
+    }
+
+    /// The host reads the current keyboard layout's localized name, which a
+    /// Mac always has, and calls the layout callback once Text Input Sources'
+    /// notice that the selected source changed reaches the run loop. The
+    /// notice is posted here rather than caused by switching the input
+    /// source, which would change the machine's settings: the case shows the
+    /// loop hears the notification, not that a switch posts it. With the
+    /// table's input position `Absent` the read is empty and the callback is
+    /// dropped unheard, so both assertions fail; that red run is owed on a
+    /// Mac.
+    #[expect(
+        unsafe_code,
+        reason = "posting a distributed notification, an `unsafe` method of its centre"
+    )]
+    fn the_keyboard_layout_is_read_and_its_change_heard() {
+        use std::cell::Cell;
+
+        use flui_native::testing::keyboard_layout;
+        use objc2_foundation::{NSDistributedNotificationCenter, NSString};
+
+        let mtm = MainThreadMarker::new().expect("the cases run on the main thread");
+        let _app = launched(mtm);
+        let platform = MacOSPlatform::try_new().expect("the AppKit platform");
+        let layout = keyboard_layout::current(&platform);
+        println!("keyboard layout: {layout:?}");
+        assert!(!layout.is_empty(), "the current keyboard layout has a name");
+
+        let heard = Rc::new(Cell::new(0_u32));
+        let counted = Rc::clone(&heard);
+        keyboard_layout::on_change(&platform, Box::new(move || counted.set(counted.get() + 1)));
+        let name =
+            NSString::from_str("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged");
+        // SAFETY: the notice carries no user info, so none of the wrong type.
+        // Delivered immediately: the centre suspends delivery to an inactive
+        // application otherwise.
+        unsafe {
+            NSDistributedNotificationCenter::defaultCenter()
+                .postNotificationName_object_userInfo_deliverImmediately(&name, None, None, true);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while heard.get() == 0 && Instant::now() < deadline {
+            appkit::run_for(Duration::from_millis(50));
+        }
+        assert!(
+            heard.get() >= 1,
+            "the layout callback heard the change once the run loop turned"
+        );
     }
 
     /// The application as `MacOSPlatform::run` makes it before its loop: a

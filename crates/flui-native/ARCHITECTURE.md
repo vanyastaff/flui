@@ -3660,7 +3660,11 @@ platform at all is a defect of `flui-app`'s handlers, which contain every
 application panic (ADR-0258 §4), so the rule decides how such a defect ends,
 not whether an application survives one. The keyboard layout callback's panic
 on X11 and Wayland and a Wayland field's text store's follow
-the rule, like every other handler's.
+the rule, like every other handler's. On macOS the callback is the only work of
+its entry, the distributed notification's observer: its panic resumes into the
+observer's `os_entry`, which logs and contains it (`AfterPanic::Answer`, as
+for every notification observer), and the callback stays registered for the
+next change.
 
 - X11: `dispatch_events` hears every event of the turn in its own containment
   and raises the first panic after the last (`hear_all`); a feature's

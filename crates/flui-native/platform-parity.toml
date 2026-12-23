@@ -730,8 +730,8 @@ evidence = '`tab_order_covers_every_screen`, `the_notes_list_moves_by_row_page_a
 id = "keyboard-layout-and-its-changes"
 feature = 'Keyboard layout and its changes'
 position = "input"
-status = { windows = "partial", macos = "missing", wayland = "partial", x11 = "partial", ios = "missing", android = "missing", web = "missing", headless = "missing" }
-note = 'macOS, iOS, Android and the Web read no layout and report none; Wayland and X11 read it through XKB and report its changes, not run with a layout switched'
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "missing", android = "missing", web = "missing", headless = "missing" }
+note = "macOS reads the localized name of the current keyboard layout input source through Text Input Sources and hears its change as the distributed notification `com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged`, in an `appkit_window` case the nightly Mac runs, which posts the notice itself (`the_keyboard_layout_is_read_and_its_change_heard`); Wayland and X11 read it through XKB and report its changes; none has run with a layout switched. iOS, Android and the Web read no layout and report none"
 
 [[group.section.row]]
 id = "gamepad-and-d-pad-a-controller-s-buttons-and-sticks-a-remote-s-keys-moving-focus-by-direction"
