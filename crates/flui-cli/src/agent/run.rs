@@ -52,14 +52,14 @@ pub(crate) fn call(
             effect: None,
             message,
             ..
-        } => no_app(message),
+        } => no_app(message).into(),
         error => Box::new(error.to_wire()),
     })
 }
 
 /// The answer to a call there is no app, or no run, to make it to.
-pub(crate) fn no_app(why: String) -> Box<ErrorObject> {
-    let mut error = Box::new(ErrorObject::new(ErrorCode::Gone, why));
+pub(crate) fn no_app(why: String) -> ErrorObject {
+    let mut error = ErrorObject::new(ErrorCode::Gone, why);
     error.kind = Some(HandleKind::Process);
     error.retry = Retry::WhenAppears;
     error

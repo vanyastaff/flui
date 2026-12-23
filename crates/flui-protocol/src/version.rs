@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 61);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 62);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -370,6 +370,17 @@ pub const BREAKING: &[Break] = &[
         // at the caret, and `not_actionable` may name `focused` or `editable`, values an older
         // client has no fallback for. An app speaking 0.58 refuses older clients, whose text would
         // take the place of what they meant to add to.
+        renamed: &[],
+        removed: &[],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 62),
+        adr: "ADR-0238",
+        // A wait may name how much input its window was delivered and how much text it was typed:
+        // `Condition` gains `input` and `typed`, which an app before 0.62 refuses as unknown
+        // variants, and a driver asks for them once its input has gone out. A driver speaking 0.62
+        // refuses such an app before it sends any.
         renamed: &[],
         removed: &[],
         required: &[],

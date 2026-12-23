@@ -134,7 +134,7 @@ impl Answers for Run {
         let taken = match call.method.as_str() {
             AppProcess::NAME => return self.process_state(&call.params).into(),
             AppReload::NAME => self.reload(call.params, role, is_waiting),
-            other => Err(self.not_here(other, role)),
+            other => Err(self.not_here(other, role).into()),
         };
         taken.unwrap_or_else(Taken::from)
     }
@@ -153,7 +153,7 @@ impl Run {
         methods
     }
 
-    fn not_here(&self, method: &str, role: ClientRole) -> Box<ErrorObject> {
+    fn not_here(&self, method: &str, role: ClientRole) -> ErrorObject {
         let serves = self
             .methods(role)
             .iter()
@@ -185,12 +185,13 @@ impl Run {
             return Err(refused(
                 ErrorCode::NotDriver,
                 "a reload replaces the app; connect as a driver",
-            ));
+            )
+            .into());
         }
         if is_waiting {
-            return Err(busy(
-                "this connection waits for a reload already; one runs at a time",
-            ));
+            return Err(
+                busy("this connection waits for a reload already; one runs at a time").into(),
+            );
         }
         let params = if params.is_null() {
             ReloadParams::default()
@@ -205,10 +206,10 @@ impl Run {
         match self.handed.try_send(handing) {
             Ok(()) => Ok(Taken::HandedOn(awaited)),
             Err(TrySendError::Full(_)) => {
-                Err(busy("the run has as many reloads waiting as it takes"))
+                Err(busy("the run has as many reloads waiting as it takes").into())
             }
             Err(TrySendError::Disconnected(_)) => {
-                Err(refused(ErrorCode::ShuttingDown, "the run is ending"))
+                Err(refused(ErrorCode::ShuttingDown, "the run is ending").into())
             }
         }
     }
@@ -245,8 +246,9 @@ fn read<M: Method>(params: Value) -> Result<M::Params, Box<ErrorObject>>
 where
     M::Params: serde::de::DeserializeOwned,
 {
-    serde_json::from_value(params)
-        .map_err(|error| refused(ErrorCode::InvalidArgument, format!("{}: {error}", M::NAME)))
+    serde_json::from_value(params).map_err(|error| {
+        refused(ErrorCode::InvalidArgument, format!("{}: {error}", M::NAME)).into()
+    })
 }
 
 #[cfg(test)]

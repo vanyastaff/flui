@@ -10,7 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use flui_animation::__runtime::VsyncDriver;
 use flui_animation::MotionClock;
 use flui_foundation::PresentationId;
-use flui_interaction::{binding::GestureBinding, focus::FocusManager, text_input::TextInputOwner};
+use flui_interaction::{
+    binding::GestureBinding,
+    focus::FocusManager,
+    text_input::{TextInputOwner, WrittenText},
+};
 use flui_platform::PlatformWindow;
 use flui_rendering::pipeline::PipelineCell;
 use flui_rendering::pipeline::PipelineOwner;
@@ -142,9 +146,11 @@ impl PresentationState {
         let frame_clock = FrameClock::with_source(capabilities.clock.clone());
         let alive = Rc::new(());
         let focus = FocusManager::new();
+        let written = WrittenText::default();
         let text_input = TextInputOwner::new(PresentationWindow::text_input_backend(
             window.as_ref(),
             text_store_host,
+            &written,
         ));
 
         // Frames and retirements wake the runtime so the raster executor applies them.
@@ -374,6 +380,7 @@ impl PresentationState {
             published_input_regions: RefCell::default(),
             focus,
             text_input,
+            written,
             semantics,
             dev_agent: RefCell::new(None),
             agent_side: Cell::new(None),
@@ -469,9 +476,11 @@ impl PresentationState {
         let haptics = Self::build_haptics(&window, &window_display, &gestures, || {});
         let alive = Rc::new(());
         let focus = FocusManager::new();
+        let written = WrittenText::default();
         let text_input = TextInputOwner::new(PresentationWindow::text_input_backend(
             window.as_ref(),
             None,
+            &written,
         ));
 
         let textures = flui_layer::TextureRegistry::new(Arc::new(|| {}));
@@ -546,6 +555,7 @@ impl PresentationState {
             published_input_regions: RefCell::default(),
             focus,
             text_input,
+            written,
             semantics,
             dev_agent: RefCell::new(None),
             agent_side: Cell::new(None),

@@ -69,6 +69,19 @@ impl Modifiers {
         (Self::SYMBOL_LOCK, "SYMBOL_LOCK"),
     ];
 
+    /// Whether a key pressed with these held is a command, not text.
+    ///
+    /// Meta (Cmd) always makes one. Control does, except beside Alt or AltGr: Windows can report
+    /// AltGr as Control+Alt without [`Self::ALT_GRAPH`], so the pair keeps the character it types,
+    /// at the cost that a real Ctrl+Alt+X types one too in a field that has the focus.
+    #[must_use]
+    pub const fn is_command(self) -> bool {
+        self.contains(Self::META)
+            || (self.contains(Self::CONTROL)
+                && !self.contains(Self::ALT)
+                && !self.contains(Self::ALT_GRAPH))
+    }
+
     /// Whether every modifier in `other` is active.
     #[must_use]
     pub const fn contains(self, other: Self) -> bool {

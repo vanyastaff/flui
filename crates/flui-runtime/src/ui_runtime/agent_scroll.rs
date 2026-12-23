@@ -22,13 +22,13 @@
 
 use flui_protocol::input::gestures;
 use flui_protocol::method::{self, Method};
+use flui_protocol::snapshot::TreeSnapshot;
 use flui_protocol::{
     act::ActOutcome, act::ActionabilityParams, act::Effect, act::EffectKind, act::JournalSpan,
     input::Direction, input::InputPath, input::ScrollUntilVisibleParams, locator::LocateParams,
     locator::Locator, locator::Match, locator::Pick, locator::Target, locator::resolve_strict,
     snapshot::Snapshot, tree::ElementId, tree::ElementRef, tree::Node, tree::ReadQuery, tree::Rect,
 };
-use flui_semantics::TreeSnapshot;
 use rustc_hash::FxHashSet;
 
 use super::agent::{

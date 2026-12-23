@@ -53,6 +53,19 @@ pub trait TextStoreHost {
         store: &Rc<dyn TextStore>,
     ) -> Result<CompositionEnd, TextStoreHostError>;
 
+    /// The store the caller commits `store`'s composition through, in place
+    /// ([`commit_composition_in_place`]), where [`Self::complete_composition`]
+    /// leaves that to it. Asked before the completion, which may change what
+    /// the host serves.
+    ///
+    /// The default is `store` itself. A host that wraps another and follows
+    /// what is committed in a field asks the wrapped one about the store it
+    /// serves in place of the field's, and passes the answer on: the commit,
+    /// and what it is worth to each of them, is then one lock.
+    fn commits_through(&self, store: &Rc<dyn TextStore>) -> Rc<dyn TextStore> {
+        Rc::clone(store)
+    }
+
     /// The user tapped `store`'s field, which has the input: show the
     /// platform's soft keyboard over it if the user put it away, as a tap
     /// on the platform's own text field does. A host whose platform shows

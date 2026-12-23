@@ -577,13 +577,13 @@ fn key_named(name: &str) -> Result<Key, LoweringError> {
 
 /// The name the protocol gives `key`, the inverse of [`key_named`]: its W3C name, the text it
 /// types, or `Dead`.
-pub(crate) fn key_name(key: &Key) -> String {
+pub(crate) fn key_name(key: &Key) -> &str {
     match key {
-        Key::Character(text) => text.as_str().to_owned(),
-        Key::Named(named) => named.as_str().to_owned(),
-        Key::Dead(_) => "Dead".to_owned(),
+        Key::Character(text) => text.as_str(),
+        Key::Named(named) => named.as_str(),
+        Key::Dead(_) => "Dead",
         // A key a later platform release adds, which no sequence can name.
-        _ => NamedKey::Unidentified.as_str().to_owned(),
+        _ => NamedKey::Unidentified.as_str(),
     }
 }
 

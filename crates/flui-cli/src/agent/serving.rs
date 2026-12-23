@@ -135,13 +135,13 @@ impl Answer {
 }
 
 /// The refusal of a call, by its `code`.
-pub(super) fn refused(code: ErrorCode, why: impl Into<String>) -> Box<ErrorObject> {
-    Box::new(ErrorObject::new(code, why))
+pub(super) fn refused(code: ErrorCode, why: impl Into<String>) -> ErrorObject {
+    ErrorObject::new(code, why)
 }
 
 /// The refusal of a call that may be asked again soon.
-pub(super) fn busy(why: &str) -> Box<ErrorObject> {
-    Box::new(ErrorObject::new(ErrorCode::Busy, why).retry(Retry::Soon))
+pub(super) fn busy(why: &str) -> ErrorObject {
+    ErrorObject::new(ErrorCode::Busy, why).retry(Retry::Soon)
 }
 
 /// Whose a call that was handed on is: settled once, so the call is either made or answered as one

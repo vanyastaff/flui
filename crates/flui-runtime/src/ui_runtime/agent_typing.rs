@@ -43,13 +43,13 @@ use flui_platform::text::store::EditCommand;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{STEP, gestures};
 use flui_protocol::method::{self, Method};
+use flui_protocol::snapshot::TreeSnapshot;
 use flui_protocol::{
     act::ActOutcome, act::ActionabilityCheck, act::ActionabilityParams, act::FocusPlace,
     act::JournalSpan, input::GestureOptions, input::InputPath, input::PressKeysParams,
     input::TypeMode, input::TypeTextParams, locator::Target, snapshot::Snapshot, tree::ElementId,
     tree::ElementRef,
 };
-use flui_semantics::TreeSnapshot;
 
 use super::agent::{self, AgentError, IssuedHandles, ReplySender, record_issued_outcome};
 use super::agent_gesture::{

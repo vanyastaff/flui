@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-06)
 - **Date:** 2026-10-06
+- **Revised:** 2026-12-23 (item 6: what the debt for a queued commit follows)
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   only where items 2 and 8 and the consequences retain a later failure or a failed scope's values
   per ADR-0127: a later payload goes to `discard_payload`, and the values are destroyed under the
@@ -128,7 +129,7 @@ framework does not control is contained.
    queued completion runs through the host (in place if it abandons it), and a store whose
    in-place commit was queued as a grant (behind the shut gate, or behind a grant running on the
    store when the completion was asked for from inside it, which may fail and leave it queued;
-   the owner records the debt from the request's outcome, not from the gate) runs its queued
+   the owner records the debt while the store holds its commit, whatever the gate says) runs its queued
    grants, in request order, so the commit lands behind the grants accepted before it; every
    other store's queued grants are dropped with the store. Each runs inside the close's
    containment, and after a failure the rest are retired, not run.

@@ -299,6 +299,8 @@ fn input_is_a_per_device_action_sequence_and_gestures_flatten_their_options() {
             "injected": true,
         }, {"seq": 42, "device": "keyboard", "kind": "key_down", "time_us": 33_334}],
         "span": {"from": 41, "to": 42},
+        "last": 49,
+        "counts": [{"kind": "pointer_down", "count": 48}, {"kind": "key_down", "count": 1}],
         "dropped": 7,
     }));
 }

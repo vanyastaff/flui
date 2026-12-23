@@ -3,8 +3,9 @@
 //! description changed, matched by element id, with bounds left out unless
 //! asked and a cap on what is reported.
 
+use flui_protocol::snapshot::TreeSnapshot;
 use flui_protocol::{snapshot::ChangedField, snapshot::SnapshotDelta, tree::ElementId};
-use flui_semantics::{SemanticsRole, Toggled, TreeSnapshot};
+use flui_semantics::{SemanticsRole, Toggled};
 
 use crate::fixture::{Fixture, element, element_of, placement, render_id};
 

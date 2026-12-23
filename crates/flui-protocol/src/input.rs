@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+pub mod counting;
 pub mod gestures;
 mod planning;
 
@@ -1082,7 +1083,8 @@ pub struct JournalEntry {
     pub at: Option<LogicalPoint>,
     /// When, in microseconds of the runtime's clock.
     pub time_us: u64,
-    /// Whether the driver injected it, synthetic or through a lane.
+    /// Whether an agent injected it. What an operating-system lane sends is the platform's input,
+    /// as a person's is.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "std::ops::Not::not")
@@ -1112,7 +1114,7 @@ impl JournalEntry {
         self
     }
 
-    /// The same entry, injected by the driver when `injected`.
+    /// The same entry, injected by an agent when `injected`.
     #[must_use]
     pub const fn with_injected(mut self, injected: bool) -> Self {
         self.injected = injected;
@@ -1154,6 +1156,26 @@ impl JournalParams {
     }
 }
 
+/// A number of inputs of one kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct InputCount {
+    /// What they were.
+    pub kind: InputKind,
+    /// How many.
+    pub count: u64,
+}
+
+impl InputCount {
+    /// `count` inputs of `kind`.
+    #[must_use]
+    pub const fn new(kind: InputKind, count: u64) -> Self {
+        Self { kind, count }
+    }
+}
+
 /// What `input.journal` answers.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -1168,6 +1190,31 @@ pub struct Journal {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub span: Option<JournalSpan>,
+    /// The number the window's last entry took, whether or not it is answered here; 0 before the
+    /// first.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub last: u64,
+    /// How many inputs of each kind the platform has delivered to the window, whether or not their
+    /// entries are answered here or still held; a kind it never delivered is left out, and so is
+    /// what an agent injected. They say the same of one act on every platform, so a key that types
+    /// is counted by its text ([`Self::typed`]) and not as a press, and what only some platforms
+    /// deliver of a key is not counted ([`KeyCount`](counting::KeyCount)): a modifier, the release
+    /// of a letter or of a shortcut; nor is a repeat, but for the text macOS writes into a field for
+    /// it, or a key an input method composes with. A read with `max_entries` 0 answers the counts and
+    /// [`Self::last`] alone: where what comes next starts.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub counts: Vec<InputCount>,
+    /// How much text the platform has typed into the window, in UTF-16 code units: by keys, Enter
+    /// typing a line break and Tab a tab, by what an input method commits, or written into the
+    /// focused field itself, for which the window is delivered no input.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "crate::skip::is_default")
+    )]
+    pub typed: u64,
     /// Entries after `since` the bounded journal no longer holds.
     #[cfg_attr(
         feature = "serde",
@@ -1189,10 +1236,32 @@ impl Journal {
                 to: last.seq,
             });
         Self {
+            last: entries.last().map_or(0, |entry| entry.seq),
             entries,
             span,
             dropped,
+            counts: Vec::new(),
+            typed: 0,
         }
+    }
+
+    /// The same answer of a journal whose last entry took the number `last`, of a window the
+    /// platform has delivered `counts` of input to and typed `typed` UTF-16 code units into.
+    #[must_use]
+    pub fn so_far(mut self, last: u64, counts: Vec<InputCount>, typed: u64) -> Self {
+        self.last = last;
+        self.counts = counts;
+        self.typed = typed;
+        self
+    }
+
+    /// How many inputs of `kind` the platform has delivered to the window.
+    #[must_use]
+    pub fn count(&self, kind: InputKind) -> u64 {
+        self.counts
+            .iter()
+            .find(|counted| counted.kind == kind)
+            .map_or(0, |counted| counted.count)
     }
 }
 
