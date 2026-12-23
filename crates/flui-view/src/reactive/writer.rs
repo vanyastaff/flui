@@ -280,7 +280,7 @@ impl WriterSource {
         F: FnOnce(&mut EventContext<'_>) -> R,
     {
         let mut writer = Writer::new(self.graph.clone(), Opening::of::<F>());
-        if self.graph.is_followed() && !is_framework_type(std::any::type_name::<F>()) {
+        if self.graph.is_followed() && !is_framework_type(writer.opening.function) {
             writer.enter_opening();
         }
         let mut ctx = EventContext::new(&mut writer);
