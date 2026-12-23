@@ -25,6 +25,7 @@
 use flui_foundation::panic::catch;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use flui_foundation::geometry::{DeviceRect, Size};
 use flui_foundation::panic::FirstPanic;
@@ -802,6 +803,8 @@ impl Serve for method::InputInject {
             before,
             trail: None,
             deadline: None,
+            follows: None,
+            value_of: None,
         };
         ctx.runtime
             .queue_injection(ctx.state, injecting, ctx.park());
@@ -827,6 +830,10 @@ impl Serve for method::ElementLocate {
         Answer::Now(agent::locate(ctx.state, ctx.window, &params))
     }
 }
+
+/// How long a window that draws has for the frame that takes an action's reading, before the action
+/// is answered without it. Far past a frame of any display: it is for a window hidden meanwhile.
+const FRAME_COMES_WITHIN: Duration = Duration::from_secs(1);
 
 impl Serve for method::ElementPerformAction {
     fn record(outcome: &ActOutcome, issued: &mut IssuedHandles) {
@@ -872,9 +879,18 @@ impl Serve for method::ElementPerformAction {
                 // The reading is owed once the effect settled; the reply waits with it.
                 let reply = ctx.park();
                 let (runtime, state) = (ctx.runtime, ctx.state);
-                // No act holds it, so it has no deadline of its own: a window that draws no
-                // frame answers it when a newer reading displaces it or the window closes.
-                runtime.park_act_read(state, owed, ctx.lease, None, reply, &mut ctx.caught);
+                // The action has run. A window that draws no frame answers without the reading a
+                // frame's time from now, so an action on a hidden window is not left unanswered.
+                // One that draws takes it at its next frame, which an owner turn may come before
+                // (on iOS every wake is one), and answers without it only if it stops drawing.
+                let now = state.clock().now();
+                let answer_by = if runtime.draws_agent_frames(state) {
+                    now.checked_add(FRAME_COMES_WITHIN).unwrap_or(now)
+                } else {
+                    now
+                };
+                let owed_until = Some(answer_by);
+                runtime.park_act_read(state, owed, ctx.lease, owed_until, reply, &mut ctx.caught);
                 Answer::Later
             }
             Err(error) => Answer::Now(Err(error)),

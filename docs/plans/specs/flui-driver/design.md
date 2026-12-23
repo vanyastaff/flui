@@ -101,8 +101,8 @@ payload passes over it. A page's script takes strings, so there the frame is its
 no binary frame either.
 
 ```text
-→ {"hello":{"token":"…","protocol":"0.58","client":"flui-driver/0.1.0"}}
-← {"hello":{"protocol":"0.58","epoch":"3k7f2m9","run_tag":"1","app":{…},"capabilities":{…}}}
+→ {"hello":{"token":"…","protocol":"0.59","client":"flui-driver/0.1.0"}}
+← {"hello":{"protocol":"0.59","epoch":"3k7f2m9","run_tag":"1","app":{…},"capabilities":{…}}}
 → {"id":7,"epoch":"3k7f2m9","method":"element.locate","params":{…}}   (another run answers `stale`)
 ← {"id":7,"result":{…}}            | {"id":7,"error":{"code":…,"message":…,"retry":…,"effect":…}}
 ← {"event":"window.frame","params":{…}}   (only after events.subscribe)

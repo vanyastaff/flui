@@ -4,7 +4,7 @@
 
 use flui_protocol::input::{
     Direction, DragParams, GestureOptions, LongPressParams, PressKeysParams, ScrollIntoViewParams,
-    SwipeParams, TypeTextParams,
+    SwipeParams, TypeMode, TypeTextParams,
 };
 use flui_protocol::locator::{Locator, Target};
 use flui_protocol::tree::WindowId;
@@ -42,6 +42,12 @@ fn each_gesture_constructor_names_its_inputs_and_leaves_the_rest_default() {
     assert_eq!(typed.target, named("Title"));
     assert_eq!(typed.text, "Notes");
     assert_eq!(typed.options, GestureOptions::default());
+    assert_eq!(
+        typed.mode,
+        TypeMode::Replace,
+        "a call made twice leaves the field as one does"
+    );
+    assert_eq!(typed.mode(TypeMode::Insert).mode, TypeMode::Insert);
 
     let window = WindowId::from_u64(3).expect("a window handle is numbered from 1");
     let keys = PressKeysParams::new(window, vec!["Control+a".to_owned()]);

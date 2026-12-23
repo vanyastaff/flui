@@ -3,6 +3,7 @@
 //! injects in the turn it passed, aimed at that frame's bounds, and drops an act it answered, so
 //! nothing injects after its answer.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::Waker;
@@ -12,6 +13,7 @@ use flui_foundation::geometry::{Axis, EdgeInsets};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::CountingWaker;
 use flui_foundation::trail::Trail;
+use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_protocol::input::gestures;
 use flui_protocol::method::{self, Method};
@@ -33,8 +35,8 @@ use flui_view::Signal;
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};
 use flui_view::prelude::*;
 use flui_widgets::{
-    AnimatedPadding, Column, ListView, Listener, Padding, Positioned, RawButton, ScrollView,
-    Semantics, SingleChildScrollView, SizedBox, Stack, Text,
+    AnimatedPadding, Column, EditableText, ListView, Listener, Padding, Positioned, RawButton,
+    ScrollView, Semantics, SingleChildScrollView, SizedBox, Stack, Text, TextEditingController,
 };
 use serde_json::json;
 use web_time::Instant;
@@ -50,7 +52,8 @@ struct Presses {
 /// A board of targets: "Go"; "Gated", disabled until "Enable" is pressed; "Target", which slides
 /// right once "Move" is pressed; "Covered", under a cover that takes its hit; a list "Items" of
 /// 100 rows 20 px tall, "Item 0" to "Item 99", in a viewport 100 px tall; a row "Columns" of 100
-/// columns 50 px wide, "Col 0" to "Col 99", in a viewport 200 px wide; and two texts "Twin".
+/// columns 50 px wide, "Col 0" to "Col 99", in a viewport 200 px wide; two texts "Twin"; and an empty
+/// field "Note".
 #[derive(Clone, StatefulView)]
 struct Board {
     presses: Presses,
@@ -59,6 +62,8 @@ struct Board {
 struct BoardState {
     enabled: Signal<bool>,
     moved: Signal<bool>,
+    note: TextEditingController,
+    note_focus: Rc<FocusNode>,
 }
 
 impl StatefulView for Board {
@@ -68,6 +73,8 @@ impl StatefulView for Board {
         BoardState {
             enabled: ctx.signal(false),
             moved: ctx.signal(false),
+            note: TextEditingController::new(),
+            note_focus: FocusNode::with_debug_label("note"),
         }
     }
 }
@@ -153,6 +160,13 @@ impl ViewState<Board> for BoardState {
                 .boxed(),
             Text::new("Twin").into_view().boxed(),
             Text::new("Twin").into_view().boxed(),
+            SizedBox::new(200.0, 20.0)
+                .child(
+                    EditableText::new(self.note.clone(), Rc::clone(&self.note_focus))
+                        .semantic_label("Note"),
+                )
+                .into_view()
+                .boxed(),
         ])
     }
 }
@@ -180,7 +194,8 @@ fn shown() -> (
 ) {
     let windows = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut agent = HeadlessDevAgent::attach(Windows(Arc::clone(&windows)));
-    let mut host = HeadlessHost::new(HeadlessWindow::new(200, 400)).with_dev_agent(&mut agent);
+    let mut host = HeadlessHost::new(HeadlessWindow::new(200, 400).with_text_input())
+        .with_dev_agent(&mut agent);
     let presses = Presses::default();
     host.attach(&Board {
         presses: presses.clone(),
@@ -375,7 +390,7 @@ fn the_agent_answers_every_gesture_with_what_it_ran() {
                 ask::<method::ElementPressKeys>(lease, params)
             },
             InputPath::Synthetic,
-            &[PointerDown, PointerUp, KeyDown, KeyDown, KeyUp, KeyUp],
+            &[KeyDown, KeyDown, KeyUp, KeyUp],
         ),
         (
             "element.press_keys of the plus key",
@@ -388,13 +403,13 @@ fn the_agent_answers_every_gesture_with_what_it_ran() {
                 ask::<method::ElementPressKeys>(lease, params)
             },
             InputPath::Synthetic,
-            &[PointerDown, PointerUp, KeyDown, KeyDown, KeyUp, KeyUp],
+            &[KeyDown, KeyDown, KeyUp, KeyUp],
         ),
         (
             method::ElementTypeText::NAME,
             |lease| {
                 let params: TypeTextParams = serde_json::from_value(json!({
-                    "target": { "locator": { "name": { "match": "exact", "text": "Go" } } },
+                    "target": { "locator": { "name": { "match": "exact", "text": "Note" } } },
                     "text": "hi",
                 }))
                 .expect("type text reads");
@@ -2366,7 +2381,7 @@ fn every_gesture_crosses_the_wire_through_the_connections_lease() {
         ),
         (
             method::ElementTypeText::NAME,
-            json!({ "target": go, "text": "hi" }),
+            json!({ "target": go, "text": "hi", "timeout_ms": 300 }),
         ),
         (method::ElementScrollIntoView::NAME, json!({ "target": go })),
         (
@@ -2434,10 +2449,10 @@ fn every_gesture_crosses_the_wire_through_the_connections_lease() {
     }
 }
 
-/// `element.type_text` of "hi" into "Go", on `via`.
-fn text_into_go(via: InputPolicy) -> TypeTextParams {
+/// `element.type_text` of "hi" into "Note", on `via`.
+fn text_into_note(via: InputPolicy) -> TypeTextParams {
     let mut params: TypeTextParams = serde_json::from_value(json!({
-        "target": { "locator": { "name": { "match": "exact", "text": "Go" } } },
+        "target": { "locator": { "name": { "match": "exact", "text": "Note" } } },
         "text": "hi",
     }))
     .expect("type text reads");
@@ -2512,7 +2527,7 @@ fn a_gesture_answers_by_its_target_and_path_rules() {
             |_, lease| {
                 ask::<method::ElementTypeText>(
                     lease,
-                    text_into_go(InputPolicy::require(InputPath::Semantic)),
+                    text_into_note(InputPolicy::require(InputPath::Semantic)),
                 )
             },
             Err((
@@ -2525,7 +2540,7 @@ fn a_gesture_answers_by_its_target_and_path_rules() {
             |_, lease| {
                 ask::<method::ElementTypeText>(
                     lease,
-                    text_into_go(InputPolicy::require(InputPath::Synthetic)),
+                    text_into_note(InputPolicy::require(InputPath::Synthetic)),
                 )
             },
             Ok(InputPath::Synthetic),
@@ -2535,7 +2550,7 @@ fn a_gesture_answers_by_its_target_and_path_rules() {
             |_, lease| {
                 ask::<method::ElementTypeText>(
                     lease,
-                    text_into_go(InputPolicy::prefer(InputPath::Semantic)),
+                    text_into_note(InputPolicy::prefer(InputPath::Semantic)),
                 )
             },
             Ok(InputPath::Synthetic),
@@ -2581,15 +2596,15 @@ fn a_gesture_answers_by_its_target_and_path_rules() {
                         "{case}"
                     );
                     assert!(outcome.element.is_some(), "{case}: {outcome:?}");
-                    let go = element(&mut host, &window, "Go");
+                    let note = element(&mut host, &window, "Note");
                     let mut read = lease
                         .call::<method::WindowSnapshot>(
                             flui_protocol::tree::ReadParams::new(window.id())
-                                .query(flui_protocol::tree::ReadQuery::new().root(go.element)),
+                                .query(flui_protocol::tree::ReadQuery::new().root(note.element)),
                         )
                         .expect("the inbox has room");
                     let tree = answered(&mut host, &mut read, 2).0.expect("read");
-                    assert!(tree.roots[0].focused, "{case}: Go has focus: {tree:?}");
+                    assert!(tree.roots[0].focused, "{case}: Note has focus: {tree:?}");
                 }
             }
             (Err(refused), Err((code, says))) => {

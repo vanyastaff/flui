@@ -103,6 +103,7 @@ mod mode_wait;
 mod platform_window;
 mod present_events;
 mod resize;
+mod room;
 mod surface;
 mod sync;
 mod windows;
@@ -150,6 +151,7 @@ use crate::input::regions::ProjectedInputRegions;
 use crate::input::regions::presses::{
     ChromePress, ChromePresses, PressButton, ResizeBand, device_point,
 };
+use crate::owner::frame_hold::RoomWait;
 use crate::owner::linux::x11::{
     Doorbell, HostDisplays, LoopDrag, LoopInput, LoopText, WindowRef, WindowScale, X11Connection,
 };
@@ -526,6 +528,8 @@ pub struct X11Window {
     /// When those counters are set; never borrowed across code the window
     /// does not own.
     resize_sync: RefCell<ResizeSync>,
+    /// How long the window's frame waits for room in the renderer's swap chain.
+    room_wait: RefCell<RoomWait>,
     /// An event said the window may differ from its snapshot, and the loop
     /// has not had it read itself since.
     unread: Cell<bool>,

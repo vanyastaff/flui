@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 58);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 59);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,6 +362,17 @@ pub const BREAKING: &[Break] = &[
             "/$defs/HelloReply/required/epoch",
             "/$defs/HelloReply/required/run_tag",
         ],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 58),
+        adr: "ADR-0400",
+        // `element.type_text` puts its text in place of what the field holds, where it committed it
+        // at the caret, and `not_actionable` may name `focused` or `editable`, values an older
+        // client has no fallback for. An app speaking 0.58 refuses older clients, whose text would
+        // take the place of what they meant to add to.
+        renamed: &[],
+        removed: &[],
+        required: &[],
     },
 ];
 

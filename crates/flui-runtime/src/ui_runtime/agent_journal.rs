@@ -18,8 +18,9 @@ use flui_platform::input::keyboard::{KeyEvent, KeyState};
 use flui_platform::input::pointer::{ButtonChange, PointerEvent, PointerKind};
 use flui_platform::{EventTime, ImeEvent, PlatformInput};
 use flui_protocol::{
-    events::Event, events::InputEvent, geometry::LogicalPoint, input::DeviceClass,
-    input::InputKind, input::Journal, input::JournalEntry, input::JournalParams,
+    act::JournalSpan, events::Event, events::InputEvent, geometry::LogicalPoint,
+    input::DeviceClass, input::InputKind, input::Journal, input::JournalEntry,
+    input::JournalParams,
 };
 
 use super::UiRuntime;
@@ -59,10 +60,7 @@ impl InputJournal {
     /// `since` it no longer holds.
     fn read(&self, since: Option<u64>, max_entries: Option<u32>) -> Journal {
         let since = since.unwrap_or(0);
-        let first_held = self
-            .entries
-            .front()
-            .map_or(self.last.saturating_add(1), |entry| entry.seq);
+        let first_held = self.first_held();
         let dropped = first_held.saturating_sub(since.saturating_add(1));
         let max = max_entries.map_or(usize::MAX, |max| usize::try_from(max).unwrap_or(usize::MAX));
         // Sequence numbers are consecutive, so the first entry after `since` is found by its
@@ -78,6 +76,33 @@ impl InputJournal {
     /// The sequence number the last entry took; 0 before the first.
     pub(super) const fn last_seq(&self) -> u64 {
         self.last
+    }
+
+    /// The sequence number of the oldest entry held; the next one's while none is.
+    fn first_held(&self) -> u64 {
+        let next = self.last.saturating_add(1);
+        self.entries.front().map_or(next, |entry| entry.seq)
+    }
+
+    /// Whether an entry after `since` may have moved the keyboard focus, besides an agent's in
+    /// `own`; one no longer held may.
+    fn may_have_moved_focus_since(&self, since: u64, own: Option<JournalSpan>) -> bool {
+        let moves_focus = |entry: &JournalEntry| {
+            !matches!(
+                entry.kind,
+                InputKind::PointerMove | InputKind::Scroll | InputKind::Gesture
+            )
+        };
+        let is_own = |entry: &JournalEntry| {
+            entry.injected && own.is_some_and(|own| (own.from..=own.to).contains(&entry.seq))
+        };
+        self.first_held() > since.saturating_add(1)
+            || self
+                .entries
+                .iter()
+                .rev()
+                .take_while(|entry| entry.seq > since)
+                .any(|entry| moves_focus(entry) && !is_own(entry))
     }
 }
 
@@ -208,4 +233,19 @@ pub(super) fn last_seq(state: &PresentationState) -> u64 {
         .borrow()
         .as_ref()
         .map_or(0, |slot| slot.journal.last_seq())
+}
+
+/// Whether `state`'s window took input after the entry `since` that may move the keyboard focus:
+/// anything but a pointer that moved or scrolled, and an agent's entries in `own`. Entries the
+/// journal no longer holds count.
+pub(super) fn may_have_moved_focus_since(
+    state: &PresentationState,
+    since: u64,
+    own: Option<JournalSpan>,
+) -> bool {
+    state
+        .dev_agent
+        .borrow()
+        .as_ref()
+        .is_some_and(|slot| slot.journal.may_have_moved_focus_since(since, own))
 }
