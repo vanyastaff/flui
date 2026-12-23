@@ -1,0 +1,33 @@
+name: Windows probe
+on:
+  pull_request:
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  RUST_BACKTRACE: 1
+  RUSTUP_HOME: ${{ github.workspace }}/../flui-nightly-rustup
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9
+      - run: cargo nextest run -p flui-native --locked --all-features --lib --no-fail-fast --success-output immediate -E 'test(/drag::windows/) | test(/deadline_wait/)'
+      - if: ${{ !cancelled() }}
+        env:
+          FLUI_TEST_VISIBLE_DESKTOP: "1"
+          FLUI_REQUIRE_INPUT_DESKTOP: "1"
+        run: cargo nextest run -p flui-native --locked --all-features --lib --no-fail-fast --success-output immediate -E 'test(/drag::windows/)'

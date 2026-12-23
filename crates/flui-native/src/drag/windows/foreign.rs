@@ -52,6 +52,9 @@ use crate::owner::windows::deadline_wait::wait_running_messages;
 pub(super) mod testing;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[allow(warnings, clippy::all, clippy::pedantic, reason = "a probe")]
+mod probe;
 
 /// `CLSID_StdGlobalInterfaceTable`: COM's one table of the process.
 const GLOBAL_INTERFACE_TABLE: GUID = GUID::from_u128(0x00000323_0000_0000_c000_000000000046);
