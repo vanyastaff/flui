@@ -6134,12 +6134,12 @@ for the drop's data so far, those made while the drag was over the window
 included, at most `host::TRANSFER_TIMEOUT`. It runs the thread's messages itself
 (`owner::windows::deadline_wait::wait_running_messages`) under the owner window's
 modal pacing (next), so windows keep drawing. COM's own wait
-(`CoWaitForMultipleHandles`) leaves to COM which messages run, and the two that
-matter here are the pacing's posted ones, which run, and the user's input, which
-stays in the queue: a press taken inside the wait could start a move, a menu or a
-drag, whose loop keeps the drop's source for as long as the user likes. A drag
-session accepted meanwhile starts once the drop has returned. A request made
-later is served as long as the source still answers.
+(`CoWaitForMultipleHandles`) chooses the messages it runs, and on Windows drew no
+frame for as long as it lasted. What the user does with the pointer, the pen and
+the keyboard stays in the queue: a press taken inside the wait could start a move,
+a menu or a drag, whose loop keeps the drop's source for as long as the user
+likes. A drag session accepted meanwhile starts once the drop has returned. A
+request made later is served as long as the source still answers.
 `drag::windows::foreign::tests` run both kinds of source from a thread of their
 own, and `a_drop_waits_for_the_data_another_thread_serves`,
 `a_drop_on_a_source_inside_a_fetch_keeps_the_windows_drawing` and

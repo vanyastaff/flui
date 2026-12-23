@@ -25,7 +25,7 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{
         DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_QS_PAINT,
         PM_QS_POSTMESSAGE, PM_QS_SENDMESSAGE, PM_REMOVE, PeekMessageW, PostQuitMessage,
-        QS_ALLINPUT, QS_INPUT, QUEUE_STATUS_FLAGS, WM_QUIT,
+        QS_ALLINPUT, QS_INPUT, QUEUE_STATUS_FLAGS, TranslateMessage, WM_QUIT,
     },
 };
 use windows::core::PCWSTR;
@@ -140,10 +140,10 @@ fn wait_for(
 /// One step of a wait for `signal` inside a call the thread cannot return from
 /// yet: sleep until it is set, a message comes or `timeout` ends, and run the
 /// message as the thread's loop would, a call to one of its COM objects
-/// included. The user's input stays in the queue, for the loop the thread
-/// returns to: a press taken here could start a drag, a move or a menu, whose own
-/// loop keeps the call for as long as the user likes. A message may run any code
-/// of the application, so the caller holds no borrow, and looks at what it waits
+/// included. What the user does with the pointer, the pen and the keyboard stays in
+/// the queue, for the loop the thread returns to: a press taken here could start a
+/// drag, a move or a menu, whose own loop keeps the call for as long as the user
+/// likes. A global shortcut is a posted message and runs. A message may run any code
 /// for after each step. `false` when there is nothing left to wait for: the time
 /// is up, the wait failed, or the thread was asked to quit, which is left for its
 /// loop to see.
@@ -171,14 +171,16 @@ pub(crate) fn wait_running_messages(signal: HANDLE, timeout: Duration) -> bool {
     // SAFETY: `message` is a live local the peek fills before it is dispatched,
     // on the thread that took it; no pointer into it outlives a call.
     unsafe {
-        // Calls to the thread's COM objects are posted messages; so are timers
-        // here.
+        // Calls to the thread's COM objects are posted messages; timers and global
+        // shortcuts are taken with them.
         let kinds = PM_REMOVE | PM_QS_PAINT | PM_QS_POSTMESSAGE | PM_QS_SENDMESSAGE;
         if PeekMessageW(&raw mut message, None, 0, 0, kinds).as_bool() {
             if message.message == WM_QUIT {
                 PostQuitMessage(message.wParam.0 as i32);
                 return false;
             }
+            // A key another program posted, whose character the window looks for.
+            let _ = TranslateMessage(&raw const message);
             DispatchMessageW(&raw const message);
         }
     }

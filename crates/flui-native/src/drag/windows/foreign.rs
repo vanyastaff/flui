@@ -61,8 +61,8 @@ mod tests;
 /// `CLSID_StdGlobalInterfaceTable`: COM's one table of the process.
 const GLOBAL_INTERFACE_TABLE: GUID = GUID::from_u128(0x00000323_0000_0000_c000_000000000046);
 
-/// How long a read waits before it asks again a source whose thread refused
-/// the call for now, as its message filter may while it runs a drag.
+/// How long a thread waits before it asks again a source whose own thread refused
+/// its call for now, as its message filter may while it runs a drag.
 const BUSY_RETRY: Duration = Duration::from_millis(50);
 
 /// How long a drop waits for its source to say whether it outlives its drag,
@@ -187,8 +187,9 @@ impl ForeignObject {
         });
         let started = matches!(started, Some(Ok(true)));
         if self.operation.set(started.then_some(effect)).is_err() && started {
-            // The drop returned while the source started it: nothing is read in it.
-            end_operation(self.cookie, E_ABORT, DROPEFFECT_NONE);
+            // The drop returned while the source started it. Whether the target has the
+            // data is not known here, and a source told of a move deletes its own.
+            end_operation(self.cookie, E_ABORT, DROPEFFECT_NONE, TRANSFER_TIMEOUT);
         }
     }
 }
@@ -197,7 +198,7 @@ impl ForeignObject {
 /// may while it runs its drag, for as long as the answer is `wanted`; `None` once
 /// it is not.
 fn unless_busy<T>(
-    wanted: impl Fn() -> bool,
+    mut wanted: impl FnMut() -> bool,
     mut call: impl FnMut() -> windows_core::Result<T>,
 ) -> Option<windows_core::Result<T>> {
     while wanted() {
@@ -218,11 +219,12 @@ fn unless_busy<T>(
 
 /// Tell the source of the object entered under `cookie` that the operation it
 /// started is over, with `result` and `effect`. It is asked again while it refuses
-/// the call for now, for as long as a read may take.
-fn end_operation(cookie: u32, result: HRESULT, effect: DROPEFFECT) {
-    let until = Instant::now() + TRANSFER_TIMEOUT;
+/// the call for now, until `patience` is over.
+fn end_operation(cookie: u32, result: HRESULT, effect: DROPEFFECT, patience: Duration) {
+    let until = Instant::now() + patience;
+    let mut asked = false;
     let ended = unless_busy(
-        || Instant::now() < until,
+        || !std::mem::replace(&mut asked, true) || Instant::now() < until,
         || {
             let capability = entered(cookie)?.cast::<IDataObjectAsyncCapability>()?;
             // SAFETY: a call on a live interface of this thread's apartment; the
@@ -258,15 +260,19 @@ impl Drop for ForeignObject {
     /// own: both call the source, which may no longer answer. A source that
     /// never does holds that one thread, and starts no other drag.
     fn drop(&mut self) {
-        let last = LastCalls {
+        let mut last = LastCalls {
             cookie: self.cookie,
             operation: self.operation.take().flatten(),
+            patience: Duration::ZERO,
         };
-        // A thread that cannot start drops the closure, which makes the calls
-        // here.
+        // A thread that cannot start drops the closure, which makes the calls here:
+        // once each, since this thread may be the windows'.
         let started = std::thread::Builder::new()
             .name("flui-drop-end".to_owned())
-            .spawn(move || drop(last));
+            .spawn(move || {
+                last.patience = TRANSFER_TIMEOUT;
+                drop(last);
+            });
         if let Err(error) = started {
             tracing::warn!(%error, "no thread to let go of a drop's data object");
         }
@@ -277,13 +283,15 @@ impl Drop for ForeignObject {
 struct LastCalls {
     cookie: u32,
     operation: Option<DROPEFFECT>,
+    /// How long a source that refuses to be told for now is asked again.
+    patience: Duration,
 }
 
 impl Drop for LastCalls {
     fn drop(&mut self) {
         let _apartment = Multithreaded::enter();
         if let Some(effect) = self.operation {
-            end_operation(self.cookie, S_OK, effect);
+            end_operation(self.cookie, S_OK, effect, self.patience);
         }
         let revoked = interface_table().and_then(|table| {
             // SAFETY: the interface is of this thread's apartment, and the
