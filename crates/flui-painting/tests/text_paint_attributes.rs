@@ -185,51 +185,6 @@ pub(crate) fn span_shadows_and_backgrounds_reach_the_display_list() {
     );
 }
 
-/// An ellipsis takes the style of the span it follows: it casts that span's
-/// shadow and sits on its background.
-pub(crate) fn an_ellipsis_takes_its_spans_shadow_and_background() {
-    let fonts = FontCollection::new();
-    let shadowed = TextStyle {
-        background_color: Some(Color::YELLOW),
-        shadows: Some([Shadow::new(Color::RED, Offset::new(1.0, 1.0), 0.0)].into()),
-        ..base()
-    };
-    let text = TextSpan::new("")
-        .with_child(TextSpan::styled("Plain ", base()))
-        .with_child(TextSpan::styled(
-            "words that wrap onto more lines than one",
-            shadowed,
-        ));
-    let painter = laid_out(
-        &fonts,
-        TextPainter::new()
-            .with_text(text)
-            .with_max_lines(Some(1))
-            .with_ellipsis(Some("\u{2026}".to_owned())),
-        180.0,
-    );
-    assert!(painter.did_exceed_max_lines(), "the fixture is ellipsized");
-    let list = painted(&painter);
-    let glyphs = pens(&text_paragraph(&list));
-    let ellipsis = *glyphs.last().expect("the line paints glyphs");
-    let recorded = shadows(&list);
-    assert_eq!(recorded.len(), 1);
-    let cast = pens(&recorded[0].0);
-    assert_eq!(
-        cast.last(),
-        Some(&ellipsis),
-        "the ellipsis casts the shadow of the span it follows: shadow {cast:?}, text {glyphs:?}"
-    );
-    let reach = backgrounds(&list)
-        .iter()
-        .map(Rect::right)
-        .fold(f64::NEG_INFINITY, f64::max);
-    assert!(
-        reach > f64::from(ellipsis) + 1.0,
-        "the background runs under the ellipsis: ends at {reach}, ellipsis at {ellipsis}"
-    );
-}
-
 /// Adding, changing or clearing a shadow or a background, on the root span
 /// or on a child, keeps the measured layout: the painter repaints without
 /// laying out, and the new paint shows.

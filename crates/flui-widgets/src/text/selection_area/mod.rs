@@ -1106,17 +1106,16 @@ fn shown_end(paragraph: &RenderParagraph) -> Option<usize> {
         .max()
 }
 
-/// The box the paragraph published in `subtree` lays its text out in, in the
+/// The box in which the paragraph published in `subtree` shows its text, in the
 /// render root's space; `None` before its layout.
 fn laid_out_box(owner: &PipelineOwner, subtree: &SubtreeAnchor) -> Option<Rect> {
     let (node, paragraph) = paragraph_of(owner, subtree)?;
-    let painter = paragraph.painter();
-    if !painter.has_layout() {
+    if !paragraph.painter().has_layout() {
         return None;
     }
     let to_root = owner.transform_to(node, owner.root_id()?)?;
-    let size = painter.size();
-    let rect = to_root.transform_rect(&Rect::from_ltwh(0.0, 0.0, size.width, size.height));
+    let shown = paragraph.shown_bounds(owner.box_size(node)?);
+    let rect = to_root.transform_rect(&shown);
     rect.is_finite().then_some(rect)
 }
 

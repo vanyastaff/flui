@@ -31,11 +31,11 @@
 //! The search is for text whose lines sums do not tell: the lines of any other are
 //! added up from its shaping ([`line_ends`](super::line_ends)), which gives the whole
 //! range without a trial. The range is of where the lines end: text its alignment
-//! places by the box has its lines placed again in each box, and a cut paragraph is
-//! shaped again.
+//! places by the box has its lines placed again in each box. A paragraph an ellipsis may
+//! cut has its range from the cut ([`cut`](super::cut)), which a width moves as well.
 
-use parley::Layout;
 use parley::layout::{BreakLines, BreakReason, BreakerState, LineBreakData, YieldData};
+use parley::{Layout, Line};
 
 use super::shape::SpanBrush;
 
@@ -71,13 +71,12 @@ impl StableWidths {
     /// breaking to find: letters set closer than they are wide reach past the
     /// end of the line they add up to.
     pub(super) fn of(layout: &Layout<SpanBrush>, width: f32) -> Self {
-        let all_fit = layout.lines().all(|line| {
-            let metrics = line.metrics();
-            !is_wrapped(line.break_reason())
-                && metrics.hanging_advance <= 0.0
-                && metrics.advance <= width
-        });
-        Self::around(width, width, if all_fit { f32::INFINITY } else { width })
+        let max = if all_fit(layout, width) {
+            f32::INFINITY
+        } else {
+            width
+        };
+        Self::around(width, width, max)
     }
 
     /// `width` alone.
@@ -106,6 +105,17 @@ impl StableWidths {
     }
 }
 
+/// Whether every line of `layout` ends the text or at a hard break, and is no wider than a box
+/// `width` wide with the spaces that end it.
+pub(super) fn all_fit(layout: &Layout<SpanBrush>, width: f32) -> bool {
+    layout.lines().all(|line| {
+        let metrics = line.metrics();
+        !is_wrapped(line.break_reason())
+            && metrics.hanging_advance <= 0.0
+            && metrics.advance <= width
+    })
+}
+
 /// Breaks `layout`, laid out at `before`, into lines at `width`, as
 /// `Layout::break_all_lines` does, and finds how far the width can go on the
 /// same way with the lines as they are. `em` is the paragraph's font size, the
@@ -113,8 +123,8 @@ impl StableWidths {
 /// ([`steps_back`]).
 ///
 /// The width Parley keeps of the layout and of each line is then the last one
-/// tried. Its alignment alone reads them, and `align_allocated_lines`, the one
-/// caller of that, breaks the lines at the widths it aligns in.
+/// tried. Its alignment alone reads them, and `break_above`, which places lines by
+/// their box, breaks them again at the width it aligns them in.
 pub(super) fn break_lines(
     layout: &mut Layout<SpanBrush>,
     before: StableWidths,
@@ -182,6 +192,17 @@ pub(super) fn steps_back(layout: &Layout<SpanBrush>) -> bool {
         .flat_map(|line| line.runs())
         .flat_map(|run| run.clusters())
         .any(|cluster| cluster.advance() < 0.0)
+}
+
+/// By how much the clusters of one of `lines` move the pen back at most, all of them together.
+pub(super) fn steps_back_by<'l>(lines: impl Iterator<Item = Line<'l, SpanBrush>>) -> f32 {
+    let of_line = |line: Line<'l, SpanBrush>| {
+        let clusters = line.runs().flat_map(|run| run.clusters());
+        clusters
+            .map(|cluster| (-cluster.advance()).max(0.0))
+            .sum::<f32>()
+    };
+    lines.map(of_line).fold(0.0, f32::max)
 }
 
 pub(super) fn is_wrapped(reason: BreakReason) -> bool {

@@ -8,7 +8,9 @@
   `Paragraph` op on the wire" only (a paragraph also crosses as the shadows it casts)
 - **Superseded-by:** [ADR-0310](ADR-0310-a-text-decoration-is-drawn-where-its-font-puts-it.md) for
   the Consequences clause "decorations stay out of the vocabulary" only: a style accepts a
-  decoration and paints it
+  decoration and paints it; and
+  [ADR-0503](ADR-0503-a-text-that-does-not-fit-hides-a-range-of-its-line-and-an-ellipsis-stands-in-its-place.md)
+  for §2's clause on the background and the shadow of an ellipsis
 - **Related:** [ADR-0066](ADR-0066-display-list-command-representation.md) (the closed `DrawOp`
   vocabulary), [ADR-0087](ADR-0087-raster-contract-and-cpu-backend.md) (the raster contract a new op
   joins), [ADR-0149](ADR-0149-interpolation-contracts.md) (`TextStyle` interpolation),
@@ -75,8 +77,8 @@ does not compile until both classify it.
 §2. **What a paragraph paints, in order.** `TextPainter::paint` records, for the current span tree
 over the measured layout:
 
-1. a filled rectangle per line box of each span with a background, the ellipsis included under the
-   span whose style it takes;
+1. a filled rectangle per line box of each span with a background, the ellipsis under the root's
+   (ADR-0503 §4);
 2. for each distinct shadow list, in span order, one `ParagraphShadow` op per shadow in list order,
    carrying the glyphs of exactly the spans that cast that list;
 3. the `Paragraph` op, as before.
@@ -123,7 +125,7 @@ not a normal float, and never turns it into a recording error.
 
 - `flui-painting` rows `span_shadows_and_backgrounds_reach_the_display_list` (a span differing only
   in paint, a coloured span, the shadowed span first),
-  `an_ellipsis_takes_its_spans_shadow_and_background`,
+  `the_ellipsis_is_painted_as_the_root_is`,
   `a_shadow_only_change_repaints_without_relayout`,
   `refused_shadows_are_dropped_and_the_rest_painted`,
   `blur_sigma_converts_and_bounds_a_blur_radius` and the damage row

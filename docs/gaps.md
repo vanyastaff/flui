@@ -1052,8 +1052,15 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - HarfBuzz says of each cluster whether an edge before it changes anything, and `parley_engine` keeps that flag (`ShapedCluster::is_safe_to_break_before`), but no public call of `parley` 0.14.0 gives it. With it such an edge can be added up too, and a text no longer has to be broken a word a line to see that its words keep their widths (`LineEnds::stand_alone`).
 - A hidden paragraph with a span background or a decoration has its lines placed by each measure of it (`SpanDecor::paint_backgrounds`, `SpanDecor::decorated`), since where they are drawn is read off the lines. A box that holds them (`DecorationMetrics` bounds how far a line reaches from its baseline) would do for a canvas that only measures.
 - A paragraph in view is placed by a new `BreakLines` at each width that moves its lines, and each starts a `Reshaper` that reads the face again; no public call takes one to reuse.
-- A label an ellipsis cuts is shaped again at each width that cuts it (`TextContext::ellipsize`), where the same table can say what fits beside the ellipsis.
-- The entry closes when a page of 1 000 wrapped Chinese paragraphs, or of paragraphs with a link in each, is resized at the cost of the same page of plain English, and one of cut labels shapes nothing, each held by a perf scenario.
+- The entry closes when a page of 1 000 wrapped Chinese paragraphs, or of paragraphs with a link in each, is resized at the cost of the same page of plain English, held by a perf scenario.
+
+### What cuts a text is asked for at each text, and tells nobody
+
+> **Environments:** all · **Who it hurts:** Apps that want every label of a table or a toolbar to end in an ellipsis, or that show the whole text in a tooltip only where it is cut · **Parity:** none (text layout has no row)
+
+- `Text` and `RichText` take their `TextOverflow` themselves (ADR-0503 §1). No value above them in the tree sets it: `DefaultTextStyle` is what the components of a catalog insert for a style of their own, and one that carried an overflow would unset the one of the tree above it.
+- `TextPainter::hidden_text` tells which text an ellipsis stands for, and no widget passes it on, so an application cannot show a tooltip for the labels that are cut and none for those that fit ([flutter 116790](https://github.com/flutter/flutter/issues/116790)).
+- The entry closes when a subtree can be given an overflow that a component inside it does not unset, and when an application can learn from the widget that its text is cut, each with a scenario.
 
 ### A field of many lines lacks some of the platform's own editing
 

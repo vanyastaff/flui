@@ -149,7 +149,9 @@ impl RenderBox for RenderErrorBox {
                 line_height: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: flui_painting::typography::TextOverflow::Visible,
+                max_height: None,
             })?;
             Some(Arc::new(paragraph.to_shaped(Some(DEBUG_TEXT))))
         } else {

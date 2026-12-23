@@ -212,7 +212,10 @@ fn text_handle_debug_allows_formatter_measurement_reentry() {
         fn write_str(&mut self, _value: &str) -> std::fmt::Result {
             let measured = self.text.try_with(|context| {
                 flui_painting::TextMeasurement::new(context, &flui_painting::TextSizing::fixed())
-                    .layout(&mut self.painter, 0.0, 400.0)
+                    .layout(
+                        &mut self.painter,
+                        flui_painting::TextConstraints::of_width(0.0, 400.0),
+                    )
                     .expect("formatter shapes actual text");
             });
             assert!(

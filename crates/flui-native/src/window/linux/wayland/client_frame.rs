@@ -1519,7 +1519,7 @@ pub(crate) mod title {
     use flui_foundation::TextDirection;
     use flui_painting::glyphs::FontRasterizer;
     use flui_painting::parley_text::ParagraphSpec;
-    use flui_painting::typography::{FontWeight, TextAlign, TextStyle};
+    use flui_painting::typography::{FontWeight, TextAlign, TextOverflow, TextStyle};
     use flui_painting::{FontCollection, TextContext};
     use flui_painting::{glyphs::GlyphContent, glyphs::GlyphRasterizer};
 
@@ -1587,7 +1587,9 @@ pub(crate) mod title {
                     line_height: None,
                     direction: TextDirection::Ltr,
                     max_lines: Some(1),
-                    ellipsis: Some("\u{2026}"),
+                    wrap: false,
+                    overflow: TextOverflow::Ellipsis,
+                    max_height: None,
                 })
                 .ok()?;
             let metrics = layout.metrics();

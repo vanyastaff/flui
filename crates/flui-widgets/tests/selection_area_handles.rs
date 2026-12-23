@@ -987,6 +987,100 @@ pub(crate) fn a_handle_scrolled_out_of_view_takes_no_touch() {
     scene.t.finish();
 }
 
+/// A handle whose end lies past the edge of the box that clips its text takes no touch where it
+/// would paint; the one at the end that is shown does.
+///
+/// Red-check: push the leaders of the ends outside the clip of the text (the drag beside the box
+/// moves the end).
+pub(crate) fn a_handle_past_the_edge_of_a_clipped_text_takes_no_touch() {
+    use flui_painting::typography::TextOverflow;
+
+    let mut measured = Tester::mount_in(
+        WidgetsApp::new(Column::new((Text::new("alpha be"),))),
+        window(),
+    );
+    let shown = paragraphs(&mut measured)[0].rect;
+    measured.finish();
+
+    let heard: Heard = Rc::default();
+    let recorded = Rc::clone(&heard);
+    let text = Text::new(WORDS).wrap(false).overflow(TextOverflow::Clip);
+    let area = menuless(Column::new((SizedBox::new(
+        shown.width().floor(),
+        shown.height(),
+    )
+    .child(text),)))
+    .handles(Marked::default())
+    .on_selection_changed(move |_ctx, change| {
+        let selected = change.selected.as_ref();
+        recorded
+            .borrow_mut()
+            .push(selected.map(|selected| selected.text.clone()));
+    });
+    let mut scene = Scene::mounted(WidgetsApp::new(area), heard);
+    let (start, end) = (width_of("alpha b") - width_of("b"), width_of("alpha beta"));
+    let at = scene.along(start + 4.0);
+    scene.long_press(at);
+    assert_eq!(scene.selected().as_deref(), Some("beta"));
+
+    let hidden = scene.handle_at(end);
+    scene.touch_drag(hidden, shifted(hidden, start + 4.0 - end, 0.0));
+    assert_eq!(scene.selected().as_deref(), Some("beta"));
+    let first = scene.handle_at(start);
+    scene.touch_drag(first, shifted(first, -start, 0.0));
+    assert_eq!(scene.selected().as_deref(), Some("alpha beta"));
+    scene.t.finish();
+}
+
+/// A handle is built for as much of its line as the box of a clipped text shows, and hangs from
+/// there.
+///
+/// Red-check: build it for the whole line (it is told twice the height).
+pub(crate) fn a_handle_hangs_from_the_shown_part_of_a_clipped_line() {
+    use flui_painting::typography::TextOverflow;
+
+    let mut measured =
+        Tester::mount_in(WidgetsApp::new(Column::new((Text::new(WORDS),))), window());
+    let line = paragraphs(&mut measured)[0].rect;
+    measured.finish();
+
+    let heard: Heard = Rc::default();
+    let recorded = Rc::clone(&heard);
+    let handles = Marked::default();
+    let half = (line.height() / 2.0).round();
+    let text = Text::new(WORDS).overflow(TextOverflow::Clip);
+    let area = menuless(Column::new((
+        SizedBox::new(line.width() + 1.0, half).child(text),
+    )))
+    .handles(handles.clone())
+    .on_selection_changed(move |_ctx, change| {
+        let selected = change.selected.as_ref();
+        recorded
+            .borrow_mut()
+            .push(selected.map(|selected| selected.text.clone()));
+    });
+    let mut scene = Scene::mounted(WidgetsApp::new(area), heard);
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
+    assert_eq!(scene.selected().as_deref(), Some("beta"));
+    let built: Vec<f64> = handles
+        .0
+        .borrow()
+        .iter()
+        .map(|info| info.line_height)
+        .collect();
+    assert!(
+        !built.is_empty() && built.iter().all(|height| (height - half).abs() < 0.01),
+        "half a line is {half}: {built:?}"
+    );
+
+    let end = width_of("alpha beta");
+    let shown = scene.handle_at(end);
+    scene.touch_drag(shown, shifted(shown, width_of(WORDS) + 10.0 - end, 0.0));
+    assert_eq!(scene.selected().as_deref(), Some("beta gamma"));
+    scene.t.finish();
+}
+
 /// A listener that moves the focus away during a long press's extension
 /// ends it: the same touch moving on or releasing selects nothing more and
 /// leaves the focus where the listener put it.

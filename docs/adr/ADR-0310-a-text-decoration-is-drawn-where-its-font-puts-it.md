@@ -7,6 +7,8 @@
   a decoration over the composed bytes);
   [ADR-0309](ADR-0309-every-text-paint-attribute-crosses-the-display-list.md) Consequences
   "decorations stay out of the vocabulary" only (a style accepts a decoration and paints it)
+- **Superseded-by:** [ADR-0503](ADR-0503-a-text-that-does-not-fit-hides-a-range-of-its-line-and-an-ellipsis-stands-in-its-place.md)
+  for §3's clause on the decoration of an ellipsis
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md)
   (painted as measured), [ADR-0066](ADR-0066-display-list-command-representation.md) (the closed
   `DrawOp` vocabulary, which gains nothing), [ADR-0149](ADR-0149-interpolation-contracts.md)
@@ -86,7 +88,7 @@ largest, so one decoration draws one straight line.
 in visual order and resolves each one's decoration by the byte offset its cluster starts at.
 Adjacent clusters with an equal resolved value form one stretch, from the first glyph's left edge
 to the last visible glyph's right edge: a line's trailing whitespace and its break are not
-decorated (no-break spaces are), and the ellipsis takes the decoration of the span it follows. The
+decorated (no-break spaces are), and the ellipsis takes the decoration of the root (ADR-0503 §4). The
 colour resolves as the decoration's own, else its glyphs', else the paragraph's; a transparent
 colour or no line draws nothing.
 
@@ -129,13 +131,14 @@ deleted.
 
 - `flui-painting` table `text_decorations_contract`: `an_underline_lies_where_the_font_puts_it`,
   `a_line_through_is_drawn_over_the_glyphs`, `each_style_draws_its_shape`,
-  `trailing_whitespace_and_breaks_are_not_decorated`, `an_ellipsis_takes_its_spans_decoration`,
+  `trailing_whitespace_and_breaks_are_not_decorated`,
   `a_decoration_only_change_repaints_without_relayout`,
   `a_decoration_takes_its_glyphs_colour_unless_it_names_one`,
   `a_child_clears_an_inherited_decoration`, `adjacent_spans_with_one_decoration_draw_one_line`,
   `a_range_decoration_is_the_spans_decoration`, `a_thickness_scales_the_fonts`,
   `a_decoration_thickness_is_bounded`, `decorations_interpolate_their_colour_and_thickness`,
   `a_pattern_far_from_the_origin_is_drawn_in_bounded_steps`.
+- `flui-painting` table `text_overflow_contract`: `the_ellipsis_is_painted_as_the_root_is`.
 - `flui-painting` unit test `decoration_metrics_trust_the_font_only_in_range` (substituted and
   non-finite metrics fall back).
 - `flui-painting` row `every_style_and_span_field_is_classified_by_what_the_shaped_paragraph_holds`

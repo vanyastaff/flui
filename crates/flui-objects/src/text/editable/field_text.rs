@@ -9,8 +9,8 @@ use flui_painting::typography::{
     TextRange, TextSpan, TextStyle,
 };
 use flui_painting::{
-    Canvas, Invalidation, LongTextPainter, TextMeasurement, TextMeasurementError, TextPainter,
-    TextSizing,
+    Canvas, Invalidation, LongTextPainter, TextConstraints, TextMeasurement, TextMeasurementError,
+    TextPainter, TextSizing,
 };
 
 use crate::text::runs::LaidLines;
@@ -179,7 +179,9 @@ impl FieldText {
         max_width: f64,
     ) -> Result<(), TextMeasurementError> {
         match self {
-            Self::Line(line) => measurement.layout(line, min_width, max_width),
+            Self::Line(line) => {
+                measurement.layout(line, TextConstraints::of_width(min_width, max_width))
+            }
             Self::Lines(lines) => lines.layout(measurement, min_width, max_width),
         }
     }
@@ -191,7 +193,9 @@ impl FieldText {
         max_width: f64,
     ) -> Result<Size<f64>, TextMeasurementError> {
         match self {
-            Self::Line(line) => measurement.dry_size(line, min_width, max_width),
+            Self::Line(line) => {
+                measurement.dry_size(line, TextConstraints::of_width(min_width, max_width))
+            }
             Self::Lines(lines) => lines.dry_size(measurement, min_width, max_width),
         }
     }
@@ -204,7 +208,11 @@ impl FieldText {
         baseline: TextBaseline,
     ) -> Result<Option<f64>, TextMeasurementError> {
         match self {
-            Self::Line(line) => measurement.dry_baseline(line, min_width, max_width, baseline),
+            Self::Line(line) => measurement.dry_baseline(
+                line,
+                TextConstraints::of_width(min_width, max_width),
+                baseline,
+            ),
             Self::Lines(lines) => lines
                 .dry_baseline(measurement, min_width, max_width, baseline)
                 .map(Some),

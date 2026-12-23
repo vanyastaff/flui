@@ -46,7 +46,8 @@ pub struct MagnifierInfo {
     pub side: HandleSide,
     /// The direction of the text the end is in.
     pub text_direction: TextDirection,
-    /// The height of the line the end sits on, in logical pixels.
+    /// The height of the line the end sits on, in logical pixels: of as much of it as the box of a
+    /// text that clips it shows.
     pub line_height: f64,
     /// How far above the top of that line the magnifier's bottom sits.
     pub gap: f64,

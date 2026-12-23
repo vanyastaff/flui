@@ -6,7 +6,7 @@ use flui_foundation::memory::MemoryPressureLevel;
 use flui_painting::parley_text::ParagraphSpec;
 use flui_painting::styling::Color;
 use flui_painting::testing::{bound_shape_cache, text_context_shapings};
-use flui_painting::typography::{FontWeight, TextAlign, TextSpan, TextStyle};
+use flui_painting::typography::{FontWeight, TextAlign, TextOverflow, TextSpan, TextStyle};
 
 use flui_painting::{FontCollection, TextContext, TextLayoutResult, TextPainter};
 
@@ -32,7 +32,9 @@ fn spec(spans: &[(String, Option<TextStyle>)]) -> ParagraphSpec<'_> {
         line_height: None,
         direction: TextDirection::Ltr,
         max_lines: None,
-        ellipsis: None,
+        wrap: true,
+        overflow: TextOverflow::Visible,
+        max_height: None,
     }
 }
 
@@ -127,7 +129,7 @@ pub(crate) fn every_field_of_the_spec_keys_a_kept_paragraph() {
     let recolored = vec![(TEXT.to_owned(), Some(red))];
     let (head, tail) = TEXT.split_at(4);
     let split = vec![(head.to_owned(), None), (tail.to_owned(), None)];
-    let variants: [(&str, ParagraphSpec<'_>); 13] = [
+    let variants: [(&str, ParagraphSpec<'_>); 14] = [
         (
             "max_width",
             ParagraphSpec {
@@ -171,9 +173,16 @@ pub(crate) fn every_field_of_the_spec_keys_a_kept_paragraph() {
             },
         ),
         (
-            "ellipsis",
+            "overflow",
             ParagraphSpec {
-                ellipsis: Some("…"),
+                overflow: TextOverflow::Ellipsis,
+                ..base
+            },
+        ),
+        (
+            "wrap",
+            ParagraphSpec {
+                wrap: false,
                 ..base
             },
         ),
@@ -225,6 +234,52 @@ pub(crate) fn every_field_of_the_spec_keys_a_kept_paragraph() {
             lay_out(&mut context, &variant).1 > 0,
             "a spec that differs in {field} is shaped, not found"
         );
+    }
+}
+
+/// The greatest height of its box is part of what a kept paragraph is found by where the paragraph
+/// reads it, a text of several lines an ellipsis cuts, and nowhere else.
+pub(crate) fn a_height_keys_only_a_paragraph_that_reads_it() {
+    let spans = plain(TEXT);
+    let cut = |overflow, max_lines, wrap| ParagraphSpec {
+        overflow,
+        max_lines,
+        wrap,
+        max_width: Some(100.0),
+        ..spec(&spans)
+    };
+    for (name, base, reads) in [
+        ("visible", cut(TextOverflow::Visible, None, true), false),
+        ("clipped", cut(TextOverflow::Clip, None, true), false),
+        (
+            "one line",
+            cut(TextOverflow::Ellipsis, Some(1), true),
+            false,
+        ),
+        (
+            "not wrapped",
+            cut(TextOverflow::Ellipsis, None, false),
+            false,
+        ),
+        ("cut", cut(TextOverflow::Ellipsis, None, true), true),
+        (
+            "of three",
+            cut(TextOverflow::MiddleEllipsis, Some(3), true),
+            true,
+        ),
+    ] {
+        let mut context = TextContext::new(&fonts());
+        let within = |max_height| ParagraphSpec { max_height, ..base };
+        keep(&mut context, &within(Some(40.0)));
+        assert_eq!(
+            lay_out(&mut context, &within(Some(40.0))).1,
+            0,
+            "{name}: kept"
+        );
+        for other in [Some(60.0), None] {
+            let shaped = lay_out(&mut context, &within(other)).1;
+            assert_eq!(shaped > 0, reads, "{name} in a box {other:?} high");
+        }
     }
 }
 
@@ -374,7 +429,7 @@ pub(crate) fn a_kept_ellipsized_paragraph_stays_truncated() {
     let paragraph = ParagraphSpec {
         max_width: Some(120.0),
         max_lines: Some(1),
-        ellipsis: Some("…"),
+        overflow: TextOverflow::Ellipsis,
         ..spec(&spans)
     };
     let (shaped, _) = lay_out(&mut context, &paragraph);

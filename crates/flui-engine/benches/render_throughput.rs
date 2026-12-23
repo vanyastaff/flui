@@ -212,7 +212,9 @@ fn render_throughput(c: &mut Criterion) {
                 line_height: None,
                 direction: flui_foundation::TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: flui_painting::typography::TextOverflow::Visible,
+                max_height: None,
             })
             .expect("benchmark text has valid shaping inputs")
             .to_shaped(None),
@@ -1203,7 +1205,9 @@ fn path_scene(c: &mut Criterion) {
                 line_height: None,
                 direction: flui_foundation::TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: flui_painting::typography::TextOverflow::Visible,
+                max_height: None,
             })
             .expect("benchmark text has valid shaping inputs")
             .to_shaped(None),

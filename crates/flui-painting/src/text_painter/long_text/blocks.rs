@@ -144,7 +144,7 @@ impl Block {
         let Some(mut laid) = self.laid.take() else {
             return false;
         };
-        let moved = laid.layout.move_to_widths(least, most);
+        let moved = laid.layout.move_to_box(least, most, None);
         if moved == Moved::Lines {
             laid.glyphs = RefCell::new(None);
             if let Some(Some(decor)) = laid.decor.get_mut() {

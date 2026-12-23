@@ -59,7 +59,8 @@ pub struct HandleInfo {
     /// no box (a hard line break) takes its paragraph's direction. At a
     /// caret, the direction its text reads in, the area's or the field's.
     pub direction: TextDirection,
-    /// The height of the line the end sits on, in logical pixels.
+    /// The height of the line the end sits on, in logical pixels: of as much of it as the box of a
+    /// text that clips it shows.
     pub line_height: f64,
 }
 
@@ -185,7 +186,7 @@ pub(super) struct HandleState {
     entry: RefCell<Option<OverlayEntry>>,
     /// What the handles look like, resolved at the area's last build.
     look: RefCell<Option<Look>>,
-    /// Watches on the two ends' leaders: a leader's size is its end's line,
+    /// Watches on the two ends' leaders: a leader is as high as what is shown of its end's line,
     /// so a change rebuilds shown handles, a relayout without a build too.
     watches: RefCell<Vec<(LeaderWatch, flui_foundation::Subscription)>>,
     /// Where a handle drag holds the end, relative to the contact.
@@ -361,7 +362,7 @@ impl StatelessView for HandlesView {
 }
 
 impl SelectionModel {
-    /// The heights of the lines the start and the end sit on, each `None`
+    /// How high the lines the start and the end sit on are shown, each `None`
     /// while its end is nowhere laid out.
     fn end_line_heights(&self) -> [Option<f64>; 2] {
         [
@@ -370,7 +371,7 @@ impl SelectionModel {
         ]
     }
 
-    /// Watches the two ends' leaders, once: a leader's size is its end's
+    /// Watches the two ends' leaders, once: a leader is as high as what is shown of its end's
     /// line, so shown handles rebuild when a line changes, a relayout no
     /// build caused too, and when the end moved into a run of the other
     /// direction. A change is heard after the frame that painted it, and the

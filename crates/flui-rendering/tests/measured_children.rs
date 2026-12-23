@@ -11,10 +11,10 @@ use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_foundation::{RenderId, TextDirection, Variable};
 use flui_layer::{LayerLink, MotionTrack, Spring, SpringTrack, TrackTime, TransformTrack};
 use flui_objects::{RenderClipRect, RenderOpacity, RenderRepaintBoundary};
-use flui_painting::TextPainter;
 use flui_painting::paint::{Clip, Paint};
 use flui_painting::styling::{Color, Shadow};
 use flui_painting::typography::{TextSpan, TextStyle};
+use flui_painting::{TextConstraints, TextPainter};
 use flui_rendering::{
     RenderUpdateImpact,
     constraints::BoxConstraints,
@@ -137,7 +137,7 @@ fn draw_text(ctx: &mut PaintContext<'_, Variable>, text: TextSpan) {
     ctx.text()
         .expect("the paint pass lends the text context")
         .measurement()
-        .layout(&mut label, 0.0, 100.0)
+        .layout(&mut label, TextConstraints::of_width(0.0, 100.0))
         .expect("the label lays out");
     label.paint(ctx.canvas(), Offset::ZERO);
 }

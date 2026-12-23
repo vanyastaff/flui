@@ -17,12 +17,12 @@ use flui_objects::{
     RenderPadding, RenderRepaintBoundary, RenderShaderMask, RenderTransform,
 };
 use flui_painting::BoxShadowSide;
-use flui_painting::TextPainter;
 use flui_painting::paint::{
     BlendMode, Clip, ClipOp, Image, ImageFilter, Paint, Path, PointMode, Shader,
 };
 use flui_painting::styling::{Color, linear_to_srgb};
 use flui_painting::typography::{FontWeight, TextSpan, TextStyle};
+use flui_painting::{TextConstraints, TextPainter};
 use flui_rendering::audit::{ContrastOutcome, ContrastReading, ContrastUnknown, TextContrast};
 use flui_rendering::{
     PipelineOwner, TextContextHandle,
@@ -110,7 +110,7 @@ fn write_span(ctx: &mut CustomPaintContext<'_>, span: TextSpan) {
     ctx.text()
         .expect("the paint pass lends the text context")
         .measurement()
-        .layout(&mut label, 0.0, width)
+        .layout(&mut label, TextConstraints::of_width(0.0, width))
         .expect("the label lays out");
     label.paint(ctx.canvas(), AT);
 }
@@ -727,7 +727,7 @@ fn black_text_box(ctx: &mut CustomPaintContext<'_>) -> Rect<f64> {
     ctx.text()
         .expect("the paint pass lends the text context")
         .measurement()
-        .layout(&mut label, 0.0, width)
+        .layout(&mut label, TextConstraints::of_width(0.0, width))
         .expect("the label lays out");
     Rect::from_origin_size(Point::new(AT.dx, AT.dy), label.size())
 }
@@ -1565,7 +1565,7 @@ fn shadow_below(ctx: &mut CustomPaintContext<'_>, text: Rect<f64>, gap_in_sigmas
     ctx.text()
         .expect("the paint pass lends the text context")
         .measurement()
-        .layout(&mut label, 0.0, width)
+        .layout(&mut label, TextConstraints::of_width(0.0, width))
         .expect("the label lays out");
     label.paint(ctx.canvas(), at);
 }
@@ -1770,7 +1770,7 @@ fn a_shadows_reach_grows_by_the_largest_scale_on_both_axes() {
             ctx.text()
                 .expect("the paint pass lends the text context")
                 .measurement()
-                .layout(&mut label, 0.0, 400.0)
+                .layout(&mut label, TextConstraints::of_width(0.0, 400.0))
                 .expect("the label lays out");
             let top = bottom - label.size().height;
             label.paint(ctx.canvas(), Offset::new(0.0, top));

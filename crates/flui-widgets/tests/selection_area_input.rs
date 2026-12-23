@@ -459,6 +459,40 @@ pub(crate) fn a_text_with_links_is_selected_with_the_pointer() {
     scene.t.finish();
 }
 
+/// A text clipped to its box is pressed only where the box shows it: what stands below the box is
+/// the text a press there finds, though lines of the clipped one are laid out as far down.
+pub(crate) fn a_press_below_a_clipped_text_finds_the_text_there() {
+    use flui_painting::typography::TextOverflow;
+
+    const LINES: &str = "one\ntwo\nthree\nfour\nfive\nsix";
+    let mut measured = Scene::over(Column::new((Text::new("one"),)).boxed());
+    let line = measured.paragraphs()[0].rect.height();
+    measured.t.finish();
+
+    let clipped = SizedBox::new(200.0, line).child(Text::new(LINES).overflow(TextOverflow::Clip));
+    let mut scene = Scene::over(Column::new((clipped, Text::new(SECOND))).boxed());
+    let at = scene.at(1, 0.2);
+    scene.clicks(at, 2);
+    assert_eq!(scene.selected().as_deref(), Some("Second"));
+    assert_eq!(
+        (scene.painted(0), scene.painted(1)),
+        (None, Some(0.."Second".len()))
+    );
+
+    let at = scene.at(0, 0.02);
+    scene.clicks(at, 2);
+    assert_eq!(scene.selected().as_deref(), Some("one"));
+    scene.t.finish();
+
+    // Where nothing stands below the box, the nearest line that is shown is pressed.
+    let clipped = SizedBox::new(200.0, line).child(Text::new(LINES).overflow(TextOverflow::Clip));
+    let mut scene = Scene::over(Column::new((clipped, SizedBox::new(200.0, 200.0))).boxed());
+    let top = scene.paragraphs()[0].rect.top();
+    scene.clicks(LogicalPoint::new(5.0, top + line * 2.5), 2);
+    assert_eq!(scene.selected().as_deref(), Some("one"));
+    scene.t.finish();
+}
+
 /// Whether the paragraph that shows [`SECOND`] publishes its runs to select.
 fn selectable(t: &mut Tester) -> bool {
     t.frame()

@@ -46,7 +46,7 @@ use flui_view::prelude::{Signal, SignalWriteExt};
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
     Actions, CallbackAction, Column, ContextMenuArea, DefaultSelectionControls, Focus,
-    GestureCommand, Intent, SelectionArea, ShowContextMenuIntent, SizedBox, Text, WidgetsApp,
+    GestureCommand, Intent, Row, SelectionArea, ShowContextMenuIntent, SizedBox, Text, WidgetsApp,
 };
 
 use crate::common::paragraphs::{Shown, paragraphs};
@@ -481,6 +481,31 @@ pub(crate) fn an_area_s_long_press_shows_its_toolbar() {
     scene.tap(scene.center_of(Role::Button, "Copy"));
     assert_eq!(scene.laid.clipboard().text().as_deref(), Some("beta"));
     assert_eq!(scene.toolbar(), Vec::<String>::new());
+}
+
+/// The toolbar of a selection that runs past the box which clips its text is centred over what the
+/// box shows of it.
+pub(crate) fn an_area_s_toolbar_stands_over_the_shown_part_of_a_clipped_selection() {
+    use flui_painting::typography::TextOverflow;
+
+    let word = "alphabetagammadeltaepsilon";
+    assert!(
+        width_of(word) > 180.0,
+        "premise: the word runs far past the box"
+    );
+    let mut scene = Scene::with(|_words| {
+        let text = Text::new(word)
+            .style(style())
+            .wrap(false)
+            .overflow(TextOverflow::Clip);
+        let clipped = SizedBox::new(100.0, 20.0).child(text);
+        SelectionArea::new(Row::new((SizedBox::new(150.0, 20.0), clipped)))
+    });
+    let at = scene.along(20.0);
+    scene.long_press(at);
+    let middle = scene.t.rect(&find::role(WireRole::Toolbar)).center().x;
+    assert!((middle - 200.0).abs() < 1.0, "centred at {middle}");
+    scene.t.finish();
 }
 
 /// A secondary click on the selection opens the popup on it, and stays

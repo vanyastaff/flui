@@ -10,7 +10,7 @@
 use flui_foundation::TextDirection;
 use flui_painting::ShapedParagraph;
 use flui_painting::TextPainter;
-use flui_painting::typography::TextSpan;
+use flui_painting::typography::{TextOverflow, TextSpan};
 
 /// The rightmost device column any glyph of `paragraph` inks at scale 1 from
 /// the origin, drawn by the rasterizer the engine uses.
@@ -42,8 +42,8 @@ fn text_ctx() -> flui_painting::TextContext {
 }
 
 /// What `paint` records is the paragraph `layout` built — the very `Arc`,
-/// not a re-shape — truncated to the lines the measurement kept, ellipsis
-/// included, and no glyph of the last line inks past the width it was
+/// not a re-shape: cut to the lines the measurement kept, an ellipsis
+/// standing for the rest of its text, and no glyph of the last line inks past the width it was
 /// measured at.
 pub(crate) fn a_truncated_paragraph_paints_exactly_the_lines_it_measured() {
     use flui_foundation::geometry::Offset;
@@ -56,7 +56,7 @@ pub(crate) fn a_truncated_paragraph_paints_exactly_the_lines_it_measured() {
         ))
         .with_text_direction(TextDirection::Ltr)
         .with_max_lines(Some(1))
-        .with_ellipsis(Some("…".to_string()));
+        .with_overflow(TextOverflow::Ellipsis);
     painter
         .layout(&mut text_ctx(), 0.0, 80.0)
         .expect("valid fixture lays out");
@@ -82,9 +82,11 @@ pub(crate) fn a_truncated_paragraph_paints_exactly_the_lines_it_measured() {
         "the recorded paragraph has exactly the measured line"
     );
     assert!(
-        layout.text().ends_with('…'),
-        "the ellipsis is in the recorded text, got {:?}",
-        layout.text()
+        painter
+            .hidden_text()
+            .any(|hidden| hidden.end == layout.text().len()),
+        "the ellipsis stands for the end of the recorded text, got {:?}",
+        painter.hidden_text().collect::<Vec<_>>()
     );
     assert!(
         painter.width() <= 80.0 && layout.size().width <= 80.0,
@@ -205,7 +207,7 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
             .with_text_direction(TextDirection::Ltr);
         if truncate {
             painter.set_max_lines(Some(1));
-            painter.set_ellipsis(Some("…".to_string()));
+            painter.set_overflow(TextOverflow::Ellipsis);
         }
         painter
             .layout(ctx, 0.0, width)
@@ -250,7 +252,15 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
             keeps: vec![false],
         },
         Row {
-            name: "the ellipsis takes the recolour of the span it follows",
+            name: "a root recolour of a cut text",
+            before: cut_in_child(red, blue),
+            steps: vec![(cut_in_child(green, blue), Invalidation::Paint)],
+            width: narrow,
+            truncate: true,
+            keeps: vec![true],
+        },
+        Row {
+            name: "a recolour of a span the cut falls in",
             before: cut_in_child(red, blue),
             steps: vec![(cut_in_child(red, green), Invalidation::Paint)],
             width: narrow,
@@ -258,7 +268,7 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
             keeps: vec![false],
         },
         Row {
-            name: "a recolour of a span the ellipsis dropped",
+            name: "a recolour of a span the ellipsis stands for",
             before: cut_in_root(red, blue),
             steps: vec![(cut_in_root(red, green), Invalidation::Paint)],
             width: narrow,
@@ -347,14 +357,13 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
         }
     }
 
-    // The ellipsis glyph, last of the truncated line, paints in the colour
-    // of the span it follows, and the cut fell inside that span.
+    // The ellipsis, the last glyph of the cut line, paints as the root does, in the colour of the
+    // command, whatever the span it follows is given; and the cut fell inside that span.
     let mut painter = painter_on(cut_in_child(red, blue), &mut ctx, narrow, true);
-    let before = painted(&painter, &mut rasterizer);
     assert!(
-        before.paragraph.text().ends_with('…') && before.paragraph.text().contains("A s"),
+        painter.hidden_text().all(|hidden| hidden.start > 3),
         "the cut falls inside the child, got {:?}",
-        before.paragraph.text()
+        painter.hidden_text().collect::<Vec<_>>()
     );
     assert_eq!(
         painter.set_text(Some(cut_in_child(red, green).into())),
@@ -363,8 +372,8 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
     let after = painted(&painter, &mut rasterizer);
     assert_eq!(
         after.glyphs.last().map(|glyph| glyph.color),
-        Some(Some(green)),
-        "the ellipsis paints in the recoloured child's colour"
+        Some(None),
+        "the ellipsis paints as the root does"
     );
 }
 

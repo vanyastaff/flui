@@ -9,7 +9,11 @@ use crate::typography::{InlineSpan, TextStyle};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
-use super::{Dropped, LayoutMetrics, LayoutSlot, TextBaseline, TextLayoutCache, TextPainter};
+use super::constraints::ShapedBox;
+use super::decor::SpanDecor;
+use super::{
+    Dropped, LayoutMetrics, LayoutSlot, TextBaseline, TextConstraints, TextLayoutCache, TextPainter,
+};
 use crate::text_layout::{FontsKey, TextContext, TextLayoutError, TextLayoutResult};
 
 impl TextPainter {
@@ -19,8 +23,9 @@ impl TextPainter {
         text_ctx.fonts().key()
     }
 
-    /// Computes the text layout within the given width constraints,
-    /// measuring through `text_ctx`.
+    /// Computes the text layout within the given width constraints, in a box of any height
+    /// ([`TextMeasurement::layout`](super::TextMeasurement::layout) takes one), measuring
+    /// through `text_ctx`.
     ///
     /// A cached layout is kept while the constraints and `text_ctx`'s
     /// collection and generation are unchanged; a context over another
@@ -35,16 +40,15 @@ impl TextPainter {
         max_width: f64,
     ) -> Result<(), super::TextMeasurementError> {
         super::TextMeasurement::new(text_ctx, &super::TextSizing::fixed())
-            .layout(self, min_width, max_width)
+            .layout(self, TextConstraints::of_width(min_width, max_width))
     }
 
     pub(super) fn commit_layout(
         &mut self,
         text_ctx: &mut TextContext,
         resolved: ResolvedText,
-        min_width: f64,
-        max_width: f64,
-        shape_widths: (f32, Option<f32>),
+        constraints: TextConstraints,
+        shaped: ShapedBox,
         sizing: super::TextSizing,
     ) -> Result<(), TextLayoutError> {
         let fonts = Self::font_key(text_ctx);
@@ -57,36 +61,23 @@ impl TextPainter {
             None => None,
         };
 
-        let spec = self.paragraph_spec(
-            &resolved,
-            shape_widths.0,
-            shape_widths.1,
-            LineOverflow::Enforce,
-        );
+        let spec = self.paragraph_spec(&resolved, shaped);
         let layout = text_ctx.relayout(&spec, before)?;
-        let metrics = Self::metrics_from(&layout.metrics(), min_width);
-        let decor =
-            super::decor::SpanDecor::of(resolved.spans.iter().map(|(_, style)| style.as_ref()));
-
-        // The intrinsic widths come from the same shaping unless an ellipsis
-        // replaced the text it shaped.
-        let (min_intrinsic_width, max_intrinsic_width) = match layout.authored_content_widths() {
-            Some(widths) => self.floored_at_ellipsis(text_ctx, &resolved, widths)?,
-            None => self.intrinsic_widths(text_ctx, &resolved)?,
-        };
+        let metrics = Self::metrics_from(&layout.metrics(), constraints.min_width);
+        let decor = SpanDecor::of(
+            resolved.spans.iter().map(|(_, style)| style.as_ref()),
+            self.ellipsis_style(resolved.default_style.as_ref()),
+        );
 
         self.layout_cache = LayoutSlot::Current(TextLayoutCache {
             fonts,
             sizing,
             answers: super::sizing::leased(resolved.answers),
-            min_width,
-            max_width,
+            constraints,
             size: metrics.size,
             paragraph: OnceLock::new(),
             layout,
             decor,
-            min_intrinsic_width,
-            max_intrinsic_width,
         });
         text_ctx.keep_spans(resolved.spans);
         Ok(())
@@ -139,47 +130,37 @@ impl TextPainter {
     /// the paragraph default, so a paragraph with no run (empty text)
     /// measures the line its style would, family and line height included.
     ///
-    /// [`LineOverflow::Enforce`] applies `max_lines` and the ellipsis
-    /// (committed layout, dry size, height probes), so a dry probe measures
-    /// what `layout` paints. [`LineOverflow::IgnoreForWidthIntrinsic`]
-    /// shapes without line-count truncation so a zero-width wrap cannot erase
-    /// visible content under `max_lines` (#1085). Callers that need the
-    /// ellipsis as a width floor apply [`Self::ellipsis_width_floor`] on top.
+    /// `max_lines` and the ellipsis cut it, so a dry probe measures what `layout`
+    /// paints; its content widths are the whole text's all the same (#1085).
     pub(super) fn parley_paragraph(
         &self,
         text_ctx: &mut TextContext,
         text: &ResolvedText,
-        min_width: f32,
-        max_width: Option<f32>,
-        line_overflow: LineOverflow,
+        shaped: ShapedBox,
     ) -> Result<crate::parley_text::ParagraphLayout, TextLayoutError> {
-        text_ctx.shape(&self.paragraph_spec(text, min_width, max_width, line_overflow))
+        text_ctx.shape(&self.paragraph_spec(text, shaped))
     }
 
     /// What [`Self::parley_paragraph`] shapes.
     fn paragraph_spec<'a>(
         &'a self,
         text: &'a ResolvedText,
-        min_width: f32,
-        max_width: Option<f32>,
-        line_overflow: LineOverflow,
+        shaped: ShapedBox,
     ) -> crate::parley_text::ParagraphSpec<'a> {
-        let (max_lines, ellipsis) = match line_overflow {
-            LineOverflow::Enforce => (self.max_lines.map(|n| n as usize), self.ellipsis.as_deref()),
-            LineOverflow::IgnoreForWidthIntrinsic => (None, None),
-        };
         crate::parley_text::ParagraphSpec {
             font_weight_adjustment: self.font_weight_adjustment,
             spans: &text.spans,
             default_style: text.default_style.as_ref(),
             font_size: text.font_size,
-            max_width,
-            min_width,
+            max_width: shaped.max_width,
+            min_width: shaped.min_width,
             text_align: self.text_align,
             line_height: None,
             direction: self.text_direction.unwrap_or(TextDirection::Ltr),
-            max_lines,
-            ellipsis,
+            max_lines: self.max_lines.map(|lines| lines as usize),
+            wrap: self.wrap,
+            overflow: self.overflow,
+            max_height: shaped.max_height,
         }
     }
 
@@ -194,79 +175,19 @@ impl TextPainter {
         }
     }
 
-    /// `(min, max)` intrinsic widths: the widest unbreakable run and the
-    /// single-line width, both without `max_lines` truncation (#1085) and
-    /// both floored at the ellipsis width when truncation can leave only the
-    /// ellipsis.
+    /// `(min, max)` intrinsic widths: the widest unbreakable run, or the ellipsis
+    /// where one may be shown and is wider, and the single-line width.
     pub(super) fn intrinsic_widths(
         &self,
         text_ctx: &mut TextContext,
         text: &ResolvedText,
     ) -> Result<(f64, f64), TextLayoutError> {
-        let widths = self
-            .parley_paragraph(
-                text_ctx,
-                text,
-                0.0,
-                None,
-                LineOverflow::IgnoreForWidthIntrinsic,
-            )?
-            .content_widths();
-        self.floored_at_ellipsis(text_ctx, text, widths)
-    }
-
-    /// `(min, max)` content widths floored at the ellipsis width when
-    /// truncation can leave only the ellipsis.
-    fn floored_at_ellipsis(
-        &self,
-        text_ctx: &mut TextContext,
-        text: &ResolvedText,
-        (min, max): (f64, f64),
-    ) -> Result<(f64, f64), TextLayoutError> {
-        let floor = self.ellipsis_width_floor(text_ctx, text)?;
-        Ok((min.max(floor), max.max(floor)))
-    }
-
-    /// Shaped width of the configured ellipsis when `max_lines` can truncate.
-    ///
-    /// Truncating layouts may commit an ellipsis-only buffer once the text
-    /// prefix is exhausted, so width intrinsics must not report a value
-    /// narrower than that ellipsis even when line-count truncation is skipped
-    /// for the main probe (#1085 follow-up).
-    fn ellipsis_width_floor(
-        &self,
-        text_ctx: &mut TextContext,
-        text: &ResolvedText,
-    ) -> Result<f64, TextLayoutError> {
-        let Some(ellipsis) = self.ellipsis.as_deref().filter(|e| !e.is_empty()) else {
-            return Ok(0.0);
+        let any = ShapedBox {
+            min_width: 0.0,
+            max_width: None,
+            max_height: None,
         };
-        if self.max_lines.is_none() {
-            return Ok(0.0);
-        }
-
-        // The one paragraph truncation keeps whatever the width is the
-        // ellipsis alone, and `ellipsize` styles it as the first run: shaped
-        // the same way, over the root as the paragraph default, the floor is
-        // that paragraph's width, however the runs' styles differ from the
-        // root's.
-        let first = text.spans.first().and_then(|(_, style)| style.clone());
-        let spans = vec![(ellipsis.to_string(), first)];
-        Ok(text_ctx
-            .shape(&crate::parley_text::ParagraphSpec {
-                font_weight_adjustment: self.font_weight_adjustment,
-                spans: &spans,
-                default_style: text.default_style.as_ref(),
-                font_size: text.font_size,
-                max_width: None,
-                min_width: 0.0,
-                text_align: crate::typography::TextAlign::Start,
-                line_height: None,
-                direction: self.text_direction.unwrap_or(TextDirection::Ltr),
-                max_lines: None,
-                ellipsis: None,
-            })?
-            .width())
+        Ok(self.parley_paragraph(text_ctx, text, any)?.content_widths())
     }
 
     // ===== Metrics =====
@@ -324,7 +245,8 @@ impl TextPainter {
         }
     }
 
-    /// Returns whether the text exceeded the maximum number of lines.
+    /// Whether some of the text is not shown: lines past the most it keeps, or what
+    /// an ellipsis stands for ([`hidden_text`](Self::hidden_text)).
     ///
     /// # Panics
     ///
@@ -343,22 +265,43 @@ impl TextPainter {
             .truncated
     }
 
+    /// Whether some of the text stands outside a box of `size` whose top left corner is the
+    /// text's own: a line wider or higher than the box, or the background of a span behind the
+    /// white space a line ends with. What an ellipsis stands for is not laid out, so a text it
+    /// cuts to the box stands in it.
+    ///
+    /// Whoever gives a [`TextOverflow`](crate::typography::TextOverflow) other than `Visible`
+    /// clips such a text to its box.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](Self::layout) has not been called.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "documented precondition: `layout()` must be called first"
+    )]
+    pub fn overflows(&self, size: Size<f64>) -> bool {
+        let cache = self
+            .layout_cache
+            .current()
+            .expect("layout() must be called before accessing overflows");
+        let painted = cache.decor.as_deref().is_some_and(SpanDecor::fills);
+        !cache.layout.stands_in(size, painted)
+    }
+
     // ===== Intrinsic dimensions =====
     //
     // Transient measurements that do NOT touch `layout_cache`, so a
     // parent may probe intrinsics without disturbing the painter's
-    // committed layout. Width intrinsics reshape without max_lines
-    // truncation, then floor at the ellipsis width when truncation can
-    // leave only the ellipsis; height / dry probes keep full overflow.
+    // committed layout. The widths are the whole text's, whatever `max_lines` keeps,
+    // the least with room for an ellipsis; height and dry probes are cut as a layout is.
     // Returns 0 when no text is set.
 
     /// The width the text wants with no line wrapping — its single-line
     /// width.
     ///
-    /// Skips `max_lines` truncation so the probe measures shaped content
-    /// (#1085). When an ellipsis is configured with `max_lines`, the result
-    /// is floored at the ellipsis width so intrinsic sizing cannot under-
-    /// allocate a truncating layout.
+    /// The whole text's, whatever `max_lines` keeps (#1085).
     ///
     /// Returns the precomputed value from the layout cache when it was
     /// measured against `text_ctx`'s fonts (O(1) after `layout()`).
@@ -374,11 +317,9 @@ impl TextPainter {
     /// width of its widest unbreakable run, found by wrapping at every
     /// opportunity.
     ///
-    /// Skips `max_lines` truncation so a zero-width wrap probe cannot
-    /// erase visible text (#1085). When an ellipsis is configured with
-    /// `max_lines`, the result is floored at the ellipsis width — truncating
-    /// layouts may commit an ellipsis-only buffer once the prefix is
-    /// exhausted.
+    /// The whole text's, whatever `max_lines` keeps (#1085). Where an ellipsis may
+    /// stand for some of the text the width has room for it, or for the text on one
+    /// line where that is narrower.
     ///
     /// Returns the precomputed value from the layout cache when it was
     /// measured against `text_ctx`'s fonts (O(1) after `layout()`).
@@ -411,7 +352,7 @@ impl TextPainter {
         max_width: f64,
     ) -> Result<Size<f64>, super::TextMeasurementError> {
         super::TextMeasurement::new(text_ctx, &super::TextSizing::fixed())
-            .dry_size(self, min_width, max_width)
+            .dry_size(self, TextConstraints::of_width(min_width, max_width))
     }
 
     /// Where the first baseline of the given kind would sit after a dry
@@ -424,8 +365,11 @@ impl TextPainter {
         max_width: f64,
         baseline: TextBaseline,
     ) -> Result<Option<f64>, super::TextMeasurementError> {
-        super::TextMeasurement::new(text_ctx, &super::TextSizing::fixed())
-            .dry_baseline(self, min_width, max_width, baseline)
+        super::TextMeasurement::new(text_ctx, &super::TextSizing::fixed()).dry_baseline(
+            self,
+            TextConstraints::of_width(min_width, max_width),
+            baseline,
+        )
     }
 }
 
@@ -444,29 +388,6 @@ pub(super) struct ResolvedText {
     pub(super) default_style: Option<TextStyle>,
     pub(super) font_size: f32,
     pub(super) answers: super::sizing::ResolvedSizes,
-}
-
-pub(super) fn shaping_widths(
-    min_width: f64,
-    max_width: f64,
-) -> Result<(f32, Option<f32>), TextLayoutError> {
-    let min_width = crate::text_layout::error::width(min_width)?;
-    let max_width = if max_width == f64::INFINITY {
-        None
-    } else {
-        Some(crate::text_layout::error::width(max_width)?)
-    };
-    Ok((min_width, max_width))
-}
-
-/// Whether line-count / ellipsis truncation runs during a metrics probe.
-///
-/// Width intrinsics deliberately skip truncation (#1085); layout and dry
-/// probes keep it so paint and measurement agree.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum LineOverflow {
-    Enforce,
-    IgnoreForWidthIntrinsic,
 }
 
 /// Flattens an [`InlineSpan`] tree into per-run `(text, merged style)`

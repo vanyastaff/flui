@@ -147,10 +147,6 @@ fn caret_contract() {
                 cc::lines_answer_their_bounds_and_the_line_of_a_caret,
             ),
             (
-                "truncated_carets_stay_in_kept_lines",
-                cc::truncated_carets_stay_in_kept_lines,
-            ),
-            (
                 "truncated_text_without_an_ellipsis_stays_in_its_kept_line",
                 cc::truncated_text_without_an_ellipsis_stays_in_its_kept_line,
             ),
@@ -429,6 +425,61 @@ mod text_counted_lines;
 mod text_decorations;
 #[path = "text_layout_pipeline.rs"]
 mod text_layout_pipeline;
+#[path = "text_overflow.rs"]
+mod text_overflow;
+
+/// What does not fit its box is hidden, an ellipsis stands for it, and what the ellipsis
+/// stands for has a place (ADR-0503).
+#[test]
+fn text_overflow_contract() {
+    use text_overflow as to;
+    run_cases(
+        "text_overflow",
+        &[
+            (
+                "what_is_kept_is_the_longest_that_fits",
+                to::what_is_kept_is_the_longest_that_fits,
+            ),
+            (
+                "a_cut_word_is_filled_up_to_the_ellipsis",
+                to::a_cut_word_is_filled_up_to_the_ellipsis,
+            ),
+            (
+                "a_carriage_return_takes_no_room_beside_the_ellipsis",
+                to::a_carriage_return_takes_no_room_beside_the_ellipsis,
+            ),
+            (
+                "a_box_without_room_shows_the_ellipsis_alone",
+                to::a_box_without_room_shows_the_ellipsis_alone,
+            ),
+            (
+                "the_ellipsis_stands_where_the_text_goes_on",
+                to::the_ellipsis_stands_where_the_text_goes_on,
+            ),
+            (
+                "a_cut_line_has_the_box_of_what_it_shows",
+                to::a_cut_line_has_the_box_of_what_it_shows,
+            ),
+            (
+                "the_ellipsis_is_painted_as_the_root_is",
+                to::the_ellipsis_is_painted_as_the_root_is,
+            ),
+            (
+                "a_box_keeps_the_lines_it_is_high_for",
+                to::a_box_keeps_the_lines_it_is_high_for,
+            ),
+            (
+                "the_ellipsis_is_the_place_of_the_hidden_text",
+                to::the_ellipsis_is_the_place_of_the_hidden_text,
+            ),
+            (
+                "a_drag_of_a_cut_label_shapes_nothing",
+                to::a_drag_of_a_cut_label_shapes_nothing,
+            ),
+        ],
+    );
+}
+
 #[path = "text_overflow_unit.rs"]
 mod text_overflow_unit;
 #[path = "text_paint_attributes.rs"]
@@ -467,8 +518,8 @@ fn text_counted_lines_contract() {
                 tc::a_width_that_drops_lines_sets_the_ellipsis,
             ),
             (
-                "an_ellipsis_alone_in_its_box_is_one_line",
-                tc::an_ellipsis_alone_in_its_box_is_one_line,
+                "an_ellipsis_alone_on_a_line_is_a_line",
+                tc::an_ellipsis_alone_on_a_line_is_a_line,
             ),
             (
                 "a_line_that_fits_by_a_rounding_is_as_wide_as_each_box",
@@ -1511,14 +1562,6 @@ fn text_contract() {
             ("a_reshaped_painter_keeps_nothing_of_its_previous_text", text_painter_unit::a_reshaped_painter_keeps_nothing_of_its_previous_text),
             ("a_truncated_layout_caches_the_authored_intrinsic_widths", text_painter_unit::a_truncated_layout_caches_the_authored_intrinsic_widths),
             (
-                "wide_ellipsis_floors_min_intrinsic_width",
-                text_painter_unit::wide_ellipsis_floors_min_intrinsic_width,
-            ),
-            (
-                "a_rich_span_ellipsis_floors_min_intrinsic_width",
-                text_painter_unit::a_rich_span_ellipsis_floors_min_intrinsic_width,
-            ),
-            (
                 "an_empty_paragraph_measures_a_line_of_its_style",
                 text_painter_unit::an_empty_paragraph_measures_a_line_of_its_style,
             ),
@@ -1626,10 +1669,6 @@ fn text_decorations_contract() {
                 td::trailing_whitespace_and_breaks_are_not_decorated,
             ),
             (
-                "an_ellipsis_takes_its_spans_decoration",
-                td::an_ellipsis_takes_its_spans_decoration,
-            ),
-            (
                 "a_decoration_only_change_repaints_without_relayout",
                 td::a_decoration_only_change_repaints_without_relayout,
             ),
@@ -1683,10 +1722,6 @@ fn text_paint_attributes_contract() {
             (
                 "span_shadows_and_backgrounds_reach_the_display_list",
                 tpa::span_shadows_and_backgrounds_reach_the_display_list,
-            ),
-            (
-                "an_ellipsis_takes_its_spans_shadow_and_background",
-                tpa::an_ellipsis_takes_its_spans_shadow_and_background,
             ),
             (
                 "a_shadow_only_change_repaints_without_relayout",
@@ -2008,6 +2043,10 @@ fn shape_cache_contract() {
             (
                 "every_field_of_the_spec_keys_a_kept_paragraph",
                 sc::every_field_of_the_spec_keys_a_kept_paragraph,
+            ),
+            (
+                "a_height_keys_only_a_paragraph_that_reads_it",
+                sc::a_height_keys_only_a_paragraph_that_reads_it,
             ),
             (
                 "a_registered_face_drops_the_kept_paragraphs",

@@ -16,12 +16,14 @@
 //!   keeps by their whole spec, shared with the next layout of the same one.
 //! - `caret` — the caret, selection, hit-test, line and word queries on a
 //!   [`ParagraphLayout`], in the painted box's coordinates.
+//! - `cut`: which text of a line an ellipsis stands for (ADR-0503).
 //! - `line_ends`: the lines of shaped text at a width, found by addition
 //!   (ADR-0491).
 //! - `stable_widths`: breaking shaped text into lines again, with the range of
 //!   widths that breaks the same ones.
 
 mod caret;
+mod cut;
 mod line_ends;
 mod shape;
 mod shape_cache;

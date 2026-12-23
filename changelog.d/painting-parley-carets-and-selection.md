@@ -14,8 +14,8 @@
 - At a soft wrap, a `Downstream` caret sits at the next line's start and an `Upstream` one at
   the previous line's end; after a hard break, a trailing one included, the caret starts the
   next line.
-- Caret and hit queries on truncated text stay in the kept text: an offset in dropped lines or
-  in the ellipsis answers the kept text's end.
+- Caret and hit queries on truncated text stay in the kept text: an offset in lines `max_lines` drops
+  answers the kept text's end, and one in text an ellipsis stands for is in the ellipsis.
 - `line_metrics`: `LineMetrics::left` is the line's first painted x in the paragraph's box
   (it was always 0), so a short line aligned right reports where it starts; `hard_break` is true
   on a line ending at an explicit break or at the end of the paragraph (it was true on every

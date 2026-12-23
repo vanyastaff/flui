@@ -7,9 +7,11 @@ use std::sync::{Arc, OnceLock};
 
 use parley::{Alignment, Layout};
 
-use super::display::glyph_overhang;
-use super::{ParagraphLayout, SpanBrush, break_width, one_break_per_crlf, trim_hard_breaks};
-use crate::parley_text::line_ends::LineEnds;
+use super::{
+    KeptLines, ParagraphLayout, SpanBrush, allocated, break_width, one_break_per_crlf,
+    trim_hard_breaks,
+};
+use crate::parley_text::line_ends::{LineEnds, Lines};
 
 /// What other widths make of a laid-out paragraph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,10 +31,12 @@ pub(crate) enum Moved {
 #[derive(Debug)]
 pub(super) struct Counted {
     pub(super) ends: Arc<LineEnds>,
-    /// How many the text breaks into.
+    /// How many the text breaks into, or more than are kept where some are left out.
     pub(super) total: usize,
     /// The width they were counted at.
     width: f32,
+    /// How many of them end where that width ends them; the ones after run to hard breaks.
+    above: usize,
     /// How far past what is seen of a line the whitespace it ends with may hang.
     pub(super) hang: f32,
     /// The layout that holds them, made at the first read of where they stand.
@@ -41,62 +45,117 @@ pub(super) struct Counted {
 
 impl ParagraphLayout {
     /// Lays this paragraph out at least `min_width` wide with its lines broken at
-    /// `max_width`, both valid, as laying its spans out would. It shapes nothing and
-    /// places nothing.
+    /// `max_width`, both valid, in a box `max_height` high at most, as laying its spans out
+    /// would. It shapes nothing and places nothing.
     ///
-    /// [`Moved::Unknown`] for a paragraph that is cut or justified, or whose lines
-    /// sums do not tell ([`LineEnds::lines_at`]).
-    pub(crate) fn move_to_widths(&mut self, min_width: f32, max_width: Option<f32>) -> Moved {
-        if self.ellipsized {
-            return Moved::Unknown;
-        }
-        let width = break_width(max_width);
-        let alignment_width = min_width.max(self.lines.reach);
-        let stand =
-            self.alignment.is_none() || alignment_width.to_bits() == self.alignment_width.to_bits();
+    /// [`Moved::Unknown`] for a paragraph that is justified, or whose lines sums do not tell
+    /// ([`LineEnds::lines_at`]), unless hard breaks alone end them.
+    pub(crate) fn move_to_box(
+        &mut self,
+        min_width: f32,
+        max_width: Option<f32>,
+        max_height: Option<f32>,
+    ) -> Moved {
+        let truncated = self.is_truncated();
+        let box_width = break_width(max_width);
+        let alignment_width = self.allocated(min_width, box_width, self.lines.reach);
+        let height = self.lines.height;
+        let as_high = self.cutting.as_mut().is_none_or(|cutting| {
+            let layout = &self.shaping.layout;
+            cutting.move_to_height(max_height, layout, self.max_lines, height, truncated)
+        });
+        let stand = as_high
+            && (self.alignment.is_none()
+                || alignment_width.to_bits() == self.alignment_width.to_bits());
+        // Lines nothing cuts to the box are broken at none where the text does not wrap.
+        let width = if self.wrap || self.cutting.is_some() {
+            box_width
+        } else {
+            f32::MAX
+        };
         if stand && self.stable_widths.move_to(width) {
             self.alignment_width = alignment_width;
             return Moved::Nothing;
         }
-        if self.alignment != Some(Alignment::Justify) && self.count_lines(min_width, width) {
+        if self.cut_again(min_width, box_width) {
+            return Moved::Lines;
+        }
+        if self.alignment != Some(Alignment::Justify)
+            && self.count_lines(min_width, box_width, width)
+        {
             Moved::Lines
         } else {
             Moved::Unknown
         }
     }
 
-    /// Takes the lines a box between `min_width` and `width` wide has; `false`
-    /// where they are to be laid out instead.
-    fn count_lines(&mut self, min_width: f32, width: f32) -> bool {
+    /// How wide the paragraph is in a box between `min_width` and `box_width` wide, its lines
+    /// reaching `reach`.
+    fn allocated(&self, min_width: f32, box_width: f32, reach: f32) -> f32 {
+        allocated(
+            min_width,
+            box_width,
+            reach,
+            self.wrap && self.cutting.is_none(),
+        )
+    }
+
+    /// Cuts the lines to a box between `min_width` and `box_width` wide where hard breaks alone
+    /// end them, so that they stand as the shaping has them; `false` where a width ends one.
+    fn cut_again(&mut self, min_width: f32, box_width: f32) -> bool {
+        let Some(cutting) = &mut self.cutting else {
+            return false;
+        };
+        let (layout, text) = (&self.shaping.layout, &self.shaping.text);
+        let Some(lines) = cutting.cut_hard_lines(layout, text, box_width, self.max_lines) else {
+            return false;
+        };
+        cutting.recut = true;
+        self.lines = KeptLines::of(
+            layout,
+            lines.kept,
+            &cutting.lines,
+            lines.reach,
+            self.lines.line_height,
+        );
+        self.take(&lines, min_width, box_width, box_width);
+        true
+    }
+
+    /// Takes the lines a box between `min_width` and `box_width` wide has, broken at `width`;
+    /// `false` where they are to be laid out instead.
+    fn count_lines(&mut self, min_width: f32, box_width: f32, width: f32) -> bool {
         let Some(ends) = self.line_ends() else {
             return false;
         };
-        let limit = self.max_lines.map_or(usize::MAX, NonZeroUsize::get);
-        let Some(lines) = ends.lines_at(width, limit) else {
+        let lines = match &mut self.cutting {
+            Some(cutting) => {
+                let (layout, text) = (&self.shaping.layout, &self.shaping.text);
+                cutting.count_lines(&ends, layout, text, width, self.max_lines)
+            }
+            None => ends.lines_at(width, self.max_lines.map_or(usize::MAX, NonZeroUsize::get)),
+        };
+        let Some(lines) = lines else {
             return false;
         };
-        let dropped = lines.total > lines.kept;
-        if dropped && self.cuts {
-            return false;
-        }
         let Some(kept) = self.lines.recounted(&lines) else {
             return false;
         };
         self.lines = kept;
-        self.dropped = dropped;
-        self.alignment_width = min_width.max(lines.reach);
-        self.stable_widths = lines.stable;
-        self.kept_text = if dropped {
-            trim_hard_breaks(&self.shaping.text, lines.text_end)
-        } else {
-            self.shaping.text.len()
-        };
-        self.placed = OnceLock::new();
-        self.line_layouts = OnceLock::new();
+        self.take(&lines, min_width, box_width, width);
+        let cut = self
+            .cutting
+            .as_ref()
+            .map_or(0, |cutting| cutting.lines.len());
         let counted = Counted {
             ends,
             total: lines.total,
             width,
+            above: if cut == 0 {
+                usize::MAX
+            } else {
+                lines.kept - cut
+            },
             hang: lines.hang,
             placed: OnceLock::new(),
         };
@@ -107,6 +166,22 @@ impl ParagraphLayout {
         true
     }
 
+    /// Takes what `lines`, the ones kept now, say of the paragraph in a box between `min_width`
+    /// and `box_width` wide: they were broken at `width`.
+    fn take(&mut self, lines: &Lines, min_width: f32, box_width: f32, width: f32) {
+        self.dropped = lines.total > lines.kept;
+        self.alignment_width = self.allocated(min_width, box_width, lines.reach);
+        self.stable_widths = lines.stable(width);
+        let text = &self.shaping.text;
+        self.kept_text = match &self.cutting {
+            Some(cutting) => cutting.kept_text(text, lines),
+            None if self.dropped => trim_hard_breaks(text, lines.text_end),
+            None => text.len(),
+        };
+        self.placed = OnceLock::new();
+        self.line_layouts = OnceLock::new();
+    }
+
     /// Where the lines may end. The first width that moves the lines of a shaping reads
     /// nothing and is left to Parley, which breaks them once: the table is read with two
     /// breakings of a copy, which a text laid out at two widths and left there does not
@@ -114,7 +189,7 @@ impl ParagraphLayout {
     fn line_ends(&self) -> Option<Arc<LineEnds>> {
         let read = || {
             let text = one_break_per_crlf(&self.shaping.text);
-            LineEnds::read(self.shaping.layout.clone(), &text).map(Arc::new)
+            LineEnds::read(self.shaping.layout.clone(), &text, self.cutting.is_some()).map(Arc::new)
         };
         let ends = &self.shaping.ends;
         if ends.get().is_none() && self.shaping.moved.set(()).is_ok() {
@@ -124,7 +199,7 @@ impl ParagraphLayout {
             .clone()
     }
 
-    /// Puts the lines [`move_to_widths`](Self::move_to_widths) counted into the
+    /// Puts the lines [`move_to_box`](Self::move_to_box) counted into the
     /// shaping's own layout, a copy of one the shape cache shares, where something has
     /// read the ones before: lines read at each width are placed at each, and copy
     /// nothing after the first. Asked again before the next width, it does nothing.
@@ -140,14 +215,12 @@ impl ParagraphLayout {
             return;
         }
         // Read off lines that hold every glyph, which the ones Parley stopped among do not.
-        counted
-            .ends
-            .overhang(|| glyph_overhang(&self.shaping.layout));
+        self.shaping.glyph_overhang();
         let shaping = self.shaping.to_mut();
         shaping.ink = OnceLock::new();
         counted
             .ends
-            .place(counted.width, &mut shaping.layout, aligned);
+            .place(counted.width, counted.above, &mut shaping.layout, aligned);
         self.counted = None;
     }
 
@@ -163,7 +236,7 @@ impl ParagraphLayout {
             let mut layout = Box::new(self.shaping.layout.clone());
             counted
                 .ends
-                .place(counted.width, &mut layout, self.aligned());
+                .place(counted.width, counted.above, &mut layout, self.aligned());
             layout
         })
     }

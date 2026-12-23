@@ -191,6 +191,8 @@ mod layout_geometry;
 mod live_paint;
 #[path = "harness/overflow_bar.rs"]
 mod overflow_bar;
+#[path = "harness/paragraph_overflow.rs"]
+mod paragraph_overflow;
 #[path = "harness/predictions.rs"]
 mod predictions;
 #[path = "harness/shown.rs"]
@@ -10578,7 +10580,7 @@ fn harness_input_regions_cut_routed_links_out_of_a_move_area() {
             paragraph.set_link_routes(vec![route]).needs_paint(),
             "the regions are collected on composited frames"
         );
-        glyphs = paragraph.link_bounds(0);
+        glyphs = paragraph.link_bounds(0, Size::new(200.0, 200.0));
     });
     run.pump();
     let glyphs = glyphs.expect("the link has glyphs");
@@ -15209,6 +15211,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     layout_geometry,
     live_paint,
     overflow_bar,
+    paragraph_overflow,
     predictions,
     shown,
     single_child_viewport,
@@ -18894,6 +18897,51 @@ fn family_tree_sliver() {
 }
 
 #[test]
+fn family_paragraph_overflow() {
+    run_family(
+        "paragraph_overflow",
+        &[
+            (
+                "paragraph_clips_only_what_leaves_its_box",
+                paragraph_overflow::harness_paragraph_clips_only_what_leaves_its_box,
+            ),
+            (
+                "paragraph_clips_the_blanks_that_show",
+                paragraph_overflow::harness_paragraph_clips_the_blanks_that_show,
+            ),
+            (
+                "paragraph_opens_a_link_by_its_glyphs_alone",
+                paragraph_overflow::harness_paragraph_opens_a_link_by_its_glyphs_alone,
+            ),
+            (
+                "paragraph_reads_a_hidden_link_in_its_place",
+                paragraph_overflow::harness_paragraph_reads_a_hidden_link_in_its_place,
+            ),
+            (
+                "paragraph_reads_its_links_again_for_another_overflow",
+                paragraph_overflow::harness_paragraph_reads_its_links_again_for_another_overflow,
+            ),
+            (
+                "paragraph_tells_the_links_its_box_shows",
+                paragraph_overflow::harness_paragraph_tells_the_links_its_box_shows,
+            ),
+            (
+                "paragraph_shows_its_carets_in_its_box",
+                paragraph_overflow::harness_paragraph_shows_its_carets_in_its_box,
+            ),
+            (
+                "paragraph_shows_a_caret_at_the_side_that_cuts_its_character",
+                paragraph_overflow::harness_paragraph_shows_a_caret_at_the_side_that_cuts_its_character,
+            ),
+            (
+                "paragraph_predicts_its_layout_in_a_low_box",
+                paragraph_overflow::harness_paragraph_predicts_its_layout_in_a_low_box,
+            ),
+        ],
+    );
+}
+
+#[test]
 fn family_wrap_overflow() {
     run_family(
         "wrap_overflow",
@@ -19672,7 +19720,7 @@ fn render_paragraph_selection_and_handles_repaint_without_plain_text_allocations
     let text = format!("alpha beta {}", "x".repeat(16_384));
     let copy = text.len() as u64;
     let mut paragraph =
-        RenderParagraph::new(TextSpan::new(text), TextDirection::Ltr).without_soft_wrap();
+        RenderParagraph::new(TextSpan::new(text), TextDirection::Ltr).with_wrap(false);
     let _ = paragraph.set_selection_color(Color::BLUE);
     let _ = paragraph.set_selection_handles(Some(LayerLink::new()), Some(LayerLink::new()));
     let mut run = RenderTester::mount(box_node(paragraph).label("para"))

@@ -4,7 +4,7 @@
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::RenderParagraph;
 use flui_painting::TextSizing;
-use flui_painting::typography::{InlineSpan, TextAlign};
+use flui_painting::typography::{InlineSpan, TextAlign, TextOverflow};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::{RenderObjectContext, RenderView, impl_render_view};
@@ -48,6 +48,8 @@ pub struct RichText {
     /// The authored direction; unset, the ambient one.
     pub(super) direction: Option<TextDirection>,
     pub(super) max_lines: Option<u32>,
+    pub(super) wrap: bool,
+    pub(super) overflow: TextOverflow,
     /// The sizing its spans are laid out at; `None` inherits the
     /// presentation's, which only [`Text`](crate::Text) asks for.
     pub(super) text_sizing: Option<TextSizing>,
@@ -67,6 +69,8 @@ impl RichText {
             align: TextAlign::Start,
             direction: None,
             max_lines: None,
+            wrap: true,
+            overflow: TextOverflow::Visible,
             text_sizing: Some(TextSizing::fixed()),
             font_weight_adjustment: 0,
             site: CreationSite::here(),
@@ -92,6 +96,22 @@ impl RichText {
     #[must_use]
     pub fn max_lines(mut self, max_lines: u32) -> Self {
         self.max_lines = Some(max_lines);
+        self
+    }
+
+    /// Break lines where the box is too narrow for them, as it does unset, or
+    /// with `false` at the hard breaks of the text alone.
+    #[must_use]
+    pub fn wrap(mut self, wrap: bool) -> Self {
+        self.wrap = wrap;
+        self
+    }
+
+    /// What the text does with what its box cannot show. Unset, it is painted
+    /// past the edge of the box ([`TextOverflow::Visible`]).
+    #[must_use]
+    pub fn overflow(mut self, overflow: TextOverflow) -> Self {
+        self.overflow = overflow;
         self
     }
 
@@ -126,6 +146,8 @@ impl RichText {
     fn configure(&self, paragraph: &mut RenderParagraph) -> RenderUpdateImpact {
         paragraph.set_text_align(self.align)
             | paragraph.set_max_lines(self.max_lines)
+            | paragraph.set_wrap(self.wrap)
+            | paragraph.set_overflow(self.overflow)
             | paragraph.set_text_sizing(self.text_sizing.clone())
             | paragraph.set_font_weight_adjustment(self.font_weight_adjustment)
     }

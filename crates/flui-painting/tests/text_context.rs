@@ -9,7 +9,7 @@ use std::thread;
 use flui_foundation::TextDirection;
 use flui_painting::parley_text::{ParagraphLayout, ParagraphSpec};
 use flui_painting::testing::font_collection_holders;
-use flui_painting::typography::{FontWeight, TextStyle};
+use flui_painting::typography::{FontWeight, TextOverflow, TextStyle};
 use flui_painting::{FontCollection, TextContext, TextLayoutResult};
 
 const PROBE_MONO: &[u8] = include_bytes!("../assets/fonts/probe-mono-100.ttf");
@@ -29,7 +29,9 @@ fn spec(spans: &[(String, Option<TextStyle>)], max_width: Option<f32>) -> Paragr
         line_height: None,
         direction: TextDirection::Ltr,
         max_lines: None,
-        ellipsis: None,
+        wrap: true,
+        overflow: TextOverflow::Visible,
+        max_height: None,
     }
 }
 

@@ -34,7 +34,9 @@ use super::CustomPaintContext;
 /// use std::any::Any;
 /// use flui_foundation::TextDirection;
 /// use flui_foundation::geometry::{Offset, Point, Rect, Size};
-/// use flui_painting::{TextPainter, paint::Paint, styling::Color, typography::TextSpan};
+/// use flui_painting::{
+///     TextConstraints, TextPainter, paint::Paint, styling::Color, typography::TextSpan,
+/// };
 /// use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 ///
 /// #[derive(Debug)]
@@ -56,7 +58,9 @@ use super::CustomPaintContext;
 ///             .with_text_direction(TextDirection::Ltr);
 ///         // Shape while the context is lent, then draw once the loan ends.
 ///         let shaped = ctx.text().is_ok_and(|mut text| {
-///             text.measurement().layout(&mut label, 0.0, size.width).is_ok()
+///             text.measurement()
+///                 .layout(&mut label, TextConstraints::of_width(0.0, size.width))
+///                 .is_ok()
 ///         });
 ///         if shaped {
 ///             label.paint(ctx.canvas(), Offset::ZERO);

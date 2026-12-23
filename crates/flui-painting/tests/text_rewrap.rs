@@ -9,11 +9,12 @@ use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_painting::styling::{Color, Shadow};
 use flui_painting::testing::{text_context_rebreaks, text_context_shapings};
 use flui_painting::typography::{
-    FontStyle, FontWeight, InlineSpan, TextAlign, TextDecoration, TextSpan, TextStyle,
+    FontStyle, FontWeight, InlineSpan, TextAlign, TextDecoration, TextOverflow, TextSpan, TextStyle,
 };
 use flui_painting::{
     Canvas, DamageExtent, DrawOp, FontCollection, Invalidation, MeasuringCanvas, ShapedParagraph,
-    TextContext, TextLayoutError, TextMeasurement, TextMeasurementError, TextPainter, TextSizing,
+    TextConstraints, TextContext, TextLayoutError, TextMeasurement, TextMeasurementError,
+    TextPainter, TextSizing,
 };
 use proptest::collection::vec;
 use proptest::prelude::{ProptestConfig, any, prop_assert, prop_assert_eq};
@@ -62,6 +63,7 @@ pub(crate) fn everything(
         format!("{:?}", paragraph.size()),
         paragraph.line_count().to_string(),
         format!("cut {}", painter.did_exceed_max_lines()),
+        format!("hidden {:?}", painter.hidden_text().collect::<Vec<_>>()),
         format!("{:?}", paragraph.ink_bounds()),
         format!("{:?}", paragraph.describe_spans()),
         format!("{:?}", painter.size()),
@@ -179,7 +181,7 @@ fn cases() -> Vec<(&'static str, TextPainter, usize)> {
             "ellipsis",
             painter(plain())
                 .with_max_lines(Some(2))
-                .with_ellipsis(Some("…".to_owned())),
+                .with_overflow(TextOverflow::Ellipsis),
             len,
         ),
     ]
@@ -474,7 +476,7 @@ pub(crate) fn a_text_that_fits_moves_where_a_fresh_one_does() {
         ("a cut line", &|| {
             painter(TextSpan::new("a long first line\nb"))
                 .with_max_lines(Some(1))
-                .with_ellipsis(Some("…".to_owned()))
+                .with_overflow(TextOverflow::Ellipsis)
         }),
     ];
     for (name, set) in cases {
@@ -510,9 +512,10 @@ pub(crate) fn a_text_that_fits_moves_where_a_fresh_one_does() {
 }
 
 /// Any text dragged through any widths lays out at each what a painter laid out
-/// at that width alone does: words, zero-width and hanging spaces, every hard break,
+/// in that box alone does: words, zero-width and hanging spaces, every hard break,
 /// combining marks, ideographs and right-to-left letters, in spans of one size or
-/// several, spaced apart, close and back over each other. One that nothing reads on
+/// several, spaced apart, close and back over each other, wrapped or not, whatever is
+/// left out where the box is too small. One that nothing reads on
 /// the way has the same size at each width, inks within what a measure of it says,
 /// and is the same paragraph once it is read.
 pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
@@ -560,7 +563,17 @@ pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
         select(vec![TextAlign::Start, TextAlign::Center, TextAlign::End]),
         select(vec![TextDirection::Ltr, TextDirection::Rtl]),
         select(vec![None, None, Some(1), Some(2)]),
-        select(vec![None, None, Some("\u{2026}")]),
+        select(vec![
+            (TextOverflow::Visible, true),
+            (TextOverflow::Visible, true),
+            (TextOverflow::Clip, false),
+            (TextOverflow::Ellipsis, true),
+            (TextOverflow::Ellipsis, false),
+            (TextOverflow::StartEllipsis, true),
+            (TextOverflow::StartEllipsis, false),
+            (TextOverflow::MiddleEllipsis, true),
+            (TextOverflow::MiddleEllipsis, false),
+        ]),
         // One size and the font's own spacing: lines that are added up.
         select(vec![None, None, Some(16.0), Some(15.4)]),
     );
@@ -579,6 +592,16 @@ pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
         ]),
         1..12_u32,
         any::<bool>(),
+        // The height of the box, in tenths of a line of the least size.
+        select(vec![
+            None,
+            None,
+            Some(1),
+            Some(8),
+            Some(15),
+            Some(20),
+            Some(41),
+        ]),
     );
     let start = (0.0..200.0_f64, any::<bool>());
     let case = (vec(span, 1..4), setting, start, vec(drag, 1..6));
@@ -594,7 +617,7 @@ pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
     let measuring = std::cell::RefCell::new(MeasuringCanvas::new());
     let run = runner.run(
         &case,
-        |(spans, (align, direction, max_lines, ellipsis, plain), (start, kept), drags)| {
+        |(spans, (align, direction, max_lines, (overflow, wrap), plain), (start, kept), drags)| {
             let text = spans.into_iter().fold(
                 TextSpan::new(""),
                 |text, (pieces, size, letters, words)| {
@@ -612,7 +635,8 @@ pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
                     .with_text_align(align)
                     .with_text_direction(direction)
                     .with_max_lines(max_lines)
-                    .with_ellipsis(ellipsis.map(str::to_owned))
+                    .with_overflow(overflow)
+                    .with_wrap(wrap)
             };
             let text_len = text.to_plain_text().len();
             let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
@@ -626,23 +650,29 @@ pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
                     lent.layout(&mut ctx, 0.0, start).expect("lays out");
                 }
             }
-            for (step, times, tight) in drags {
+            for (step, times, tight, height) in drags {
                 for _ in 0..times {
                     width = step.map_or(own, |step| f64::max(width + step, 0.0));
-                    let min_width = if tight { width } else { 0.0 };
+                    let constraints = TextConstraints {
+                        max_height: height.map_or(f64::INFINITY, |tenths| f64::from(tenths) * 1.2),
+                        ..TextConstraints::of_width(if tight { width } else { 0.0 }, width)
+                    };
+                    let lay_out = |text: &mut TextPainter, ctx: &mut TextContext| {
+                        TextMeasurement::new(ctx, &TextSizing::fixed())
+                            .layout(text, constraints)
+                            .expect("lays out");
+                    };
                     let mut fresh = set();
-                    fresh
-                        .layout(&mut fresh_ctx, min_width, width)
-                        .expect("lays out");
+                    lay_out(&mut fresh, &mut fresh_ctx);
                     own = fresh.width();
-                    unread.layout(&mut ctx, min_width, width).expect("lays out");
+                    lay_out(&mut unread, &mut ctx);
                     prop_assert_eq!(unread.size(), fresh.size(), "unread, at {}", width);
-                    moved.layout(&mut ctx, min_width, width).expect("lays out");
+                    lay_out(&mut moved, &mut ctx);
                     prop_assert_eq!(
                         everything(&moved, &mut ctx, text_len),
                         everything(&fresh, &mut fresh_ctx, text_len),
-                        "at {}",
-                        width
+                        "at {:?}",
+                        constraints
                     );
                 }
                 let measured = extent(&mut measuring.borrow_mut(), &unread);
@@ -853,7 +883,7 @@ pub(crate) fn a_dry_measure_answers_as_a_layout_does() {
     let mut heights = Vec::new();
     for width in [NARROW, 180.0, WIDE] {
         let dry = TextMeasurement::new(&mut ctx, &sizing)
-            .dry_size(&text, 0.0, width)
+            .dry_size(&text, TextConstraints::of_width(0.0, width))
             .expect("measures");
         text.layout(&mut ctx, 0.0, width).expect("lays out");
         assert_eq!(dry, text.size(), "at {width}");
@@ -864,7 +894,8 @@ pub(crate) fn a_dry_measure_answers_as_a_layout_does() {
 
     let spaced = TextStyle::new().with_letter_spacing(f64::MAX);
     let mut refused = painter(TextSpan::styled("A label", spaced));
-    let dry = TextMeasurement::new(&mut ctx, &sizing).dry_size(&refused, 0.0, WIDE);
+    let dry = TextMeasurement::new(&mut ctx, &sizing)
+        .dry_size(&refused, TextConstraints::of_width(0.0, WIDE));
     let laid_out = refused.layout(&mut ctx, 0.0, WIDE);
     for refusal in [dry.map(drop), laid_out] {
         assert!(
@@ -1182,7 +1213,28 @@ pub(crate) fn a_subscriber_may_draw_the_text_whose_drawing_it_hears_of() {
     }
 }
 
-/// A canvas that measures learns of a drawn text the extent its drawing has, and counts the
+/// Holds that `measured` has room for `drawn` and is no more than an ellipsis wide past it on
+/// any side; where one of them says no box, both say the same.
+fn assert_holds_closely(measured: Option<DamageExtent>, drawn: Option<DamageExtent>, at: &str) {
+    let (
+        Some(DamageExtent::Bounded { rect, spread }),
+        Some(DamageExtent::Bounded {
+            rect: ink,
+            spread: blur,
+        }),
+    ) = (measured, drawn)
+    else {
+        return assert_eq!(measured, drawn, "{at}");
+    };
+    assert_eq!(spread, blur, "{at}");
+    assert!(
+        rect.contains_rect(&ink) && ink.expand(16.0).contains_rect(&rect),
+        "{at}: {rect:?} is measured and {ink:?} drawn"
+    );
+}
+
+/// A canvas that measures learns of a drawn text the extent its drawing has, of one an ellipsis
+/// may cut a box that holds it and is an ellipsis wider at most, and counts the
 /// draws and answers the box it does, in every setting a layout depends on and wherever the
 /// text is drawn, and collects no glyph for it: not of the text, and not of the shadow it casts.
 pub(crate) fn a_measuring_canvas_learns_the_extent_a_drawing_has() {
@@ -1272,11 +1324,14 @@ pub(crate) fn a_measuring_canvas_learns_the_extent_a_drawing_has() {
                 placed(&mut drawing);
                 painter.paint(&mut drawing, offset);
                 let drawn = drawing.finish();
-                assert_eq!(
-                    measured,
-                    (drawn.damage_extent(), (drawn.len(), drawn.bounds())),
-                    "{name} at a width of {width}, {place}"
-                );
+                let drawn = (drawn.damage_extent(), (drawn.len(), drawn.bounds()));
+                let at = format!("{name} at a width of {width}, {place}");
+                if painter.overflow().is_ellipsis() {
+                    assert_eq!(measured.1, drawn.1, "{at}");
+                    assert_holds_closely(measured.0, drawn.0, &at);
+                } else {
+                    assert_eq!(measured, drawn, "{at}");
+                }
             }
         }
     }

@@ -19,7 +19,7 @@ pub use query::LineLayouts;
 
 use blocks::{Block, Blocks};
 
-use super::measure::shaping_widths;
+use super::constraints::shaping_widths;
 use super::measurement::prepare;
 use super::sizing::leased;
 use super::{
@@ -28,7 +28,7 @@ use super::{
 };
 use crate::parley_text::{ParagraphLayout, ParagraphSpec};
 use crate::text_layout::{FontsKey, TextContext, TextLayoutError};
-use crate::typography::{InlineSpan, TextAlign, TextSpan, TextStyle};
+use crate::typography::{InlineSpan, TextAlign, TextOverflow, TextSpan, TextStyle};
 
 /// Lays out and paints a text of one style that may be long and is edited: what
 /// a field of many lines holds.
@@ -554,7 +554,9 @@ impl Shaper<'_> {
                 line_height: None,
                 direction: self.text_direction,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: TextOverflow::Visible,
+                max_height: None,
             },
             before,
         )

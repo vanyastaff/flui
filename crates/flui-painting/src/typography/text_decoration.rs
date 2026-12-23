@@ -223,20 +223,36 @@ impl TextDecoration {
     }
 }
 
-#[derive(Debug, Default)]
+/// What a text does with what its box cannot show (ADR-0503 §1).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-/// How visual text overflow is handled.
 #[non_exhaustive]
+#[derive(flui_foundation::inspect::Inspect)]
 pub enum TextOverflow {
-    /// Clip the overflowing text at its container boundary.
+    /// It is painted past the edge of the box.
     #[default]
-    Clip,
-    /// Fade the overflowing text to transparent.
-    Fade,
-    /// Add an ellipsis to indicate overflow.
-    Ellipsis,
-    /// Display all text, even if it overflows.
     Visible,
+    /// It stops at the edge of the box, in the middle of a glyph if need be.
+    Clip,
+    /// The end of the text is left out, and an ellipsis stands for it.
+    Ellipsis,
+    /// As [`Ellipsis`](Self::Ellipsis), but it is the start of a line that is left out: a path
+    /// keeps its file.
+    StartEllipsis,
+    /// As [`Ellipsis`](Self::Ellipsis), but it is the middle of a line: a file name keeps its
+    /// extension.
+    MiddleEllipsis,
+}
+
+impl TextOverflow {
+    /// Whether an ellipsis stands for what is left out.
+    #[must_use]
+    pub const fn is_ellipsis(self) -> bool {
+        matches!(
+            self,
+            Self::Ellipsis | Self::StartEllipsis | Self::MiddleEllipsis
+        )
+    }
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]

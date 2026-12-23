@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::{RenderParagraph, SubtreeAnchor, TextLinkFocus};
-use flui_painting::typography::{InlineSpan, TextAlign, TextLink, TextSpan, TextStyle};
+use flui_painting::typography::{
+    InlineSpan, TextAlign, TextLink, TextOverflow, TextSpan, TextStyle,
+};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::environment::{MediaQuery, MediaQueryData};
@@ -80,6 +82,8 @@ pub struct Text {
     align: Option<TextAlign>,
     direction: Option<TextDirection>,
     max_lines: Option<u32>,
+    wrap: bool,
+    overflow: TextOverflow,
     links: Option<Rc<ReachedLinks>>,
     site: CreationSite,
 }
@@ -111,6 +115,8 @@ impl std::fmt::Debug for Text {
             .field("align", &self.align)
             .field("direction", &self.direction)
             .field("max_lines", &self.max_lines)
+            .field("wrap", &self.wrap)
+            .field("overflow", &self.overflow)
             .field("links", &self.links.is_some())
             .finish_non_exhaustive()
     }
@@ -140,6 +146,8 @@ impl Text {
             align: None,
             direction: None,
             max_lines: None,
+            wrap: true,
+            overflow: TextOverflow::Visible,
             links: None,
             site: CreationSite::here(),
         }
@@ -174,6 +182,36 @@ impl Text {
     #[must_use]
     pub fn max_lines(mut self, max_lines: u32) -> Self {
         self.max_lines = Some(max_lines);
+        self
+    }
+
+    /// Break lines where the box is too narrow for them, as it does unset, or
+    /// with `false` at the hard breaks of the text alone.
+    #[must_use]
+    pub fn wrap(mut self, wrap: bool) -> Self {
+        self.wrap = wrap;
+        self
+    }
+
+    /// What the text does with what its box cannot show (ADR-0503). Unset, it
+    /// is painted past the edge of the box ([`TextOverflow::Visible`]).
+    ///
+    /// An ellipsis keeps as many lines as [`max_lines`](Self::max_lines) allows
+    /// and as the box is high for. Assistive technology reads the text it
+    /// stands for, and a copy of a selection holds it.
+    ///
+    /// ```rust
+    /// # use flui_widgets::prelude::*;
+    /// use flui_painting::typography::TextOverflow;
+    ///
+    /// // A path in a table keeps its folder and its file.
+    /// let _ = Text::new("/home/user/projects/flui/README.md")
+    ///     .wrap(false)
+    ///     .overflow(TextOverflow::MiddleEllipsis);
+    /// ```
+    #[must_use]
+    pub fn overflow(mut self, overflow: TextOverflow) -> Self {
+        self.overflow = overflow;
         self
     }
 
@@ -241,6 +279,8 @@ impl PartialEq for Text {
             && self.align == other.align
             && self.direction == other.direction
             && self.max_lines == other.max_lines
+            && self.wrap == other.wrap
+            && self.overflow == other.overflow
             && match (&self.links, &other.links) {
                 (Some(links), Some(others)) => Rc::ptr_eq(links, others),
                 (None, None) => true,
@@ -277,6 +317,8 @@ impl Text {
             align: self.align.or(ambient_align).unwrap_or(TextAlign::Start),
             direction: self.direction,
             max_lines: self.max_lines.or(ambient_max_lines),
+            wrap: self.wrap,
+            overflow: self.overflow,
             text_sizing: sizing,
             font_weight_adjustment: weight,
             site: self.site,

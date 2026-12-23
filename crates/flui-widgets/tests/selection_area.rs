@@ -777,6 +777,40 @@ pub(crate) fn a_line_limit_bounds_what_a_paragraph_reports() {
     );
 }
 
+/// A text cut by its overflow publishes the runs of all of it, those an ellipsis stands for
+/// among them, and a selection from the first to the last reports the whole text.
+pub(crate) fn a_cut_text_is_read_and_reported_whole() {
+    use flui_painting::typography::TextOverflow;
+    use flui_widgets::SizedBox;
+
+    const NAME: &str = "Quarterly report for the board.pdf";
+    for overflow in [
+        TextOverflow::Visible,
+        TextOverflow::Clip,
+        TextOverflow::Ellipsis,
+        TextOverflow::StartEllipsis,
+        TextOverflow::MiddleEllipsis,
+    ] {
+        let text = Text::new(NAME).wrap(false).overflow(overflow);
+        let (area, seen) = recorded_area(SizedBox::width(200.0).child(text));
+        let mut laid = mounted(area);
+        let (runs, end) = {
+            let tree = consumer(&laid);
+            let state = tree.state();
+            let document = find_all(state, Role::Document)[0];
+            assert_eq!(document.document_range().text(), NAME, "{overflow:?}");
+            let label = paragraph(state, NAME);
+            let last = label.children().last().expect("a run");
+            (runs_of(&label), last.data().character_lengths().len())
+        };
+        let last = runs[runs.len() - 1];
+        laid.invoke_semantics_action(selection_request(runs[0], at(runs[0], 0), at(last, end)))
+            .expect("a selection of the whole text is accepted");
+        laid.tick();
+        assert_eq!(*seen.borrow(), [Some(NAME.to_owned())], "{overflow:?}");
+    }
+}
+
 /// Text under a subtree that blocks user actions takes no assistive
 /// selection, through its own runs or as an end of a selection sent to the
 /// document (ADR-0216 §1).

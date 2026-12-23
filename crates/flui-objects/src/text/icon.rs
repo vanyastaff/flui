@@ -6,7 +6,8 @@ use flui_foundation::inspect::{Fields, Inspect, Unit, Untyped, Value};
 use flui_foundation::{Leaf, TextScaleProfile, TextSize, TextSizeRequest, TextSizingIntent};
 use flui_painting::typography::{InlineSpan, TextSpan, TextStyle};
 use flui_painting::{
-    TextPainter, TextResolvedSize, TextSizing, typography::TextBaseline as PainterBaseline,
+    TextConstraints, TextPainter, TextResolvedSize, TextSizing,
+    typography::TextBaseline as PainterBaseline,
 };
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::{
@@ -199,8 +200,10 @@ impl RenderBox for RenderIcon {
         self.painter
             .set_font_weight_adjustment(self.weight_adjustment);
         if self.glyph.is_some() {
-            text.measurement()
-                .layout(&mut self.painter, 0.0, size.width)?;
+            text.measurement().layout(
+                &mut self.painter,
+                TextConstraints::of_width(0.0, size.width),
+            )?;
             self.glyph_offset = Self::centered_offset(size, self.painter.size());
         }
         // The committed square also owns its answer when no glyph is painted.
@@ -278,11 +281,17 @@ impl RenderBox for RenderIcon {
         }
         let size = constraints.constrain(Size::new(side, side));
         let painter = self.glyph_painter(side);
-        let glyph_size = text.measurement().dry_size(&painter, 0.0, size.width)?;
+        let glyph_size = text
+            .measurement()
+            .dry_size(&painter, TextConstraints::of_width(0.0, size.width))?;
         let offset = Self::centered_offset(size, glyph_size);
         Ok(text
             .measurement()
-            .dry_baseline(&painter, 0.0, size.width, painter_baseline(baseline))?
+            .dry_baseline(
+                &painter,
+                TextConstraints::of_width(0.0, size.width),
+                painter_baseline(baseline),
+            )?
             .map(|distance| distance + offset.dy))
     }
 

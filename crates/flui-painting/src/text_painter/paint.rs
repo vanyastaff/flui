@@ -42,7 +42,8 @@ impl TextPainter {
     /// boundary), [`TextAffinity::Downstream`](crate::typography::TextAffinity)
     /// takes the side after it and `Upstream` the side before; after a hard
     /// break the caret starts the next line. An offset past the kept text
-    /// (dropped lines, an ellipsis) answers the kept text's end.
+    /// (dropped lines) answers the kept text's end, and one in the text an ellipsis
+    /// stands for a place in the ellipsis.
     ///
     /// # Panics
     ///
@@ -144,6 +145,20 @@ impl TextPainter {
         cache.layout.boxes(TextRange::new(start, end))
     }
 
+    /// The ranges of the text an ellipsis stands for, in order: none where all of it
+    /// is laid out, one for each line that is cut.
+    ///
+    /// What the edge of a box clips is laid out, and is in none, and neither is what
+    /// `max_lines` drops where no ellipsis stands for it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](super::TextPainter::layout) has not been
+    /// called.
+    pub fn hidden_text(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.laid_out("hidden_text").layout.hidden_text()
+    }
+
     /// Returns the word boundary at the given text position.
     ///
     /// # Panics
@@ -179,7 +194,7 @@ impl TextPainter {
     /// colour of the glyphs it runs along unless it names its own, and in the
     /// same order (ADR-0310 §5). An input method's composing region is drawn
     /// this way. A range's decoration is drawn beside any its span already
-    /// has; the ellipsis is not in any range.
+    /// has, and along an ellipsis that stands for some of the range.
     ///
     /// # Panics
     ///
@@ -224,8 +239,8 @@ impl TextPainter {
             stretches
                 .to_mut()
                 .extend(cache.layout.decorated_stretches(&|site| {
-                    site.text_byte.filter(|byte| range.contains(byte))?;
-                    Drawn::of(*decoration, site.glyph, color)
+                    let drawn = Drawn::of(*decoration, site.glyph, color);
+                    drawn.filter(|_| site.is_in(range))
                 }));
         }
         decoration::draw(canvas, &stretches, offset, Pass::UnderGlyphs);

@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-10-31)
 - **Date:** 2026-10-31
+- **Superseded-by:** [ADR-0503](ADR-0503-a-text-that-does-not-fit-hides-a-range-of-its-line-and-an-ellipsis-stands-in-its-place.md)
+  for decision 5's clause on a stretch an ellipsis cuts
 - **Amended-by:** [ADR-0283](ADR-0283-overridden-spans-in-selectable-text-hold-their-own-runs.md) — §2 and
   §5: a selectable paragraph's overridden spans are regions too, a silenced one hidden.
 - **Amends:** [ADR-0214](ADR-0214-selection-area-text-runs.md) §2, whose runs are published as

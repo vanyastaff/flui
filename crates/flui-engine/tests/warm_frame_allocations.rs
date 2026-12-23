@@ -94,7 +94,9 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
                 line_height: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: flui_painting::typography::TextOverflow::Visible,
+                max_height: None,
             })
             .expect("valid text")
             .to_shaped(None),

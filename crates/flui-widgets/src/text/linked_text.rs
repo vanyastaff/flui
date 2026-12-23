@@ -8,8 +8,9 @@
 //! among every other control. The paragraph binds Enter and Select to
 //! [`ActivateLinkIntent`], which the focused link answers (ADR-0079,
 //! amendment for links); Space's release is [`ActivateIntent`], which a link
-//! declines, because a link is not a button. A link `max_lines` or an
-//! ellipsis cut takes no focus: the paragraph says after layout which links
+//! declines, because a link is not a button. A link with no glyph that is
+//! shown takes no focus, whether `max_lines`, an ellipsis or the edge of a
+//! clipped paragraph hides it: the paragraph says after layout which links
 //! it shows.
 //!
 //! A link is one link across rebuilds by what it links to and which
@@ -386,7 +387,7 @@ fn link_rect(
                 // a rounding error past it, which would put the link in one
                 // reading-order row with whatever touches the paragraph.
                 let bounds = paragraph
-                    .link_bounds(position.get())
+                    .link_bounds(position.get(), size)
                     .and_then(|glyphs| glyphs.intersect(&own))
                     .unwrap_or(own);
                 Some(
