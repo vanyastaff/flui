@@ -480,8 +480,8 @@ painted again. Three things keep the two equal:
 - Good, because a render object's author, a third party included, does nothing for it, and one whose drawing is
   costly to build may state a rect around it.
 - Good, because a page of 300 cards that opens with ten in view measures the rest without a decoration, a bar or
-  a paragraph drawn: the switch back to it takes 81.8M instructions where it took 88.2M, the switch there 54.5M
-  where it took 55.5M.
+  a paragraph drawn: the switch back to it takes 82.5M instructions where it took 88.5M, the switch there 54.8M
+  where it took 55.4M.
 - Good, because the boundaries out of the scene hold no retained layer: memory follows what is near
   the view, not what was once painted.
 - Good, because a child that is transparent (`skip_paint`) costs its row nothing: a row with an action
@@ -773,7 +773,7 @@ place of `paint`. Slint's items have such a method (`ItemVTable::bounding_rect`)
 item out by it, and nothing there compares it with what the item draws.
 
 - Good, because it is the cheapest: a node that states its ink is a virtual call. The switch back takes 77.7M
-  instructions and the switch there 53.4M, 4.1M and 1.1M under option 10's.
+  instructions and the switch there 53.4M, 4.1M and 1.1M under option 10's, a prototype of each.
 - Bad, because it states what `paint` does with everything else too: that the children are painted once each, in
   order, where layout put them, outside any scope, and that the anchor is not read. Each clause can be broken
   by a change of `paint` in the same file with nothing to tell.
