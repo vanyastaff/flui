@@ -169,7 +169,11 @@ the `testing` feature, and the one execution API an embedder reaches through `fl
 `wasm32` targets on node, and its `web_browser` target, which no discovery selects, is a row the
 same step names, run in headless Chrome through `wasm-bindgen-test-runner` with a ChromeDriver
 matching the installed Chrome. Locally:
-`CHROMEDRIVER=<path> cargo test -p flui-native --target wasm32-unknown-unknown --test web_browser --locked`.
+`CHROMEDRIVER=<path> cargo test -p flui-native --target wasm32-unknown-unknown --test web_browser --locked`,
+or `GECKODRIVER=<path>` for Firefox and `SAFARIDRIVER=/usr/bin/safaridriver` for Safari, after
+`sudo safaridriver --enable` (one variable at a time). Every night the suite runs in the three. A
+browser without `EditContext`, Firefox and Safari today, runs the text cases against the textarea
+the host falls back to.
 
 ## Quality Gates
 
@@ -274,12 +278,14 @@ run it by hand.
 ### Which compositor runs which Wayland case
 
 The native Wayland host's window cases (`wayland_window::`) run against the
-compositor `WAYLAND_DISPLAY` names. No one compositor runs them all:
+compositor `WAYLAND_DISPLAY` names. Every night `nightly-platforms.yml` runs them, and the
+counter scenario, on Weston, sway, Mutter and KWin, each headless; a pull request runs them
+on Weston, and the `optional` ones on sway. No one compositor runs them all:
 
 | Cases | In CI | Why there |
 |-------|-------|-----------|
-| `wayland_window::` outside `optional` | headless Weston 13, in the `test` job's Wayland step | The conformance kit and `a_window_maximized_before_fullscreen_returns_to_normal` maximize a window. Sway tiles and, at 1.9, offers `xdg_wm_base` 2 with no `wm_capabilities`, so it carries out no maximize and the window cannot know. |
-| `wayland_window::optional::` | headless Weston 13, where each says what it skipped, then a headless sway, in the `test` job's last flui-native step | Their subjects are what a compositor may not offer: `xdg-decoration`, `wp_fractional_scale_v1`, `xdg-foreign`, `xdg-activation`, `zwlr_foreign_toplevel_manager_v1` (a window's app id read back), a seat. Weston 13 lacks all six. |
+| `wayland_window::` outside `optional` | headless Weston, in the `test` job's Wayland step; nightly on the four, less `a_window_maximized_before_fullscreen_returns_to_normal` on sway | The case left out is about a maximized window, and sway tiles: it carries out no maximize, says so from 1.11 through `wm_capabilities`, and at 1.9, which offers `xdg_wm_base` 2 without them, fails the conformance kit's maximize as well. |
+| `wayland_window::optional::` | headless Weston, where each says what it skipped, then a headless sway, in the `test` job's last flui-native step; nightly on the four, each held to what it offers | Their subjects are what a compositor may not offer: `xdg-decoration`, `wp_fractional_scale_v1`, `xdg-foreign`, `xdg-activation`, `zwlr_foreign_toplevel_manager_v1` (a window's app id read back), a seat. Weston lacks all six, Mutter the first and the fifth, KWin the fifth. |
 | `a_window_moved_to_another_output_names_its_display` | none: a case of `optional`, it says under both runs that it skipped | It needs two outputs and a compositor that returns a window to the output it left: Weston on its X11 backend with `--output-count=2`. Sway leaves a window on the output it went fullscreen on. |
 | `wayland_scripted::` | the compositor of the case's own, in the `test` job's Xvfb suite | What no installed compositor does on demand: `configure_bounds`, a seat older than `repeat_info`, a scale change while the host runs, a strict buffer-scale rule on cursors, frame callbacks never answered, an output removed with no `leave`, a configure storm, a connection closed mid-request, a touchpad swipe and hold on a gestures global of a chosen version. |
 
@@ -302,7 +308,7 @@ the subjects the compositor must offer (`foreign-toplevel`, `fractional-scale`, 
 `two-outputs`, `xdg-activation`, `xdg-decoration`, `xdg-foreign`, the names
 `Optional::ALL` in `tests/wayland_window.rs` holds): a case that finds a
 listed one missing fails, and a name of no subject fails every case of the
-module. The `test` job's sway step lists the six a sway offers, and a
+module. The `test` job's sway step lists the six a sway offers, the nightly jobs what each of theirs does, and a
 Weston run with two outputs lists `two-outputs`. What no CI compositor runs
 is in [gaps](gaps.md#native-linux-host-wayland-and-x11).
 
@@ -1866,13 +1872,19 @@ the reader of an image's code ranges
 own the GPU readbacks on Metal and on Direct3D 12. A hosted Windows runner has no GPU, so WARP
 draws the latter under nextest's `warp` profile, which runs them beside each other and gives each
 its time; a Windows machine without a GPU does the same by hand
-(`cargo nextest run --profile warp`). On those two systems, on a
+(`cargo nextest run --profile warp`). The native Wayland host's
+window cases run there on four compositors
+([Which compositor runs which Wayland case](#which-compositor-runs-which-wayland-case)) and
+`flui-native`'s `web_browser` suite in Chrome, Firefox and Safari. On the two desktop systems, on
+X11 under Xvfb, on each of the compositors, in Chrome and Firefox, on a
 booted iOS Simulator and on an x86_64 Android emulator under KVM, the counter
 scenario `an_agent_presses_the_counter_on_a_live_device` (`flui-cli`'s
 `tests/cli_live_agent.rs`), which `FLUI_CLI_LIVE_DEVICE` points at a device
 and which fails as the device's `docs/gaps.md` entry where FLUI cannot drive
-it yet. A pull request runs it only when it edits the workflow, the
-scenario, the files of the image session `flui run` drives it with or the reader of code ranges, which the workflow's `pull_request.paths` list. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
+it yet. No pull request starts the workflow: its hosted Macs and Windows machines are few, and
+every open pull request waits for the same ones. The owner starts a lane on a branch where a
+change needs it before the merge: Actions, "Nightly platforms", "Run workflow", with `lane` a job
+of the workflow or `all`. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
 and a red run on main keeps the "Nightly platforms are red on main" issue
 open. A parity row these runs pass names its run in its `nightly` table
 (`crates/flui-native/platform-parity.toml`), rendered as ✅ᴺ.
