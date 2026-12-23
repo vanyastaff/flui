@@ -568,6 +568,8 @@ Failure paths:
   warmed, and unwarmed report exactly the list's pipelines and the program's),
   `a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for` (the same on a device
   without the second blend source),
+  `the_adapter_draws_through_every_cache_with_what_the_worker_built` (the warmed frames on the
+  driver of the machine's adapter; the counting tests around it run on wgpu's no-op backend),
   `a_format_a_frame_drew_in_is_warmed_from_the_set_the_context_holds`,
   `a_frame_reports_the_clip_mask_and_3d_pipelines_it_builds`,
   `a_second_formats_set_is_built_ahead_of_its_first_frame`,

@@ -538,25 +538,11 @@ mod tests {
     /// for every mode and the two-source device builds fourteen as well.
     #[test]
     fn a_two_source_device_draws_fourteen_modes_with_eight_pipelines() {
-        let devices = [
-            (
-                crate::tests::support::try_device_with_features(
-                    "two blend sources",
-                    wgpu::Features::DUAL_SOURCE_BLENDING,
-                ),
-                8,
-            ),
-            (
-                crate::tests::support::try_test_device_and_queue("one blend source"),
-                14,
-            ),
-        ];
-        let mut read = 0;
-        for (device, per_family) in devices {
-            let Some((device, _queue)) = device else {
-                continue;
-            };
-            read += 1;
+        for (features, per_family) in [
+            (wgpu::Features::DUAL_SOURCE_BLENDING, 8),
+            (wgpu::Features::empty(), 14),
+        ] {
+            let (device, _queue) = crate::tests::support::noop_device_and_queue_with(features);
             let mut set = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
             let _ = set.resident_shape_pipeline(
                 &device,
@@ -601,10 +587,6 @@ mod tests {
                 assert_eq!(set.gradients.built(kind), per_family, "{kind:?}");
             }
         }
-        assert!(
-            read > 0 || !crate::tests::support::is_gpu_required(),
-            "a run that requires a GPU reads at least one device"
-        );
     }
 
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -633,11 +615,7 @@ mod tests {
 
     #[test]
     fn building_every_deferred_pipeline_leaves_none_to_build() {
-        let Some((device, _queue)) =
-            crate::tests::support::try_test_device_and_queue("deferred pipelines")
-        else {
-            return;
-        };
+        let device = crate::tests::support::noop_device();
         let counted = std::cell::Cell::new(0);
         let mut set = PipelineSet::new(
             PipelineSource::default().on_frame(&device, &counted),
@@ -706,6 +684,22 @@ mod tests {
         assert_eq!(build_every_deferred(&mut set, &device), 0);
     }
 
+    /// Every pipeline of a format on the adapter the tests run on, whose driver compiles each:
+    /// the other tests of the list count builds on wgpu's no-op backend, which compiles none.
+    /// A pipeline the driver refuses is an uncaptured error, which panics. A device with two
+    /// blend sources has its list built by the worker in `gpu_context::warm_up_tests`'s
+    /// `the_adapter_draws_through_every_cache_with_what_the_worker_built`.
+    #[test]
+    fn the_adapter_builds_every_pipeline_of_a_one_source_device() {
+        let Some((device, _queue)) =
+            crate::tests::support::try_test_device_and_queue("one blend source")
+        else {
+            return;
+        };
+        let mut set = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
+        assert!(build_every_deferred(&mut set, &device) > 0);
+    }
+
     /// The first set's 24 pipelines are drawn with 21 shaders: the shadow's
     /// serves its early-Z twin and the ordered one, the instanced image's
     /// both alphas and the shape's both of its blends. A context waits for
@@ -768,11 +762,7 @@ mod tests {
 
     #[test]
     fn a_set_absorbs_what_a_copy_of_it_built() {
-        let Some((device, _queue)) =
-            crate::tests::support::try_test_device_and_queue("absorbed pipelines")
-        else {
-            return;
-        };
+        let device = crate::tests::support::noop_device();
         let mut set = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
         let mut grown = set.to_grow();
         assert_eq!(
@@ -786,11 +776,7 @@ mod tests {
     #[test]
     fn a_library_adopts_a_grown_set_of_a_new_format_with_no_build_counted() {
         const SECOND: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
-        let Some((device, _queue)) =
-            crate::tests::support::try_test_device_and_queue("adopted pipelines")
-        else {
-            return;
-        };
+        let device = crate::tests::support::noop_device();
         let source = PipelineSource::default();
         let gpu = source.ahead(&device);
         let mut library = PipelineLibrary::new(gpu, FORMAT);
@@ -803,11 +789,7 @@ mod tests {
 
     #[test]
     fn a_library_a_frame_builds_reports_its_set_and_its_downsampler() {
-        let Some((device, _queue)) =
-            crate::tests::support::try_test_device_and_queue("library built on a frame")
-        else {
-            return;
-        };
+        let device = crate::tests::support::noop_device();
         let built = PipelineLibrary::on_frame(&device, &PipelineSource::default(), FORMAT);
         assert_eq!(
             built.take_pipeline_builds(),
@@ -821,11 +803,7 @@ mod tests {
 
     #[test]
     fn the_copy_a_warm_up_grows_carries_no_program_and_no_count() {
-        let Some((device, _queue)) =
-            crate::tests::support::try_test_device_and_queue("copy for a warm-up")
-        else {
-            return;
-        };
+        let device = crate::tests::support::noop_device();
         let mut set = PipelineSet::on_frame(&device, &PipelineSource::default(), FORMAT);
         let program = flui_painting::paint::FragmentProgram::try_new(
             "kept_by_the_frame",
@@ -900,11 +878,7 @@ mod tests {
     /// is empty keeps it.
     #[test]
     fn absorbing_a_copy_takes_the_registered_pipelines_its_own_list_asks_for() {
-        let Some((device, _queue)) =
-            crate::tests::support::try_test_device_and_queue("absorbed programs")
-        else {
-            return;
-        };
+        let device = crate::tests::support::noop_device();
         let program = constant_program("absorbed");
         let listed = crate::pipelines::registered::Programs::default()
             .with(crate::ProgramDraws::new(program.clone()))
@@ -958,11 +932,7 @@ mod tests {
     /// differs.
     #[test]
     fn registered_programs_head_the_list_and_are_handed_over_at_once() {
-        let Some((device, _queue)) =
-            crate::tests::support::try_test_device_and_queue("programs first")
-        else {
-            return;
-        };
+        let device = crate::tests::support::noop_device();
         let mut set = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
         assert!(
             !set.deferred(&device).contains(&DeferredPipeline::Programs),

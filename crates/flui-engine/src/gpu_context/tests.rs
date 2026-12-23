@@ -1558,6 +1558,12 @@ fn a_window_its_adapter_cannot_present_to_is_refused_at_attach() {
 /// surfaces for any window, which no adapter presents to.
 #[cfg(feature = "testing")]
 pub(super) fn noop_context() -> (GpuContext, crate::SurfaceFactory) {
+    noop_context_with(wgpu::Features::empty())
+}
+
+/// [`noop_context`] whose device has `features`, which the no-op adapter offers all of.
+#[cfg(feature = "testing")]
+pub(super) fn noop_context_with(features: wgpu::Features) -> (GpuContext, crate::SurfaceFactory) {
     use std::sync::Arc;
 
     let display: Arc<dyn flui_platform::DisplayConnection> = Arc::new(crate::testing::FakeDisplay);
@@ -1565,12 +1571,8 @@ pub(super) fn noop_context() -> (GpuContext, crate::SurfaceFactory) {
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .expect("the no-op backend has an adapter");
-    let context = pollster::block_on(GpuContext::on_adapter(
-        instance.clone(),
-        adapter,
-        wgpu::Features::empty(),
-    ))
-    .expect("the no-op adapter gives a device");
+    let context = pollster::block_on(GpuContext::on_adapter(instance.clone(), adapter, features))
+        .expect("the no-op adapter gives a device");
     (context, crate::SurfaceFactory::new(instance, display))
 }
 

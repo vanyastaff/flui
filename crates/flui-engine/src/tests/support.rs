@@ -134,6 +134,35 @@ pub(crate) fn noop_device() -> Arc<wgpu::Device> {
     noop_device_and_queue().0
 }
 
+/// The pipelines a painter of a test starts with: the set a first frame draws with, built once
+/// for each device and target format of the process and copied after that.
+///
+/// A software rasterizer compiles a pipeline in 15 ms and more, and a table of cases makes a
+/// painter for each of its rows on one device: with the set of 25 built anew each time, one table
+/// built 763. A copy names the same pipelines, and what a painter builds later stays its
+/// own. The devices live until the process ends, as a test's one device does.
+pub(crate) fn first_library(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    build: impl FnOnce() -> crate::replay::pipeline_library::PipelineLibrary,
+) -> crate::replay::pipeline_library::PipelineLibrary {
+    use crate::replay::pipeline_library::PipelineLibrary;
+
+    static BUILT: flui_foundation::sync::CrossThreadMutex<
+        Vec<(wgpu::Device, wgpu::TextureFormat, PipelineLibrary)>,
+    > = flui_foundation::sync::CrossThreadMutex::new(Vec::new());
+
+    let held = BUILT
+        .lock()
+        .iter()
+        .find_map(|(on, of, library)| (on == device && *of == format).then(|| library.clone()));
+    held.unwrap_or_else(|| {
+        let library = build();
+        BUILT.lock().push((device.clone(), format, library.clone()));
+        library
+    })
+}
+
 /// Acquires the shared test device + queue, panicking when no adapter exists.
 ///
 /// `label` names the device in wgpu validation errors — pass the suite name.
