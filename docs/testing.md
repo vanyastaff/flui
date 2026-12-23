@@ -1455,10 +1455,16 @@ choose, since both offer 你好 first. The cases need `ibus` with `ibus-libpinyi
 `test` job runs them. The stand-in IBus of `text::linux::x11::bus_tests` holds the rest: what a
 daemon does late, twice, too much of or not at all.
 
+On Windows, `microsoft_ime::japanese_is_written_through_microsoft_ime` does the same through
+Microsoft IME, with 東京 as the word whose first candidate is known. It runs on the desktop that
+takes the user's input (`FLUI_TEST_VISIBLE_DESKTOP=1`), and only where `FLUI_MICROSOFT_IME` says
+that Japanese is the user's first language, since it changes no setting of the person's; the
+nightly `nvda` job makes it so on its runner.
+
 What each input method did to the fields comes back in the run's trace, as the app's native
 journal, and is replayed at the end of the case (`input_method_recording`): every lock of every
 field's store answers as it did in the app. `FLUI_NATIVE_RECORDING_BLESS` writes that journal to
-`x11_ibus_pinyin.jsonl` and `x11_fcitx5_pinyin.jsonl` of
+`x11_ibus_pinyin.jsonl`, `x11_fcitx5_pinyin.jsonl` and `win32_microsoft_ime_japanese.jsonl` of
 [the native recordings](#native-recording-goldens), which `flui-native`'s suite replays on the
 headless host of any system.
 
