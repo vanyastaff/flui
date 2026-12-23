@@ -123,7 +123,7 @@ An older reader still reads every new code as `platform` (ADR-0095 versioning ru
 
 ### The method table
 
-The names, groups and tiers below are ADR-0403's, built in protocol 0.43, and since 0.54 the tools of
+The names, groups and tiers below are ADR-0403's, built in protocol 0.43, and since 0.55 the tools of
 `flui mcp` are read from the table too. The reads of ADR-0403 §6 are not built (`docs/gaps.md`); a type
 or a test this spec cites as evidence is spelled as the code spells it.
 

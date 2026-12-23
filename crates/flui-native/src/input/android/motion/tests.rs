@@ -304,6 +304,23 @@ fn a_touchpad_scroll_is_phased_from_its_cursor() {
     );
 }
 
+/// An amount that is not finite moves nothing, and the step keeps its phase:
+/// the gesture it is of still goes on.
+fn a_touchpad_scroll_that_is_not_finite_keeps_its_phase() {
+    for (x, y) in [(f32::NAN, 0.0), (0.0, f32::INFINITY)] {
+        let mut feed = Feed::new();
+        feed.touchpad(MotionAction::HoverMove, 1, &[at(200.0, 100.0)]);
+        feed.touchpad(MotionAction::Down, 2, &[at(200.0, 100.0)]);
+        let moved = Axes {
+            gesture_scroll_x: x,
+            gesture_scroll_y: y,
+            ..at(200.0, 116.0)
+        };
+        let events = feed.touchpad(MotionAction::Move, 3, &[moved]);
+        assert_eq!(verbs(&events), ["scroll 1 Some(Changed) 0 0"], "({x}, {y})");
+    }
+}
+
 /// A touchpad click presses the cursor's button; a three-finger swipe,
 /// which the system navigates with, delivers nothing; a touchscreen finger
 /// with a pinch axis is still a touch.
@@ -893,6 +910,10 @@ fn android_motion_translation() {
             (
                 "a_touchpad_scroll_is_phased_from_its_cursor",
                 a_touchpad_scroll_is_phased_from_its_cursor,
+            ),
+            (
+                "a_touchpad_scroll_that_is_not_finite_keeps_its_phase",
+                a_touchpad_scroll_that_is_not_finite_keeps_its_phase,
             ),
             (
                 "touchpad_clicks_swipes_and_touches_stay_what_they_are",

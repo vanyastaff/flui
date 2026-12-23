@@ -1845,9 +1845,13 @@ Pull-request CI validates at run time on Linux only, and
 plan does not read PR labels. The other
 environments run every night on main, on GitHub's hosted runners, in
 `nightly-platforms.yml`: on `windows-latest` and `macos-latest`,
-`cargo nextest run -p flui-native` (Win32, AppKit; default features, then all) and the GPU readbacks on
-Direct3D 12 (WARP, the runner has no GPU) and on Metal, and the test of the reader of an
-image's code ranges (`cargo nextest run -p flui-hot-reload --lib -E 'test(/code_range/)'`); on those two, on a
+`cargo nextest run -p flui-native` (Win32, AppKit; default features, then all) and the test of
+the reader of an image's code ranges
+(`cargo nextest run -p flui-hot-reload --lib -E 'test(/code_range/)'`), and in jobs of their
+own the GPU readbacks on Metal and on Direct3D 12. A hosted Windows runner has no GPU, so WARP
+draws the latter under nextest's `warp` profile, which runs them beside each other and gives each
+its time; a Windows machine without a GPU does the same by hand
+(`cargo nextest run --profile warp`). On those two systems, on a
 booted iOS Simulator and on an x86_64 Android emulator under KVM, the counter
 scenario `an_agent_presses_the_counter_on_a_live_device` (`flui-cli`'s
 `tests/cli_live_agent.rs`), which `FLUI_CLI_LIVE_DEVICE` points at a device

@@ -7029,6 +7029,18 @@
             }
           ]
         },
+        "position": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "precise": {
           "type": "boolean"
         },
@@ -14648,7 +14660,7 @@
         "$ref": "#/$defs/LaunchParams"
       },
       "served_by": "driver",
-      "tier": "control"
+      "tier": "core"
     },
     "app.process": {
       "effect": "read_only",
@@ -15231,7 +15243,7 @@
         "$ref": "#/$defs/LogParams"
       },
       "served_by": "agent",
-      "tier": "core"
+      "tier": "record"
     },
     "window.placement": {
       "effect": "read_only",
