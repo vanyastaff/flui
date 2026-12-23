@@ -6,7 +6,7 @@
 //! the surface offers it, else the next of its row, down to `Fifo`, which
 //! every surface offers. Under `Fifo` and `FifoRelaxed` a swap chain gives room
 //! for a present as the display takes one, which paces production: the X11 and
-//! Win32 hosts start a frame once there is room (ADR-0489), and a host that is
+//! Win32 hosts start a frame once there is room (ADR-0495), and a host that is
 //! not told of it leaves the wait to `get_current_texture()`. That is a
 //! per-backend fact, not a property of `Fifo`: on the native AppKit host
 //! `queue.present()` returns in ~42 µs and AppKit's display pass sets the

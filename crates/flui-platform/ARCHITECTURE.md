@@ -345,7 +345,7 @@ this one path (ADR-0151 §9).
   calls before each present. `swap_chain_notify`, which most hosts ignore, tells it
   of each swap chain before the chain's first present, and of a surface left with
   none, so an X11 or Win32 host
-  counts the chain's room and starts a frame once there is some (ADR-0489).
+  counts the chain's room and starts a frame once there is some (ADR-0495).
   The Apple targets hand out their view on the
   main thread only, where AppKit and UIKit make a surface, and Android's on
   its looper thread. A thread that wants a frame asks
@@ -364,7 +364,7 @@ this one path (ADR-0151 §9).
   target answers `Unavailable` once its window is gone. It says too whether its
   host waits for the room of a swap chain by the chain's own signal
   (`waits_for_room`, Win32 alone), since the instance made on it then waits for
-  none itself (ADR-0489).
+  none itself (ADR-0495).
 - **A frame request carries when earlier frames reached the screen, on the
   event timeline, each report naming its frame (ADR-0347).**
   `FrameRequest::presented` is a `FramePresented { frame, at, refresh }`: the

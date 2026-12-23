@@ -4,7 +4,7 @@
 //! system tells it to paint. Its frame starts once the renderer's swap chain has
 //! room for the present it ends with: the main loop holds the paint back until
 //! then (`owner::windows::room`), and a paint another loop dispatches waits in
-//! the window's procedure (ADR-0489). The frame then reads the input that
+//! the window's procedure (ADR-0495). The frame then reads the input that
 //! arrived in the meantime, and nothing in it waits for the display.
 
 use std::cell::RefCell;

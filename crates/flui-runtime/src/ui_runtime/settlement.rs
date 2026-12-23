@@ -462,7 +462,7 @@ impl UiRuntime {
             // `output.present()`, and whatever pacing block that call carries
             // happens inside it rather than after it (a `Fifo` present waits for
             // the next vsync while its swap chain is full, which a host that
-            // waits for room before the frame spares it, ADR-0489; the native
+            // waits for room before the frame spares it, ADR-0495; the native
             // AppKit backend returns from the present in ~42 µs, ADR-0353. On the inline
             // executor its turn runs synchronously inside `submit`, so the
             // call's own duration lands here either way). Sampling before the

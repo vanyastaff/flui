@@ -3,7 +3,7 @@
 //! (`presented::PresentsInFlight::has_room`), and each one wakes the loop. A
 //! frame started without room would end in the driver's wait for a free image,
 //! up to a second for a window the server does not draw, with the input of
-//! every window behind it (ADR-0489).
+//! every window behind it (ADR-0495).
 
 use std::sync::atomic::Ordering;
 use std::time::Instant;

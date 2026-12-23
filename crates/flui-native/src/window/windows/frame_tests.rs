@@ -1,4 +1,4 @@
-//! When a Win32 window's frame starts while its swap chain is full (ADR-0489),
+//! When a Win32 window's frame starts while its swap chain is full (ADR-0495),
 //! on real windows with a semaphore in place of the chain's signal: held back
 //! by the main loop, which serves the other windows meanwhile, and waited for
 //! in the window's procedure where another loop dispatches the paint.

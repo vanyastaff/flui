@@ -1,5 +1,5 @@
 //! The room in the swap chains of the owner's windows, and the paints the loop
-//! holds back until a chain has some (ADR-0489).
+//! holds back until a chain has some (ADR-0495).
 //!
 //! A DXGI swap chain says with its frame-latency waitable object that it takes
 //! another present. [`SwapChainRoom`] counts what was taken of it against the

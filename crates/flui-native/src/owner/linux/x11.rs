@@ -31,7 +31,7 @@
 //!    ([`LoopWindows::read_stale`]), and drives the turn (the application's
 //!    wake callback, a window's work raised on another thread);
 //! 5. delivers the frames the windows asked for whose swap chain has room for
-//!    their present (ADR-0489), then asks the exit policy if a
+//!    their present (ADR-0495), then asks the exit policy if a
 //!    window closed or the application asked again;
 //! 6. looks for an event already read, and waits only when none is and no
 //!    window's frame can start.

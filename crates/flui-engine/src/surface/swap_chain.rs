@@ -1,6 +1,6 @@
 //! What the swap chain behind a window's surface tells its presenter, for the
 //! window's host: the statistics of the presents it made, and its signal that
-//! it takes another (ADR-0347, ADR-0489).
+//! it takes another (ADR-0347, ADR-0495).
 
 /// `DXGI_ERROR_FRAME_STATISTICS_DISJOINT`: the statistics broke off (a mode
 /// change, a move to another output), so what came before does not compare.

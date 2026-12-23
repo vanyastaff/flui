@@ -65,7 +65,7 @@ How does a surface present so that no present waits on a compositor that does no
   enters.
 - On Wayland that pacer exists: the host withholds the next frame until the callback the present
   carried is answered, so one frame per compositor refresh is the most a window draws.
-- On X11 and Win32 no callback paces a frame: there the swap chain's own room does (ADR-0489).
+- On X11 and Win32 no callback paces a frame: there the swap chain's own room does (ADR-0495).
 
 ## Considered options
 

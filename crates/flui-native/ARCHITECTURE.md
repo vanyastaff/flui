@@ -3834,7 +3834,7 @@ drift apart.
 ### A frame starts once its window's swap chain has room for it
 
 **Rule:** a desktop host whose swap chain would make a frame wait asks for no frame until the chain
-takes its present (ADR-0489), so the owner thread sleeps in its loop, where input, a wake and the
+takes its present (ADR-0495), so the owner thread sleeps in its loop, where input, a wake and the
 other windows end the sleep, and a frame shows the input read right before it. The rule and its times
 are one module, `owner::frame_hold`: `RoomWait` holds a frame back and lets it go ahead after a grace,
 `CountedRoom` counts a signal that takes room as it is waited for, and `deadline_wake` keeps a wake

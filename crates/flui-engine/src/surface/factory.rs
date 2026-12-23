@@ -303,7 +303,7 @@ mod tests {
 
     /// One party waits for a chain's room: where the display's host does, its
     /// instance makes chains that do not, and every surface made for it asks for
-    /// the chain's signal to hand over (ADR-0489); elsewhere the chain waits as a
+    /// the chain's signal to hand over (ADR-0495); elsewhere the chain waits as a
     /// frame takes its texture.
     ///
     /// Red-check: make the instance wait whatever the host says, and each present

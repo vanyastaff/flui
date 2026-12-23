@@ -81,7 +81,7 @@ in every snapshot, and option 3 is the tracker read above.
    `FAILURE_RETRY_CAP`, with ADR-0258 §6's ten doublings, armed through `next_wake`; a present
    ends it, and ADR-0335's budget keeps the first withheld attempts at the display rate. The
    Wayland host's wait on an unanswered frame callback, and the X11 and Win32 hosts' on a swap
-   chain that gives no room (ADR-0489), use it from `HOLD_GRACE` (1 s) to `MAX_HOLD_GRACE` (8 s), as
+   chain that gives no room (ADR-0495), use it from `HOLD_GRACE` (1 s) to `MAX_HOLD_GRACE` (8 s), as
    the loop's wait deadline; the system's next answer ends it. The other hosts pace frames by a
    signal that always comes (AppKit's display pass, a display link, the choreographer, the browser's
    animation frame) and wait on nothing a surface can withhold.

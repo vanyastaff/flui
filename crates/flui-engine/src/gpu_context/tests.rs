@@ -2678,7 +2678,7 @@ fn each_swap_chain_counts_its_presents_from_none() {
 /// those a resize and a change of the frame latency make. It hears of each change
 /// of the latency as it is made too, whether or not a present follows, and that it
 /// has no chain once the surface is released. A host counts its room from there
-/// (ADR-0489).
+/// (ADR-0495).
 ///
 /// Red-check: tell it at every present and three chains become five; tell it
 /// after `pre_present_notify` and each chain is counted one present late; tell it

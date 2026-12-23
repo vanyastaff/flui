@@ -950,7 +950,7 @@ impl UiRuntime {
     ///
     /// Returns whether the frame reached `present()`, which the runner's
     /// no-present fallback throttle needs: the display paces a presented frame,
-    /// whose successor waits for room in the swap chain, in the host (ADR-0489)
+    /// whose successor waits for room in the swap chain, in the host (ADR-0495)
     /// or in the present, but a frame that never presents (nothing dirty, no
     /// damage, occluded surface, surface lost) carries no such pacing signal.
     ///

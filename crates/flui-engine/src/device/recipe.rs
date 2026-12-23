@@ -182,7 +182,7 @@ pub(crate) fn instance_descriptor(
 /// and an `IDCompositionVisual` wgpu makes) instead of the redirection bitmap
 /// of `CreateSwapChainForHwnd`, unless opted out with `FLUI_DX12_NO_DCOMP=1`.
 /// With `host_waits` the host waits for each swap chain's room before it starts
-/// a frame, so wgpu makes the waitable object and never waits on it (ADR-0489).
+/// a frame, so wgpu makes the waitable object and never waits on it (ADR-0495).
 pub(crate) fn dx12_options(host_waits: bool) -> wgpu::Dx12BackendOptions {
     let latency_waitable_object = if host_waits {
         wgpu::Dx12UseFrameLatencyWaitableObject::DontWait

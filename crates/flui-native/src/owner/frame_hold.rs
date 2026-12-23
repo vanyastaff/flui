@@ -4,7 +4,7 @@
 //! the present, or inside the swap chain's next image, on the thread that takes
 //! input: every other window waits with it, and what the frame shows was read a
 //! refresh before it is seen. So a desktop host holds the frame back instead,
-//! until the system says it takes another (ADR-0489):
+//! until the system says it takes another (ADR-0495):
 //!
 //! - Wayland: the frame callback the last present carried is answered;
 //! - X11: the server completed enough of the window's presents;

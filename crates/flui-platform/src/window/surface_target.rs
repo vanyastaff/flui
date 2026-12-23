@@ -92,7 +92,7 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
     /// the chain before is waited for any more.
     ///
     /// A host that starts a window's frame once its swap chain has room for it
-    /// counts the chain's presents from here (ADR-0489): X11 against the
+    /// counts the chain's presents from here (ADR-0495): X11 against the
     /// presents the server completes, Win32 against the signal the chain itself
     /// gives. A host that waits for something else (Wayland's frame callback, a
     /// display link, the browser's animation frame) ignores it, the default. A
@@ -154,7 +154,7 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
 #[non_exhaustive]
 pub enum FramePacing {
     /// The display: the swap chain gives room for a present as the display takes
-    /// one, and a host that hears of it starts no frame before (ADR-0489).
+    /// one, and a host that hears of it starts no frame before (ADR-0495).
     #[default]
     Display,
     /// The compositor: the host withholds the next frame until the frame
@@ -186,7 +186,7 @@ pub enum FramePacing {
 pub trait DisplayConnection: HasDisplayHandle + Send + Sync + 'static {
     /// Whether the host starts a window's frame only once the window's swap
     /// chain has room for its present, by the signal the chain gives
-    /// ([`NewSwapChain::room`], ADR-0489).
+    /// ([`NewSwapChain::room`], ADR-0495).
     ///
     /// The presenter then never waits for that signal itself, which takes room
     /// each time it is waited for, and hands it to the host. With `false`, the

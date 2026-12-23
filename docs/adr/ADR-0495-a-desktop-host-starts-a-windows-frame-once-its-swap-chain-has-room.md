@@ -1,4 +1,4 @@
-# ADR-0489: A desktop host starts a window's frame once its swap chain has room for it
+# ADR-0495: A desktop host starts a window's frame once its swap chain has room for it
 
 - **Status:** Accepted (2026-12-23)
 - **Date:** 2026-12-23

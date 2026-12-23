@@ -219,7 +219,7 @@ worker records 3D scenes (ADR-0432).
   torn or foreign value never reaches wgpu (`GpuContext::load_pipeline_cache` passes the contract
   on as an `unsafe fn`); `surface::swap_chain::dxgi_frame_statistics` (Windows) reads DXGI
   statistics through `Surface::as_hal`, and `surface::swap_chain::dxgi_room` duplicates the swap
-  chain's waitable object there for the host (ADR-0489); neither destroys anything;
+  chain's waitable object there for the host (ADR-0495); neither destroys anything;
   `resources::external_textures::import`
   imports a producer's memory through wgpu's hal (ADR-0444). There is no manual `Send` or `Sync`
   impl. `deny`, not `forbid`, because `wgsl_bindgen`'s wrappers declare an unused

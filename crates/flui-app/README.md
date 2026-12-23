@@ -51,7 +51,7 @@ AppRuntime (loop-scoped composition root)
 - **Frame loop** — on-demand rendering: a frame runs only when the tree is
   dirty or the scheduler has pending work; physical pacing between frames
   comes from the platform's pacing signal: the room in the window's swap chain on
-  X11 and Win32 (ADR-0489), the compositor's frame callback on Wayland (ADR-0356), the
+  X11 and Win32 (ADR-0495), the compositor's frame callback on Wayland (ADR-0356), the
   display-pass cadence on native AppKit (ADR-0353), and not
   from the scheduler itself: `UpdateScheduler` makes no refresh-rate
   assumption of its own.

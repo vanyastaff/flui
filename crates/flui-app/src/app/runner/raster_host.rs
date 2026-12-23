@@ -681,7 +681,7 @@ fn damage_mode() -> DamageMode {
 /// pacing budget, and inline on every other host until a run on it does.
 /// X11 and Win32 wait for a run on a display that refreshes, which neither Xvfb
 /// nor Wine has: their hosts start a frame once its swap chain has room
-/// (ADR-0489), so what a thread takes off the owner there is the encoding and the
+/// (ADR-0495), so what a thread takes off the owner there is the encoding and the
 /// submission alone. The headless host stays inline, as ADR-0305 §10 places it.
 #[cfg_attr(
     all(
