@@ -244,7 +244,19 @@ fn leader_geometry(
     let size = version.leader_size(link)?;
     let scale = device_pixel_ratio.get();
     let logical = |value: f64| value / scale;
-    let placed = version.leader_placement(link).and_then(|placement| {
+    let placement = version.leader_placement(link);
+    // Every watch is read each frame that paints, so the chain is walked once:
+    // the origin is where the placement's map puts the leader's corner. A clip
+    // with no rect on the surface refuses the placement and not the origin,
+    // which is then read over the chain on its own.
+    let origin = match &placement {
+        Some(placement) => placement
+            .transform
+            .project_plane_point(0.0, 0.0)
+            .map(|(x, y)| Point::new(x, y)),
+        None => version.leader_origin(link),
+    };
+    let placed = placement.and_then(|placement| {
         let mut transform = placement.transform;
         for row in [0, 1] {
             for column in 0..4 {
@@ -270,8 +282,7 @@ fn leader_geometry(
     });
     Some(LeaderGeometry {
         size,
-        origin: version
-            .leader_origin(link)
+        origin: origin
             .map(|origin| Point::new(logical(origin.x), logical(origin.y)))
             .filter(|origin| origin.x.is_finite() && origin.y.is_finite()),
         transform: placed.map(|(transform, _)| transform),
