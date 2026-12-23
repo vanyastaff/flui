@@ -683,7 +683,7 @@ The purpose of a rectangle decides how a device float becomes a whole pixel:
 
 A path made as one shape is routed before this table is read ([Shapes and paths](#shapes-and-paths)):
 its plain fill and its clip take the row of the shape they become, and a shape whose draw fits
-nothing (an oval, a rounded rectangle whose radii exceed its sides) stands as recorded in both.
+nothing (an oval) stands as recorded in both.
 
 A recording keys a chunk by the grid's variant and, under `Direct`, the rest frame's scale and
 fraction (`RasterKey::from_ctm`), so a carried translation replays through the whole-pixel
@@ -708,8 +708,8 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
 - **A clip to a path made as one shape is the clip of that shape** (`PathShape`, under
   [Shapes and paths](#shapes-and-paths)), whichever widget or command brought the path. A
   rectangle, and a rounded rectangle or superellipse the direct fill draws, leave what the clip
-  of that shape leaves, bounds fitted to the grid. An oval and a rounded rectangle whose radii
-  exceed its sides leave a rounded link at their bounds as recorded, where their fill
+  of that shape leaves, bounds fitted to the grid. An oval leaves a rounded link at its bounds
+  as recorded, where its fill
   stands. Such a mask tests a sample against the shape's curve, not against every edge of a
   contour; a box on the axes answers the pixels clear of its corners from two host-made boxes, which
   an oval has none of; and a draw carries the clip in its slot where the slot is the shape. The
@@ -918,21 +918,23 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   (`record/path_shape.rs`) answers the shape a path was constructed as and still is, from the
   path's hint, and its two readers are `FramePainter::draw_path`, for an antialiased `SrcOver`
   fill without a shader, and `FramePainter::clip_path_operation`. A rectangle becomes the
-  rectangle's draw, an oval the oval's, a rounded rectangle whose radii fit its box
-  (`BoxCorners::of_unbuilt`) the direct circular or elliptical SDF instance, and a rounded
-  superellipse with circular corners no wider than half its shorter side the direct superellipse
-  SDF instance: one draw in the frame's single-sample content pass, without tessellation. A
-  `Material` fills its surface and clips its child by the path of its shape, so a screen of them
-  is one single-sample pass without a mask
+  rectangle's draw, an oval the oval's, a rounded rectangle the direct circular or elliptical SDF
+  instance, and a rounded superellipse with circular corners no wider than half its shorter side
+  the direct superellipse SDF instance: one draw in the frame's single-sample content pass,
+  without tessellation. A `Material` fills its surface and clips its child by the path of its
+  shape, so a screen of them is one single-sample pass without a mask
   (`a_plain_fill_of_a_path_made_as_one_shape_is_the_draw_of_its_shape`,
   `a_screen_of_material_cards_reads_no_clip_mask`,
-  `a_screen_of_rectangular_materials_is_one_pass`). One answer serves both readers, so the fill
-  and the clip of a path end at one edge: on the grid for the three shapes whose draw fits it,
-  as recorded for an oval and for a rounded rectangle whose radii exceed its sides, whose fill
-  is tessellated into a four-sample pass (`a_path_made_as_one_shape_is_clipped_where_its_fill_ends`,
-  `a_material_clips_where_its_fill_ends_off_the_grid`). A rounded superellipse with an elliptical
-  or wider corner is no shape to either reader. Any other paint of such a path (a stroke, an
-  aliased fill, another blend, a shader) reads its curves
+  `a_screen_of_rectangular_materials_is_one_pass`, `a_screen_of_pill_materials_is_one_pass`).
+  The path fits the radii it is made with to its sides, and again where a move rounds a side
+  below them (`flui_painting`'s `ShapeHint`), so the engine asks nothing of them and a pill given
+  as a radius of 9999 is a direct instance. One answer serves both readers, so the fill and the
+  clip of a path end at one edge: on the grid for the three shapes whose draw fits it, as
+  recorded for an oval
+  (`a_path_made_as_one_shape_is_clipped_where_its_fill_ends`,
+  `a_material_clips_where_its_fill_ends_off_the_grid`, `a_moved_pill_clips_where_its_fill_ends`).
+  A rounded superellipse with an elliptical or wider corner is no shape to either reader. Any
+  other paint of such a path (a stroke, an aliased fill, another blend, a shader) reads its curves
   (`any_other_paint_of_a_path_made_as_one_shape_reads_its_curves`).
 - **The direct SDF route** draws rounded rectangles and superellipse path fills under
   antialiased `SrcOver` without a shader. A rounded rectangle's corners, fitted by
@@ -940,18 +942,16 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   are circular and at most half the shorter side, and `EllipticalRectInstance` otherwise, whose
   four corners are ellipse quarters under any affine
   (`elliptical_corners_are_ellipse_quarters_under_any_affine`). `draw_rrect` takes every finite
-  rounded rectangle this way. `draw_path` takes a rounded-rectangle path whose radii it needs
-  not fit (`BoxCorners::of_unbuilt`: each nonnegative, a corner zero on one axis zero on both,
-  the radii along each side no longer than it), and a superellipse path whose corners are
-  circular and at most half the shorter side (`is_direct_circular_box`). A solid `SrcOver`
-  stroke or `draw_drrect` ring of a rounded rectangle is one instance too: a concentric band on
-  circular corners a `RectInstance` (`bands.rs`), any other stroke on corners all rounded or
-  under a round join, and any other ring whose inner shape nests in the outer one, an
-  `EllipticalRectInstance`, whose field is the Euclidean distance on both sides of the contour
+  rounded rectangle this way, and `draw_path` every path made as one and a superellipse path
+  whose corners are circular and at most half the shorter side (`is_direct_circular_box`). A
+  solid `SrcOver` stroke or `draw_drrect` ring of a rounded rectangle is one instance too: a
+  concentric band on circular corners a `RectInstance` (`bands.rs`), any other stroke on corners
+  all rounded or under a round join, and any other ring whose inner shape nests in the outer one,
+  an `EllipticalRectInstance`, whose field is the Euclidean distance on both sides of the contour
   (`elliptical_rings.rs`, ADR-0427 §1; `elliptical_stroke_readback.rs`). Other paths, strokes
   and paints keep tessellation
   (`rounded_rect_route_quality`,
-  `degenerate_rounded_paths_preserve_contour_coverage`).
+  `a_path_of_radii_past_its_sides_draws_the_fitted_shape`).
 - **A pass with a tessellated edge draws at four samples.** `RenderTarget::begin_pass`
   (`replay/sample_pass.rs`) opens a pass at `Samples::Four` when its runs hold a tessellated
   batch or a gradient over a mesh (`DrawSegment::run_draws_tessellated_edges`), on an attachment
