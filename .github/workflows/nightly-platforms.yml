@@ -133,7 +133,7 @@ env:
 jobs:
   desktop:
     name: ${{ matrix.os }} (flui-native, GPU readback on ${{ matrix.gpu }})
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ github.event_name == 'schedule' }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -245,7 +245,7 @@ jobs:
   # 80, which together outgrew the 180-minute job.
   desktop-scenarios:
     name: ${{ matrix.os }} (counter, reload and acceptance scenarios)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ github.event_name == 'schedule' }}
     runs-on: ${{ matrix.os }}
     # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
     permissions:
@@ -303,7 +303,7 @@ jobs:
   # broken here too and not as three platform failures.
   linux:
     name: Linux X11 (counter, reload and acceptance scenarios)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ github.event_name == 'schedule' }}
     runs-on: ubuntu-26.04
     # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
     permissions:
@@ -358,7 +358,7 @@ jobs:
 
   ios:
     name: iOS Simulator (counter scenario)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ github.event_name == 'schedule' }}
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
@@ -398,7 +398,7 @@ jobs:
 
   android:
     name: Android emulator (counter scenario)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ github.event_name == 'schedule' }}
     # 24.04: the image the emulator runner's KVM and emulator dependencies are
     # documented on.
     runs-on: ubuntu-24.04
@@ -465,7 +465,7 @@ jobs:
   # takes the injected keys.
   nvda:
     name: Windows NVDA (a form filled in by ear)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ github.event_name == 'schedule' }}
     runs-on: windows-latest
     permissions:
       contents: read
@@ -579,6 +579,49 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -noaudio -no-boot-anim -no-snapshot
           disable-animations: true
           script: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E 'test(=cli_live_talkback::the_counter_is_used_by_ear_through_talkback)' || { timeout 60 adb logcat -d -b crash; exit 1; }
+
+  # Temporary: the input method alone, its session kept for a recording.
+  microsoft-ime:
+    name: Windows Microsoft IME
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9
+      - name: Make Japanese the user's language
+        shell: pwsh
+        run: |
+          Set-WinUserLanguageList ja-JP -Force
+          Get-WinUserLanguageList | Format-List LanguageTag, InputMethodTips
+      - name: Japanese written through Microsoft IME
+        env:
+          FLUI_MICROSOFT_IME: "1"
+          FLUI_TEST_VISIBLE_DESKTOP: "1"
+          FLUI_REQUIRE_INPUT_DESKTOP: "1"
+          FLUI_NATIVE_RECORDING_BLESS: "1"
+        run: >-
+          cargo nextest run -p flui-driver --locked --no-capture
+          -E 'test(=microsoft_ime::japanese_is_written_through_microsoft_ime)'
+      - name: The recording
+        if: ${{ !cancelled() }}
+        run: base64 -w0 crates/flui-native/tests/native_recording/win32_microsoft_ime_japanese.jsonl
+      - name: Once more, against a second session
+        if: ${{ !cancelled() }}
+        env:
+          FLUI_MICROSOFT_IME: "1"
+          FLUI_TEST_VISIBLE_DESKTOP: "1"
+          FLUI_REQUIRE_INPUT_DESKTOP: "1"
+        run: >-
+          cargo nextest run -p flui-driver --locked --no-capture --stress-count 3 --no-fail-fast
+          -E 'test(=microsoft_ime::japanese_is_written_through_microsoft_ime)'
 
   # ADR-0096 §2 times a host's image reload against its static build on the same edit, the
   # evidence that images serve there. Run by hand with `time-reloads`, which runs this job
