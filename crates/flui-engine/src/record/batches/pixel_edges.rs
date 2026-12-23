@@ -227,17 +227,9 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
             // A rounded clip: its slot, mapped back to the device, is on the grid.
             let mut rounded = placed(ratio, origin);
             rounded.clip_rrect(rounded.fit_rrect_bounds(rrect), SURFACE, false);
-            let slot = rounded.active_clip();
-            let [left, top, width, height, ..] = slot.rrect.map(f64::from);
-            let [per_x, _, _, per_y, tx, ty] = slot.device_to_local.map(f64::from);
             assert_on_edges(
                 &format!("{at}: a rounded clip's slot"),
-                Rect::from_xywh(
-                    (left - tx) / per_x,
-                    (top - ty) / per_y,
-                    width / per_x,
-                    height / per_y,
-                ),
+                rounded.active_clip().upright_box(),
                 truth,
                 1e-2,
             );

@@ -1484,10 +1484,18 @@ trait depends on `flui-platform` instead.
   started, by its id (`ShellExecuteExW`, `foreground_recipient`): a handler
   already running gets nothing and comes forward under the OS's own rules,
   as no process is ever handed the right to take the foreground from any
-  other (`ASFW_ANY`). The other hosts have
-  no notion apart from focus (AppKit's key window, the
-  canvas focus, the scene and the Activity), so their activation is their
-  focus. `window_facts_arrive_only_in_the_snapshot` pins one revision and
+  other (`ASFW_ANY`). An AppKit window's `Activate` of an application
+  behind another asks AppKit cooperatively (`window::apple::activation`),
+  and the application owes at most one request for attention at a time
+  (`PendingAttention`, shared by every window of the platform), presented by
+  the first refused `Activate`'s follow-up for every window that asked since.
+  It is owed until that follow-up makes it while the application is still
+  behind, a window takes the keyboard (`handle_focus_gained`), or the last
+  window that asked is put away (`Hide`, `windowWillMiniaturize:`,
+  `handle_close`, each taking back only its own claim). AppKit reports a
+  window's activation as its key window, and the other hosts have no notion
+  apart from focus (the canvas focus, the scene and the Activity), so their
+  activation is their focus. `window_facts_arrive_only_in_the_snapshot` pins one revision and
   one notification per fact; `flui-platform`'s
   `tests/compile_fail/a_window_fact_is_read_from_the_snapshot.rs` pins that the getters are gone.
   Every backend keeps its last snapshot in a `window::state::WindowStateCell`

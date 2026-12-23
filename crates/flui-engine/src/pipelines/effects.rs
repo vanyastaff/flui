@@ -111,36 +111,6 @@ impl GradientKind {
     }
 }
 
-fn create_clip_and_isolation_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("Gradient isolation clip and mapping layout"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: std::num::NonZeroU64::new(
-                        crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
-                    ),
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: std::num::NonZeroU64::new(32),
-                },
-                count: None,
-            },
-        ],
-    })
-}
-
 /// Instanced gradient pipelines across the 3 gradient kinds: `SrcOver` variants
 /// are compiled up front, while other Porter-Duff and isolation variants build
 /// on demand into `cache` and `isolation_cache`.
@@ -181,7 +151,7 @@ impl GradientPipelines {
             clip_table_bind_group_layout,
         );
         let (isolation_bind_group_layout, isolation_layout) = if can_isolate {
-            let bgl = create_clip_and_isolation_bind_group_layout(device);
+            let bgl = crate::pipelines::variants::create_isolation_bind_group_layout(device);
             let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Gradient isolation layout"),
                 bind_group_layouts: &[
@@ -283,7 +253,7 @@ impl GradientPipelines {
             return;
         }
         if self.isolation_layout.is_none() {
-            let bgl = create_clip_and_isolation_bind_group_layout(device);
+            let bgl = crate::pipelines::variants::create_isolation_bind_group_layout(device);
             let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Gradient isolation layout"),
                 bind_group_layouts: &[

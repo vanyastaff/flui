@@ -236,7 +236,7 @@ nearly every frame, and its fragment stage chooses nothing. The six modes that r
 destination's alpha (`DstOver`, `SrcIn`, `SrcOut`, `SrcAtop`, `DstAtop`, `Xor`) keep a
 fixed-function state each. So each family takes eight pipelines at a sample count where it took
 fourteen. The draw's mode reaches the stage as its `blend_mode_number` (`folded_mode_number`): a
-shape's in the second word of its batch's clip uniform (`ClipUniform::for_key`), a gradient's in
+shape's in the high bits of its batch's clip uniform (`ClipSlot::for_key`), a gradient's in
 bits 8 to 12 of its instance flags (`folded_mode_flags`, above the tile mode and colour space of
 `pack_gradient_flags`), which a batch of mixed folded modes shares one pipeline with. `Plus` under
 partial coverage keeps the portable compositor on every device (`needs_portable`): no blend factor

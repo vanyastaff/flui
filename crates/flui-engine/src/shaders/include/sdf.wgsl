@@ -1,11 +1,8 @@
 // Shared analytic 2D signed-distance fields, outward normals, and L2 screen-space AA.
 //
-// Prepended in `shaders.rs` to `include/clip.wgsl`, to `include/clip_unclipped.wgsl` and to
-// `circle_compact_z.wgsl`, which takes neither clip include, so every shape, clip and shadow
+// Prepended in `shaders.rs` to each clip prelude (`clip_prelude!`) and to
+// `circle_compact_z.wgsl`, which takes none, so every shape and shadow
 // pipeline evaluates one canonical definition.
-
-const CLIP_KIND_MASK: u32 = 3u;
-const CLIP_HARD_BIT: u32 = 4u;
 
 const RECT_FLAG_ALIASED: u32 = 1u;
 const RECT_FLAG_SUPERELLIPSE: u32 = 2u;
@@ -247,29 +244,6 @@ fn edgeCoverage(dist: f32, pixel: f32) -> f32 {
 
 fn sdfToAlpha(dist: f32, derivatives: ScreenDerivatives, normal: vec2<f32>) -> f32 {
     return edgeCoverage(dist, normalPixel(derivatives, normal));
-}
-
-/// The area of a device pixel that lies inside a straight edge, `dist` from the
-/// pixel's centre, negative inside: exact at every angle. `normal` is the unit
-/// gradient of the distance.
-///
-/// The edge leaves a trapezoid of the pixel on its far side, or a triangle
-/// once it passes a corner. The distance changes by `hi` across the pixel along
-/// one screen axis and by `lo` along the other, so the edge meets the pixel
-/// while `|dist| < (hi + lo) / 2` and cuts one corner alone past
-/// `(hi - lo) / 2`.
-fn edgeArea(dist: f32, derivatives: ScreenDerivatives, normal: vec2<f32>) -> f32 {
-    let across = abs(vec2<f32>(dot(normal, derivatives.dx), dot(normal, derivatives.dy)));
-    let hi = max(across.x, across.y);
-    let lo = min(across.x, across.y);
-    let away = abs(dist);
-    let corner = max(0.5 * (hi + lo) - away, 0.0);
-    let outside = select(
-        0.5 * (corner / max(hi, 1e-30)) * (corner / max(lo, 1e-30)),
-        0.5 - away / max(hi, 1e-30),
-        away <= 0.5 * (hi - lo),
-    );
-    return select(outside, 1.0 - outside, dist < 0.0);
 }
 
 /// The length of the span `|x| <= width / 2` inside the pixel whose centre is

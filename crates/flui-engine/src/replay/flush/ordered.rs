@@ -1567,8 +1567,11 @@ impl GpuReplay {
                     if let Some((kind, _)) = gradient_arena(run) {
                         self.replay_gradient_run(inputs, kind, run, &mut open, &mut state);
                     } else {
-                        let unclipped = segment.clip_table.is_unclipped_only()
-                            && run_clip(open.device, segment, recorded) != ClipForm::Mask;
+                        // Under a clip of either form its draws name no shape.
+                        let unclipped = matches!(
+                            run_clip(open.device, segment, recorded),
+                            ClipForm::Unclipped | ClipForm::Scissor
+                        );
                         self.replay_instanced_run(inputs, run, unclipped, &mut open, &mut state);
                     }
                 }
