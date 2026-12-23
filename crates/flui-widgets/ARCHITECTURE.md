@@ -480,8 +480,8 @@ applied scene), and it would add a registration to each frame that each observer
 and drop with its state. The pass holds when a delivery is queued, the re-queue after a
 listener's panic and the pruning of dead watches; each observer holds its latest callback
 and what it last reported (next section). What the pass and the
-leaders cost is in `docs/gaps.md` ("A composited-layer update copies every observer's leader
-in its boundary").
+leaders cost is in `docs/gaps.md` ("A composited-layer update reads every observer's leader
+again").
 **Test:** `a_geometry_observer_reports_a_size_change_once`,
 `an_observer_whose_subtree_does_not_move_runs_nothing_in_a_frame`.
 
