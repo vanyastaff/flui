@@ -118,15 +118,21 @@ impl Attachment {
 }
 
 /// Puts the attachment back when the listener told of a change panics, so
-/// the bridge never says the composition root heard what it did not.
+/// the bridge never says the composition root heard what it did not; for an
+/// end, also what the bridge held before it, so an end the root did not take
+/// in leaves the tree it ended.
 struct RestoreOnUnwind<'a> {
     attachment: &'a AtomicU8,
     previous: Attachment,
+    held: Option<(&'a CrossThreadMutex<Holding>, Held)>,
 }
 
 impl Drop for RestoreOnUnwind<'_> {
     fn drop(&mut self) {
         self.attachment.store(self.previous as u8, Ordering::SeqCst);
+        if let Some((holding, held)) = self.held {
+            holding.lock().held = held;
+        }
     }
 }
 
@@ -348,7 +354,7 @@ impl BridgeShared {
             Attachment::Ended
         };
         let previous = Attachment::from_u8(self.attachment.swap(to as u8, Ordering::SeqCst));
-        self.tell(active, previous);
+        self.tell(active, previous, None);
     }
 
     /// The last assistive technology left: the bridge is marked so and the tree
@@ -360,7 +366,9 @@ impl BridgeShared {
     /// whose listener committed part of an activation before it panicked
     /// (the bridge then reads inactive) still holds that part, and only a
     /// `false` takes it back. The root's listener takes a repeated `false` as
-    /// it took the first.
+    /// it took the first. A `false` whose listener panics leaves the bridge as
+    /// the end found it, what it held included, so the next end tells the
+    /// root again.
     #[cfg(any(
         windows,
         target_os = "macos",
@@ -370,16 +378,16 @@ impl BridgeShared {
         all(test, not(target_arch = "wasm32"))
     ))]
     pub(crate) fn deactivate(&self) {
-        let (previous, answer) = {
+        let (previous, held, answer) = {
             let mut holding = self.holding.lock();
             let previous = self
                 .attachment
                 .swap(Attachment::Ended as u8, Ordering::SeqCst);
-            holding.held = Held::Nothing;
-            (Attachment::from_u8(previous), holding.answer.take())
+            let held = std::mem::replace(&mut holding.held, Held::Nothing);
+            (Attachment::from_u8(previous), held, holding.answer.take())
         };
         drop(answer);
-        self.tell(false, previous);
+        self.tell(false, previous, Some(held));
     }
 
     /// Ask the composition root for the whole tree again, as on an
@@ -419,13 +427,15 @@ impl BridgeShared {
     ///
     /// A listener that panics leaves the state as it was before the call:
     /// the composition root did not take in the whole change, and an adapter
-    /// that asks again finds the state that makes it tell the root again.
-    fn tell(&self, active: bool, previous: Attachment) {
+    /// that asks again finds the state that makes it tell the root again. An
+    /// end passes what the bridge `held` before it, which goes back too.
+    fn tell(&self, active: bool, previous: Attachment, held: Option<Held>) {
         let listener = self.activation_listener.lock().clone();
         if let Some(listener) = listener {
             let restore = RestoreOnUnwind {
                 attachment: &self.attachment,
                 previous,
+                held: held.map(|held| (&self.holding, held)),
             };
             listener(active);
             #[expect(
@@ -565,9 +575,8 @@ impl BridgeShared {
     /// listener turned semantics on and then panicked: the bridge reads
     /// inactive, the adapter holds a placeholder that takes the root's next
     /// whole tree, and only [`deactivate`](Self::deactivate) turns it off. The
-    /// macOS end of a tree asks this, not [`is_active`](Self::is_active)
-    /// (Windows': docs/gaps.md, "A Windows window misses the end of its tree in
-    /// two orders").
+    /// macOS end of a tree asks this, not [`is_active`](Self::is_active),
+    /// which misses that order; the Windows end still asks `is_active`.
     #[cfg(any(target_os = "macos", all(test, not(target_arch = "wasm32"))))]
     pub(crate) fn may_hold_a_tree(&self) -> bool {
         // The attachment ends under this lock (`deactivate`).
@@ -999,6 +1008,57 @@ mod activation_tests {
         shared.set_activation_listener(Arc::new(|_| {}));
         let _ = Activation(Arc::clone(&shared)).request_initial_tree();
         assert!(shared.is_active() && shared.may_hold_a_tree(), "attached");
+    }
+
+    /// An end whose `false` the root did not take in leaves the bridge as the
+    /// end found it, after a half-taken activation as after an attached one,
+    /// so the next end tells the root again. Red-check: put back only the
+    /// attachment (after the half-taken activation the bridge reads as holding
+    /// no tree, and no end tells the root again).
+    #[test]
+    fn an_end_the_root_did_not_take_in_is_told_again() {
+        use std::sync::atomic::AtomicBool;
+
+        for half_taken in [true, false] {
+            let shared = Arc::new(BridgeShared::new());
+            let heard = Arc::new(CrossThreadMutex::new(Vec::new()));
+            let refuses = Arc::new(AtomicBool::new(half_taken));
+            let (log, refusing) = (Arc::clone(&heard), Arc::clone(&refuses));
+            shared.set_activation_listener(Arc::new(move |active| {
+                log.lock().push(active);
+                assert!(
+                    !refusing.load(Ordering::SeqCst),
+                    "the root's wake failed after it took the change"
+                );
+            }));
+            let _ = Activation(Arc::clone(&shared)).request_initial_tree();
+            assert_eq!(shared.is_active(), !half_taken, "half-taken {half_taken}");
+
+            refuses.store(true, Ordering::SeqCst);
+            let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                shared.deactivate();
+            }));
+            assert!(
+                unwound.is_err(),
+                "half-taken {half_taken}: the end panicked"
+            );
+            assert!(
+                shared.may_hold_a_tree(),
+                "half-taken {half_taken}: an end not taken in leaves the tree"
+            );
+
+            refuses.store(false, Ordering::SeqCst);
+            shared.deactivate();
+            assert!(
+                !shared.may_hold_a_tree(),
+                "half-taken {half_taken}: the second end took it"
+            );
+            assert_eq!(
+                *heard.lock(),
+                [true, false, false],
+                "half-taken {half_taken}: the root was told again"
+            );
+        }
     }
 
     /// The activation marks only its own thread: a publish another thread

@@ -158,11 +158,12 @@ mod tests {
                 &["macos"],
                 Some(|shared| {
                     use super::apple::listening::{AdapterSlot, NamedListeners, TreeEnd};
-                    let end = AdapterSlot::new(NoTree).listeners_changed(
-                        shared,
-                        NamedListeners::NONE,
-                        |_| NoTree,
-                    );
+                    // The entry the host calls with what it heard; the
+                    // key-value observation and the read of `NSWorkspace`
+                    // that feed it are the parity row's owed run.
+                    let end =
+                        AdapterSlot::new(NoTree)
+                            .heard(shared, NamedListeners::NONE, None, |_| NoTree);
                     assert_eq!(end, TreeEnd::Ended, "NSAccessibility: the end");
                 }),
             ),

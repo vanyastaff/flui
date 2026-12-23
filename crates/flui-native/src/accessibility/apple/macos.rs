@@ -34,20 +34,15 @@
 //! The native exit-policy check executes adapter creation and
 //! last-window/explicit-quit teardown on macOS. Its native weak references
 //! must clear after autorelease-pool drain. `BridgeShared` tests cover retention
-//! and dispatch mechanics independently. The rules of a tree's end run on
-//! every host in `listening`'s tests
-//! (`the_tree_ends_when_no_named_technology_runs_and_starts_again`,
-//! `a_tree_is_not_ended_inside_a_call_on_its_adapter` and the rest), and so
-//! do the decisions the owner-lane turns act on (`TreeEnd::asks_again` with
-//! its `ChangeMark`, `drop_unless_inside`). A run on a Mac (the parity
-//! row "The tree ends when no assistive technology listens") held the
-//! key-value observation, the read of `NSWorkspace` on the owner lane and the
-//! adapter an end makes, by a tree that ended and started again. No test or
-//! run reaches the rest of what only a live AppKit bridge does: the focus a
-//! new adapter is made with, the turns that read again or drop an adapter a
-//! window let go of inside its activation, and the drop that lapses when the
-//! loop stops first. These checks do not certify a VoiceOver client session,
-//! tree announcements, or action delivery end to end.
+//! and dispatch mechanics independently. The rules of a tree's end, and the
+//! decisions the owner-lane turns act on, are `listening`'s and run on every
+//! host; the per-host table runs this host's entry to them
+//! (`AdapterSlot::heard`). The key-value observation, the read of
+//! `NSWorkspace`, the owner-lane turns and the AppKit adapter run only on a
+//! Mac: the parity row "The tree ends when no assistive technology listens"
+//! records their run and the runs still owed. These checks do not certify a
+//! VoiceOver client session, tree announcements, or action delivery end to
+//! end.
 
 #![expect(
     unsafe_code,
@@ -58,7 +53,6 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::time::Duration;
 
 use accesskit::TreeUpdate;
 use accesskit_macos::SubclassingAdapter;
@@ -72,7 +66,7 @@ use objc2_foundation::{
 };
 
 use super::listening::{
-    AdapterSlot, BUSY_RETRY, ChangeMark, NamedListeners, TreeEnd, drop_unless_inside,
+    AdapterSlot, BUSY_RETRY, NamedListeners, ReadAgain, TreeEnd, drop_unless_inside,
 };
 use crate::accessibility::bridge::{Action, Activation, BridgeShared};
 use crate::owner::apple::NativeOwner;
@@ -132,9 +126,9 @@ impl MacosAccessibility {
     }
 
     /// Who macOS says listens may have changed: read it, and end the tree
-    /// when neither VoiceOver nor Switch Control runs; with `mark`, for the
+    /// when neither VoiceOver nor Switch Control runs; with `again`, for the
     /// change a busy read put off. On the main thread.
-    fn listeners_changed(&self, mark: Option<ChangeMark>) -> TreeEnd {
+    fn listeners_changed(&self, again: Option<ReadAgain>) -> TreeEnd {
         let workspace = NSWorkspace::sharedWorkspace();
         let listeners = NamedListeners {
             voice_over: workspace.isVoiceOverEnabled(),
@@ -146,14 +140,7 @@ impl MacosAccessibility {
             // and on the main thread this bridge lives on.
             unsafe { unasked_adapter(self.view, &self.shared, focused) }
         };
-        let end = match mark {
-            None => self
-                .adapter
-                .listeners_changed(&self.shared, listeners, unasked),
-            Some(mark) => self
-                .adapter
-                .read_again(&self.shared, listeners, mark, unasked),
-        };
+        let end = self.adapter.heard(&self.shared, listeners, again, unasked);
         if end == TreeEnd::Ended {
             tracing::debug!(
                 "neither VoiceOver nor Switch Control runs: the window's accessibility tree ended"
@@ -390,11 +377,11 @@ impl Drop for ListenersObservation {
     }
 }
 
-/// Read who listens on the owner lane, where `bridge` lives, after `delay`:
-/// for a new change, or, with `mark`, for the change a busy bridge put off
+/// Read who listens on the owner lane, where `bridge` lives: at once for a new
+/// change, or, with `again`, when the read a busy bridge put off is due
 /// ([`TreeEnd::asks_again`]). A panic of the end reaches the turn's own
 /// boundary, and what it left waits for the next change.
-fn ask_on_owner(bridge: BridgeOnMain, delay: Option<Duration>, mark: Option<ChangeMark>) {
+fn ask_on_owner(bridge: BridgeOnMain, again: Option<ReadAgain>) {
     let turn = move || {
         let Some(main) = MainThreadMarker::new() else {
             return;
@@ -402,12 +389,12 @@ fn ask_on_owner(bridge: BridgeOnMain, delay: Option<Duration>, mark: Option<Chan
         let Some(live) = bridge.get(main).upgrade() else {
             return;
         };
-        if let Some((delay, mark)) = live.listeners_changed(mark).asks_again() {
-            ask_on_owner(bridge, Some(delay), Some(mark));
+        if let Some(next) = live.listeners_changed(again).asks_again() {
+            ask_on_owner(bridge, Some(next));
         }
     };
-    match delay {
-        Some(delay) => exec_after_on_owner(owner_queue(), delay, turn),
+    match again {
+        Some(again) => exec_after_on_owner(owner_queue(), again.after, turn),
         None => exec_async_on_owner(owner_queue(), turn),
     }
 }
@@ -444,7 +431,7 @@ define_class!(
                 AfterPanic::Answer(|()| ()),
                 || {
                     let bridge: &BridgeOnMain = self.ivars();
-                    ask_on_owner(Arc::clone(bridge), None, None);
+                    ask_on_owner(Arc::clone(bridge), None);
                 },
             );
         }

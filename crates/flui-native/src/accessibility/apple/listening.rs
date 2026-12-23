@@ -99,14 +99,26 @@ impl TreeEnd {
     /// When the bridge reads who listens again, and for which change: after
     /// [`BUSY_RETRY`] for a busy one, and never for the others, whose answer
     /// stands until the next change.
-    pub(crate) fn asks_again(self) -> Option<(Duration, ChangeMark)> {
+    pub(crate) fn asks_again(self) -> Option<ReadAgain> {
         match self {
-            Self::Busy(mark) => Some((BUSY_RETRY, mark)),
+            Self::Busy(mark) => Some(ReadAgain {
+                after: BUSY_RETRY,
+                mark,
+            }),
             Self::Ended | Self::Listened | Self::NotStarted | Self::Detached | Self::Superseded => {
                 None
             }
         }
     }
+}
+
+/// A read of who listens that a busy bridge put off: when it is due, and the
+/// change it reads for, which travel together so a read put off never loses
+/// its change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReadAgain {
+    pub(crate) after: Duration,
+    mark: ChangeMark,
 }
 
 /// The adapter, `A`, of one window's bridge, which the tree's end replaces,
@@ -200,6 +212,24 @@ impl<A> AdapterSlot<A> {
         self.read_again(shared, listeners, ChangeMark::now(shared), unasked)
     }
 
+    /// The host's entry for what it heard: a change of the named listeners,
+    /// or, with `again`, the read a busy bridge put off.
+    ///
+    /// # Panics
+    /// As [`listeners_changed`](Self::listeners_changed).
+    pub(crate) fn heard(
+        &self,
+        shared: &BridgeShared,
+        listeners: NamedListeners,
+        again: Option<ReadAgain>,
+        unasked: impl FnOnce(bool) -> A,
+    ) -> TreeEnd {
+        match again {
+            None => self.listeners_changed(shared, listeners, unasked),
+            Some(again) => self.read_again(shared, listeners, again.mark, unasked),
+        }
+    }
+
     /// [`listeners_changed`](Self::listeners_changed) for a read put off
     /// from the change `mark` names: a client that asked since that change
     /// started a tree of its own, which stays ([`TreeEnd::Superseded`]).
@@ -262,9 +292,10 @@ impl<A> AdapterSlot<A> {
         let focused = self.focused.get();
         if let Some(adapter) = failure.contain(|| unasked(focused))
             && !self.detached.get()
-            && let Ok(mut slot) = self.adapter.try_borrow_mut()
         {
-            *slot = Some(adapter);
+            // The slot was empty and unborrowed above, and the factory makes
+            // an adapter without a call on this slot, so no borrow is held.
+            *self.adapter.borrow_mut() = Some(adapter);
         }
         failure.resume();
     }
@@ -540,8 +571,10 @@ mod tests {
     /// The named technologies stop while a client's question runs the
     /// activation, from a nested run loop in the root's listener, or while a
     /// call through the bridge holds the adapter: the adapter stays, and the
-    /// read put off from that change ends the tree once the call returned.
-    /// Red-check: leave out either check (the adapter drops under the call).
+    /// read put off from that change ends the tree once the call returned. A
+    /// change that needs no end, read under the call, fills nothing. Red-check:
+    /// leave out either check (the adapter drops under the call), or borrow
+    /// the slot outright in the refill (the read under the call panics).
     #[test]
     fn a_tree_is_not_ended_inside_a_call_on_its_adapter() {
         thread_local! {
@@ -582,6 +615,21 @@ mod tests {
         );
         assert_eq!(Adapters::log(&adapters), ["make 1"], "the adapter stayed");
 
+        // A change that needs no end, read under the same call, finds the
+        // slot taken and fills nothing.
+        let voice_over = NamedListeners {
+            voice_over: true,
+            switch_control: false,
+        };
+        let listened = slot
+            .with(|_| slot.read_again(&shared, voice_over, mark, |_| Adapters::make(&adapters)));
+        assert_eq!(listened, Some(TreeEnd::Listened), "a named technology runs");
+        assert_eq!(
+            Adapters::log(&adapters),
+            ["make 1"],
+            "no refill under the call"
+        );
+
         let end = slot.read_again(&shared, NamedListeners::NONE, mark, |_| {
             Adapters::make(&adapters)
         });
@@ -590,7 +638,8 @@ mod tests {
 
     /// A read put off from a change finds that a client asked since: the tree
     /// it started stays, and the root hears nothing. Red-check: read again
-    /// with no mark (the newer client's tree ends 250 ms after it began).
+    /// with no mark, or take the host's entry for a new change (the newer
+    /// client's tree ends 250 ms after it began).
     #[test]
     fn a_read_put_off_leaves_a_tree_a_client_started_since() {
         thread_local! {
@@ -621,9 +670,11 @@ mod tests {
             panic!("inside the activation the end is put off");
         };
 
-        // Another client asks before the read put off is due.
+        // Another client asks before the read put off is due, which reaches
+        // the host's entry as the busy answer asked it to.
         ask(&shared);
-        let end = slot.read_again(&shared, NamedListeners::NONE, mark, |_| {
+        let again = TreeEnd::Busy(mark).asks_again();
+        let end = slot.heard(&shared, NamedListeners::NONE, again, |_| {
             Adapters::make(&adapters)
         });
         assert_eq!(end, TreeEnd::Superseded);
@@ -640,7 +691,13 @@ mod tests {
     fn only_a_busy_bridge_asks_again() {
         let mark = super::ChangeMark(7);
         let cases = [
-            (TreeEnd::Busy(mark), Some((BUSY_RETRY, mark))),
+            (
+                TreeEnd::Busy(mark),
+                Some(super::ReadAgain {
+                    after: BUSY_RETRY,
+                    mark,
+                }),
+            ),
             (TreeEnd::Ended, None),
             (TreeEnd::Listened, None),
             (TreeEnd::NotStarted, None),

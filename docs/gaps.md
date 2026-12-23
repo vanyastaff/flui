@@ -589,7 +589,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 - `WindowsAccessibility::setting_changed` reads who listens only while `BridgeShared::is_active`. A root whose activation listener turned semantics on and then panicked leaves the bridge inactive while the adapter holds a placeholder and the root builds the tree, so `WM_SETTINGCHANGE` never ends it. The macOS end asks `BridgeShared::may_hold_a_tree`, which counts that order (`a_root_whose_activation_panicked_is_told_the_tree_ended`).
 - `WindowsAccessibility::listeners_changed` returns when the adapter is out for a client's `WM_GETOBJECT` (the root's listener may pump the message that tells of the change), and nothing reads who listens again: the tree stays until an unrelated setting changes. The macOS end answers `TreeEnd::Busy` and reads again after `BUSY_RETRY`.
-- It closes when the Windows bridge ends its tree by the rules of `accessibility::apple::listening`, gated on `may_hold_a_tree` and read again while busy, with a test of `setting_changed` that runs on the Windows host.
+- It closes when the Windows bridge ends its tree by the macOS end's rules, gated on `may_hold_a_tree` and read again while busy, with a test of `setting_changed` that runs on the Windows host. Those rules (`AdapterSlot`, `TreeEnd`, `ReadAgain`, `ChangeMark`) live in `accessibility::apple::listening`, which no Windows build compiles, beside a listeners type that names macOS's two technologies; the closing change first moves them beside `bridge` with listeners of no one platform's names.
 
 ### A list that fills part of its viewport publishes its whole cache to a screen reader
 
