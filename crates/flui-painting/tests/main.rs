@@ -562,6 +562,14 @@ fn path_geometry_contract() {
                 path_geometry::a_shape_reads_alike_before_and_after_its_curves_are_built,
             ),
             (
+                "a_path_holds_the_corners_it_is_drawn_with",
+                path_geometry::a_path_holds_the_corners_it_is_drawn_with,
+            ),
+            (
+                "a_moved_pill_keeps_radii_that_fit_its_sides",
+                path_geometry::a_moved_pill_keeps_radii_that_fit_its_sides,
+            ),
+            (
                 "boolean_union_of_dense_comb_keeps_its_crossings_and_gaps",
                 path_geometry::boolean_union_of_dense_comb_keeps_its_crossings_and_gaps,
             ),

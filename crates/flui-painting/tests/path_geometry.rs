@@ -2,7 +2,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
-use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Radius, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Radius, Rect};
 use flui_painting::paint::{Path, PathCommand, PathFillType};
 
 fn close(actual: f64, expected: f64, tolerance: f64, what: &str) {
@@ -867,8 +867,7 @@ pub(crate) fn a_drawn_rounded_rectangle_moves_without_copying_its_curves() {
 /// and a move of it only records the offset. Whether its curves were built before a move,
 /// after it or never, it is the same path: equal, with the same elements to the bit, so a
 /// morph between the two still works; its bounds hold the curves; and a clone shares the
-/// curves the first read builds. A rounded rectangle whose radii overrun its sides is built
-/// at once, so its bounds are its curves'.
+/// curves the first read builds.
 pub(crate) fn a_shape_reads_alike_before_and_after_its_curves_are_built() {
     /// How far the curves built for an oval or an arc stray from the true ellipse.
     const CURVE_TOLERANCE: f64 = 1e-3;
@@ -890,10 +889,12 @@ pub(crate) fn a_shape_reads_alike_before_and_after_its_curves_are_built() {
         let (width, height) = (next(400.0), next(400.0));
         let rect = Rect::from_ltrb(left, top, left + width, top + height);
         let radius = next(width.min(height) / 2.0);
-        let shape = match case % 4 {
+        let shape = match case % 5 {
             0 => Path::rectangle(rect),
             1 => Path::oval(rect),
             2 => Path::from_rrect(RRect::from_rect_circular(rect, radius)),
+            // Radii longer than their sides.
+            3 => Path::from_rrect(RRect::from_rect_circular(rect, 400.0 + radius)),
             _ => Path::from_rrect(RRect::from_rect_xy(rect, radius, radius * 0.5)),
         };
         let offset = Offset::new(next(1000.0) - 500.0, next(1000.0) - 500.0);
@@ -934,19 +935,6 @@ pub(crate) fn a_shape_reads_alike_before_and_after_its_curves_are_built() {
         }
     }
 
-    // A rounded rectangle whose radii overrun its sides, or are negative, reaches past its
-    // rectangle: its bounds are the curves'.
-    let square = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
-    for rrect in [
-        RRect::from_rect_circular(square, 30.0),
-        RRect::from_rect_circular(square, -5.0),
-    ] {
-        let path = Path::from_rrect(rrect);
-        let bounds = path.compute_bounds();
-        let _ = elements(&path);
-        assert_eq!(bounds, path.compute_bounds(), "{rrect:?}: bounds");
-    }
-
     // Separate constructions share nothing; a clone of an unbuilt shape builds alike but
     // apart; a clone of built curves shares them; the bounds a path cached do not make it a
     // different path.
@@ -972,8 +960,8 @@ pub(crate) fn a_shape_reads_alike_before_and_after_its_curves_are_built() {
         "a clone shares the built curves"
     );
     let wide = Rect::from_ltrb(0.0, 0.0, 10.0, 40.0);
-    // Elliptical corners, and a corner wider than half the shorter side, whose radii fit
-    // their sides, fill from the hint: each clone builds its own curves.
+    // Elliptical corners, a corner wider than half the shorter side, radii longer than their
+    // sides and a corner zero on one axis fill from the hint: each clone builds its own curves.
     for drawn_from_hint in [
         Path::from_rrect(RRect::from_rect_xy(rrect.rect, 8.0, 4.0)),
         Path::from_rrect(RRect::from_rect_and_corners(
@@ -983,19 +971,6 @@ pub(crate) fn a_shape_reads_alike_before_and_after_its_curves_are_built() {
             Radius::circular(0.0),
             Radius::circular(0.0),
         )),
-    ] {
-        assert!(
-            !drawn_from_hint
-                .clone()
-                .shares_commands_with(&drawn_from_hint),
-            "a rounded rectangle whose radii fit its sides is left unbuilt"
-        );
-    }
-    for drawn_from_curves in [
-        Path::oval(rrect.rect),
-        Path::rectangle(rrect.rect),
-        // Two radii along the top longer than it, and a corner zero on one axis only, are
-        // fitted or squared by the path, which the hint does not repeat.
         Path::from_rrect(RRect::from_rect_xy(rrect.rect, 80.0, 4.0)),
         Path::from_rrect(RRect::from_rect_and_corners(
             rrect.rect,
@@ -1004,6 +979,18 @@ pub(crate) fn a_shape_reads_alike_before_and_after_its_curves_are_built() {
             Radius::circular(8.0),
             Radius::circular(8.0),
         )),
+    ] {
+        assert!(
+            !drawn_from_hint
+                .clone()
+                .shares_commands_with(&drawn_from_hint),
+            "a rounded rectangle is left unbuilt"
+        );
+    }
+    for drawn_from_curves in [
+        Path::oval(rrect.rect),
+        Path::rectangle(rrect.rect),
+        Path::from_rrect(RRect::from_rect_circular(rrect.rect, -5.0)),
     ] {
         assert!(
             drawn_from_curves
@@ -1024,6 +1011,93 @@ pub(crate) fn a_shape_reads_alike_before_and_after_its_curves_are_built() {
     let built: Vec<_> = elements(&far);
     assert_eq!(far_bounds, far.compute_bounds(), "far bounds: {built:?}");
     assert_eq!(Path::new(), Path::new().translate(Offset::new(3.0, 4.0)));
+}
+
+/// A path made as a rounded shape holds the corners it is drawn with, whatever radii it was
+/// given: longer than their sides scaled to fit, zero or negative on an axis square, and all
+/// of them square a rectangle. Its curves are those of the shape it answers, so a reader of
+/// the shape and a reader of the curves see one outline.
+pub(crate) fn a_path_holds_the_corners_it_is_drawn_with() {
+    let rect = Rect::from_ltrb(10.0, 20.0, 130.0, 64.0);
+    let pill = RRect::from_rect_circular(rect, 22.0);
+    for radius in [22.0, 60.0, 9999.0, 1e300] {
+        let path = Path::from_rrect(RRect::from_rect_circular(rect, radius));
+        assert_eq!(path.rrect_hint(), Some(pill), "a pill given {radius}");
+        assert!(path == Path::from_rrect(pill), "one pill given {radius}");
+
+        let squircle = Path::from_rsuperellipse(RSuperellipse::from_rect_circular(rect, radius));
+        assert_eq!(
+            squircle.rsuperellipse_hint(),
+            Some(RSuperellipse::from_rect_circular(rect, 22.0)),
+            "a superellipse pill given {radius}"
+        );
+    }
+
+    let one_axis = |corner| {
+        RRect::from_rect_and_corners(
+            rect,
+            corner,
+            Radius::circular(8.0),
+            Radius::circular(8.0),
+            Radius::circular(8.0),
+        )
+    };
+    for corner in [
+        Radius::elliptical(6.0, 0.0),
+        Radius::elliptical(0.0, 6.0),
+        Radius::circular(-6.0),
+    ] {
+        assert_eq!(
+            Path::from_rrect(one_axis(corner)).rrect_hint(),
+            Some(one_axis(Radius::ZERO)),
+            "a corner of {corner:?}"
+        );
+    }
+    let negative = Path::from_rrect(RRect::from_rect_circular(rect, -5.0));
+    assert_eq!(negative.rect_hint(), Some(rect));
+    let no_height = Rect::from_ltrb(10.0, 20.0, 130.0, 20.0);
+    let flat = Path::from_rrect(RRect::from_rect_circular(no_height, 8.0));
+    assert_eq!(flat.rect_hint(), Some(no_height));
+
+    // A value that is not finite leaves no outline to fit: the shape stays as given.
+    let nowhere = Path::from_rrect(one_axis(Radius::circular(f64::NAN)));
+    let held = nowhere.rrect_hint().map(|rrect| rrect.top_left);
+    assert!(held.is_some_and(|corner| corner.x.is_nan()), "{held:?}");
+}
+
+/// A pill whose height is not a whole number stays one wherever it is moved: the move may round
+/// its side an ulp shorter than its two radii, which are then fitted to the side it has.
+pub(crate) fn a_moved_pill_keeps_radii_that_fit_its_sides() {
+    let mut rounded_shorter = 0;
+    for step in 0..2_000 {
+        let height = 24.0 + f64::from(step % 97) * 0.337;
+        let rect = Rect::from_ltrb(0.0, 0.0, 170.0, height);
+        let offset = Offset::new(f64::from(step) * 0.61, f64::from(step) * 1.37);
+        let radius = height / 2.0;
+        let moved = rect.translate_offset(offset);
+        rounded_shorter += usize::from(moved.height() < height);
+
+        let path = Path::from_rrect(RRect::from_rect_circular(rect, radius)).translate(offset);
+        let held = path
+            .rrect_hint()
+            .expect("a moved pill is a rounded rectangle");
+        assert_eq!(held.rect, moved);
+        let corner = held.top_left;
+        assert!(held.is_uniform() && corner.is_circular(), "{held:?}");
+        assert!(corner.x + corner.x <= moved.height(), "{held:?}");
+        assert!((corner.x - radius).abs() < 1e-9, "{held:?}");
+
+        let squircle = Path::from_rsuperellipse(RSuperellipse::from_rect_circular(rect, radius))
+            .translate(offset);
+        let held = squircle
+            .rsuperellipse_hint()
+            .expect("a moved superellipse pill is a rounded superellipse");
+        assert!(held.tl_radius().y + held.bl_radius().y <= moved.height());
+    }
+    assert!(
+        rounded_shorter > 200,
+        "only {rounded_shorter} moves rounded the height down, so this shows little"
+    );
 }
 
 pub(crate) fn boolean_union_of_dense_comb_keeps_its_crossings_and_gaps() {

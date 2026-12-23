@@ -48,6 +48,7 @@ mod launch;
 #[cfg(all(feature = "mcp", any(unix, windows)))]
 pub mod mcp;
 pub mod os_input;
+pub mod page_launch;
 pub mod pixels;
 pub mod projection;
 pub mod rows;

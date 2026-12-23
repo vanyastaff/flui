@@ -50,7 +50,7 @@ use std::time::Duration;
 use flui_protocol::act::{Effect, EffectKind};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{ImeAction, PointerButton, PointerDevice};
-use flui_protocol::launch::{ENDPOINT_EXTRA, PAGE_LAUNCH_GLOBAL, TOKEN_EXTRA};
+use flui_protocol::launch::{ENDPOINT_EXTRA, TOKEN_EXTRA};
 use flui_protocol::session::{Isolation, Placement};
 use serde_json::{Value, json};
 
@@ -61,6 +61,7 @@ use crate::coordinates::WindowGeometry;
 
 use crate::error::{Error, Result};
 use crate::lane::{ActivityGuard, Lane, LaneCapabilities, PositionFidelity, release_outcome};
+use crate::page_launch::{self, PageOrigin};
 use crate::steps::OsEvent;
 
 /// The lane's name.
@@ -552,6 +553,15 @@ pub(crate) fn launch(
     let mut driver = ChromeDriver::start(&path)?;
     let url = driver.open_session(Some(&chrome), viewport)?;
     let url_of_page = page.url();
+    let origin = PageOrigin::of(&url_of_page)
+        .ok_or_else(|| Error::invalid_argument(format!("{url_of_page} is no page's address")))?;
+    let preload = page_launch::preload(
+        &origin,
+        &[
+            (ENDPOINT_EXTRA, crate::connection::bidi::PAGE_EXPORT),
+            (TOKEN_EXTRA, token),
+        ],
+    );
     let owned: Box<dyn std::any::Any + Send + Sync> = Box::new((driver, page));
     let (session, lines) = Session::connect(&url, Some(owned))?;
 
@@ -570,7 +580,7 @@ pub(crate) fn launch(
     session
         .command(
             "script.addPreloadScript",
-            json!({ "functionDeclaration": preload(token), "contexts": [session.context()] }),
+            json!({ "functionDeclaration": preload, "contexts": [session.context()] }),
             COMMAND_TIMEOUT,
         )
         .map_err(|failure| failure.into_error("script.addPreloadScript"))?;
@@ -582,20 +592,4 @@ pub(crate) fn launch(
         )
         .map_err(|failure| failure.into_error("browsingContext.navigate"))?;
     Ok((session, lines))
-}
-
-/// The preload that installs the page's launch object before the app's module runs: the agent's
-/// endpoint, the export's global, and `token`. Only a top-level document gets it: a frame inside
-/// the page is no app this session started.
-#[must_use]
-pub fn preload(token: &str) -> String {
-    let object = json!({
-        ENDPOINT_EXTRA: crate::connection::bidi::PAGE_EXPORT,
-        TOKEN_EXTRA: token,
-    });
-    format!(
-        "() => {{ if (globalThis.parent !== globalThis) {{ return; }} globalThis[{global}] = \
-         {object}; }}",
-        global = Value::from(PAGE_LAUNCH_GLOBAL),
-    )
 }

@@ -288,7 +288,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - Accent colour and scroll-bar behaviour ([ADR-0359](adr/ADR-0359-system-preferences-carry-the-accent-colour-and-the-scroll-bar-behaviour.md)): Windows read both on Windows 11 but no run changed them live; Linux ran against a stand-in portal only; macOS is type-checked, its appearance-resolved accent and the light/dark notice included. The Web reports no accent: a browser that resists fingerprinting resolves the CSS `AccentColor` to a fixed colour a page cannot tell from the user's, and no run has shown which browsers resolve it truthfully. Android reports no accent: its dynamic colour is a set of tonal palettes, and the consumer that would read it is a Material dynamic colour scheme, not yet built; a Material application does not follow any host's accent yet. No host reads a track-click setting but macOS.
 - A snapshot read fails value by value: on Windows a getter that fails keeps the value accepted before it and owes a bounded retry, on macOS a value AppKit cannot give is no observation, on Linux each portal key stands alone ([ADR-0359](adr/ADR-0359-system-preferences-carry-the-accent-colour-and-the-scroll-bar-behaviour.md) §5); iOS and the Web have no getter that fails. Android still fails its whole read when its one JNI batch fails or reports a negative gesture timeout, and retries it on the fixed interval of `preferences::read` rather than the bounded `Retries` schedule.
 - Never run: regional formats ([ADR-0278](adr/ADR-0278-regional-formats-are-the-unicode-locale-extension-keys.md)). Every host reads them: Windows from Region settings, Linux from `LC_TIME`, `LC_MEASUREMENT` and GNOME's clock format, macOS and iOS from Foundation's locale and calendar, Android from its calendar, the 24-hour setting and Android 14's `fw` and `nu` keywords, and the Web from `Intl`. None has run on a device or in a browser. The Web reports only what its `Intl` defaults to, and Android reports no units, since Android 14's regional preferences offer a temperature unit rather than a measurement system. A date or time pattern the user typed (a custom Windows short date) is not carried, since its syntax is the host's own.
-- Never run: every host reads contrast and the preferred languages, but macOS and iOS are type-checked only, the Web ran on Node rather than in a browser, and Linux ran against a stand-in portal rather than a desktop session.
+- Never run: every host reads contrast and the preferred languages, but macOS is type-checked only, the Web ran on Node rather than in a browser, and Linux ran against a stand-in portal rather than a desktop session. iOS ran on the iPhone Duo Simulator (iOS 27.1, 2026-12-23): contrast and the text size followed live, and the languages after a relaunch; a change of languages made in Settings is not shown to wake a running app.
 - Windows text scale is applied linearly. WinUI scales larger text less by an undocumented curve, so large text grows more than in a WinUI control at the same setting.
 - Gesture presets per platform and pointer kind, accessibility floors, per-display geometry and headless injection landed with the [interaction spec](plans/specs/flui-interaction/completeness/tasks.md) (ADR-0212).
 - Layout direction, per-app language, and system fonts and fallback are separate rows, tracked by [Locale edge: layout direction, per-app language, system fonts and fallback](#locale-edge-layout-direction-per-app-language-system-fonts-and-fallback).
@@ -660,6 +660,22 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A page's agent is reached through the browser's own remote protocol (ADR-0288 §6): `flui run --agent` speaks WebDriver BiDi to Firefox and the DevTools protocol to Chrome, Chromium, Edge, Brave and Opera, which need no driver of their own. Safari has neither: `safaridriver` speaks classic WebDriver, which has no channel or binding a page can report through, so `flui run --agent --device browser:safari` is refused, naming this entry.
 - The likely shape is a third dialect of the CLI's `BrowserLink` once `safaridriver` serves WebDriver BiDi, or one over classic WebDriver that polls the page for its lines.
 - The check is `flui run --agent` in Safari on macOS, `flui mcp` reading the app and acting on it, and a reload reconnecting.
+
+### A Chromium on Windows listens on a debugging port
+
+> **Environments:** Web (Chromium and Firefox started by `flui run --agent`) · **Who it hurts:** A developer whose machine runs something hostile while an agent's browser is open · **Parity:** none yet (the driver agent has no row)
+
+- `flui run --agent` starts a Chromium on Linux and macOS with `--remote-debugging-pipe`, over two pipes only the command holds. On Windows the browser takes its pipes as inherited handles named by `--remote-debugging-io-pipes`, which `std::process` cannot pass, so it is started with `--remote-debugging-port=0`: any process of the machine that finds the port can drive that browser, which runs in a profile of its own with no sign-ins, until the run ends. Firefox has no pipes on any system; it takes one session, the command's, and refuses the next. A message of a page longer than 96 MiB, which the pipes skip, ends the link over the WebSocket of either.
+- The likely shape is `CreateProcessW` with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` in the CLI, or `std::os::windows::process::ProcThreadAttributeList` once it is stable, and the pipes read through `flui_protocol::endpoint::PolledStream`'s Windows half.
+- The check is `chromium_is_driven_over_the_devtools_protocol` on Windows over `Reach::Pipes`: `a_browser_is_started_on_pipes_or_on_a_port_it_picks_and_names` holds that such a command line names no port, and the first ends by seeing the browser go with its pipes.
+
+### On Windows a session file is read whoever wrote it
+
+> **Environments:** Windows · **Who it hurts:** A developer whose machine other people sign in to · **Parity:** none yet (the driver agent has no row)
+
+- `flui mcp`, `flui drive`, `flui record` and `flui perf record` look for the session file in the `target/` of the working directory and of every directory above it. On Unix a file another user owns is refused, a local endpoint is told the token only where the same user serves it, and a forwarded Android port only while its `flui run` goes on; Windows asks none of the three. Any user may make a directory at the root of a drive, so for a project under `C:\dev` another user's `C:\target\flui-agent.json` is found when the project has none of its own, and names a pipe of theirs; and a killed run leaves the developer's own file, whose pipe name or port another user may take.
+- The likely shape is the file's owner read through `GetSecurityInfo` on the open handle, and the pipe's server through `GetNamedPipeServerProcessId` and its process's token, each taken when it is the user of the caller's own token, Administrators or SYSTEM; and `OpenProcess` for a forwarded session's `pid`.
+- The check is a file and a pipe of another account refused by `Credentials::read` and `flui-driver`'s `connect_local` on Windows.
 
 ### `flui run` reaches no iOS device
 
@@ -1165,13 +1181,10 @@ The limits of `flui-engine`, each stated where the code holds it:
 - the pipeline of a clip mask of paths builds in 4.3 s on Direct3D 12 (RTX 3070 Ti), where those
   of its rectangles and curves build in 0.11 and 0.23 s, and a frame that clips to a free-form path
   before the warm-up has reached it waits for that build;
-- a path made as a rectangle, a rounded rectangle whose radii fit its box, or a rounded
-  superellipse with circular corners is drawn as that shape only by an antialiased `SrcOver` fill
-  without a shader: its stroke, its aliased, blended or shaded fill stand where the path was
-  recorded while a clip to the same path fits the device grid, up to half a pixel apart off the
-  grid; and a rounded rectangle whose radii exceed its sides (a pill as a radius of 999) is
-  tessellated from its curves into a four-sample pass, and fitted by neither its fill nor its
-  clip, since no reader normalizes the radii before it asks whether the direct fill draws them;
+- a path made as a rectangle, a rounded rectangle, or a rounded superellipse with circular
+  corners is drawn as that shape only by an antialiased `SrcOver` fill without a shader: its
+  stroke, its aliased, blended or shaded fill stand where the path was recorded while a clip to
+  the same path fits the device grid, up to half a pixel apart off the grid;
 - the budget's floor of 256 MiB is the same on every host (`MIN_BUDGET_BYTES`, `crates/flui-engine/src/resources/memory.rs`): no host lowers it for a small device or raises it for a large one, and no `AppConfig` field sets the budget;
 - an external texture has no managed producer factory and the engine keeps no ledger of them;
 - a blur under a non-uniform affine transform is not directional, so a kernel the device axes do

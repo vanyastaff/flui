@@ -330,7 +330,7 @@ impl<H: Host> Session<H> {
                 Error::Io(_) | Error::Protocol { .. } | Error::NotDriver { .. }
             ) || is_gone(&error);
             if !may_pass || Instant::now() >= deadline {
-                return Err(unreachable_app(&error));
+                return Err(Box::new(unreachable_app(&error)));
             }
             thread::sleep(PAUSE);
         }
@@ -390,14 +390,14 @@ fn is_gone(error: &Error) -> bool {
 }
 
 /// The answer to a call that found no app to make it to.
-fn unreachable_app(error: &Error) -> Box<ErrorObject> {
+fn unreachable_app(error: &Error) -> ErrorObject {
     if !matches!(error, Error::Io(_) | Error::Protocol { .. }) && !is_gone(error) {
-        return Box::new(error.to_wire());
+        return error.to_wire();
     }
-    let mut object = Box::new(ErrorObject::new(
+    let mut object = ErrorObject::new(
         ErrorCode::Gone,
         format!("{error}. Is the app running? Start it with `flui run --agent`."),
-    ));
+    );
     object.kind = Some(HandleKind::Process);
     object.retry = Retry::WhenAppears;
     object

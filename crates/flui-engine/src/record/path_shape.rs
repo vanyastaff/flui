@@ -20,7 +20,7 @@ use flui_painting::paint::Path;
 ///
 /// Both routes read the shape here, so the fill and the clip of one path end
 /// at one edge: on the device grid for a rectangle and for a rounded shape
-/// the direct fill draws, where the path stands for the other two
+/// the direct fill draws, where the path stands for an oval
 /// (ADR-0425 §4). A `Material` fills and clips by one path, its shape's.
 ///
 /// Flutter probes a path's verbs for the same shapes at both sites
@@ -33,8 +33,8 @@ use flui_painting::paint::Path;
 pub(crate) enum PathShape {
     /// A rectangle.
     Rect(Rect<f64>),
-    /// A rounded rectangle the direct fill draws: its radii fit its box as
-    /// given ([`BoxCorners::of_unbuilt`](crate::record::batches::corners::BoxCorners::of_unbuilt)).
+    /// A rounded rectangle, with the corners the path holds: fitted to its
+    /// sides, so the direct fill draws it (`Path::from_rrect`).
     RRect(RRect),
     /// A rounded superellipse the direct fill draws: each corner circular and
     /// no wider than half the shorter side
@@ -43,11 +43,6 @@ pub(crate) enum PathShape {
     /// An oval, by its bounds. No edge of it lies along an axis, so nothing
     /// of it fits the grid.
     Oval(Rect<f64>),
-    /// A rounded rectangle whose radii exceed its box sides (or with no area),
-    /// which [`BoxCorners::of_unbuilt`](crate::record::batches::corners::BoxCorners::of_unbuilt)
-    /// refuses. The path route fills it from the path's curves, where they
-    /// stand, so its clip keeps its bounds as recorded too.
-    UnfittedRRect(RRect),
 }
 
 impl PathShape {
@@ -56,14 +51,12 @@ impl PathShape {
     /// `None` where the path was edited after its constructor, and where the
     /// shape's draw and mask node would not resolve the contour `Path`
     /// builds for it: a rectangle that runs right to left or bottom to top,
-    /// a non-finite value, an oval with no area, and a corner radius with
-    /// one component zero or negative, which the contour squares while the
-    /// node would still fit its other component to the side. `None` as well
+    /// a value that is not finite and an oval with no area. `None` as well
     /// for a rounded superellipse the direct fill does not draw, which has
     /// no clip that keeps its bounds. Such a path is drawn and clipped from
     /// its curves.
     pub(crate) fn of(path: &Path) -> Option<Self> {
-        use crate::record::{batches::corners::BoxCorners, instancing::is_direct_circular_box};
+        use crate::record::instancing::is_direct_circular_box;
         let runs_forward = |rect: Rect<f64>| {
             rect.is_finite()
                 && rect.width().is_finite()
@@ -71,14 +64,10 @@ impl PathShape {
                 && rect.left() <= rect.right()
                 && rect.top() <= rect.bottom()
         };
-        let square_or_curved = |corners: [Radius<f64>; 4]| {
-            corners.into_iter().all(|corner| {
-                corner == Radius::ZERO
-                    || (corner.x.is_finite()
-                        && corner.y.is_finite()
-                        && corner.x > 0.0
-                        && corner.y > 0.0)
-            })
+        let finite = |corners: [Radius<f64>; 4]| {
+            corners
+                .into_iter()
+                .all(|corner| corner.x.is_finite() && corner.y.is_finite())
         };
         if let Some(rect) = path.rect_hint() {
             return runs_forward(rect).then_some(Self::Rect(rect));
@@ -94,16 +83,7 @@ impl PathShape {
                 rrect.bottom_right,
                 rrect.bottom_left,
             ];
-            if !(runs_forward(rrect.rect) && square_or_curved(corners)) {
-                return None;
-            }
-            return Some(
-                if BoxCorners::of_unbuilt(rrect.bounding_rect(), corners).is_some() {
-                    Self::RRect(rrect)
-                } else {
-                    Self::UnfittedRRect(rrect)
-                },
-            );
+            return (runs_forward(rrect.rect) && finite(corners)).then_some(Self::RRect(rrect));
         }
         let rse = path.rsuperellipse_hint()?;
         let corners = [
@@ -162,7 +142,7 @@ mod tests {
         let moved_by = Offset::new(6.5, -4.25);
         let moved = BOUNDS.translate_offset(moved_by);
         let no_width = Rect::from_ltrb(12.0, 10.0, 12.0, 54.0);
-        let rows: [(&str, Path, PathShape); 18] = [
+        let rows: [(&str, Path, PathShape); 24] = [
             (
                 "rectangle",
                 Path::rectangle(BOUNDS),
@@ -233,23 +213,56 @@ mod tests {
                     Radius::elliptical(14.0, 20.0),
                     Radius::elliptical(18.0, 16.0),
                 )),
-                PathShape::UnfittedRRect(RRect::from_rect_and_corners(
-                    BOUNDS,
-                    Radius::elliptical(40.0, 12.0),
-                    Radius::elliptical(30.0, 10.0),
-                    Radius::elliptical(14.0, 20.0),
-                    Radius::elliptical(18.0, 16.0),
-                )),
+                PathShape::RRect(
+                    RRect::from_rect_and_corners(
+                        BOUNDS,
+                        Radius::elliptical(40.0, 12.0),
+                        Radius::elliptical(30.0, 10.0),
+                        Radius::elliptical(14.0, 20.0),
+                        Radius::elliptical(18.0, 16.0),
+                    )
+                    .normalized(),
+                ),
             ),
             (
                 "rounded rectangle whose radii pass its sides",
                 Path::from_rrect(RRect::from_rect_circular(BOUNDS, 80.0)),
-                PathShape::UnfittedRRect(RRect::from_rect_circular(BOUNDS, 80.0)),
+                PathShape::RRect(RRect::from_rect_circular(BOUNDS, HALF)),
             ),
             (
                 "rounded rectangle with no width",
                 Path::from_rrect(RRect::from_rect_circular(no_width, 9.5)),
-                PathShape::UnfittedRRect(RRect::from_rect_circular(no_width, 9.5)),
+                PathShape::Rect(no_width),
+            ),
+            (
+                "rounded rectangle with a corner of no height",
+                Path::from_rrect(rrect_with(Radius::elliptical(8.0, 0.0))),
+                PathShape::RRect(rrect_with(Radius::ZERO)),
+            ),
+            (
+                "rounded rectangle with a corner of no width",
+                Path::from_rrect(rrect_with(Radius::elliptical(0.0, 8.0))),
+                PathShape::RRect(rrect_with(Radius::ZERO)),
+            ),
+            (
+                "rounded rectangle with a negative corner",
+                Path::from_rrect(rrect_with(Radius::circular(-4.0))),
+                PathShape::RRect(rrect_with(Radius::ZERO)),
+            ),
+            (
+                "rounded superellipse whose radii pass its sides",
+                Path::from_rsuperellipse(RSuperellipse::from_rect_circular(BOUNDS, 80.0)),
+                PathShape::RSuperellipse(RSuperellipse::from_rect_circular(BOUNDS, HALF)),
+            ),
+            (
+                "rounded superellipse with a corner of no height",
+                Path::from_rsuperellipse(rsuperellipse_with(Radius::elliptical(8.0, 0.0))),
+                PathShape::RSuperellipse(rsuperellipse_with(Radius::ZERO)),
+            ),
+            (
+                "rounded superellipse with no width",
+                Path::from_rsuperellipse(RSuperellipse::from_rect_circular(no_width, 9.5)),
+                PathShape::Rect(no_width),
             ),
             (
                 "rounded superellipse, four circular corners, one of them square",
@@ -287,7 +300,7 @@ mod tests {
         two_shapes.add_rect(BOUNDS);
         let mut added = Path::new();
         added.add_rect(BOUNDS);
-        let rows: [(&str, Path); 24] = [
+        let rows: [(&str, Path); 18] = [
             ("empty path", Path::new()),
             ("rectangle with a line added", edited),
             ("rounded rectangle with a rectangle added", two_shapes),
@@ -314,18 +327,6 @@ mod tests {
                 Path::from_rrect(RRect::from_rect_circular(backwards, 9.5)),
             ),
             (
-                "rounded rectangle with a corner of no height",
-                Path::from_rrect(rrect_with(Radius::elliptical(8.0, 0.0))),
-            ),
-            (
-                "rounded rectangle with a corner of no width",
-                Path::from_rrect(rrect_with(Radius::elliptical(0.0, 8.0))),
-            ),
-            (
-                "rounded rectangle with a negative corner",
-                Path::from_rrect(rrect_with(Radius::circular(-4.0))),
-            ),
-            (
                 "rounded rectangle with a corner that is not a number",
                 Path::from_rrect(rrect_with(Radius::elliptical(f64::NAN, 8.0))),
             ),
@@ -338,24 +339,12 @@ mod tests {
                 Path::from_rsuperellipse(RSuperellipse::from_rect_circular(upside_down, 9.5)),
             ),
             (
-                "rounded superellipse with a corner of no height",
-                Path::from_rsuperellipse(rsuperellipse_with(Radius::elliptical(8.0, 0.0))),
-            ),
-            (
                 "rounded superellipse with an elliptical corner",
                 Path::from_rsuperellipse(rsuperellipse_with(Radius::elliptical(20.0, 9.0))),
             ),
             (
                 "rounded superellipse with a corner past half its shorter side",
                 Path::from_rsuperellipse(rsuperellipse_with(Radius::circular(HALF + 0.5))),
-            ),
-            (
-                "rounded superellipse whose radii pass its sides",
-                Path::from_rsuperellipse(RSuperellipse::from_rect_circular(BOUNDS, 80.0)),
-            ),
-            (
-                "rounded superellipse with no width",
-                Path::from_rsuperellipse(RSuperellipse::from_rect_circular(no_width, 9.5)),
             ),
         ];
         for (name, path) in rows {
