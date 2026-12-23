@@ -157,9 +157,12 @@ pixel and every picture is still the one the walk draws.
   of the taps outside, and the nearest texel is there or not.
 - The footprint is worked out at each pixel and not on the host, as §2 has it for an image draw: a
   textured mesh maps each triangle by a matrix of its own.
-- A straight texel (§1) is premultiplied and weighed by the shader at the texels the sampler would have
-  read. That is a flag of the draw's uniforms and not a pipeline, as the range is: a shader fill is a draw
-  of its own, so no batch is broken by it, and each pipeline is a start's time.
+- A straight texel (§1) is premultiplied and weighed by the shader, which reads it at its centre: weighed
+  alone there, and tiled by the sampler as any other. Loaded by index it is the same texel, but the
+  integer remainders that tile an index cost Direct3D's compiler 1.45 s of each start on a Core i9-13900K
+  (the fragment stage takes it 1.76 s with them and 0.31 s without). It is a flag of the draw's uniforms
+  and not a pipeline, as the range is: a shader fill is a draw of its own, so no batch is broken by it,
+  and each pipeline is a start's time.
 - The range applies to the mean of the points, as in §4, with the gain map tiled by the same sampler and
   weighed over the points by the share of each inside a decal, as the colour is.
 - A fragment program's `flui_image` still weighs its texels one by one: its slots are atlas rectangles,

@@ -803,13 +803,14 @@ impl Footprint {
 /// its edge transparent, and what it interpolates were taken from there: one texel at `None`,
 /// four at `Low`, four of each of two levels where `Medium` minifies and sixteen where `High`
 /// magnifies. So a repeat's seam blends the far edge in, at every level, and a decal's edge
-/// fades to nothing over one texel, half of it past the image. The texels are read through
-/// the sampler, and one by one where their colour is not multiplied by their alpha.
+/// fades to nothing over one texel, half of it past the image. The sampler interpolates the texels,
+/// or reads them one by one where their colour is not multiplied by their alpha.
 ///
 /// Red-check: with `AddressMode::ClampToEdge` for a repeat or a mirror in `samplers::Tiling::of`,
-/// its rows of the sampler miss; with `tileTexel` clamping, the other ones; with `decalShare`
-/// answering one, or `cubicWeights` its `weights`, a decal's; with the texel's own colour in
-/// `premultipliedTexel`, the straight ones; with `share` left out of `readPoint`, `Medium`'s.
+/// its rows miss on both routes; with `corner` for `corner + 0.5` in `weighedLevel`, the straight
+/// ones; with `decalShare` answering one, or `cubicWeights` its `weights`, a decal's; with the
+/// texel's own colour in `premultipliedTexel`, the straight ones; with `share` left out of
+/// `readPoint`, `Medium`'s.
 #[test]
 fn an_image_shader_reads_its_tiled_plane() {
     let (device, queue) = test_device_and_queue();

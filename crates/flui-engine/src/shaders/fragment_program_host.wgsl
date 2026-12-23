@@ -1,6 +1,6 @@
 // Host wrapper for validated custom `FragmentProgram` shaders (ADR-0467).
 // Prepended with `include/clip_masked.wgsl`, `include/coverage.wgsl`,
-// `cubic.wgsl`, `include/tile_texel.wgsl`, `include/tiled_image.wgsl`, followed by user
+// `cubic.wgsl`, `include/tiled_image.wgsl`, followed by user
 // `fn flui_fragment(frag_coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32>`
 // and `include/fragment_folded.wgsl`.
 

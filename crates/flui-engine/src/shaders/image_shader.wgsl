@@ -6,7 +6,7 @@
 // or clamps the texels it interpolates at every level (ADR-0501 §6).
 //
 // Prepended with `include/clip_masked.wgsl`, `blend_math.wgsl`, `cubic.wgsl`,
-// `include/cubic_fetch.wgsl`, `include/tile_texel.wgsl` and
+// `include/cubic_fetch.wgsl` and
 // `include/image_sample.wgsl`, whose range is bound at group 1, bindings 3 and 4.
 struct Viewport {
     size: vec2<f32>,
@@ -139,33 +139,27 @@ fn decalShare(position: vec2<f32>, size: vec2<f32>) -> f32 {
     return share.x * share.y;
 }
 
-// The texel at `index` of an axis of `size` texels, where a decal axis answers its
-// nearest: `decalShare` takes the rest away.
-fn tiledIndex(index: vec2<i32>, size: vec2<i32>) -> vec2<i32> {
-    let tile = select(img_u.flags.xy, vec2<u32>(0u), img_u.flags.xy == vec2<u32>(TILE_DECAL));
-    return vec2<i32>(tileTexel(index.x, size.x, tile.x), tileTexel(index.y, size.y, tile.y));
-}
-
-fn premultipliedTexel(index: vec2<i32>, size: vec2<i32>, level: i32) -> vec4<f32> {
-    let straight = textureLoad(img_tex, tiledIndex(index, size), level);
+fn premultipliedTexel(centre: vec2<f32>, level: i32) -> vec4<f32> {
+    let straight = textureSampleLevel(img_tex, img_sampler, centre, f32(level));
     return vec4<f32>(straight.rgb * straight.a, straight.a);
 }
 
 // What the sampler reads of premultiplied texels, of straight ones: each is
-// multiplied by its alpha before it is weighed.
+// multiplied by its alpha before it is weighed. The sampler still tiles them: read at
+// its centre, a texel is weighed alone.
 fn weighedLevel(position: vec2<f32>, size: vec2<f32>, level: i32) -> vec4<f32> {
-    let texels = vec2<i32>(size);
     let corner = floor(position - vec2<f32>(0.5));
     let t = position - vec2<f32>(0.5) - corner;
-    let base = vec2<i32>(corner);
+    let first = (corner + vec2<f32>(0.5)) / size;
+    let next = (corner + vec2<f32>(1.5)) / size;
     let top = mix(
-        premultipliedTexel(base, texels, level),
-        premultipliedTexel(base + vec2<i32>(1, 0), texels, level),
+        premultipliedTexel(first, level),
+        premultipliedTexel(vec2<f32>(next.x, first.y), level),
         t.x,
     );
     let bottom = mix(
-        premultipliedTexel(base + vec2<i32>(0, 1), texels, level),
-        premultipliedTexel(base + vec2<i32>(1, 1), texels, level),
+        premultipliedTexel(vec2<f32>(first.x, next.y), level),
+        premultipliedTexel(next, level),
         t.x,
     );
     return mix(top, bottom, t.y);

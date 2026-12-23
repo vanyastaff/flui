@@ -1019,7 +1019,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   §6) loads the draw's entry outside the atlas (`TextureKey::standalone`), so the sampler's address modes
   repeat and mirror it (`samplers::Tiling`) and one texel is interpolated with the next across a tile's
   edge at every level. A decal's edge is the share of a bilinear read that falls inside the image, and a
-  straight texel is weighed by the shader at the places the sampler would read
+  straight texel is read at its centre, where the sampler tiles it alone, and weighed by the shader
   (`an_image_shader_reads_its_tiled_plane`). Its footprint is worked out per pixel, since a textured mesh
   has a map per triangle.
 - **What a draw reads of its image** is worked out once on the host, since the map from pixels to

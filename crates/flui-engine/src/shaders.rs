@@ -476,7 +476,6 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
         wgsl_source!("blend_math.wgsl"),
         wgsl_source!("cubic.wgsl"),
         wgsl_source!("include/cubic_fetch.wgsl"),
-        wgsl_source!("include/tile_texel.wgsl"),
         image_sample_in_group!(1),
         wgsl_source!("image_shader.wgsl"),
     );
@@ -533,7 +532,6 @@ pub(crate) const FRAGMENT_PROGRAM_PREFIX: &str = concat!(
     clip_prelude!(masked),
     wgsl_source!("include/coverage.wgsl"),
     wgsl_source!("cubic.wgsl"),
-    wgsl_source!("include/tile_texel.wgsl"),
     wgsl_source!("include/tiled_image.wgsl"),
     wgsl_source!("fragment_program_host.wgsl"),
 );
