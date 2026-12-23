@@ -481,12 +481,12 @@ line to add, under the stable ids `project.declarations`, `project.android-manif
 carries a note saying so (`doctor_lists_what_a_manifest_lacks_of_the_crates_declarations`).
 
 `flui doctor --domains` (`commands/doctor/domains.rs`) fetches each associated domain's
-`apple-app-site-association` and `assetlinks.json` with `Https`: `ureq` over rustls with the
-platform's verifier, the client a Linux host's HTTP capability runs (ADR-0280), `https` only, no
-redirect, a 15-second deadline and 128 KiB. The fetch sits behind the `Fetch` trait, so
-`each_associated_domain_is_checked_for_both_files` answers from a table without a network, and
-`doctor_checks_the_associated_domains_only_when_asked` shows that nothing is fetched without
-the flag.
+`apple-app-site-association` and `assetlinks.json` with the client of `https.rs`: `ureq` over
+rustls with the platform's verifier, the client a Linux host's HTTP capability runs (ADR-0280),
+`https` only, no redirect, a 15-second deadline and 128 KiB. The fetch sits behind the `Fetch`
+trait, so `each_associated_domain_is_checked_for_both_files` answers from a table without
+a network, and `doctor_checks_the_associated_domains_only_when_asked` shows that nothing is
+fetched without the flag.
 
 `flui add <capability>` (`commands/add.rs`) links a capability crate: it enables the facade
 feature that carries it (`toml_edit`, the file's formatting kept) or, without the facade, runs
@@ -801,6 +801,25 @@ it back with Apple's own tools (`an_ios_release_is_archived_with_what_app_store_
 The icon is one file for the application, not one per platform: it is checked once
 (`build/app_icon.rs`) for the strictest reader, the App Store, which wants 1024 pixels and no alpha
 channel, and every smaller size scales down from it.
+
+### An upload speaks the store's API; a notarisation runs Apple's tools
+
+`flui upload ios` (`app_store/`) could run Apple's uploader: `altool` needs a Mac, Transporter a Mac
+or a Java runtime. App Store Connect has taken builds through its public API since version 4.1, so
+the command asks it directly and the upload needs no Mac: `connect.rs` announces the build and its
+file, puts each part where App Store Connect says once the parts are seen to be the whole archive,
+and asks for the verdict at widening intervals. The storage that takes the parts never sees the
+account's token, and each request to the API carries one of its own that stands ten minutes
+(`an_archive_reaches_the_build_app_store_connect_opened_for_it`). A part is sent again when it is
+lost; an announcement is not, since App Store Connect may have carried it out
+(`a_lost_part_is_sent_again_and_a_lost_announcement_is_not`). The network and the clock sit behind
+the `Wire` trait, and both commands that reach the network share the client of `https.rs`.
+
+A notarisation has a public API too, and it needs a second upload protocol with its own signature.
+The bundle is staged and signed only on a Mac, where Xcode's `notarytool` and `stapler` are, so
+`build/apple_signing/notary.rs` runs those in the bundle's publication: a bundle Apple refuses is
+never published (`a_mac_bundle_is_published_only_once_notarised`). `notarytool` ends well for a
+refused bundle, so the answer is read, not the exit code.
 
 ### One output policy, two audiences
 

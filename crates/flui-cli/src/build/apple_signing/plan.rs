@@ -567,7 +567,7 @@ impl Plan {
     }
 
     /// The identity that signs, `None` for an unsigned plan.
-    fn identity(&self) -> Option<&Identity> {
+    pub(super) fn identity(&self) -> Option<&Identity> {
         match &self.signer {
             Signer::Unsigned => None,
             Signer::AdHoc => Some(&Identity::AdHoc),

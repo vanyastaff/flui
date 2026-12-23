@@ -165,6 +165,10 @@ pub(crate) enum BuildError {
     #[error("signing the Apple bundle: {0}")]
     AppleSigning(#[from] crate::build::apple_signing::Error),
 
+    /// A macOS bundle cannot be notarised as `--notarize` asks.
+    #[error(transparent)]
+    Notary(#[from] crate::build::apple_signing::NotaryError),
+
     /// I/O error occurred
     #[error("I/O error")]
     Io(#[from] std::io::Error),

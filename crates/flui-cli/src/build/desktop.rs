@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 #[cfg(any(target_os = "macos", test))]
-use crate::build::apple_signing::Plan;
+use crate::build::apple_signing::{NOTARY_DEADLINE, Notary, Plan};
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{BuildArtifacts, BuilderContext, FinalArtifacts};
 #[cfg(any(target_os = "macos", test))]
@@ -282,6 +282,7 @@ impl DesktopBuilder {
             executable_name: &exe_name,
             info_plist: &plist,
             assets: &assets,
+            notary: ctx.notary.as_ref(),
         };
         let signing = ctx
             .apple_signing
@@ -315,19 +316,22 @@ struct MacosBundleParts<'a> {
     info_plist: &'a str,
     /// The application's assets, staged in `Contents/Resources`.
     assets: &'a [crate::build::assets::PackagedAsset],
+    /// Who has the signed bundle notarised before it is published.
+    notary: Option<&'a Notary>,
 }
 
 /// Stage the bundle `parts` describes in a scratch directory beside its
 /// output, sign it there when `signing` gives the plan, the bundle
-/// identifier and the declarations, running each tool through `tool`, and
+/// identifier and the declarations, have it notarised when `parts` names a
+/// notary, running each tool through `tool`, and
 /// publish it by rename only once `codesign --verify` passes: a failed or
 /// interrupted signature leaves the earlier bundle at the output, or none.
 /// Gives the published bundle and its size.
 ///
 /// # Errors
 ///
-/// The output is a link or a file; a file cannot be staged; the signature
-/// fails; the rename fails.
+/// The output is a link or a file; a file cannot be staged; the signature or the
+/// notarisation fails; the rename fails.
 #[cfg(any(target_os = "macos", test))]
 fn publish_macos_bundle(
     parts: &MacosBundleParts<'_>,
@@ -370,6 +374,13 @@ fn publish_macos_bundle(
             &scratch,
             &mut |program, args| tool(&mut staging, program, args),
         )?;
+    }
+    if let Some(notary) = parts.notary {
+        staging.allow(NOTARY_DEADLINE);
+        let scratch = staging.path().to_path_buf();
+        notary.notarise(&staged, &scratch, &mut |program, args| {
+            tool(&mut staging, program, args)
+        })?;
     }
     let size_bytes = tree_bytes(&staged)?;
     let published = parent.join(&file_name);
@@ -556,6 +567,7 @@ mod tests {
             executable_name: "notes",
             info_plist: "<plist/>",
             assets: &[],
+            notary: None,
         };
         let plan = Plan::unconfigured(BundlePlatform::IosSimulator);
         let declarations = Declarations::default();
@@ -614,5 +626,62 @@ mod tests {
         );
         assert_eq!(size_bytes, 8 + 8);
         assert_eq!(leftovers(), Vec::<std::ffi::OsString>::new());
+    }
+
+    /// A notarised bundle is signed, then read by Apple's service, then
+    /// published: one the service refuses leaves the earlier bundle whole.
+    #[test]
+    fn a_mac_bundle_is_published_only_once_notarised() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let output = dir.path().join("out");
+        let earlier = output.join("Notes.app");
+        std::fs::create_dir_all(&earlier).expect("an earlier bundle");
+        let executable = dir.path().join("notes");
+        std::fs::write(&executable, b"a Mach-O").expect("executable");
+        let notary = crate::build::apple_signing::sample_notary(None);
+        let parts = MacosBundleParts {
+            output_dir: &output,
+            name: "Notes",
+            executable: &executable,
+            executable_name: "notes",
+            info_plist: "<plist/>",
+            assets: &[],
+            notary: Some(&notary),
+        };
+        let plan = Plan::unconfigured(BundlePlatform::IosSimulator);
+        let declarations = Declarations::default();
+        let signing = Some((&plan, "com.example.notes", &declarations));
+        for (status, published) in [("Invalid", false), ("Accepted", true)] {
+            let mut ran = Vec::new();
+            let ended = publish_macos_bundle(&parts, signing, &mut |_, program, args| {
+                let named = args
+                    .iter()
+                    .take(2)
+                    .map(|arg| arg.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                ran.push(match program {
+                    "xcrun" => named.clone(),
+                    _ => program.to_owned(),
+                });
+                Ok(match named.as_str() {
+                    "notarytool submit" => format!(r#"{{"id":"1","status":"{status}"}}"#),
+                    "notarytool log" => r#"{"issues":[]}"#.to_owned(),
+                    _ => String::new(),
+                }
+                .into_bytes())
+            });
+            assert_eq!(ended.is_ok(), published, "{ended:?}");
+            assert_eq!(earlier.join("Contents").exists(), published);
+            let last = if published {
+                "stapler staple"
+            } else {
+                "notarytool log"
+            };
+            assert_eq!(
+                ran,
+                ["codesign", "codesign", "ditto", "notarytool submit", last]
+            );
+        }
     }
 }

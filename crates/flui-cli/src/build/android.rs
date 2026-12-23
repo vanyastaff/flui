@@ -1108,6 +1108,11 @@ mod tests {
         for (profile, bundled, ran) in [
             (Profile::Debug, false, "-Pabi=arm64 assembleDebug"),
             (
+                Profile::Debug,
+                true,
+                "-Pabi=arm64 assembleDebug bundleDebug",
+            ),
+            (
                 Profile::Release,
                 true,
                 "-Pabi=arm64 assembleRelease bundleRelease",
