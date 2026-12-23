@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use flui_driver::pixels::CaptureSource;
+use flui_driver::protocol::error::{ErrorCode, ErrorObject};
 use flui_driver::protocol::input::{ActionSequence, ImeAction, InputSource, KeyAction};
 use flui_driver::protocol::input_recording::REDACTED;
 use flui_driver::protocol::report::Report;
@@ -196,6 +197,8 @@ fn text_put_where_the_protocol_has_none_is_redacted() {
         // A text match spread over the call, which the app reads by its `text` alone.
         json!({ "target": target, "match": "exact", "text": "hunter2" }),
         json!({ "target": target, "text": "x", "pin": 4711 }),
+        // A word where the call has a number.
+        json!({ "target": target, "text": "x", "timeout_ms": "hunter2" }),
         // The name of a field can be the text as well as what it holds.
         json!({ "target": target, "text": { "hunter2": true } }),
         json!({ "target": target, "text": ["hunter2", 4711, true] }),
@@ -260,6 +263,8 @@ fn a_number_an_inspected_node_reports_is_redacted() {
                     "kind": "RenderBox",
                     // The protocol has no list here.
                     "rect": [4711, { "hunter2": 4711 }],
+                    // Nor this field, whose name can be the text itself.
+                    "hunter2": true,
                 }],
                 "count": 1,
             })),
@@ -302,6 +307,11 @@ fn a_number_an_inspected_node_reports_is_redacted() {
         json!({ "x": 1.0, "y": 2.0, "width": 120.0, "height": 16.0 }),
         "where the node is stays"
     );
+    assert_eq!(
+        read.ok.as_ref().expect("the tree")["roots"][1][REDACTED],
+        json!(REDACTED),
+        "the trace says a field was left out"
+    );
     let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
     for text in ["4711", "hunter2"] {
         assert!(!rows.contains(text), "{rows}");
@@ -335,5 +345,62 @@ fn a_compositions_caret_goes_with_its_text() {
     assert_eq!(
         performed.command.params["actions"]["sources"][0]["actions"],
         json!([{ "type": "set_composition", "text": REDACTED }])
+    );
+}
+
+/// What the app says on its own is its text as much as what it answers: an announcement, and the
+/// message of a refusal, which can quote the element.
+#[test]
+fn what_an_announcement_or_a_refusal_says_is_redacted() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let rows = |name: &str, options: fn(TraceOptions) -> TraceOptions| {
+        let agent = ScriptedAgent::start(
+            &["window.list", "window.snapshot"],
+            Box::new(|name, _| match name {
+                "window.list" => Reply::LinesThenResult {
+                    lines: vec![json!({
+                        "event": "window.announcement_added",
+                        "params": {
+                            "window": "w1",
+                            "announcement": {
+                                "seq": 1, "urgency": "polite", "revision": 1,
+                                "message": "sent to hunter2",
+                            },
+                        },
+                    })],
+                    result: json!({ "windows": ["w1"] }),
+                },
+                _ => Reply::Error(ErrorObject::new(ErrorCode::Busy, "hunter3 is still sent")),
+            }),
+        )
+        .expect("the stand-in binds its endpoint");
+        let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
+            .expect("the driver attaches");
+        let dir = trace_dir(&root, name);
+        record(
+            &mut driver,
+            &dir,
+            options(TraceOptions::new(&dir)),
+            |driver| {
+                let window = driver.main_window()?.id();
+                let refused = driver.call_value("window.snapshot", json!({ "window": window }));
+                assert!(refused.is_err(), "{refused:?}");
+                Ok(())
+            },
+        );
+        std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows")
+    };
+    let kept = rows("kept", |options| options.keep_text(true));
+    let redacted = rows("redacted", |options| options);
+    for text in ["hunter2", "hunter3"] {
+        assert!(
+            kept.contains(text),
+            "a trace that keeps text has it: {kept}"
+        );
+        assert!(!redacted.contains(text), "{redacted}");
+    }
+    assert!(
+        redacted.contains("window.announcement_added") && redacted.contains("busy"),
+        "what was announced is left out, that something was is not: {redacted}"
     );
 }

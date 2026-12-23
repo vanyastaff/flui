@@ -879,6 +879,39 @@ fn codegen_writes_a_call_that_does_not_repeat() {
     );
 }
 
+/// A call the builders cannot write is sent as it was recorded, and imports nothing a builder of it
+/// would have named.
+#[test]
+fn codegen_imports_only_what_the_test_names() {
+    let button = json!({ "role": "button" });
+    let calls = [
+        (
+            "element.set_value",
+            json!({ "target": { "locator": button }, "value": "9" }),
+            json!({}),
+        ),
+        (
+            "wait.until",
+            json!({ "window": "w5", "condition": { "matches": {
+                "locator": { "role": "button", "within": {} },
+                "expect": { "name": { "match": "exact", "text": "Save" } },
+            } } }),
+            json!({ "end": "satisfied" }),
+        ),
+    ];
+    for (method, params, answer) in calls {
+        let test = once(method, params, answer);
+        assert!(
+            test.contains(&format!("driver.call_value(\"{method}\"")),
+            "{test}"
+        );
+        assert!(
+            test.contains("use flui_driver::{Driver, Launch};\n"),
+            "{method}: {test}"
+        );
+    }
+}
+
 /// A recorded drag has more moves than `json!` takes in one list, and a number past an `i32` is
 /// no integer literal without its type: the call is written so that it compiles.
 #[test]

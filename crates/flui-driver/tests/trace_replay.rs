@@ -118,6 +118,14 @@ fn a_mark_the_app_shows_is_compared_when_the_trace_keeps_text() {
     assert_eq!(report.redacted_texts, 0);
     let report = trace::replay(&trace, &mut showing("?")).expect("the replay runs");
     assert!(report.divergence.is_some(), "{report:?}");
+
+    let dir = trace_dir(&root, "no-mark");
+    let options = TraceOptions::new(&dir).keep_text(true);
+    let trace = record(&mut showing("?"), &dir, options, |driver| {
+        driver.main_window()?.read().map(drop)
+    });
+    let report = trace::replay(&trace, &mut showing(REDACTED)).expect("the replay runs");
+    assert!(report.divergence.is_some(), "{report:?}");
 }
 
 /// A command that broke in the middle of a trace has no answer; the replay stops there, and says
@@ -685,6 +693,86 @@ fn a_replay_compares_a_hold_from_before_the_trace_only_when_it_changes_the_app()
     assert_eq!(divergence.method, "session.holds");
     assert_eq!(divergence.at, "/windows/0/clock_rate");
     assert_eq!(divergence.expected, json!(0.0));
+}
+
+/// A hold the trace's app had in a window the replay's has not is reported, for it changes what
+/// the app does; a window called on one side alone, which holds nothing, is not.
+#[test]
+fn a_replay_misses_what_a_window_it_has_not_held() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let replayed = |name: &str, more: &[(&str, serde_json::Value)]| {
+        let dir = trace_dir(&root, name);
+        record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
+            driver.main_window()?;
+            driver.call_value("session.holds", json!({})).map(drop)
+        });
+        let mut answers = 0;
+        rewrite(&dir, |row| {
+            let windows = row.pointer_mut("/result/ok/windows");
+            if let Some(windows) = windows.and_then(serde_json::Value::as_array_mut)
+                && let Some(held) = windows.iter().find(|held| held.get("span").is_some())
+            {
+                let mut other = held.clone();
+                other["window"] = json!("w9");
+                for (field, value) in more {
+                    other[*field] = value.clone();
+                }
+                windows.push(other);
+                answers += 1;
+            }
+        });
+        assert_eq!(answers, 1, "{name}: one answer lists what is held");
+        let trace = Trace::open(&dir).expect("it reads");
+        trace::replay(&trace, &mut stepper(1)).expect("the replay runs")
+    };
+    let report = replayed("nothing", &[]);
+    assert!(report.matched(), "{report:?}");
+    let report = replayed("a-recording", &[("recordings", json!([7]))]);
+    assert!(
+        report.matched(),
+        "no command of the trace began it: {report:?}"
+    );
+    let report = replayed("a-key", &[("keys", json!(["Shift"]))]);
+    let divergence = report.divergence.expect("the key held");
+    assert_eq!(
+        (&*divergence.method, &*divergence.at),
+        ("session.holds", "/windows/1")
+    );
+}
+
+/// A subscription to the app's own events is no window's, and one from before the trace is no more
+/// the replay's than a window's is.
+#[test]
+fn a_replay_compares_the_apps_subscriptions_the_trace_made() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let opened = json!({ "events": [{ "event": "window.opened" }] });
+    let dir = trace_dir(&root, "app-events");
+    let mut driver = stepper(1);
+    // The window counts its own, so its second and the trace's of the app's have one number.
+    let window = driver.main_window().expect("a window").id();
+    let frames = json!({ "events": [{ "event": "window.frame", "window": window }] });
+    for before in [&opened, &frames, &frames] {
+        driver
+            .call_value("events.subscribe", before.clone())
+            .expect("a subscription before the trace");
+    }
+    let trace = record(&mut driver, &dir, TraceOptions::new(&dir), |driver| {
+        driver.call_value("events.subscribe", opened.clone())?;
+        driver.call_value("session.holds", json!({})).map(drop)
+    });
+    let held = trace
+        .steps()
+        .iter()
+        .find_map(|step| step.result?.ok.as_ref()?.get("app_subscriptions"))
+        .and_then(serde_json::Value::as_array)
+        .expect("the answer lists them");
+    assert_eq!(
+        held,
+        &[json!(1), json!(2)],
+        "one from before the trace, one of its own"
+    );
+    let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+    assert!(report.matched(), "{report:?}");
 }
 
 /// The app serves the capture, and its pixels are what this driver cannot read: the trace and its
