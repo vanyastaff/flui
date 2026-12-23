@@ -488,6 +488,17 @@ impl SparseChildren {
                 }
                 self.by_logical_index.insert(index, resident.id);
             }
+            // Stamped on EVERY reconcile, not only on a move. The host
+            // mints the slot from its current mapping, and that mapping
+            // changes without any child changing index: a list shrinking from
+            // 100 items to 40 leaves every resident where it is, and a
+            // resident that kept its old stamp goes on announcing "of 100".
+            // Stamped before the first update or mount, which may fail and end
+            // the pass: a layout may run before the pass is repeated, and it
+            // finds no two children under one index.
+            for (index, resident) in survivors() {
+                stamp_logical_index(tree, pipeline, host, resident.id, index);
+            }
             for (index, resident) in survivors().filter(|(index, r)| r.index != *index) {
                 tracing::trace!(
                     from = resident.index,
@@ -504,13 +515,6 @@ impl SparseChildren {
                 };
                 if let Some(pos) = *pos {
                     let resident = &residents[pos];
-                    // Stamped on EVERY reconcile, not only on a move. The host
-                    // mints the slot from its current mapping, and that mapping
-                    // changes without any child changing index — a list
-                    // shrinking from 100 items to 40 leaves every resident
-                    // where it is, and a resident that kept its old stamp goes
-                    // on announcing "of 100".
-                    stamp_logical_index(tree, pipeline, host, resident.id, *index);
                     let live = match update_or_replace_resident(
                         resident.id,
                         *index,
@@ -744,9 +748,9 @@ fn update_or_replace_resident(
 ///
 /// Validation completes before mutation: the host is live with a registered
 /// manager, and `failed` is the resident at `logical_index`. The index is then
-/// vacated and the host marked for layout, the failed subtree finalized, the
-/// replacement mounted and seated at the index, and scheduled for its initial
-/// build.
+/// vacated, the failed subtree finalized, the replacement mounted, seated at
+/// the index and scheduled for its initial build, and the host marked for
+/// layout.
 ///
 /// A destructor of the failed subtree that panics is contained, as in the
 /// dense primitive. A panic while mounting the replacement propagates with the
@@ -794,19 +798,27 @@ pub(crate) fn replace_failed_resident(
     );
 
     manager.borrow_mut().forget_child(failed);
-    pipeline.with_mut(|pipeline_owner| pipeline_owner.mark_needs_layout(render_id));
     owner.forget_global_key_reservation(host, failed);
     contain_cleanup(|| tree.remove_subtree(failed, owner, SubtreeRemoval::Finalize));
-    let replacement = tree.insert(view, host, logical_index, owner);
-    manager
-        .borrow_mut()
-        .seat_resident(logical_index, replacement);
-    owner.schedule_build_for(
-        replacement,
-        host_depth + 1,
-        crate::RebuildReason::InitialMount,
-    );
-    replacement
+    let mut failure = FirstPanic::new();
+    let replacement = failure.contain(|| tree.insert(view, host, logical_index, owner));
+    if let Some(replacement) = replacement {
+        manager
+            .borrow_mut()
+            .seat_resident(logical_index, replacement);
+        owner.schedule_build_for(
+            replacement,
+            host_depth + 1,
+            crate::RebuildReason::InitialMount,
+        );
+    }
+    // Last, since the mark wakes the host of the window, whose panic leaves
+    // the replacement seated.
+    failure.contain(|| {
+        pipeline.with_mut(|pipeline_owner| pipeline_owner.mark_needs_layout(render_id));
+    });
+    failure.resume();
+    replacement.expect("BUG: an insert that returned no element raised its panic")
 }
 
 /// Whether `builder` yields an item at `index`, for `sliver_adaptor.rs`'s two
@@ -1029,11 +1041,16 @@ pub(crate) fn withdraw_failed_child(
         .map(ElementNode::element)
         .filter(|element| element.hosts_sparse_children())
         .and_then(|element| Some((element.render_id()?, element.pipeline_owner()?)));
+    let mut failure = FirstPanic::new();
     if let Some((render_id, pipeline)) = lazy_host {
         owner.forget_sparse_child(render_id, child);
-        pipeline.with_mut(|pipeline_owner| pipeline_owner.mark_needs_layout(render_id));
+        // The mark wakes the host of the window, whose panic keeps no element here.
+        failure.contain(|| {
+            pipeline.with_mut(|pipeline_owner| pipeline_owner.mark_needs_layout(render_id));
+        });
     } else {
         tree.vacate_child(parent, child, owner);
     }
-    tree.remove_subtree(child, owner, SubtreeRemoval::Finalize);
+    failure.contain(|| tree.remove_subtree(child, owner, SubtreeRemoval::Finalize));
+    failure.resume();
 }

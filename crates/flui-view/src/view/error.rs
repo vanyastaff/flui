@@ -156,15 +156,6 @@ impl ErrorView {
             details: error.details.clone(),
         }
     }
-
-    /// Build an error view with `custom` when one is configured, else the
-    /// default [`ErrorView`].
-    pub fn build_error_view(error: &FrameworkError, custom: Option<ErrorViewBuilder>) -> BoxedView {
-        match custom {
-            Some(builder) => builder(error),
-            None => BoxedView::new(Self::from_error(error)),
-        }
-    }
 }
 
 impl std::fmt::Debug for ErrorView {
@@ -205,44 +196,52 @@ impl View for ErrorView {
     }
 }
 
-/// The substitute view for a child whose containment window caught and
-/// substituted a lifecycle-hook panic, whatever hook it failed at (mount,
-/// activate, update).
+/// The view that takes the place of a child that failed, whatever hook it
+/// failed at: the view `custom` answers, or an [`ErrorView`].
 ///
-/// A recovered child must be unkeyed, whatever the registered error-view
-/// factory returned: a keyed one would take part in a reconcile's key
-/// matching, or trigger a `GlobalKey` retake, instead of staying isolated
-/// to the failed slot. `ElementTree::mount_or_substitute` /
-/// `ElementTree::update_or_substitute` are this primitive's own callers;
-/// `crate::element::sparse_children::build_item_or_report` — a *different*
-/// containment window, the lazy-sliver item builder itself — calls this
-/// too, so the two never drift into two ways of stripping a key.
+/// Every seam that puts an error view in the tree gets it here (a contained
+/// mount or update, a failed `build`, the item builder of a lazy sliver, a
+/// hook that failed while its element was built), so each view of `custom`
+/// stands in a [`FailureSubstitute`]. An [`ErrorView`] needs none, whoever made
+/// it: nothing stands below it, and its element is known by its type.
 pub(crate) fn recovery_view_for(
     error: &FrameworkError,
     custom: Option<ErrorViewBuilder>,
 ) -> BoxedView {
-    let recovered = ErrorView::build_error_view(error, custom);
-    if recovered.key().is_some() {
-        BoxedView::new(UnkeyedRecovery { inner: recovered })
+    let error_view = match custom {
+        Some(builder) => builder(error),
+        None => return BoxedView::new(ErrorView::from_error(error)),
+    };
+    if error_view.view_type_id() == std::any::TypeId::of::<ErrorView>() {
+        error_view
     } else {
-        recovered
+        BoxedView::new(FailureSubstitute { error_view })
     }
 }
 
-/// A keyless composite around a custom error view that carried a key. Its
-/// render descendant is stamped at adoption like any composite item's.
+/// The error view of an application in the place of a failed child.
+///
+/// The element says what the application's view cannot: everything below it
+/// stands in for a failure. A part of the error view that fails too, in the
+/// first build or at any later one, has no other error view to stand in for
+/// it: the substitute leaves the tree and the panic goes on
+/// (`BuildOwner::withdraw_error_view`).
+///
+/// It is keyless, whatever the factory answered: a keyed substitute would take
+/// part in the key matching of a reconcile, or trigger a `GlobalKey` retake,
+/// instead of staying in the failed slot.
 #[derive(Clone)]
-struct UnkeyedRecovery {
-    inner: BoxedView,
+pub(crate) struct FailureSubstitute {
+    error_view: BoxedView,
 }
 
-impl StatelessView for UnkeyedRecovery {
+impl StatelessView for FailureSubstitute {
     fn build(&self, _ctx: &dyn crate::BuildContext) -> impl crate::view::IntoView {
-        self.inner.clone()
+        self.error_view.clone()
     }
 }
 
-impl View for UnkeyedRecovery {
+impl View for FailureSubstitute {
     fn create_element(self: std::rc::Rc<Self>) -> crate::element::ElementKind {
         crate::element::ElementKind::stateless(self)
     }

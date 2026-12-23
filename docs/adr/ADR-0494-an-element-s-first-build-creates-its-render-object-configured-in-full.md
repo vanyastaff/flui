@@ -1,15 +1,21 @@
-# ADR-0492: An element's first build creates its render object, configured in full
+# ADR-0494: An element's first build creates its render object, configured in full
 
 - **Status:** Accepted (2026-12-23)
 - **Date:** 2026-12-23
 - **Supersedes:** [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §4 only
-  (that the render object of a stateful render view is created and adopted at mount)
+  (that the render object of a stateful render view is created and adopted at mount, that the first
+  build runs `update_render_object`, which hands out the repaint handle, and that
+  `did_unmount_render_object` runs for an element whose state never initialized)
 - **Related:** [ADR-0046](ADR-0046-render-update-impact-contract.md) (what a later update reports);
   [ADR-0052](ADR-0052-lazy-sliver-child-identity-and-recovery.md) (the containment of a lazy item);
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (the containment of a
   hook); [ADR-0406](ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md)
   §3 (`Tester::recompute`)
-- **Sources:** `flutter/flutter@3.50.1` `packages/flutter/lib/src/widgets/framework.dart`; [`xilem_core` 0.5.0, `View`](https://docs.rs/xilem_core/0.5.0/xilem_core/trait.View.html)
+- **Sources:** `flutter/flutter@3.50.1` `packages/flutter/lib/src/widgets/framework.dart`;
+  [`xilem_core` 0.5.0, `View`](https://docs.rs/xilem_core/0.5.0/xilem_core/trait.View.html);
+  Jetpack Compose runtime,
+  [`Updater`](https://developer.android.com/reference/kotlin/androidx/compose/runtime/Updater)
+  and [`ComposeNode`](https://developer.android.com/reference/kotlin/androidx/compose/runtime/ComposeNode.composable)
 
 ## Context and problem statement
 
@@ -40,6 +46,8 @@ When is the render object of an element created, and what does its creator owe?
 2. Create at mount with the tree borrowed, as Flutter does.
 3. Create in the first build.
 4. One hook that both creates and updates, given `Option<&mut RenderObject>`.
+5. A factory of a bare object and one list of properties, run at its insertion and again for each
+   property that changed, as Jetpack Compose does (`ComposeNode(factory, update)`, `Updater::set`).
 
 ## Decision
 
@@ -54,14 +62,19 @@ them.
 /// Answers an object that needs nothing more: no update follows.
 fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject;
 
-/// Called in every later build, and never in the first.
+/// Called in a later build, and never in the first.
 fn update_render_object(&self, ctx: &RenderObjectContext<'_>, object: &mut Self::RenderObject)
     -> RenderUpdateImpact;
 ```
 
 A `StatefulRenderView` creates its object in the first build too, after `create_state` and
 `init_state`, by the same partition: `create_render_object(&self, state, ctx)` reads the state as it
-reads the view, and the state's `update_render_object` runs from the second build on.
+reads the view, and the state's `update_render_object` runs from the second build on. A state that
+fails to initialize leaves the element without a render object.
+
+`LayoutBuilder`, `SliverLayoutBuilder`, the lazy slivers and the persistent headers hand their first
+build the same creation, register what the layout service finds them by right after it, and push a new
+view when their parent hands them one rather than in their build.
 
 The place comes from the tree when it is needed: `ElementTree::render_place` walks from the element to
 the nearest one above it that owns a render object, and answers the slot of a lazy sliver's direct
@@ -70,10 +83,18 @@ between two render elements, and a parent is built before its child, so the answ
 
 A panic of `create_render_object`, or of the object's `attach`, is staged like a panic of
 `update_render_object`: `build_scope` replaces the element with the error view and records one
-`RecoveredPanic` with `LifecycleHook::Mount`. An error view that fails there is not replaced by
-another: it leaves its place empty, and the parent mounts the child it declares there again. When the
-place can give the new object no parent data, the panic is the ancestor's and goes on: the object
-leaves the render tree again, and the element waits and creates another in its next build.
+`RecoveredPanic` with `LifecycleHook::Mount`. A `GlobalKey` the element had taken from a live element
+of another type goes back to it, as the registration of the key remembers the holders it displaced.
+
+When the place can give the new object no parent data, the panic is the ancestor's and goes on. The
+object leaves the render tree through `did_unmount_render_object`, as an unmounted element's does, so
+what its creation registered is released, and the element waits and creates another in its next build.
+
+An application's error view stands inside a component of the framework, `FailureSubstitute`, and that
+is how a failure below it is known: whenever one happens, as the error view mounts, in its build or in
+a later drain, the whole substitute leaves the tree, its place stays empty, the panic goes on, and the
+parent waits to mount the child it declares there again. No list records which elements are error
+views.
 
 ### Consequences
 
@@ -96,7 +117,10 @@ leaves the render tree again, and the element waits and creates another in its n
 - Its cost: the allocation counts of `perf/baseline/dashboard_page_*.toml`.
 - What a creation left out: `Tester::recompute` compares a page just created with the same page after
   every view was built again, which runs every update. The gallery's
-  `every_page_opens_at_its_route_and_settles` asks it of every page.
+  `every_page_opens_at_its_route_and_settles` asks it of every page as it opens. It sees what a render
+  object reports through `Inspect`; a property no field reports, or a view no page opens with, is held
+  by that view's own test, as the floating header's snap is
+  (`a_floating_header_snaps_open_when_a_scroll_ends_past_half`).
 - The place: `a_render_child_built_under_a_renderless_owner_carrying_parent_is_refused`, which reaches
   the debug assertion that a render element below another element finds a render object above it.
 - The containment: `lazy_render_create_panic_substitutes_at_its_logical_index`,
@@ -132,6 +156,18 @@ leaves the render tree again, and the element waits and creates another in its n
 
 - Good, because nothing can be left out of the creation.
 - Bad, because every view writes a branch on `None`, and a creation pays the comparisons of an update.
+
+### 5. A bare object and one list of properties
+
+- Good, because nothing can be left out of the creation, and a property is written once in the source.
+- Good, because it is proven at scale: `Updater::set` runs at insertion and for each changed value.
+- Bad, because a property is configured twice wherever the constructor needs it, and most render
+  objects have no bare state: a paragraph is created from its span, an image from its fit, a sliver
+  from its delegate. Compose keeps the case apart as `Updater::update`, which does not run at insertion
+  "when initial value set […] in the constructor callback already has the correct value": the same
+  partition as option 3, chosen property by property, where a wrong choice is a stale property again.
+- Neutral, because option 3 leaves the form open to a view: `create_render_object` may build a bare
+  object and call the update on it, as `InteractiveNode` does.
 
 ## More information
 

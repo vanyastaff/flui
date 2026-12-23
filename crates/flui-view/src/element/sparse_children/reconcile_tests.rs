@@ -238,6 +238,79 @@ fn keyless_residents_outside_the_band_are_carried_over_not_rebuilt() {
     );
 }
 
+/// A keyed resident may move to the index of a keyless one outside the band,
+/// which the band eviction was to drop. The mover takes the index, and the
+/// other one leaves the tree in this pass: no child stands where the residency
+/// map does not know it.
+fn a_keyed_resident_moves_onto_the_index_of_a_carried_over_one() {
+    let mut fx = fixture();
+    let plain = [0, 1].map(|index| ensure_at(&mut fx, index, &PlainBox.boxed()));
+    let keyed = seed(&mut fx, &[(2, 7)])[0];
+    let builder = |index: usize| -> Option<BoxedView> {
+        Some(if index == 1 {
+            BoxedView::new(KeyedBox::new(7))
+        } else {
+            BoxedView::new(PlainBox)
+        })
+    };
+    let find = |key: &dyn ViewKey| (key.key_eq(&ValueKey::new(7u32))).then_some(1);
+    reconcile_from(&mut fx, None, &builder, Some(&find));
+
+    assert_eq!(fx.sparse.get(0), Some(plain[0]), "carried over");
+    assert_eq!(fx.sparse.get(1), Some(keyed), "the keyed resident moved");
+    assert_eq!(fx.sparse.get(2), None);
+    assert!(
+        fx.tree.get(plain[1]).is_none(),
+        "its predecessor is evicted"
+    );
+    assert_eq!(index_of(&fx, keyed), Some(1));
+}
+
+/// A view no element can be made from.
+#[derive(Clone)]
+struct Unmountable;
+
+impl View for Unmountable {
+    fn create_element(self: Rc<Self>) -> crate::element::ElementKind {
+        panic!("no element can be made")
+    }
+}
+
+/// A reconcile that stops at an index, whose item cannot be mounted and has no
+/// error view, has given every survivor its new index in the render tree as
+/// well as in the map, so the layout that comes before the retry finds one
+/// child an index.
+fn a_reconcile_that_stops_has_moved_every_survivor() {
+    let mut fx = fixture();
+    let moved = seed(&mut fx, &[(4, 1), (5, 2), (6, 3)]);
+    fx.owner.capabilities_mut().error_view_builder = Some(|_| panic!("no error view can be made"));
+    let builder = |index: usize| -> Option<BoxedView> {
+        match index {
+            4 => Some(Unmountable.boxed()),
+            5..=7 => Some(BoxedView::new(KeyedBox::new(
+                u32::try_from(index - 4).expect("BUG: a test index fits in u32"),
+            ))),
+            _ => None,
+        }
+    };
+    let find = |key: &dyn ViewKey| {
+        (5..=7).find(|&index| {
+            let id = u32::try_from(index - 4).expect("BUG: a test index fits in u32");
+            key.key_eq(&ValueKey::new(id))
+        })
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        reconcile_from(&mut fx, None, &builder, Some(&find));
+    }))
+    .expect_err("the panic of the factory goes on");
+
+    for (index, child) in (5..).zip(moved) {
+        assert_eq!(fx.sparse.get(index), Some(child));
+        assert_eq!(index_of(&fx, child), Some(index));
+    }
+    assert_eq!(fx.sparse.len(), 3, "the index that failed is vacant");
+}
+
 /// The type of the view an element was mounted from.
 fn view_type_of(fx: &Fixture, id: flui_foundation::ElementId) -> std::any::TypeId {
     fx.tree
@@ -280,6 +353,16 @@ fn reconcile_keeping(
     kept_index: Option<usize>,
     builder: &dyn Fn(usize) -> Option<BoxedView>,
 ) {
+    reconcile_from(fx, kept_index, builder, None);
+}
+
+/// [`reconcile_keeping`] of a delegate that finds a moved item with `find`.
+fn reconcile_from(
+    fx: &mut Fixture,
+    kept_index: Option<usize>,
+    builder: &dyn Fn(usize) -> Option<BoxedView>,
+    find: Option<&dyn Fn(&dyn ViewKey) -> Option<usize>>,
+) {
     let mut element_owner = fx.owner.element_owner_mut();
     let kept = fx
         .sparse
@@ -287,7 +370,7 @@ fn reconcile_keeping(
     let _outcome = fx.sparse.reconcile(
         ReconcileSource {
             builder,
-            find_index_by_key: None,
+            find_index_by_key: find,
             item_count: 100,
             retain_band: (4, 8),
             kept: &kept,
@@ -392,6 +475,14 @@ fn sparse_reconcile_containment_matrix() {
             (
                 "keyless_residents_outside_the_band_are_carried_over_not_rebuilt",
                 keyless_residents_outside_the_band_are_carried_over_not_rebuilt as fn(),
+            ),
+            (
+                "a_keyed_resident_moves_onto_the_index_of_a_carried_over_one",
+                a_keyed_resident_moves_onto_the_index_of_a_carried_over_one as fn(),
+            ),
+            (
+                "a_reconcile_that_stops_has_moved_every_survivor",
+                a_reconcile_that_stops_has_moved_every_survivor as fn(),
             ),
             (
                 "a_panicking_builder_counts_as_present_for_that_index_only",

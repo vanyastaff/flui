@@ -222,11 +222,6 @@ pub struct BuildOwner {
     /// so mounting one row at a time allocates no path a row.
     growing_path: first_build::GrowingPath,
 
-    /// The error views the current drain put in the place of failed elements.
-    /// One of these that fails, itself or below, is not replaced but leaves the
-    /// tree: a drain that kept replacing it would never end.
-    failure_substitutes: Vec<ElementId>,
-
     /// Remaining mid-drain absorb budget of the current frame, for elements
     /// that re-enter it more than once ([`MAX_MID_DRAIN_ABSORBS`]). Reset at every
     /// [`Self::build_scope`] entry and shared by every drain that frame
@@ -475,7 +470,6 @@ impl BuildOwner {
             landed_builds: Vec::new(),
             dependent_records: Vec::new(),
             growing_path: first_build::GrowingPath::default(),
-            failure_substitutes: Vec::new(),
             mid_drain_absorbs_left: MAX_MID_DRAIN_ABSORBS,
             mid_drain_cap_streak: false,
             built_this_frame: SlotSet::new(),

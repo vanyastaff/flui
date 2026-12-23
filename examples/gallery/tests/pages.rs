@@ -138,7 +138,7 @@ fn at(slug: &str) -> Tester {
 }
 
 /// Refuses a page whose frame changes when every view of it is built again: a render object
-/// its first build made without a property the later builds set (ADR-0492).
+/// its first build made without a property the later builds set (ADR-0494).
 fn created_in_full(t: &mut Tester) -> Result<(), String> {
     t.try_recompute().map(drop).map_err(text)
 }

@@ -22,9 +22,9 @@ use crate::{ElementBase, InheritedView};
 /// `Send + Sync`, and the [`WriterSource`] those callbacks open their
 /// [`EventContext`](crate::EventContext) from (ADR-0086 §3).
 ///
-/// `build` cannot reach it: the element creates and updates the render object
-/// outside the build pass, so a render view has no path to a writer inside
-/// its own `build` either.
+/// A `build` cannot reach it: only `create_render_object` and
+/// `update_render_object` receive it, so no view has a path to a writer inside
+/// its own `build`.
 #[derive(Debug, Clone, Copy)]
 pub struct RenderObjectContext<'a> {
     interaction_dispatch: Option<&'a flui_interaction::pointer::InteractionDispatchHandle>,

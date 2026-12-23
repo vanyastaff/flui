@@ -344,18 +344,20 @@ impl ElementOwner<'_> {
         );
     }
 
-    /// Unregister a `GlobalKey` mapping.
+    /// Take back the claim of the element `id` on `key`, as it leaves the
+    /// tree.
     ///
-    /// Called by `Element::unmount` when an element carrying a
-    /// `GlobalKey` leaves the tree. No-op if the key isn't present locally.
-    /// Also releases this owner's scope claim on `key`, if one is
-    /// installed — tag-checked, so this is a no-op against a claim a
-    /// different owner has since taken (ADR-0043).
-    pub fn unregister_global_key(&mut self, key: &dyn ViewKey) {
-        global_key_scope::release_and_unregister(
+    /// The key goes back to the element `id` took it from, while that one is
+    /// in the tree; a key another element has taken since stays with it. With
+    /// no claimant left the registration goes, and this owner's scope claim on
+    /// `key` with it: tag-checked, so this never touches a claim a different
+    /// owner has since taken (ADR-0043).
+    pub fn unregister_global_key(&mut self, key: &dyn ViewKey, id: ElementId) {
+        global_key_scope::release_claim(
             self.global_key_scope.as_ref(),
             self.owner_tag,
             key,
+            id,
             self.global_keys,
         );
     }

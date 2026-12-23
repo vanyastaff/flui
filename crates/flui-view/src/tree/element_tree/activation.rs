@@ -8,6 +8,10 @@ use super::ElementTree;
 impl ElementTree {
     /// Reactivate a subtree and schedule dependency lifecycle work for every
     /// node with an inherited read, including a lookup that found no provider.
+    ///
+    /// A node that is still owed a build is queued for it too: the queue drops
+    /// the entry of an inactive element it comes to, and an element that was
+    /// mounted and never built owns no render object until it is.
     pub(super) fn activate_subtree(
         &mut self,
         root: ElementId,
@@ -21,12 +25,16 @@ impl ElementTree {
             let depth = node.depth();
             self.stack_owned_children(id, owner.child_manager_registry, &mut stack);
 
+            let mut is_dirty = false;
             if let Some(node) = self.get_mut(id) {
                 node.element_mut().activate(owner);
+                is_dirty = node.element().is_dirty();
             }
             if owner.activate_inherited_dependent(id) {
                 owner.note_dependency_change(id);
                 owner.schedule_build_for(id, depth, crate::RebuildReason::DependencyChange);
+            } else if is_dirty {
+                owner.schedule_build_for(id, depth, crate::RebuildReason::InitialMount);
             }
         }
     }

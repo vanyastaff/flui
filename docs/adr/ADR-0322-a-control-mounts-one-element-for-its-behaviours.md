@@ -8,9 +8,11 @@
 - **Superseded-by:** [ADR-0407](ADR-0407-an-annotation-names-the-control-it-holds.md)
   for the node a control's description forms (§6, Accessibility): an annotation unless the
   control's Flutter counterpart is a container.
-- **Superseded-by:** [ADR-0492](ADR-0492-an-element-s-first-build-creates-its-render-object-configured-in-full.md)
-  for when the render object of a stateful render view is created (§4): in the first build, after
-  its state.
+- **Superseded-by:** [ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md)
+  for the render object's creation and release (§4): the view creates it in the element's first build,
+  after `init_state`, and gives it everything the view and the state configure, the handle a repaint
+  goes through included; that build runs no `update_render_object`; and an element whose state never
+  initialized has no render object, so nothing for `did_unmount_render_object` to release.
 - **Related:** [ADR-0023](ADR-0023-actions-shortcuts-seam.md) (the action chain a focused node
   records, which the node keeps writing);
   [ADR-0079](ADR-0079-keyboard-activation-and-focus-for-assistive-technology.md) (keyboard
@@ -230,7 +232,7 @@ pub trait StatefulRenderView: Clone + 'static + Sized {
     type RenderObject: RenderObject<Self::Protocol> + 'static;
     type State: RenderViewState<Self>;
     fn create_state(&self /* the arguments `StatefulView::create_state` takes */) -> Self::State;
-    fn create_render_object(&self, state: &Self::State, ctx: &RenderObjectContext<'_>) -> Self::RenderObject;
+    fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject;
     fn did_unmount_render_object(&self, ctx: &RenderObjectContext<'_>, object: &mut Self::RenderObject) {}
 }
 
@@ -253,10 +255,11 @@ share that custody (`flui_view::element::render_custody`) and the containment of
 hooks. Presentation capabilities are acquired in `create_state`, `init_state` and
 `did_change_dependencies` only (ADR-0078).
 
-The view creates the render object, with everything the view and the state configure, and the
-state's `update_render_object` pushes both in every later build. The first build runs
-`create_state`, `init_state` and `create_render_object` (ADR-0492), before layout, so the object
-never lays out without its state's configuration.
+The view creates the render object, not the state: the object is created and adopted at mount,
+and the state does not exist until `create_state` and `init_state` run at the element's first
+build. Putting the constructor on the view makes that order a signature instead of a rule to
+remember. The first build runs `create_state`, `init_state` and then `update_render_object` in
+the same frame, before layout, so the object never lays out without its state's configuration.
 
 The view also releases it. What the object holds in the owner's runtime is data: the targets
 registered for it (ADR-0027). `did_unmount_render_object` unregisters them from the object

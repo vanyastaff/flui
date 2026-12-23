@@ -169,9 +169,9 @@ pub type SharedHeaderDelegate = Rc<dyn SliverPersistentHeaderDelegate>; // same 
 pub trait PersistentHeaderRenderObject:
     flui_rendering::traits::RenderObject<SliverProtocol> + 'static
 {
-    /// Construct with the delegate's extents. No cell yet — the element mints
-    /// and installs it at mount, because only the element knows the registry
-    /// entry the cell must also land in.
+    /// Construct with the delegate's extents. No cell yet: the element mints
+    /// and installs it right after, in the same first build, because only the
+    /// element knows the registry entry the cell must also land in.
     fn create(min_extent: f64, max_extent: f64) -> Self;
 
     /// Install the shared mailbox this render object publishes shrink state

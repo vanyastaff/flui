@@ -738,9 +738,9 @@ its anchor: update the links and the `GapId` slug in the same pull request.
   - A table as long as the render tree that each batch of child-list edits allocated and zeroed to record the parents it changed, about 229 kB a batch at 3 000 rows, is gone: the batch records them in a short list it reuses.
 - The entry closes when `click_compare`, `click_menu` and `key_type` hold `Baselines::hold_scaling` (equal heap, instructions within 5%) in a `perf_scaling_` scenario.
 
-### An order row of the dashboard keeps more than twice its share of the heap
+### An order row of the dashboard keeps almost twice its share of the heap
 
-> **Environments:** all · **Who it hurts:** Apps that build every row of a large list or table rather than a lazy window of it: memory grows by the row more than twice as fast as the target · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+> **Environments:** all · **Who it hurts:** Apps that build every row of a large list or table rather than a lazy window of it: memory grows by the row almost twice as fast as the target · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
 - The `dashboard_startup_{300,1000,3000}` files of `perf/baseline/` (`tests/perf/dashboard_startup.rs`) hold `live_bytes`, what the UI thread keeps live once the dashboard settles. An order row's share is `(live_bytes(3000) - live_bytes(300)) / 2700`: 41 573 bytes in the files at opt-level 0, for a row of 28 elements, 19 render objects and 5 paragraphs. Built with `flui-testing/dhat`, the `startup` scenarios print where those bytes are held (`heap::sites`, live bytes by the line that asked).
 - Where a row's bytes stay, by the first FLUI frame that allocated them:

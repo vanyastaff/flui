@@ -158,7 +158,8 @@ pub(crate) fn reconcile_children_by_id(
     failure.contain(|| pass.run(tree, new_views, owner));
     pass.schedule_placed(tree, owner);
     if failure.is_held() {
-        pass.keep_what_is_left(tree);
+        // The note of the new order wakes the host of the window.
+        failure.contain(|| pass.keep_what_is_left(tree));
         failure.resume();
         return;
     }
@@ -431,12 +432,14 @@ impl Pass {
         old_slot: usize,
         owner: &mut crate::ElementOwner<'_>,
     ) {
-        let Some(old_id) = self.unclaimed[old_slot].take() else {
+        let Some(old_id) = self.unclaimed[old_slot] else {
             return;
         };
-        // Capture identity before the slab frees the slot.
+        // Capture identity before the slab frees the slot, and hash the key, which
+        // is code of the application, while the child is in the list.
         let view_type = view_type_of(tree, old_id);
         let key_hash = key_hash_of(tree, old_id);
+        self.unclaimed[old_slot] = None;
         remove_child(tree, self.parent, old_id, owner);
         if let Some(view_type) = view_type {
             emit_event(&ReconcileEvent::unmount(

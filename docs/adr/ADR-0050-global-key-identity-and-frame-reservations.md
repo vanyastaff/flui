@@ -44,7 +44,7 @@ Every path where a parent declares a child carrying a `GlobalKey` records `paren
 
 - a fresh mount (`ElementTree::insert`),
 - a graft (`insert`'s retake branch),
-- an in-place update of a keyed child the parent already had (`id_reconcile::update_child`).
+- an in-place update of a keyed child the parent already had (`id_reconcile::Pass::update`).
 
 The third is not optional. A parent that keeps its keyed child across a rebuild is still claiming the key this frame; without that record, a second parent grafting the element would look like a lone, legal reparent. Flutter records from `Element.updateChild`, which covers update and inflate alike.
 

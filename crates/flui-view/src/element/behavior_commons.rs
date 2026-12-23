@@ -221,6 +221,14 @@ fn recover_build(
     let payload = caught
         .into_payload()
         .expect("BUG: a build that returned no view holds its panic");
+    // Below an error view there is no other to stand in: the failure takes the
+    // whole substitute out of the tree, in the seam this panic goes on to.
+    if let (Some(element), Some(build_view)) = (building, owner.build_view)
+        && build_view.tree.failure_substitute_over(element).is_some()
+    {
+        owner.reactive.end_element_build(element, false);
+        std::panic::resume_unwind(payload);
+    }
     {
         // Classification borrows the original; retire it before recovery
         // invokes user factories or diagnostics. Opaque aggregate drop glue
@@ -239,10 +247,7 @@ fn recover_build(
                      (no element id to record)"
                 );
             });
-            return crate::view::ErrorView::build_error_view(
-                &error,
-                owner.capabilities.error_view_builder,
-            );
+            return crate::view::recovery_view_for(&error, owner.capabilities.error_view_builder);
         };
         let panic = RecoveredPanic::from_payload(
             RecoveredAt::Element {
@@ -259,10 +264,8 @@ fn recover_build(
         owner.reactive.end_element_build(element, false);
         // A recovery factory failure retains its existing authority. No
         // successful recovery record is published until it returns a view.
-        let error_view = crate::view::ErrorView::build_error_view(
-            &panic.error,
-            owner.capabilities.error_view_builder,
-        );
+        let error_view =
+            crate::view::recovery_view_for(&panic.error, owner.capabilities.error_view_builder);
         if let Some(flag) = owner.build_recovered {
             flag.set(true);
         }

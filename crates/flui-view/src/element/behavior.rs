@@ -1355,9 +1355,33 @@ impl<V: RenderView> RenderBehavior<V> {
         flui_rendering::storage::RenderNode:
             From<Box<dyn flui_rendering::traits::RenderObject<V::Protocol>>>,
     {
-        super::render_custody::create(&mut self.render_id, core, owner, |ctx| {
+        let created = super::render_custody::create(&mut self.render_id, core, owner, |ctx| {
             core.view().create_render_object(ctx)
         });
+        if let Err(failure) = created {
+            self.unmount_render_object(core, owner);
+            failure.resume();
+        }
+    }
+
+    /// Runs `RenderView::did_unmount_render_object` contained, then removes the
+    /// render object, if there is one (`render_custody::unmount`).
+    fn unmount_render_object<A>(
+        &mut self,
+        core: &ElementCore<V, A>,
+        owner: &mut crate::ElementOwner<'_>,
+    ) where
+        A: ElementArity,
+    {
+        super::render_custody::unmount(
+            &mut self.render_id,
+            core,
+            owner,
+            "RenderBehavior",
+            |ctx, render_object: &mut V::RenderObject| {
+                core.view().did_unmount_render_object(ctx, render_object);
+            },
+        );
     }
 
     /// Push the current view's configuration onto the live render object
@@ -1446,20 +1470,11 @@ where
         child_views
     }
 
-    /// Runs `RenderView::did_unmount_render_object` contained, then removes
-    /// the render object: a panicking hook never skips the removal
-    /// (`render_custody::unmount`). ADR-0048 (the frame transaction boundary)
-    /// is where the accounting for the removal-path seams lives.
+    /// Releases and removes the render object: a panicking hook never skips the
+    /// removal. ADR-0048 (the frame transaction boundary) is where the
+    /// accounting for the removal-path seams lives.
     fn on_unmount(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
-        super::render_custody::unmount(
-            &mut self.render_id,
-            core,
-            owner,
-            "RenderBehavior",
-            |ctx, render_object: &mut V::RenderObject| {
-                core.view().did_unmount_render_object(ctx, render_object);
-            },
-        );
+        self.unmount_render_object(core, owner);
     }
 
     /// A view swap pushes nothing here. The dispatch that swapped the view

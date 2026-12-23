@@ -85,6 +85,13 @@ impl BuildOwner {
         let mut caught = FirstPanic::new();
         let grown = caught.contain(|| self.grow(tree, &mut path, owed_frame, records));
         if grown.is_none() {
+            // The child that did not mount, or whose build did not finish, if it is still there.
+            let failed = path
+                .building
+                .or(path.elements.last().map(|parent| parent.id));
+            if let Some(failed) = failed {
+                self.withdraw_error_view(tree, failed, &mut caught);
+            }
             self.requeue_growing_path(tree, &path, root, root_reasons);
             // The views no child was mounted from are dropped here, and a view is user code.
             for element in path.elements {

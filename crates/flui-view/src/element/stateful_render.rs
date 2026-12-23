@@ -54,6 +54,27 @@ impl<V: StatefulRenderView> StatefulRenderBehavior<V> {
     }
 }
 
+/// Runs `StatefulRenderView::did_unmount_render_object` contained, then removes
+/// the render object `slot` names, if any (`render_custody::unmount`).
+fn unmount_render_object<V, A>(
+    slot: &mut Option<RenderId>,
+    core: &ElementCore<V, A>,
+    owner: &mut crate::ElementOwner<'_>,
+) where
+    V: StatefulRenderView,
+    A: ElementArity,
+{
+    render_custody::unmount(
+        slot,
+        core,
+        owner,
+        "StatefulRenderBehavior",
+        |ctx, render_object: &mut V::RenderObject| {
+            core.view().did_unmount_render_object(ctx, render_object);
+        },
+    );
+}
+
 impl<V: StatefulRenderView> Default for StatefulRenderBehavior<V> {
     fn default() -> Self {
         Self::new()
@@ -123,11 +144,17 @@ where
             "BUG: an initialized StatefulRenderElement holds the state its first build created",
         );
         // Created with the state's part of the configuration, the object owes no push
-        // in this build (ADR-0492).
+        // in this build (ADR-0494).
         match self.render_id {
-            None => render_custody::create(&mut self.render_id, core, owner, |ctx| {
-                core.view().create_render_object(state, ctx)
-            }),
+            None => {
+                let created = render_custody::create(&mut self.render_id, core, owner, |ctx| {
+                    core.view().create_render_object(state, ctx)
+                });
+                if let Err(failure) = created {
+                    unmount_render_object(&mut self.render_id, core, owner);
+                    failure.resume();
+                }
+            }
             Some(render_id) => render_custody::push(
                 render_id,
                 core,
@@ -168,15 +195,7 @@ where
                 || state.dispose(),
             );
         }
-        render_custody::unmount(
-            &mut self.render_id,
-            core,
-            owner,
-            "StatefulRenderBehavior",
-            |ctx, render_object: &mut V::RenderObject| {
-                core.view().did_unmount_render_object(ctx, render_object);
-            },
-        );
+        unmount_render_object(&mut self.render_id, core, owner);
     }
 
     fn on_activate(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {

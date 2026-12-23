@@ -244,8 +244,8 @@ impl ElementTree {
     /// `GlobalKey` reservation is then withdrawn, the old subtree is finalized,
     /// and the replacement is inserted through the unbounded insertion path.
     /// Only after insertion succeeds is the parent's child-id slot committed,
-    /// render reordering armed and notified, and the replacement scheduled for
-    /// its initial build.
+    /// the replacement scheduled for its initial build, and render reordering
+    /// armed and notified.
     ///
     /// A destructor of the old subtree that panics is contained: the old child
     /// already failed, and its replacement takes its place all the same. A
@@ -303,15 +303,17 @@ impl ElementTree {
         self.get_mut(parent)
             .expect("BUG: a replacement parent must remain live through child mount")
             .commit_child_replacement(index, old_child, replacement);
-        self.mark_render_reorder_needed_for(parent);
-        if let Some((pipeline, render_id)) = render_notification {
-            pipeline.with_mut(|owner| owner.note_render_children_reordered(render_id));
-        }
         owner.schedule_build_for(
             replacement,
             parent_depth + 1,
             crate::RebuildReason::InitialMount,
         );
+        self.mark_render_reorder_needed_for(parent);
+        // Last: the note wakes the host of the window, whose panic leaves the
+        // replacement in its place and queued.
+        if let Some((pipeline, render_id)) = render_notification {
+            pipeline.with_mut(|owner| owner.note_render_children_reordered(render_id));
+        }
         replacement
     }
 
@@ -443,11 +445,11 @@ impl ElementTree {
     ///
     /// # The containment window
     ///
-    /// A fresh mount's window runs from `View::create_element()` through the
-    /// end of `mount` — every call in between can reach user code
-    /// (`View::create_element`, `RenderView::create_render_object`).
-    /// `ViewState::init_state` is NOT inside this window: it runs later, in
-    /// the `build_scope` drain, not during `mount`. A `GlobalKey`
+    /// A fresh mount's window runs from `View::create_element()`, which is user
+    /// code, through the end of `mount`.
+    /// `ViewState::init_state` and `RenderView::create_render_object` are not
+    /// inside this window: they run later, in the element's first build, not
+    /// during `mount`. A `GlobalKey`
     /// retake's window is reported by `retake_inactive_global_key` /
     /// `retake_active_global_key` themselves, which run `activate_subtree`
     /// and the retake's own `update` under their own catch and hand back a
@@ -472,7 +474,6 @@ impl ElementTree {
         // existing element. If it is inactive, pull it back; if it is still
         // active under a different parent, forget it from that parent and move
         // it here. In both cases the `ElementId` and state survive.
-        let mut displaced = None;
         if let Some(key) = global_key_of(view) {
             let destination = RetakeDestination {
                 parent,
@@ -486,8 +487,7 @@ impl ElementTree {
                     return Ok(InsertedChild::Retaken(retaken_id));
                 }
                 GlobalKeyRetake::RetakePanicked(panic) => return Err(panic),
-                GlobalKeyRetake::Rejected { holder } => {
-                    displaced = Some(holder);
+                GlobalKeyRetake::Rejected => {
                     // The candidate exists but could not be relocated (it is
                     // not idle, has no render frontier to move, or lives in
                     // another pipeline). Fall through to a fresh mount rather
@@ -541,9 +541,8 @@ impl ElementTree {
             // Same self-id stamping as mount_root.
             self.nodes[slab_index].element_mut().set_self_id(id);
 
-            // Before `mount`: everything from here on can panic through user
-            // code (`View::create_render_object`), and this is the only handle
-            // to the node that would otherwise be stranded.
+            // Before `mount`: a panic from here on would strand the node, and
+            // this is the only handle to it.
             minted = Some(id);
 
             // An element a view of an earlier image created, as a closure that image's code
@@ -593,35 +592,9 @@ impl ElementTree {
 
         if let Err(payload) = contain_window(|| self.join_parent(id, view, parent, slot, owner)) {
             self.withdraw_insert(parent, InsertedChild::Minted(id), owner);
-            if let Some(holder) = displaced {
-                self.give_global_key_back(view, holder, owner);
-            }
             std::panic::resume_unwind(payload);
         }
         Ok(InsertedChild::Minted(id))
-    }
-
-    /// Register the `GlobalKey` of `view` for `holder` again, the element an
-    /// insert took it from before it failed: a holder still in the tree is
-    /// found by its key as before.
-    #[cold]
-    #[inline(never)]
-    fn give_global_key_back(
-        &self,
-        view: &BoxedView,
-        holder: ElementId,
-        owner: &mut crate::ElementOwner<'_>,
-    ) {
-        if self.get(holder).is_none() {
-            return;
-        }
-        contain_cleanup(|| {
-            if let Some(key) = global_key_of(view)
-                && owner.element_for_global_key(key).is_none()
-            {
-                owner.register_global_key(key, holder);
-            }
-        });
     }
 
     /// Take the element of a failed insert out of the tree again, with the

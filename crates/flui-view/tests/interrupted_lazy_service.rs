@@ -5,6 +5,8 @@
 use std::any::TypeId;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_foundation::ElementId;
 use flui_foundation::geometry::Size;
@@ -17,8 +19,9 @@ use flui_view::__runtime::LifecycleHook;
 use flui_view::element::SliverList;
 use flui_view::{BoxedView, ErrorView, RenderView, View, ViewExt};
 
-use crate::failed_inserts::{FailsToPush, Guarded, NoElementError};
-use crate::first_build::{FailsToMount, PanicsWhenDropped};
+use crate::failed_inserts::{FailsToPush, Guarded, no_error_view};
+use crate::first_build::{FailsToMount, PanicsWhenDropped, Row};
+use crate::interrupted_reconcile::FailsAndArmsTheWake;
 use crate::lazy_update_containment::{ITEM_EXTENT, LazyList, LazyViewport};
 
 /// An item over `child` that logs its index each time it takes a new view.
@@ -66,14 +69,19 @@ impl View for Item {
     }
 }
 
+/// A list of `count` items made by `item`.
+fn list_of(count: usize, item: impl Fn(usize) -> BoxedView + 'static) -> SliverList {
+    SliverList::new(
+        count,
+        ITEM_EXTENT,
+        Rc::new(move |index| (index < count).then(|| item(index))),
+    )
+}
+
 /// A viewport over `count` items made by `item`.
 fn viewport(count: usize, item: impl Fn(usize) -> BoxedView + 'static) -> LazyViewport {
     LazyViewport {
-        sliver: SliverList::new(
-            count,
-            ITEM_EXTENT,
-            Rc::new(move |index| (index < count).then(|| item(index))),
-        ),
+        slivers: vec![list_of(count, item)],
     }
 }
 
@@ -112,7 +120,7 @@ fn a_refresh_that_stops_is_done_again_by_the_next_frame() {
         }
     };
     let mut list = LazyList::over(&viewport(4, item.clone()));
-    list.owner.capabilities_mut().error_view_builder = Some(|_| NoElementError.boxed());
+    list.owner.capabilities_mut().error_view_builder = Some(no_error_view);
     let before = standing(&list);
     assert_eq!(before.len(), 4);
     updated.borrow_mut().clear();
@@ -135,7 +143,7 @@ fn a_refresh_that_stops_is_done_again_by_the_next_frame() {
             }
         }
     });
-    let error = "the error view has no element";
+    let error = "the error view cannot be made";
     assert_eq!(failure(|| list.show(&refreshed)), error);
     assert_eq!(standing(&list), [before[0], before[2], before[3]]);
     assert_eq!(failure(|| list.run_frame()), error);
@@ -263,5 +271,62 @@ fn a_failed_resident_that_panics_when_dropped_leaves_its_index_to_the_error_view
             panic!("one failed resident, one record: {records:?}");
         };
         assert_eq!(record.hook, LifecycleHook::Update);
+    }
+}
+
+/// The lists after one whose service stops asked for their items in the same layout. Each is laid
+/// out again and asks once more, also when the wake of the host that comes with the first mark
+/// panics: the panic that stopped the service is the one that goes on.
+#[test]
+fn a_service_that_stops_leaves_no_other_list_unserved() {
+    const LISTS: usize = 3;
+    for host_wakes in [true, false] {
+        let fails = Rc::new(Cell::new(true));
+        let wake_panics = Arc::new(AtomicBool::new(false));
+        let lists = |count: usize| {
+            let list_at = |place: usize| {
+                let failing = FailsAndArmsTheWake {
+                    fails: Rc::clone(&fails),
+                    wake_panics: Arc::clone(&wake_panics),
+                };
+                list_of(count, move |index| {
+                    if (place, index) == (0, 0) {
+                        failing.clone().boxed()
+                    } else {
+                        Row::default().boxed()
+                    }
+                })
+            };
+            LazyViewport {
+                slivers: (0..LISTS).map(list_at).collect(),
+            }
+        };
+        let mut list = LazyList::over(&lists(0));
+        list.owner.capabilities_mut().error_view_builder = Some(no_error_view);
+        if !host_wakes {
+            let wake_panics = Arc::clone(&wake_panics);
+            list.pipeline.with_mut(|pipeline| {
+                pipeline.set_on_need_visual_update(move || {
+                    assert!(!wake_panics.load(Ordering::Relaxed), "the host cannot wake");
+                });
+            });
+        }
+
+        let error = "the error view cannot be made";
+        assert_eq!(failure(|| list.show(&lists(2))), error);
+
+        fails.set(false);
+        wake_panics.store(false, Ordering::Relaxed);
+        list.run_frame();
+
+        for place in 0..LISTS {
+            let residents = list.residents_of(place);
+            let indices: Vec<_> = residents.into_iter().map(|(index, ..)| index).collect();
+            assert_eq!(
+                indices,
+                [0, 1],
+                "list {place}, the host wakes: {host_wakes}"
+            );
+        }
     }
 }

@@ -16,7 +16,7 @@ use crate::context::{BuildContext, LifecycleContext};
 ///
 /// The first build runs `init_state` and then creates the render object from
 /// the view and the state, configured in full: no `update_render_object`
-/// follows in that build (ADR-0492). A state that fails to initialize leaves
+/// follows in that build (ADR-0494). A state that fails to initialize leaves
 /// no render object behind.
 ///
 /// [`impl_stateful_render_view!`](crate::impl_stateful_render_view) writes

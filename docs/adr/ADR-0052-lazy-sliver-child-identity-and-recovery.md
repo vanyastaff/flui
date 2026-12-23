@@ -2,6 +2,9 @@
 
 - **Status:** Accepted (2026-09-03)
 - **Date:** 2026-09-03
+- **Revised:** 2026-12-23 (§2 and §5: a lazy child's render object is created by its first build and not
+  by its mount, [ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md);
+  an element without a render id is a normal state)
 - **Related:** [ADR-0050](ADR-0050-global-key-identity-and-frame-reservations.md) (GlobalKey identity and the duplicate verdict), [ADR-0051](ADR-0051-anchor-stationary-scroll-correction.md), [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md), [ADR-0053](ADR-0053-one-lazy-child-lifecycle-for-multi-box-slivers.md); issue #530
 
 *A lazy sliver's resident children are reconciled against a changed data
@@ -77,7 +80,7 @@ laid out.
    `build_item_or_error` sees only the call that produces the *view*; the
    panics an item can still throw are in its own `View::create_element`, which
    `ElementTree::insert` calls, and in the hooks its update and its builds run
-   (`create_render_object` and `update_render_object` among them, ADR-0492).
+   (`create_render_object` and `update_render_object` among them, ADR-0494).
    Both call sites in `SparseChildren` bound the mount and the update, the
    build pass bounds a build (`replace_failed_resident`), and all of them
    substitute the same error view at the same index.
@@ -130,9 +133,9 @@ laid out.
 - `RenderErrorBox` joins the render-object catalog (harness-tested).
   `ErrorElement` and `ElementKind::Error` are gone: an error view is an
   ordinary render element. A render element mounted without a `PipelineOwner`
-  (a render-less unit-test tree) now treats `update` as a no-op; the two
-  half-states (owner without render id, render id without owner) stay `BUG:`
-  panics.
+  (a render-less unit-test tree) treats `update` as a no-op, and so does one
+  that has not been built yet, whose first build creates the render object from
+  the view it holds then. A render id without an owner is a `BUG:` panic.
 - **Recorded divergences.** `_replaceMovedChildren` (Flutter: `SliverList`
   only) is effectively always on: a moved keyed resident's old index is rebuilt
   because every keyed resident's index is; the extra build is evicted by the

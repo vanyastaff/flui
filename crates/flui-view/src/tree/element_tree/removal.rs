@@ -655,16 +655,12 @@ impl ElementTree {
         // BEFORE `unmount` so the registry doesn't briefly resolve to
         // a partially-unmounted element. A key another element has taken
         // since (a replacement of another view type mounted while this one
-        // waited in the inactive queue) stays with that element.
+        // waited in the inactive queue) stays with that element, and one this
+        // element took from another that still stands goes back to it.
         let mut failure = FirstPanic::new();
         if let Some(key) = self.nodes[index].registered_global_key.take() {
             failure.contain(|| {
-                if owner
-                    .element_for_global_key(key.as_ref())
-                    .is_none_or(|holder| holder == id)
-                {
-                    owner.unregister_global_key(key.as_ref());
-                }
+                owner.unregister_global_key(key.as_ref(), id);
                 drop(key);
             });
         }

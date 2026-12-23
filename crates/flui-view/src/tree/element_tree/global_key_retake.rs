@@ -53,8 +53,8 @@ pub(super) fn global_key_of(view: &dyn View) -> Option<&dyn ViewKey> {
 ///
 /// A holder of another type that stays live is a duplicate all the same: the
 /// frame boundary's reservation check reports it. The holder's finalization
-/// leaves the key with the new element (`remove_finalized_inner` unregisters
-/// only a key still registered to the element it disposes).
+/// leaves the key with the new element, and the new element's gives the key
+/// back to a holder that still stands (`GlobalKeyRegistry`).
 pub(super) fn register_global_key_with_collision_check(
     tree: &ElementTree,
     owner: &mut crate::ElementOwner<'_>,
@@ -102,12 +102,12 @@ fn is_another_type(tree: &ElementTree, existing: ElementId, id: ElementId) -> bo
 ///
 /// Answers with the migrated element, the [`ChildHookPanic`] its own
 /// containment window caught, or that no element can be retaken, and the caller
-/// creates a fresh one, which takes the key from the holder a rejection names.
+/// creates a fresh one, which takes the key from the holder the rejection left.
 pub(super) enum GlobalKeyRetake {
     Absent,
     Retaken(ElementId),
     RetakePanicked(ChildHookPanic),
-    Rejected { holder: ElementId },
+    Rejected,
 }
 
 pub(super) struct RetakeDestination<'a> {
@@ -128,9 +128,7 @@ pub(super) fn try_retake_global_key(
         return GlobalKeyRetake::Absent;
     };
     if !can_retake_global_key_candidate(tree, candidate_id, view) {
-        return GlobalKeyRetake::Rejected {
-            holder: candidate_id,
-        };
+        return GlobalKeyRetake::Rejected;
     }
 
     let retaken = if owner.is_inactive(candidate_id) {
@@ -139,9 +137,7 @@ pub(super) fn try_retake_global_key(
         retake_active_global_key(tree, owner, key, view, candidate_id, destination)
     };
     match retaken {
-        None => GlobalKeyRetake::Rejected {
-            holder: candidate_id,
-        },
+        None => GlobalKeyRetake::Rejected,
         Some(Ok(id)) => GlobalKeyRetake::Retaken(id),
         Some(Err(panic)) => GlobalKeyRetake::RetakePanicked(panic),
     }

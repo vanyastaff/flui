@@ -14,8 +14,8 @@ use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::LifecycleHook;
 use flui_view::{
-    AnimatedView, BoxedView, BuildContext, ErrorViewBuilder, GlobalKey, IntoView, LifecycleContext,
-    ParentDataView, RebuildReason, RenderView, StatefulView, StatelessView, View, ViewExt,
+    AnimatedView, BoxedView, BuildContext, ErrorViewBuilder, FrameworkError, GlobalKey, IntoView,
+    LifecycleContext, ParentDataView, RenderView, StatefulView, StatelessView, View, ViewExt,
     ViewState,
 };
 
@@ -229,6 +229,87 @@ impl View for FailsToPush {
     }
 }
 
+/// A render element that holds something in `held` from the creation of its
+/// render object until its release.
+#[derive(Clone)]
+struct Holds {
+    held: Rc<Cell<usize>>,
+}
+
+impl RenderView for Holds {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> Self::RenderObject {
+        self.held.set(self.held.get() + 1);
+        RenderSizedBox::shrink()
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+
+    fn did_unmount_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) {
+        self.held.set(self.held.get() - 1);
+    }
+}
+
+impl View for Holds {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::render_variable(self)
+    }
+}
+
+/// A render element under a key whose render object cannot be created while
+/// `fails` is set.
+#[derive(Clone)]
+struct FailsToCreate {
+    key: Rc<FailsToCopy>,
+    fails: Rc<Cell<bool>>,
+}
+
+impl RenderView for FailsToCreate {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> Self::RenderObject {
+        assert!(!self.fails.get(), "the render object cannot be created");
+        RenderSizedBox::shrink()
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+}
+
+impl View for FailsToCreate {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::render_variable(self)
+    }
+
+    fn key(&self) -> Option<&dyn ViewKey> {
+        Some(&*self.key)
+    }
+}
+
 fn row(children: Vec<BoxedView>) -> BoxedView {
     Row { children }.boxed()
 }
@@ -241,6 +322,11 @@ fn failure(trees: &mut Trees) -> String {
     payload_text(payload.as_ref())
         .expect("a panic with a message")
         .to_owned()
+}
+
+/// An error view factory that makes none, so nothing stands in for a child that fails.
+pub(crate) fn no_error_view(_: &FrameworkError) -> BoxedView {
+    panic!("the error view cannot be made")
 }
 
 /// An error view no element can be made from.
@@ -318,8 +404,8 @@ impl View for NothingToListenToError {
 
 /// A child that fails while it is built, whose error view cannot be mounted
 /// either, leaves its place empty and its parent waiting: the next build mounts
-/// the child, whether a first build or the queue built it, and the siblings
-/// after it that a first build did not reach.
+/// the child, whether a first build or the queue built it. The siblings after it
+/// stand meanwhile.
 #[test]
 fn an_error_view_that_cannot_be_mounted_leaves_the_parent_queued() {
     // One fails before it has an element, the other once its element stands in the tree.
@@ -362,17 +448,15 @@ fn an_error_view_that_cannot_be_mounted_leaves_the_parent_queued() {
             flui_foundation::panic::payload_text(payload.as_ref()),
             Some(message)
         );
-        assert_eq!(trees.children(trees.root), kept, "the place is empty");
-        assert_eq!(trees.tree.len(), elements, "neither view left an element");
-        assert_eq!(trees.owner.dirty_count(), 1, "the root waits");
+        let standing = trees.children(trees.root);
+        assert_eq!(standing.len(), built_before + after, "the place is empty");
+        assert_eq!(standing[..built_before], kept);
         assert_eq!(
-            trees
-                .owner
-                .pending_rebuild_reasons(trees.root)
-                .is_some_and(|reasons| reasons.contains(RebuildReason::ParentUpdate)),
-            after > 0,
-            "the root keeps the cause of a build that did not finish"
+            trees.tree.len(),
+            elements + after,
+            "neither view left an element"
         );
+        assert_eq!(trees.owner.dirty_count(), 1, "the root waits");
 
         fails.set(false);
         trees.build();
@@ -381,6 +465,9 @@ fn an_error_view_that_cannot_be_mounted_leaves_the_parent_queued() {
         let children = trees.children(trees.root);
         assert_eq!(children.len(), built_before + 1 + after);
         assert_eq!(children[..built_before], kept);
+        if after > 0 {
+            assert_eq!(children[built_before + 1..], standing[built_before..]);
+        }
         trees.assert_render_children_follow_slots(trees.root);
         assert_eq!(trees.owner.dirty_count(), 0);
     }
@@ -462,19 +549,108 @@ fn a_child_that_cannot_join_its_parent_gives_back_the_key_it_took() {
     }
 }
 
-/// A render object whose place cannot give it its parent data is taken out of
-/// the render tree again. The panic is the ancestor's, so no error view stands
-/// in for the child: its element waits, and its next build creates the render
-/// object with the parent data, in its place among its siblings.
+/// A `GlobalKey` a child took from an element of another type goes back to that element when the
+/// child fails after its insert, in its first build, and the element moves by the key as before.
+#[test]
+fn a_key_goes_back_when_its_taker_fails_to_build() {
+    let key = Rc::new(FailsToCopy {
+        copies: Rc::new(Cell::new(Copies::AllMade)),
+    });
+    let holder = KeyedHolder {
+        key: Rc::clone(&key),
+    }
+    .boxed();
+    let taking = FailsToCreate {
+        key: Rc::clone(&key),
+        fails: Rc::new(Cell::new(true)),
+    }
+    .boxed();
+    let mut trees = Trees::new();
+    trees.declare(vec![row(Vec::new()), row(vec![holder.clone()])]);
+    trees.build();
+    let held = trees.children(trees.children(trees.root)[1])[0];
+
+    trees.declare(vec![row(vec![taking]), row(vec![holder.clone()])]);
+    trees.build();
+
+    let records = trees.owner.take_recovered_panics();
+    let [record] = &records[..] else {
+        panic!("one failed child, one record: {records:?}");
+    };
+    assert_eq!(record.hook, LifecycleHook::Mount);
+    assert_eq!(trees.owner.element_for_global_key(&*key), Some(held));
+
+    trees.declare(vec![row(vec![holder]), row(Vec::new())]);
+    trees.build();
+    trees.owner.finalize_tree(&mut trees.tree);
+
+    let rows = trees.children(trees.root);
+    assert_eq!(trees.children(rows[0]), [held], "the element moved");
+    assert_eq!(trees.children(rows[1]), []);
+}
+
+/// A `GlobalKey` two live elements of different types claimed belongs to the one that stays,
+/// whichever leaves first, and to nobody once both have left.
+#[test]
+fn a_key_two_elements_claimed_belongs_to_the_one_that_stays() {
+    for taker_leaves_first in [true, false] {
+        let key = Rc::new(FailsToCopy {
+            copies: Rc::new(Cell::new(Copies::AllMade)),
+        });
+        let holder = KeyedHolder {
+            key: Rc::clone(&key),
+        }
+        .boxed();
+        let taking = FailsToCreate {
+            key: Rc::clone(&key),
+            fails: Rc::default(),
+        }
+        .boxed();
+        let mut trees = Trees::new();
+        trees.declare(vec![row(vec![holder.clone()]), row(Vec::new())]);
+        trees.build();
+        trees.declare(vec![row(vec![holder.clone()]), row(vec![taking.clone()])]);
+        trees.build();
+        let [holds, takes] = [0, 1].map(|place| {
+            let row = trees.children(trees.root)[place];
+            trees.children(row)[0]
+        });
+        assert_eq!(trees.owner.element_for_global_key(&*key), Some(takes));
+
+        let (rows, stays) = if taker_leaves_first {
+            (vec![row(vec![holder]), row(Vec::new())], holds)
+        } else {
+            (vec![row(Vec::new()), row(vec![taking])], takes)
+        };
+        trees.declare(rows);
+        trees.build();
+        trees.owner.finalize_tree(&mut trees.tree);
+        assert_eq!(trees.owner.element_for_global_key(&*key), Some(stays));
+
+        trees.declare(vec![row(Vec::new()), row(Vec::new())]);
+        trees.build();
+        trees.owner.finalize_tree(&mut trees.tree);
+        assert_eq!(trees.owner.element_for_global_key(&*key), None);
+    }
+}
+
+/// A render object whose place cannot give it its parent data is released and
+/// taken out of the render tree again. The panic is the ancestor's, so no error
+/// view stands in for the child: its element waits, and its next build creates
+/// the render object with the parent data, in its place among its siblings.
 #[test]
 fn a_render_object_without_its_parent_data_is_created_again() {
     let fails = Rc::new(Cell::new(true));
+    let held = Rc::new(Cell::new(0));
     let mut trees = Trees::new();
     trees.declare(vec![row(vec![
         Row::default().boxed(),
         Placed {
             fails: Rc::clone(&fails),
-            child: Row::default().boxed(),
+            child: Holds {
+                held: Rc::clone(&held),
+            }
+            .boxed(),
         }
         .boxed(),
         Row::default().boxed(),
@@ -487,12 +663,14 @@ fn a_render_object_without_its_parent_data_is_created_again() {
         let element = trees.tree.get(child).expect("the child waits").element();
         assert_eq!(element.render_id(), None);
         assert!(element.is_dirty());
+        assert_eq!(held.get(), 0, "the object it created was released");
         assert!(trees.owner.take_recovered_panics().is_empty());
     }
 
     fails.set(false);
     trees.build();
 
+    assert_eq!(held.get(), 1);
     let row = trees.children(trees.root)[0];
     assert_eq!(trees.render_children(row).len(), 3);
     let placed = trees.children(row)[1];

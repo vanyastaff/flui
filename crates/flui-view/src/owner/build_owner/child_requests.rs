@@ -226,6 +226,7 @@ impl BuildOwner {
         //    stays clean and the frame quiesces rather than looping forever.
         let mut any_service_did_work = false;
         let mut failure = FirstPanic::new();
+        let mut failed_host = None;
         for (sliver_id, manager_rc) in &manager_rcs {
             let requested = requests_by_sliver
                 .get(sliver_id)
@@ -305,7 +306,10 @@ impl BuildOwner {
             });
             match did_work {
                 Some(did_work) => any_service_did_work |= did_work,
-                None => break,
+                None => {
+                    failed_host = manager_rc.borrow().host();
+                    break;
+                }
             }
         } // `inline_owner` drops here — all `&mut` borrows released.
 
@@ -324,8 +328,12 @@ impl BuildOwner {
         // A pass that panicked took the requests of every sliver and served
         // some of them, so each is laid out again and asks for what it lacks.
         if failure.is_held() {
-            mark_slivers_for_layout(pipeline, &manager_rcs);
+            if let Some(host) = failed_host {
+                self.withdraw_error_view(tree, host, &mut failure);
+            }
+            mark_slivers_for_layout(pipeline, &manager_rcs, &mut failure);
             failure.resume();
+            return false;
         }
 
         // 6. Mark each serviced sliver as needing re-layout ONLY if service
@@ -337,7 +345,8 @@ impl BuildOwner {
         //    `service_child_requests` early-returns on the next frame.
         //    This breaks the unconditional dirty-loop that prevented quiescence.
         if any_service_did_work {
-            mark_slivers_for_layout(pipeline, &manager_rcs);
+            mark_slivers_for_layout(pipeline, &manager_rcs, &mut failure);
+            failure.resume();
         } else {
             tracing::debug!(
                 "service_child_requests: no work done, skipping mark_needs_layout \
@@ -355,13 +364,17 @@ impl BuildOwner {
 
 /// Have every serviced sliver laid out again: its children changed, or what it asked for was taken
 /// and not served.
+///
+/// A mark wakes the host of the window. A panic of the wake goes to `failure`, and every other
+/// sliver is marked all the same.
 fn mark_slivers_for_layout(
     pipeline: &flui_rendering::pipeline::PipelineCell,
     slivers: &[(RenderId, Rc<RefCell<dyn ChildManager>>)],
+    failure: &mut FirstPanic,
 ) {
     pipeline.with_mut(|guard| {
         for (sliver_id, _) in slivers {
-            guard.mark_needs_layout(*sliver_id);
+            failure.contain(|| guard.mark_needs_layout(*sliver_id));
         }
     });
 }

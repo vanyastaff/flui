@@ -283,12 +283,16 @@ it, each of which is rebuilt once more in this drain
 view mounts in its place and is built there. One whose `create_render_object`
 or lifecycle hook panics during its build is replaced by the error view, which
 waits in the queue and marks the render parent for a reorder, as everything the
-queue replaces does. One drain puts one error view in a place. When it fails too,
-in its mount (`an_error_view_that_cannot_be_mounted_leaves_the_parent_queued`),
-in its build or in something it builds
-(`an_error_view_that_fails_too_leaves_its_place_to_the_child`), the place is left
-empty, the panic goes on, and the parent waits to mount its child again: queued
-for a build, or marked for layout where it is a lazy host. Any other panic
+queue replaces does. An application's error view stands inside a component of the
+framework (`FailureSubstitute`), so a failure of the error view is known by what
+stands above it. When it fails, in its mount
+(`an_error_view_that_cannot_be_mounted_leaves_the_parent_queued`), in its build,
+in something it builds
+(`an_error_view_that_fails_too_leaves_its_place_to_the_child`) or in a later
+drain (`an_error_view_that_fails_in_a_later_drain_leaves_its_place_to_the_child`),
+the place is left empty, the panic goes on, and the parent waits to mount its
+child again: queued for a build, or marked for layout where it is a lazy host.
+Any other panic
 queues every element of the path that still misses a child, and the one that was
 building, and then goes on: the next `build_scope` mounts what is missing and
 builds no finished element again
@@ -303,8 +307,11 @@ child was mounted from are dropped after that, each contained, since their
 wherever it panics: in the hooks of the mount, as the `GlobalKey` is registered,
 or as a retaken element is activated, updated and given its new place
 (`ElementTree::withdraw_insert`). A key it took from an element of another type
-goes back to that element. A render object an element creates at its first build
-leaves the render tree again when its place cannot give it its parent data: the
+goes back to that element, whenever the taker leaves: the registration of a key
+remembers the live holders it displaced
+(`a_key_goes_back_when_its_taker_fails_to_build`). A render object an element
+creates at its first build leaves the render tree again, through
+`did_unmount_render_object`, when its place cannot give it its parent data: the
 element waits and creates another
 (`a_render_object_without_its_parent_data_is_created_again`).
 

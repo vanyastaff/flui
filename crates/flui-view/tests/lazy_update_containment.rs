@@ -22,10 +22,10 @@ const ITEM_COUNT: usize = 3;
 const PANICKING_INDEX: usize = 1;
 pub(crate) const ITEM_EXTENT: f64 = 20.0;
 
-/// A box viewport over one sliver.
+/// A box viewport over lazy lists.
 #[derive(Clone)]
 pub(crate) struct LazyViewport {
-    pub(crate) sliver: SliverList,
+    pub(crate) slivers: Vec<SliverList>,
 }
 
 impl RenderView for LazyViewport {
@@ -52,7 +52,9 @@ impl RenderView for LazyViewport {
     }
 
     fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
-        visitor(&self.sliver.clone().boxed());
+        for sliver in &self.slivers {
+            visitor(&sliver.clone().boxed());
+        }
     }
 }
 
@@ -115,7 +117,7 @@ fn lazy_viewport(fails: Option<LifecycleHook>) -> LazyViewport {
         })
     });
     LazyViewport {
-        sliver: SliverList::new(ITEM_COUNT, ITEM_EXTENT, builder),
+        slivers: vec![SliverList::new(ITEM_COUNT, ITEM_EXTENT, builder)],
     }
 }
 
@@ -144,11 +146,9 @@ fn update_root(
     owner.build_scope(tree);
 }
 
-/// The sliver host: the viewport's one dense child.
-fn sliver_host(tree: &ElementTree, root: ElementId) -> ElementId {
-    let children = tree.get(root).expect("live viewport").child_ids();
-    assert_eq!(children.len(), 1, "the viewport hosts exactly one sliver");
-    children[0]
+/// The host of the viewport's list at `place`: its dense child there.
+fn sliver_host(tree: &ElementTree, root: ElementId, place: usize) -> ElementId {
+    tree.get(root).expect("live viewport").child_ids()[place]
 }
 
 /// `(logical index, element, view type)` for every element parented on the sliver host.
@@ -184,7 +184,7 @@ pub(crate) struct LazyList {
     pub(crate) owner: BuildOwner,
     pub(crate) tree: ElementTree,
     root: ElementId,
-    /// The sliver host, whose residents the delegate returns.
+    /// The host of the first list, whose residents the delegate returns.
     host: ElementId,
 }
 
@@ -218,7 +218,7 @@ impl LazyList {
                 .set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 200.0))));
         });
         run_frame(&mut scene, &mut tree, &mut owner, &pipeline);
-        let host = sliver_host(&tree, root);
+        let host = sliver_host(&tree, root, 0);
         Self {
             scene,
             pipeline,
@@ -251,9 +251,14 @@ impl LazyList {
         );
     }
 
-    /// `(logical index, element, view type)` for every resident of the list.
+    /// `(logical index, element, view type)` for every resident of the first list.
     pub(crate) fn residents(&self) -> Vec<(usize, ElementId, TypeId)> {
-        residents(&self.tree, self.host)
+        self.residents_of(0)
+    }
+
+    /// `(logical index, element, view type)` for every resident of the list at `place`.
+    pub(crate) fn residents_of(&self, place: usize) -> Vec<(usize, ElementId, TypeId)> {
+        residents(&self.tree, sliver_host(&self.tree, self.root, place))
     }
 
     /// Asserts that the error view stands at the panicking index alone, laid out in the frame that
@@ -408,7 +413,8 @@ fn assert_failed_error_view_leaves_its_index(error_view: ErrorViewBuilder, messa
     assert_eq!(list.tree.len(), elements - 1);
     let _ = list.owner.take_recovered_panics();
 
-    list.frame(None);
+    // The delegate stays: its item at the index fails to update, and is created again.
+    list.run_frame();
 
     let after = assert_item_residents(&list.tree, list.host);
     for index in (0..ITEM_COUNT).filter(|index| *index != PANICKING_INDEX) {

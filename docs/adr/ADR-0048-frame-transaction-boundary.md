@@ -392,8 +392,11 @@ benchmarks showed no statistically supported regression above 5%.
 - A mounted state whose initialization never completed skips `dispose`;
   what `create_state` acquires is therefore released by the state's drop, not by `dispose`.
 - `ParentDataView` validation and parent-data application straddle the bounded
-  child regions: the child they fail for leaves the tree, and no error view
-  takes its place.
+  child regions, and no error view takes the place of the child they fail for.
+  A render object just created leaves the render tree and its element waits to
+  create another in its next build
+  ([ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md));
+  a retaken child leaves the tree.
 - A deterministic update panic can oscillate between the failing view and its
   substitute on successive parent rebuilds, producing one recovery per pass.
 - Mid-segment work outside these seams is not rolled back globally. The next

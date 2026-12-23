@@ -55,6 +55,7 @@ enum Fail {
     #[default]
     Nothing,
     InitState,
+    Create,
     Update,
     Dispose,
 }
@@ -116,6 +117,7 @@ impl StatefulRenderView for Fade {
         _ctx: &RenderObjectContext<'_>,
     ) -> Self::RenderObject {
         self.wires.log.borrow_mut().push("create");
+        assert!(self.fail != Fail::Create, "create failure");
         RenderOpacity::new(self.opacity * state.wires.factor.get())
     }
 
@@ -333,6 +335,20 @@ fn a_state_that_failed_to_initialize_is_not_disposed() {
         opacities(&harness).is_empty(),
         "the element is replaced before it creates a render object"
     );
+}
+
+/// The state was initialized before the render object was to be created, so it is disposed, and
+/// there is no render object to release.
+#[test]
+fn a_create_panic_disposes_the_state_and_releases_nothing() {
+    let wires = Wires::new();
+    let mut harness = mount(Fade::new(0.5, &wires).failing(Fail::Create));
+    assert_eq!(wires.take_log(), ["init", "create", "dispose"]);
+    assert_eq!(opacities(&harness), [] as [f64; 0]);
+
+    harness.swap_root(Fade::new(0.3, &wires));
+    assert_eq!(wires.take_log(), ["init", "create", "provide", "child"]);
+    assert_eq!(opacities(&harness), [0.3]);
 }
 
 #[test]

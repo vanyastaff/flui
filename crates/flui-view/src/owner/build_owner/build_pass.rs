@@ -201,11 +201,8 @@ impl BuildOwner {
     /// staged diagnostic is dropped without touching earlier committed
     /// records.
     ///
-    /// One drain puts one error view in a place. When `failed` is that error
-    /// view or stands below it, the error view leaves the tree and its panic is
-    /// given back. The place is then empty and the parent waits to mount its
-    /// child again, as after an error view that cannot be mounted
-    /// (`ElementTree::replace_child_with`), whose panic propagates.
+    /// The panic is given back as well when `failed` is an error view or stands
+    /// below one, which then leaves the tree ([`Self::withdraw_error_view`]).
     #[cold]
     pub(super) fn replace_failed_lifecycle_element(
         &mut self,
@@ -215,20 +212,7 @@ impl BuildOwner {
         mut caught: FirstPanic,
     ) -> Result<(), FirstPanic> {
         let staged = self.lifecycle_panic_handoff.take().into_staged();
-        let substitute = std::iter::successors(Some(failed), |&id| tree.get(id)?.parent())
-            .find(|id| self.failure_substitutes.contains(id));
-        if let Some(substitute) = substitute {
-            let place = tree.get(substitute).and_then(ElementNode::parent);
-            if let Some(parent) = place {
-                caught.contain(|| {
-                    crate::element::sparse_children::withdraw_failed_child(
-                        parent,
-                        substitute,
-                        tree,
-                        &mut self.element_owner_mut(),
-                    );
-                });
-            }
+        if self.withdraw_error_view(tree, failed, &mut caught) {
             return Err(caught);
         }
         let (Some((parent, slot)), Some(mut staged)) = (location, staged) else {
@@ -266,8 +250,40 @@ impl BuildOwner {
         );
         staged.substituted_by(substitute, parent, slot);
         element_owner.commit_staged_lifecycle_panic(staged);
-        self.failure_substitutes.push(substitute);
         Ok(())
+    }
+
+    /// Take the error view that `failed` is or stands below out of the tree,
+    /// after a panic that `caught` holds, and answer whether there was one.
+    ///
+    /// An error view has no other error view to stand in for it. Whatever of it
+    /// fails, in the drain that mounted it or in a later one, in a build, a
+    /// mount, an update or the service of a lazy list inside it, the whole
+    /// substitute leaves, the panic goes on, and the place is empty: the parent
+    /// waits to mount its child again, as after an error view that cannot be
+    /// mounted (`ElementTree::replace_child_with`).
+    #[cold]
+    pub(super) fn withdraw_error_view(
+        &mut self,
+        tree: &mut ElementTree,
+        failed: ElementId,
+        caught: &mut FirstPanic,
+    ) -> bool {
+        let Some(substitute) = tree.failure_substitute_over(failed) else {
+            return false;
+        };
+        let Some(parent) = tree.get(substitute).and_then(ElementNode::parent) else {
+            return false;
+        };
+        caught.contain(|| {
+            crate::element::sparse_children::withdraw_failed_child(
+                parent,
+                substitute,
+                tree,
+                &mut self.element_owner_mut(),
+            );
+        });
+        true
     }
 
     pub(crate) fn drain_prepared_build_target(
@@ -332,7 +348,6 @@ impl BuildOwner {
         live_scopes: Option<&SlotSet<ElementId>>,
     ) -> BuildDrainResult {
         let mut result = BuildDrainResult::default();
-        self.failure_substitutes.clear();
         let mut absorbed_mid_drain = 0usize;
         // Ids capped for the rest of THIS drain accumulate here instead of
         // being put straight back into `self.external_inbox` — see
@@ -641,6 +656,9 @@ impl BuildOwner {
                 memo.clear();
             }
             if reconcile_outcome.is_none() {
+                if self.withdraw_error_view(tree, id, &mut caught) {
+                    raise(caught);
+                }
                 tree.mark_needs_build(id);
                 match self.dirty_reasons.entry(id) {
                     std::collections::hash_map::Entry::Vacant(entry) => {

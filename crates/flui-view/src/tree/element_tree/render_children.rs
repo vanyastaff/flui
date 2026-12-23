@@ -86,11 +86,8 @@ fn append_sparse_sliver_children<A: std::alloc::Allocator + Copy>(
 /// The lazy sliver child `from` lives inside — the direct child of the nearest
 /// element that hosts sparse children.
 ///
-/// **Not** the nearest ancestor carrying a `sliver_slot`: a component element
-/// passes its slot down to its own children, so several elements in one item
-/// carry the same value and the nearest is usually a descendant
-/// `SparseChildren` has never heard of. Nesting resolves correctly for the same
-/// reason — the *inner* list's host is found first.
+/// The walk asks each parent whether it hosts sparse children, so the inner of
+/// two nested lists is found first.
 ///
 /// Self-inclusive, because an item whose parent is the host is itself that
 /// child. Ancestors are read through `element_opt`, so a node extracted by
@@ -121,11 +118,10 @@ impl ElementTree {
     /// Reorder dirty render parents' direct children to match element-slot
     /// order.
     ///
-    /// A render child appends itself to its render parent during mount, so when
-    /// a component ancestor (a `StatelessView` or `ParentDataView`) builds its
-    /// render descendant in a *later* `build_scope` iteration than a render
-    /// sibling that already attached, the parent's children list ends up in
-    /// attach order, not slot order. Rather than walking the whole element
+    /// A render child appends itself to its render parent in its first build, so
+    /// when a component (a `StatelessView` or `ParentDataView`) mounts a render
+    /// descendant as it rebuilds, after a later render sibling attached, the
+    /// parent's children list ends up in attach order, not slot order. Rather than walking the whole element
     /// tree, insertions, replacements, reconciliations, and relocations record
     /// the enclosing render parent in `dirty_render_order`, and this pass walks
     /// only each dirty render parent's direct render frontier in top-down depth
