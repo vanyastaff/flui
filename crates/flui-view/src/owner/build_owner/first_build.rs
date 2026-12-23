@@ -11,7 +11,7 @@
 //! reorder. The children of a component the queue built do: their render parent may already hold
 //! the render objects of later siblings.
 
-use super::build_pass::BuiltViews;
+use super::build_pass::{BuildPlace, BuiltViews};
 use super::{BuildOwner, raise};
 use crate::RebuildReason;
 use crate::context::DependentRecord;
@@ -85,6 +85,13 @@ impl BuildOwner {
         let mut caught = FirstPanic::new();
         let grown = caught.contain(|| self.grow(tree, &mut path, owed_frame, records));
         if grown.is_none() {
+            // The child that did not mount, or whose build did not finish, if it is still there.
+            let failed = path
+                .building
+                .or(path.elements.last().map(|parent| parent.id));
+            if let Some(failed) = failed {
+                self.withdraw_error_view(tree, failed, &mut caught);
+            }
             self.requeue_growing_path(tree, &path, root, root_reasons);
             // The views no child was mounted from are dropped here, and a view is user code.
             for element in path.elements {
@@ -113,7 +120,6 @@ impl BuildOwner {
                 view,
                 parent_id,
                 slot,
-                attaches_in_order,
                 &mut self.element_owner_in_pass(owed_frame),
             );
             parent.next += 1;
@@ -145,7 +151,10 @@ impl BuildOwner {
             let built = self.run_build_half(
                 tree,
                 id,
-                Some((parent_id, slot)),
+                BuildPlace {
+                    location: Some((parent_id, slot)),
+                    attaches_in_order,
+                },
                 false,
                 owed_frame,
                 records,

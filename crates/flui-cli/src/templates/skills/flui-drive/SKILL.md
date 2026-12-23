@@ -48,7 +48,9 @@ application does and survives the application restarting.
 10. `clock_set` pauses (`rate` 0) or steps the animation clock so a read sees a settled frame;
    `rate` 1 lets it run again.
 11. From a script or a terminal, `flui drive` makes one such call and prints the same lines:
-   `flui drive element tap --name Save`, `flui drive wait until --settled`.
+   `flui drive element tap --name Save`, `flui drive wait until --settled`. What a call leaves, a
+   paused clock or a key held down, ends with its command unless `flui drive session start` runs in
+   the background: then it stays until `flui drive session stop`.
 
 ## Rules
 

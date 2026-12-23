@@ -52,7 +52,7 @@ use crate::{ElementOwner, tree::ElementTree};
 /// Each manager is its own `Rc<RefCell<…>>` so `service_child_requests` can
 /// clone the managers it services out of the registry and release the
 /// registry's borrow before calling `service`: the service call may register
-/// or unregister managers (`on_mount`/`on_unmount`) without a re-entrant
+/// or unregister managers (a first build, an unmount) without a re-entrant
 /// borrow.
 pub(crate) type ChildManagerRegistry = RefCell<FxHashMap<RenderId, Rc<RefCell<dyn ChildManager>>>>;
 
@@ -90,7 +90,7 @@ pub(crate) trait ChildManager {
     ///   built children via `schedule_build_for` and to push evicted keyed
     ///   children to the inactive queue.
     /// - `pipeline`: the shared render-owner — required to stamp the child's
-    ///   `SliverMultiBoxAdaptorParentData` logical index at mount.
+    ///   `SliverMultiBoxAdaptorParentData` logical index before the child first builds.
     ///
     /// Returns `true` if any children were built or evicted during this call,
     /// `false` if this service pass was a no-op (settled state). Callers
@@ -106,6 +106,10 @@ pub(crate) trait ChildManager {
         owner: &mut ElementOwner<'_>,
         pipeline: &PipelineCell,
     ) -> bool;
+
+    /// The sliver's element, the parent of every child built here. `None` before
+    /// its first build.
+    fn host(&self) -> Option<flui_foundation::ElementId>;
 
     /// Drop the bookkeeping for `child`, which a `GlobalKey` retake has just
     /// grafted onto another parent, or which failed and is about to leave the

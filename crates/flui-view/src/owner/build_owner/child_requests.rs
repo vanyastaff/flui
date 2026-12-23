@@ -3,6 +3,7 @@
 use super::BuildOwner;
 use crate::element::child_manager::ChildManager;
 use crate::tree::ElementTree;
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{RenderId, SlotSet};
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
@@ -224,6 +225,8 @@ impl BuildOwner {
         //    no new requests in-band) we skip `mark_needs_layout` so the sliver
         //    stays clean and the frame quiesces rather than looping forever.
         let mut any_service_did_work = false;
+        let mut failure = FirstPanic::new();
+        let mut failed_host = None;
         for (sliver_id, manager_rc) in &manager_rcs {
             let requested = requests_by_sliver
                 .get(sliver_id)
@@ -292,17 +295,21 @@ impl BuildOwner {
                 lifecycle_panic_handoff: &self.lifecycle_panic_handoff,
             };
 
-            let did_work = manager_rc.borrow_mut().service(
-                requested,
-                retain_first,
-                retain_last,
-                tree,
-                &mut inline_owner,
-                pipeline,
-            );
-            if did_work {
-                any_service_did_work = true;
-            }
+            let did_work = failure.contain(|| {
+                manager_rc.borrow_mut().service(
+                    requested,
+                    retain_first,
+                    retain_last,
+                    tree,
+                    &mut inline_owner,
+                    pipeline,
+                )
+            });
+            let Some(did_work) = did_work else {
+                failed_host = manager_rc.borrow().host();
+                break;
+            };
+            any_service_did_work |= did_work;
         } // `inline_owner` drops here — all `&mut` borrows released.
 
         // 5. Second build_scope: expand newly-built children's subtrees.
@@ -313,7 +320,20 @@ impl BuildOwner {
         //    once per frame (once per fixpoint pass), and must NOT reset the
         //    mid-drain absorb budget each time — that reset is exactly once
         //    per frame, in `build_scope` itself.
-        self.build_scope_impl(tree);
+        if !failure.is_held() {
+            failure.contain(|| self.build_scope_impl(tree));
+        }
+
+        // A pass that panicked took the requests of every sliver and served
+        // some of them, so each is laid out again and asks for what it lacks.
+        if failure.is_held() {
+            if let Some(host) = failed_host {
+                self.withdraw_error_view(tree, host, &mut failure);
+            }
+            mark_slivers_for_layout(pipeline, &manager_rcs, &mut failure);
+            failure.resume();
+            return false;
+        }
 
         // 6. Mark each serviced sliver as needing re-layout ONLY if service
         //    did real work (built or evicted children). When all service calls
@@ -324,11 +344,8 @@ impl BuildOwner {
         //    `service_child_requests` early-returns on the next frame.
         //    This breaks the unconditional dirty-loop that prevented quiescence.
         if any_service_did_work {
-            pipeline.with_mut(|guard| {
-                for (sliver_id, _) in &manager_rcs {
-                    guard.mark_needs_layout(*sliver_id);
-                }
-            });
+            mark_slivers_for_layout(pipeline, &manager_rcs, &mut failure);
+            failure.resume();
         } else {
             tracing::debug!(
                 "service_child_requests: no work done, skipping mark_needs_layout \
@@ -342,4 +359,21 @@ impl BuildOwner {
         finalize(self, tree);
         any_service_did_work
     }
+}
+
+/// Have every serviced sliver laid out again: its children changed, or what it asked for was taken
+/// and not served.
+///
+/// A mark wakes the host of the window. A panic of the wake goes to `failure`, and every other
+/// sliver is marked all the same.
+fn mark_slivers_for_layout(
+    pipeline: &flui_rendering::pipeline::PipelineCell,
+    slivers: &[(RenderId, Rc<RefCell<dyn ChildManager>>)],
+    failure: &mut FirstPanic,
+) {
+    pipeline.with_mut(|guard| {
+        for (sliver_id, _) in slivers {
+            failure.contain(|| guard.mark_needs_layout(*sliver_id));
+        }
+    });
 }

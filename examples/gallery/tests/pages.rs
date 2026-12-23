@@ -137,6 +137,12 @@ fn at(slug: &str) -> Tester {
     )
 }
 
+/// Refuses a page whose frame changes when every view of it is built again: a render object
+/// its first build made without a property the later builds set (ADR-0494).
+fn created_in_full(t: &mut Tester) -> Result<(), String> {
+    t.try_recompute().map(drop).map_err(text)
+}
+
 /// Open `page` at its route and check it as `every_page_opens_at_its_route_and_settles` says.
 fn open(page: &'static Page) -> Result<(), String> {
     let _opening = Opening(page.slug);
@@ -150,6 +156,7 @@ fn open(page: &'static Page) -> Result<(), String> {
             t.try_expect(&find::text(story.name), exists())
                 .map_err(text)?;
         }
+        created_in_full(&mut t)?;
         check_stories(&mut t)
     })();
     ended(t, checked)
@@ -168,9 +175,10 @@ fn ended(t: Tester, checked: Result<(), String>) -> Result<(), String> {
 }
 
 /// Every page, opened at its own route: its title, its summary and each story's heading are
-/// there, no view of it panicked, each story that animates on demand runs and stops, and the
-/// end of the test finds the application settled and its frame clean. Every page is opened,
-/// and the failure names each one that did not pass.
+/// there, no view of it panicked, its render objects were created as an update leaves them, each
+/// story that animates on demand runs and stops, and the end of the test finds the application
+/// settled and its frame clean. Every page is opened, and the failure names each one that did
+/// not pass.
 #[test]
 fn every_page_opens_at_its_route_and_settles() {
     let failures = flui_gallery::pages()

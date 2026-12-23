@@ -6,20 +6,17 @@
 //! pinned here is the CLI's: the role it connects in, the file it writes, and how it ends.
 #![cfg(unix)]
 
-use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use flui_protocol::framing::Frame;
 use flui_protocol::input_recording::{Header, Row};
-use flui_protocol::version::PROTOCOL_VERSION;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-pub(crate) const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+use super::peer::{Peer, TOKEN};
 
 /// The methods the app of a recording serves.
 const SERVED: &[&str] = &["recording.start", "recording.stop"];
@@ -38,72 +35,8 @@ fn row(recording: u64, row: &Value) -> String {
         .to_string()
 }
 
-/// One accepted conversation, past its hello.
-pub(crate) struct Peer {
-    lines: std::io::Lines<BufReader<UnixStream>>,
-    out: UnixStream,
-    /// The client's hello.
-    pub(crate) hello: String,
-}
-
-impl Peer {
-    /// A conversation whose app says that its agent serves `methods`.
-    pub(crate) fn serving(listener: &UnixListener, methods: &[&str]) -> Self {
-        let (stream, _) = listener.accept().expect("accept");
-        let out = stream.try_clone().expect("clone");
-        let mut lines = BufReader::new(stream).lines();
-        let hello = lines.next().expect("a hello").expect("a line");
-        assert!(hello.contains(TOKEN), "{hello}");
-        let mut peer = Self { lines, out, hello };
-        let hello = json!({ "hello": {
-            "protocol": PROTOCOL_VERSION,
-            "epoch": "0000001",
-            "run_tag": "1",
-            "capabilities": {
-                "paths": [], "pointers": [], "captures": [], "methods": methods,
-            },
-        } });
-        peer.send(&hello.to_string());
-        peer
-    }
-
-    fn send(&mut self, line: &str) {
-        writeln!(self.out, "{line}").expect("send");
-    }
-
-    /// Writes `frame` as the agent does: behind an answer that announced it, a payload.
-    pub(crate) fn send_frame(&mut self, frame: Frame) {
-        self.out
-            .write_all(&frame.into_runs().concat())
-            .expect("send");
-    }
-
-    /// The next request: its id and method.
-    pub(crate) fn request(&mut self) -> (Value, String, Value) {
-        let line = self.lines.next().expect("a request").expect("a line");
-        let request: Value = serde_json::from_str(&line).expect("json");
-        (
-            request["id"].clone(),
-            request["method"].as_str().expect("a method").to_owned(),
-            request["params"].clone(),
-        )
-    }
-
-    pub(crate) fn answer(&mut self, id: &Value, result: &Value) {
-        self.send(&json!({ "id": id, "result": result }).to_string());
-    }
-
-    /// Refuses request `id` with `message`, as the agent answers a request it cannot serve.
-    pub(crate) fn refuse(&mut self, id: &Value, message: &str) {
-        self.send(
-            &json!({ "id": id, "error": { "code": "busy", "message": message, "retry": "soon" } })
-                .to_string(),
-        );
-    }
-}
-
 /// A recording started as `flui record` asks for one: `recording.start` answered with number 7.
-fn started(peer: &mut Peer) -> Value {
+fn started(peer: &mut Peer<UnixStream>) -> Value {
     let (id, method, params) = peer.request();
     assert_eq!(method, "recording.start");
     let header: Value = serde_json::from_str(HEADER).expect("header");
@@ -115,7 +48,7 @@ fn started(peer: &mut Peer) -> Value {
 }
 
 /// `recording.stop` of recording 7, answered with `summary` after `rows`.
-fn stopped(peer: &mut Peer, rows: &[Value], summary: &Value) {
+fn stopped(peer: &mut Peer<UnixStream>, rows: &[Value], summary: &Value) {
     let (id, method, params) = peer.request();
     assert_eq!(method, "recording.stop");
     assert_eq!(params, json!({ "window": "w1", "recording": 7 }));

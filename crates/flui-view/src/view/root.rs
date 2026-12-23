@@ -262,11 +262,10 @@ impl ElementBase for RootRenderElement {
         _element_owner: &mut crate::ElementOwner<'_>,
     ) -> crate::view::ChildViews {
         // The root's single child is a slab-resident node. Return the child
-        // view: `BuildOwner::build_scope` mounts it under this root and builds
-        // the subtree below it, or on a later build updates the child it has.
-        // Mounting hands on this element's `PipelineOwner` and `render_id`, so
-        // the child's `on_mount` attaches its `RenderObject` under the
-        // RenderView.
+        // view: `BuildOwner::build_scope` mounts it under this root, handing
+        // on this element's `PipelineOwner`, and builds the subtree below it,
+        // which attaches its `RenderObject` under the RenderView. On a later
+        // build it updates the child the root has.
         //
         // `build_scope` only calls this when `is_dirty()` is true, so the
         // returned child is always the one to mount or update; clear the flag
@@ -294,18 +293,9 @@ impl ElementBase for RootRenderElement {
         self.render_id
     }
 
-    fn child_render_id(&self) -> Option<RenderId> {
-        // The root's child attaches its RenderObject under the RenderView.
-        self.render_id
-    }
-
     fn set_pipeline_owner(&mut self, owner: PipelineCell) {
         self.pipeline_owner = Some(owner);
         tracing::debug!("RootRenderElement::set_pipeline_owner received PipelineCell");
-    }
-
-    fn set_parent_render_id(&mut self, _parent_id: Option<RenderId>) {
-        // Root element has no parent render object
     }
 }
 

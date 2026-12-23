@@ -24,8 +24,8 @@ use crate::{
 /// The state follows the rules of `StatefulBehavior`: `create_state` and
 /// `init_state` run at the first build, from the view the element holds
 /// then, and `dispose` runs only for a state whose `init_state` returned.
-/// The render object follows the rules of `RenderBehavior`: it is created
-/// and adopted at mount and removed at unmount.
+/// The render object follows the rules of `RenderBehavior`: the first build
+/// creates it, once the state is initialized, and the unmount removes it.
 pub struct StatefulRenderBehavior<V: StatefulRenderView> {
     /// `None` until `create_state` and `init_state` have both returned.
     state: Option<V::State>,
@@ -52,6 +52,27 @@ impl<V: StatefulRenderView> StatefulRenderBehavior<V> {
             publication: Publication::default(),
         }
     }
+}
+
+/// Runs `StatefulRenderView::did_unmount_render_object` contained, then removes
+/// the render object `slot` names, if any (`render_custody::unmount`).
+fn unmount_render_object<V, A>(
+    slot: &mut Option<RenderId>,
+    core: &ElementCore<V, A>,
+    owner: &mut crate::ElementOwner<'_>,
+) where
+    V: StatefulRenderView,
+    A: ElementArity,
+{
+    render_custody::unmount(
+        slot,
+        core,
+        owner,
+        "StatefulRenderBehavior",
+        |ctx, render_object: &mut V::RenderObject| {
+            core.view().did_unmount_render_object(ctx, render_object);
+        },
+    );
 }
 
 impl<V: StatefulRenderView> Default for StatefulRenderBehavior<V> {
@@ -93,12 +114,6 @@ where
         self.publication.take_scope_stale()
     }
 
-    fn on_mount(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
-        render_custody::mount(&mut self.render_id, core, owner, |ctx| {
-            core.view().create_render_object(ctx)
-        });
-    }
-
     fn build_into_views(
         &mut self,
         core: &mut ElementCore<V, A>,
@@ -128,14 +143,27 @@ where
         let state = self.state.as_ref().expect(
             "BUG: an initialized StatefulRenderElement holds the state its first build created",
         );
-        render_custody::push(
-            self.render_id,
-            core,
-            owner,
-            |ctx, render_object: &mut V::RenderObject| {
-                state.update_render_object(core.view(), ctx, render_object)
-            },
-        );
+        // Created with the state's part of the configuration, the object owes no push
+        // in this build (ADR-0494).
+        match self.render_id {
+            None => {
+                let created = render_custody::create(&mut self.render_id, core, owner, |ctx| {
+                    core.view().create_render_object(state, ctx)
+                });
+                if let Err(failure) = created {
+                    unmount_render_object(&mut self.render_id, core, owner);
+                    failure.resume();
+                }
+            }
+            Some(render_id) => render_custody::push(
+                render_id,
+                core,
+                owner,
+                |ctx, render_object: &mut V::RenderObject| {
+                    state.update_render_object(core.view(), ctx, render_object)
+                },
+            ),
+        }
 
         // One handle on the shared view serves `provide` and `child`, taken before
         // the reactive phase is armed: between the two hooks nothing the
@@ -167,15 +195,7 @@ where
                 || state.dispose(),
             );
         }
-        render_custody::unmount(
-            &mut self.render_id,
-            core,
-            owner,
-            "StatefulRenderBehavior",
-            |ctx, render_object: &mut V::RenderObject| {
-                core.view().did_unmount_render_object(ctx, render_object);
-            },
-        );
+        unmount_render_object(&mut self.render_id, core, owner);
     }
 
     fn on_activate(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {

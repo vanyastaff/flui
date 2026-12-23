@@ -565,6 +565,15 @@ pub trait ElementBase: Any + 'static {
         false
     }
 
+    /// Returns `true` while this element is mounted and has not been built
+    /// once: it owns no render object and no child yet.
+    ///
+    /// The default implementation returns `false`, as
+    /// [`is_dirty`](Self::is_dirty)'s does.
+    fn awaits_first_build(&self) -> bool {
+        false
+    }
+
     /// Run this element's build half and return its OWNED child view(s).
     ///
     /// The build seam is cut so that
@@ -688,11 +697,9 @@ pub trait ElementBase: Any + 'static {
     ///
     /// Children are slab-resident, so
     /// [`ElementTree::insert`](crate::tree::ElementTree) reads this from
-    /// the parent and threads it (plus [`Self::child_render_id`]) into the
-    /// child's `set_pipeline_owner` / `set_parent_render_id` before
-    /// `mount`, preserving the propagate-before-mount ordering
-    /// `RenderBehavior::on_mount` depends on (it creates its
-    /// `RenderObject` only when a `PipelineOwner` is already in scope).
+    /// the parent and threads it into the child's `set_pipeline_owner`
+    /// before `mount`: the child's first build creates its render object
+    /// only when a `PipelineOwner` is in scope.
     ///
     /// Default returns `None`; the unified `Element<V, A, B>` overrides it
     /// to hand out its `ElementCore`'s owner.
@@ -700,49 +707,11 @@ pub trait ElementBase: Any + 'static {
         None
     }
 
-    /// The `RenderId` that this element's *children* should attach their
-    /// `RenderObject`s under.
-    ///
-    /// Propagation contract (companion to [`Self::pipeline_owner`]):
-    /// for a `RenderObjectElement` this is its own `render_id` (children
-    /// attach under it); for a component element it is the
-    /// `parent_render_id` the element itself received (the nearest
-    /// ancestor render object passes straight through). Default `None`.
-    fn child_render_id(&self) -> Option<flui_foundation::RenderId> {
-        None
-    }
-
-    /// Set the parent's RenderId for tree structure.
-    ///
-    /// Called by parent elements to establish parent-child relationships in
-    /// RenderTree. Child RenderObjects will be attached as children of this
-    /// RenderId.
-    fn set_parent_render_id(&mut self, _parent_id: Option<flui_foundation::RenderId>) {
-        // Default: no-op
-    }
-    /// The lazy-sliver logical index a child inserted at `slot` under this
-    /// element must carry down to its render object.
-    ///
-    /// Companion to [`Self::child_render_id`]: a sparse sliver host answers `Some(slot)`
-    /// (its insert slot *is* the logical index); a component element passes
-    /// through the slot it received; a render element answers `None`, since
-    /// its own children attach under it, not under the sliver. Default
-    /// `None`.
-    fn child_sliver_slot(&self, _slot: usize) -> Option<SliverSlot> {
-        None
-    }
-    /// Store the inherited lazy-sliver slot on this element. Called by the
-    /// slab at the same seams as [`Self::set_parent_render_id`]. Default
-    /// no-op.
-    fn set_sliver_slot(&mut self, _slot: Option<SliverSlot>) {}
     /// The slot this element would hand a sparse child at `logical`.
     ///
-    /// Distinct from [`Self::child_sliver_slot`], which also encodes the
-    /// inheritance rules (a render element resets, a component passes
-    /// through). This is the MAPPING alone, so a caller that already knows it
-    /// is talking to the sparse host — `SparseChildren`, which is only ever
-    /// driven by one — gets the pair without re-deriving inheritance. Default
-    /// is the 1:1 mapping.
+    /// A sparse host's render child takes it whether it is that child or a
+    /// first render descendant of it (`ElementTree::render_place`,
+    /// `SparseChildren`). Default is the 1:1 mapping.
     fn sliver_slot_for_child(&self, logical: usize) -> SliverSlot {
         SliverSlot::identity(logical)
     }
@@ -756,17 +725,6 @@ pub trait ElementBase: Any + 'static {
     /// Default `false`.
     fn hosts_sparse_children(&self) -> bool {
         false
-    }
-    /// The lazy-sliver slot this element inherited, if any — the read half of
-    /// the pair whose write half is [`Self::set_sliver_slot`].
-    ///
-    /// `Some(index)` on a lazy sliver's direct child and on every component
-    /// element beneath it, `None` under any render element (see
-    /// [`Self::child_sliver_slot`] for why the chain stops there). Walking
-    /// ancestors until this answers `Some` is therefore how a descendant finds
-    /// the sparse child it lives inside. Default `None`.
-    fn sliver_slot(&self) -> Option<SliverSlot> {
-        None
     }
 
     // ========================================================================
@@ -838,15 +796,15 @@ pub trait ElementBase: Any + 'static {
     // ========================================================================
 
     /// Borrow this element's `RenderId` if it is a `RenderElement<V>`
-    /// (a `Element<V, Variable, RenderBehavior<V>>`) whose `on_mount`
+    /// (a `Element<V, Variable, RenderBehavior<V>>`) whose first build
     /// already created its `RenderObject`.
     ///
     /// Returns `None` for every behavior other than `RenderBehavior<V>`
-    /// AND for `RenderElement`s that have not yet been mounted with a
+    /// AND for `RenderElement`s that have not yet been built with a
     /// `PipelineOwner` (in which case `RenderBehavior::render_id` is
     /// still `None`). Used by [`BuildContext::find_render_object`](crate::BuildContext::find_render_object)
     /// to surface the nearest ancestor's `RenderId` without
-    /// extending a `&self` borrow — `RenderId` is `Copy`, so the
+    /// extending a `&self` borrow: `RenderId` is `Copy`, so the
     /// non-callback signature is sound.
     ///
     /// The lookup is a strict-ancestor walk reading
