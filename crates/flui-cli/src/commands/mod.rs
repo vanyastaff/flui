@@ -23,5 +23,6 @@ pub(crate) mod run;
 pub(crate) mod skills;
 pub(crate) mod test;
 pub(crate) mod upgrade;
+pub(crate) mod upload;
 
 pub(crate) mod ios;

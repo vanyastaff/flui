@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -162,6 +163,40 @@ impl PageClipboard {
     }
 }
 
+/// The type the Clipboard API names a media type by: the types every browser
+/// reads and writes as they are, any other as a custom one (`web ` before it).
+pub(crate) fn web_type(mime: &str) -> Cow<'_, str> {
+    match mime {
+        "text/plain" | "text/html" | "image/png" => Cow::Borrowed(mime),
+        custom if custom.starts_with("web ") => Cow::Borrowed(custom),
+        other => Cow::Owned(format!("web {other}")),
+    }
+}
+
+/// What a write offers the browser beside its text, by the type the Clipboard
+/// API names it: all but the types the browser does not take. Handed one of
+/// those, it refuses the whole write, the text with it.
+pub(crate) fn beside_text(
+    extra: &[TransferPayload],
+    is_supported: impl Fn(&str) -> bool,
+) -> Vec<(Cow<'_, str>, &[u8])> {
+    extra
+        .iter()
+        .map(|payload| match payload {
+            TransferPayload::Text(text) => (Cow::Borrowed("text/plain"), text.as_bytes()),
+            TransferPayload::Html(html) => (Cow::Borrowed("text/html"), html.as_bytes()),
+            TransferPayload::Custom { mime, bytes } => (web_type(mime.as_str()), &**bytes),
+        })
+        .filter(|(mime, _)| {
+            let supported = is_supported(mime);
+            if !supported {
+                tracing::warn!(%mime, "a clipboard write goes without a type the browser refuses");
+            }
+            supported
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,6 +263,43 @@ mod tests {
             text(page.refused_read(ClipboardError::Denied)),
             Ok(Some("second".to_owned()))
         );
+    }
+
+    /// A type the browser does not take is left out of the write, which it
+    /// would refuse whole; the others go, a custom one under its `web ` name.
+    #[test]
+    fn a_write_leaves_out_the_types_the_browser_does_not_take() {
+        let media = |mime: &str| TransferPayload::Custom {
+            mime: Mime::new(mime),
+            bytes: Arc::from(mime.as_bytes()),
+        };
+        let extra = [
+            TransferPayload::Html("<b>a</b>".into()),
+            media("image/png"),
+            media("application/x-flui"),
+            media("web text/csv"),
+        ];
+        let offered = |is_supported: fn(&str) -> bool| -> Vec<String> {
+            beside_text(&extra, is_supported)
+                .iter()
+                .map(|(mime, _)| mime.as_ref().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            offered(|_| true),
+            [
+                "text/html",
+                "image/png",
+                "web application/x-flui",
+                "web text/csv"
+            ]
+        );
+        assert_eq!(
+            offered(|mime| !mime.starts_with("web ")),
+            ["text/html", "image/png"]
+        );
+        let png = beside_text(&extra, |mime| mime == "image/png");
+        assert_eq!(png, [(Cow::Borrowed("image/png"), &b"image/png"[..])]);
     }
 
     #[test]

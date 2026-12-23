@@ -37,6 +37,9 @@ pub(crate) struct BuilderContext {
     /// compiles; `None` signs as a project naming no `[signing.apple]` does
     /// (`apple_signing::Plan::unconfigured`).
     pub(crate) apple_signing: Option<crate::build::apple_signing::Plan>,
+    /// Who has Apple notarise the macOS bundle the build stages; `None` leaves
+    /// it as it was signed.
+    pub(crate) notary: Option<crate::build::apple_signing::Notary>,
 }
 
 impl BuilderContext {

@@ -151,11 +151,15 @@ roxmltree = { workspace = true }
 # read as a `plist::Value`.
 plist = { version = "1.10", default-features = false }
 
-# `flui doctor --domains`: fetches each associated domain's files with the
+# `flui doctor --domains` and `flui upload` reach the network with the
 # client the built-in HTTP capability runs on Linux (ADR-0280), rustls with
 # the platform's verifier, so the system's trust store decides.
 ureq = { workspace = true }
 rustls = { workspace = true, features = ["std", "aws_lc_rs"] }
+# `flui upload ios`: the token App Store Connect knows the caller by, a JSON Web Token
+# signed with ES256 by the crypto library rustls runs on (`app_store/key.rs`).
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
+data-encoding = "2.11"
 
 
 # Terminal mode for `flui run`'s hot-keys (see commands/run.rs `raw_mode`):

@@ -80,12 +80,7 @@ impl<W: ?Sized> WindowRoster<W> {
 
     /// The last opened window `which` accepts. `which` runs with the roster
     /// borrowed, so it reads the window and calls no handler.
-    #[cfg(any(
-        all(windows, feature = "single-instance"),
-        x11_host,
-        wayland_host,
-        test
-    ))]
+    #[cfg(any(windows, x11_host, wayland_host, test))]
     pub(crate) fn find(&self, which: impl Fn(&W) -> bool) -> Option<Rc<W>> {
         let windows = self.windows.borrow();
         let (_, window) = windows.iter().rfind(|(_, window)| which(window))?;
@@ -208,6 +203,17 @@ mod tests {
         assert_eq!(host.windows.remove(host.opened[1]), None);
         let found = host.windows.find(|window| *window < '5');
         assert_eq!(found.as_deref(), Some(&'4'), "the last opened of three");
+    }
+
+    /// A roster is empty once its last window closed, and not before.
+    #[test]
+    fn a_roster_is_empty_once_its_last_window_closes() {
+        let host = Host::new();
+        for window in ['1', '2', '3', '4'] {
+            assert!(!host.windows.is_empty(), "before {window} closes");
+            host.close(window);
+        }
+        assert!(host.windows.is_empty());
     }
 
     /// The window held as an id stays when another comes as it, and the other

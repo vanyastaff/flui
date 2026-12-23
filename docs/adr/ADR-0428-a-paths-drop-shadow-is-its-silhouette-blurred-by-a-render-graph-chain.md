@@ -101,7 +101,7 @@ filter `RenderGraph`:
 | blur down | `Filter` | blur across | the tile (imported, exported) |
 
 The two transients come from the layer pool and alias; the graph gives each write its load and
-store. The tile holds premultiplied white times coverage, and `composite_group_texture_mapped`
+store. The tile holds premultiplied white times coverage, and `composite_group_texture`
 draws it at the offset, tinted by the colour, under the recorded clip and scissor.
 
 ### §3 Pipelines

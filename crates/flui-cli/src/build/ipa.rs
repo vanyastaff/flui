@@ -138,6 +138,12 @@ mod tests {
 
         let size = write(&app, &output).expect("the archive");
         assert_eq!(size, fs::metadata(&output).expect("the archive").len());
+        // Whoever may read a file this user writes may read the archive, which
+        // starts as a temporary file, by default the user's alone.
+        let plain = tempfile::tempdir().expect("a directory");
+        fs::write(plain.path().join("plain"), "").expect("a file");
+        let mode = |path: &Path| fs::metadata(path).expect("a file").permissions().mode();
+        assert_eq!(mode(&output), mode(&plain.path().join("plain")));
         let mut zip =
             zip::ZipArchive::new(File::open(&output).expect("the archive")).expect("a ZIP");
         let mut entries = Vec::new();

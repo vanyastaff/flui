@@ -2,8 +2,6 @@
 //! graph bound to it: the one encoding a layer filter's chain and a backdrop's
 //! chain share (ADR-0468 §2).
 
-use std::sync::Arc;
-
 use flui_foundation::geometry::Rect;
 
 use crate::{
@@ -17,8 +15,7 @@ use crate::{
     },
     graph::PassTarget,
     record::command_ir::{FilterFrame, ImageFilterPass},
-    replay::pipeline_set::PipelineSet,
-    resources::GpuResources,
+    replay::ReplayContext,
 };
 
 /// What one pass of a chain reads and writes.
@@ -47,12 +44,7 @@ pub(crate) struct Step<'a> {
 
 /// The GPU borrows a chain step encodes through.
 pub(crate) struct Gpu<'a> {
-    pub(crate) pipelines: &'a mut PipelineSet,
-    pub(crate) resources: &'a mut GpuResources,
-    pub(crate) replay_resources: &'a mut crate::replay::ReplayResources,
-    pub(crate) device: &'a Arc<wgpu::Device>,
-    pub(crate) queue: &'a Arc<wgpu::Queue>,
-    pub(crate) encoder: &'a mut crate::device::encoder::FrameEncoder,
+    pub(crate) ctx: ReplayContext<'a>,
     pub(crate) viewport_bind_group: &'a wgpu::BindGroup,
     pub(crate) clip_table_bind_group: &'a wgpu::BindGroup,
 }
@@ -71,12 +63,16 @@ pub(crate) fn apply(step: Step<'_>, gpu: Gpu<'_>) -> bool {
         terminal,
     } = step;
     let Gpu {
-        pipelines,
-        resources,
-        replay_resources,
-        device,
-        queue,
-        encoder,
+        ctx:
+            ReplayContext {
+                pipelines,
+                resources,
+                replay_resources,
+                device,
+                queue,
+                encoder,
+                ..
+            },
         viewport_bind_group,
         clip_table_bind_group,
     } = gpu;

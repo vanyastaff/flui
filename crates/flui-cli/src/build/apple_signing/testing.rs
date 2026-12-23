@@ -57,3 +57,25 @@ const CERTIFICATE_BASE64: &str = "YSBkZXZlbG9wbWVudCBjZXJ0aWZpY2F0ZQ==";
 /// The SHA-1 hash of that certificate, as `[signing.apple] identity` names
 /// it: the hash of the bytes `a development certificate`.
 pub(super) const CERTIFICATE_SHA1: &str = "271C1575C7DD12D689179D3028AA4FAA5525957D";
+
+/// The plan of a Mac bundle signed as `[signing.apple] identity` alone says.
+pub(super) fn mac_plan(identity: Option<&str>) -> super::Plan {
+    let settings = super::Settings {
+        identity: identity.map(|name| super::Identity::try_new(name).expect("an identity")),
+        ..super::Settings::default()
+    };
+    super::Plan::resolve(&super::plan::Request {
+        platform: super::BundlePlatform::Macos,
+        settings: Some(&settings),
+        project_dir: std::path::Path::new("/project"),
+        bundle_identifier: "com.example.notes",
+        declarations: &crate::declarations::Declarations::default(),
+        mode: super::Mode::Build,
+        host_signs: true,
+        read_profile: &|_| unreachable!("BUG: no profile is named"),
+        decode: &|_| unreachable!("BUG: no profile is named"),
+        list_identities: &|| unreachable!("BUG: no profile is named"),
+        clock: super::plan::Clock::System,
+    })
+    .expect("a plan")
+}

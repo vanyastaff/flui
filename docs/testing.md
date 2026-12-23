@@ -1426,13 +1426,6 @@ of its own for is in its `Words`.
   makes the copy from the release it names and runs the test five times over. From the second run on,
   the window opens behind the runner's console, since Windows lets no program take the front for a
   while after input; the test brings it forward with a press on its title, as a person would.
-- `cli_live_talkback::the_counter_is_used_by_ear_through_talkback`, in `crates/flui-cli/tests/`,
-  uses the counter `flui create` makes on an Android emulator: TalkBack is found to say the count
-  and the button, presses it, and says the new count. The keys come from a keyboard the test plugs
-  in through `uinput`, since TalkBack never sees one that `adb shell input` sends, and what is said
-  is read from TalkBack's own log. It writes TalkBack's settings as root, so
-  `FLUI_CLI_TALKBACK_EMULATOR` names an emulator nobody uses, of an image with TalkBack
-  (`google_apis`). The nightly `talkback` job runs it.
 
 ### Text fields and IME
 
@@ -1455,16 +1448,10 @@ choose, since both offer 你好 first. The cases need `ibus` with `ibus-libpinyi
 `test` job runs them. The stand-in IBus of `text::linux::x11::bus_tests` holds the rest: what a
 daemon does late, twice, too much of or not at all.
 
-On Windows, `microsoft_ime::japanese_is_written_through_microsoft_ime` does the same through
-Microsoft IME, with 東京 as the word whose first candidate is known. It runs on the desktop that
-takes the user's input (`FLUI_TEST_VISIBLE_DESKTOP=1`), and only where `FLUI_MICROSOFT_IME` says
-that Japanese is the user's first language, since it changes no setting of the person's; the
-nightly `nvda` job makes it so on its runner.
-
 What each input method did to the fields comes back in the run's trace, as the app's native
 journal, and is replayed at the end of the case (`input_method_recording`): every lock of every
 field's store answers as it did in the app. `FLUI_NATIVE_RECORDING_BLESS` writes that journal to
-`x11_ibus_pinyin.jsonl`, `x11_fcitx5_pinyin.jsonl` and `win32_microsoft_ime_japanese.jsonl` of
+`x11_ibus_pinyin.jsonl` and `x11_fcitx5_pinyin.jsonl` of
 [the native recordings](#native-recording-goldens), which `flui-native`'s suite replays on the
 headless host of any system.
 
@@ -1609,9 +1596,11 @@ Text is measured and painted on the UI runtime's `FontCollection`. A test bootst
 builds it with `FontCollection::new()`, which holds only the bundled faces and
 those registered on it, so measured geometry and painted glyphs do not depend
 on the host; carets and selection read the same layout. Only the app's
-collection is fed from the host's fonts (`HostFonts::scan`), and no test
-bootstrap builds that one, so there is no font state to pin. A test that
-wants a host's faces builds its own collection with
+collection is fed from the host's fonts (`HostFonts::scan`), on a thread of its
+own. A run of `flui_app::testing::HeadlessRun` builds that one and leaves the
+feed out. Runs on one thread share it, so a face one run registers is there for
+the next: a test whose text depends on a face being absent runs on a thread of
+its own. A test that wants a host's faces builds its own collection with
 `FontCollection::with_host_fonts(&HostFonts::scan())` and accepts that its
 geometry depends on the machine.
 

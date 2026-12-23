@@ -7,76 +7,45 @@
 //! replay, so a filter acquires nothing and returns nothing to the pool: its
 //! textures alias with every other offscreen stage of the frame.
 
-use std::sync::Arc;
-
 use flui_foundation::geometry::Rect;
 
+use super::{GpuReplay, ReplayContext, composite::GroupCompositeSpec, filter_chain as chain};
 use crate::{
     device::RenderTarget,
     error::Result,
     filters::blur::BlurTerminal,
     graph::PassTarget,
+    record::batches::SegmentPool,
     record::command_ir::PendingOpacityLayer,
     record::command_ir::{FilterFrame, FilterOp, ImageFilterPass, LayerFilterChain},
-    replay::GpuReplay,
-    replay::filter_chain as chain,
-    replay::pipeline_set::PipelineSet,
     resources::GpuResources,
 };
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the replay methods take device, queue, pipelines, resources and encoder as independent borrows of the frame's GPU state that the caller holds as separate locals"
-)]
 impl GpuReplay {
-    /// Replays `op` onto `target`, an attachment of `viewport_size`: its
+    /// Replays `op` onto `target`, an attachment of `ctx.viewport_size`: its
     /// content into the input, its chain, and the composite of the result.
     pub(crate) fn replay_filter(
         &mut self,
         op: &mut FilterOp,
-        viewport_size: (u32, u32),
-        surface_format: wgpu::TextureFormat,
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        replay_resources: &mut crate::replay::ReplayResources,
-        path_cache: Option<&crate::record::path_cache::PathCache>,
-        encoder: &mut crate::device::encoder::FrameEncoder,
+        ctx: &mut ReplayContext<'_>,
         target: RenderTarget<'_>,
-        segment_pool: Option<&mut crate::record::batches::SegmentPool>,
+        segment_pool: Option<&mut SegmentPool>,
     ) -> Result<()> {
         // Admission refuses a frame past the device's texture limit before
         // the frame graph's textures are read; the lowering declares no stage
         // for such a filter.
-        admit_foreground_filter(device, resources, op.fb_dim, &op.passes, &op.pass_frames)?;
-        let (input_step, _) = replay_resources.frame_graph().filter(op.stage);
-        let input = replay_resources.frame_graph().target(input_step);
-        self.render_filter_input(
-            op,
-            &input,
-            surface_format,
-            device,
-            queue,
-            pipelines,
-            resources,
-            replay_resources,
-            path_cache,
-            encoder,
-            segment_pool,
+        admit_foreground_filter(
+            ctx.device,
+            ctx.resources,
+            op.fb_dim,
+            &op.passes,
+            &op.pass_frames,
         )?;
-        pipelines.ensure_filters(device);
-        let Some(output) = self.apply_image_filter_passes(
-            op,
-            input,
-            pipelines,
-            resources,
-            replay_resources,
-            device,
-            queue,
-            encoder,
-        )?
-        else {
+        let frame_graph = ctx.replay_resources.frame_graph();
+        let input = frame_graph.target(frame_graph.filter(op.stage).0);
+        self.render_filter_input(op, &input, ctx, segment_pool)?;
+        ctx.pipelines.ensure_filters(ctx.device);
+        let Some(output) = self.apply_image_filter_passes(op, input, ctx)? else {
             // A program filter pass failed closed (missing slot image or
             // pipeline failure): draw nothing for the content it covers
             // (ADR-0467 §3).
@@ -93,23 +62,20 @@ impl GpuReplay {
         ];
         self.composite_group_texture(
             &output.view,
-            dst_rect,
-            uv,
-            wgpu::FilterMode::Nearest,
-            1.0,
-            flui_painting::paint::BlendMode::SrcOver,
-            op.composite_clip.as_ref(),
-            &op.input,
-            viewport_size,
-            surface_format,
-            device,
-            queue,
-            pipelines,
-            resources,
-            replay_resources,
-            encoder,
+            GroupCompositeSpec {
+                bounds: dst_rect,
+                uv,
+                foreground_sampling: wgpu::FilterMode::Nearest,
+                opacity: 1.0,
+                tint: [1.0; 3],
+                mode: flui_painting::paint::BlendMode::SrcOver,
+                clip: op.composite_clip.as_ref(),
+                attachment_to_root: op.input.attachment_to_root,
+                scissor: None,
+                foreground_is_coverage: false,
+            },
+            ctx,
             target,
-            None,
         )?;
         tracing::trace!(
             source_support = ?op.source_support,
@@ -131,78 +97,58 @@ impl GpuReplay {
         &mut self,
         op: &mut FilterOp,
         input: &PassTarget,
-        surface_format: wgpu::TextureFormat,
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        replay_resources: &mut crate::replay::ReplayResources,
-        path_cache: Option<&crate::record::path_cache::PathCache>,
-        encoder: &mut crate::device::encoder::FrameEncoder,
-        mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
+        ctx: &mut ReplayContext<'_>,
+        segment_pool: Option<&mut SegmentPool>,
     ) -> Result<()> {
-        let previous_depth = self.filter_attachment_depth;
         self.filter_attachment_depth += 1;
-        let previous_origin = std::mem::replace(&mut self.attachment_origin, op.fb_origin);
-        let previous_size = std::mem::replace(&mut self.uniform_size, op.fb_dim);
-        let previous_binding = self.viewport_bind_group.clone();
+        let result = self.over_attachment(op.fb_origin, op.fb_dim, ctx, |replay, ctx| {
+            replay.render_filter_content(op, input, ctx, segment_pool)
+        });
+        self.filter_attachment_depth -= 1;
+        result
+    }
+
+    /// Draws the filter's segment, or its items and segment as a layer, into
+    /// `input`, the attachment its caller bound.
+    fn render_filter_content(
+        &mut self,
+        op: &mut FilterOp,
+        input: &PassTarget,
+        ctx: &mut ReplayContext<'_>,
+        mut segment_pool: Option<&mut SegmentPool>,
+    ) -> Result<()> {
         let destination = RenderTarget::sampleable(&input.view, &input.texture);
-        let result = if op.items.is_empty() {
-            let res = self.render_segment_to_offscreen(
-                &op.input,
-                destination,
-                op.fb_dim,
-                device,
-                queue,
-                pipelines,
-                resources,
-                replay_resources,
-                path_cache,
-                encoder,
-            );
+        if op.items.is_empty() {
+            let result = self.render_segment_to_offscreen(&op.input, destination, ctx);
             if let Some(pool) = segment_pool {
                 let replacement = op.input.empty_successor();
                 let used = std::mem::replace(&mut op.input, replacement.seal());
                 pool.park_segment(used.into_boxed());
             }
-            res
-        } else {
-            let mut layer = PendingOpacityLayer {
-                items: std::mem::take(&mut op.items),
-                final_segment: {
-                    let replacement = op.input.empty_successor();
-                    std::mem::replace(&mut op.input, replacement.seal())
-                },
-                opacity: 1.0,
-                bounds: op.input_support,
-                blend: flui_painting::paint::BlendMode::SrcOver,
-                filters: LayerFilterChain::default(),
-                composite_clip: None,
-                stage: None,
-            };
-            let res = self.render_layer_to_offscreen(
-                &mut layer,
-                destination,
-                op.fb_dim,
-                surface_format,
-                device,
-                queue,
-                pipelines,
-                resources,
-                replay_resources,
-                path_cache,
-                encoder,
-                segment_pool.as_deref_mut(),
-            );
-            if let Some(pool) = segment_pool {
-                pool.park_segment(layer.final_segment.into_boxed());
-            }
-            res
+            return result;
+        }
+        let mut layer = PendingOpacityLayer {
+            items: std::mem::take(&mut op.items),
+            final_segment: {
+                let replacement = op.input.empty_successor();
+                std::mem::replace(&mut op.input, replacement.seal())
+            },
+            opacity: 1.0,
+            bounds: op.input_support,
+            blend: flui_painting::paint::BlendMode::SrcOver,
+            filters: LayerFilterChain::default(),
+            composite_clip: None,
+            stage: None,
         };
-        self.filter_attachment_depth = previous_depth;
-        self.attachment_origin = previous_origin;
-        self.uniform_size = previous_size;
-        self.viewport_bind_group = previous_binding;
+        let result = self.render_layer_to_offscreen(
+            &mut layer,
+            destination,
+            ctx,
+            segment_pool.as_deref_mut(),
+        );
+        if let Some(pool) = segment_pool {
+            pool.park_segment(layer.final_segment.into_boxed());
+        }
         result
     }
 
@@ -224,12 +170,7 @@ impl GpuReplay {
         &self,
         op: &FilterOp,
         input: PassTarget,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        replay_resources: &mut crate::replay::ReplayResources,
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        encoder: &mut crate::device::encoder::FrameEncoder,
+        ctx: &mut ReplayContext<'_>,
     ) -> Result<Option<PassTarget>> {
         let mut cur_origin = op.fb_origin;
         let mut cur_dim = op.fb_dim;
@@ -241,11 +182,11 @@ impl GpuReplay {
                 dim: cur_dim,
             });
             let targets: smallvec::SmallVec<[PassTarget; 10]> = {
-                let (_, steps) = replay_resources.frame_graph().filter(op.stage);
+                let (_, steps) = ctx.replay_resources.frame_graph().filter(op.stage);
                 steps
                     .pass(idx)
                     .iter()
-                    .map(|&step| replay_resources.frame_graph().target(step))
+                    .map(|&step| ctx.replay_resources.frame_graph().target(step))
                     .collect()
             };
             if !chain::apply(
@@ -263,12 +204,7 @@ impl GpuReplay {
                     terminal: BlurTerminal::FullRes,
                 },
                 chain::Gpu {
-                    pipelines,
-                    resources,
-                    replay_resources,
-                    device,
-                    queue,
-                    encoder,
+                    ctx: ctx.reborrow(),
                     viewport_bind_group: &self.viewport_bind_group,
                     clip_table_bind_group: &self.identity_clip_table_bind_group,
                 },

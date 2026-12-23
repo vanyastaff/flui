@@ -192,7 +192,7 @@ fn chinese_is_written(program: &str, recording: &str, input_method: fn(&Desktop)
     recorded(
         &mut driver,
         recording,
-        &format!("{} on Xvfb, driven through XTEST", method.is),
+        &method.is,
         &[&format!("你好\nn你好{ni}i"), "你好"],
         |driver| write_chinese(driver, program, method.composing),
     );

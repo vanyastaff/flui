@@ -374,7 +374,7 @@ impl GpuReplay {
         }
 
         let [red, green, blue, alpha] = op.color;
-        self.composite_group_texture_mapped(
+        self.composite_group_texture(
             &down.0.view,
             GroupCompositeSpec {
                 bounds: tile.output,

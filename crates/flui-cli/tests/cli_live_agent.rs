@@ -94,7 +94,7 @@ pub(crate) fn counter_project(workdir: &Path, name: &str) -> PathBuf {
 }
 
 /// `flui mcp` in `project`, one JSON-RPC request and its reply at a time.
-pub(crate) struct Mcp {
+struct Mcp {
     child: Child,
     stdin: std::process::ChildStdin,
     replies: std::io::Lines<BufReader<std::process::ChildStdout>>,
@@ -155,7 +155,7 @@ impl Mcp {
     /// The window's semantics tree, retried until `found` picks something
     /// out of it or [`SETTLE`] passes, failing at once when `flui run`
     /// reports the app ended.
-    pub(crate) fn read_until<T>(
+    fn read_until<T>(
         &mut self,
         run: &mpsc::Receiver<Value>,
         what: &str,
@@ -217,7 +217,7 @@ impl Drop for Recorder {
 /// the whole tree: Ctrl-C first, so `flui run` stops the app the way a
 /// developer's Ctrl-C does (an Android session force-stops its package),
 /// then a kill of whatever is left.
-pub(crate) struct Session {
+struct Session {
     child: Child,
 }
 
@@ -313,7 +313,7 @@ fn names(node: &Value, name: &str) -> bool {
 }
 
 /// The count the counter shows: the one node named with a number alone.
-pub(crate) fn count(tree: &Value) -> Option<u64> {
+fn count(tree: &Value) -> Option<u64> {
     nodes(tree).into_iter().find_map(|node| {
         let label = node["name"].as_str().or(node["value"].as_str())?;
         label.parse::<u64>().ok()
@@ -322,7 +322,7 @@ pub(crate) fn count(tree: &Value) -> Option<u64> {
 
 /// How `flui run` treats the project's edits.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Edits {
+enum Edits {
     /// `--no-hot-reload`: an edit does nothing to the running app.
     Ignored,
     /// The default: each saved edit reloads the app.
@@ -336,7 +336,7 @@ pub(crate) enum Edits {
 /// named with none. The channel comes first, so bound in this order it drops
 /// after the run on every exit and still takes the run's last events while
 /// the run stops (locals drop in reverse order).
-pub(crate) fn launch(
+fn launch(
     project: &Path,
     device: &str,
     edits: Edits,
@@ -396,11 +396,7 @@ pub(crate) fn launch(
 
 /// `flui mcp` in `project`, once the app it runs answers through its agent.
 /// `target_dir` is the one the app was launched to build into, if any.
-pub(crate) fn connect(
-    project: &Path,
-    target_dir: Option<&Path>,
-    run: &mpsc::Receiver<Value>,
-) -> Mcp {
+fn connect(project: &Path, target_dir: Option<&Path>, run: &mpsc::Receiver<Value>) -> Mcp {
     let mut mcp = Mcp::start(project, target_dir);
     // The app builds and starts; it answers once it serves its agent.
     let deadline = Instant::now() + LAUNCH;

@@ -45,7 +45,8 @@ use windows_core::{BOOL, GUID, Interface as _};
 
 use super::crossing::NativeFormat;
 use super::{Medium, decoded};
-use crate::drag::reads::{self, After, READ_TIMEOUT, ReadSource, Reads};
+use crate::drag::reads::{self, After, ReadSource, Reads};
+use crate::host::TRANSFER_TIMEOUT;
 use crate::owner::windows::deadline_wait::timeout_milliseconds;
 
 #[cfg(test)]
@@ -292,7 +293,7 @@ impl ForeignReads {
     /// its objects meanwhile. They may run any code of the application, so the
     /// caller holds no borrow.
     pub(super) fn wait(&self, offer: DataTransferId) {
-        let until = Instant::now() + READ_TIMEOUT;
+        let until = Instant::now() + TRANSFER_TIMEOUT;
         let Some(settled) = self.settled_event() else {
             return;
         };

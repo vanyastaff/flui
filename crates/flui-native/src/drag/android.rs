@@ -10,7 +10,7 @@
 //! limits, from the held clip. The clip's text, HTML and URI list are in this
 //! process and are read on the requesting thread; a URI's bytes come from
 //! another app's content provider and are read on a thread of their own
-//! ([`reads`]), at most `reads::MAX_READS` at once, more waiting their turn. A
+//! ([`reads`]), at most [`MAX_TRANSFERS`](crate::host::MAX_TRANSFERS) at once, more waiting their turn. A
 //! read whose offer retires answers [`TransferError::SourceGone`] at once and
 //! keeps its place until its thread ends; what it reads late is discarded.
 //! Concluding the drop retires the offer and lets go of its clip and
