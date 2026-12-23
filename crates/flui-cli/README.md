@@ -91,6 +91,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 | `flui create [NAME]` | Scaffold a project from a template. Prompts when `NAME` is omitted and a terminal is attached. |
 | `flui run` | Build and run with hot reload; hot-keys while running. |
 | `flui mcp` | MCP server over stdio that lets an AI agent read and drive an app started with `flui run --agent`. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
+| `flui drive <group> <member>` | Make one call of an app started with `flui run --agent`: read its tree, tap, type, wait, audit, reload. See [From the command line](#from-the-command-line). |
 | `flui record <file>` | Write the input of an app started with `flui run --agent` to a recording file until Ctrl-C; `--native <dir>` writes its backend streams too. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
@@ -336,6 +337,47 @@ several lines there).
 `window` may be left out when the app has one. Failures carry the wire's
 error object (`code`, `message`, `retry`, `effect`). The token keeps out other
 users and remote callers, not other processes of the same user.
+
+### From the command line
+
+`flui drive` makes one call of a running app and exits. Every method of the
+agent protocol is a command, `flui drive <group> <member>`, and its flags are
+the method's parameters:
+
+```bash
+flui drive window snapshot                                  # the accessibility tree, as an outline
+flui drive element locate --role button                     # w1/e5 button "Increment" [ref=e5] …
+flui drive element tap --name Increment                     # by name, role, identifier or value
+flui drive element type-text --identifier email --text a@b.c
+flui drive wait until --appears "role=label,name^=Saved"    # exits 1 when it never does
+flui drive clock set --step-ms 16
+flui drive app reload
+flui drive call wait.until --params @wait.json              # any method, its parameters as JSON
+```
+
+An element is named by the handle the outline prints (`e5`, or `w1/e5`), by its
+parts, or by a locator: criteria joined by commas, `name=Save` for the whole
+text, `name*=Save` for a part of it, `name^=Save` for its start, a text with a
+comma in quotes, and `checked`, `disabled=false`, `focused`, `nth=1`, `first`
+and `last`. A parameter with no short form takes the protocol's JSON, in place,
+from a file (`@FILE`) or from standard input (`@-`). `--window` may be left out
+when the app has one.
+
+The command finds the session as `flui mcp` does. It connects as an observer
+where the call only reads, so it works beside a `flui mcp` or a test that drives
+the app, and as the driver where the call acts. The answer goes to standard
+output, an outline or indented JSON, or with `--json` a `drive.answer` event; the
+app's refusal is a `drive.error` event with the protocol's error object. It
+exits 1 when the app refuses the call, a wait runs out, an audit finds a defect
+or a reload fails to build.
+
+What a call leaves in the app (an animation clock's rate, a frame-time span, a
+recording, a key held down) belongs to the connection that made it and goes
+with it, so a command that would only change such a hold is refused, with exit
+code 2, before anything is sent. `flui perf record` and `flui record` hold
+theirs for as long as they run.
+
+### Recording
 
 `flui record <file>` writes what a running app's UI runtime applies (its
 input, the gesture decisions it reached and the preference revisions it took)
@@ -742,6 +784,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `test.start`, `test.case {target, executable?, name, outcome, reason?}` (a test that ended: `"passed"`, `"failed"` or `"ignored"`, with the reason its attribute gives), `test.failure {target, executable?, name, output, truncated}` (what a failed test printed, its first 64 KiB), `test.done {ok, exit_code?, targets, passed, failed, ignored, filtered_out}` (`targets` is 0 when the tests did not build) | `test` |
 | `analyze.skill`, `analyze.skill_not_copied`, `analyze.done`, `format.done` | `analyze`, `format` |
 | `skills.copied`, `skills.removed`, `skills.refused`, `skills.done` | `skills sync` |
+| `drive.answer {method, result}`, `drive.error {method, error}` (the protocol's error object: `code`, `message`, `retry`, …) | `drive` |
 | `clean.removed`, `clean.done` | `clean` |
 | `upgrade.check`, `upgrade.check_dependencies` | `upgrade --check` (crates.io) / `--check --dependencies` (`cargo update --dry-run`) |
 | `platform.added`, `platform.removed`, `platform.list` | `platform` |
@@ -767,7 +810,7 @@ flui devices --json | jq -r 'select(.event=="device" and .platform=="ios") | .id
 | Code | Meaning |
 |-----:|---------|
 | 0 | Success (also: a prompt cancelled on purpose) |
-| 1 | Generic failure |
+| 1 | Generic failure; for `flui drive`, a call the app refused or a check that does not hold |
 | 2 | Usage error (unknown flag, conflicting selectors) or an unsupported target |
 | 3 | Environment: a required tool is missing or `doctor` found errors |
 | 4 | The project's build, tests, lints or format check failed |

@@ -13,7 +13,9 @@ use flui_protocol::error::HandleKind;
 use flui_protocol::events::Event;
 use flui_protocol::input::{InputPath, InputPolicy, PointerDevice};
 use flui_protocol::method::{self, Method, ServedBy};
-use flui_protocol::session::{AppDescription, Capabilities, Closed, Empty, HelloReply, Isolation};
+use flui_protocol::session::{
+    AppDescription, Capabilities, ClientRole, Closed, Empty, HelloReply, Isolation,
+};
 use flui_protocol::tree::WindowId;
 use flui_protocol::version::ProtocolVersion;
 use flui_protocol::wait::{FramesParams, SettledParams, WaitParams};
@@ -176,6 +178,7 @@ impl Driver {
         let connected = SocketConnection::connect(
             &endpoint,
             &launched.token,
+            ClientRole::Driver,
             launch.connect_timeout(),
             &mut || process.is_running(),
         );
@@ -208,21 +211,49 @@ impl Driver {
         ))
     }
 
-    /// Connect to an app already running with its agent at `endpoint`, presenting `token`. An
-    /// attached app is never ended by the session.
+    /// Connect to an app already running with its agent at `endpoint`, presenting `token`, as
+    /// the one client that drives it. An attached app is never ended by the session.
     ///
     /// # Errors
     ///
-    /// When the endpoint cannot be reached within `wait`, or the agent refuses the hello.
+    /// When the endpoint cannot be reached within `wait`, or the agent refuses the hello:
+    /// [`Error::NotDriver`] while another client drives the app.
     #[cfg(any(unix, windows))]
     pub fn attach(
         endpoint: &crate::connection::socket::Endpoint,
         token: &str,
         wait: Duration,
     ) -> Result<Self> {
+        Self::over_socket(endpoint, token, ClientRole::Driver, wait)
+    }
+
+    /// Connect to an app already running with its agent at `endpoint`, presenting `token`, as an
+    /// observer: beside the client that drives it, so a read never takes the driver's seat. The
+    /// app refuses an observer's call that would act ([`ClientRole::may_call`]).
+    ///
+    /// # Errors
+    ///
+    /// When the endpoint cannot be reached within `wait`, or the agent refuses the hello.
+    #[cfg(any(unix, windows))]
+    pub fn observe(
+        endpoint: &crate::connection::socket::Endpoint,
+        token: &str,
+        wait: Duration,
+    ) -> Result<Self> {
+        Self::over_socket(endpoint, token, ClientRole::Observer, wait)
+    }
+
+    #[cfg(any(unix, windows))]
+    fn over_socket(
+        endpoint: &crate::connection::socket::Endpoint,
+        token: &str,
+        role: ClientRole,
+        wait: Duration,
+    ) -> Result<Self> {
         let connection = crate::connection::socket::SocketConnection::connect(
             endpoint,
             token,
+            role,
             wait,
             &mut || true,
         )?;

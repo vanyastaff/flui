@@ -60,7 +60,7 @@ const CONNECT_WAIT: Duration = Duration::from_secs(10);
 /// How long a reload may take before its call times out: a build of a workspace whose
 /// dependencies changed can take minutes. One that times out may have run, and is not sent
 /// again (`app.reload` is destructive).
-const RELOAD_WAIT: Duration = Duration::from_secs(600);
+pub(crate) const RELOAD_WAIT: Duration = Duration::from_secs(600);
 
 const INSTRUCTIONS: &str = "\
 Drives a running FLUI app through its accessibility tree. Start the app with \
@@ -527,7 +527,7 @@ impl Agent for Live {
 
 /// A connection to the app `session` (or discovery) names, or to the run that started it when
 /// `to_run`.
-fn connect(session: Option<&Path>, to_run: bool) -> Result<Connection, Failure> {
+pub(crate) fn connect(session: Option<&Path>, to_run: bool) -> Result<Connection, Failure> {
     let mut credentials = Credentials::find(session).map_err(Failure::Transport)?;
     if to_run {
         let Some(run) = credentials.run.take() else {

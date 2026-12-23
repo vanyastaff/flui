@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 use flui_protocol::endpoint::PolledStream;
 use flui_protocol::events::Event;
 use flui_protocol::framing::LineReader;
-use flui_protocol::session::HelloReply;
+use flui_protocol::session::{ClientRole, HelloReply};
 use interprocess::local_socket::Stream;
 use interprocess::local_socket::traits::Stream as _;
 use serde_json::Value;
@@ -99,11 +99,13 @@ pub(crate) struct SocketConnection {
 }
 
 impl SocketConnection {
-    /// Connect to `endpoint` and present `token`, retrying a refused connection until `wait` has
-    /// passed or `alive` says the app it waits for is gone: a launched app may still be starting.
+    /// Connect to `endpoint` and present `token` in `role`, retrying a refused connection until
+    /// `wait` has passed or `alive` says the app it waits for is gone: a launched app may still be
+    /// starting.
     pub(crate) fn connect(
         endpoint: &Endpoint,
         token: &str,
+        role: ClientRole,
         wait: Duration,
         alive: &mut dyn FnMut() -> bool,
     ) -> Result<Self> {
@@ -139,12 +141,12 @@ impl SocketConnection {
             held: VecDeque::new(),
             opened: Instant::now(),
         };
-        connection.greet(token)?;
+        connection.greet(token, role)?;
         Ok(connection)
     }
 
-    fn greet(&mut self, token: &str) -> Result<()> {
-        self.send(super::hello_line(token)?)?;
+    fn greet(&mut self, token: &str, role: ClientRole) -> Result<()> {
+        self.send(super::hello_line(token, role)?)?;
         let deadline = Instant::now() + HELLO_TIMEOUT;
         loop {
             let Some(line) = self.receive(Some(deadline)).map_err(|why| Error::Protocol {

@@ -614,7 +614,7 @@ minimal local dependency identities. They verify admission and execution without
 opening a window; they do not substitute for the generated application's own
 interaction regression or live platform verification.
 
-### `flui run --agent`, `flui mcp`, `flui record` and `flui perf record` share a session file and a contract crate
+### `flui run --agent`, `flui mcp`, `flui drive`, `flui record` and `flui perf record` share a session file and a contract crate
 
 The commands meet at the app's driver agent (ADR-0239) through a small
 credentials file, `target/flui-agent.json` (`CARGO_TARGET_DIR` honoured), and
@@ -703,6 +703,22 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   connection's own thread for a bounded time, so a peer that is not an agent
   cannot hang the MCP client. Element handles are scoped to a window, so a
   call without `window` is resolved only when the app has exactly one.
+- **Drive.** `flui drive <group> <member>` (`commands::drive`) makes one call and exits.
+  Its commands are `flui_protocol::for_each_method!`'s rows (`drive::row`) and
+  its flags the properties of each row's parameter schema, walked by
+  `drive::schema` and written by `drive::flag`, so a method or a field added to
+  the contract is a command or a flag with no code here
+  (`every_method_is_a_command_clap_accepts`,
+  `every_parameter_of_every_method_has_a_flag`). What a flag holds becomes the
+  protocol's own JSON, checked by the row's parameter type before a connection is
+  opened; a locator, a point and a rectangle have a short form (`drive::notation`),
+  every other value is JSON in place or from a file no longer than a call may be. The connection is
+  `flui_driver::Driver`'s, not `agent::client`'s: `Driver::observe` for a row an
+  observer may call, `Driver::attach` for the rest. A call that would only set,
+  make or release a hold is refused before it is sent, since the hold ends with
+  the connection (ADR-0421 §7). `drive::answer` reads each answer as its method's
+  output type and says whether the check it answers passed; one it cannot read
+  passes nothing.
 - **Record.** `flui record` (`agent::record`) connects in the `observer` role
   (ADR-0288 §8), so it records beside the driver `flui mcp` is, and asks
   `recording.start` for the input layer (§11). The answer's header and every row
@@ -749,7 +765,9 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   installed, which CI's Linux image has. `cli_record` runs `flui record`
   against a stand-in agent: a recording the app ends, one Ctrl-C stops, one cut
   off, one refused, and one holding the native layer, whose streams are
-  written with the devices their rows read (Unix).
+  written with the devices their rows read (Unix). `cli_drive` runs `flui drive` against
+  the same stand-in: the role each command connects in, the line it sends, and the exit
+  code of an answer, a refusal and a wait that ran out (Unix).
 
 ### `flui create` writes the agent files; `flui analyze` lints skills
 

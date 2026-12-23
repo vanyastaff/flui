@@ -81,7 +81,8 @@ mod watch;
 #[command(styles = STYLES)]
 #[command(after_help = "\
 Exit codes:
-  0 success   2 usage   3 environment   4 build/test failed
+  0 success   1 failed or refused   2 usage   3 environment
+  4 build/test failed
   5 device not found   6 not a FLUI project   7 needs a terminal   130 Ctrl-C
 
 Environment:
@@ -267,6 +268,16 @@ enum Commands {
         #[arg(long, value_name = "FILE")]
         session: Option<std::path::PathBuf>,
     },
+
+    /// Call a running app once, from the command line
+    ///
+    /// Each method of the development protocol is a command: `flui drive window
+    /// snapshot` prints the app's accessibility tree, `flui drive element tap
+    /// --name Save` presses a button, `flui drive wait until --appears
+    /// name=Saved` waits for what follows. Start the app with
+    /// `flui run --agent`. Exits 1 when the app refuses the call or a check
+    /// it answers does not hold.
+    Drive(commands::drive::DriveArgs),
 
     /// Record a running app's input to a file
     ///
@@ -981,6 +992,8 @@ fn main() {
         }
 
         Commands::Mcp { session } => commands::mcp::execute(session),
+
+        Commands::Drive(args) => commands::drive::execute(args),
 
         Commands::Record {
             output,
