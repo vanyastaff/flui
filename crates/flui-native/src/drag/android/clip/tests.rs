@@ -13,8 +13,8 @@ use super::{
 };
 use flui_foundation::{DragSessionId, UiRuntimeId};
 use flui_platform::transfer::data::{
-    Mime, RepresentationDescriptor, TransferActions, TransferError, TransferFormat, TransferLimits,
-    TransferPayload,
+    DropConclusion, Mime, RepresentationDescriptor, TransferActions, TransferError, TransferFormat,
+    TransferLimits, TransferPayload,
 };
 use flui_platform::transfer::drag::{DragSessionKey, OsDragEnd, ProcessNonce};
 
@@ -308,15 +308,21 @@ fn a_flui_drag_puts_what_a_clip_can_carry_in_its_clip() {
 }
 
 /// The source hears a refused drag as cancelled, a drop on its own target as
-/// the action that target took, and another app's drop as a copy when it may
-/// be one.
+/// the action that target took or as cancelled when it did not get the data,
+/// and another app's drop as a copy when it may be one.
 fn the_source_learns_how_its_drag_ended() {
     let copy_move = TransferActions::COPY | TransferActions::MOVE;
     assert_eq!(source_end(false, None, copy_move), OsDragEnd::Cancelled);
-    assert_eq!(
-        source_end(true, Some(TransferActions::MOVE), copy_move),
-        OsDragEnd::Dropped(TransferActions::MOVE)
-    );
+    for (conclusion, end) in [
+        (
+            DropConclusion::Taken,
+            OsDragEnd::Dropped(TransferActions::MOVE),
+        ),
+        (DropConclusion::Failed, OsDragEnd::Cancelled),
+    ] {
+        let own_drop = Some((TransferActions::MOVE, conclusion));
+        assert_eq!(source_end(true, own_drop, copy_move), end, "{conclusion:?}");
+    }
     assert_eq!(
         source_end(true, None, copy_move),
         OsDragEnd::Dropped(TransferActions::COPY)

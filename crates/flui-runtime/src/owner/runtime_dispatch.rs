@@ -3,6 +3,7 @@ use std::rc::{Rc, Weak};
 
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PresentationAddress, UiRuntimeId};
+use flui_platform::{DragDropEvent, PlatformInput};
 use flui_scheduler::AppLifecycleState;
 
 use super::{Delivery, DispatchError, OwnerCore, OwnerEffects, OwnerHost, OwnerState};
@@ -111,7 +112,7 @@ pub(super) enum RuntimeWork {
     Input {
         address: PresentationAddress,
         surface: flui_interaction::ids::InputSurface,
-        input: flui_platform::PlatformInput,
+        input: PlatformInput,
         reply: Option<Rc<Cell<Option<bool>>>>,
     },
 }
@@ -169,7 +170,27 @@ impl RuntimeWork {
             _ => false,
         }
     }
+    /// The runtime of an OS drag that ended over a window: it dropped there or left. The window
+    /// may be closing or closed by then, and the source of the drag still waits to hear how a drop
+    /// ended, so the event reaches the runtime, which refuses it on the window's behalf.
+    fn ended_os_drag(&self) -> Option<UiRuntimeId> {
+        match self {
+            Self::Input {
+                address,
+                input:
+                    PlatformInput::DragDrop(
+                        DragDropEvent::Dropped { .. } | DragDropEvent::Exited { .. },
+                    ),
+                ..
+            } => Some(address.ui_runtime_id),
+            _ => None,
+        }
+    }
+
     pub(super) fn validate_admission(&self, state: &OwnerState) -> Result<usize, DispatchError> {
+        if let Some(runtime) = self.ended_os_drag() {
+            return state.runtime_index(runtime).map_err(DispatchError::from);
+        }
         match self {
             Self::Initialize(initial) => state.authorizer(initial.address),
             Self::Frame(address, _)
@@ -192,6 +213,9 @@ impl RuntimeWork {
     }
 
     pub(super) fn validate(&self, state: &OwnerState) -> Result<usize, DispatchError> {
+        if let Some(runtime) = self.ended_os_drag() {
+            return state.runtime_index(runtime).map_err(DispatchError::from);
+        }
         match self {
             Self::Initialize(initial) => state.presentation_index(initial.address),
             Self::Frame(address, _)

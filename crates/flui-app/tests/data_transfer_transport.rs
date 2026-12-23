@@ -12,7 +12,8 @@ use std::task::{Context, Poll, Waker};
 
 use flui_foundation::DataTransferId;
 use flui_platform::{
-    transfer::data::DataTransferOffer, transfer::data::DragTransport, transfer::data::DropFeedback,
+    transfer::data::DataTransferOffer, transfer::data::DragTransport,
+    transfer::data::DropConclusion, transfer::data::DropFeedback,
     transfer::data::RepresentationDescriptor, transfer::data::RepresentationIndex,
     transfer::data::TransferActions, transfer::data::TransferCompleter,
     transfer::data::TransferError, transfer::data::TransferFormat, transfer::data::TransferLimits,
@@ -173,7 +174,7 @@ impl DragTransport for MockSource {
         state.feedback.push((id, feedback));
     }
 
-    fn conclude_drop(&self, id: DataTransferId) {
+    fn conclude_drop(&self, id: DataTransferId, _conclusion: DropConclusion) {
         let mut state = self.state.borrow_mut();
         let before = state.live.len();
         state.live.retain(|(live, _)| *live != id);
@@ -256,7 +257,7 @@ fn mock_source_drives_all_seven_stages_through_the_async_driver() {
 
     // Stage 6 — drop action/conclusion: the consumer is done; the source
     // releases the offer.
-    source.conclude_drop(offer.id());
+    source.conclude_drop(offer.id(), DropConclusion::Taken);
     assert_eq!(source.concluded(), vec![offer.id()]);
 
     // Stage 7 — completion: the offer is now stale for everyone.

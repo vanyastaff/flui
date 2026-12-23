@@ -23,11 +23,11 @@ use std::sync::Arc;
 use flui_foundation::DataTransferId;
 use flui_foundation::panic::catch;
 use flui_platform::transfer::data::{
-    DragTransport, DropFeedback, RepresentationDescriptor, RepresentationIndex, TransferError,
-    TransferLimits, TransferRequest,
+    DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor, RepresentationIndex,
+    TransferError, TransferLimits, TransferRequest,
 };
 use flui_platform::transfer::drag::{
-    DragError, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
+    DragError, OsDragEnd, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
 };
 use flui_platform::{Unsupported, UnsupportedReason};
 
@@ -46,7 +46,7 @@ use {
     flui_platform::transfer::data::{
         DataTransferOffer, TransferActions, TransferFormat, TransferPayload,
     },
-    flui_platform::transfer::drag::{OsDragEnd, OsDragProvider},
+    flui_platform::transfer::drag::OsDragProvider,
     flui_platform::{DragDropEvent, PlatformInput, WindowId},
 };
 
@@ -121,7 +121,14 @@ impl DragTransport for DragDouble {
         crate::owner::panic_boundary::contain_owner_callback(|| drop(provider));
         let result =
             result.and_then(|payload| limits.enforce(payload.byte_len()).map(|()| payload));
-        TransferRequest::ready(result)
+        match &mut self.drags.borrow_mut().held {
+            Some(held) => {
+                let (request, completer) = TransferRequest::pending();
+                held.push((completer, result));
+                request
+            }
+            None => TransferRequest::ready(result),
+        }
     }
 
     fn update_drop_feedback(&self, id: DataTransferId, feedback: DropFeedback) {
@@ -136,15 +143,46 @@ impl DragTransport for DragDouble {
         }
     }
 
-    fn conclude_drop(&self, id: DataTransferId) {
-        let concluded = {
+    fn conclude_drop(&self, id: DataTransferId, conclusion: DropConclusion) {
+        let (concluded, dropped) = {
             let mut inner = self.drags.borrow_mut();
             inner.table.retire(id);
-            inner.open.remove(&id)
+            let dropped = inner
+                .session
+                .as_ref()
+                .and_then(|session| session.dropped.filter(|(offer, _)| *offer == id));
+            (inner.open.remove(&id), dropped)
         };
         // After the session ended this is the provider's last clone: its
         // captures are user code, so they retire with no borrow held.
         crate::owner::panic_boundary::contain_owner_callback(|| drop(concluded));
+        if let Some((_, action)) = dropped {
+            end_session(
+                &self.drags,
+                match conclusion {
+                    DropConclusion::Taken => OsDragEnd::Dropped(action),
+                    DropConclusion::Failed => OsDragEnd::Cancelled,
+                },
+            );
+        }
+    }
+}
+
+/// The running session is over: its source lets go of the data and hears `end`.
+fn end_session(drags: &RefCell<OsDrags>, end: OsDragEnd) {
+    let session = drags.borrow_mut().session.take();
+    let Some(OsDragSession {
+        representations,
+        provider,
+        on_end,
+        ..
+    }) = session
+    else {
+        return;
+    };
+    crate::owner::panic_boundary::contain_owner_callback(|| drop((representations, provider)));
+    if let Some(hook) = on_end {
+        hook(end);
     }
 }
 
@@ -207,6 +245,7 @@ impl PlatformDragSource for HeadlessDragSource {
             provider: Rc::new(RefCell::new(Some(provider))),
             on_end: Some(on_end),
             over: None,
+            dropped: None,
         });
         Ok(())
     }
@@ -269,17 +308,19 @@ impl HeadlessDragAndDrop {
         }
     }
 
-    /// Deliver `event` to `window`, when it is still open.
-    fn deliver(&self, window: WindowId, event: DragDropEvent) {
+    /// Deliver `event` to `window`: `false` when it is closed.
+    fn deliver(&self, window: WindowId, event: DragDropEvent) -> bool {
         let system = self.system.upgrade();
         // The windows are the window feature's, which the loop holds without
         // naming them: their callbacks are what the drag reaches.
         let windows = system.map(|system| Rc::clone(&system.borrow().windows));
         let callbacks = windows.and_then(|windows| windows.delivery_of(window));
-        if let Some(callbacks) = callbacks {
-            // No borrow is held: the window's callback reenters the runtime.
-            callbacks.dispatch_input(PlatformInput::DragDrop(event));
-        }
+        let Some(callbacks) = callbacks else {
+            return false;
+        };
+        // No borrow is held: the window's callback reenters the runtime.
+        callbacks.dispatch_input(PlatformInput::DragDrop(event));
+        true
     }
 
     /// Whether an OS drag session is running.
@@ -313,6 +354,22 @@ impl HeadlessDragAndDrop {
     #[must_use]
     pub fn open_offers(&self) -> usize {
         self.drags.borrow().open.len()
+    }
+
+    /// The source answers what it is asked from here on only at
+    /// [`answer_held`](Self::answer_held), as one does that reads its data from
+    /// another process: a request is outstanding until then.
+    pub fn hold_answers(&self) {
+        self.drags.borrow_mut().held.get_or_insert_default();
+    }
+
+    /// The source gives the answers it held, and holds the next ones.
+    pub fn answer_held(&self) {
+        let held = self.drags.borrow_mut().held.as_mut().map(std::mem::take);
+        // A target's waker is user code: it is woken with no borrow held.
+        for (completer, answer) in held.into_iter().flatten() {
+            completer.complete(answer);
+        }
     }
 
     /// The answer the window under the pointer cached for the OS.
@@ -365,6 +422,7 @@ impl HeadlessDragAndDrop {
             provider: Rc::new(RefCell::new(Some(served))),
             on_end: None,
             over: None,
+            dropped: None,
         });
         Ok(())
     }
@@ -374,7 +432,7 @@ impl HeadlessDragAndDrop {
     ///
     /// # Errors
     ///
-    /// [`DragError::SessionClosed`] when no session is running.
+    /// [`DragError::SessionClosed`] when no session is running, or it dropped already.
     pub fn hover(&self, window: WindowId, position: Point<f64>) -> Result<(), DragError> {
         let (left, event) = {
             let mut inner = self.drags.borrow_mut();
@@ -382,8 +440,12 @@ impl HeadlessDragAndDrop {
                 table,
                 session,
                 open,
+                held: _,
             } = &mut *inner;
-            let session = session.as_mut().ok_or(DragError::SessionClosed)?;
+            let session = session
+                .as_mut()
+                .filter(|session| session.dropped.is_none())
+                .ok_or(DragError::SessionClosed)?;
             let allowed = session.allowed;
             let mut left = None;
             let event =
@@ -432,6 +494,7 @@ impl HeadlessDragAndDrop {
                 table,
                 session,
                 open,
+                held: _,
             } = &mut *inner;
             let over = session.as_mut().and_then(|session| session.over.take());
             over.map(|over| {
@@ -450,17 +513,24 @@ impl HeadlessDragAndDrop {
     /// from the answer that window cached, as a native backend resolves it:
     /// one action the source permits ([`DropFeedback::resolve`]). Over no
     /// window, or when the window accepted nothing, the drag is cancelled
-    /// instead. Returns the action, `None` when cancelled.
+    /// instead. Returns the action, `None` when cancelled. The source hears how the drop
+    /// ended once the target concludes it.
     ///
     /// # Errors
     ///
-    /// [`DragError::SessionClosed`] when no session is running.
+    /// [`DragError::SessionClosed`] when no session is running, or it dropped already.
     pub fn drop_here(&self) -> Result<Option<TransferActions>, DragError> {
         let over = {
-            let inner = self.drags.borrow();
-            let session = inner.session.as_ref().ok_or(DragError::SessionClosed)?;
-            session.over.as_ref().and_then(|over| {
-                let action = over.feedback.resolve(session.allowed)?;
+            let mut inner = self.drags.borrow_mut();
+            let session = inner.session.as_mut().ok_or(DragError::SessionClosed)?;
+            if session.dropped.is_some() {
+                return Err(DragError::SessionClosed);
+            }
+            let allowed = session.allowed;
+            let resolved = |over: &DragOver| over.feedback.resolve(allowed);
+            session.over.as_ref().and_then(resolved).and_then(|action| {
+                let over = session.over.take()?;
+                session.dropped = Some((over.offer, action));
                 Some((over.window, over.offer, action, over.position))
             })
         };
@@ -468,7 +538,7 @@ impl HeadlessDragAndDrop {
             self.cancel();
             return Ok(None);
         };
-        self.deliver(
+        let delivered = self.deliver(
             window,
             DragDropEvent::Dropped {
                 id,
@@ -476,7 +546,11 @@ impl HeadlessDragAndDrop {
                 position: Some(position),
             },
         );
-        self.finish(OsDragEnd::Dropped(action));
+        if !delivered {
+            // The window closed under the pointer: nobody takes the drop.
+            let drags = Rc::clone(&self.drags);
+            DragDouble { drags }.conclude_drop(id, DropConclusion::Failed);
+        }
         Ok(Some(action))
     }
 
@@ -484,23 +558,6 @@ impl HeadlessDragAndDrop {
     /// source is told.
     pub fn cancel(&self) {
         self.leave();
-        self.finish(OsDragEnd::Cancelled);
-    }
-
-    fn finish(&self, end: OsDragEnd) {
-        let session = self.drags.borrow_mut().session.take();
-        let Some(OsDragSession {
-            representations,
-            provider,
-            on_end,
-            ..
-        }) = session
-        else {
-            return;
-        };
-        crate::owner::panic_boundary::contain_owner_callback(|| drop((representations, provider)));
-        if let Some(hook) = on_end {
-            hook(end);
-        }
+        end_session(&self.drags, OsDragEnd::Cancelled);
     }
 }

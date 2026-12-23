@@ -11,8 +11,8 @@ use flui_platform::haptics::PlatformHaptics;
 use flui_platform::testing::NoNativeSurface;
 use flui_platform::text::store::TextStoreStatus;
 use flui_platform::transfer::data::{
-    DragTransport, DropFeedback, RepresentationIndex, TransferError, TransferLimits,
-    TransferRequest,
+    DragTransport, DropConclusion, DropFeedback, RepresentationIndex, TransferError,
+    TransferLimits, TransferRequest,
 };
 use flui_platform::transfer::drag::{DragError, OsDragRequest, OsDragStart, PlatformDragSource};
 use flui_platform::{
@@ -114,7 +114,7 @@ impl DragTransport for OwnerLocalCapability {
         self.calls.set(self.calls.get() + 1);
     }
 
-    fn conclude_drop(&self, _: DataTransferId) {
+    fn conclude_drop(&self, _: DataTransferId, _: DropConclusion) {
         self.calls.set(self.calls.get() + 1);
     }
 }
@@ -137,7 +137,7 @@ fn owner_local_window_capabilities_need_no_thread_bounds() {
     chrome.set_overlay_style(SystemUiOverlayStyle::Dark);
     nav.set_state(&SystemNavigationState::new(true, Some("/".to_owned())));
     assert_eq!(drag.start_timing(), OsDragStart::OnLeavingWindow);
-    transport.conclude_drop(DataTransferId::new(1));
+    transport.conclude_drop(DataTransferId::new(1), DropConclusion::Taken);
     assert_eq!(calls.get(), 6);
 }
 
