@@ -125,6 +125,7 @@ impl NativeClock {
     /// comes from the clock the host stamps input on, which is the one
     /// [`Instant`](std::time::Instant) counts on that host too, so the pair
     /// holds for the life of the process.
+    #[cfg(any(native_loop, test))]
     pub(crate) fn anchored(uptime: Duration, counter: Option<CounterAnchor>) -> Self {
         Self::new(EventTime::now(), uptime, counter)
     }

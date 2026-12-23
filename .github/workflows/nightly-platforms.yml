@@ -2,10 +2,9 @@ name: Nightly platforms
 
 # The platform code that ci.yml only type-checks, and only on main, run every
 # night on GitHub's hosted runners against main (the repository is public, so
-# they are free). On a pull request ci.yml runs Linux alone, and stays that fast:
-# this workflow runs on a schedule, by hand, and on a pull request that edits
-# this file, the live scenario, the image session `flui run` drives it with, or the
-# reader of an image's code ranges, never on any other.
+# they are free). No pull request starts it: it runs on a schedule, by hand, and on the
+# branch of a pull request that asks for it with the label `run:nightly-platforms`
+# (run-on-request.yml).
 #
 #   desktop — on windows-latest and macos-latest: flui-native's suite
 #             (Win32 on the run's own desktop, then the Win32 cases that
@@ -20,6 +19,8 @@ name: Nightly platforms
 #             under Xvfb.
 #   ios     — the counter scenario on a booted iOS Simulator.
 #   android — the counter scenario on an Android emulator (x86_64, KVM).
+#   nvda    — a form of the driver's scenario app filled in by ear through NVDA, on
+#             windows-latest.
 #
 # The counter scenario is one test, `an_agent_presses_the_counter_on_a_live_device`
 # in crates/flui-cli/tests/cli_live_agent.rs: it creates the counter app, runs
@@ -41,9 +42,7 @@ name: Nightly platforms
 # development dylib against the budget of ADR-0096 §4.
 #
 # The reload timing, `an_image_reload_is_timed_against_the_static_build` in the same file, runs
-# only when the workflow is started by hand with `time-reloads`, which runs it alone on Windows,
-# or on a push to a pull request this workflow takes while the pull request carries the
-# `performance` label (adding the label starts nothing):
+# only when the workflow is started by hand with `time-reloads`, which runs it alone on Windows:
 # it saves the same two edits under the static build and under images and prints each one's
 # time, the measurement ADR-0096 §2 asks of a host.
 #
@@ -82,22 +81,6 @@ on:
         description: "Only time an image reload against the static build on Windows (ADR-0096 §2)"
         type: boolean
         default: false
-  pull_request:
-    paths:
-      - ".github/workflows/nightly-platforms.yml"
-      - "crates/flui-cli/tests/cli_live_agent.rs"
-      - "packages/flui-hot-reload/src/image/code_range.rs"
-      - "crates/flui-cli/src/commands/run/image_session.rs"
-      - "crates/flui-cli/src/commands/run/dev_dylib.rs"
-      - "crates/flui-cli/src/commands/run/dev_dylib/image_compile.rs"
-      - "crates/flui-cli/src/commands/run/dep_info.rs"
-      - "crates/flui-cli/src/commands/run/staged.rs"
-      - "crates/flui-cli/src/commands/run/launch.rs"
-      - "crates/flui-cli/src/commands/perf.rs"
-      - "crates/flui-cli/src/commands/perf/**"
-      - "crates/flui-cli/src/build/util/process.rs"
-      - "crates/flui-driver/src/lane/windows/job.rs"
-      - ".github/actions/frame-trend/action.yml"
 
 permissions:
   contents: read
@@ -110,7 +93,7 @@ defaults:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -477,14 +460,63 @@ jobs:
           # in case the device has gone.
           script: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)" || { timeout 60 adb logcat -d -b crash; exit 1; }
 
+  # A screen reader on Windows: NVDA speaks an app's form to a test that fills it in by ear
+  # (`crates/flui-driver/tests/nvda.rs`). The copy is a portable one of a release named here, with
+  # a voice that makes no sound; it is a program of its own the test starts, and nothing of it is
+  # built into FLUI. The runner has no user, so the test runs on its own desktop, where Windows
+  # takes the injected keys.
+  nvda:
+    name: Windows NVDA (a form filled in by ear)
+    if: ${{ !inputs.time-reloads }}
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    env:
+      NVDA_VERSION: 2026.3.3
+      NVDA_SHA256: 30825468ff67afa161c7be0ba28560faa5a93a16a99f7e374a0f966612aeeb8e
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9
+
+      - name: Make a portable copy of NVDA
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --output nvda-setup.exe \
+            "https://download.nvaccess.org/releases/$NVDA_VERSION/nvda_$NVDA_VERSION.exe"
+          echo "$NVDA_SHA256 *nvda-setup.exe" | sha256sum --check
+          mkdir nvda
+          ./nvda-setup.exe --create-portable-silent --portable-path="$(cygpath --windows "$PWD/nvda")"
+          test -f nvda/nvda.exe
+          echo "FLUI_NVDA=$(cygpath --windows "$PWD/nvda/nvda.exe")" >> "$GITHUB_ENV"
+
+      # Five times over: a reader asks about the text while the app still answers a key, and what it
+      # hears of an edit it met halfway depends on the moment. All five run, for how often is a clue.
+      - name: A form filled in by ear through NVDA
+        env:
+          FLUI_TEST_VISIBLE_DESKTOP: "1"
+          FLUI_REQUIRE_INPUT_DESKTOP: "1"
+          FLUI_REQUIRE_NVDA: "1"
+        run: >-
+          cargo nextest run -p flui-driver --locked --no-capture --stress-count 5 --no-fail-fast
+          -E 'test(=nvda::a_form_is_filled_in_by_ear)'
+
   # ADR-0096 §2 times a host's image reload against its static build on the same edit, the
   # evidence that images serve there. Run by hand with `time-reloads`, which runs this job
-  # alone, or on a push to a pull request this workflow takes while it carries the
-  # `performance` label (adding the label starts nothing), beside the other legs;
-  # the two sessions' times are in the step's log.
+  # alone; the two sessions' times are in the step's log.
   reload-timing:
     name: Windows (reload timing)
-    if: ${{ inputs.time-reloads || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'performance')) }}
+    if: ${{ inputs.time-reloads }}
     runs-on: windows-latest
     # Two sessions, each building the counter from cold, about 16 minutes each there.
     timeout-minutes: 120
@@ -515,10 +547,10 @@ jobs:
 
   report:
     name: report
-    needs: [desktop, desktop-scenarios, gpu, linux, ios, android]
+    needs: [desktop, desktop-scenarios, gpu, linux, ios, android, nvda]
     # A run someone cancelled says nothing; a job that hit its timeout is `cancelled` in a run that
     # is not, and is a failure.
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.time-reloads }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && !inputs.time-reloads }}
     runs-on: ubuntu-26.04
     permissions:
       issues: write

@@ -838,6 +838,49 @@ pub(crate) mod native_actions {
         assert_eq!(fixture.changed.borrow().len(), 1, "a selection is no edit");
     }
 
+    /// NVDA takes the caret in one call and moves the range it got in the next. An edit published
+    /// between the two leaves the range standing in the line it was taken in; were it gone, NVDA
+    /// would get an error and say nothing of the letter erased.
+    pub(crate) fn a_position_a_screen_reader_holds_outlives_an_edit() {
+        let mut fixture = Fixture::with_field("Ada", false);
+        let controller = fixture.controller.borrow().clone();
+        controller.set_caret_byte_offset(2);
+        fixture.pump();
+        let id = fixture.id();
+        let caret = |reader: &accesskit_consumer::Tree| {
+            reader
+                .state()
+                .node_by_tree_local_id(id, TreeId::ROOT)
+                .expect("the field is published")
+                .text_selection()
+                .expect("the field has a caret")
+                .downgrade()
+        };
+        let held = caret(&fixture.reader());
+
+        for (edit, text) in [
+            (TextEditingController::backspace as fn(&_), "Aa"),
+            (
+                |controller: &TextEditingController| controller.insert_str("nn"),
+                "Anna",
+            ),
+        ] {
+            edit(&controller);
+            fixture.pump();
+            let reader = fixture.reader();
+            let still = held
+                .upgrade(reader.state())
+                .unwrap_or_else(|| panic!("the range is gone once the text is {text:?}"));
+            assert_eq!(still.node().document_range().text(), text);
+            assert_eq!(still.start().to_global_usv_index(), 2);
+            assert_ne!(
+                caret(&reader),
+                held,
+                "the caret moved from where it was held"
+            );
+        }
+    }
+
     /// A cluster longer than a run's character may hold and a line longer
     /// than a run may hold are cut, and the field still reads whole.
     pub(crate) fn a_long_cluster_and_a_long_line_read_whole() {

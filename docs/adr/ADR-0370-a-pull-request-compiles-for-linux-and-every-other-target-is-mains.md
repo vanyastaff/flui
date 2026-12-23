@@ -68,9 +68,10 @@ and `doc-test`, which it ran before, and the five this record moves there: `test
 `test-features`, `doc`, `wasm-check` and `cross-typecheck`. No job of `ci.yml` compiles for
 wasm32, Windows, macOS, iOS or Android on a pull request. A change that breaks one of them is
 found by main's run and fixed forward or reverted, as AGENTS.md says of a red main.
-One other workflow still starts a native host for a pull request that touches the `paths` it
-names in its own file: `nightly-platforms.yml` (the former native-host workflow is gone, see ADR-0383 §9).
-names in its own file: `nightly-platforms.yml` (the former native-host workflow is gone, see ADR-0383 §9).
+No other workflow starts a native host for a pull request either: `nightly-platforms.yml` and
+`store-packages.yml` run on a schedule and by hand. While they listed `paths`, their runs on pull
+requests took 10,274 of the account's 25,500 runner minutes in 13 hours (2026-12-22 to 23), more
+than the gate's own 7,978, and the gate waited for the slots they held.
 
 ### §3. A job added later
 

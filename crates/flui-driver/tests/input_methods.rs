@@ -14,9 +14,8 @@ use flui_driver::os_input::OsDevice;
 use flui_driver::{Driver, Locator, expect};
 
 use crate::input_method_recording::recorded;
-use crate::linux_desktop::{
-    Children, Desktop, PATIENCE, available, certify, give_keyboard, press_keys,
-};
+use crate::linux_desktop::{Children, Desktop, PATIENCE, available, give_keyboard};
+use crate::scenarios::{certify, press_keys};
 
 /// An input method on a [`Desktop`], ended with it.
 struct InputMethod {

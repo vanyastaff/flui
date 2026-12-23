@@ -1408,14 +1408,25 @@ AccessKit nodes, translated by the same `flui_semantics::tree_to_update` a
 platform adapter uses — so a test and a screen reader cannot disagree. Query by
 role rather than by node index.
 
-The real Orca reads an app in `crates/flui-driver/tests/orca.rs`
-(`orca::a_form_is_filled_in_by_ear`): the scenario app's form on an Xvfb, a session bus and an
-AT-SPI bus of the test's own, driven by keys through XTEST. Orca runs with no speech server and
-writes what it says to its debug log, where `Orca::hears` waits for the words of a step. A case
-names the application's own words and the few of Orca's that its versions share ("blank",
-"selected"), not a role's name, which changes between them. It needs the `orca` package, skips
-without it unless `FLUI_REQUIRE_ORCA` is set, and starts no second Orca beside one the user
-already runs. Main's `test` job runs it.
+Real screen readers read an app in `crates/flui-driver/tests/`: the scenario app's form is filled
+in by ear (`spoken::fill_in_the_form`), the same steps with Orca and with NVDA. Nobody listens:
+each reader runs without a voice and writes what it says to its log, where `Ear::hears` waits for
+the words of a step. A step names the application's own words and the few every reader shares
+("blank", "selected"), not a role's name, which changes between versions; what a reader has a word
+of its own for is in its `Words`.
+
+- `orca::a_form_is_filled_in_by_ear` runs on an Xvfb, a session bus and an AT-SPI bus of its own,
+  with keys through XTEST. It needs the `orca` package, skips without it unless
+  `FLUI_REQUIRE_ORCA` is set, and starts no second Orca beside one the user already runs. Main's
+  `test` job runs it.
+- `nvda::a_form_is_filled_in_by_ear` runs on the desktop that takes the user's input
+  (`FLUI_TEST_VISIBLE_DESKTOP=1`), with NVDA started from the portable copy whose `nvda.exe`
+  `FLUI_NVDA` names, on settings of the test's own; without `FLUI_NVDA` it is skipped, unless
+  `FLUI_REQUIRE_NVDA` is set. A second
+  NVDA ends the first, so the test fails where the user already runs one. The nightly `nvda` job
+  makes the copy from the release it names and runs the test five times over. From the second run on,
+  the window opens behind the runner's console, since Windows lets no program take the front for a
+  while after input; the test brings it forward with a press on its title, as a person would.
 
 ### Text fields and IME
 
@@ -1867,8 +1878,8 @@ in the engine and facade readback suites into a failure instead of successful
 skips.
 
 The packages `flui build` makes for a store are installed and started by `store-packages.yml`, every
-Monday on main and on a pull request that edits it, its scenario or the code that writes the package.
-Its `app-bundle` job builds a signed release bundle of the counter, has `bundletool` validate it and
+Monday on main and by hand (`gh workflow run "Store packages" --ref <branch>`), once before a change
+to its scenario or to the code that writes a package merges. No pull request starts it. Its `app-bundle` job builds a signed release bundle of the counter, has `bundletool` validate it and
 install the APKs Google Play would serve an x86_64 emulator with 16 KB pages, and presses Increment
 there (`a_release_bundle_runs_on_a_device_with_16_kb_pages` in `tests/cli_live_package.rs` of
 `flui-cli`, which `FLUI_CLI_LIVE_BUNDLE` points at a device and `BUNDLETOOL_JAR` at Google's tool). Its
