@@ -713,11 +713,22 @@ trait depends on `flui-platform` instead.
   the window from inside one finds no adapter and gets the default
   procedure's answer.
 
-  NSAccessibility and the browser are not read for a departure: a window
-  there builds its tree for its life once asked
-  ([gaps](../../docs/gaps.md#a-macos-window-builds-its-accessibility-tree-for-its-life)).
+  NSAccessibility is read for the two assistive technologies macOS names,
+  `NSWorkspace`'s `voiceOverEnabled` and `switchControlEnabled`, observed by
+  key-value observing and read again on the owner lane. When neither runs,
+  the bridge replaces its adapter the same way, the old one dropped first,
+  since a view takes one subclassing adapter at a time, and not while the
+  adapter is in use on the thread, by its activation or a call through the
+  bridge, when it answers `TreeEnd::Busy` and reads again after `BUSY_RETRY`
+  (`accessibility::apple::listening`). A tree an AX client of another kind
+  started lasts until one of the two next stops
+  ([gaps](../../docs/gaps.md#a-macos-window-keeps-the-tree-a-client-other-than-voiceover-or-switch-control-started)).
+  The browser is not read for a departure: a page builds its tree for its
+  life once asked.
   Tests: `each_native_adapter_ends_its_tree_when_its_platform_says_nobody_listens`
   (the per-host table, held to the parity row),
+  `the_tree_ends_when_no_named_technology_runs_and_starts_again`,
+  `a_tree_is_not_ended_inside_a_call_on_its_adapter`,
   `the_last_service_stopping_ends_the_tree_and_tells_the_root_once`,
   `a_hover_posted_before_the_last_service_stopped_starts_nothing`,
   `a_fragment_never_reaches_a_placeholder`,
