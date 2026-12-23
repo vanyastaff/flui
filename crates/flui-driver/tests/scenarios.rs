@@ -314,8 +314,8 @@ pub fn roles(driver: &mut Driver, report: &mut Report) -> Result<()> {
         // Android's tree names no identifier: its nodes are found by the lane's match, which is
         // what the rows check.
         AccessibilityApi::UiAutomator => return matched_roles(driver, report),
-        // The Simulator's bridge carries no identifier a run has confirmed: its elements are
-        // found by the lane's match too.
+        // The Simulator's bridge carries the identifier only where a recorded host serves it
+        // (DeviceHub): its elements are found by the lane's match too.
         AccessibilityApi::SimulatorAx => return simulator_roles(driver, report),
         other => {
             let _ = report.check("the OS reads each role", || -> Result<()> {

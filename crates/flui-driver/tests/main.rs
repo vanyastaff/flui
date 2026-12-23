@@ -37,6 +37,7 @@ mod ios_simulator;
 #[cfg(unix)]
 mod ios_simulator_host;
 mod ios_simulator_lane;
+mod ios_simulator_recorded;
 mod ios_simulator_tree;
 #[cfg(any(unix, windows))]
 mod launch;

@@ -6,18 +6,16 @@
 //! back), and the lane reading and pressing through a scripted Simulator window
 //! (`ScriptedSimulatorScreen`).
 //!
-//! The screens are written out by hand as the Mac's accessibility API would serve them, from
-//! what `accesskit_ios` 0.3.0 hands UIKit (`NodeWrapper`, `PlatformNode` and
-//! `filter_for_is_accessibility_element`) and what the bridge's vocabulary names
-//! (`FBSimulatorBridgeProtocol/BridgeAXTranslatorRole.swift` in `idb`), never computed with the
-//! lane's own table: a role typed out per element, the label as `AXDescription`, a static text's
-//! as its `AXValue` (AppKit's static text carries its text there), a toggled state's "1" or "0"
-//! as the value, the hint as `AXHelp`, the author's identifier as `AXIdentifier`, a node with an
-//! action other than focus, a value or a toggled state an element whose descendants fold into its
-//! label, an editable text input as the adapter's own traits give it (the traits UIKit adds are
-//! unmeasured), a container absent, and FLUI's two announcers served last as static text with
-//! no area. Frames are in the Mac's points: the window's device pixels divided by its scale,
-//! from the screen's origin.
+//! The screens are written out by hand in the shapes DeviceHub served for the scenario apps
+//! (Xcode 27.1, iOS 27.1; the recordings in `tests/ios/`, which `ios_simulator_recorded` reads),
+//! never computed with the lane's own table: a role typed out per element, the label as
+//! `AXDescription`, a static text's too, a toggled state's "1" or "0" as the value, the hint as
+//! `AXHelp`, the author's identifier as `AXIdentifier`, a node with an action other than focus, a
+//! value or a toggled state an element whose descendants fold into its label (what
+//! `accesskit_ios` 0.3.0 hands UIKit: `NodeWrapper`, `PlatformNode` and
+//! `filter_for_is_accessibility_element`), an editable text input as a text field, a container
+//! absent, and FLUI's two announcers served last as static text with no area. Frames are in the
+//! Mac's points: the window's device pixels divided by its scale, from the screen's origin.
 
 use std::time::Duration;
 
@@ -28,7 +26,7 @@ use flui_driver::lane::ios_simulator::accessibility::{
 };
 use flui_driver::lane::ios_simulator::device::{self, Udid};
 use flui_driver::lane::ios_simulator::roles::{
-    self, ADAPTER_CHECKED_AGAINST, ROLES, RoleTrait, SCREEN_SUBROLE,
+    self, ADAPTER_CHECKED_AGAINST, ContainerType, ROLES, RoleTrait, SCREEN_SUBROLE,
 };
 use flui_driver::lane::ios_simulator::tree::{
     self, BOUNDS_TOLERANCE_POINTS, MAX_SCREEN_DEPTH, Placing, ScreenCandidate, SearchReach,
@@ -171,10 +169,10 @@ pub(crate) fn labelled(mut element: ScreenElement, label: &str) -> ScreenElement
     element
 }
 
-/// `element` with the static text `text`, as AppKit's static text carries it.
-pub(crate) fn text(mut element: ScreenElement, text: &str) -> ScreenElement {
-    element.value = Some(text.to_owned());
-    element
+/// `element` with the static text `text`, as the bridge serves an iOS static text's: its
+/// `AXDescription`, not the `AXValue` AppKit's own static text carries it in.
+pub(crate) fn text(element: ScreenElement, text: &str) -> ScreenElement {
+    labelled(element, text)
 }
 
 /// `element` carrying `identifier`.
@@ -184,7 +182,9 @@ pub(crate) fn tagged(mut element: ScreenElement, identifier: &str) -> ScreenElem
 }
 
 /// FLUI's two announcers as `accesskit_ios` serves them: static text with no label and no area,
-/// at the screen's origin `(x, y)`.
+/// at the screen's origin `(x, y)`. DeviceHub serves their identifiers too
+/// (`flui:announcer:polite`, `flui:announcer:assertive`); these leave them out, so the lane's
+/// rule for a read with no identifier, the announcers by their shape at the list's end, is held.
 pub(crate) fn announcers(x: f64, y: f64) -> [ScreenElement; 2] {
     [
         element("AXStaticText", None, (x, y, 0.0, 0.0)),
@@ -228,11 +228,9 @@ fn controls_screen(identifiers: bool) -> HostScreen {
             "likes",
         ),
         tag(subscribe, "subscribe"),
-        // The adapter gives a text field no trait of its own and the traits UIKit adds to its
-        // stand-in are unmeasured, so the bridge is taken to serve a generic element; an empty value
-        // reads as none.
+        // An editable text input is served as a text field; an empty value reads as none.
         tag(
-            element("AXGenericElement", None, (258.0, 312.0, 200.0, 30.0)),
+            element("AXTextField", None, (258.0, 312.0, 200.0, 30.0)),
             "comment",
         ),
         tag(
@@ -292,6 +290,79 @@ fn each_accesskit_role_takes_the_trait_accesskit_ios_sets() {
     }
 }
 
+/// Every arm of `accesskit_ios` 0.3.0's `NodeWrapper::container_type`, and the roles
+/// `TextInputNode::is_needed_for` serves as a text field when editable, written out from its
+/// source.
+#[test]
+fn each_accesskit_role_takes_the_container_type_and_text_field_accesskit_ios_gives() {
+    let arms: &[(&[&str], ContainerType)] = &[
+        (
+            &["Table", "Grid", "TreeGrid", "ListGrid"],
+            ContainerType::DataTable,
+        ),
+        (
+            &["List", "ListBox", "DescriptionList", "Tree"],
+            ContainerType::List,
+        ),
+        (
+            &[
+                "Article",
+                "Banner",
+                "Complementary",
+                "ContentInfo",
+                "Footer",
+                "Form",
+                "Main",
+                "Navigation",
+                "Region",
+                "Search",
+            ],
+            ContainerType::Landmark,
+        ),
+        (&["Group"], ContainerType::SemanticGroup),
+        (
+            &["Button", "ListItem", "Window", "TextInput"],
+            ContainerType::None,
+        ),
+    ];
+    for (accesskit_roles, expected) in arms {
+        for accesskit in *accesskit_roles {
+            assert_eq!(roles::container_type(accesskit), *expected, "{accesskit}");
+        }
+    }
+    for accesskit in [
+        "TextInput",
+        "MultilineTextInput",
+        "SearchInput",
+        "DateInput",
+        "DateTimeInput",
+        "WeekInput",
+        "MonthInput",
+        "TimeInput",
+        "EmailInput",
+        "NumberInput",
+        "PasswordInput",
+        "PhoneNumberInput",
+        "UrlInput",
+    ] {
+        assert!(roles::is_text_input(accesskit), "{accesskit}");
+    }
+    for accesskit in [
+        "SpinButton",
+        "ComboBox",
+        "EditableComboBox",
+        "Label",
+        "Document",
+    ] {
+        assert!(!roles::is_text_input(accesskit), "{accesskit}");
+    }
+    assert_eq!(
+        roles::served_role("Grid", true),
+        ("AXCheckBox", Some(roles::SWITCH_SUBROLE)),
+        "a toggled state reads as a switch whatever else"
+    );
+}
+
 /// Each trait reads as the role the bridge's vocabulary names for it, a toggle as a check box of
 /// the switch subrole whatever its other trait, and each folds back to the wire role it stands
 /// for.
@@ -331,6 +402,12 @@ fn each_trait_reads_as_the_bridges_role_and_folds_back() {
     );
     assert_eq!(roles::wire_role("AXCheckBox", None), Role::CheckBox);
     assert_eq!(roles::wire_role("AXGroup", None), Role::Group);
+    assert_eq!(roles::wire_role("AXGrid", None), Role::Grid);
+    assert_eq!(
+        roles::wire_role("AXTextField", Some(roles::SECURE_SUBROLE)),
+        Role::PasswordInput
+    );
+    assert_eq!(roles::wire_role("AXTextField", None), Role::TextInput);
     assert_eq!(roles::wire_role("AXWindow", None), Role::Unknown);
     assert_eq!(roles::native_role("AXGroup", Some("")), "AXGroup");
 }
@@ -1545,8 +1622,9 @@ fn the_search_refuses_only_a_cut_in_the_chrome() {
     );
 }
 
-/// The window, its chrome and its screen candidates in every shape a plain group can take, as no
-/// run has recorded either window's tree yet: a `SCREEN_SUBROLE` group is taken wherever it is,
+/// The window, its chrome and its screen candidates in every shape a plain group can take, since
+/// Simulator.app's window is not recorded (DeviceHub's are, `ios_simulator_recorded`): a
+/// `SCREEN_SUBROLE` group is taken wherever it is,
 /// a plain wrapper of its own shape around it included and whatever cut the search; one plain
 /// group is taken, even when the search under it was cut; a cut beside it refuses; two marked
 /// screens of two frames are ambiguous.
@@ -1745,6 +1823,250 @@ fn a_facts_read_that_fails_fails_the_search() {
             );
         }
     }
+}
+
+/// The marked screen is a group: an element of another role that answers the screen's subrole
+/// is chrome the search goes into, and the screen inside it is found.
+#[test]
+fn a_marked_screen_must_be_a_group() {
+    let mut windows = Windows::new();
+    let window = windows.add(None, "AXWindow", None, Some((246.0, 185.0, 1100.0, 800.0)));
+    let drawn = (657.0, 266.0, 393.0 * 0.74, 852.0 * 0.74);
+    let area = windows.add(
+        Some(window),
+        "AXScrollArea",
+        Some(SCREEN_SUBROLE),
+        Some((466.0, 185.0, 660.0, 800.0)),
+    );
+    let screen = windows.add(Some(area), "AXGroup", Some(SCREEN_SUBROLE), Some(drawn));
+    let (found, _) =
+        tree::find_screen(&mut windows, &request(), vec![window]).expect("the screen is found");
+    assert_eq!(found, screen);
+}
+
+/// A marked screen is never gone into: a group among the app's elements that answers the
+/// screen's subrole, of the window's shape at another frame, is not read, so it neither replaces
+/// the screen nor makes the read ambiguous.
+#[test]
+fn a_marked_screen_is_not_searched_for_another() {
+    let mut windows = Windows::new();
+    let window = windows.add(None, "AXWindow", None, Some((246.0, 185.0, 1100.0, 800.0)));
+    let drawn = (657.0, 266.0, 393.0 * 0.74, 852.0 * 0.74);
+    let screen = windows.add(Some(window), "AXGroup", Some(SCREEN_SUBROLE), Some(drawn));
+    windows.add(
+        Some(screen),
+        "AXGroup",
+        Some(SCREEN_SUBROLE),
+        Some((700.0, 300.0, 393.0 * 0.5, 852.0 * 0.5)),
+    );
+    let (found, _) =
+        tree::find_screen(&mut windows, &request(), vec![window]).expect("the screen is found");
+    assert_eq!(found, screen);
+}
+
+/// The screen's scale is the larger of its scales across and down, the two agreeing within
+/// `SHAPE_TOLERANCE` of it, an agreement of exactly the tolerance included; a scale that is not
+/// finite, from a window size too small to divide by, is no shape.
+#[test]
+fn the_screens_scale_keeps_to_its_tolerance_and_its_finite_values() {
+    assert_eq!(
+        tree::screen_scale(PointFrame::new(0.0, 0.0, 786.0, 1700.0), SIZE),
+        Some(2.0),
+        "the larger scale"
+    );
+    // 50 across and 49 down: apart by 1.0, which is 0.02 of 50 exactly.
+    assert_eq!(
+        tree::screen_scale(
+            PointFrame::new(0.0, 0.0, 50.0, 49.0),
+            LogicalSize::new(1.0, 1.0)
+        ),
+        Some(50.0),
+        "an agreement at the tolerance"
+    );
+    assert_eq!(
+        tree::screen_scale(
+            PointFrame::new(0.0, 0.0, 393.0, 852.0),
+            LogicalSize::new(1e-320, 852.0)
+        ),
+        None,
+        "a scale that is not finite"
+    );
+}
+
+/// The projected root is the app's window in its own device pixels, at any scale the window
+/// draws the screen at, upright or turned; a screen without the window's shape places no root.
+#[test]
+fn the_projected_root_is_the_apps_window_at_any_drawn_scale() {
+    let mut root = app_node(1, Role::Window, "Window", None, (0, 0, 1179, 2556));
+    root.window = Some(window());
+    let app = Tree::new(vec![root], false);
+    let turned = LogicalSize::new(852.0, 393.0);
+    for (drawn, size) in [(0.74, SIZE), (2.0, SIZE), (0.74, turned), (2.0, turned)] {
+        let screen = PointFrame::new(10.0, 20.0, 393.0 * drawn, 852.0 * drawn);
+        let placing = Placing {
+            screen,
+            size,
+            scale: 3.0,
+        };
+        let projected = tree::read(&HostScreen::new(screen, Vec::new()), &app, placing)
+            .expect("the screen projects");
+        let pixels = |points: f64| (points * 3.0).round() as u32;
+        assert_eq!(
+            projected.roots[0].rect,
+            Some(Rect {
+                x: 0,
+                y: 0,
+                width: pixels(size.width),
+                height: pixels(size.height),
+            }),
+            "{drawn} {size:?}"
+        );
+    }
+    let unshaped = PointFrame::new(0.0, 0.0, 100.0, 100.0);
+    let placing = Placing {
+        screen: unshaped,
+        size: SIZE,
+        scale: 3.0,
+    };
+    let projected = tree::read(&HostScreen::new(unshaped, Vec::new()), &app, placing)
+        .expect("the screen projects");
+    assert_eq!(projected.roots[0].rect, None);
+}
+
+/// An element fits a node only with the node's checked state: a switch served on fits a node
+/// published off no more than it fits another node.
+#[test]
+fn an_element_fits_only_the_checked_state_its_node_has() {
+    let app = controls();
+    let mut screen = controls_screen(true);
+    let subscribe = screen
+        .elements
+        .iter_mut()
+        .find(|element| element.identifier.as_deref() == Some("subscribe"))
+        .expect("the switch");
+    let found = |screen: &HostScreen| {
+        tree::matched_element(screen, &app, placing(), "subscribe")
+            .expect("the read matches")
+            .is_some()
+    };
+    subscribe.value = Some("1".to_owned());
+    assert!(!found(&screen), "served on, published off");
+    let subscribe = screen
+        .elements
+        .iter_mut()
+        .find(|element| element.identifier.as_deref() == Some("subscribe"))
+        .expect("the switch");
+    subscribe.value = Some("0".to_owned());
+    assert!(found(&screen), "served off, published off");
+}
+
+/// What the search reads of an element from its role, subrole and frame as the API answered
+/// each: a failed subrole reads as none only on an element that is no group, which cannot be the
+/// screen; a group's failed subrole, a subrole that did not answer or went away, and a failed
+/// role or frame each fail as they failed.
+#[test]
+fn an_elements_facts_fail_but_a_non_groups_failed_subrole() {
+    let failed = || ProviderError::Failed("the accessibility API answered -25200".to_owned());
+    let frame = Some(PointFrame::new(0.0, 0.0, 40.0, 30.0));
+    let facts = |role: &str, subrole, frame_read| {
+        tree::window_facts(Ok(Some(role.to_owned())), subrole, frame_read)
+    };
+    assert_eq!(
+        facts("AXButton", Err(failed()), Ok(frame)),
+        Ok(WindowFacts {
+            role: "AXButton".to_owned(),
+            subrole: None,
+            frame,
+        })
+    );
+    assert_eq!(
+        facts("AXGroup", Ok(Some(SCREEN_SUBROLE.to_owned())), Ok(frame)),
+        Ok(WindowFacts {
+            role: "AXGroup".to_owned(),
+            subrole: Some(SCREEN_SUBROLE.to_owned()),
+            frame,
+        })
+    );
+    assert_eq!(
+        facts(tree::SCREEN_ROLE, Err(failed()), Ok(frame)),
+        Err(failed())
+    );
+    for role in ["AXButton", "AXGroup"] {
+        for error in [ProviderError::Timeout, ProviderError::Gone] {
+            assert_eq!(
+                facts(role, Err(error.clone()), Ok(frame)),
+                Err(error),
+                "{role}"
+            );
+        }
+        for error in [ProviderError::Timeout, ProviderError::Gone, failed()] {
+            assert_eq!(
+                facts(role, Ok(None), Err(error.clone())),
+                Err(error.clone()),
+                "{role}: the frame"
+            );
+            assert_eq!(
+                tree::window_facts(Err(error.clone()), Ok(None), Ok(frame)),
+                Err(error),
+                "the role"
+            );
+        }
+    }
+}
+
+/// A text input matches as either element the adapter serves for it: a text field when it is
+/// editable, and the element its trait or container type gives when it is read-only
+/// (`TextInputNode::is_needed_for`), since the wire's node does not say which. Two elements, one
+/// of each form, that fit the one node are still refused.
+#[test]
+fn a_text_input_matches_as_the_element_it_is_served_as_editable_or_read_only() {
+    assert_eq!(roles::native_for("TextInput", false), "AXTextField");
+    assert_eq!(
+        roles::native_read_only("TextInput", false).as_deref(),
+        Some("AXGenericElement")
+    );
+    assert_eq!(
+        roles::native_read_only("PasswordInput", false).as_deref(),
+        Some("AXGenericElement")
+    );
+    // A search field's trait serves it alike either way; a toggled node is a switch.
+    assert_eq!(roles::native_read_only("SearchInput", false), None);
+    assert_eq!(roles::native_read_only("TextInput", true), None);
+    assert_eq!(roles::native_read_only("Button", false), None);
+    let mut root = app_node(1, Role::Window, "Window", None, (0, 0, 1179, 2556));
+    root.window = Some(window());
+    root.children = vec![identified(
+        app_node(
+            2,
+            Role::TextInput,
+            "TextInput",
+            Some("Shown"),
+            (0, 0, 600, 90),
+        ),
+        "shown",
+    )];
+    let app = Tree::new(vec![root], false);
+    let served = |role: &str| {
+        tagged(
+            labelled(element(role, None, (258.0, 222.0, 200.0, 30.0)), "Shown"),
+            "shown",
+        )
+    };
+    for role in ["AXTextField", "AXGenericElement"] {
+        let screen = HostScreen::new(SCREEN, vec![served(role)]);
+        let found = tree::matched_element(&screen, &app, placing(), "shown")
+            .expect("the read matches")
+            .map(|element| element.role.clone());
+        assert_eq!(found.as_deref(), Some(role));
+    }
+    let both = HostScreen::new(
+        SCREEN,
+        vec![served("AXTextField"), served("AXGenericElement")],
+    );
+    assert!(matches!(
+        tree::read(&both, &app, placing()),
+        Err(TreeError::Ambiguous { .. })
+    ));
 }
 
 /// The read is the search, the walk of the screen's elements and the screen's frame read again
@@ -2191,13 +2513,18 @@ fn the_screen_is_the_group_with_the_windows_shape() {
             "{reach:?}"
         );
     }
+    // A turned window's group turned, or kept upright as DeviceHub keeps it.
     let turned = [candidate((0.0, 0.0, 852.0, 393.0), None, 1)];
-    assert_eq!(
-        tree::choose_screen(TITLE, &turned, LogicalSize::new(852.0, 393.0), Whole),
-        Ok(0)
-    );
+    for size in [LogicalSize::new(852.0, 393.0), SIZE] {
+        assert_eq!(
+            tree::choose_screen(TITLE, &turned, size, Whole),
+            Ok(0),
+            "{size:?}"
+        );
+    }
+    let other = [candidate((0.0, 0.0, 600.0, 393.0), None, 1)];
     assert!(matches!(
-        tree::choose_screen(TITLE, &turned, SIZE, Gone),
+        tree::choose_screen(TITLE, &other, SIZE, Gone),
         Err(TreeError::NoScreen { groups, reach: Gone, .. }) if groups.len() == 1
     ));
     // A cut that repeats at every read offers no retry; one by an element gone does.
@@ -2292,10 +2619,8 @@ fn an_elements_points_land_on_the_windows_pixels() {
 /// its value.
 #[test]
 fn a_static_texts_label_is_its_value() {
-    let gallery = text(
-        element("AXStaticText", None, (258.0, 222.0, 70.0, 17.0)),
-        "Gallery",
-    );
+    let mut gallery = element("AXStaticText", None, (258.0, 222.0, 70.0, 17.0));
+    gallery.value = Some("Gallery".to_owned());
     let node = tree::describe(&gallery, id(1), placing());
     assert_eq!(node.name.as_deref(), Some("Gallery"));
     assert_eq!(node.value, None);
@@ -2305,7 +2630,7 @@ fn a_static_texts_label_is_its_value() {
     let node = tree::describe(&titled, id(1), placing());
     assert_eq!(node.name.as_deref(), Some("Title"));
     assert_eq!(node.value.as_deref(), Some("Value"));
-    let mut field = element("AXGenericElement", None, (258.0, 312.0, 200.0, 30.0));
+    let mut field = element("AXTextField", None, (258.0, 312.0, 200.0, 30.0));
     field.value = Some("hello".to_owned());
     let node = tree::describe(&field, id(1), placing());
     assert_eq!(
@@ -2916,7 +3241,7 @@ pub(crate) fn controls_page() -> HostScreen {
         tagged(subscribe, "subscribe"),
         tagged(
             labelled(
-                element("AXGenericElement", None, (100.0, 123.0, 800.0, 34.0)),
+                element("AXTextField", None, (100.0, 123.0, 800.0, 34.0)),
                 "Comment",
             ),
             "comment",
@@ -2943,11 +3268,10 @@ enum Named {
     Hint,
 }
 
-/// The roles page's rows in vocabulary order: the role's name, the `AXRole` and `AXSubrole` the
-/// bridge serves for the trait `accesskit_ios` 0.3.0 gives its AccessKit role (a button's trait
-/// for the button-like roles, none for most, which the bridge serves as a generic element; an
-/// editable text input adds the traits UIKit gives its stand-in, unmeasured), and
-/// where its label goes.
+/// The roles page's rows in vocabulary order: the role's name, the `AXRole` and `AXSubrole`
+/// DeviceHub served for it (Xcode 27.1, iOS 27.1; `ios/devicehub_roles.json`, which
+/// `ios_simulator_recorded::the_written_out_roles_page_is_the_recorded_one` holds this table to),
+/// and where its label goes.
 const ROLE_ROWS: &[(&str, &str, Option<&str>, Named)] = &[
     ("button", "AXButton", None, Named::Label),
     ("checkBox", "AXButton", None, Named::Label),
@@ -2959,22 +3283,27 @@ const ROLE_ROWS: &[(&str, &str, Option<&str>, Named)] = &[
     ("comboBox", "AXGenericElement", None, Named::Label),
     ("scrollBar", "AXGenericElement", None, Named::Label),
     ("separator", "AXGenericElement", None, Named::Label),
-    ("textInput", "AXGenericElement", None, Named::Label),
-    ("multilineTextInput", "AXGenericElement", None, Named::Label),
-    ("passwordInput", "AXGenericElement", None, Named::Label),
+    ("textInput", "AXTextField", None, Named::Label),
+    ("multilineTextInput", "AXTextField", None, Named::Label),
+    (
+        "passwordInput",
+        "AXTextField",
+        Some("AXSecureTextField"),
+        Named::Label,
+    ),
     (
         "searchInput",
         "AXTextField",
         Some("AXSearchField"),
         Named::Label,
     ),
-    ("emailInput", "AXGenericElement", None, Named::Label),
-    ("numberInput", "AXGenericElement", None, Named::Label),
-    ("phoneNumberInput", "AXGenericElement", None, Named::Label),
-    ("urlInput", "AXGenericElement", None, Named::Label),
-    ("dateInput", "AXGenericElement", None, Named::Label),
-    ("timeInput", "AXGenericElement", None, Named::Label),
-    ("listBox", "AXGenericElement", None, Named::Label),
+    ("emailInput", "AXTextField", None, Named::Label),
+    ("numberInput", "AXTextField", None, Named::Label),
+    ("phoneNumberInput", "AXTextField", None, Named::Label),
+    ("urlInput", "AXTextField", None, Named::Label),
+    ("dateInput", "AXTextField", None, Named::Label),
+    ("timeInput", "AXTextField", None, Named::Label),
+    ("listBox", "AXGroup", None, Named::Label),
     ("listBoxOption", "AXGenericElement", None, Named::Label),
     ("radioGroup", "AXGenericElement", None, Named::Label),
     ("menu", "AXGenericElement", None, Named::Label),
@@ -2985,28 +3314,28 @@ const ROLE_ROWS: &[(&str, &str, Option<&str>, Named)] = &[
     ("tab", "AXButton", None, Named::Label),
     ("tabList", "AXGenericElement", None, Named::Label),
     ("tabPanel", "AXGenericElement", None, Named::Label),
-    ("tree", "AXGenericElement", None, Named::Label),
+    ("tree", "AXGroup", None, Named::Label),
     ("treeItem", "AXGenericElement", None, Named::Label),
-    ("treeGrid", "AXGenericElement", None, Named::Label),
-    ("grid", "AXGenericElement", None, Named::Label),
+    ("treeGrid", "AXGrid", None, Named::Label),
+    ("grid", "AXGrid", None, Named::Label),
     ("gridCell", "AXGenericElement", None, Named::Label),
     ("toolbar", "AXGenericElement", None, Named::Label),
-    ("table", "AXGenericElement", None, Named::Label),
+    ("table", "AXGrid", None, Named::Label),
     ("row", "AXGenericElement", None, Named::Label),
     ("rowGroup", "AXGenericElement", None, Named::Label),
     ("cell", "AXGenericElement", None, Named::Label),
     ("columnHeader", "AXGenericElement", None, Named::Label),
     ("rowHeader", "AXGenericElement", None, Named::Label),
-    ("list", "AXGenericElement", None, Named::Label),
+    ("list", "AXGroup", None, Named::Label),
     ("listItem", "AXGenericElement", None, Named::Label),
     ("heading", "AXHeading", None, Named::Label),
     ("paragraph", "AXGenericElement", None, Named::Hint),
     ("image", "AXImage", None, Named::Label),
     ("figure", "AXGenericElement", None, Named::Label),
     ("caption", "AXGenericElement", None, Named::Hint),
-    ("article", "AXGenericElement", None, Named::Label),
+    ("article", "AXGroup", None, Named::Label),
     ("feed", "AXGenericElement", None, Named::Label),
-    ("group", "AXGenericElement", None, Named::Label),
+    ("group", "AXGroup", None, Named::Label),
     ("note", "AXGenericElement", None, Named::Label),
     ("blockquote", "AXGenericElement", None, Named::Label),
     ("code", "AXGenericElement", None, Named::Hint),
@@ -3023,14 +3352,14 @@ const ROLE_ROWS: &[(&str, &str, Option<&str>, Named)] = &[
     ("tooltip", "AXGenericElement", None, Named::Label),
     ("document", "AXGenericElement", None, Named::Label),
     ("application", "AXGenericElement", None, Named::Label),
-    ("banner", "AXGenericElement", None, Named::Label),
-    ("main", "AXGenericElement", None, Named::Label),
-    ("navigation", "AXGenericElement", None, Named::Label),
-    ("complementary", "AXGenericElement", None, Named::Label),
-    ("contentInfo", "AXGenericElement", None, Named::Label),
-    ("search", "AXGenericElement", None, Named::Label),
-    ("form", "AXGenericElement", None, Named::Label),
-    ("region", "AXGenericElement", None, Named::Label),
+    ("banner", "AXGroup", None, Named::Label),
+    ("main", "AXGroup", None, Named::Label),
+    ("navigation", "AXGroup", None, Named::Label),
+    ("complementary", "AXGroup", None, Named::Label),
+    ("contentInfo", "AXGroup", None, Named::Label),
+    ("search", "AXGroup", None, Named::Label),
+    ("form", "AXGroup", None, Named::Label),
+    ("region", "AXGroup", None, Named::Label),
     ("alert", "AXGenericElement", None, Named::Label),
     ("status", "AXGenericElement", None, Named::Label),
     ("log", "AXGenericElement", None, Named::Label),
