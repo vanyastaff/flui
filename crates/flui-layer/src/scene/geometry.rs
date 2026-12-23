@@ -1099,6 +1099,7 @@ impl<'v> Geometry<'v> {
             chain: NodeChain::Unread,
             under: None,
             scratch: Links::new(),
+            chains: 0,
         }
     }
 
@@ -1820,12 +1821,20 @@ pub(crate) struct ContentLanding<'v> {
     /// The effects above a chunk are its parent's, whatever the chunk.
     under: Option<(EntryIndex, Option<Folded>)>,
     scratch: Links<'v>,
+    /// Chains to the surface read so far: the node's, and that of each child
+    /// read through its own.
+    chains: u64,
 }
 
 impl ContentLanding<'_> {
     /// The node whose entries it lands.
     pub(crate) fn node(&self) -> NodeKey {
         self.key
+    }
+
+    /// How many chains to the surface it read so far.
+    pub(crate) fn chains(&self) -> u64 {
+        self.chains
     }
 
     /// Where `entry` of the node's content and its scope land on the
@@ -1849,6 +1858,7 @@ impl ContentLanding<'_> {
         let geometry = self.geometry;
         let content = geometry.record(self.key).content();
         let Some(slot) = content.slot_entry(child).filter(|_| self.fold) else {
+            self.chains += 1;
             return geometry.subtree_reach(child);
         };
         self.space(slot, content.entries()[slot.get()].parent())
@@ -1860,6 +1870,7 @@ impl ContentLanding<'_> {
     fn space(&mut self, entry: EntryIndex, parent: Option<EntryIndex>) -> Option<&Folded> {
         let geometry = self.geometry;
         if matches!(self.chain, NodeChain::Unread) {
+            self.chains += 1;
             self.chain =
                 Folded::of(geometry, self.key).map_or(NodeChain::Unattached, NodeChain::Read);
         }

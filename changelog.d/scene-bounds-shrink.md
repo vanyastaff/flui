@@ -1,8 +1,9 @@
 ### Changed
 
-- `flui-layer`: a patch reads what it changes and not what stands beside it. Boundaries a scroll places
-  in one parent share its chain to the surface, an effect update reads no slot, and a boundary that
-  repaints inside a wide parent leaves the parent's other slots unread.
+- `flui-layer`: a scene patch costs less in a long list. Boundaries a scroll places in one parent share
+  its chain to the surface; an effect update attaches and detaches no child, where it unlinked and
+  linked every one; and a boundary that repaints has its parent take that change alone while a slot
+  next to it, or the parent's bound, reaches as far as it did.
 
 ### Fixed
 

@@ -1483,7 +1483,7 @@ impl Model {
     }
 
     /// Slots `child` in `parent`: often beside others under an effect it
-    /// has, else under one of its own or at the top.
+    /// has, else under one or two of its own or at the top.
     fn hold_slot(&mut self, rng: &mut Rng, parent: usize, child: usize) {
         let effects = plain_effects(&self.items[parent]);
         if !effects.is_empty() && rng.chance(60) {
@@ -1498,7 +1498,15 @@ impl Model {
             Item::Effect {
                 owner: self.owner(),
                 layer: (self.effect)(rng),
-                items: vec![Item::Slot(child)],
+                items: vec![if rng.chance(30) {
+                    Item::Effect {
+                        owner: self.owner(),
+                        layer: (self.effect)(rng),
+                        items: vec![Item::Slot(child)],
+                    }
+                } else {
+                    Item::Slot(child)
+                }],
             }
         } else {
             Item::Slot(child)

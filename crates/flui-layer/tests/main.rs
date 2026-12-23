@@ -637,8 +637,8 @@ fn scene_bounds_follow_the_scene() {
                 b::rows_under_one_effect_keep_the_lists_bound,
             ),
             (
-                "a_patch_reads_what_it_changes",
-                b::a_patch_reads_what_it_changes,
+                "a_patch_reads_no_more_of_a_longer_list",
+                b::a_patch_reads_no_more_of_a_longer_list,
             ),
             (
                 "an_effect_update_still_holds_its_children",

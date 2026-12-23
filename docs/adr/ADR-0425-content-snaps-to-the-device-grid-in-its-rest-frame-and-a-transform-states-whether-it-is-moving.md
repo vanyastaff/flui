@@ -34,6 +34,9 @@
   (the `flutter.googlesource.com/mirrors/engine` mirror) `flow/raster_cache_util.h`, blob
   `4489822cff3d0c534ddced94c28ceaf9e2cd2d98`. A blob id names the file's content; the two
   Gitiles pages show no line numbers, so those citations name the function.
+- **Revised:** 2026-12-23: §3 and §7 have a scope's stored kernel follow from the version, as ADR-0304
+  §4 now has it, so it loses the pixel a motion added when the motion ends; it grew by the maximum and
+  shrank only when the scope was published again.
 
 ## Context and problem statement
 

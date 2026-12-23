@@ -236,13 +236,15 @@ fn placed_reach<'v>(
         .as_ref()
         .is_none_or(|landing| landing.node() != parent)
     {
-        *chains += 1;
         *landing = Some(geometry.landing(parent, share));
     }
-    landing
+    let landing = landing
         .as_mut()
-        .expect("BUG: the parent's landing was set above")
-        .child_reach(key)
+        .expect("BUG: the parent's landing was set above");
+    let read = landing.chains();
+    let reach = landing.child_reach(key);
+    *chains += landing.chains() - read;
+    reach
 }
 
 /// The working vectors of [`SceneVersion::texture_damage`], kept by the

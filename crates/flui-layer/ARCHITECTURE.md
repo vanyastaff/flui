@@ -255,10 +255,10 @@ brings them up to date deepest node first. A content that changed is folded in o
 effects and slots (`bounds_reads`); where the content stands, a child's change is taken from the
 parent's bounds, the child and its nearest slots. The parent is folded instead when the child drew
 back from a side that neither the bound nor those slots show another part to hold, when its kernel
-changed, when a turn, a filter or a clip that cuts it away stands above its slot, and when half the
-parent's effects and slots changed. A footprint is a rect, so it can over-report and never
-under-reports. A
-republished content pairs its entries by key (a chunk and an effect by owner and ordinal, a slot
+changed, when a map that mixes the four sides, a filter or a clip that cuts it away stands above its
+slot, and when half the parent's effects and slots changed. A footprint is a rect, so it can
+over-report and never under-reports. A republished content pairs its entries by key (a chunk and an
+effect by owner and ordinal, a slot
 by its node); a changed chunk or effect, or an unpaired entry, damages its old and new scope, and
 kept entries outside the longest increasing run of their old order damage both positions. A
 content that shares its predecessor's stream skips the pairing: each changed effect none of whose
