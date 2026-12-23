@@ -1095,6 +1095,7 @@ impl WindowProc {
                     // Win32's required pairing.
                     let mut ps = PAINTSTRUCT::default();
                     let hdc = BeginPaint(hwnd, &raw mut ps);
+                    crate::probe(format_args!("WM_PAINT {hwnd:?} ctx {} rc {:?} hdc {}", ctx.is_some(), ps.rcPaint, !hdc.is_invalid()));
                     if !hdc.is_invalid() {
                         // No GDI painting here. This HWND carries a D3D12 flip-model
                         // swapchain (wgpu-on-DX12 is always flip-model). Per Microsoft,

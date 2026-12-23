@@ -156,6 +156,7 @@ impl ClassWindows for WindowSet {
                 // SAFETY: a query of the live HWND this context belongs to,
                 // on its creating thread.
                 let shown = unsafe { IsWindowVisible(window.hwnd()) }.as_bool();
+                crate::probe(format_args!("deadline redraw {:?} shown {shown}", window.hwnd()));
                 if context.mode.get().is_minimized() || !shown {
                     // WM_PAINT skips a minimized window's frame request,
                     // Windows rarely paints one at all, and never paints a
@@ -175,6 +176,7 @@ impl ClassWindows for WindowSet {
         for window in self.open.walk() {
             // SAFETY: a window this thread created; a handle closed by an
             // earlier paint fails the call harmlessly. Nothing is borrowed.
+            crate::probe_window("paint_invalid", window.hwnd());
             let _ = unsafe { UpdateWindow(window.hwnd()) };
         }
     }

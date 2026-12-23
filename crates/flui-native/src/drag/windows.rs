@@ -841,6 +841,7 @@ impl OleTransfer {
         let Some(OfferObject::Elsewhere(object)) = object else {
             return;
         };
+        crate::probe(format_args!("settle_drop: owes {}", self.foreign.owes(id)));
         if object.start_operation(effect) || !self.foreign.owes(id) {
             return;
         }
@@ -860,8 +861,10 @@ impl OleTransfer {
         let Some(id) = self.owner.dropping.take() else {
             return;
         };
+        crate::probe(format_args!("await_drop: pacing {}", owner_window.modal_pacing().is_some()));
         let _paced = PacedSession::enter(owner_window.modal_pacing(), owner_window.hwnd());
         self.foreign.wait(id);
+        crate::probe(format_args!("await_drop: waited"));
     }
 
     /// Accept a session of a `kind` contact and post its start to the owner

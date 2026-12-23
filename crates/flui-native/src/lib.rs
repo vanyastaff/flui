@@ -1088,3 +1088,34 @@ mod linux_host_tests {
         }
     }
 }
+
+#[cfg(all(windows, test))]
+static PROBE_START: std::sync::LazyLock<std::time::Instant> =
+    std::sync::LazyLock::new(std::time::Instant::now);
+
+#[cfg(windows)]
+#[allow(dead_code, unused_variables)]
+pub(crate) fn probe(what: std::fmt::Arguments<'_>) {
+    #[cfg(test)]
+    eprintln!("PROBE {:?} {what}", PROBE_START.elapsed());
+}
+
+#[cfg(windows)]
+#[allow(dead_code, unused_variables)]
+pub(crate) fn probe_window(at: &str, hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{GetClipBox, GetDC, GetUpdateRect, ReleaseDC};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
+    let (mut rect, mut update, mut clip) = (RECT::default(), RECT::default(), RECT::default());
+    unsafe {
+        let _ = GetWindowRect(hwnd, &raw mut rect);
+        let invalid = GetUpdateRect(hwnd, Some(&raw mut update), false).as_bool();
+        let dc = GetDC(Some(hwnd));
+        let kind = GetClipBox(dc, &raw mut clip);
+        ReleaseDC(Some(hwnd), dc);
+        probe(format_args!(
+            "{at} {hwnd:?} visible {} at {rect:?} invalid {invalid} {update:?} clip {kind:?} {clip:?}",
+            IsWindowVisible(hwnd).as_bool()
+        ));
+    }
+}

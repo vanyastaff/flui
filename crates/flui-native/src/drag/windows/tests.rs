@@ -1832,7 +1832,11 @@ fn a_drop_waits_for_the_data_another_thread_serves() {
     assert_eq!(enter(&target.ole, &data, at, BOTH), DROPEFFECT_COPY);
     // From here only the drop's wait dispatches this thread's messages.
     let source = Arc::clone(&thread.source);
-    second.handler.react_to_frame(move |_| source.release());
+    second.handler.react_to_frame(move |_| {
+        crate::probe(format_args!("the second window draws"));
+        source.release();
+    });
+    crate::probe(format_args!("target {:?} second {:?}", target.hwnd, second.hwnd));
     assert_eq!(drop_on(&target.ole, &data, at, BOTH), DROPEFFECT_COPY);
     let text = resolve(asked.take().expect("the drop asked for its data"));
     assert!(
@@ -2319,4 +2323,10 @@ fn ole_drag_and_drop_on_real_windows() {
             ),
         ],
     );
+}
+
+/// Temporary: the failing case in a process of its own.
+#[test]
+fn probe_drop_alone() {
+    a_drop_waits_for_the_data_another_thread_serves();
 }

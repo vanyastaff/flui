@@ -33,7 +33,11 @@ fn alive(w: HWND) -> bool {
 #[test]
 fn what_coms_wait_serves() {
     let _apartment = ComApartment::enter().unwrap();
-    let mut out = String::new();
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(40));
+        eprintln!("PROBE gave up");
+        std::process::exit(3);
+    });
     for flags in [0_u32, 4, 8, 0x10, 0x14, 0x18, 0x1c, 99] {
         let never = OwnerWake::try_new().unwrap();
         let (sent, posted, timed) = (window(), window(), window());
@@ -61,10 +65,11 @@ fn what_coms_wait_serves() {
         let took = started.elapsed();
         let (alive_sent, alive_posted) = (alive(sent), alive(posted));
         let answered = sender.join().unwrap();
-        out += &format!(
+        let line = format!(
             "PROBE flags {flags:#x}: {result} after {took:?}; sent served {} answer {answered:?}; posted served {}; timer ticks {}\n",
             !alive_sent, !alive_posted, TICKS.load(Ordering::SeqCst)
         );
+        eprint!("{line}");
         for w in [sent, posted, timed] {
             let _ = unsafe { DestroyWindow(w) };
         }
@@ -84,7 +89,7 @@ fn what_coms_wait_serves() {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
-        out += &format!("PROBE released while pumped {pumped}: {:?} after {:?}\n", thread.source.log(), started.elapsed());
+        eprintln!("PROBE released while pumped {pumped}: {:?} after {:?}", thread.source.log(), started.elapsed());
     }
-    panic!("{out}");
+    panic!("done");
 }
