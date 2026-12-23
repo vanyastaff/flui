@@ -12,5 +12,7 @@
 - **`flui-view`**: a render object whose creation or `attach` panicked leaves none of the handlers its
   view registered: they are withdrawn from the interaction lane, with what they captured. (#4299)
 - **`flui-view`**: a `GlobalKey` that panics as a copy of it is dropped no longer stops the removal of
-  a child, the start of a build or the service of a lazy list half way: the child leaves, the element
-  stays queued, and the list asks for its children again. (#4325)
+  a child, the start of a build, the service of a lazy list or the check for duplicate keys half way:
+  the child leaves, the element stays queued, the list asks for its children again, and each
+  duplicate of the frame is reported. A `tracing` subscriber that panics as a build or the service
+  starts loses nothing either. (#4325)

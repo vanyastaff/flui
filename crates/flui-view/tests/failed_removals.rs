@@ -470,6 +470,42 @@ fn a_copy_of_a_key_that_panics_keeps_no_child_whose_insert_failed() {
     assert_eq!(trees.children(trees.root).len(), 1);
 }
 
+/// Nor does it hide a duplicate: the key two parents declared in one frame is reported, and its
+/// copies are dropped after that, so the next frame starts with no claim of this one.
+#[test]
+fn a_copy_of_a_key_that_panics_hides_no_duplicate() {
+    let log = BuildLog::default();
+    let child = FailsUnderAKey {
+        key: bomb_key("the key", &log),
+        fails: Rc::default(),
+    };
+    let row = || {
+        let children = vec![child.clone().boxed()];
+        Row { children }.boxed()
+    };
+    let mut trees = Trees::new();
+    trees.declare(vec![row(), row()]);
+    trees.build();
+    let rows = trees.children(trees.root);
+
+    child.key.armed.set(true);
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        trees.owner.finalize_tree(&mut trees.tree);
+    }))
+    .expect_err("the panic goes on");
+
+    assert_eq!(payload_text(payload.as_ref()), Some("the key"));
+    let reports = trees.owner.take_global_key_diagnostics();
+    let [report] = &reports[..] else {
+        panic!("one key, two parents, one report: {reports:?}");
+    };
+    let mut declared = [report.first_parent, report.second_parent];
+    declared.sort_unstable();
+    assert_eq!(declared[..], rows[..]);
+    trees.owner.finalize_tree(&mut trees.tree);
+    assert_eq!(trees.owner.take_global_key_diagnostics(), []);
+}
+
 /// An element taken from the queue is built by the next pass where user code panics before its
 /// build starts: a copy of a key it declared earlier in the frame, or a subscriber told of the
 /// build.

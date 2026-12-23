@@ -26,9 +26,9 @@
 
 ### Fixed
 
-- **`flui-rendering`**: a child whose insertion unwinds, from its `attach` or from the host's
-  visual-update callback, leaves the tree before the panic goes on; it stayed under its parent with
-  an id nobody held.
+- **`flui-rendering`**: a child whose insertion unwinds leaves the tree before the panic goes on; it
+  stayed under its parent with an id nobody held. In `PipelineOwner` a panic of its `attach` or of
+  the host's visual-update callback unwinds the insertion, in `PipelineCell` one of its `attach`.
 - **`flui-rendering`**: `remove_render_object` finishes when a render object's `detach`, its
   destructor or its parent data's cleanup panics: every node of the subtree is detached and leaves
   the tree, and the first panic is raised afterwards. It used to stop at the panic and leave the

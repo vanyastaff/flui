@@ -361,10 +361,10 @@ listed though it is gone answers for an index nothing stands at
 queued. A lazy host owes the refresh of its residents until one ran to its end,
 and each sliver the pass served is laid out again, since the pass took the
 requests of all of them
-(`a_refresh_that_stops_is_done_again_by_the_next_frame`). A destructor that
-panics as that pass first unmounts what left marks the same slivers before its
-panic goes on
-(`a_destructor_that_panics_before_the_service_leaves_the_lists_asking`), and an
+(`a_refresh_that_stops_is_done_again_by_the_next_frame`). A destructor or a
+subscriber that panics before the first of them is served marks the same slivers
+before its panic goes on
+(`a_panic_before_the_service_leaves_the_lists_asking`), and an
 element a panic stops before its build began stays in the queue
 (`an_element_whose_build_did_not_start_stays_in_the_queue`).
 

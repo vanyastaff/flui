@@ -4,6 +4,7 @@ use super::BuildOwner;
 use crate::owner::global_key_reservations;
 use crate::tree::ElementTree;
 use flui_foundation::ElementId;
+use flui_foundation::panic::FirstPanic;
 use flui_rendering::pipeline::DetachedRenderSubtrees;
 
 /// An element that has been deactivated and is pending unmount.
@@ -138,13 +139,23 @@ impl BuildOwner {
     ///
     /// Reports are appended to the diagnostic drain rather than raised, and
     /// each one has already had its losing parent's dangling child edge
-    /// repaired — see [`super::super::global_key_reservations`].
+    /// repaired — see [`super::super::global_key_reservations`]. A key of the
+    /// application's that panics loses none of them, and the ledger starts the
+    /// next frame empty.
     fn verify_global_key_reservations(&mut self, tree: &mut ElementTree) {
         if self.global_key_reservations.is_empty() {
             return;
         }
-        let reports = global_key_reservations::verify(&mut self.global_key_reservations, tree);
-        self.global_key_diagnostics.extend(reports);
+        let mut failure = FirstPanic::new();
+        failure.contain(|| {
+            global_key_reservations::verify(
+                &self.global_key_reservations,
+                tree,
+                &mut self.global_key_diagnostics,
+            );
+        });
+        failure.contain(|| self.global_key_reservations.clear());
+        failure.resume();
     }
 
     /// The inactive-element unmount sweep — [`Self::finalize_tree`]'s first

@@ -172,11 +172,15 @@ impl BuildOwner {
             return false;
         }
 
-        tracing::debug!(
-            requests = pending_requests.len(),
-            bands = retain_bands.len(),
-            "service_child_requests: draining lazy-sliver pending buffers"
-        );
+        // The requests are taken: a subscriber that panics here is held until
+        // the lists are asked again, as a destructor of the finalize is.
+        failure.contain(|| {
+            tracing::debug!(
+                requests = pending_requests.len(),
+                bands = retain_bands.len(),
+                "service_child_requests: draining lazy-sliver pending buffers"
+            );
+        });
 
         // 2. Group requests and retain-bands by sliver RenderId.
         let mut requests_by_sliver: FxHashMap<RenderId, Vec<usize>> = FxHashMap::default();
@@ -212,8 +216,8 @@ impl BuildOwner {
                 .collect()
         };
 
-        // The requests are taken and a destructor of the finalize panicked: the
-        // lists are laid out again, which asks for the same.
+        // The requests are taken and a destructor of the finalize panicked, or
+        // the subscriber: the lists are laid out again, which asks for the same.
         if failure.is_held() {
             mark_slivers_for_layout(pipeline, &manager_rcs, &mut failure);
             failure.resume();

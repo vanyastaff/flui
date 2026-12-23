@@ -21,6 +21,7 @@ use flui_view::__runtime::LifecycleHook;
 use flui_view::{ErrorView, RenderObjectContext, RenderView, View, ViewExt};
 
 use crate::first_build::Trees;
+use crate::panicking_subscriber::with_a_subscriber_that_fails_at;
 
 /// Where the creation of a [`Listens`]' render object fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +32,8 @@ enum FailsIn {
     Attach,
     /// The wake of the host the insertion sends.
     Wake,
+    /// That wake, and then a subscriber told of the created render object.
+    WakeAndSubscriber,
     Nothing,
 }
 
@@ -140,11 +143,17 @@ impl View for Listens {
 
 /// A creation that fails takes back every target it registered, whether the view fails, its render
 /// object or the host. The first two are failures of the view, whose place the error view takes.
-/// The host's is not: its panic goes on, and the element waits for the build that creates the
-/// render object.
+/// The host's is not: its panic goes on, whatever panics after it, and the element waits for the
+/// build that creates the render object.
 #[test]
 fn a_creation_that_fails_leaves_no_target() {
-    for fails_in in [FailsIn::Create, FailsIn::Attach, FailsIn::Wake] {
+    for fails_in in [
+        FailsIn::Create,
+        FailsIn::Attach,
+        FailsIn::Wake,
+        FailsIn::WakeAndSubscriber,
+    ] {
+        let host_fails = matches!(fails_in, FailsIn::Wake | FailsIn::WakeAndSubscriber);
         let lane = InteractionLane::try_new().expect("a lane");
         let mut trees = Trees::new();
         trees
@@ -163,9 +172,21 @@ fn a_creation_that_fails_leaves_no_target() {
                 // The host is woken by the first mark after a layout.
                 trees.lay_out_for_a_host_that_fails(&wake_panics);
                 trees.declare(vec![listens.clone().boxed()]);
-                wake_panics.store(fails_in == FailsIn::Wake, Ordering::Relaxed);
-                let built =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()));
+                wake_panics.store(host_fails, Ordering::Relaxed);
+                let told = Arc::new(AtomicBool::new(false));
+                let told_of_it = {
+                    let told = Arc::clone(&told);
+                    move |message: &str| {
+                        let of_it = message == "render element created its render object";
+                        told.fetch_or(of_it, Ordering::Relaxed);
+                        of_it && fails_in == FailsIn::WakeAndSubscriber
+                    }
+                };
+                let mut built = Ok(());
+                with_a_subscriber_that_fails_at(told_of_it, || {
+                    built =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()));
+                });
                 wake_panics.store(false, Ordering::Relaxed);
 
                 assert_eq!(
@@ -175,7 +196,8 @@ fn a_creation_that_fails_leaves_no_target() {
                 );
                 let records = trees.owner.take_recovered_panics();
                 let children = trees.children(trees.root);
-                if fails_in == FailsIn::Wake {
+                if host_fails {
+                    assert!(told.load(Ordering::Relaxed), "the object was created");
                     let payload = built.expect_err("the panic of the host goes on");
                     assert_eq!(payload_text(payload.as_ref()), Some("the host cannot wake"));
                     assert!(records.is_empty(), "the view did not fail: {records:?}");

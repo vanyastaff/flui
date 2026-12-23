@@ -71,8 +71,8 @@ use flui_view::handler::ref_callback;
 /// # Rebuilds
 ///
 /// A text equal to the one its element shows is not built again with its parent (ADR-0412). A span
-/// tree is compared span by span, and the handler of a [`LinkedText`] by instance, so one given a
-/// new closure each time is built each time.
+/// tree is compared span by span. A [`LinkedText`] equals only a copy of itself, so one made anew
+/// each time is built each time.
 #[derive(Clone)]
 pub struct Text {
     content: Content,

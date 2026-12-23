@@ -349,8 +349,8 @@ fn withdrawing_a_dispatch_owner_in_its_lane_hands_back_its_captures() {
     assert!(closed.get(), "closing through the lane drops the capture");
 }
 
-/// Registers one target of every kind, and the declarations on them, each with
-/// a clone of `captured` in what it holds. Answers how many hold one.
+/// Registers one target of every kind, and the axis of the scroll target, each
+/// with a clone of `captured` in what it holds. Answers how many hold one.
 fn register_every_kind(
     owner: &InteractionDispatchHandle,
     captured: &std::rc::Rc<()>,
@@ -362,10 +362,9 @@ fn register_every_kind(
     let before = Rc::strong_count(captured);
     let capture = || Rc::clone(captured);
     let held = capture();
-    let pointer = owner.register_pointer(move |_| {
+    owner.register_pointer(move |_| {
         let _ = &held;
     })?;
-    owner.declare_scroll_contact_feed(pointer)?;
     let held = capture();
     let callbacks = MouseRegionCallbacks {
         on_enter: Some(Rc::new(move |_, _| {
@@ -409,8 +408,8 @@ fn register_every_kind(
 }
 
 /// What an owner registered since a mark leaves the lane, whatever a destructor
-/// among it does: every kind of target and the declarations on them. What it
-/// registered before, and what another presentation's owner registered
+/// among it does: every kind of target, and what tells a scroll target's axis.
+/// What it registered before, and what another presentation's owner registered
 /// meanwhile, stays.
 #[test]
 fn a_mark_withdraws_what_its_owner_registered_since() {

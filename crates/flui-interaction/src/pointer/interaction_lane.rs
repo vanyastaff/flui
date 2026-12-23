@@ -1706,8 +1706,9 @@ impl InteractionDispatchHandle {
     }
 
     /// Withdraw every target this owner registered since `mark` that is still
-    /// registered, for a creation that failed before a render object held them:
-    /// nobody has their identities to unregister them by.
+    /// registered, for a creation that failed before a render object held them
+    /// and could release them. An identity kept elsewhere answers
+    /// [`InteractionDispatchError::TargetGone`] from then on.
     ///
     /// # Panics
     ///

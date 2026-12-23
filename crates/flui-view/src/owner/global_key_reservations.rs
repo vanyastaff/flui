@@ -187,8 +187,8 @@ impl GlobalKeyReservations {
     /// Drop `parent`'s reservation on `child`.
     ///
     /// Called when a child leaves the tree after its parent claimed its key in
-    /// this frame (its insert or its first build failed), so that the claim
-    /// cannot make the parent look like a duplicate claimant.
+    /// this frame (its insert failed, or a hook of its build), so that the
+    /// claim cannot make the parent look like a duplicate claimant.
     ///
     /// The copy of the key is dropped last, with the ledger settled: it is the
     /// application's, and its destructor may panic.
@@ -274,12 +274,15 @@ impl GlobalKeyReservations {
         self.by_parent.is_empty() && self.displaced.is_empty()
     }
 
-    /// Forget everything recorded without verifying.
+    /// Forget everything recorded.
+    ///
+    /// The copies of the keys are dropped last, as in [`Self::forget`].
     pub(crate) fn clear(&mut self) {
         self.parents.clear();
-        self.by_parent.clear();
         self.displaced_parents.clear();
-        self.displaced.clear();
+        let displaced = std::mem::take(&mut self.displaced);
+        self.by_parent.clear();
+        drop(displaced);
     }
 }
 
@@ -293,19 +296,19 @@ impl GlobalKeyReservations {
     clippy::disallowed_types,
     reason = "indexed by view-key hashes, which an application-defined global key may derive from its own data, so the table keeps SipHash's random seed against chosen collisions"
 )]
-struct SeenKeys {
-    buckets: std::collections::HashMap<u64, Vec<SeenKey>>,
+struct SeenKeys<'a> {
+    buckets: std::collections::HashMap<u64, Vec<SeenKey<'a>>>,
 }
 
 /// One key already claimed during this verification pass, and by whom for
 /// which child.
-struct SeenKey {
-    key: OwnedGlobalKey,
+struct SeenKey<'a> {
+    key: &'a dyn ViewKey,
     parent: ElementId,
     child: ElementId,
 }
 
-impl SeenKeys {
+impl<'a> SeenKeys<'a> {
     /// The `(parent, child)` that already claimed `key`, if any.
     fn claimant(&self, key: &dyn ViewKey) -> Option<(ElementId, ElementId)> {
         self.buckets
@@ -315,24 +318,23 @@ impl SeenKeys {
             .map(|seen| (seen.parent, seen.child))
     }
 
-    fn record(&mut self, key: &dyn ViewKey, parent: ElementId, child: ElementId) {
+    fn record(&mut self, key: &'a dyn ViewKey, parent: ElementId, child: ElementId) {
         self.buckets
             .entry(key.key_hash())
             .or_default()
-            .push(SeenKey {
-                key: OwnedGlobalKey::new(key.clone_key()),
-                parent,
-                child,
-            });
+            .push(SeenKey { key, parent, child });
     }
 }
 
-/// Verify the frame's reservations, repairing and reporting any duplicate,
-/// then clear them.
+/// Verify the frame's reservations, repairing any duplicate and adding its
+/// report to `reports`.
 ///
-/// Returns one [`DuplicateGlobalKey`] per conflicting *declaration* — a key
+/// One [`DuplicateGlobalKey`] per conflicting *declaration* — a key
 /// claimed by three parents yields two reports, each naming the first
 /// claimant and the newcomer, so no conflict is collapsed away.
+///
+/// The ledger is only read. Its copies of the keys are the application's, and
+/// their destructors may panic: the caller clears it once every report is made.
 ///
 /// Two populations are skipped:
 ///
@@ -347,14 +349,14 @@ impl SeenKeys {
 /// this frame and not re-taken is already out of the tree by the time the
 /// walk starts, and one that *was* re-taken is active again.
 pub(crate) fn verify(
-    reservations: &mut GlobalKeyReservations,
+    reservations: &GlobalKeyReservations,
     tree: &mut ElementTree,
-) -> Vec<DuplicateGlobalKey> {
-    let mut reports = Vec::new();
+    reports: &mut Vec<DuplicateGlobalKey>,
+) {
     let mut seen = SeenKeys::default();
 
-    for parent in std::mem::take(&mut reservations.parents) {
-        let Some(entries) = reservations.by_parent.remove(&parent) else {
+    for &parent in &reservations.parents {
+        let Some(entries) = reservations.by_parent.get(&parent) else {
             continue;
         };
         if !tree.contains(parent) {
@@ -395,20 +397,18 @@ pub(crate) fn verify(
         }
     }
 
-    reports.extend(verify_displacements(reservations, tree));
-    reservations.clear();
-    reports
+    verify_displacements(reservations, tree, reports);
 }
 
 /// Report every parent that was robbed of a keyed child and never rebuilt to
 /// consent to it — see [`Displacement`].
 fn verify_displacements(
-    reservations: &mut GlobalKeyReservations,
+    reservations: &GlobalKeyReservations,
     tree: &mut ElementTree,
-) -> Vec<DuplicateGlobalKey> {
-    let mut reports = Vec::new();
-    for losing_parent in std::mem::take(&mut reservations.displaced_parents) {
-        let Some(entries) = reservations.displaced.remove(&losing_parent) else {
+    reports: &mut Vec<DuplicateGlobalKey>,
+) {
+    for &losing_parent in &reservations.displaced_parents {
+        let Some(entries) = reservations.displaced.get(&losing_parent) else {
             continue;
         };
         if !tree.contains(losing_parent) {
@@ -434,7 +434,6 @@ fn verify_displacements(
             ));
         }
     }
-    reports
 }
 
 /// Repair both sides, then build and trace one report.

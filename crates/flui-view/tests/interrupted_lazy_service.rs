@@ -340,40 +340,60 @@ fn a_service_that_stops_leaves_no_other_list_unserved() {
     }
 }
 
-/// The service first unmounts what left the tree under a `GlobalKey` and was not taken back. A
-/// state that panics as it is dropped there takes no request of the layout with it: the list gets
-/// its items in the next frame.
+/// The service first unmounts what left the tree under a `GlobalKey` and was not taken back, then
+/// tells a subscriber of the requests it took from the layout. A state that panics as it is dropped,
+/// a subscriber that panics, or both take no request with them: the list gets its items in the next
+/// frame, and the first panic goes on.
 #[test]
-fn a_destructor_that_panics_before_the_service_leaves_the_lists_asking() {
-    let armed = Rc::new(Cell::new(false));
-    let rows = |count| list_of(count, |_| Row::default().boxed());
-    let leaving = {
-        let (armed, key) = (Rc::clone(&armed), GlobalKey::new());
-        list_of(1, move |_| {
-            Guarded {
-                key: Some(key.clone()),
-                fails: Rc::default(),
-                armed: Rc::clone(&armed),
+fn a_panic_before_the_service_leaves_the_lists_asking() {
+    for (state_panics, subscriber_panics) in [(true, false), (false, true), (true, true)] {
+        let armed = Rc::new(Cell::new(false));
+        let rows = |count| list_of(count, |_| Row::default().boxed());
+        let leaving = {
+            let (armed, key) = (Rc::clone(&armed), GlobalKey::new());
+            list_of(1, move |_| {
+                Guarded {
+                    key: Some(key.clone()),
+                    fails: Rc::default(),
+                    armed: Rc::clone(&armed),
+                }
+                .boxed()
+            })
+        };
+        let mut list = LazyList::over(&LazyViewport {
+            slivers: vec![rows(0), leaving],
+        });
+        assert_eq!(list.residents_of(1).len(), 1);
+
+        armed.set(state_panics);
+        let alone = LazyViewport {
+            slivers: vec![rows(2)],
+        };
+        let told = Arc::new(AtomicBool::new(false));
+        let told_of_requests = {
+            let told = Arc::clone(&told);
+            move |message: &str| {
+                let of_requests = message.contains("draining lazy-sliver pending buffers");
+                told.fetch_or(of_requests, Ordering::Relaxed);
+                subscriber_panics && of_requests
             }
-            .boxed()
-        })
-    };
-    let mut list = LazyList::over(&LazyViewport {
-        slivers: vec![rows(0), leaving],
-    });
-    assert_eq!(list.residents_of(1).len(), 1);
+        };
+        with_a_subscriber_that_fails_at(told_of_requests, || {
+            let first = if state_panics {
+                "the view cannot be dropped"
+            } else {
+                "the subscriber fails"
+            };
+            assert_eq!(failure(|| list.show(&alone)), first);
+        });
+        assert!(told.load(Ordering::Relaxed), "the requests were taken");
+        assert_eq!(list.residents(), [], "the service did not start");
 
-    armed.set(true);
-    let alone = LazyViewport {
-        slivers: vec![rows(2)],
-    };
-    assert_eq!(failure(|| list.show(&alone)), "the view cannot be dropped");
-    assert_eq!(list.residents(), [], "the service did not start");
+        list.run_frame();
 
-    list.run_frame();
-
-    let indices: Vec<_> = list.residents().iter().map(|(index, ..)| *index).collect();
-    assert_eq!(indices, [0, 1]);
+        let indices: Vec<_> = list.residents().iter().map(|(index, ..)| *index).collect();
+        assert_eq!(indices, [0, 1]);
+    }
 }
 
 /// Gives its child the height of an item, which a list inside an item has to be told.
