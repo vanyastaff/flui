@@ -4,22 +4,6 @@ use flui_foundation::geometry::{Point, RRect, RSuperellipse, Radius, Rect};
 use flui_painting::paint::{Path, PathCommand};
 use glam::Vec4Swizzles;
 
-/// Conservative payload bound, not a promise of subpixel accuracy at this limit.
-pub(crate) const GPU_CLIP_LIMIT: f64 = 1_048_576.0;
-
-pub(crate) fn pack_clip_value(value: f64, context: &'static str) -> Result<f32, GeometryError> {
-    let packed = value as f32;
-    if !value.is_finite()
-        || value.abs() > GPU_CLIP_LIMIT
-        || !packed.is_finite()
-        || (value != 0.0 && packed == 0.0)
-    {
-        Err(GeometryError::Unrepresentable { context })
-    } else {
-        Ok(packed)
-    }
-}
-
 /// A finite 2D affine transform, with singular transforms explicitly empty.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ValidatedAffine {
@@ -51,6 +35,10 @@ impl ValidatedAffine {
 
     pub(crate) fn is_empty(self) -> bool {
         self.inverse.is_none()
+    }
+
+    pub(crate) fn affine(self) -> glam::DAffine2 {
+        self.matrix
     }
 
     pub(crate) fn matrix(self) -> glam::DMat4 {
@@ -96,18 +84,6 @@ impl ValidatedAffine {
         );
         validate_rect(bounds)?;
         Ok(Some(bounds))
-    }
-
-    pub(crate) fn inverse_coefficients(self) -> Result<Option<[f32; 6]>, GeometryError> {
-        let Some(inverse) = self.inverse else {
-            return Ok(None);
-        };
-        let coefficients = inverse.to_cols_array();
-        let mut packed = [0.0; 6];
-        for (output, value) in packed.iter_mut().zip(coefficients) {
-            *output = pack_clip_value(value, "clip inverse")?;
-        }
-        Ok(Some(packed))
     }
 }
 
@@ -172,13 +148,20 @@ pub(crate) enum ValidatedClip {
     Rect(Rect<f64>),
     RRect(RRect),
     RSuperellipse(RSuperellipse),
-    Path(Path),
+    Path(PathClip),
+}
+
+/// A path and the box around its curves, which every mask of it asks for.
+#[derive(Clone, Debug)]
+pub(crate) struct PathClip {
+    pub(crate) path: Path,
+    pub(crate) bounds: Rect<f64>,
 }
 
 impl ValidatedClip {
     pub(crate) fn as_path(&self) -> Option<&Path> {
         match self {
-            Self::Path(path) => Some(path),
+            Self::Path(clip) => Some(&clip.path),
             _ => None,
         }
     }
@@ -229,9 +212,11 @@ impl ValidatedClip {
                 PathCommand::Close => {}
             }
         }
-        // COW clone freezes the validated commands; this is not flattening.
-        // Lowering must separately admit generated segments and scratch storage.
-        Ok(Self::Path(path.clone()))
+        // A copy of the path shares its commands and never sees an edit.
+        Ok(Self::Path(PathClip {
+            path: path.clone(),
+            bounds: path.compute_bounds(),
+        }))
     }
 }
 

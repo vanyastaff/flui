@@ -79,7 +79,7 @@ impl Target {
         self.painter
             .submit_encoder(encoder)
             .expect("the frame submits");
-        self.painter.commit_scene_images();
+        self.painter.commit_frame();
         self.painter.finish_frame();
         let bytes = crate::tests::support::readback_texels(
             &self.device,
@@ -816,9 +816,8 @@ fn one_painter_samples_each_frame_for_its_own_headroom() {
 
 /// A device that binds two uniform buffers a shader stage, the floor the
 /// range's texture and the headroom's flat varying are shaped for, draws a
-/// gain-mapped image. Such a device refuses a clip mask and an image shader
-/// for every image (`limited_fragment_uniforms_clip_refusal_recovers`; the
-/// fragment-program pipelines need three, `pipelines/set.rs`).
+/// gain-mapped image. Such a device refuses an image shader for every image
+/// (the fragment-program pipelines need three, `pipelines/set.rs`).
 #[test]
 fn a_ranged_image_draws_on_a_device_with_two_fragment_uniforms() {
     let limits = wgpu::Limits {

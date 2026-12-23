@@ -23,7 +23,7 @@ pub(crate) enum DeferredPipeline {
     /// Every pipeline the programs the context registered ask for
     /// (ADR-0456 §1).
     Programs,
-    /// The three membership pipelines of the clip mask.
+    /// The pipeline of the clip mask.
     ClipMasks,
     /// The filter and advanced blend pipelines (ADR-0456 §3).
     Filters,
@@ -360,9 +360,7 @@ impl PipelineSet {
                 let _ = self.build_programs(device);
             }
             DeferredPipeline::ClipMasks => {
-                if let Some(clip_mask) = &self.clip_mask {
-                    clip_mask.build_all(self.frame_device(device));
-                }
+                self.clip_mask.build(self.frame_device(device));
             }
             DeferredPipeline::Filters => self.ensure_filters(device),
             DeferredPipeline::PathShadow => {
@@ -526,9 +524,7 @@ impl PipelineSet {
             }
             (_, None) => {}
         }
-        if let (Some(mine), Some(theirs)) = (self.clip_mask.as_ref(), clip_mask) {
-            mine.absorb(theirs);
-        }
+        self.clip_mask.absorb(clip_mask);
         if self.scene3d.is_none() {
             self.scene3d = scene3d;
         }
@@ -651,7 +647,7 @@ mod tests {
     /// four-sample `SingleCoverage` shape pipelines are omitted there, while its
     /// folded modes share one pipeline.
     const DEFERRED_ENTRIES: usize = 267;
-    const DEFERRED_PIPELINES: u32 = 391;
+    const DEFERRED_PIPELINES: u32 = 389;
 
     fn build_every_deferred(set: &mut PipelineSet, device: &wgpu::Device) -> u32 {
         set.deferred(device)

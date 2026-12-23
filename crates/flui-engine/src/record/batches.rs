@@ -752,7 +752,6 @@ mod tests {
                 false,
             )
             .expect("a box of ten by ten has a slot")
-            .slot
         };
         let mut segment = Box::new(DrawSegment::new());
         let mut order = Vec::new();

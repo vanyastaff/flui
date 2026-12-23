@@ -35,9 +35,7 @@ mod blur_filter;
 #[cfg(feature = "testing")]
 mod card_scene_readback;
 #[cfg(feature = "testing")]
-mod clip_mask_readback;
-#[cfg(feature = "testing")]
-mod clip_tape;
+mod clip_mask_tiles;
 #[cfg(feature = "testing")]
 mod color_filter_chain_readback;
 #[cfg(feature = "testing")]

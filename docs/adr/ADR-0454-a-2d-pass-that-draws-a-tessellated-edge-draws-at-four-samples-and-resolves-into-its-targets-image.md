@@ -139,7 +139,7 @@ five, and costs nothing where no such edge is drawn?
 
 ## Decision
 
-Chosen option: 9, with ADR-0102's analytic clip mask kept (option 7 rejected). Per-sample
+Chosen option: 9, with ADR-0102's clip mask kept (option 7 rejected). Per-sample
 fixed-function blending gives coverage in all 29 modes through the blend states the engine has,
 with no CPU work and no pass per Porter-Duff path, at the one sample count every wgpu backend
 guarantees ("The lowest supported level in GLE3.0/WebGL2 is 4X",
@@ -183,7 +183,7 @@ The families split into two closed sets:
 - Built at `Four` only, the seeding draw and the empty draw of §3. At `One` only, every other family: the early-Z
   families (early-Z admits no four-sample pass, §3), the composites a pass of their own draws
   (the advanced-blend composite, the portable isolation's composite, the backdrop composite, the
-  path shadow's composite, a `ShaderFill`), the filter passes, clip-mask membership, the mipmap
+  path shadow's composite, a `ShaderFill`), the filter passes, the clip mask, the mipmap
   and blit pipelines, and the path shadow's silhouette and blur.
 
 The first set holds no `Four` pipeline, so the first frame waits for none of them (ADR-0456 §3

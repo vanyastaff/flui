@@ -1106,8 +1106,8 @@ fn an_elliptical_fill_covers_its_box() {
     assert_fills_match_the_contour("fill", ROUND, &SCALED);
 }
 
-/// A rounded clip of elliptical corners cuts at the contour, by its slot
-/// (`include/clip.wgsl`) where it is alone.
+/// A draw under a rounded clip of elliptical corners is cut at the contour, by
+/// its slot (`include/clip.wgsl`) or a mask where the scale squeezes them.
 #[test]
 fn an_elliptical_clip_cuts_at_its_box() {
     assert_fills_match_the_contour("clip", Brush::Clipping, &SCALED);

@@ -176,7 +176,7 @@ The rule is in `Image::decode_at`, which `Image::decode` calls, so every decode 
   shader's texture bind group carries the image's map at binding 3 and its range's parameters at
   binding 4, a 6x1 `Rgba32Float` texture: the 2D fragment stages already bind two uniform buffers,
   and the engine draws on a device that allows two per stage
-  (`limited_fragment_uniforms_clip_refusal_recovers`). A texture that is not an `Image` with a
+  (`a_device_of_two_fragment_uniforms_draws_under_a_clip_mask`). A texture that is not an `Image` with a
   range binds the texture cache's SDR range, whose mode returns the texel. The YUV variant samples
   no `Image`; its own uniform carries the surface's primaries and PQ or HLG transfer function.
 - **`h` is a frame uniform,** carried in the viewport uniform and handed from the vertex stage to

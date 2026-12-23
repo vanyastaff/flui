@@ -85,7 +85,6 @@ impl GpuReplay {
         // among it) as a leaf, so the chain's own bounds crop this mask.
         let binding = self.prepare_clip_binding_with_mapping(
             attachment_to_root,
-            false,
             chain,
             super::clip::MaskFootprint::from_scissor(
                 None,

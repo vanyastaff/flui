@@ -3,10 +3,10 @@
 //! chunk boundary, and the pressure levels mapped onto the ledger's order.
 //!
 //! The holders are the painter's resources ([`GpuResources::memory_holders`])
-//! and its own caches: the glyph atlas, the recording cache, the path cache
-//! and the early-Z attachments. One order evicts across all of them:
-//! transient before cache, the entry the oldest draw used first, never one
-//! the current draw used ([`evict_to`]).
+//! and its own caches: the glyph atlas, the recording cache, the path cache,
+//! the early-Z attachments, the gradient stops and the clip masks. One order
+//! evicts across all of them: transient before cache, the entry the oldest
+//! draw used first, never one the current draw used ([`evict_to`]).
 //!
 //! [`GpuResources::memory_holders`]: crate::resources::GpuResources::memory_holders
 
@@ -36,7 +36,7 @@ impl FramePainter {
             ],
         ) = self.resources.memory_holders();
         let [luts, scenes, scene_images] = self.replay_resources.memory_holders();
-        let mut holders: [&mut dyn MemoryHolder; 14] = [
+        let mut holders: [&mut dyn MemoryHolder; 15] = [
             layers,
             sample_attachments,
             buffers,
@@ -51,6 +51,7 @@ impl FramePainter {
             &mut self.batcher.path_cache,
             &mut self.replay.early_z,
             &mut self.replay.gradient_stops,
+            &mut self.replay.clips.kept,
         ];
         pass(ledger, &mut holders)
     }
@@ -122,6 +123,8 @@ impl FramePainter {
         // A recording that samples a slot the repack freed misses at its next
         // splice, by the generation it holds.
         let _ = self.resources.texture_cache_mut().repack_atlas();
+        let layer_pool = self.resources.layer_texture_pool_mut();
+        self.replay.clips.kept.end_draw(layer_pool);
         self.with_holders(|ledger, holders| {
             let _ = evict_aged(ledger, holders);
             let budget = ledger.budget();
@@ -250,9 +253,9 @@ impl FramePainter {
         std::mem::take(&mut self.resources.memory).survivor()
     }
 
-    /// Returns the filter transients and the clip masks the replay holds to
-    /// the layer pool, so its idle textures can go, and drops the replay's
-    /// bindings and scratch, which the next frame builds again.
+    /// Returns the filter transients and the clip masks of a frame that did
+    /// not end to the layer pool, so its idle textures can go, and drops the
+    /// replay's bindings and scratch, which the next frame builds again.
     fn return_frame_textures(&mut self) {
         self.replay_resources
             .reclaim(self.resources.layer_texture_pool_mut());

@@ -1,37 +1,24 @@
-//! Persistent, admitted clip expressions and bounded mature-curve lowering.
+//! Persistent, admitted clip expressions.
 use std::sync::Arc;
 
+use flui_foundation::geometry::Rect;
+use flui_painting::paint::PathCommand;
+use glam::DAffine2;
+
 use crate::{
-    error::{Error, GeometryError, Result},
-    record::budget::RecordingBudget,
-    record::clip_geometry::{ValidatedAffine, ValidatedClip},
-    record::clip_slot::ClipSlot,
-    record::command_ir::RecordError,
+    error::{GeometryError, Result},
+    record::{
+        budget::RecordingBudget,
+        clip_contour::ClipContours,
+        clip_geometry::{ValidatedAffine, ValidatedClip},
+        clip_slot::ClipSlot,
+        command_ir::RecordError,
+    },
 };
 
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct MaskNode {
-    pub(crate) bounds: [f32; 4],
-    pub(crate) radii_x: [f32; 4],
-    pub(crate) radii_y: [f32; 4],
-    pub(crate) inverse: [f32; 4],
-    pub(crate) translation: [f32; 4],
-    /// Shape, operation, hard flag, fill rule. Corner order TL/TR/BR/BL.
-    pub(crate) meta: [u32; 4],
-    pub(crate) path_range: [u32; 4],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct MaskEdge(pub(crate) [f32; 4]);
-use flui_foundation::geometry::{Point, RRect, Radius, Rect};
-use flui_painting::paint::{PathCommand, PathFillType};
-use lyon::path::{PathEvent, iterator::Flattened};
-
 pub(crate) const MAX_CLIP_DEPTH: usize = 64;
-pub(crate) const MAX_CLIP_EDGES: usize = 512;
-pub(crate) const MAX_PATH_COMMANDS: usize = 512;
+/// The most commands a path clip may hold.
+pub(crate) const MAX_PATH_COMMANDS: usize = 1 << 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ClipOp {
@@ -83,10 +70,12 @@ impl ClipForm {
             ValidatedClip::RSuperellipse(rse) => ClipSlot::rsuperellipse(*rse, &matrix, hard),
             ValidatedClip::Path(_) => None,
         };
-        // `GpuStateStack` installs the slot of the same shape and matrix. A
-        // shape no mask holds is drawn by its slot, near or not.
-        let cut_by_slot = slot.is_some_and(|fitted| fitted.is_near || !mask_holds(shape, affine));
-        if cut_by_slot { Self::Slot } else { Self::Mask }
+        // `GpuStateStack` holds the slot of the same shape and matrix.
+        if slot.is_some() {
+            Self::Slot
+        } else {
+            Self::Mask
+        }
     }
 }
 
@@ -199,13 +188,6 @@ impl std::hash::Hash for ClipChain {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct ClipTape {
-    pub(crate) nodes: Vec<MaskNode>,
-    pub(crate) edges: Vec<MaskEdge>,
-    events: Vec<PathEvent>,
-}
-
 impl ClipChain {
     /// The device rectangle each rectangle link of the chain cuts at, its
     /// rectangle under the transform it was captured with, innermost first.
@@ -253,7 +235,7 @@ impl ClipChain {
                     ValidatedClip::Rect(rect) => *rect,
                     ValidatedClip::RRect(rect) => rect.rect,
                     ValidatedClip::RSuperellipse(rect) => rect.outer_rect(),
-                    ValidatedClip::Path(path) => path.compute_bounds(),
+                    ValidatedClip::Path(clip) => clip.bounds,
                 };
                 let Some(mapped) = link.affine.map_bounds(local)? else {
                     return Ok(Some(Rect::ZERO));
@@ -478,301 +460,29 @@ impl ClipChain {
         Ok(Self(Some(arc)))
     }
 
-    /// Lowers `self` into reusable `tape` buffers without allocating on warm frames.
-    pub(crate) fn lower_into(&self, tape: &mut ClipTape) -> Result<()> {
-        tape.nodes.clear();
-        tape.edges.clear();
-        tape.events.clear();
-        if tape.nodes.capacity() < MAX_CLIP_DEPTH {
-            tape.nodes
-                .try_reserve_exact(MAX_CLIP_DEPTH - tape.nodes.len())
-                .map_err(|source| Error::PreparedResourceAllocation {
-                    resource: "clip nodes",
-                    source,
-                })?;
-        }
-        if tape.edges.capacity() < MAX_CLIP_EDGES {
-            tape.edges
-                .try_reserve_exact(MAX_CLIP_EDGES - tape.edges.len())
-                .map_err(|source| Error::PreparedResourceAllocation {
-                    resource: "clip edges",
-                    source,
-                })?;
-        }
-        let mut ordered = [None; MAX_CLIP_DEPTH];
+    /// Lays the links out on the pixels of a mask of `extent`, which
+    /// `to_pixels` takes a root point to, for no more than `most` work.
+    pub(crate) fn contours_into(
+        &self,
+        to_pixels: DAffine2,
+        extent: (u32, u32),
+        most: usize,
+        contours: &mut ClipContours,
+    ) -> Result<()> {
+        contours.start(extent, most);
+        let mut links = [None; MAX_CLIP_DEPTH];
         let mut cursor = self.0.as_deref();
-        let mut count = 0;
-        while let Some(link) = cursor {
-            ordered[count] = Some(link);
-            count += 1;
+        for place in &mut links {
+            let Some(link) = cursor else { break };
+            *place = Some(link);
             cursor = link.parent.0.as_deref();
         }
-        for link in ordered[..count].iter().rev().flatten() {
-            let mut node = MaskNode {
-                bounds: [0.0; 4],
-                radii_x: [0.0; 4],
-                radii_y: [0.0; 4],
-                inverse: [1.0, 0.0, 0.0, 1.0],
-                translation: [0.0; 4],
-                meta: [
-                    0,
-                    u32::from(matches!(link.op, ClipOp::Difference)),
-                    u32::from(link.hard),
-                    0,
-                ],
-                path_range: [0; 4],
-            };
-            if let Some(inv) = link.affine.inverse_coefficients()? {
-                node.inverse.copy_from_slice(&inv[..4]);
-                node.translation[..2].copy_from_slice(&inv[4..]);
-                pack_shape(&mut node, &link.shape)?;
-                if let ValidatedClip::Path(path) = &link.shape {
-                    node.meta[0] = 3;
-                    node.meta[3] = u32::from(matches!(path.fill_type(), PathFillType::EvenOdd));
-                    node.path_range[0] = tape.edges.len() as u32;
-                    flatten_path(path, link.affine, &mut tape.events, &mut tape.edges)?;
-                    node.path_range[1] = tape.edges.len() as u32 - node.path_range[0];
-                }
-            }
-            tape.nodes.push(node);
+        for link in links.iter().rev().flatten() {
+            let to_pixels = to_pixels * link.affine.affine();
+            contours.push(&link.shape, to_pixels, link.op, link.hard)?;
         }
         Ok(())
     }
-}
-
-/// Writes the kind, bounds and radii of a rectangle, a rounded rectangle or a
-/// rounded superellipse into `node`. A path's node reads its edges from the
-/// tape and takes nothing here.
-fn pack_shape(node: &mut MaskNode, shape: &ValidatedClip) -> Result<(), GeometryError> {
-    match shape {
-        ValidatedClip::Rect(rect) => node.bounds = pack_rect(*rect)?,
-        ValidatedClip::RRect(rect) => {
-            node.meta[0] = 1;
-            node.bounds = pack_rect(rect.rect)?;
-            let radii = normalize_radii(
-                rect.rect,
-                [
-                    rect.top_left,
-                    rect.top_right,
-                    rect.bottom_right,
-                    rect.bottom_left,
-                ],
-            );
-            pack_radii(node, radii)?;
-        }
-        ValidatedClip::RSuperellipse(rect) => {
-            node.meta[0] = 2;
-            node.bounds = pack_rect(rect.outer_rect())?;
-            // Hit testing reads the same normalized shape.
-            let shape = rect.normalized();
-            pack_radii(
-                node,
-                [
-                    shape.tl_radius(),
-                    shape.tr_radius(),
-                    shape.br_radius(),
-                    shape.bl_radius(),
-                ],
-            )?;
-        }
-        ValidatedClip::Path(_) => {}
-    }
-    Ok(())
-}
-
-/// Whether a mask node holds `shape`: its bounds and radii pack at the
-/// node's precision ([`pack_shape`]), so lowering a chain with it will not
-/// refuse the frame for them.
-///
-/// A clip that reads a shape out of a path asks before it gives up the
-/// path's own node, which packs the contour's points and never an extent or
-/// a radius: a box wider than [`GPU_CLIP_LIMIT`] between two points inside
-/// it, an extent too thin for an `f32` at its position and a radius below
-/// the smallest `f32` each pack as a path and not as a shape.
-///
-/// [`GPU_CLIP_LIMIT`]: crate::record::clip_geometry::GPU_CLIP_LIMIT
-pub(crate) fn node_holds(shape: &ValidatedClip) -> bool {
-    pack_shape(&mut bytemuck::Zeroable::zeroed(), shape).is_ok()
-}
-
-/// Whether a mask holds `shape` under `affine`: neither the shape nor the way
-/// into its space refuses the frame when a chain with it is lowered.
-fn mask_holds(shape: &ValidatedClip, affine: ValidatedAffine) -> bool {
-    node_holds(shape) && affine.inverse_coefficients().is_ok()
-}
-
-fn packed(value: f64) -> Result<f32, GeometryError> {
-    crate::record::clip_geometry::pack_clip_value(value, "clip payload")
-}
-
-fn pack_rect(rect: Rect<f64>) -> Result<[f32; 4], GeometryError> {
-    let result = [
-        packed(rect.left())?,
-        packed(rect.top())?,
-        packed(rect.width())?,
-        packed(rect.height())?,
-    ];
-    let right = result[0] + result[2];
-    let bottom = result[1] + result[3];
-    if !right.is_finite()
-        || !bottom.is_finite()
-        || (rect.width() > 0.0 && right == result[0])
-        || (rect.height() > 0.0 && bottom == result[1])
-    {
-        return Err(GeometryError::Unrepresentable {
-            context: "clip bounds extent",
-        });
-    }
-    Ok(result)
-}
-
-/// Radii fitted to `rect` by [`RRect::normalized`], the shape
-/// `RRect::contains` hit-tests.
-fn normalize_radii(rect: Rect<f64>, [tl, tr, br, bl]: [Radius<f64>; 4]) -> [Radius<f64>; 4] {
-    let shape = RRect::new(rect, tl, tr, br, bl).normalized();
-    [
-        shape.top_left,
-        shape.top_right,
-        shape.bottom_right,
-        shape.bottom_left,
-    ]
-}
-
-fn pack_radii(node: &mut MaskNode, radii: [Radius<f64>; 4]) -> Result<(), GeometryError> {
-    for (i, radius) in radii.into_iter().enumerate() {
-        node.radii_x[i] = packed(radius.x)?;
-        node.radii_y[i] = packed(radius.y)?;
-    }
-    Ok(())
-}
-
-fn point(p: Point<f64>) -> Result<lyon::math::Point, GeometryError> {
-    Ok(lyon::math::point(packed(p.x)?, packed(p.y)?))
-}
-
-fn flatten_path(
-    path: &flui_painting::paint::Path,
-    affine: ValidatedAffine,
-    events: &mut Vec<PathEvent>,
-    edges: &mut Vec<MaskEdge>,
-) -> Result<()> {
-    // Conversion emits at most Begin+End per command, then one final End.
-    let capacity = path.commands().len() * 2 + 1;
-    events.clear();
-    if events.capacity() < capacity {
-        events
-            .try_reserve_exact(capacity - events.len())
-            .map_err(|source| Error::PreparedResourceAllocation {
-                resource: "clip path events",
-                source,
-            })?;
-    }
-    let mut contour = None;
-    for command in path.commands() {
-        match command {
-            PathCommand::MoveTo(p) => {
-                if let Some((first, last)) = contour.take() {
-                    events.push(PathEvent::End {
-                        last,
-                        first,
-                        close: true,
-                    });
-                }
-                let at = point(p)?;
-                events.push(PathEvent::Begin { at });
-                contour = Some((at, at));
-            }
-            PathCommand::Close => {
-                if let Some((first, last)) = contour.take() {
-                    events.push(PathEvent::End {
-                        last,
-                        first,
-                        close: true,
-                    });
-                }
-            }
-            other => {
-                let Some((_, ref mut last)) = contour else {
-                    return Err(GeometryError::InvalidExtent.into());
-                };
-                let from = *last;
-                let event = match other {
-                    PathCommand::LineTo(p) => {
-                        let to = point(p)?;
-                        *last = to;
-                        PathEvent::Line { from, to }
-                    }
-                    PathCommand::QuadraticTo(a, b) => {
-                        let to = point(b)?;
-                        *last = to;
-                        PathEvent::Quadratic {
-                            from,
-                            ctrl: point(a)?,
-                            to,
-                        }
-                    }
-                    PathCommand::CubicTo(a, b, c) => {
-                        let to = point(c)?;
-                        *last = to;
-                        PathEvent::Cubic {
-                            from,
-                            ctrl1: point(a)?,
-                            ctrl2: point(b)?,
-                            to,
-                        }
-                    }
-                    PathCommand::MoveTo(_) | PathCommand::Close => {
-                        unreachable!("BUG: contour control commands handled above")
-                    }
-                };
-                events.push(event);
-            }
-        }
-    }
-    if let Some((first, last)) = contour {
-        events.push(PathEvent::End {
-            last,
-            first,
-            close: true,
-        });
-    }
-    let m = affine.matrix().to_cols_array();
-    // Frobenius norm bounds stretch even for shear, unlike largest column.
-    let scale = m[0].hypot(m[1]).hypot(m[4].hypot(m[5]));
-    let tolerance = (0.1 / scale) as f32;
-    // With coordinates bounded by 2^20, Wang's cubic l is below 2^51.
-    // tolerance >= 2^-35 bounds l/(8*tolerance)^2 below 2^115,
-    // avoiding lyon's nonfinite segment-count fallback and u32 overflow.
-    if !tolerance.is_finite() || tolerance < 1.0 / 34_359_738_368.0 {
-        return Err(GeometryError::Unrepresentable {
-            context: "clip flatten tolerance",
-        }
-        .into());
-    }
-    for event in Flattened::new(tolerance, events.iter().copied()) {
-        let edge = match event {
-            PathEvent::Line { from, to } => Some((from, to)),
-            PathEvent::End { last, first, .. } if last != first => Some((last, first)),
-            _ => None,
-        };
-        if let Some((from, to)) = edge {
-            if edges.len() == MAX_CLIP_EDGES {
-                return Err(Error::PreparedResourceLimit {
-                    resource: "clip flattened edges",
-                    requested: MAX_CLIP_EDGES + 1,
-                    limit: MAX_CLIP_EDGES,
-                });
-            }
-            if ![from.x, from.y, to.x, to.y].iter().all(|v| v.is_finite()) {
-                return Err(GeometryError::NonFinite {
-                    context: "flattened clip edge",
-                }
-                .into());
-            }
-            edges.push(MaskEdge([from.x, from.y, to.x, to.y]));
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -144,7 +144,7 @@ Targets, each held by a test:
 Chosen: option 3, with option 1's count (§5), option 7 (§2), the declared form of option 4 for an
 application's programs (§1), a first set cut to what a plain frame draws (§3), and the same lists
 built between frames where no thread exists (§4). Together they meet the first, second and tenth
-drivers: the first frame waits for 23 pipelines, the other 371 (two blend sources) or 391 (one
+drivers: the first frame waits for 23 pipelines, the other 369 (two blend sources) or 389 (one
 blend source) of a format on a device that isolates and filters (including ADR-0466's instanced
 resident-path shape variants and ADR-0481's `StrokeDepth::Present` twins) are built while the
 application builds and shows its first frames, and a draw that outruns the worker is still drawn,
@@ -511,8 +511,8 @@ Failure paths:
 
 - Good, because a window's frames build no pipeline once its format is warmed, for the price of
   one background thread's work at launch.
-- Good, because a first frame waits for 23 pipelines instead of 36, and a format's list holds 371
-  pipelines with two blend sources or 391 with one on a device that isolates and filters (including
+- Good, because a first frame waits for 23 pipelines instead of 36, and a format's list holds 369
+  pipelines with two blend sources or 389 with one on a device that isolates and filters (including
   ADR-0466's instanced resident-path shape variants and ADR-0481's `StrokeDepth::Present` twins, up
   from 174 before those two ADRs, and ADR-0501's second route over an image).
 - Good, because a pipeline built by a frame is counted at the one place it can be created, so

@@ -565,8 +565,9 @@ fn a_clipped_partial_four_sample_frame_compiles_its_clip_mask_once() {
     let rrect_clip = RRect::from_rect_xy(Rect::from_xywh(68.0, 68.0, 40.0, 40.0), 8.0, 8.0);
 
     // Two distinct tessellated path runs separated by a circle run, all under
-    // the same rounded clip (and a nested path clip so it rasterizes a mask).
-    let build_masked = |color: Color| {
+    // the same rounded clip (and a nested path clip so it rasterizes a mask, whose
+    // `corner` keeps the partial frame from reading the one of the full frame).
+    let build_masked = |color: Color, corner: f64| {
         let mut canvas = Canvas::new();
         canvas.draw_rect(
             Rect::from_xywh(0.0, 0.0, f64::from(size.0), f64::from(size.1)),
@@ -576,7 +577,7 @@ fn a_clipped_partial_four_sample_frame_compiles_its_clip_mask_once() {
         canvas.clip_rrect(rrect_clip);
         let mut outer_clip = Path::new();
         outer_clip.move_to(Point::new(70.0, 70.0));
-        outer_clip.line_to(Point::new(106.0, 74.0));
+        outer_clip.line_to(Point::new(corner, 74.0));
         outer_clip.line_to(Point::new(102.0, 106.0));
         outer_clip.line_to(Point::new(72.0, 102.0));
         outer_clip.close();
@@ -607,11 +608,11 @@ fn a_clipped_partial_four_sample_frame_compiles_its_clip_mask_once() {
     let mut capture = renderer.retained_capture(size).expect("capture");
     capture.require_intermediate();
     capture
-        .render_scene(&build_masked(Color::RED))
+        .render_scene(&build_masked(Color::RED, 106.0))
         .expect("warm full");
     capture.mark_dirty(damage);
     capture
-        .render_scene(&build_masked(Color::BLACK))
+        .render_scene(&build_masked(Color::BLACK, 105.0))
         .expect("clipped partial four-sample frame");
     assert!(matches!(
         capture.last_plan(),

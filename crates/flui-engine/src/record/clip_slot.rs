@@ -45,16 +45,6 @@ pub(crate) struct ClipSlot {
 const _: () =
     assert!(size_of::<ClipSlot>() as u64 == crate::resources::uniform_pool::CLIP_UNIFORM_BYTES);
 
-/// A slot, and whether to cut by it where a mask could cut instead.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct FittedSlot {
-    pub(crate) slot: ClipSlot,
-    /// Whether the slot is near its shape: exact on a side, and about an eighth
-    /// of a pixel's area off at worst at a corner that bends within about a
-    /// pixel, where a mask is up to a sixteenth off anywhere on the edge.
-    pub(crate) is_near: bool,
-}
-
 /// The curve a slot's corners follow.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Corners {
@@ -106,11 +96,14 @@ impl ClipSlot {
     const MODE_SHIFT: u32 = 8;
 
     /// The slot of `rrect` under `transform`, fitted as hit testing and the mask
-    /// fit it ([`RRect::normalized`]).
+    /// fit it ([`RRect::normalized`]): exact on a side, and about an eighth of a
+    /// pixel's area off at worst at a corner that bends within about a pixel,
+    /// where a mask is up to a sixteenth off anywhere on the edge.
     ///
-    /// `None` for a box without area, for a transform that keeps none, and for
-    /// a box so large that no `f32` holds its square.
-    pub(crate) fn rrect(rrect: RRect, transform: &DMat4, hard: bool) -> Option<FittedSlot> {
+    /// `None` for a box without area, for a transform that keeps none, for a box
+    /// so large that no `f32` holds its square, and for the shapes a mask is
+    /// nearer to by more ([`Self::placed`]).
+    pub(crate) fn rrect(rrect: RRect, transform: &DMat4, hard: bool) -> Option<Self> {
         let rrect = rrect.normalized();
         Self::placed(
             rrect.rect,
@@ -128,11 +121,7 @@ impl ClipSlot {
 
     /// The slot of `rse` under `transform`, fitted as the mask fits it
     /// ([`RSuperellipse::normalized`]). `None` as in [`Self::rrect`].
-    pub(crate) fn rsuperellipse(
-        rse: RSuperellipse,
-        transform: &DMat4,
-        hard: bool,
-    ) -> Option<FittedSlot> {
+    pub(crate) fn rsuperellipse(rse: RSuperellipse, transform: &DMat4, hard: bool) -> Option<Self> {
         let rse = rse.normalized();
         Self::placed(
             rse.outer_rect(),
@@ -151,8 +140,8 @@ impl ClipSlot {
     /// The shader cuts a pixel by one line (`clipShapeCoverage`), which a
     /// corner that bends to much less than a pixel is not. Such a corner is
     /// drawn square, and the box as much smaller as its corners leave out, so
-    /// a shape within a pixel keeps its area. Three shapes are left to a mask,
-    /// which is nearer:
+    /// a shape within a pixel keeps its area. Three shapes are far from what
+    /// that leaves, and have no slot:
     ///
     /// - A corner far longer than wide, whose ends bend that sharply.
     /// - A square corner whose sides lean to within 78 degrees of each other:
@@ -166,17 +155,11 @@ impl ClipSlot {
         curve: Corners,
         transform: &DMat4,
         hard: bool,
-    ) -> Option<FittedSlot> {
+    ) -> Option<Self> {
         /// The squares of a longer side pass what an `f32` holds.
         const LONGEST: f64 = (1_u64 << 62) as f64;
         /// The product of two sides is within eleven levels of their corner.
         const LEAN: f64 = 0.2;
-        /// The width in pixels under which a corner of any length is drawn
-        /// square; none so narrow is near. The shader takes the distance to a
-        /// corner by its slope, which past the end of a long narrow one stays a
-        /// fraction of a pixel for hundreds of them. A box thinner than a pixel
-        /// has square corners alone, so it leaves nothing past its ends.
-        const NARROWEST: f64 = 0.5;
 
         let (a, b) = (transform.x_axis.x, transform.x_axis.y);
         let (c, d) = (transform.y_axis.x, transform.y_axis.y);
@@ -236,10 +219,9 @@ impl ClipSlot {
         let mut left_out = 0.0;
         let mut is_near = part.any();
         let radii = radii.map(|radii| {
-            let within_a_pixel = radii.max_element() < least_bend;
-            if within_a_pixel || radii.min_element() < NARROWEST {
+            if radii.max_element() < least_bend {
                 left_out += curve.left_out() * radii.element_product();
-                is_near &= within_a_pixel && lean <= LEAN;
+                is_near &= lean <= LEAN;
                 DVec2::ZERO
             } else {
                 let bend = radii.min_element().powi(2) / radii.max_element() * squeeze;
@@ -247,7 +229,9 @@ impl ClipSlot {
                 radii
             }
         });
-
+        if !is_near {
+            return None;
+        }
         let half = 0.5 * size * (1.0 - left_out / size.element_product()).sqrt();
         let (first, last) = (centre - half, centre + half);
         let [top_left, top_right, bottom_right, bottom_left] = radii;
@@ -284,7 +268,7 @@ impl ClipSlot {
             .iter()
             .chain(&slot.last)
             .all(|side| side.is_finite());
-        finite.then_some(FittedSlot { slot, is_near })
+        finite.then_some(slot)
     }
 
     /// Whether this is [`Self::NONE`], whatever blend mode it holds.
@@ -327,8 +311,7 @@ mod tests {
     use super::*;
 
     /// A slot holds a box a shader can measure: one whose sides squared stay
-    /// within an `f32`, and one with an area. A mask answers for the rest, with
-    /// a typed refusal where they pass its limit.
+    /// within an `f32`, and one with an area. A mask answers for the rest.
     ///
     /// Red-check: with the bound left out, the boxes of 10^19 and of 10^39
     /// have a slot, the second of infinite sides.

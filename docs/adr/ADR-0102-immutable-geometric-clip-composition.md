@@ -10,6 +10,8 @@
   ADR-0103's portable path); the other decisions remain in force.
 - **Superseded-by:** [ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)
   for §3's lattice as the coverage of a draw under one rounded leaf only.
+- **Superseded-by:** [ADR-0499](ADR-0499-a-clip-mask-is-tiles-cut-on-the-cpu-along-its-contours.md)
+  for how §3's lattice is evaluated and for the limits that evaluation set only.
 - **Supersedes:** [ADR-0099](ADR-0099-save-layer-region-and-blend.md) §1–§4 (this record's §6
   restates the region, the whole-region blend, the damage and the shader-mask rule);
   [ADR-0057](ADR-0057-coverage-correct-blending-is-capability-gated.md) for its folded fallback
@@ -105,13 +107,8 @@ removes source pixels the effect could have brought into the visible region.
 
 ## Implementation limits and follow-ups
 
-These are current implementation limits, not permanent wire-format promises:
-64 clip leaves, 512 path commands per leaf and 512 flattened edges per mask;
-GPU payload magnitude at most 2^20, attachment dimensions at most 16384, and
-1,000,000,000 sample-membership work units per frame. Bounded Lyon flattening
-uses a transform-aware tolerance. Separate uniform bindings fit the portable
-16 KiB uniform baseline without fragment storage buffers.
-
+An expression holds 64 leaves and a path leaf 65 536 commands, an attachment is at most 16384 a
+side, and the work of a frame's masks is bounded (ADR-0499 §4).
 Mask cropping and per-segment strong-key deduplication bound avoidable work. A
 mask is cropped to the clip's bounds mapped into the attachment and to the
 footprint of its consumers: the bounding box of the hardware scissors of the
@@ -119,10 +116,10 @@ draws that read it, clamped to the attachment. Scissors are conservative culling
 bounds (§3), so no fragment outside the footprint reads the mask, and a partial
 frame pays for its damage, not for the clip. A footprint no draw reaches fails
 closed to the empty mask; a cached mask serves only crops it contains. A clip
-whose uniform interior (below) holds every pixel of a crop that is the whole
-footprint resolves no mask: its draws are drawn unclipped, and the verdict is
-kept under the clip's key, where it serves a later crop inside it only when that
-crop too is its draws' whole footprint.
+that covers every pixel of a crop whole, where the crop is the whole footprint,
+draws no mask: its draws are drawn unclipped, and the verdict is kept under the
+clip's key, where it serves a later crop inside it only when that crop too is its
+draws' whole footprint.
 A frame-wide mask cache, an atlas and further fast paths need measured workload
 and lifetime evidence. DrawItem container metadata is still outside the recording
 arena allowance; this decision does not claim a complete CPU memory quota.
@@ -143,46 +140,6 @@ not sufficient admission evidence: use the requested device feature set. The
 portable direct coverage path of ADR-0103 serves devices without that feature
 (`needs_portable`, `crates/flui-engine/src/replay/flush/coverage.rs`).
 
-An entirely HardEdge expression evaluates its common pixel center once, instead
-of redundantly evaluating the same membership 64 times. Mixed expressions retain
-64 correlated samples. Admission charges the selected mode; a full-HD frame with
-eight hard leaves would otherwise exceed the frame work ceiling despite having
-no fractional coverage. The public `hard_clip_membership_scales_to_a_full_hd_frame`
-row pins that ordinary frame's admission and corner/interior pixels.
-
-Inside an antialiased expression, a mask pixel whose every sample passes every
-leaf resolves to full coverage without the samples. The host derives that
-uniform interior from the lowered tape and mapping in the `f32` values the
-shader reads: two boxes of pixels, each of whose samples lies inside each intersected
-leaf (a rectangle's bounds in both; a rounded rectangle's or
-superellipse's larger arm clear of its corners in the first and its other arm
-in the second, so the cross of the arms is skipped) and outside each subtracted
-leaf's bounds, with a margin for the shader's `f32` rounding. The shader samples a
-pixel at its centre and on an 8 × 8 grid whose outer columns and rows lie 1/16 of
-a pixel inside its square, so an edge within 1/16 of a pixel boundary still admits
-the pixel beside it, and one further in does not
-(`the_uniform_interior_is_where_every_sample_is_inside`). Admission charges one unit for
-an interior pixel and the full samples-times-leaves for every other pixel, so a
-window-sized clip pays for its corners: a 6016×3384 window under one antialiased
-rounded rectangle of radius 12 was 1,302,921,216 units and refused on every
-full frame, and is 20,394,432 (`the_interior_is_charged_once_a_pixel`). Rotated or
-skewed mappings, path leaves and
-non-finite values have no interior, and their cost is unchanged. The interior
-never changes a coverage value: the public
-`an_antialiased_clip_resolves_its_interior_without_sampling` row reads clip
-shapes back byte for byte against the same scene with a path leaf that turns
-the interior off, and admits a 1024² frame and a full-surface group under
-sixteen antialiased leaves.
-
-Outside that interior the shader places the box of a pixel's samples against each
-leaf before it samples: a pixel no edge crosses is full or zero by the leaves it
-passes, and a pixel an edge crosses takes its 64 samples. This changes no coverage
-value either (`a_pixel_of_a_mask_holds_the_share_of_its_samples_that_pass`), and
-admission still charges such a pixel in full.
-
-Requested device limits are checked before creating the lazy clip layout: three
-fragment uniform buffers, an 8192-byte uniform binding and an 8192-byte buffer
-are required. Insufficient capabilities produce `PreparedResourceLimit`.
-The public `limited_fragment_uniforms_clip_refusal_recovers` row requests two
-fragment uniforms, renders normally, verifies a typed clip refusal without
-changing the target, then renders the next ordinary frame on the same painter.
+How the samples of a mask are worked out, and what a frame is charged for them, is
+ADR-0499's. A mask takes no uniform buffer to draw, so a device with two a fragment stage draws
+under one (`a_device_of_two_fragment_uniforms_draws_under_a_clip_mask`).

@@ -31,9 +31,8 @@ impl LayerDispatcher<'_> {
                 }
             }
             Layer::ClipSuperellipse(layer) => {
-                // The superellipse clips by its own operation, whose mask node
-                // evaluates the curve at each sample; a path of it is flattened
-                // only when its corners are not ones the direct fill draws.
+                // The superellipse clips by its own operation: its draws are
+                // cut by the curve itself, where a path of it is a mask.
                 if layer.is_clipping() {
                     self.push_clip_rsuperellipse(layer.clip_superellipse(), layer.clip_behavior());
                 }

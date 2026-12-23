@@ -117,7 +117,7 @@ pub(crate) struct GpuResources {
     /// frame protocol after its content step (ADR-0459 §2).
     content_phases: crate::device::phases::ContentPhases,
 
-    /// Cumulative per-frame clip mask membership work (reset each frame).
+    /// The work the clip masks of the frame took so far.
     frame_clip_work: usize,
     /// Cumulative per-frame offscreen filter sampling work (reset each frame).
     frame_effect_work: usize,
@@ -131,6 +131,11 @@ pub(crate) struct GpuResources {
 }
 
 impl GpuResources {
+    /// The most work the clip masks of a frame may take
+    /// (`replay::clip_mask::tiles`): a quarter of a second of a 2.1 GHz core,
+    /// give or take a half, and 128 MiB of edges laid out.
+    const CLIP_WORK: usize = 1 << 26;
+
     /// The resource managers of a test that builds no pipeline library: the
     /// mipmap downsampler is built here, outside the driver's cache.
     #[cfg(all(test, feature = "testing"))]
@@ -216,23 +221,18 @@ impl GpuResources {
         self.frame_effect_work = 0;
     }
 
-    /// Admit cumulative clip membership work for the active frame.
-    pub(crate) fn admit_clip_work(&mut self, work: usize) -> crate::error::Result<()> {
-        const LIMIT: usize = 1_000_000_000;
-        match self.frame_clip_work.checked_add(work) {
-            Some(next) if next <= LIMIT => {
-                self.frame_clip_work = next;
-                Ok(())
-            }
-            _ => Err(crate::error::Error::PreparedResourceLimit {
-                resource: "cumulative clip membership work",
-                requested: self.frame_clip_work.saturating_add(work),
-                limit: LIMIT,
-            }),
-        }
+    /// The work the clip masks of the active frame may still take.
+    pub(crate) const fn clip_work_left(&self) -> usize {
+        Self::CLIP_WORK.saturating_sub(self.frame_clip_work)
     }
 
-    /// The clip membership work the active frame has admitted so far.
+    /// Charges the active frame with the work a clip mask took, which
+    /// [`Self::clip_work_left`] allowed.
+    pub(crate) const fn charge_clip_work(&mut self, work: usize) {
+        self.frame_clip_work = self.frame_clip_work.saturating_add(work);
+    }
+
+    /// The work the clip masks of the active frame took so far.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) const fn frame_clip_work(&self) -> usize {
         self.frame_clip_work

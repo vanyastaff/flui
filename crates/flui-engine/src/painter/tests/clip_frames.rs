@@ -2,13 +2,14 @@
 //! frame cost, and the contour a clip to a shape is compared with.
 
 use super::*;
+use crate::resources::memory::{DrawTick, MemoryClass, MemoryHolder as _};
 use flui_painting::paint::{Path, PathCommand};
 
 /// What one frame cost and what it left in its target.
 pub(super) struct Rendered {
     pub(super) work: crate::device::encoder::GpuWork,
-    /// The clip membership work the frame admitted
-    /// (`GpuResources::admit_clip_work`).
+    /// The work the frame's clip masks took
+    /// (`GpuResources::charge_clip_work`).
     pub(super) clip_work: usize,
     pub(super) pixels: Vec<u8>,
 }
@@ -48,22 +49,34 @@ impl Stage {
         }
     }
 
-    /// One frame over a black target.
+    /// The elements the scratch of the replay has room for.
+    pub(super) fn replay_scratch(&self) -> usize {
+        self.painter.replay.retained_scratch_capacity()
+    }
+
+    /// One frame over a black target, which cuts the clip masks it reads.
     pub(super) fn frame(
         &mut self,
         draw: impl FnOnce(&mut FramePainter),
     ) -> crate::error::Result<Rendered> {
-        let mut encoder = crate::device::encoder::FrameEncoder::new(&self.device, None);
-        self.painter.begin_frame()?;
-        draw(&mut self.painter);
-        let rendered = self.painter.render_to_texture_with_load(
-            &self.target,
-            wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-            &mut encoder,
-        );
+        let every = DrawTick::from_count(u64::MAX);
+        let kept = &mut self.painter.replay.clips.kept;
+        let _ = kept.evict_oldest(MemoryClass::Cache, every, u64::MAX);
+        self.next_frame(draw)
+    }
+
+    /// One frame over a black target, which may read the clip masks of the
+    /// frames before it.
+    pub(super) fn next_frame(
+        &mut self,
+        draw: impl FnOnce(&mut FramePainter),
+    ) -> crate::error::Result<Rendered> {
+        let (encoder, clip_work) = self.encode(draw)?;
         let work = encoder.work();
-        let clip_work = self.painter.resources.frame_clip_work();
-        let submitted = rendered.and_then(|()| self.painter.submit_encoder(encoder).map(drop));
+        let submitted = self.painter.submit_encoder(encoder).map(drop);
+        if submitted.is_ok() {
+            self.painter.commit_frame();
+        }
         self.painter.finish_frame();
         submitted?;
         Ok(Rendered {
@@ -77,6 +90,49 @@ impl Stage {
                 self.size.1,
             ),
         })
+    }
+
+    /// A frame that is encoded and then lost before its submission, and the
+    /// memory the painter held in between.
+    pub(super) fn lost_frame(
+        &mut self,
+        draw: impl FnOnce(&mut FramePainter),
+    ) -> crate::error::Result<flui_foundation::EngineMemory> {
+        let (encoder, _) = self.encode(draw)?;
+        let open = self.painter.memory_snapshot();
+        drop(encoder);
+        self.painter.finish_frame();
+        Ok(open)
+    }
+
+    /// Records and encodes a frame, and says what its clip masks took. A frame
+    /// that is refused is finished.
+    fn encode(
+        &mut self,
+        draw: impl FnOnce(&mut FramePainter),
+    ) -> crate::error::Result<(crate::device::encoder::FrameEncoder, usize)> {
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&self.device, None);
+        self.painter.begin_frame()?;
+        draw(&mut self.painter);
+        let encoded = self.painter.render_to_texture_with_load(
+            &self.target,
+            wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+            &mut encoder,
+        );
+        let clip_work = self.painter.resources.frame_clip_work();
+        if encoded.is_err() {
+            self.painter.finish_frame();
+        }
+        encoded.map(|()| (encoder, clip_work))
+    }
+
+    /// The clip masks kept for the frames to come.
+    pub(super) fn kept_masks(&self) -> usize {
+        self.painter.replay.clips.kept.len()
+    }
+
+    pub(super) fn painter(&mut self) -> &mut FramePainter {
+        &mut self.painter
     }
 }
 
@@ -101,12 +157,10 @@ pub(super) fn contour_of(path: &Path) -> Path {
     contour
 }
 
-/// How far a pixel's coverage moves between a curve and its contour: a clip
-/// flattens a contour to within 0.1 device pixels of the curve
-/// (`record::clip_chain::flatten_path`), an edge that crosses a pixel along
-/// its diagonal moves the pixel's coverage by that times the square root of
-/// 2, which is 36 of 255, and each mask counts whole samples of its 64.
-pub(super) const FLATTENED: u8 = 40;
+/// How far a pixel's coverage in a mask may stand from what the shape's own
+/// cut leaves of it: a mask counts 64 samples, up to 30 of 255 off the area,
+/// and a slot is the nearer of the two (ADR-0489).
+pub(super) const SAMPLED: u8 = 30;
 
 /// How far the fill of a shape's own draw stands from the area a pixel has
 /// inside it: the fill feathers its edge by a smoothstep across one pixel

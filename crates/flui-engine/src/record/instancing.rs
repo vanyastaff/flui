@@ -441,7 +441,7 @@ impl EllipticalRectInstance {
             // `clip_id` and `shape_flags` in one location, so that every
             // location stays under 13: the pipeline builds on a device whose
             // `max_vertex_attributes` is 13, which the painter's test
-            // `limited_fragment_uniforms_clip_refusal_recovers` requests.
+            // `a_device_of_two_fragment_uniforms_draws_under_a_clip_mask` requests.
             8 => Uint32x2,
             9 => Float32x4,
             10 => Float32x4,

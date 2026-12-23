@@ -11,9 +11,12 @@ use crate::{
     device::domain::PreparedCost,
     error::{GeometryError, Result},
     pixel_space::AttachmentOrigin,
-    record::clip_chain::{ClipChain, ClipTape},
     record::command_ir::{DrawRun, DrawSegment, ScissorRect},
-    replay::clip_mask::{ClipMaskPipeline, MaskInterior, MaskMapping, MaskNode},
+    record::{clip_chain::ClipChain, clip_contour::ClipContours},
+    replay::clip_mask::{
+        kept::{FoundMask, KeptMasks, MaskKey},
+        tiles::MaskTiles,
+    },
     replay::pipeline_set::PipelineSet,
     resources::{
         GpuResources,
@@ -56,7 +59,7 @@ struct ClipBindingKey {
     origin: AttachmentOrigin,
 }
 
-/// Target clip-binding caches, coverage-mask lowering scratch, and pooled
+/// Target clip-binding caches, the scratch masks are worked out with, and pooled
 /// per-frame mask textures owned by [`super::GpuReplay`].
 pub(crate) struct ClipReplayState {
     dummy_mask_view: wgpu::TextureView,
@@ -70,13 +73,24 @@ pub(crate) struct ClipReplayState {
     // whole; a request reuses any whose crop contains its own and answers it
     // (`CropBinding::answers`).
     bindings: rustc_hash::FxHashMap<ClipBindingKey, Vec<(MaskCrop, CropBinding)>>,
-    tape: ClipTape,
+    contours: ClipContours,
+    tiles: MaskTiles,
+    /// The masks a later draw may find again.
+    pub(crate) kept: KeptMasks,
     pub(super) segment_bindings: Vec<wgpu::BindGroup>,
     /// The per-run bindings of the rect-sized pass being replayed.
     pub(super) rect_bindings: Vec<wgpu::BindGroup>,
     pub(super) segment_uses: rustc_hash::FxHashMap<ClipChain, super::flush::ordered::ClipUse>,
+    /// The masks that go back to the pool with the frame.
     frame_masks: Vec<PooledTexture>,
-    mask_pipeline: Option<ClipMaskPipeline>,
+}
+
+/// Where the coverage of a mask is.
+enum MaskWork {
+    /// In the texture of an earlier draw.
+    Kept(FoundMask),
+    /// In the tiles just cut, to be drawn and kept under this key.
+    Cut(MaskKey),
 }
 
 impl ClipReplayState {
@@ -142,12 +156,13 @@ impl ClipReplayState {
                 disabled_clip_buffer,
                 unclipped_bindings: SmallLru::new(),
                 bindings: rustc_hash::FxHashMap::default(),
-                tape: ClipTape::default(),
+                contours: ClipContours::default(),
+                tiles: MaskTiles::default(),
+                kept: KeptMasks::default(),
                 segment_bindings: Vec::new(),
                 rect_bindings: Vec::new(),
                 segment_uses: rustc_hash::FxHashMap::default(),
                 frame_masks: Vec::new(),
-                mask_pipeline: None,
             },
             viewport_bind_group,
         )
@@ -155,6 +170,7 @@ impl ClipReplayState {
 
     pub(super) fn begin_submit(&mut self) {
         self.bindings.clear();
+        self.kept.begin_replay();
     }
 
     pub(super) fn finish_frame(&mut self, pool: &mut TexturePool) {
@@ -162,12 +178,14 @@ impl ClipReplayState {
         for mask in self.frame_masks.drain(..) {
             pool.release(mask);
         }
+        self.kept.end_frame(pool);
     }
 
     pub(super) fn reclaim(&mut self, pool: &mut TexturePool) {
         for mask in self.frame_masks.drain(..) {
             pool.release(mask);
         }
+        self.kept.end_frame(pool);
         self.bindings.clear();
         self.bindings.shrink_to_fit();
         self.segment_bindings.clear();
@@ -178,7 +196,43 @@ impl ClipReplayState {
         self.segment_uses.shrink_to_fit();
         self.frame_masks.shrink_to_fit();
         self.unclipped_bindings.clear();
-        self.tape = ClipTape::default();
+        self.contours = ClipContours::default();
+        self.tiles = MaskTiles::default();
+    }
+
+    /// The mask of `extent` pixels that `clip` leaves, where `to_mask` takes a
+    /// root point to its pixels: one kept from an earlier draw, or else the
+    /// tiles to draw it with, in [`Self::tiles`].
+    fn work_out(
+        &mut self,
+        clip: &ClipChain,
+        to_mask: glam::DAffine2,
+        extent: (u32, u32),
+        resources: &mut GpuResources,
+    ) -> Result<MaskWork> {
+        let most = resources.clip_work_left();
+        let mask = clip
+            .contours_into(to_mask, extent, most, &mut self.contours)
+            .and_then(|()| {
+                let key = MaskKey::of(&self.contours);
+                if let Some(mask) = self.kept.find(key, &self.contours) {
+                    return Ok((MaskWork::Kept(mask), self.contours.work()));
+                }
+                self.tiles.resolve(&self.contours, extent, most)?;
+                Ok((MaskWork::Cut(key), self.tiles.work()))
+            });
+        match mask {
+            Ok((mask, work)) => {
+                resources.charge_clip_work(work);
+                Ok(mask)
+            }
+            Err(refused) => {
+                // What was asked for on the way to the limit is no measure of a frame.
+                self.contours = ClipContours::default();
+                self.tiles = MaskTiles::default();
+                Err(refused)
+            }
+        }
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -192,8 +246,8 @@ impl ClipReplayState {
             + self.segment_bindings.capacity()
             + self.rect_bindings.capacity()
             + self.segment_uses.capacity()
-            + self.tape.nodes.capacity()
-            + self.tape.edges.capacity()
+            + self.contours.capacity()
+            + self.tiles.capacity()
     }
 }
 
@@ -485,22 +539,14 @@ impl GpuReplay {
         footprint: Option<MaskFootprint>,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<wgpu::BindGroup> {
-        self.prepare_clip_binding_with_mapping(
-            segment.attachment_to_root,
-            true,
-            clip,
-            footprint,
-            ctx,
-        )
+        self.prepare_clip_binding_with_mapping(segment.attachment_to_root, clip, footprint, ctx)
     }
 
     /// [`Self::prepare_clip_binding`] for a draw outside any segment, mapped
-    /// to the root by `attachment_to_root`. `admit_work` charges the mask's
-    /// work to the frame.
+    /// to the root by `attachment_to_root`.
     pub(crate) fn prepare_clip_binding_with_mapping(
         &mut self,
         attachment_to_root: [f64; 6],
-        admit_work: bool,
         clip: &ClipChain,
         footprint: Option<MaskFootprint>,
         ctx: &mut ReplayContext<'_>,
@@ -536,7 +582,7 @@ impl GpuReplay {
         // The crop is part of the request: it is known before the cache is
         // consulted, and a cached mask answers only a crop it contains.
         let crop = mask_crop(clip.root_bounds()?, m, determinant, footprint);
-        let key = ClipBindingKey {
+        let binding_key = ClipBindingKey {
             clip: clip.clone(),
             mapping: m.map(f64::to_bits),
             attachment_size,
@@ -546,7 +592,7 @@ impl GpuReplay {
         let held = self
             .clips
             .bindings
-            .get(&key)
+            .get(&binding_key)
             .and_then(|crops| held_binding(crops, crop, footprint))
             .cloned();
         match held {
@@ -564,83 +610,64 @@ impl GpuReplay {
             }
         };
         resources.reserve_prepared(PreparedCost::objects(3))?;
-        clip.lower_into(&mut self.clips.tape)?;
-        if empty {
-            self.clips.tape.nodes.clear();
-            self.clips.tape.edges.clear();
-            self.clips.tape.nodes.push(MaskNode {
-                bounds: [0.0; 4],
-                radii_x: [0.0; 4],
-                radii_y: [0.0; 4],
-                inverse: [1.0, 0.0, 0.0, 1.0],
-                translation: [0.0; 4],
-                meta: [0, 0, 1, 0],
-                path_range: [0; 4],
-            });
-        }
-        let mapping = MaskMapping {
-            attachment_to_root: [m[0] as f32, m[1] as f32, m[2] as f32, m[3] as f32],
-            translation: [m[4] as f32, m[5] as f32, origin.0 as f32, origin.1 as f32],
-            extent_counts: [extent.0, extent.1, 0, 0],
-            interior: [[0; 4]; 2],
+        let mask = if empty {
+            self.clips.tiles.clear();
+            None
+        } else {
+            let to_mask = glam::DAffine2::from_translation(-glam::dvec2(
+                f64::from(origin.0),
+                f64::from(origin.1),
+            )) * glam::DAffine2::from_cols_array(&m).inverse();
+            Some(self.clips.work_out(clip, to_mask, extent, resources)?)
         };
-        let (work, interior) =
-            crate::replay::clip_mask::membership_work(&self.clips.tape.nodes, &mapping)?;
+        let whole = match &mask {
+            None => false,
+            Some(MaskWork::Kept(mask)) => mask.whole,
+            Some(MaskWork::Cut(_)) => {
+                let pixels = extent.0 as usize * extent.1 as usize;
+                self.clips.tiles.cover(pixels)
+            }
+        };
         let reserve_failed = |source| crate::error::Error::PreparedResourceAllocation {
             resource: "attachment clip bindings",
             source,
         };
         self.clips.bindings.try_reserve(1).map_err(reserve_failed)?;
-        let crops = self.clips.bindings.entry(key.clone()).or_default();
+        let crops = self.clips.bindings.entry(binding_key.clone()).or_default();
         crops.try_reserve(1).map_err(reserve_failed)?;
         // The clip already contains every pixel the draws can write: they draw
-        // unclipped and no mask is resolved. The verdict is kept under the key,
-        // so a later segment under the same clip skips the lowering above.
-        if contains_its_draws(crop, footprint, interior) {
+        // unclipped and no mask is drawn. The verdict is kept under the key,
+        // so a later segment under the same clip works out no mask.
+        if contains_its_draws(crop, footprint, whole) {
             crops.push((crop, CropBinding::Contained));
             return self.prepare_unclipped_binding(device, pipelines, resources);
         }
-        if admit_work {
-            resources.admit_clip_work(work)?;
-        }
-        crate::replay::clip_mask::validate_device_limits(device)?;
-        let mask = if let Some(pipeline) = pipelines.clip_mask() {
-            pipeline.prepare(
-                pipelines.frame_device(device),
-                resources,
-                encoder,
-                &self.clips.tape.nodes,
-                &self.clips.tape.edges,
-                mapping,
-                work,
-            )?
-        } else {
-            let fallback = self
-                .clips
-                .mask_pipeline
-                .get_or_insert_with(|| ClipMaskPipeline::new(device));
-            fallback.prepare(
-                pipelines.frame_device(device),
-                resources,
-                encoder,
-                &self.clips.tape.nodes,
-                &self.clips.tape.edges,
-                mapping,
-                work,
-            )?
+        let view = match mask {
+            Some(MaskWork::Kept(mask)) => mask.view,
+            drawn => {
+                let texture = pipelines.clip_mask().draw(
+                    pipelines.frame_device(device),
+                    resources,
+                    encoder,
+                    &self.clips.tiles,
+                    extent,
+                )?;
+                let view = texture.view().clone();
+                let clips = &mut self.clips;
+                clips.frame_masks.extend(match drawn {
+                    Some(MaskWork::Cut(key)) => {
+                        clips.kept.keep(key, &clips.contours, texture, whole)
+                    }
+                    _ => Some(texture),
+                });
+                view
+            }
         };
-        let binding = self.create_target_binding(
-            device,
-            pipelines,
-            resources,
-            mask.texture.view(),
-            mask.origin,
-            true,
-        )?;
-        self.clips.frame_masks.push(mask.texture);
+        let binding =
+            self.create_target_binding(device, pipelines, resources, &view, origin, true)?;
         self.clips
             .bindings
-            .get_mut(&key)
+            .get_mut(&binding_key)
             .expect("BUG: the crop list was reserved before the mask was prepared")
             .push((crop, CropBinding::Mask(binding.clone())));
         Ok(binding)
@@ -687,22 +714,17 @@ pub(crate) fn held_binding(
 }
 
 /// Whether the clip contains every pixel its draws can write, so they draw
-/// unclipped: `crop` is every pixel of `footprint`, and every pixel of `crop`
-/// lies in the clip's `interior`, where a mask would read full coverage.
+/// unclipped: `crop` is every pixel of `footprint`, and its mask covers the
+/// `whole` of it.
 ///
 /// Both halves are needed. Outside its crop a mask reads zero, so draws that
-/// write past the crop are clipped there even where the interior covers the
-/// crop whole.
+/// write past the crop are clipped there even where the crop is covered whole.
 pub(crate) fn contains_its_draws(
     crop: MaskCrop,
     footprint: Option<MaskFootprint>,
-    interior: Option<MaskInterior>,
+    whole: bool,
 ) -> bool {
-    let MaskCrop::Region { extent, .. } = crop else {
-        return false;
-    };
-    let crop_pixels = extent.0 as usize * extent.1 as usize;
-    crop.is_footprint(footprint) && interior.is_some_and(|interior| interior.area() == crop_pixels)
+    whole && crop.is_footprint(footprint)
 }
 
 #[cfg(test)]
@@ -711,8 +733,14 @@ mod tests {
         CropBinding, MaskCrop, MaskFootprint, contains_its_draws, held_binding, mask_crop,
     };
     use crate::pixel_space::{AttachmentOrigin, RootRect};
-    use crate::replay::clip_mask::MaskInterior;
-    use flui_foundation::geometry::Rect;
+    use crate::record::{
+        budget::RecordingBudget,
+        clip_chain::{ClipChain, ClipOp},
+        clip_contour::ClipContours,
+        clip_geometry::{ValidatedAffine, ValidatedClip},
+    };
+    use crate::replay::clip_mask::tiles::MaskTiles;
+    use flui_foundation::geometry::{RRect, Rect};
 
     const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
@@ -824,22 +852,6 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
-
-        // The 6K row is admitted at 64 membership tests where the whole
-        // window, at one antialiased leaf, is over the frame's limit.
-        let work = |footprint| match mask_crop(
-            Some(Rect::from_ltrb(0.0, 0.0, 6016.0, 3384.0)),
-            IDENTITY,
-            1.0,
-            footprint,
-        ) {
-            MaskCrop::Region { extent, .. } => {
-                crate::replay::clip_mask::work_units(extent, 0, 1, 0, false).expect("in range")
-            }
-            MaskCrop::Empty => 0,
-        };
-        assert_eq!(work(damage(3000, 1500, 1, 1, window, (0, 0))), 64);
-        assert_eq!(work(full(window)), 6016 * 3384 * 64);
     }
 
     /// A footprint is the attachment pixels replay's scissor clamp leaves,
@@ -926,66 +938,69 @@ mod tests {
         assert!(!MaskCrop::Empty.is_footprint(None));
     }
 
-    /// A clip contains its draws when the interior covers the crop and the crop
-    /// is every pixel the draws write. An interior that covers the crop whole
-    /// still clips draws that write past it: a bounded layer composites through
-    /// its bounds' clip with no scissor, so its footprint is the whole
-    /// attachment while the crop is the bounds.
+    /// A clip contains its draws when its mask covers the crop whole and the
+    /// crop is every pixel the draws write. A crop covered whole still clips
+    /// draws that write past it: a bounded layer composites through its
+    /// bounds' clip with no scissor, so its footprint is the whole attachment
+    /// while the crop is the bounds.
     #[test]
-    fn a_clip_contains_its_draws_only_when_its_interior_covers_their_footprint() {
+    fn a_clip_contains_its_draws_only_when_its_mask_covers_their_footprint() {
         let layer = region((30, 30), (70, 70));
-        let bounds = Some(MaskFootprint {
-            left: 30,
-            top: 30,
-            right: 100,
-            bottom: 100,
-        });
-        let attachment = Some(MaskFootprint {
-            left: 0,
-            top: 0,
-            right: 128,
-            bottom: 128,
-        });
-        let whole = Some(MaskInterior::from_boxes([[0, 0, 70, 70], [0; 4]]));
-        let crossed = Some(MaskInterior::from_boxes([[0, 8, 70, 62], [8, 0, 62, 70]]));
-        /// The row, the crop, the footprint, the interior, the verdict.
-        type Row = (
-            &'static str,
-            MaskCrop,
-            Option<MaskFootprint>,
-            Option<MaskInterior>,
-            bool,
-        );
-        let rows: [Row; 6] = [
+        let footprint = |left, top, right, bottom| {
+            Some(MaskFootprint {
+                left,
+                top,
+                right,
+                bottom,
+            })
+        };
+        let bounds = footprint(30, 30, 100, 100);
+        let covers = |radius| {
+            let clip = RRect::from_rect_circular(Rect::from_ltrb(0.0, 0.0, 70.0, 70.0), radius);
+            let clip = ClipChain::default()
+                .append(
+                    ValidatedClip::rrect(clip).expect("finite"),
+                    ValidatedAffine::try_new(glam::DMat4::IDENTITY).expect("finite"),
+                    ClipOp::Intersect,
+                    false,
+                    &mut RecordingBudget::default_frame(),
+                )
+                .expect("within budget");
+            let mut contours = ClipContours::default();
+            clip.contours_into(
+                glam::DAffine2::IDENTITY,
+                (70, 70),
+                usize::MAX,
+                &mut contours,
+            )
+            .expect("finite");
+            let mut tiles = MaskTiles::default();
+            tiles
+                .resolve(&contours, (70, 70), usize::MAX)
+                .expect("no work is too much");
+            tiles.cover(70 * 70)
+        };
+        let (whole, rounded) = (covers(0.0), covers(8.0));
+        /// The row, the crop, the footprint, whether the mask covers the crop
+        /// whole, the verdict.
+        type Row = (&'static str, MaskCrop, Option<MaskFootprint>, bool, bool);
+        let rows: [Row; 5] = [
+            ("covered whole", layer, bounds, whole, true),
             (
-                "the interior covers the footprint",
+                "the draws write past the crop",
                 layer,
-                bounds,
-                whole,
-                true,
-            ),
-            (
-                "the draws write past the crop the interior covers",
-                layer,
-                attachment,
+                footprint(0, 0, 128, 128),
                 whole,
                 false,
             ),
-            (
-                "rounded corners leave crop pixels out of the interior",
-                layer,
-                bounds,
-                crossed,
-                false,
-            ),
-            ("no interior", layer, bounds, None, false),
+            ("rounded corners", layer, bounds, rounded, false),
             ("no draw writes a pixel", layer, None, whole, false),
             ("an empty crop", MaskCrop::Empty, bounds, whole, false),
         ];
         let failures: Vec<_> = rows
             .into_iter()
-            .filter(|&(_, crop, footprint, interior, expected)| {
-                contains_its_draws(crop, footprint, interior) != expected
+            .filter(|&(_, crop, footprint, mask, expected)| {
+                contains_its_draws(crop, footprint, mask) != expected
             })
             .map(|(row, ..)| row)
             .collect();
@@ -1065,7 +1080,7 @@ mod clip_state_tests {
     };
 
     #[test]
-    fn clip_replay_state_caches_32_unclipped_bindings_and_reclaims_tape() {
+    fn clip_replay_state_caches_32_unclipped_bindings_and_reclaims_its_scratch() {
         let (device, queue) = crate::tests::support::noop_device_and_queue();
         let pipelines = PipelineSet::new(
             PipelineSource::default().ahead(&device),
@@ -1127,8 +1142,7 @@ mod clip_state_tests {
         replay.hold_clip_mask(reclaim_mask);
         assert_eq!(pool.idle_bytes(), mask_bytes);
 
-        replay.clips.tape.nodes.reserve(32);
-        replay.clips.tape.edges.reserve(128);
+        replay.clips.tiles.reserve(160);
         replay.clips.segment_bindings.reserve(16);
         assert!(replay.retained_scratch_capacity() >= 176);
 

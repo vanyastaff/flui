@@ -1242,7 +1242,7 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
     }
 
     fn committed(&mut self) {
-        self.painter.commit_scene_images();
+        self.painter.commit_frame();
     }
 
     fn unwound(&mut self) {

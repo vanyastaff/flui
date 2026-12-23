@@ -364,13 +364,15 @@ impl FramePainter {
         self.replay_resources.scene_images_mut()
     }
 
-    /// The frame's last submission succeeded and no fault was captured: the
-    /// scene images it admitted are kept.
-    pub(crate) fn commit_scene_images(&mut self) {
+    /// The frame was submitted, every encoder it was replayed into, and no
+    /// fault was captured: the scene images it admitted and the clip masks it
+    /// drew are kept.
+    pub(crate) fn commit_frame(&mut self) {
         self.replay_resources
             .scene_images_mut()
             .drawing_mut()
             .commit();
+        self.replay.clips.kept.commit();
     }
 
     /// Finish a caller-owned frame after submitting its final encoder.

@@ -6,6 +6,9 @@
   as the coverage of a draw under one rounded leaf only
 - **Supersedes:** [ADR-0427](ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)
   §3 for which clipped runs the early-Z pass admits only
+- **Superseded-by:** [ADR-0499](ADR-0499-a-clip-mask-is-tiles-cut-on-the-cpu-along-its-contours.md)
+  §5 for a shape a mask once could not hold, which took its slot near or not, and for the slot of a
+  draw under a mask, only
 - **Related:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md) (the draws that
   isolate their coverage)
 - **Revised:** 2026-12-23: the coverage a slot gives, the coordinates it holds and which chains take a
@@ -60,11 +63,12 @@ extends, so a chain answers from its last link:
 |---|---|
 | `Unclipped` | no link |
 | `Scissor` | hard upright rectangles on whole root pixels, which the draw's scissor is |
-| `Slot` | the same, and one intersecting rounded rectangle or superellipse that has a slot (`ClipSlot::rrect`, `ClipSlot::rsuperellipse`), which is near the shape or which no mask holds |
+| `Slot` | the same, and one intersecting rounded rectangle or superellipse that has a slot (`ClipSlot::rrect`, `ClipSlot::rsuperellipse`) |
 | `Mask` | every other |
 
-The state stack installs the slot of every rounded shape that has one and a mapping, so a draw
-recorded under a chain of the form `Slot` carries one.
+The state stack holds the slot of the innermost rounded shape, so a draw recorded under a chain of
+the form `Slot` carries one, and one under a chain of the form `Mask` carries none
+(`GpuStateStack::active_clip`).
 
 A clip repeated over itself, a rounded card inside a `Material` of its shape, adds no link: being
 inside a shape twice is being inside it once, so the chain keeps its form (`ClipLink::is_repeated_by`).
@@ -95,8 +99,6 @@ draw, most of them inside the shape, so its cost is fill rate and it takes the s
   a circular corner keeps its slot at any uniform scale, and a card of them that shrinks to nothing
   never changes what cuts it. An elliptical corner does, and one in a skew: their ends bend to less
   than that while the corner is still longer than a pixel.
-- A corner under half a pixel across is held square whatever its length. A clip squeezed under a
-  pixel, a card turned to its edge, then leaves nothing beside its box.
 - The corners are parted along one axis, and the two of each side along the other, where the radii of
   a side always fit. The first axis is the one along which the corners do not reach past each other.
 
@@ -119,8 +121,8 @@ The slot is the farther at corners of a pixel or less, where a card is a few pix
 its way to nothing. There the difference is one pixel's shade, and a mask costs a pass a clip: a
 list zoomed out would pay it for every card at once. So a round corner of any size keeps its slot.
 
-Three shapes take a mask, since there the slot is far from the area and not only from the samples
-(`FittedSlot::is_near`):
+Three shapes have no slot and take a mask, since there a slot is far from the area and not only from
+the samples (`ClipSlot::placed`):
 
 - **A corner far longer than wide**, whose end bends to under that least bend: a radius of 8 by 2,
   or a card turned nearly edge on.
@@ -129,20 +131,12 @@ Three shapes take a mask, since there the slot is far from the area and not only
 - **Opposite corners that reach past each other** on both axes, so that no line parts the four
   corners.
 
-A mask holds no coordinate past `GPU_CLIP_LIMIT` (2^20) and refuses the frame, which a card that
-grows from nothing far from its origin reaches in its first frames, so a shape no mask holds is
-left to its slot, near or not, up to 2^62 across, whose squares an `f32` holds
-(`ClipSlot::placed`). A shape hundreds of pixels across squeezed to a few is the one that is then cut
-by a slot far from it: a circle of radius 1500 squeezed to 2 pixels is up to 100 levels off at its
-ends and covers 4% more than its area.
+Nor has a shape without area, or one over 2^62 across, whose squares no `f32` holds.
 
 Taking the area of a pixel in four quarters, each by its nearest side, is within 12 levels at every
 corner. It takes a full-screen gradient 1.5 times as long on an integrated GPU (Intel UHD 770), under
 a clip or under none, since the shader holds the code. One tangent without the sliver is 20 levels
 off at a radius of 1, and a linear ramp one pixel wide up to 11 off a side at 45 degrees.
-
-A path made as a rounded shape is read as one only where a mask could hold it too
-(`clip_chain::node_holds`), since past that its contour is what a mask refuses.
 
 ### Consequences
 
@@ -155,9 +149,6 @@ A path made as a rounded shape is read as one only where a mask could hold it to
   pixel's coverage from a clip to its own shape, as it stood from the mask.
 - Bad, because a fragment program and an image shader draw outside segments and still read a mask
   ([gaps](../gaps.md)).
-- Bad, because a draw that reads a mask still refuses the frame where the mask does not hold its
-  clip: a shadow, or one of two nested rounded clips, in a card that grows from under a thousandth
-  of its size ([gaps](../gaps.md)).
 - Neutral, because composites of a group (ADR-0102 §4) read the mask: a group's clip is its
   composite's, and there is one a group.
 

@@ -30,6 +30,8 @@
   (a slot's one retained image, replacing the candidate and spare in §1 and §4),
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
   §2 (the crossings a shared value may make)
+- **Revised:** 2026-12-23: the clip masks of the last draws are a cache too, of eight draws (§1, §2,
+  [ADR-0499](ADR-0499-a-clip-mask-is-tiles-cut-on-the-cpu-along-its-contours.md) §6)
 - **Sources:** `gfx-rs/wgpu@v31.0.1`; Skia `chrome/m161`; `flutter/flutter@3.50.1`;
   `zed-industries/gpui@72729192`; `linebender/vello@v0.12.1`; Android `ComponentCallbacks2`
   (<https://developer.android.com/reference/android/content/ComponentCallbacks2>) and AOSP HWUI
@@ -122,7 +124,7 @@ Each charge has one class:
   frame binds, the glyph atlas's pages at their first size.
 - **Cache:** what a later frame reuses and could rebuild: recordings, paths, images, the glyph
   pages' growth past their first size, colour LUTs, 3D meshes, the still 3D scenes' images each
-  window keeps (ADR-0473).
+  window keeps (ADR-0473), the clip masks of the last draws (ADR-0499 §6).
 - **Transient:** what only saves an allocation: the buffer and uniform pools, the gradient-stop
   ramp texture, the layer texture pool's idle textures, the early-Z depth attachments, the 3D
   scenes' attachments.
@@ -155,8 +157,9 @@ built in the middle of a turn, after a panicked one, stamps its entries with the
 (`FramePainter::begin_draw_at`), not with a tick of its own.
 
 Ages are counted in ticks: 120 for the layer texture pool's idle textures, the idle multisample
-attachments, the uniform ring and the path cache, 60 for the 3D scenes' attachments; the other holders keep their entries until the
-budget or pressure needs them. An age bounds how long an entry no frame uses outlives its last
+attachments, the uniform ring and the path cache, 60 for the 3D scenes' attachments, 8 for the clip
+masks, which a clip that moves makes anew in every draw; the other holders keep their entries until
+the budget or pressure needs them. An age bounds how long an entry no frame uses outlives its last
 use while the screen keeps drawing: 120 turns is two seconds at 60 Hz, long enough for a scroll
 or a transition to come back to what it left. It is the figure the holders used before; no
 measurement has set it. The 3D attachments age at half that because each is the size of a
