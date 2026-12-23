@@ -77,13 +77,13 @@ impl Image {
         })
     }
 
-    /// The image of a screenshot `shot` says the size of, whose rows are the `payload` behind it.
+    /// The image `shot` is: its size, and its pixels.
     ///
     /// # Errors
     ///
-    /// [`Error::Protocol`] when the payload is another kind than [`Screenshot::MEDIA`], or not as
-    /// long as that size takes.
-    pub fn of_screenshot(shot: &Screenshot, payload: Vec<u8>) -> Result<Self> {
+    /// [`Error::Protocol`] when the app announced another kind of payload than
+    /// [`Screenshot::MEDIA`], or the pixels are not as long as that size takes.
+    pub fn of_screenshot(shot: Screenshot) -> Result<Self> {
         let unreadable = |why: String| Error::Protocol {
             message: format!("the app's capture does not read: {why}"),
         };
@@ -94,7 +94,7 @@ impl Image {
                 Screenshot::MEDIA
             )));
         }
-        Self::try_new(shot.width, shot.height, payload)
+        Self::try_new(shot.width, shot.height, shot.pixels.into_rgba8())
             .map_err(|error| unreadable(error.to_string()))
     }
 

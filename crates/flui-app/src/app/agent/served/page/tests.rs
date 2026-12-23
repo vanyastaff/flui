@@ -12,9 +12,11 @@ use std::task::{Context, Waker};
 use std::time::Duration;
 
 use flui_foundation::testing::CountingWaker;
+use flui_protocol::framing::{BlobId, Frame, MAX_PAYLOAD};
 use flui_protocol::session::AppDescription;
 use flui_protocol::version::PROTOCOL_VERSION;
 use flui_runtime::agent::{Limits, Service, ServiceConfig};
+use flui_runtime::snapshot::{WindowSnapshotFormat, WindowSnapshotPixels};
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::dev_agent::{AgentWindow, DevAgentHook};
 use flui_widgets::Text;
@@ -50,6 +52,7 @@ impl DevAgentHook for Served {
 #[derive(Default)]
 struct Script {
     lines: RefCell<Vec<Value>>,
+    payloads: RefCell<Vec<Frame>>,
     deaf: Cell<bool>,
     ended: Cell<bool>,
     deadline: Cell<Option<Instant>>,
@@ -61,8 +64,14 @@ impl Peer for Rc<Script> {
         if self.deaf.get() {
             return false;
         }
-        let line = serde_json::from_str(line).expect("each line is one JSON value");
-        self.lines.borrow_mut().push(line);
+        let message = Frame::of_page_message(line, MAX_PAYLOAD).expect("a line or a payload");
+        match message {
+            Frame::Line(line) => {
+                let line = serde_json::from_slice(&line).expect("each line is one JSON value");
+                self.lines.borrow_mut().push(line);
+            }
+            payload @ Frame::Payload { .. } => self.payloads.borrow_mut().push(payload),
+        }
         true
     }
 
@@ -183,6 +192,52 @@ fn page(service: &Service) -> (HeadlessHost, HeadlessDevAgent) {
     host.attach(&Text::new("Hello")).expect("the page mounts");
     let _ = host.pump(Duration::from_millis(16));
     (host, agent)
+}
+
+/// A capture reaches the script as its answer and then the message its payload is, before
+/// anything of a later request. Fails if the page's transport drops a payload or writes it as a
+/// line.
+#[test]
+fn a_page_hands_its_script_the_payload_behind_an_answer() {
+    let service = Service::new(ServiceConfig {
+        records_native: false,
+        serves_window_screenshot: true,
+        token: TOKEN.to_owned(),
+        app: AppDescription::new("page", "web"),
+        limits: Limits::default(),
+        on_driver_gone: None,
+    });
+    let mut agent = HeadlessDevAgent::attach(Served(service.clone()));
+    let bgra = vec![3, 2, 1, 255, 6, 5, 4, 255];
+    let window = HeadlessWindow::new(200, 200).with_snapshot(WindowSnapshotPixels::new(
+        WindowSnapshotFormat::Bgra8Srgb,
+        2,
+        1,
+        bgra,
+        9,
+    ));
+    let mut host = HeadlessHost::new(window).with_dev_agent(&mut agent);
+    host.attach(&Text::new("Hello")).expect("the page mounts");
+    let _ = host.pump(Duration::from_millis(16));
+    let mut connection = Connection::accept(&service);
+    connection.greet(&mut host);
+    connection.send(&json!({ "id": 1, "method": "window.list", "params": {} }));
+    let listed = connection.line_where(&mut host, |line| line["id"] == 1, "the windows");
+    let params = json!({ "window": listed["result"]["windows"][0] });
+    connection.send(&json!({ "id": 2, "method": "window.screenshot", "params": params }));
+    let answer = connection.line_where(&mut host, |line| line["id"] == 2, "the capture");
+    assert_eq!(
+        answer["result"]["blob"],
+        json!({ "id": 1, "bytes": 8, "media": "image/x-rgba8" }),
+        "{answer}"
+    );
+    assert_eq!(
+        *connection.script.payloads.borrow(),
+        [Frame::Payload {
+            id: BlobId::new(1),
+            bytes: vec![1, 2, 3, 255, 4, 5, 6, 255],
+        }]
+    );
 }
 
 /// A conversation over the page transport greets, answers what the script sends in order as

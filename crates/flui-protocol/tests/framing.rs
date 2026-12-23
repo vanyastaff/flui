@@ -184,7 +184,7 @@ fn a_frame_reader_tells_payloads_from_lines_however_the_bytes_arrive() {
     let stream: Vec<u8> = written
         .iter()
         .cloned()
-        .flat_map(Frame::into_bytes)
+        .flat_map(|frame| frame.into_runs().concat())
         .collect();
     for step in 1..=stream.len() {
         let mut reader = FrameReader::new(32, 32);
@@ -208,7 +208,7 @@ fn a_frame_reader_tells_payloads_from_lines_however_the_bytes_arrive() {
 #[test]
 fn a_frame_reader_counts_what_it_holds_of_a_frame_cut_short() {
     let mut reader = FrameReader::new(32, 32);
-    let whole = payload(1, b"abcdef").into_bytes();
+    let whole = payload(1, b"abcdef").into_runs().concat();
     let header_len = whole.len() - 6;
     reader.push(&whole[..header_len + 2]);
     assert_eq!(reader.buffered(), header_len + 2, "nothing was taken yet");
@@ -263,7 +263,12 @@ fn a_page_message_is_a_line_or_a_payload() {
     ] {
         let message = frame.clone().into_page_message();
         assert!(!message.contains('\n'), "{message:?}");
-        assert_eq!(Frame::of_page_message(&message, 32), Ok(frame));
+        assert_eq!(Frame::of_page_message(&message, 32), Ok(frame.clone()));
+        assert_eq!(
+            Frame::of_page_message(&message, u64::MAX),
+            Ok(frame),
+            "and by a reader with no limit of its own"
+        );
     }
     let message = |bytes: &[u8]| {
         use base64::Engine as _;

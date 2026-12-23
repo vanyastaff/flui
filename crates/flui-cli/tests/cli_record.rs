@@ -72,7 +72,9 @@ impl Peer {
 
     /// Writes `frame` as the agent does: behind an answer that announced it, a payload.
     pub(crate) fn send_frame(&mut self, frame: Frame) {
-        self.out.write_all(&frame.into_bytes()).expect("send");
+        self.out
+            .write_all(&frame.into_runs().concat())
+            .expect("send");
     }
 
     /// The next request: its id and method.

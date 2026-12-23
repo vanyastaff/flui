@@ -1,7 +1,8 @@
 //! A window's captures, stable captures, masks and baseline comparisons, as [`Window`] methods.
 //!
-//! Each is a command of a trace: `capture.<source>` for a capture, `pixels.expect_baseline` and
-//! `pixels.check` for the comparisons, the pixels compared kept as the trace's evidence.
+//! Each is a command of a trace: `os.screenshot` for a lane's capture, `pixels.capture` for the app's
+//! own, `pixels.expect_baseline` and `pixels.check` for the comparisons, the pixels compared kept
+//! as the trace's evidence.
 
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use flui_protocol::locator::LocateParams;
 use flui_protocol::method::{self, Method as _};
 use flui_protocol::tree::{Rect, WindowId};
 use flui_protocol::wait::Condition;
-use flui_protocol::window::{CaptureSource, ScreenshotParams};
+use flui_protocol::window::{CaptureSource, Screenshot, ScreenshotParams};
 use serde::Serialize;
 
 use super::{Baselines, Capture, Comparison, DeviceRect, Image, Mask, Tolerance};
@@ -105,7 +106,7 @@ impl Window<'_> {
         };
         let mut kept = None;
         self.driver
-            .command(capture_method(source), command, |driver, _| {
+            .command(method_name::of_capture(source), command, |driver, _| {
                 let capture = capture(driver, id, source)?;
                 driver.trace_evidence(capture.image());
                 let meta = Meta::of(&capture);
@@ -135,7 +136,7 @@ impl Window<'_> {
         };
         let mut kept = None;
         self.driver
-            .command(capture_method(source), command, |driver, _| {
+            .command(method_name::of_capture(source), command, |driver, _| {
                 let capture = stable(driver, id, source, timeout, &[])?;
                 driver.trace_evidence(capture.image());
                 let meta = Meta::of(&capture);
@@ -255,9 +256,20 @@ impl Window<'_> {
 
 /// The names of the driver's pixel commands, until their rows join the protocol's table.
 mod method_name {
-    pub(super) const OS: &str = "os.screenshot";
+    const OS: &str = "os.screenshot";
+    const APP: &str = "pixels.capture";
     pub(super) const CHECK: &str = "pixels.check";
     pub(super) const EXPECT_BASELINE: &str = "pixels.expect_baseline";
+
+    /// A capture from `source`. The app's own is not named by the method that takes it: a stable
+    /// one is several calls, and what is kept of it is no answer of that method, so a replay
+    /// that sent the method would compare two different things.
+    pub(super) fn of_capture(source: super::CaptureSource) -> &'static str {
+        match source {
+            super::CaptureSource::Presented | super::CaptureSource::Rendered => APP,
+            _ => OS,
+        }
+    }
 }
 
 /// What a trace records of a capture beside its evidence.
@@ -285,32 +297,20 @@ impl Meta {
     }
 }
 
-/// The command a capture from `source` is.
-fn capture_method(source: CaptureSource) -> &'static str {
-    match source {
-        CaptureSource::Presented => method::WindowScreenshot::NAME,
-        CaptureSource::Rendered => method::WindowRenderedScreenshot::NAME,
-        _ => method_name::OS,
-    }
-}
-
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// One capture of window `id` from `source`.
 pub(crate) fn capture(driver: &mut Driver, id: WindowId, source: CaptureSource) -> Result<Capture> {
+    let params = ScreenshotParams::new(id);
     match source {
-        CaptureSource::Presented | CaptureSource::Rendered => {
-            let name = capture_method(source);
-            if !driver.serves(name) {
-                return Err(Error::not_supported(
-                    name,
-                    format!("the app's agent does not serve `{name}`"),
-                ));
-            }
-            app_capture(driver, id, source)
-        }
+        CaptureSource::Presented => driver
+            .agent::<method::WindowScreenshot>(params, Duration::ZERO)
+            .and_then(by_the_app),
+        CaptureSource::Rendered => driver
+            .agent::<method::WindowRenderedScreenshot>(params, Duration::ZERO)
+            .and_then(by_the_app),
         _ => {
             let placement = driver.window(id).placement()?;
             let lane = driver
@@ -324,17 +324,12 @@ pub(crate) fn capture(driver: &mut Driver, id: WindowId, source: CaptureSource) 
     }
 }
 
-/// One capture of window `id` by the app itself, from `source`.
-fn app_capture(driver: &mut Driver, id: WindowId, source: CaptureSource) -> Result<Capture> {
-    let params = ScreenshotParams::new(id);
-    let (shot, rows) = match source {
-        CaptureSource::Presented => driver.agent_payload::<method::WindowScreenshot>(params)?,
-        _ => driver.agent_payload::<method::WindowRenderedScreenshot>(params)?,
-    };
-    let image = Image::of_screenshot(&shot, rows)?;
+/// The capture the app answered with.
+fn by_the_app(shot: Screenshot) -> Result<Capture> {
     // The source is the one the app names: `rendered` where it could not read what it presented.
-    let capture = Capture::new(image, shot.source, APP_BACKEND, shot.scale);
-    Ok(match shot.frame {
+    let (source, scale, frame) = (shot.source, shot.scale, shot.frame);
+    let capture = Capture::new(Image::of_screenshot(shot)?, source, APP_BACKEND, scale);
+    Ok(match frame {
         Some(frame) => capture.frame(frame),
         None => capture,
     })

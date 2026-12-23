@@ -15,7 +15,8 @@ use crate::driver::Driver;
 use crate::error::{Error, Result};
 use crate::scenario::WindowSpec;
 
-/// Fields a replay never compares: the times and frame counts of a run.
+/// Fields a replay never compares: the times and frame counts of a run. Nor does it compare a
+/// payload's number (`blob.id`), which counts what one connection sent.
 const VOLATILE: &[&str] = &["t_ms", "frame", "frames"];
 
 /// Fields a replay compares only at exact fidelity: where things were.
@@ -346,6 +347,7 @@ impl Compare<'_> {
                     left.keys().chain(right.keys()).collect();
                 for key in keys {
                     if VOLATILE.contains(&key.as_str())
+                        || (key == "id" && at.ends_with("/blob"))
                         || (!self.positions && POSITIONS.contains(&key.as_str()))
                     {
                         continue;

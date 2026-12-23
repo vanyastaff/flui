@@ -82,9 +82,9 @@ impl BlobRef {
     }
 }
 
-/// A capture's pixels where the answer did not cross a wire: rows of 8-bit sRGB RGBA from the
-/// top, four bytes a pixel, with no padding. They are never in the JSON: a connection sends them
-/// as they are, in the payload [`Screenshot::blob`] announces.
+/// A capture's pixels: rows of 8-bit sRGB RGBA from the top, four bytes a pixel, with no padding.
+/// They are never in the JSON: a connection sends them as they are, in the payload
+/// [`Screenshot::blob`] announces.
 #[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct Pixels(Vec<u8>);
 
@@ -95,10 +95,16 @@ impl Pixels {
         Self(rgba)
     }
 
-    /// The rows; empty once an answer crossed a wire.
+    /// The rows; empty in an answer whose payload was left behind.
     #[must_use]
     pub fn as_rgba8(&self) -> &[u8] {
         &self.0
+    }
+
+    /// The rows, given up.
+    #[must_use]
+    pub fn into_rgba8(self) -> Vec<u8> {
+        self.0
     }
 }
 
@@ -137,7 +143,8 @@ pub struct Screenshot {
     pub region: Option<LogicalRect>,
     /// The pixels as a connection sends them: [`Self::MEDIA`], in the payload behind the answer.
     pub blob: BlobRef,
-    /// The pixels themselves, where the answer did not cross a wire.
+    /// The pixels themselves, where the answer did not cross a wire or its reader put the payload
+    /// back.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub pixels: Pixels,
 }

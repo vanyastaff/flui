@@ -34,7 +34,7 @@ use flui_protocol::method::{
     AppLaunch, Change, Method as _, ServedBy, SessionAttach, SessionClose, WindowList,
 };
 use flui_protocol::session::{ClientRole, Empty};
-use flui_protocol::window::Screenshot;
+use flui_protocol::window::{Pixels, Screenshot};
 use serde::Deserialize as _;
 use serde_json::{Value, json};
 
@@ -79,7 +79,10 @@ pub(crate) fn execute(args: DriveArgs) -> CliResult<()> {
             .call_with_payload(row.name, params)
             .map_err(|error| refused(row, &error.to_wire(), error.to_string()))?;
         if let Some(file) = &output {
-            write_image(file, &answer, image)?;
+            write_image(file, &answer, image).map_err(|why| {
+                let error = ErrorObject::new(ErrorCode::Platform, why.clone());
+                refused(row, &error, why)
+            })?;
         }
         answer
     };
@@ -91,16 +94,16 @@ pub(crate) fn execute(args: DriveArgs) -> CliResult<()> {
 }
 
 /// Writes the pixels that followed `answer` to `file`, as a PNG.
-fn write_image(file: &Path, answer: &Value, rows: Option<Vec<u8>>) -> CliResult<()> {
-    let refuse = |why: String| CliError::Refused(why);
-    let rows = rows.ok_or_else(|| refuse("the app answered with no image".to_owned()))?;
-    let shot = Screenshot::deserialize(answer)
-        .map_err(|error| refuse(format!("the app's answer is no screenshot: {error}")))?;
-    let png = Image::of_screenshot(&shot, rows)
+fn write_image(file: &Path, answer: &Value, rows: Option<Vec<u8>>) -> Result<(), String> {
+    let rows = rows.ok_or("the app answered with no image")?;
+    let mut shot = Screenshot::deserialize(answer)
+        .map_err(|error| format!("the app's answer is no screenshot: {error}"))?;
+    shot.pixels = Pixels::rgba8(rows);
+    let png = Image::of_screenshot(shot)
         .and_then(|image| encode_png(&image))
-        .map_err(|error| refuse(error.to_string()))?;
+        .map_err(|error| error.to_string())?;
     std::fs::write(file, png)
-        .map_err(|error| refuse(format!("could not write {}: {error}", file.display())))
+        .map_err(|error| format!("could not write {}: {error}", file.display()))
 }
 
 /// Refuses a call before anything is connected: one that begins or ends a session, one whose

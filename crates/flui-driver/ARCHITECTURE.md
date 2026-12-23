@@ -40,14 +40,15 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **The socket goes with the driver.** One thread owns the stream, non-blocking; dropping the
   connection (a close, an error returned, a panic unwinding past it) closes its channel, and the
   thread shuts the stream down and is joined, so the app sees the driver leave on every exit. At
-  most `INCOMING_ROOM` lines wait for the caller; past that the thread stops reading, and drops
-  nothing. Why the connection broke is recorded in one place (`SocketConnection::take`), the first
-  failure kept for every later call. Before why it ended, the thread hands over every complete
-  line it read and those the stream has ready, reading at most `MAX_REPLY` bytes past the
-  failure and one more to learn whether anything followed, and why it ended names what it did
-  not hand over (an unfinished last line, a line too long, what the app sent past the bound); a
-  send that finds the thread ended keeps the lines it
-  reads to learn why.
+  most `INCOMING_ROOM` frames of at most `INCOMING_BYTES` together (one payload and one line) wait
+  for the caller; past that the thread stops reading, and drops nothing. While it writes a request
+  the app has no room for, it reads what the app sends, since an app in the middle of a payload
+  takes a request only after it. Why the connection broke is recorded in one place
+  (`SocketConnection::take`), the first failure kept for every later call. Before why it ended, the
+  thread hands over every complete line it read and those the stream has ready, reading at most
+  `INCOMING_BYTES` past the failure and one more to learn whether anything followed, and why it
+  ended names what it did not hand over (an unfinished last line, a line too long, what the app
+  sent past the bound); a send that finds the thread ended keeps the lines it reads to learn why.
 - **A timed-out call is resent only when it repeats.** A call with no answer in its budget is
   `timeout`, with `may_have_run` and retry `never` for a call that does not repeat
   (`Method::repeats`, ADR-0421 §4: an act, a start, a stop), and retry `soon` for one that does

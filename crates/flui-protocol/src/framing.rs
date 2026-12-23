@@ -140,21 +140,19 @@ impl fmt::Debug for Frame {
 }
 
 impl Frame {
-    /// The frame as a byte transport writes it: a line with its newline, or a payload behind its
-    /// header.
+    /// The frame as a byte transport writes it, one run after the other: a line and its newline,
+    /// then nothing; or a payload's header, then the payload in its own buffer, so that nobody
+    /// copies megabytes to put 17 bytes in front of them.
     #[must_use]
-    pub fn into_bytes(self) -> Vec<u8> {
+    pub fn into_runs(self) -> [Vec<u8>; 2] {
         match self {
             Self::Line(mut line) => {
                 line.push(b'\n');
-                line
+                [line, Vec::new()]
             }
             Self::Payload { id, bytes } => {
                 let header = BlobHeader::new(id, bytes.len() as u64).encode();
-                let mut whole = Vec::with_capacity(header.len() + bytes.len());
-                whole.extend_from_slice(&header);
-                whole.extend_from_slice(&bytes);
-                whole
+                [header.to_vec(), bytes]
             }
         }
     }
@@ -164,14 +162,22 @@ impl Frame {
     #[cfg(feature = "page")]
     #[must_use]
     pub fn into_page_message(self) -> String {
-        use base64::Engine as _;
-        match self {
-            Self::Line(line) => String::from_utf8(line)
-                .unwrap_or_else(|broken| String::from_utf8_lossy(broken.as_bytes()).into_owned()),
-            payload @ Self::Payload { .. } => {
-                base64::engine::general_purpose::STANDARD.encode(payload.into_bytes())
-            }
+        use base64::engine::general_purpose::STANDARD;
+        use base64::write::EncoderStringWriter;
+        use std::io::Write as _;
+        if let Self::Line(line) = self {
+            return String::from_utf8(line)
+                .unwrap_or_else(|broken| String::from_utf8_lossy(broken.as_bytes()).into_owned());
         }
+        let [header, payload] = self.into_runs();
+        let room = String::with_capacity(base64_len((header.len() + payload.len()) as u64));
+        let mut message = EncoderStringWriter::from_consumer(room, &STANDARD);
+        for run in [header, payload] {
+            message
+                .write_all(&run)
+                .expect("BUG: a string takes every byte written to it");
+        }
+        message.into_inner()
     }
 
     /// The frame in `message`, what a page handed its `onLine`: a payload when it does not begin
@@ -187,9 +193,9 @@ impl Frame {
         if message.starts_with('{') {
             return Ok(Self::Line(message.as_bytes().to_vec()));
         }
-        // Base64 is four characters for three bytes: a longer message is refused undecoded.
-        let longest = (max_payload.saturating_add(BlobHeader::SIZE as u64)).div_ceil(3) * 4;
-        if message.len() as u64 > longest {
+        // A longer message is refused undecoded.
+        let longest = base64_len(max_payload.saturating_add(BlobHeader::SIZE as u64));
+        if message.len() > longest {
             return Err(FramingError::PayloadTooLong {
                 len: (message.len() / 4 * 3) as u64,
                 max_len: max_payload,
@@ -211,6 +217,13 @@ impl Frame {
             bytes: whole,
         })
     }
+}
+
+/// How many characters the base64 of `len` bytes is: four for each three, the last padded. As many
+/// as a string can hold when that is fewer.
+#[cfg(feature = "page")]
+fn base64_len(len: u64) -> usize {
+    usize::try_from(len.div_ceil(3).saturating_mul(4)).unwrap_or(usize::MAX)
 }
 
 /// Splits a byte stream into [`Frame`]s, with no I/O of its own: a [`LineReader`] that also takes

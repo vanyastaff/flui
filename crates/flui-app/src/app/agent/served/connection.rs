@@ -151,8 +151,10 @@ mod platform {
             }
             session.poll(now, waker);
             while let Some(frame) = session.transmit() {
-                if writer.write_all(&frame.into_bytes()).is_err() {
-                    return;
+                for run in frame.into_runs() {
+                    if writer.write_all(&run).is_err() {
+                        return;
+                    }
                 }
             }
             if session.status() == Status::Closed {
@@ -206,7 +208,7 @@ mod platform {
     use std::task::Waker;
     use std::time::Duration;
 
-    use flui_protocol::endpoint::PolledStream;
+    use flui_protocol::endpoint::{POLLS_BEFORE_WAITING, PolledStream};
     use flui_runtime::agent::{Session, Status};
     use interprocess::local_socket::Stream;
     use interprocess::local_socket::traits::Stream as _;
@@ -245,6 +247,8 @@ mod platform {
             return;
         };
         let mut chunk = vec![0_u8; CHUNK];
+        // Polls in a row that read nothing.
+        let mut quiet = POLLS_BEFORE_WAITING;
         loop {
             let now = Instant::now();
             let mut received = false;
@@ -268,20 +272,28 @@ mod platform {
             }
             session.poll(now, waker);
             while let Some(frame) = session.transmit() {
-                if write_bytes(&stream, &frame.into_bytes(), transport).is_err() {
-                    return;
+                for run in frame.into_runs() {
+                    if write_bytes(&stream, &run, transport).is_err() {
+                        return;
+                    }
                 }
             }
             if session.status() == Status::Closed {
                 return;
             }
-            if !received {
+            if received {
+                quiet = 0;
+            } else if quiet < POLLS_BEFORE_WAITING {
+                // The rest of a request longer than the pipe's buffer is on its way.
+                quiet += 1;
+                std::thread::yield_now();
+            } else {
                 super::park(session.next_deadline(), Some(PIPE_POLL));
             }
         }
     }
 
-    /// Write `bytes`, a whole frame. Gives up when the agent stops, so a
+    /// Write `bytes`, a run of a frame. Gives up when the agent stops, so a
     /// client that stops reading never holds up a detach, and after [`WRITE_TIMEOUT`] without
     /// progress.
     fn write_bytes(

@@ -29,7 +29,7 @@
 | FD5 | Runtime agent: owner jobs, snapshot delta, waits, events | done | #1968, #1980, #1995, #2139, #2148, #2153; `crates/flui-runtime/src/ui_runtime/agent_serve.rs` |
 | FD6 | Synthetic input, input journal, recording taps | done | #2291, #2294, #2295, #2298, #2301, #2305, #2307, #2311, #2313 |
 | FD7 | Agent server in `flui-app` | done | `crates/flui-app/src/app/agent/served/`, `served/tests.rs` |
-| FD8 | Presented-frame capture | done | `a_conversation_sends_the_png_its_answer_announces` (`crates/flui-runtime/tests/contracts/agent_screenshot.rs`), `the_apps_capture_is_the_png_behind_its_answer` (`crates/flui-driver/tests/pixels.rs`), `a_payload_reaches_the_client_as_the_frame_it_is` (the browser relay) |
+| FD8 | Presented-frame capture | done | `a_conversation_sends_the_pixels_its_answer_announces` (`crates/flui-runtime/tests/contracts/agent_screenshot.rs`), `the_apps_capture_is_the_rows_behind_its_answer` (`crates/flui-driver/tests/pixels.rs`), `a_payload_reaches_the_client_as_the_frame_it_is` (the browser relay) |
 | FD9 | `flui-driver` core | done | #2902; `crates/flui-driver/tests/main.rs`, `failure_matrix.rs`; the `Driver`/`Window`/`expect` surface was replaced by `Device` under `flui_testing::Tester`, moved to testing-platform TP18 |
 | FD10 | Pixels and trace | done | #2948; `crates/flui-driver/tests/pixels.rs`, `trace.rs` |
 | FD11 | Windows lane | done | `crates/flui-driver/tests/windows_lane.rs`; device runs: `docs/gaps.md` |

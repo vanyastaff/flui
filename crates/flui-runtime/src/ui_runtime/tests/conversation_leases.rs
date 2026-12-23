@@ -118,7 +118,8 @@ fn line(value: &Value) -> Vec<u8> {
 fn transmitted(session: &mut Session) -> Vec<Value> {
     std::iter::from_fn(|| session.transmit())
         .map(|frame| {
-            serde_json::from_slice::<Value>(&frame.into_bytes()).expect("each frame is a line")
+            serde_json::from_slice::<Value>(&frame.into_runs().concat())
+                .expect("each frame is a line")
         })
         .collect()
 }

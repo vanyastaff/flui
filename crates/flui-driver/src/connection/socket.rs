@@ -9,15 +9,19 @@
 //!   connection is dropped, by a close, an error the caller returns, or a panic unwinding past it,
 //!   the thread sees the driver's channel close within [`IDLE`], shuts the stream down and ends, and
 //!   the drop joins it: the app sees the driver leave and lets go of the input it held.
-//! - **Bounded.** At most [`INCOMING_ROOM`] lines wait for the caller, each at most [`MAX_REPLY`]
-//!   bytes. Past that the thread stops reading until the caller takes one, so the app's own bound
-//!   on what a client leaves unread applies, and nothing is dropped unseen.
+//! - **Bounded.** At most [`INCOMING_ROOM`] frames wait for the caller, a line at most
+//!   [`MAX_REPLY`] bytes and a payload at most [`MAX_PAYLOAD`], and together at most
+//!   [`INCOMING_BYTES`]. Past that the thread stops reading until the caller takes one, so the
+//!   app's own bound on what a client leaves unread applies, and nothing is dropped unseen.
+//! - **Reads while it writes.** A request the app has no room for is written as the app makes some,
+//!   and meanwhile what the app sends is read: an app in the middle of a payload takes a request only
+//!   once the payload is out, so a thread that waited for the write alone would wait for ever.
 //! - **One owner of the broken state.** Every line reaches the caller through
 //!   [`SocketConnection::receive`], and why the connection broke is recorded in one place
 //!   ([`SocketConnection::take`]) the first time it is heard; once broken, every later call fails
 //!   at once as the app's process gone, never waiting. The lines that came before the break still
 //!   reach the caller, in order: whether the app closed or a write to it failed, the thread hands
-//!   over every complete line it read, and those the stream has ready up to [`MAX_REPLY`] bytes
+//!   over every complete line it read, and those the stream has ready up to [`INCOMING_BYTES`] bytes
 //!   more, before why it ended, which names what was not handed over; a send that finds the
 //!   thread ended keeps the lines it reads off the channel to learn why.
 //! - A call takes the first line that answers its id: a late answer to an earlier call that timed
@@ -26,11 +30,13 @@
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use flui_protocol::endpoint::PolledStream;
+use flui_protocol::endpoint::{POLLS_BEFORE_WAITING, PolledStream};
 use flui_protocol::events::Event;
 use flui_protocol::framing::{Frame, FrameReader, FramingError, MAX_PAYLOAD};
 use flui_protocol::session::{ClientRole, HelloReply};
@@ -50,8 +56,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// soon it sees input on a pipe that cannot wake it, and the driver leaving.
 const IDLE: Duration = Duration::from_millis(2);
 
-/// How many complete lines wait for the caller before the thread stops reading.
+/// How many complete frames wait for the caller before the thread stops reading.
 pub(crate) const INCOMING_ROOM: usize = 16;
+
+/// How many bytes of them: a payload of the longest and the line that announced it.
+pub(crate) const INCOMING_BYTES: usize = (64 << 20) + MAX_REPLY;
+const _: () = assert!(INCOMING_BYTES as u64 == MAX_PAYLOAD + MAX_REPLY as u64);
 
 /// How long a write may make no progress before the connection is called broken: an app that
 /// stopped reading.
@@ -85,6 +95,8 @@ pub(crate) struct SocketConnection {
     /// Lines for the connection's thread; dropping it is the driver leaving.
     outgoing: Option<mpsc::Sender<Vec<u8>>>,
     incoming: mpsc::Receiver<Incoming>,
+    /// How many bytes wait in `incoming`, as [`HandOver`] counts them.
+    waiting: Arc<AtomicUsize>,
     io: Option<JoinHandle<()>>,
     hello: HelloReply,
     next_id: u64,
@@ -125,13 +137,19 @@ impl SocketConnection {
             }
         };
         let (outgoing, to_send) = mpsc::channel::<Vec<u8>>();
-        let (lines, incoming) = mpsc::sync_channel::<Incoming>(INCOMING_ROOM);
+        let (frames, incoming) = mpsc::sync_channel::<Incoming>(INCOMING_ROOM);
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let caller = HandOver {
+            frames,
+            waiting: Arc::clone(&waiting),
+        };
         let io = thread::Builder::new()
             .name("flui-driver-connection".into())
-            .spawn(move || converse(&stream, &to_send, &lines))?;
+            .spawn(move || converse(&stream, &to_send, &caller))?;
         let mut connection = Self {
             outgoing: Some(outgoing),
             incoming,
+            waiting,
             io: Some(io),
             hello: HelloReply::new(flui_protocol::version::PROTOCOL_VERSION),
             next_id: 1,
@@ -227,7 +245,10 @@ impl SocketConnection {
             }),
         };
         let why = match heard {
-            Ok(Ok(line)) => return Ok(Some(line)),
+            Ok(Ok(line)) => {
+                self.waiting.fetch_sub(frame_len(&line), Ordering::AcqRel);
+                return Ok(Some(line));
+            }
             Err(None) => return Ok(None),
             Ok(Err(why)) => why,
             Err(Some(())) => "the connection to the app closed".to_owned(),
@@ -350,11 +371,30 @@ impl Io {
     }
 
     /// Write `line` whole, as the stream takes it, giving up after [`WRITE_TIMEOUT`] without
-    /// progress ([`write_whole`]).
-    fn write_line(&self, line: &[u8]) -> std::result::Result<(), String> {
+    /// progress ([`write_whole`]). What the app sends meanwhile goes to `reader` through `chunk`,
+    /// up to [`INCOMING_BYTES`] of it: past that the app waits, as it does for the caller.
+    fn write_line(
+        &self,
+        line: &[u8],
+        reader: &mut FrameReader,
+        chunk: &mut [u8],
+    ) -> std::result::Result<(), String> {
+        let read_on = || {
+            if reader.buffered() >= INCOMING_BYTES {
+                return false;
+            }
+            match self.read(chunk) {
+                Ok(Received::Bytes(count)) => {
+                    reader.push(&chunk[..count]);
+                    true
+                }
+                // The end and a break are met again by the next read.
+                Ok(Received::Nothing | Received::End) | Err(_) => false,
+            }
+        };
         match self {
-            Self::Local(stream) => write_whole(stream, line, WRITE_TIMEOUT),
-            Self::Tcp(stream) => write_whole(stream, line, WRITE_TIMEOUT),
+            Self::Local(stream) => write_whole(stream, line, WRITE_TIMEOUT, read_on),
+            Self::Tcp(stream) => write_whole(stream, line, WRITE_TIMEOUT, read_on),
         }
     }
 
@@ -368,7 +408,8 @@ impl Io {
 }
 
 /// Write `line` whole to `stream`, a non-blocking stream, giving up once `stall_limit` passes
-/// without progress: each write that takes a byte starts the span again.
+/// without progress: each write that takes a byte starts the span again, and so does `meanwhile`,
+/// called where the stream has no room, by answering that it moved something the other way.
 ///
 /// No room is `WouldBlock` on both kinds of stream the driver writes (a [`PolledStream`] maps a
 /// pipe's write that took nothing to it), so a write of something that takes nothing is a
@@ -377,6 +418,7 @@ fn write_whole(
     mut stream: impl Write,
     line: &[u8],
     stall_limit: Duration,
+    mut meanwhile: impl FnMut() -> bool,
 ) -> std::result::Result<(), String> {
     let mut progress = Instant::now();
     let mut written = 0;
@@ -395,6 +437,10 @@ fn write_whole(
                 ) => {}
             Err(error) => return Err(format!("could not write to the app: {error}")),
         }
+        if meanwhile() {
+            progress = Instant::now();
+            continue;
+        }
         if progress.elapsed() >= stall_limit {
             return Err("the app stopped reading what the driver sends".to_owned());
         }
@@ -403,14 +449,71 @@ fn write_whole(
     Ok(())
 }
 
+/// The thread's side of the hand-over: frames wait for the caller up to [`INCOMING_ROOM`] of them
+/// and [`INCOMING_BYTES`].
+struct HandOver {
+    frames: SyncSender<Incoming>,
+    /// How many bytes wait, which the caller takes off as it takes a frame.
+    waiting: Arc<AtomicUsize>,
+}
+
+/// Why a frame was not handed over.
+enum NotHandedOver {
+    /// The caller has no room for it now.
+    NoRoom(Frame),
+    /// The caller is gone.
+    NoCaller,
+}
+
+impl HandOver {
+    /// Hand `frame` over where the caller has room for it. A frame longer than the bytes left goes
+    /// where nothing else waits.
+    fn offer(&self, frame: Frame) -> std::result::Result<(), NotHandedOver> {
+        let len = frame_len(&frame);
+        let waiting = self.waiting.load(Ordering::Acquire);
+        if waiting > 0 && waiting.saturating_add(len) > INCOMING_BYTES {
+            return Err(NotHandedOver::NoRoom(frame));
+        }
+        // Counted before it is sent: the caller may take it at once.
+        self.waiting.fetch_add(len, Ordering::AcqRel);
+        self.frames.try_send(Ok(frame)).map_err(|refused| {
+            self.waiting.fetch_sub(len, Ordering::AcqRel);
+            match refused {
+                TrySendError::Full(Ok(frame)) => NotHandedOver::NoRoom(frame),
+                TrySendError::Full(Err(_)) | TrySendError::Disconnected(_) => {
+                    NotHandedOver::NoCaller
+                }
+            }
+        })
+    }
+
+    /// Hand `last` over once the caller makes room for it, whatever its length: what is left when
+    /// the conversation ends is bounded by what [`finish`] reads. Whether the caller is still
+    /// there.
+    fn send(&self, last: Incoming) -> bool {
+        let len = last.as_ref().map_or(0, frame_len);
+        self.waiting.fetch_add(len, Ordering::AcqRel);
+        self.frames.send(last).is_ok()
+    }
+}
+
+/// How many bytes `frame` holds.
+fn frame_len(frame: &Frame) -> usize {
+    match frame {
+        Frame::Line(bytes) | Frame::Payload { bytes, .. } => bytes.len(),
+    }
+}
+
 /// The connection's thread: send what the driver hands over, hand over what the app sends, until
 /// the driver leaves or the conversation ends. See the [module docs](self).
-fn converse(stream: &Io, to_send: &mpsc::Receiver<Vec<u8>>, lines: &SyncSender<Incoming>) {
+fn converse(stream: &Io, to_send: &mpsc::Receiver<Vec<u8>>, caller: &HandOver) {
     let mut reader = FrameReader::new(MAX_REPLY, MAX_PAYLOAD);
     let mut chunk = vec![0_u8; 64 << 10];
     // A whole frame the caller had no room for yet.
     let mut waiting: Option<Frame> = None;
     let mut ended: Option<String> = None;
+    // Polls in a row that found nothing of a frame that has begun.
+    let mut unmoved = 0;
     loop {
         // Hand over what is complete, while the caller has room.
         loop {
@@ -420,27 +523,27 @@ fn converse(stream: &Io, to_send: &mpsc::Receiver<Vec<u8>>, lines: &SyncSender<I
                     Ok(Some(line)) => line,
                     Ok(None) => break,
                     // The reader's refusal ends the conversation, and `finish` names it.
-                    Err(_) => return finish(stream, lines, None, &mut reader, &mut chunk, None),
+                    Err(_) => return finish(stream, caller, None, &mut reader, &mut chunk, None),
                 },
             };
-            match lines.try_send(Ok(line)) {
+            match caller.offer(line) {
                 Ok(()) => {}
-                Err(TrySendError::Full(Ok(line))) => {
+                Err(NotHandedOver::NoRoom(line)) => {
                     waiting = Some(line);
                     break;
                 }
-                Err(_) => return stream.shutdown(),
+                Err(NotHandedOver::NoCaller) => return stream.shutdown(),
             }
         }
         if let Some(why) = ended.take() {
-            return finish(stream, lines, waiting, &mut reader, &mut chunk, Some(why));
+            return finish(stream, caller, waiting, &mut reader, &mut chunk, Some(why));
         }
         // Send what the driver handed over; its channel closing is the driver leaving.
         loop {
             match to_send.try_recv() {
                 Ok(line) => {
-                    if let Err(why) = stream.write_line(&line) {
-                        return finish(stream, lines, waiting, &mut reader, &mut chunk, Some(why));
+                    if let Err(why) = stream.write_line(&line, &mut reader, &mut chunk) {
+                        return finish(stream, caller, waiting, &mut reader, &mut chunk, Some(why));
                     }
                 }
                 Err(TryRecvError::Empty) => break,
@@ -453,6 +556,7 @@ fn converse(stream: &Io, to_send: &mpsc::Receiver<Vec<u8>>, lines: &SyncSender<I
             match stream.read(&mut chunk) {
                 Ok(Received::Bytes(count)) => {
                     reader.push(&chunk[..count]);
+                    unmoved = 0;
                     read = true;
                 }
                 Ok(Received::Nothing) => {}
@@ -463,10 +567,16 @@ fn converse(stream: &Io, to_send: &mpsc::Receiver<Vec<u8>>, lines: &SyncSender<I
         if read || ended.is_some() {
             continue;
         }
+        // The rest of a frame that has begun is on its way, and a wait costs more than it takes.
+        if waiting.is_none() && reader.buffered() > 0 && unmoved < POLLS_BEFORE_WAITING {
+            unmoved += 1;
+            thread::yield_now();
+            continue;
+        }
         match to_send.recv_timeout(IDLE) {
             Ok(line) => {
-                if let Err(why) = stream.write_line(&line) {
-                    return finish(stream, lines, waiting, &mut reader, &mut chunk, Some(why));
+                if let Err(why) = stream.write_line(&line, &mut reader, &mut chunk) {
+                    return finish(stream, caller, waiting, &mut reader, &mut chunk, Some(why));
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -480,20 +590,20 @@ fn converse(stream: &Io, to_send: &mpsc::Receiver<Vec<u8>>, lines: &SyncSender<I
 ///
 /// Handed over in order, each as the caller makes room: the line `waiting` for room, the complete
 /// lines `reader` holds, and the complete lines among what the stream has ready, of which at most
-/// [`MAX_REPLY`] bytes are read, and one more to learn whether the app sent anything past them.
+/// [`INCOMING_BYTES`] bytes are read, and one more to learn whether the app sent anything past them.
 /// Then why it ended, naming what was not handed over: a line too long and what follows it, an
 /// unfinished last line, or what the app sent past the bound when it sent any. A
 /// driver that leaves meanwhile takes what is left in its drop, so no hand-over waits for ever.
 fn finish(
     stream: &Io,
-    lines: &SyncSender<Incoming>,
+    caller: &HandOver,
     waiting: Option<Frame>,
     reader: &mut FrameReader,
     chunk: &mut [u8],
     why: Option<String>,
 ) {
     let mut pending = waiting;
-    let mut residue = MAX_REPLY;
+    let mut residue = INCOMING_BYTES;
     let lost = loop {
         let line = match pending.take() {
             Some(line) => line,
@@ -506,7 +616,7 @@ fn finish(
                     match stream.read(&mut chunk[..room]) {
                         Ok(Received::Bytes(_)) if residue == 0 => {
                             break Some(format!(
-                                "the driver read {MAX_REPLY} bytes more, and what the app sent \
+                                "the driver read {INCOMING_BYTES} bytes more, and what the app sent \
                                  after them is not handed over"
                             ));
                         }
@@ -535,7 +645,7 @@ fn finish(
                 Err(error) => break Some(format!("{error}, and nothing after it is handed over")),
             },
         };
-        if lines.send(Ok(line)).is_err() {
+        if !caller.send(Ok(line)) {
             return stream.shutdown();
         }
     };
@@ -544,7 +654,7 @@ fn finish(
         (Some(why), None) => why,
         (None, lost) => lost.unwrap_or_else(|| "the connection to the app closed".to_owned()),
     };
-    let _ = lines.send(Err(why));
+    let _ = caller.send(Err(why));
     stream.shutdown();
 }
 
@@ -573,11 +683,17 @@ pub(crate) fn local_name(address: &str) -> io::Result<interprocess::local_socket
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
     use flui_protocol::testing::{PipeAnswer, ScriptedPipe};
 
-    use super::{WRITE_TIMEOUT, write_whole};
+    use super::{
+        Frame, HandOver, INCOMING_BYTES, INCOMING_ROOM, Incoming, NotHandedOver, WRITE_TIMEOUT,
+        frame_len, write_whole,
+    };
 
     /// How long the tests of a stalled write let it make no progress.
     const STALL: Duration = Duration::from_millis(250);
@@ -590,7 +706,7 @@ mod tests {
         let line = b"{\"id\":1}\n";
         let written = |answers: Vec<PipeAnswer>| {
             let pipe = ScriptedPipe::new([], answers);
-            let outcome = write_whole(&pipe, line, WRITE_TIMEOUT);
+            let outcome = write_whole(&pipe, line, WRITE_TIMEOUT, || false);
             assert!(pipe.is_spent(), "every scripted write is made");
             outcome
         };
@@ -626,7 +742,7 @@ mod tests {
         // More tries than the limit leaves time for: each one sleeps at least a millisecond.
         let pipe = ScriptedPipe::new([], [PipeAnswer::WouldBlock; 1000]);
         let started = Instant::now();
-        let outcome = write_whole(&pipe, b"{\"id\":1}\n", STALL);
+        let outcome = write_whole(&pipe, b"{\"id\":1}\n", STALL, || false);
         assert!(
             started.elapsed() >= STALL,
             "gave up after {:?}",
@@ -654,7 +770,7 @@ mod tests {
             .collect::<Vec<PipeAnswer>>();
         let pipe = ScriptedPipe::new([], answers);
         let started = Instant::now();
-        let outcome = write_whole(&pipe, &line, STALL);
+        let outcome = write_whole(&pipe, &line, STALL, || false);
         assert!(
             started.elapsed() > STALL,
             "the write took only {:?}",
@@ -663,5 +779,42 @@ mod tests {
         assert_eq!(outcome, Ok(()));
         assert!(pipe.is_spent(), "every scripted write is made");
         assert_eq!(pipe.written(), line, "written whole");
+    }
+
+    /// What waits for the caller is bounded by its bytes: one frame past them is handed back
+    /// until the caller has taken another, and a frame that is longer than all of them goes where
+    /// nothing waits, or it never would.
+    #[test]
+    fn what_waits_for_the_caller_is_bounded_by_its_bytes() {
+        let (frames, incoming) = mpsc::sync_channel::<Incoming>(INCOMING_ROOM);
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let caller = HandOver {
+            frames,
+            waiting: Arc::clone(&waiting),
+        };
+        let line = |len: usize| Frame::Line(vec![b'x'; len]);
+        let take = || {
+            let taken = incoming.try_recv().expect("a frame waits");
+            waiting.fetch_sub(taken.as_ref().map_or(0, frame_len), Ordering::AcqRel);
+        };
+        assert!(caller.offer(line(INCOMING_BYTES + 1)).is_ok(), "alone");
+        assert!(matches!(
+            caller.offer(line(1)),
+            Err(NotHandedOver::NoRoom(_))
+        ));
+        take();
+        assert!(caller.offer(line(INCOMING_BYTES - 1)).is_ok());
+        assert!(caller.offer(line(1)).is_ok(), "up to the bound");
+        assert!(matches!(
+            caller.offer(line(1)),
+            Err(NotHandedOver::NoRoom(Frame::Line(back))) if back == b"x"
+        ));
+        take();
+        assert!(caller.offer(line(1)).is_ok(), "a taken frame makes room");
+        drop(incoming);
+        assert!(matches!(
+            caller.offer(line(1)),
+            Err(NotHandedOver::NoCaller)
+        ));
     }
 }

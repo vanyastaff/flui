@@ -13,8 +13,10 @@
 //!   closed is read before the end.
 //! - It takes a write only whole, into its free buffer or a read the peer has pending, so a write
 //!   larger than [`PIPE_WRITE_CHUNK`] would never move while the peer polls instead of blocking
-//!   in a read. A write offers at most that much.
-//! - A write it does not take returns `Ok(0)`, which reads as `WouldBlock`.
+//!   in a read. A write offers at most that much at a time, and once the peer has taken some it
+//!   offers the rest at once ([`POLLS_BEFORE_WAITING`]): a caller that waited a millisecond
+//!   after each chunk would carry half a megabyte a second.
+//! - A write it takes nothing of returns `Ok(0)`, which reads as `WouldBlock`.
 //!
 //! The stream is any whose shared reference reads and writes (`&S: Read + Write`), so this
 //! crate names no OS type. It is for local endpoints only: a TCP stream (an `adb` forward) ends
@@ -25,6 +27,11 @@ use std::io::{self, Read, Write};
 /// The most one write offers a Windows named pipe: the buffer the endpoints' listeners leave a
 /// pipe at (`interprocess`'s default, 512 bytes, in each direction).
 pub const PIPE_WRITE_CHUNK: usize = 512;
+
+/// How many polls in a row may find a stream as it was before the side that polls it waits, when
+/// the rest of a frame is known to be on its way: it yields the processor between them. A wait is
+/// a millisecond or more, and the peer needs a few microseconds.
+pub const POLLS_BEFORE_WAITING: usize = 64;
 
 /// A local endpoint's stream in non-blocking mode, read and written through
 /// `&PolledStream`, as the [module](self) says.
@@ -94,14 +101,35 @@ fn read_pipe(pipe: &mut (impl Read + Write), buf: &mut [u8]) -> io::Result<usize
     }
 }
 
-/// A non-blocking Windows named pipe's write, as the [module](self) says.
+/// A non-blocking Windows named pipe's write, as the [module](self) says: what the peer takes of
+/// `buf` while it keeps reading.
 #[cfg(any(windows, test))]
 fn write_pipe(pipe: &mut impl Write, buf: &[u8]) -> io::Result<usize> {
-    let offered = &buf[..buf.len().min(PIPE_WRITE_CHUNK)];
-    match pipe.write(offered) {
-        Ok(0) if !offered.is_empty() => Err(io::Error::from(io::ErrorKind::WouldBlock)),
-        written => written,
+    if buf.is_empty() {
+        return pipe.write(buf);
     }
+    let mut written = 0;
+    let mut refused = 0;
+    while written < buf.len() {
+        let rest = &buf[written..];
+        match pipe.write(&rest[..rest.len().min(PIPE_WRITE_CHUNK)]) {
+            // A peer that has taken nothing yet may not be reading: the caller decides the wait.
+            Ok(0) if written == 0 => return Err(io::Error::from(io::ErrorKind::WouldBlock)),
+            Ok(0) if refused == POLLS_BEFORE_WAITING => break,
+            Ok(0) => {
+                refused += 1;
+                std::thread::yield_now();
+            }
+            Ok(taken) => {
+                written += taken;
+                refused = 0;
+            }
+            Err(error) if written == 0 => return Err(error),
+            // What was taken is reported first; the next write meets the failure again.
+            Err(_) => break,
+        }
+    }
+    Ok(written)
 }
 
 /// The pipe rule's table, run on every host; `tests/endpoint.rs` drives [`PolledStream`] itself.
@@ -198,71 +226,94 @@ mod tests {
         }
     }
 
-    /// A write case: how much it offers the pipe, the pipe's answer, what the write comes to and
-    /// how much reached the pipe.
+    /// A write case: how much it offers the pipe, the pipe's answers, what the write comes to and
+    /// how much each offer was.
     struct WriteCase {
         case: &'static str,
         len: usize,
-        answer: PipeAnswer,
+        answers: Vec<PipeAnswer>,
         written: Outcome,
-        offered: usize,
+        offered: Vec<usize>,
     }
 
-    /// A write offers the pipe at most its buffer, and one the pipe does not take waits. Fails
-    /// if a write offers more than [`PIPE_WRITE_CHUNK`], or hands on a write of nothing.
+    /// A write offers the pipe at most its buffer at a time, and goes on while the peer keeps
+    /// taking, past the moments it finds no room; one the pipe takes nothing of waits at once, and
+    /// one whose peer stops reports what was taken. Fails if a write offers more than
+    /// [`PIPE_WRITE_CHUNK`], hands on a write of nothing, returns to its caller after each chunk,
+    /// or never gives up on a peer that stopped.
     #[test]
-    fn a_pipe_write_offers_at_most_its_buffer() {
+    fn a_pipe_write_goes_on_while_its_peer_reads() {
         use PipeAnswer::{Bytes, Closed};
+        const CHUNK: usize = PIPE_WRITE_CHUNK;
 
         let cases = [
             WriteCase {
                 case: "small, taken",
                 len: 100,
-                answer: Bytes(100),
+                answers: vec![Bytes(100)],
                 written: Ok(100),
-                offered: 100,
+                offered: vec![100],
             },
             WriteCase {
-                case: "large, taken",
-                len: 4 * PIPE_WRITE_CHUNK,
-                answer: Bytes(PIPE_WRITE_CHUNK),
-                written: Ok(PIPE_WRITE_CHUNK),
-                offered: PIPE_WRITE_CHUNK,
+                case: "large, taken with a moment without room",
+                len: 2 * CHUNK + 100,
+                answers: vec![Bytes(CHUNK), Bytes(0), Bytes(0), Bytes(CHUNK), Bytes(100)],
+                written: Ok(2 * CHUNK + 100),
+                offered: vec![CHUNK, CHUNK, CHUNK, CHUNK, 100],
             },
             WriteCase {
                 case: "not taken",
-                len: 4 * PIPE_WRITE_CHUNK,
-                answer: Bytes(0),
+                len: 4 * CHUNK,
+                answers: vec![Bytes(0)],
                 written: Err(io::ErrorKind::WouldBlock),
-                offered: PIPE_WRITE_CHUNK,
+                offered: vec![CHUNK],
+            },
+            WriteCase {
+                case: "taken in part by a peer that stops",
+                len: 4 * CHUNK,
+                answers: [
+                    vec![Bytes(CHUNK)],
+                    vec![Bytes(0); super::POLLS_BEFORE_WAITING + 1],
+                ]
+                .concat(),
+                written: Ok(CHUNK),
+                offered: vec![CHUNK; super::POLLS_BEFORE_WAITING + 2],
             },
             WriteCase {
                 case: "empty",
                 len: 0,
-                answer: Bytes(0),
+                answers: vec![Bytes(0)],
                 written: Ok(0),
-                offered: 0,
+                offered: vec![0],
             },
             WriteCase {
                 case: "closed",
                 len: 100,
-                answer: Closed,
+                answers: vec![Closed],
                 written: Err(io::ErrorKind::BrokenPipe),
-                offered: 100,
+                offered: vec![100],
+            },
+            WriteCase {
+                case: "closed after a chunk",
+                len: 2 * CHUNK,
+                answers: vec![Bytes(CHUNK), Closed],
+                written: Ok(CHUNK),
+                offered: vec![CHUNK, CHUNK],
             },
         ];
         for WriteCase {
             case,
             len,
-            answer,
+            answers,
             written,
             offered,
         } in cases
         {
-            let pipe = ScriptedPipe::new([], [answer]);
+            let pipe = ScriptedPipe::new([], answers);
             let outcome = write_pipe(&mut &pipe, &vec![b'a'; len]).map_err(|error| error.kind());
             assert_eq!(outcome, written, "{case}");
-            assert_eq!(pipe.offered(), [offered], "{case}: what the write offered");
+            assert_eq!(pipe.offered(), offered, "{case}: what the write offered");
+            assert!(pipe.is_spent(), "{case}: every scripted write is made");
         }
     }
 }

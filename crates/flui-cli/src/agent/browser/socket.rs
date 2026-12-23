@@ -19,18 +19,55 @@ use super::{Late, LinkError};
 const MAX_MESSAGE: usize = 96 << 20;
 const _: () = assert!(MAX_MESSAGE as u64 > MAX_PAYLOAD / 3 * 4 + (1 << 20));
 
-/// The most events kept while a request waits for its answer. A page that reports faster
-/// than the relay reads is no agent's page.
+/// The most events kept while a request waits for its answer.
 const MAX_EVENTS: usize = 4096;
+
+/// The most bytes of them: two payloads of the protocol's longest, one asked for again after its
+/// request gave up.
+const MAX_EVENT_BYTES: usize = 2 * MAX_MESSAGE;
 
 /// The most answers kept that no request waits for any more; past it the oldest goes.
 const MAX_LATE: usize = 64;
 
+/// The events that arrived while a request waited for its answer, oldest first, each with how
+/// many bytes its message was: at most [`MAX_EVENTS`] of them and [`MAX_EVENT_BYTES`].
+#[derive(Default)]
+struct Events {
+    kept: VecDeque<(Value, usize)>,
+    bytes: usize,
+}
+
+impl Events {
+    /// Keeps `event`, read from a message of `len` bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`LinkError::Gone`] for one past a bound: a page that reports faster than the relay reads
+    /// is no agent's page.
+    fn keep(&mut self, event: Value, len: usize) -> Result<(), LinkError> {
+        if self.kept.len() >= MAX_EVENTS || self.bytes.saturating_add(len) > MAX_EVENT_BYTES {
+            return Err(LinkError::Gone(format!(
+                "the page reported more than {MAX_EVENTS} times or {MAX_EVENT_BYTES} bytes during \
+                 one command"
+            )));
+        }
+        self.bytes += len;
+        self.kept.push_back((event, len));
+        Ok(())
+    }
+
+    /// Takes the oldest.
+    fn take(&mut self) -> Option<Value> {
+        let (event, len) = self.kept.pop_front()?;
+        self.bytes -= len;
+        Some(event)
+    }
+}
+
 /// A WebSocket to a browser on this host.
 pub(super) struct Socket {
     ws: WebSocket<TcpStream>,
-    /// Events that arrived while a request waited for its answer, oldest first.
-    events: VecDeque<Value>,
+    events: Events,
     /// What answers that came after their request gave up waiting hold in the page, oldest
     /// first, at most [`MAX_LATE`]: the link's to release ([`Socket::take_late`]).
     late: VecDeque<Late>,
@@ -57,7 +94,7 @@ impl Socket {
             .map_err(|error| LinkError::Gone(format!("the WebSocket handshake failed: {error}")))?;
         Ok(Self {
             ws,
-            events: VecDeque::new(),
+            events: Events::default(),
             late: VecDeque::new(),
             held: None,
             next_id: 1,
@@ -79,19 +116,14 @@ impl Socket {
         message.insert("id".into(), Value::from(id));
         self.send(&Value::Object(message))?;
         loop {
-            let Some(message) = self.read(deadline)? else {
+            let Some((message, len)) = self.read(deadline)? else {
                 return Err(LinkError::Timeout);
             };
             match message.get("id") {
                 Some(answered) if answered.as_u64() == Some(id) => return Ok(message),
                 Some(_) => self.keep_late(message),
                 None => {
-                    if self.events.len() >= MAX_EVENTS {
-                        return Err(LinkError::Gone(format!(
-                            "the page reported more than {MAX_EVENTS} times during one command"
-                        )));
-                    }
-                    self.events.push_back(message);
+                    self.events.keep(message, len)?;
                 }
             }
         }
@@ -99,15 +131,15 @@ impl Socket {
 
     /// The next event, waiting no later than `deadline`; `None` once it has passed.
     pub(super) fn next_event(&mut self, deadline: Instant) -> Result<Option<Value>, LinkError> {
-        if let Some(event) = self.events.pop_front() {
+        if let Some(event) = self.events.take() {
             return Ok(Some(event));
         }
         loop {
             match self.read(deadline)? {
                 None => return Ok(None),
-                Some(message) if message.get("id").is_none() => return Ok(Some(message)),
+                Some((message, _)) if message.get("id").is_none() => return Ok(Some(message)),
                 // An answer no request waits for any more.
-                Some(message) => self.keep_late(message),
+                Some((message, _)) => self.keep_late(message),
             }
         }
     }
@@ -148,8 +180,8 @@ impl Socket {
             .map_err(broken)
     }
 
-    /// The next message, or `None` once `deadline` has passed.
-    fn read(&mut self, deadline: Instant) -> Result<Option<Value>, LinkError> {
+    /// The next message and how many bytes it was, or `None` once `deadline` has passed.
+    fn read(&mut self, deadline: Instant) -> Result<Option<(Value, usize)>, LinkError> {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -162,7 +194,7 @@ impl Socket {
             match self.ws.read() {
                 Ok(Message::Text(text)) => {
                     return serde_json::from_str::<Value>(&text)
-                        .map(Some)
+                        .map(|message| Some((message, text.len())))
                         .map_err(|error| {
                             LinkError::Gone(format!(
                                 "the browser sent a message that is not JSON: {error}"
@@ -250,7 +282,10 @@ mod tests {
     use tungstenite::{Message, WebSocket};
 
     use super::super::Remote;
-    use super::{LinkError, MAX_LATE, Socket, ahead_of, keep_within_bound, loopback_address};
+    use super::{
+        Events, LinkError, MAX_EVENT_BYTES, MAX_EVENTS, MAX_LATE, Socket, ahead_of,
+        keep_within_bound, loopback_address,
+    };
 
     /// How long the link waits for what the browser's side sends at once.
     const WAIT: Duration = Duration::from_secs(10);
@@ -285,6 +320,23 @@ mod tests {
         let mut message = Map::new();
         message.insert("method".into(), Value::from("call"));
         message
+    }
+
+    /// What a page reports during one command is bounded by its bytes as by its count, and an
+    /// event taken makes room for the next. Fails if either bound is lost, or a taken event still
+    /// counts.
+    #[test]
+    fn what_a_page_reports_during_a_command_is_bounded() {
+        let mut events = Events::default();
+        events.keep(json!(1), MAX_EVENT_BYTES - 1).expect("room");
+        assert!(matches!(events.keep(json!(2), 2), Err(LinkError::Gone(_))));
+        assert_eq!(events.take(), Some(json!(1)));
+        events.keep(json!(3), 2).expect("the first was taken");
+        assert_eq!(events.take(), Some(json!(3)));
+        for _ in 0..MAX_EVENTS {
+            events.keep(json!(4), 0).expect("room");
+        }
+        assert!(matches!(events.keep(json!(5), 0), Err(LinkError::Gone(_))));
     }
 
     /// An answer that comes after its request gave up, while the link waits for an event, is

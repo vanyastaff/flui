@@ -16,7 +16,7 @@ use flui_protocol::{
     window::{CaptureSource, ScreenshotParams},
 };
 use flui_runtime::{
-    agent::{Limits, Service, ServiceConfig, Session},
+    agent::{Limits, Service, ServiceConfig, Session, Status},
     snapshot::{
         WindowSnapshotAnswer, WindowSnapshotFormat, WindowSnapshotPixels, WindowSnapshotRefusal,
     },
@@ -229,4 +229,76 @@ fn a_conversation_sends_the_pixels_its_answer_announces() {
             [[30, 20, 10, 255], [60, 50, 40, 255]].concat().repeat(4)
         );
     }
+}
+
+/// A conversation with a window whose capture is `width` by `height` pixels, and the runtime that
+/// answers it; the window's handle.
+fn conversation(width: u32, height: u32) -> (UiRuntime, Session, Value) {
+    let bytes = vec![0; usize::try_from(width * height * 4).expect("a size in memory")];
+    let scripted = Rc::new(RefCell::new(WindowSnapshotAnswer::Pixels(
+        WindowSnapshotPixels::new(WindowSnapshotFormat::Bgra8Srgb, width, height, bytes, 1),
+    )));
+    let (runtime, agent, _window) = build_runtime_with_snapshot(Some(scripted));
+    let _ = runtime.drain_commands();
+    let window = json!(agent.id());
+    let service = Service::new(ServiceConfig {
+        records_native: false,
+        serves_window_screenshot: true,
+        token: TOKEN.to_owned(),
+        app: AppDescription::new("captured", "headless"),
+        limits: Limits::default(),
+        on_driver_gone: None,
+    });
+    service.window_opened(agent);
+    let session = greeted(&service, Instant::now(), Waker::noop());
+    (runtime, session, window)
+}
+
+/// Polls `session` and drains `runtime` until every request it took is answered.
+fn settle(runtime: &UiRuntime, session: &mut Session) {
+    for _ in 0..4 {
+        session.poll(Instant::now(), Waker::noop());
+        let _ = runtime.drain_commands();
+    }
+}
+
+/// A capture longer than any client reads is refused with what to do about it, and nothing
+/// follows the refusal: a client that met its header would have to give the conversation up.
+#[test]
+fn a_capture_longer_than_a_client_reads_is_refused() {
+    // One row past the 64 MiB a payload holds.
+    let (runtime, mut session, window) = conversation(4096, 4097);
+    let request = json!({ "id": 1, "method": "window.screenshot", "params": { "window": window } });
+    session.receive(&line(&request), Instant::now());
+    settle(&runtime, &mut session);
+    let frames = std::iter::from_fn(|| session.transmit()).collect::<Vec<_>>();
+    let [Frame::Line(refusal)] = frames.as_slice() else {
+        panic!("one line refuses it: {frames:?}");
+    };
+    let refusal = serde_json::from_slice::<Value>(refusal).expect("JSON");
+    assert_eq!(refusal["error"]["code"], "platform", "{refusal}");
+    assert!(
+        refusal["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("name a region")),
+        "{refusal}"
+    );
+}
+
+/// The answer that finds a client reading nothing closes the conversation, and its payload goes
+/// with it. Fails if the payload is queued on the closed conversation, which would then write a
+/// header no line announced.
+#[test]
+fn a_payload_is_not_sent_on_a_conversation_its_answer_closed() {
+    let (runtime, mut session, window) = conversation(2, 1);
+    let request = json!({ "id": 1, "method": "window.screenshot", "params": { "window": window } });
+    session.receive(&line(&request), Instant::now());
+    // As many refusals as a client may leave unread, each a line it has yet to take.
+    for _ in 0..1024 {
+        session.receive(b"not a request\n", Instant::now());
+    }
+    assert_eq!(session.status(), Status::Open, "at the bound, not past it");
+    settle(&runtime, &mut session);
+    assert_eq!(session.status(), Status::Closed, "the answer was one more");
+    assert_eq!(session.transmit(), None, "nothing is left to send");
 }

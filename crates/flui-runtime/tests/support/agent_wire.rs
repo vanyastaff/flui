@@ -243,7 +243,7 @@ pub(crate) fn client_bytes_are_answered_or_refused_in_whole_lines(
         let _ = host.pump(Duration::from_millis(16));
         session.poll(now, &waker);
         while let Some(frame) = session.transmit() {
-            let bytes = frame.into_bytes();
+            let bytes = frame.into_runs().concat();
             let written = String::from_utf8_lossy(&bytes);
             assert!(presented, "written with no token presented: {written:?}");
             assert_eq!(
