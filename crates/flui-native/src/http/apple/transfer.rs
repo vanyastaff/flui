@@ -39,6 +39,27 @@ pub(super) enum Disposition {
     Cancel,
 }
 
+/// What a task's metrics tell, which the session reports before its end.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Measured {
+    /// The task's connection carried other tasks beside it.
+    pub(super) multiplexed: bool,
+    /// How far the task's response got.
+    pub(super) reached: Reached,
+}
+
+/// How far a task's response got before the task ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Reached {
+    /// No byte of a response's head arrived, or the metrics told nothing.
+    #[default]
+    Nothing,
+    /// The response's head arrived, whether or not the session handed it
+    /// over: it holds back the head of a response without a type until it
+    /// has sniffed enough of the body.
+    Head,
+}
+
 /// One task's transfer, shared by the session's delegate and the request's
 /// thread.
 #[derive(Default)]
@@ -56,9 +77,8 @@ struct TransferState {
     chunks: VecDeque<Vec<u8>>,
     /// The bytes in `chunks`.
     buffered: usize,
-    /// The task's connection carried other tasks beside it, once the task
-    /// reported how it went.
-    multiplexed: bool,
+    /// What the task's metrics told, once the task reported how it went.
+    measured: Measured,
     /// The task ended: completed (`Ok`), failed or cancelled.
     end: Option<Result<(), HttpError>>,
     /// The delegate suspended the task while the buffer is full.
@@ -193,24 +213,26 @@ impl Transfer {
         self.changed.notify_all();
     }
 
-    /// The delegate heard how the task went, before its end; `read` answers
-    /// whether its connection carried others beside it.
-    pub(super) fn measured(&self, read: impl FnOnce() -> bool) {
-        let multiplexed = contain_os_entry("a URL session task's metrics", read);
-        self.lock().multiplexed = multiplexed.unwrap_or(false);
+    /// The delegate heard how the task went, before its end; `read` reads
+    /// its metrics. Metrics that failed to read tell nothing.
+    pub(super) fn measured(&self, read: impl FnOnce() -> Measured) {
+        let measured = contain_os_entry("a URL session task's metrics", read);
+        self.lock().measured = measured.unwrap_or_default();
     }
 
     /// Whether the task's connection carried others beside it, once the task
     /// ended.
     pub(super) fn is_multiplexed(&self) -> bool {
-        self.lock().multiplexed
+        self.lock().measured.multiplexed
     }
 
     /// The delegate heard the task's end. `read_failure` reads why it
-    /// failed; `None` is a task that completed.
-    pub(super) fn completed(&self, read_failure: impl FnOnce() -> Option<HttpError>) {
+    /// failed, for a response that got as far as the metrics told; `None`
+    /// is a task that completed.
+    pub(super) fn completed(&self, read_failure: impl FnOnce(Reached) -> Option<HttpError>) {
+        let reached = self.lock().measured.reached;
         let end = contain_os_entry("a URL session task's end", || {
-            read_failure().map_or(Ok(()), Err)
+            read_failure(reached).map_or(Ok(()), Err)
         })
         .unwrap_or_else(|| Err(delegate_failed("end")));
         self.end(end);
@@ -294,7 +316,7 @@ mod tests {
         );
 
         let transfer = Transfer::default();
-        delegate_method(|| transfer.completed(|| panic!("reading the error failed")));
+        delegate_method(|| transfer.completed(|_| panic!("reading the error failed")));
         assert!(settled(&transfer), "the end's panic left the transfer open");
         assert!(host_failure(transfer.await_head(&|_| ())));
     }
@@ -304,7 +326,7 @@ mod tests {
     #[test]
     fn a_task_ends_as_its_delegate_read_it() {
         let transfer = Transfer::default();
-        transfer.completed(|| Some(HttpError::Timeout));
+        transfer.completed(|_| Some(HttpError::Timeout));
         transfer.end(Err(HttpError::Cancelled));
         assert_eq!(transfer.await_head(&|_| ()).err(), Some(HttpError::Timeout));
 
@@ -314,7 +336,7 @@ mod tests {
             transfer.received(|| b"body".to_vec(), || ()),
             Disposition::Allow
         );
-        transfer.completed(|| None);
+        transfer.completed(|_| None);
         assert!(transfer.await_head(&|_| ()).is_ok());
         assert_eq!(
             transfer.await_chunk(|| ()),
@@ -359,10 +381,42 @@ mod tests {
         assert!(answered.is_ok());
         assert_eq!(told.take(), [Upload::Started, Upload::Finished]);
 
-        transfer.measured(|| true);
+        transfer.measured(|| Measured {
+            multiplexed: true,
+            reached: Reached::Head,
+        });
         assert!(transfer.is_multiplexed());
         delegate_method(|| transfer.measured(|| panic!("reading the metrics failed")));
         assert!(!transfer.is_multiplexed());
+    }
+
+    /// The task's end reads its failure for a response that got as far as
+    /// its metrics told: a head the session held back still arrived.
+    #[test]
+    fn a_failure_is_read_for_how_far_the_response_got() {
+        let heard = |measure: &dyn Fn(&Transfer)| {
+            let transfer = Transfer::default();
+            measure(&transfer);
+            let reached = Cell::new(None);
+            transfer.completed(|got| {
+                reached.set(Some(got));
+                None
+            });
+            reached.get()
+        };
+        assert_eq!(heard(&|_| ()), Some(Reached::Nothing), "no metrics");
+        assert_eq!(
+            heard(&|transfer| transfer.measured(|| Measured {
+                multiplexed: false,
+                reached: Reached::Head,
+            })),
+            Some(Reached::Head)
+        );
+        assert_eq!(
+            heard(&|transfer| delegate_method(|| transfer.measured(|| panic!("no metrics")))),
+            Some(Reached::Nothing),
+            "metrics that failed to read tell nothing"
+        );
     }
 
     /// A buffer at its limit suspends the task once, and the reader resumes

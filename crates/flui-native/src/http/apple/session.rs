@@ -29,7 +29,7 @@ use objc2_foundation::{
     NSURLSessionTaskMetrics,
 };
 
-use super::transfer::{Disposition, Transfer};
+use super::transfer::{Disposition, Measured, Reached, Transfer};
 use crate::http::blocking::coding::Decodes;
 use crate::http::blocking::{Abort, BlockingClient, Connection, Head, Stack, Upload};
 use crate::http::header_text;
@@ -301,7 +301,7 @@ define_class!(
                 AfterPanic::Answer(|()| ()),
                 || {
                     if let Some(transfer) = self.ivars().get(task) {
-                        transfer.measured(|| is_multiplexed(metrics));
+                        transfer.measured(|| measured(metrics));
                     }
                 },
             );
@@ -322,7 +322,7 @@ define_class!(
                     let Some(transfer) = self.ivars().get(task) else {
                         return;
                     };
-                    transfer.completed(|| error.map(failure));
+                    transfer.completed(|reached| error.map(|error| failure(error, reached)));
                 },
             );
         }
@@ -421,22 +421,31 @@ fn head(response: &NSURLResponse) -> Result<Head, HttpError> {
     Ok(Head { status, headers })
 }
 
-/// Whether the last exchange `metrics` tell of ran over HTTP/2 or HTTP/3,
-/// whose connections carry many.
-fn is_multiplexed(metrics: &NSURLSessionTaskMetrics) -> bool {
-    metrics
-        .transactionMetrics()
-        .lastObject()
-        .and_then(|last| last.networkProtocolName())
-        .is_some_and(|name| {
-            let name = name.to_string();
-            name.starts_with("h2") || name.starts_with("h3")
-        })
+/// What the last exchange `metrics` tell of says: whether it ran over HTTP/2
+/// or HTTP/3, whose connections carry many, and whether any byte of its
+/// response's head arrived.
+fn measured(metrics: &NSURLSessionTaskMetrics) -> Measured {
+    let Some(last) = metrics.transactionMetrics().lastObject() else {
+        return Measured::default();
+    };
+    let multiplexed = last.networkProtocolName().is_some_and(|name| {
+        let name = name.to_string();
+        name.starts_with("h2") || name.starts_with("h3")
+    });
+    let reached = if last.countOfResponseHeaderBytesReceived() > 0 {
+        Reached::Head
+    } else {
+        Reached::Nothing
+    };
+    Measured {
+        multiplexed,
+        reached,
+    }
 }
 
-/// The [`HttpError`] an `NSError` stands for: by its code in
-/// `NSURLErrorDomain`, else a failed connection.
-fn failure(error: &NSError) -> HttpError {
+/// The [`HttpError`] an `NSError` stands for, for a task that got as far as
+/// `reached`: by its code in `NSURLErrorDomain`, else a failed connection.
+fn failure(error: &NSError, reached: Reached) -> HttpError {
     let detail = error.localizedDescription().to_string();
     if error.domain().to_string() != "NSURLErrorDomain" {
         return HttpError::Connect { detail };
@@ -449,13 +458,17 @@ fn failure(error: &NSError) -> HttpError {
         // The server's response is bad, its body does not decode, or it does
         // not parse.
         -1011 | -1017..=-1015 => HttpError::Protocol { detail },
+        // NSURLErrorNetworkConnectionLost once the head arrived: the
+        // connection ended inside the response, before the body its head
+        // announced, which the contract calls a broken response.
+        -1005 if reached == Reached::Head => HttpError::Protocol { detail },
         // The secure connection failed, a server certificate is bad,
         // untrusted, expired or not yet valid, or a client certificate was
         // refused or required.
         -1206..=-1200 => HttpError::Tls { detail },
-        // Cannot find or connect to the host, the connection was lost, no
-        // network, DNS, roaming or data not allowed, and what names nothing
-        // more.
+        // Cannot find or connect to the host, the connection was lost before
+        // an answer, no network, DNS, roaming or data not allowed, and what
+        // names nothing more.
         _ => HttpError::Connect { detail },
     }
 }
@@ -463,5 +476,37 @@ fn failure(error: &NSError) -> HttpError {
 fn protocol(error: impl std::fmt::Display) -> HttpError {
     HttpError::Protocol {
         detail: error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_platform::http::HttpError;
+    use objc2_foundation::{NSError, NSString};
+
+    use super::{Reached, failure};
+
+    fn url_error(code: isize) -> objc2::rc::Retained<NSError> {
+        NSError::new(code, &NSString::from_str("NSURLErrorDomain"))
+    }
+
+    /// `NSURLErrorNetworkConnectionLost` is a broken response once the head
+    /// arrived, and a failed connection before it.
+    #[test]
+    fn a_connection_lost_inside_the_response_breaks_it() {
+        let lost = url_error(-1005);
+        assert!(matches!(
+            failure(&lost, Reached::Head),
+            HttpError::Protocol { .. }
+        ));
+        assert!(matches!(
+            failure(&lost, Reached::Nothing),
+            HttpError::Connect { .. }
+        ));
+        // Any other connection failure after the head stays one.
+        assert!(matches!(
+            failure(&url_error(-1004), Reached::Head),
+            HttpError::Connect { .. }
+        ));
     }
 }
