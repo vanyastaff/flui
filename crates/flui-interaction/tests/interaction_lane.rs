@@ -1655,7 +1655,7 @@ fn assert_queued_hover_retirement(mismatch: bool, failing_metadata: usize) {
         };
         if changed {
             // Synthetic motion is already Primary; Additional is a genuine
-            // full-PointerSource boundary for try_coalesce.
+            // full-PointerSource boundary for try_coalesce_from.
             motion.pointer.role = PointerRole::Additional;
         }
         PointerEvent::Move(PointerMove::new(

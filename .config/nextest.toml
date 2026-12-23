@@ -187,9 +187,10 @@ test-group = 'nested-cargo'
 # memory of each alone, measured 2026-12-22; every other test over 6 s stays under 0.9 GB).
 # Four at once pass a 16 GB machine: the kernel kills one, or the runner is lost.
 # Two at a time peak near 10 GB, and they start first, since the longest takes
-# minutes. A module whose tests start that worker joins the filter.
+# minutes. A module whose tests start that worker joins the filter, and so does a test that
+# builds a key space itself.
 [[profile.default.overrides]]
-filter = 'binary_id(flui-engine) & test(/^(gpu_context::warm_up_tests|replay::pipeline_(deferred|warmup)::tests)::/)'
+filter = 'binary_id(flui-engine) & (test(/^(gpu_context::warm_up_tests|replay::pipeline_(deferred|warmup)::tests)::/) | test(=tests::compositing_readback::a_release_build_makes_every_pipeline_on_direct3d_12))'
 test-group = 'gpu-key-space'
 priority = 90
 
@@ -217,10 +218,10 @@ filter = 'binary_id(flui-driver::driver_it) & test(/^nvda::/)'
 slow-timeout = { period = "300s", terminate-after = 3 }
 
 # GPU readback tests, each of which builds its own `wgpu::Device`, run one at
-# a time off Linux: a developer's one GPU, or WARP on the nightly Windows
-# runner, serves every process, and what it does under several devices at once
-# is not measured. On Linux they run beside the rest: lavapipe and llvmpipe are
-# a library in each process, and a readback test keeps about one core busy (it
+# a time off Linux: a developer's one GPU serves every process, and what it
+# does under several devices at once is not measured. On Linux they run beside
+# the rest: lavapipe and llvmpipe are a library in each process, and a
+# readback test keeps about one core busy (it
 # takes as long with 0, 1 or 4 raster threads). Measured 2026-12-22: the 88
 # tests of five readback modules passed four at a time on a 4-core machine that
 # was also building, and the coverage-blend test, on Vulkan and on GL, 24 times
@@ -313,3 +314,15 @@ test-group = 'x11-server'
 [[profile.default.overrides]]
 filter = 'package(flui-native) & test(/^drag::linux::x11::tests::/)'
 test-group = 'xdnd-selection'
+
+# A Windows machine without a GPU, a hosted runner included: `cargo nextest run --profile warp`.
+# WARP draws on the CPU, a library in each process as lavapipe is on Linux, so the readbacks run
+# beside each other. It compiles a shader at its first draw, an antialiased clip's in over a
+# minute, and the test that draws the most of them takes 15 minutes beside three others (4-core
+# runner, 2026-12-22). The tests that build a format's whole key space keep their group.
+[profile.warp]
+slow-timeout = { period = "300s", terminate-after = 6 }
+
+[[profile.warp.overrides]]
+filter = '(binary_id(flui-engine) & not test(/^(gpu_context::warm_up_tests|replay::pipeline_(deferred|warmup)::tests)::/) & not test(=tests::compositing_readback::a_release_build_makes_every_pipeline_on_direct3d_12)) | binary_id(flui-engine::painter_warm_path_allocation) | binary_id(flui::facade_it)'
+test-group = '@global'

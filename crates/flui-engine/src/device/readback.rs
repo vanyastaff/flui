@@ -5,7 +5,14 @@ use crate::{
     error::{Error, Result},
 };
 
-pub(crate) const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long a readback waits for its submission before it reports the GPU stalled.
+///
+/// Generous against a software rasterizer on a loaded CI runner, and far below the time nextest
+/// ends a test at, so a stall is a failure the caller sees, not a process that never returns. The
+/// crate's own tests wait longer: WARP, which draws them on a Windows machine without a GPU, takes
+/// over a minute to compile the shader of an antialiased clip at its first draw.
+pub(crate) const READBACK_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(test) { 300 } else { 60 });
 
 /// The readback's poll: wait for `submission` (the copy the capture just
 /// submitted), or for every submission when wgpu gave no index for it (a

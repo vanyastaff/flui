@@ -146,12 +146,11 @@ impl TextureCompositePipelines {
                     layout,
                     crate::shaders::TEXTURE_INSTANCED,
                     "Texture Composite Pipeline",
-                    TextureSourceAlpha::Premultiplied {
-                        blend: blend_state_for(mode).expect(
+                    TextureSourceAlpha::Premultiplied(
+                        blend_state_for(mode).expect(
                             "BUG: an image draw with an advanced mode composites through an isolated layer",
                         ),
-                        replaces_destination: !mode.keeps_destination_under_transparent_source(),
-                    },
+                    ),
                     samples,
                     depth,
                 )
@@ -191,12 +190,11 @@ impl TextureCompositePipelines {
         self.filtered_composite_cache
             .entry(mode)
             .or_insert_with(|| {
-                let source = TextureSourceAlpha::Premultiplied {
-                    blend: blend_state_for(mode).expect(
+                let source = TextureSourceAlpha::Premultiplied(
+                    blend_state_for(mode).expect(
                         "BUG: a filtered image with an advanced mode composites through an isolated layer",
                     ),
-                    replaces_destination: !mode.keeps_destination_under_transparent_source(),
-                };
+                );
                 create_unit_quad_pipeline(
                     gpu,
                     layout_ref,
@@ -391,44 +389,27 @@ fn create_image_isolation_pair(
 /// texels carry straight or premultiplied alpha.
 const PREMULTIPLIED_SOURCE_OVERRIDE: &str = "premultiplied_source";
 
-/// Overridable WGSL constant telling `texture_instanced.wgsl` that the blend
-/// mode replaces the destination under a transparent source so transparent
-/// texels must not be discarded.
-const REPLACES_DESTINATION_OVERRIDE: &str = "replaces_destination";
-
-/// Pairs a texture pipeline's `BlendState` with the shader override constants
-/// required for clip coverage and transparent-texel handling to agree.
+/// The alpha a texture pipeline's source texels carry, with the blend state and the shader
+/// constant that have to agree with it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum TextureSourceAlpha {
     Straight,
-    Premultiplied {
-        blend: wgpu::BlendState,
-        replaces_destination: bool,
-    },
+    /// Premultiplied texels, blended this way.
+    Premultiplied(wgpu::BlendState),
 }
 
 impl TextureSourceAlpha {
     const fn blend(self) -> wgpu::BlendState {
         match self {
             Self::Straight => wgpu::BlendState::ALPHA_BLENDING,
-            Self::Premultiplied { blend, .. } => blend,
+            Self::Premultiplied(blend) => blend,
         }
     }
 
     const fn constants(self) -> &'static [(&'static str, f64)] {
         match self {
             Self::Straight => &[],
-            Self::Premultiplied {
-                replaces_destination: false,
-                ..
-            } => &[(PREMULTIPLIED_SOURCE_OVERRIDE, 1.0)],
-            Self::Premultiplied {
-                replaces_destination: true,
-                ..
-            } => &[
-                (PREMULTIPLIED_SOURCE_OVERRIDE, 1.0),
-                (REPLACES_DESTINATION_OVERRIDE, 1.0),
-            ],
+            Self::Premultiplied(_) => &[(PREMULTIPLIED_SOURCE_OVERRIDE, 1.0)],
         }
     }
 }
@@ -458,10 +439,7 @@ fn instanced_texture_pair(
         layout,
         crate::shaders::TEXTURE_INSTANCED,
         "Instanced Texture Premultiplied Pipeline",
-        TextureSourceAlpha::Premultiplied {
-            blend: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-            replaces_destination: false,
-        },
+        TextureSourceAlpha::Premultiplied(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         samples,
         depth,
     );
@@ -501,13 +479,11 @@ pub(crate) fn create_instanced_texture_pipeline(
 
 #[cfg(test)]
 pub(crate) fn premultiplied_source_override_matches_the_shader() {
-    for name in [PREMULTIPLIED_SOURCE_OVERRIDE, REPLACES_DESTINATION_OVERRIDE] {
-        let declaration = format!("override {name}:");
-        assert!(
-            crate::shaders::TEXTURE_INSTANCED.contains(&declaration),
-            "no `{declaration}` in the instanced texture shader"
-        );
-    }
+    let declaration = format!("override {PREMULTIPLIED_SOURCE_OVERRIDE}:");
+    assert!(
+        crate::shaders::TEXTURE_INSTANCED.contains(&declaration),
+        "no `{declaration}` in the instanced texture shader"
+    );
 }
 
 #[cfg(all(test, feature = "testing"))]

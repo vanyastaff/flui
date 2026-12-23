@@ -347,7 +347,7 @@ fn coalescing_preserves_the_latest_dispatch_and_real_history() {
     use flui_platform::input::keyboard::Modifiers;
     let old_current = sampled_at(10);
     let changed_sensor = old_current.with_pressure(Pressure::try_new(0.2).expect("valid pressure"));
-    let older = PointerMove::new(mouse(), PointerButtons::NONE, old_current)
+    let mut older = PointerMove::new(mouse(), PointerButtons::NONE, old_current)
         .with_coalesced(vec![sampled_at(0), changed_sensor, sampled_at(5)])
         .with_predicted(vec![sampled_at(15)]);
     let mut newer = PointerMove::new(
@@ -358,12 +358,9 @@ fn coalescing_preserves_the_latest_dispatch_and_real_history() {
     .with_modifiers(Modifiers::SHIFT)
     .with_coalesced(vec![old_current, changed_sensor, sampled_at(18)])
     .with_predicted(vec![sampled_at(25)]);
-    let accepted_older = older.clone();
-    newer.try_coalesce(&older).expect("same pointer metadata");
-    assert_eq!(
-        older, accepted_older,
-        "the accepted earlier dispatch remains owned"
-    );
+    newer
+        .try_coalesce_from(&mut older)
+        .expect("same pointer metadata");
     assert_eq!(*newer.current(), sampled_at(20));
     assert_eq!(newer.predicted(), &[sampled_at(25)]);
     assert_eq!(newer.buttons, PointerButtons::only(PointerButton::PRIMARY));
@@ -449,35 +446,49 @@ fn coalescing_transfers_only_checked_history_ownership() {
     }
 }
 
-fn bounded_coalesced_history_keeps_latest_readings_and_predictions() {
-    use flui_platform::input::keyboard::Modifiers;
-    use flui_platform::input::pointer::DeviceId;
-    let ordinary = sampled_at(25);
-    let sensor = ordinary.with_pressure(Pressure::try_new(0.2).expect("valid pressure"));
-    let initial = PointerMove::new(
-        mouse()
-            .with_device(DeviceId::try_from(7_u64).expect("device identity"))
-            .with_role(PointerRole::Additional),
-        PointerButtons::only(PointerButton::PRIMARY),
-        sampled_at(50),
-    )
-    .with_modifiers(Modifiers::SHIFT)
-    .with_coalesced(vec![sampled_at(0), ordinary, sensor, sampled_at(40)])
-    .with_predicted(vec![sampled_at(60), sampled_at(75)]);
-    for (maximum, readings) in [
-        (0, vec![]),
-        (1, vec![sampled_at(40)]),
-        (2, vec![sensor, sampled_at(40)]),
-        (3, vec![ordinary, sensor, sampled_at(40)]),
-        (4, vec![sampled_at(0), ordinary, sensor, sampled_at(40)]),
-        (99, vec![sampled_at(0), ordinary, sensor, sampled_at(40)]),
-    ] {
-        let mut movement = initial.clone();
-        movement.retain_latest_coalesced(maximum);
+/// A move that folds in every earlier one, through a stall of three whole
+/// histories, keeps the latest one, in the storage it filled.
+fn a_folded_history_keeps_the_latest_readings_in_its_storage() {
+    const LIMIT: u64 = PointerMove::COALESCED_HISTORY_LIMIT as u64;
+    let moved = |nanos| {
+        PointerMove::new(mouse(), PointerButtons::NONE, sampled_at(nanos))
+            .with_predicted(vec![sampled_at(nanos + 1)])
+    };
+    let mut folded = moved(0);
+    let mut full = None;
+    for nanos in 1..=3 * LIMIT {
+        let mut newer = moved(nanos);
+        newer
+            .try_coalesce_from(&mut folded)
+            .expect("same pointer metadata");
+        folded = newer;
+        if nanos >= LIMIT {
+            let storage = folded.coalesced().as_ptr();
+            assert_eq!(*full.get_or_insert(storage), storage, "reading {nanos}");
+        }
+    }
+    let latest = (2 * LIMIT..3 * LIMIT).map(sampled_at).collect();
+    assert_eq!(folded, moved(3 * LIMIT).with_coalesced(latest));
+
+    // A packet whose own history fills the bound, folded in order and out of it.
+    let packet = |from: u64| {
+        moved(from + 3 * LIMIT).with_coalesced((from..from + 3 * LIMIT).map(sampled_at).collect())
+    };
+    for older in [0, 2 * LIMIT, 6 * LIMIT] {
+        let mut newer = packet(3 * LIMIT);
+        newer
+            .try_coalesce_from(&mut packet(older))
+            .expect("same pointer metadata");
+        let history = newer.coalesced();
         assert_eq!(
-            movement,
-            initial.clone().with_coalesced(readings),
-            "bounded measured readings retain ordering, coarse-time identity and every other dispatch field"
+            history.len(),
+            PointerMove::COALESCED_HISTORY_LIMIT,
+            "older {older}"
+        );
+        assert_eq!(
+            history.last(),
+            Some(&sampled_at(6 * LIMIT - 1)),
+            "older {older}"
         );
     }
 }
@@ -492,19 +503,13 @@ fn coalescing_refuses_every_pointer_metadata_mismatch_without_mutation() {
         PointerSource::new(base.id, PointerKind::Touch).with_role(base.role),
         base.with_role(PointerRole::Additional),
     ] {
-        let older = PointerMove::new(other, PointerButtons::NONE, sampled_at(0));
-        let mut newer = PointerMove::new(base, PointerButtons::NONE, sampled_at(20));
-        let before = newer.clone();
-        assert_eq!(newer.try_coalesce(&older), Err(MismatchedPointerSource));
-        assert_eq!(newer, before);
-        assert_eq!(*older.current(), sampled_at(0));
-        assert_eq!(older.pointer, other);
-        let mut older = older
+        let mut older = PointerMove::new(other, PointerButtons::NONE, sampled_at(0))
             .with_coalesced(vec![
                 sampled_at(0).with_pressure(Pressure::try_new(0.2).expect("pressure")),
             ])
             .with_predicted(vec![sampled_at(10)]);
-        let old_before = older.clone();
+        let mut newer = PointerMove::new(base, PointerButtons::NONE, sampled_at(20));
+        let (before, old_before) = (newer.clone(), older.clone());
         assert_eq!(
             newer.try_coalesce_from(&mut older),
             Err(MismatchedPointerSource)
@@ -517,11 +522,13 @@ fn coalescing_refuses_every_pointer_metadata_mismatch_without_mutation() {
 fn coalescing_keeps_distinct_current_time_readings_and_excludes_future_history() {
     let current = sampled_at(20);
     let same_time_sensor = current.with_pressure(Pressure::try_new(0.5).expect("valid pressure"));
-    let older = PointerMove::new(mouse(), PointerButtons::NONE, sampled_at(30))
+    let mut older = PointerMove::new(mouse(), PointerButtons::NONE, sampled_at(30))
         .with_coalesced(vec![sampled_at(10), current, same_time_sensor]);
     let mut newer = PointerMove::new(mouse(), PointerButtons::NONE, current)
         .with_coalesced(vec![sampled_at(10)]);
-    newer.try_coalesce(&older).expect("same pointer metadata");
+    newer
+        .try_coalesce_from(&mut older)
+        .expect("same pointer metadata");
     assert_eq!(
         newer.coalesced(),
         &[sampled_at(10), sampled_at(10), same_time_sensor]
@@ -702,8 +709,8 @@ fn input_vocabulary_contract() {
                 coalescing_refuses_every_pointer_metadata_mismatch_without_mutation,
             ),
             (
-                "bounded_coalesced_history_keeps_latest_readings_and_predictions",
-                bounded_coalesced_history_keeps_latest_readings_and_predictions,
+                "a_folded_history_keeps_the_latest_readings_in_its_storage",
+                a_folded_history_keeps_the_latest_readings_in_its_storage,
             ),
             (
                 "coalescing_transfers_only_checked_history_ownership",

@@ -206,7 +206,7 @@ fn timed_out_body_stream_emits_timeout_once_then_terminates_and_watchdog_exits_a
     );
     drop(chunks);
 
-    let (stack, _counters) = Scripted::new(Body::Endless);
+    let (stack, counters) = Scripted::new(Body::Endless);
     let client = Arc::new(BlockingClient::new(stack));
     let response = block_on(
         Http::new(Arc::clone(&client) as Arc<dyn flui_platform::http::HttpClient>).send(
@@ -215,7 +215,11 @@ fn timed_out_body_stream_emits_timeout_once_then_terminates_and_watchdog_exits_a
     )
     .expect("head arrives");
     let mut body = response.into_body();
-    std::thread::sleep(Duration::from_millis(80));
+    // The endless body answers a chunk for each one read until the watchdog
+    // stops it, however late the host's timer wakes the watchdog.
+    eventually("the deadline aborts the connection", || {
+        counters.aborted.load(AtomicOrdering::SeqCst) == 1
+    });
     // Drain any prefetched chunks, then observe `Timeout` once followed by `None`.
     let mut saw_timeout = false;
     for _ in 0..(CHUNKS_IN_FLIGHT + 4) {
@@ -266,12 +270,8 @@ fn timed_out_body_stream_emits_timeout_once_then_terminates_and_watchdog_exits_a
     drop(fast_http);
     assert_eq!(block_on(resp.into_body().into_bytes()), Ok(vec![7; 8]));
 
-    let deadline = Instant::now() + Duration::from_millis(300);
-    while watchdog.is_running() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(
-        !watchdog.is_running(),
-        "Watchdog thread must prune dead Weak deadlines and exit promptly once Exchange drops after client close"
+    eventually(
+        "the watchdog prunes dead deadlines and exits once the exchange drops after the client",
+        || !watchdog.is_running(),
     );
 }

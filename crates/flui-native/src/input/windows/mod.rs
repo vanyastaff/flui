@@ -53,6 +53,7 @@ use windows::Win32::{
     },
 };
 
+use crate::input::assembly::NativeContact;
 #[cfg(windows)]
 use crate::input::assembly::{Assembled, ContactRegistry};
 #[cfg(windows)]
@@ -74,6 +75,14 @@ use keystroke_queue::{
     drain_dead_char, drain_translated_chars, restore_translated_sys_chars,
     take_translated_sys_chars,
 };
+
+/// The mouse's contact, given the primary mouse identity: outside the 32-bit
+/// range of `WM_POINTER` ids. A mouse reaches the window by `WM_POINTER` under
+/// `EnableMouseInPointer` and by the legacy `WM_MOUSE*` messages (a host that
+/// keeps them, or a cursor moved by `SetCursorPos`), and a touchpad pans under
+/// the same cursor: all of it reads as this one contact, so its hover, presses
+/// and pans share one pointer.
+pub(crate) const MOUSE_CONTACT: NativeContact = NativeContact(1 << 32);
 
 /// The input position of the Windows host's table: the loop answers it, with
 /// the active keyboard layout and the platform handler its change reaches.
@@ -1320,7 +1329,7 @@ impl InputWindow {
         let motion = self.registry.borrow().raw_motion(
             raw::SURFACE,
             None,
-            raw::MOUSE_CONTACT,
+            MOUSE_CONTACT,
             crate::input::assembly::ReadingTime::epoch(flui_platform::EventTime::from_nanos(time)),
             delta,
             acceleration,
@@ -1472,8 +1481,8 @@ mod raw {
 
     use crate::input::assembly::{
         Assembled, ClickSettings, ClockChoice, ContactRegistry, CounterAnchor, DecodeError,
-        NativeCancel, NativeClock, NativeContact, NativeDevice, NativeReading, NativeSurface,
-        NativeTime, QpcTicks, ReadingAction, ReadingTime, WheelAxis, WheelReading, decode,
+        NativeCancel, NativeClock, NativeDevice, NativeReading, NativeSurface, NativeTime,
+        QpcTicks, ReadingAction, ReadingTime, WheelAxis, WheelReading, decode,
     };
 
     /// Rebases the queue's wrapping millisecond timestamp, and pointer readings'
@@ -1589,6 +1598,7 @@ mod raw {
         })
     }
 
+    use super::MOUSE_CONTACT;
     use crate::input::keys::{self, MOUSE_BUTTONS};
     use crate::owner::windows::control::OwnerPreferences;
     use crate::owner::windows::{get_x_lparam, get_y_lparam};
@@ -1597,14 +1607,6 @@ mod raw {
 
     /// Every Win32 registry serves one window.
     pub(crate) const SURFACE: NativeSurface = NativeSurface(0);
-
-    /// The mouse's contact, given the primary mouse identity: outside the 32-bit
-    /// range of `WM_POINTER` ids. Every route a mouse reaches the window by —
-    /// `WM_POINTER` under `EnableMouseInPointer`, the legacy `WM_MOUSE*`
-    /// messages (a host that keeps them, or a cursor moved by `SetCursorPos`)
-    /// and the wheel, which always comes as `WM_MOUSEWHEEL` — reads as this one
-    /// contact, so its hover, presses and scrolls share one pointer.
-    pub(super) const MOUSE_CONTACT: NativeContact = NativeContact(1 << 32);
 
     /// A window's pointer registry on `clock`, with the OS double-click
     /// thresholds `clicks`.

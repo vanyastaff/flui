@@ -60,27 +60,21 @@ pub(crate) mod wheel {
 
     #![forbid(unsafe_code)]
 
-    use flui_platform::input::pointer::{InputValueError, ScrollDelta, ScrollUnit};
+    use flui_platform::input::pointer::{ScrollDelta, ScrollUnit};
 
     use crate::input::scroll::{WheelAmount, wheel_step};
 
     /// The step a `WheelEvent` with `delta_mode` and these deltas makes. A
-    /// mode the DOM may add later follows `DOM_DELTA_PIXEL`.
-    ///
-    /// # Errors
-    /// [`InputValueError`] when a delta is not finite; the window drops such
-    /// an event.
-    pub(crate) fn step(
-        delta_mode: u32,
-        delta_x: f64,
-        delta_y: f64,
-    ) -> Result<ScrollDelta, InputValueError> {
+    /// mode the DOM may add later follows `DOM_DELTA_PIXEL`. `None` for a delta
+    /// that is not finite: the DOM names no phase to keep.
+    pub(crate) fn step(delta_mode: u32, delta_x: f64, delta_y: f64) -> Option<ScrollDelta> {
         let unit = match delta_mode {
             1 => ScrollUnit::Lines,
             2 => ScrollUnit::Pages,
             _ => ScrollUnit::Pixels,
         };
         wheel_step(
+            None,
             unit,
             WheelAmount::offset(delta_x),
             WheelAmount::offset(delta_y),
@@ -465,17 +459,17 @@ pub(crate) mod events {
         input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey},
         input::pointer::{
             ButtonChange, MotionAcceleration, MotionDelta, PenTool, PointerButton, PointerButtons,
-            PointerEvent, PointerId, PointerKind, PointerPosition, PointerRole, PointerSource,
-            ScrollEvent, ScrollInversion,
+            PointerEvent, PointerKind, PointerPosition, ScrollInversion, ScrollPrecision,
         },
     };
 
     use super::keys::key_composition;
     use super::pinch::{CtrlWheel, GestureEventKind, GestureTracker, WheelRoute, WheelStep};
     use crate::input::assembly::{
-        Assembled, ClockChoice, ContactRegistry, DecodeError, GesturePhase, GestureReading,
-        MoveBatch, NativeCancel, NativeClock, NativeContact, NativeReading, NativeSurface,
-        NativeTime, PenAngles, RawSensors, ReadingAction, ReadingTime, decode,
+        Assembled, ClockChoice, ContactRegistry, ContactScroll, DecodeError, GesturePhase,
+        GestureReading, MoveBatch, NativeCancel, NativeClock, NativeContact, NativeReading,
+        NativeSurface, NativeTime, PenAngles, RawPoint, RawSensors, ReadingAction, ReadingTime,
+        decode,
     };
     use crate::owner::web::event::{answer, client_position, holds_pointer_lock, pointer_position};
     use flui_platform::DispatchEventResult;
@@ -1840,8 +1834,7 @@ pub(crate) mod events {
     /// or rescale their amounts, and its table test runs them alike.
     ///
     /// A wheel event names no pointer: it is the mouse's, the contact pointer
-    /// events of the mouse open, with pointer identity one (reserved for it, so
-    /// no touch or pen takes it), at the wheel event's own position. No scroll
+    /// events of the mouse open, at the wheel event's own position. No scroll
     /// phase is guessed.
     fn convert_wheel_event(
         we: &web_sys::WheelEvent,
@@ -1850,27 +1843,25 @@ pub(crate) mod events {
         contacts: &RefCell<ContactRegistry>,
         inversion_key: Option<&JsValue>,
     ) -> Option<PlatformInput> {
-        let delta = super::wheel::step(we.delta_mode(), we.delta_x(), we.delta_y()).ok()?;
         // DOM getters run before the registry is borrowed: they can reenter.
-        let position = PointerPosition::try_new(wheel_position(we, canvas)).ok()?;
-        let modifiers = extract_modifiers_from_mouse(we);
-        // Before the mouse's first pointer event its contact is not open yet.
-        let pointer = contacts
-            .borrow()
-            .pointer(SURFACE, None, MOUSE_CONTACT)
-            .unwrap_or_else(|| {
-                PointerSource::new(
-                    PointerId::try_from(1_u64)
-                        .expect("BUG: the mouse's reserved identity is nonzero"),
-                    PointerKind::Mouse,
-                )
-                .with_role(PointerRole::Primary)
-            });
-        Some(PlatformInput::Pointer(PointerEvent::Scroll(
-            ScrollEvent::new(pointer, time, position, delta)
-                .with_modifiers(modifiers)
-                .with_inversion(wheel_inversion(we, inversion_key)),
-        )))
+        let delta = super::wheel::step(we.delta_mode(), we.delta_x(), we.delta_y())?;
+        let position = wheel_position(we, canvas);
+        let scroll = ContactScroll {
+            surface: SURFACE,
+            device: None,
+            contact: MOUSE_CONTACT,
+            position: Some(RawPoint {
+                x: position.x,
+                y: position.y,
+            }),
+            phase: None,
+            delta,
+            precision: ScrollPrecision::Unknown,
+            inversion: wheel_inversion(we, inversion_key),
+            time,
+            modifiers: extract_modifiers_from_mouse(we),
+        };
+        contacts.borrow().scroll(&scroll)
     }
 
     /// The key of WebKit's `webkitDirectionInvertedFromDevice`, when this
