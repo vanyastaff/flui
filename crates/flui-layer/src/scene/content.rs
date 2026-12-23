@@ -1307,7 +1307,7 @@ fn reads_destination(command: flui_painting::DrawCommand<'_>) -> bool {
         | DrawOp::Texture { .. }
         | DrawOp::Spatial { .. }
         | DrawOp::Shadow { .. }
-        | DrawOp::InsetShadow { .. }
+        | DrawOp::BoxShadow { .. }
         | DrawOp::RestoreLayer
         | DrawOp::Save
         | DrawOp::Restore => false,

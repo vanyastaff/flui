@@ -1,11 +1,11 @@
-//! GPU readback and `GpuWork` tests for analytical `InsetShadow` and `DrawOp::Shadow`.
+//! GPU readback and `GpuWork` tests for analytical `DrawOp::BoxShadow` and `DrawOp::Shadow`.
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use flui_foundation::geometry::{Offset, RRect, RSuperellipse, Radius, Rect};
 use flui_layer::{DamageRegion, FullReason, SceneBuilder};
 use flui_painting::{
-    BoxShape, Canvas,
+    BoxShadowSide, BoxShape, Canvas,
     paint::{Paint, Path},
     styling::{
         Border, BorderRadius, BorderRadiusExt, BorderSide, BorderStyle, BoxDecoration, BoxShadow,
@@ -189,7 +189,7 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
         "2px-blur inset shadow must start inside the 8px padding edge at y=26: {just_inside_border:?}"
     );
 
-    // 4. Quarter-turn (`90°`) and `30°` rotated `InsetShadow`: must rotate cleanly with the box
+    // 4. Quarter-turn (`90°`) and `30°` rotated inset shadow: must rotate cleanly with the box
     //    instead of vanishing (`outer_w < 0`) or bleeding outside the rotated silhouette.
     let mut c_rot = Canvas::new();
     c_rot.draw_rect(
@@ -240,11 +240,11 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
         RRect::from_rect_circular(Rect::from_xywh(-30.0, -15.0, 60.0, 30.0), 6.0),
         &Paint::fill(Color::WHITE),
     );
-    c_rot30.draw_inset_shadow(
+    c_rot30.draw_box_shadow(
         RRect::from_rect_circular(Rect::from_xywh(-30.0, -15.0, 60.0, 30.0), 6.0),
+        BoxShadowSide::Inset { spread: 2.0 },
         Offset::new(6.0, 6.0),
         flui_painting::BlurSigma::try_new(4.0).unwrap(),
-        2.0,
         Color::BLACK,
     );
     c_rot30.restore();
@@ -440,11 +440,11 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         &Paint::fill(Color::rgb(0, 255, 0)),
     );
-    c_zone.draw_inset_shadow(
+    c_zone.draw_box_shadow(
         big_tl,
+        BoxShadowSide::Inset { spread: 40.0 },
         Offset::ZERO,
         flui_painting::BlurSigma::ZERO,
-        40.0,
         Color::BLACK,
     );
     let mut b_zone = SceneBuilder::new();
@@ -460,11 +460,11 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
 
     let mut c_zero_spread = Canvas::new();
     c_zero_spread.draw_rrect(big_tl, &Paint::fill(Color::WHITE));
-    c_zero_spread.draw_inset_shadow(
+    c_zero_spread.draw_box_shadow(
         big_tl,
+        BoxShadowSide::Inset { spread: 0.0 },
         Offset::ZERO,
         flui_painting::BlurSigma::try_new(2.0).unwrap(),
-        0.0,
         Color::BLACK,
     );
     let mut b_zs = SceneBuilder::new();
@@ -483,11 +483,11 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         &Paint::fill(Color::WHITE),
     );
-    c_shared.draw_inset_shadow(
+    c_shared.draw_box_shadow(
         RRect::from_rect_circular(Rect::from_xywh(8.0, 8.0, 48.0, 48.0), 0.0),
+        BoxShadowSide::Inset { spread: 0.0 },
         Offset::new(8.0, 0.0),
         flui_painting::BlurSigma::ZERO,
-        0.0,
         Color::BLACK,
     );
     let mut b_shared = SceneBuilder::new();

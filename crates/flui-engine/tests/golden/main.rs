@@ -20,7 +20,7 @@ use flui_layer::{
     SurfaceKey, TransformLayer,
 };
 use flui_painting::{
-    BlurSigma, Canvas, DrawOp, FontCollection, TextContext, TextPainter,
+    BlurSigma, BoxShadowSide, Canvas, DrawOp, FontCollection, TextContext, TextPainter,
     paint::{
         BlendMode, BlurStyle, Clip, ColorFilter, ColorMatrix, GradientColorSpace, Image,
         ImageFilter, ImageRepeat, MaskFilter, Paint, Path, PointMode, Shader, StrokeCap,
@@ -660,7 +660,7 @@ fn paths_strokes_and_dashes_scene() -> Scene {
             .with_dash(vec![8.0, 5.0], 0.0),
     );
 
-    // Line, Oval, Arc, DRRect, RSuperellipse, InsetShadow, Points.
+    // Line, Oval, Arc, DRRect, RSuperellipse, BoxShadow, Points.
     canvas.draw_line(
         Point::new(152.0, 12.0),
         Point::new(192.0, 42.0),
@@ -689,11 +689,11 @@ fn paths_strokes_and_dashes_scene() -> Scene {
 
     let inset_box = RRect::from_rect_circular(Rect::from_xywh(162.0, 56.0, 44.0, 36.0), 8.0);
     canvas.draw_rrect(inset_box, &Paint::fill(Color::WHITE));
-    canvas.draw_inset_shadow(
+    canvas.draw_box_shadow(
         inset_box,
+        BoxShadowSide::Inset { spread: 0.0 },
         Offset::new(2.0, 2.0),
         BlurSigma::try_new(3.0).expect("finite positive sigma"),
-        0.0,
         Color::rgba(0, 0, 0, 120),
     );
 
@@ -767,7 +767,7 @@ fn paths_strokes_and_dashes_scene() -> Scene {
 }
 
 /// Stroked paths (miter limit, caps, joins, dashes), `MaskFilter::blur` in all
-/// four styles, `Line`, `Oval`, `Arc`, `DRRect`, `RSuperellipse`, `InsetShadow`,
+/// four styles, `Line`, `Oval`, `Arc`, `DRRect`, `RSuperellipse`, `BoxShadow`,
 /// `Points`, `ParagraphShadow`, and path/superellipse clips.
 #[test]
 fn paths_strokes_and_dashes() {
@@ -1391,7 +1391,7 @@ macro_rules! variant_names {
 variant_names!(DrawOp, DRAW_OPS, draw_op_tag:
     ClipRect, ClipRRect, ClipRSuperellipse, ClipPath, Line, Rect, RRect, RSuperellipse, Circle,
     Oval, Path, Paragraph, ParagraphShadow, Image, ImageRegion, ImageRepeat, ImageNineSlice,
-    ImageFiltered, Texture, Shadow, InsetShadow, Arc, DRRect, Points, Vertices, Color, Paint,
+    ImageFiltered, Texture, Shadow, BoxShadow, Arc, DRRect, Points, Vertices, Color, Paint,
     Atlas, Spatial, SaveLayer, RestoreLayer, Save, Restore,
 );
 

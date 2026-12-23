@@ -14,7 +14,7 @@ use flui_foundation::{LayerId, RenderId};
 use flui_layer::LayerTree;
 use flui_painting::paint::PaintStyle;
 use flui_painting::paint::{ClipOp, Paint};
-use flui_painting::{DisplayList, DrawCommand, DrawOp};
+use flui_painting::{BoxShadowSide, DisplayList, DrawCommand, DrawOp};
 use flui_painting::{paint::Clip, styling::Color};
 
 /// The stable single-line text of one [`DrawCommand`].
@@ -453,20 +453,23 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             ),
         },
 
-        DrawOp::InsetShadow {
+        DrawOp::BoxShadow {
             silhouette,
+            side,
             offset,
             sigma,
-            spread,
             color,
         } => DrawCommandSummary {
             line: format!(
-                "DrawInsetShadow rrect={} offset=({},{}) sigma={} spread={} color={}",
+                "DrawBoxShadow side={} rrect={} offset=({},{}) sigma={} color={}",
+                match side {
+                    BoxShadowSide::Outer => "outer".to_owned(),
+                    BoxShadowSide::Inset { spread } => format!("inset spread={}", f(*spread)),
+                },
                 fmt_rrect(cmd.payload(*silhouette)),
                 f(offset.dx),
                 f(offset.dy),
                 f(f64::from(sigma.get())),
-                f(*spread),
                 hex_color(*color),
             ),
         },

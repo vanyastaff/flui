@@ -6,33 +6,45 @@
 //! Nothing is rasterized here: the commands go into the canvas's display
 //! list.
 
-use std::sync::Once;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
     paint::{Paint, Path, Shader},
-    styling::{BoxDecoration, BoxShadow, Color, Gradient, ResolvedBorder},
+    styling::{BorderRadius, BoxDecoration, Color, Gradient, ResolvedBorder},
 };
-use flui_foundation::geometry::{Circle, DevicePixelRatio, Offset, Point, RRect, Rect};
+use flui_foundation::geometry::{Circle, DevicePixelRatio, Offset, Point, RRect, Radius, Rect};
 
+use super::box_shadow_paint::{
+    CastShape, circle_rrect, paint_inset_shadow, paint_outer_shadow, shadow_outset,
+};
+use super::circle_ring::circle_ring;
 use super::resolved_border::ResolvedSide;
 use crate::canvas::Canvas;
 
-/// One-shot gate for the "`border_radius` ignored on `BoxShape::Circle`"
-/// warning (see `resolve_silhouette` below).
+/// Whether the "`border_radius` ignored on `BoxShape::Circle`" warning was given
+/// (see `resolve_silhouette` below).
 ///
 /// `resolve_silhouette` runs from `BoxDecoration::paint` on every frame AND
 /// from `BoxDecoration::hit_test` on every pointer event, so an ungated
 /// `tracing::warn!` here would spam at frame-and-input rate for any
 /// decoration that keeps a mismatched `border_radius` set across rebuilds
 /// (e.g. an `AnimatedContainer` interpolating other fields). This is a
-/// static-misconfiguration notice, not a per-event diagnostic — so a
-/// process-lifetime `Once` gate limits this notice to its useful frequency.
-static WARN_CIRCLE_BORDER_RADIUS: Once = Once::new();
+/// static-misconfiguration notice, not a per-event diagnostic, so one notice
+/// in the process's lifetime is its useful frequency.
+static WARNED_CIRCLE_BORDER_RADIUS: AtomicBool = AtomicBool::new(false);
 
-/// One-shot gate for the "non-uniform border on a circle is unimplemented"
-/// warning (see `paint_circle_border` below) — same per-frame-spam
-/// rationale as [`WARN_CIRCLE_BORDER_RADIUS`].
-static WARN_CIRCLE_NON_UNIFORM_BORDER: Once = Once::new();
+/// Whether the "different side colours on a circle's border" warning was given (see
+/// `paint_circle_border` below), once for the reason of [`WARNED_CIRCLE_BORDER_RADIUS`].
+static WARNED_CIRCLE_BORDER_COLORS: AtomicBool = AtomicBool::new(false);
+
+/// Whether this call is the first to give the warning `given` records.
+///
+/// Recorded before the caller emits the event: a `tracing` subscriber is the application's
+/// code, and one that panics or paints a decoration of its own finds the notice given.
+/// `std::sync::Once` would be poisoned by the first and wait for itself in the second.
+fn first_to_warn(given: &AtomicBool) -> bool {
+    !given.swap(true, Ordering::Relaxed)
+}
 
 /// The decoration's resolved silhouette: the one shape used for the
 /// background fill, the shadow cast, the border, hit testing, and — on a
@@ -48,8 +60,8 @@ static WARN_CIRCLE_NON_UNIFORM_BORDER: Once = Once::new();
 /// than re-derived at each paint site. Resolving once is what keeps
 /// those sites from disagreeing about the shape, and it also means the
 /// `border_radius`-on-circle conflict is detected in one place rather
-/// than at every site that would have re-derived it (the warning itself
-/// fires at most once per process — see [`WARN_CIRCLE_BORDER_RADIUS`]).
+/// than at every site that would have re-derived it. The warning itself
+/// fires at most once per process ([`WARNED_CIRCLE_BORDER_RADIUS`]).
 enum Silhouette {
     /// `BoxShape::Rectangle`, no border radius. Carries no payload: the
     /// plain paint rect is already in scope as the outer `rect`
@@ -61,6 +73,43 @@ enum Silhouette {
     Circle(Circle<f64>),
 }
 
+impl Silhouette {
+    /// The silhouette as one rounded rect, `rect` being the paint rect it was resolved against.
+    fn rrect(&self, rect: Rect<f64>) -> RRect {
+        match self {
+            Self::Rect => RRect::from_rect(rect),
+            Self::RRect(rrect) => *rrect,
+            Self::Circle(circle) => circle_rrect(*circle),
+        }
+    }
+
+    /// The shape of an outer shadow whose edges `spread` moves out: a circle stays one, a box
+    /// follows the CSS curve ([`shadow_outset`]).
+    fn shadow_shape(&self, rect: Rect<f64>, spread: f64) -> CastShape {
+        match self {
+            Self::Circle(circle) => {
+                CastShape::Circle(Circle::new(circle.center, circle.radius + spread))
+            }
+            Self::Rect | Self::RRect(_) => {
+                CastShape::RRect(shadow_outset(&self.rrect(rect), spread))
+            }
+        }
+    }
+
+    /// The silhouette inside the band `border` paints, where an inset shadow is cast. A circle's
+    /// border of several colours paints no band ([`paint_circle_border`]).
+    fn padding_box(&self, rect: Rect<f64>, border: Option<&ResolvedBorder>) -> RRect {
+        let outer = self.rrect(rect);
+        match border {
+            Some(border) if matches!(self, Self::Circle(_)) && border.shared_color().is_none() => {
+                outer
+            }
+            Some(border) => border.inner_edge(&outer),
+            None => outer,
+        }
+    }
+}
+
 /// Resolves `decoration`'s silhouette against `rect`.
 ///
 /// `BoxShape::Circle` wins over `border_radius` unconditionally — the
@@ -69,19 +118,17 @@ enum Silhouette {
 /// assertions on (this crate's own test suite included), so this warns
 /// via `tracing` instead — testable in every profile — and paints the
 /// circle regardless. The warn fires at most once per process
-/// ([`WARN_CIRCLE_BORDER_RADIUS`]): this function is called from both
+/// ([`WARNED_CIRCLE_BORDER_RADIUS`]): this function is called from both
 /// `BoxDecoration::paint` (every frame) and `BoxDecoration::hit_test`
 /// (every pointer event), and an ungated warn would spam at that rate.
 fn resolve_silhouette(rect: Rect<f64>, decoration: &BoxDecoration) -> Silhouette {
     if decoration.shape.is_circle() {
-        if decoration.border_radius.is_some() {
-            WARN_CIRCLE_BORDER_RADIUS.call_once(|| {
-                tracing::warn!(
-                    "BoxDecoration: `border_radius` is ignored when `shape` is \
-                     `BoxShape::Circle`; the circle wins (this warn fires once \
-                     per process)"
-                );
-            });
+        if decoration.border_radius.is_some() && first_to_warn(&WARNED_CIRCLE_BORDER_RADIUS) {
+            tracing::warn!(
+                "BoxDecoration: `border_radius` is ignored when `shape` is \
+                 `BoxShape::Circle`; the circle wins (this warn fires once \
+                 per process)"
+            );
         }
         let radius = rect.shortest_side() / 2.0;
         return Silhouette::Circle(Circle::new(rect.center(), radius));
@@ -150,11 +197,8 @@ impl BoxDecoration {
                 if shadow.inset {
                     continue;
                 }
-                match &silhouette {
-                    Silhouette::Circle(circle) => paint_circle_shadow(canvas, *circle, shadow),
-                    Silhouette::RRect(rrect) => paint_shadow(canvas, rect, Some(*rrect), shadow),
-                    Silhouette::Rect => paint_shadow(canvas, rect, None, shadow),
-                }
+                let cast = silhouette.shadow_shape(rect, shadow.spread_radius);
+                paint_outer_shadow(canvas, cast, shadow);
             }
         }
 
@@ -245,26 +289,18 @@ impl BoxDecoration {
 
         // 3. Decoration image (above the background, below the border).
         //
-        // The image is clipped to the decoration's shape. On a circle this
-        // routes through a scoped SDF clip: `save` opens a scope the backend can
-        // unwind, `clip_rrect` with radii at half the shorter side narrows it to
-        // the circle, and `restore` closes it so the border painted afterwards is
+        // The image is clipped to the decoration's shape. A circle's clip is the
+        // circle's path, which the backend resolves as an exact distance field
+        // where the circle stands, as it draws the fill; a rounded rectangle of the
+        // same bounds would be fitted to the device grid beside it (ADR-0425 §4).
+        // `save` and `restore` scope it, so the border painted afterwards is
         // untouched.
-        //
-        // The clip is an exact distance field, not tessellated geometry.
         let layers = decoration.image_layers();
         if !layers.is_empty() {
             match &silhouette {
                 Silhouette::Circle(circle) => {
-                    let diameter = circle.radius * 2.0;
-                    let bounds = Rect::from_xywh(
-                        circle.center.x - circle.radius,
-                        circle.center.y - circle.radius,
-                        diameter,
-                        diameter,
-                    );
                     canvas.save();
-                    canvas.clip_rrect(RRect::from_rect_circular(bounds, circle.radius));
+                    canvas.clip_path(&Path::circle(circle.center, circle.radius));
                     paint_image_layers(canvas, rect, layers);
                     canvas.restore();
                 }
@@ -286,7 +322,12 @@ impl BoxDecoration {
                 if !shadow.inset {
                     continue;
                 }
-                paint_inset_shadow(canvas, rect, &silhouette, border.as_ref(), shadow);
+                if border.is_some_and(|border| border.non_finite) {
+                    canvas.refuse_non_finite_draw();
+                    continue;
+                }
+                let padding_box = silhouette.padding_box(rect, border.as_ref());
+                paint_inset_shadow(canvas, padding_box, shadow);
             }
         }
 
@@ -320,289 +361,86 @@ impl BoxDecoration {
 
 /// The decoration's rounded rect, when a border radius is set.
 fn decoration_rrect(rect: Rect<f64>, decoration: &BoxDecoration) -> Option<RRect> {
-    decoration.border_radius.map(|radius| {
-        RRect::from_rect_and_corners(
-            rect,
-            radius.top_left,
-            radius.top_right,
-            radius.bottom_right,
-            radius.bottom_left,
-        )
-    })
+    decoration
+        .border_radius
+        .map(|radius| fitted_rrect(rect, radius))
 }
 
-/// The circle-shape shadow silhouette: the fill circle's radius
-/// inflated by the spread radius and its center displaced by the
-/// shadow offset. `Circle::inflate` clamps the
-/// radius at 0, so a spread large enough to invert the circle degrades
-/// to a zero-radius point rather than panicking in `Canvas::draw_shadow`.
+/// `rect` with the corners `radius` authors, fitted to it: a corner without a positive radius on
+/// both axes is square, and radii that overlap shrink together ([`RRect::normalized`]).
 ///
-/// **Deliberate clamp:** a framework that inflates the RECT first (a
-/// 100×100 rect with `spread_radius = -1000` becomes an inverted
-/// `LTRB(1000, 1000, -900, -900)`) and then takes `shortest_side / 2` of
-/// that inverted rect lands on radius **950**. FLUI instead clamps
-/// `Circle::inflate`'s radius at 0, yielding radius **0** for the same
-/// input — a deliberate choice, not a missed case: a 950-radius shadow
-/// for a -1000 spread on a 100px box is
-/// arguably the more surprising number, and FLUI's own rect/rrect shadow
-/// path (`paint_shadow` below) does not clamp its `RRect::inflate` at all,
-/// so the two silhouettes already disagree on this edge case independent
-/// of this function. Clamping the circle path does not introduce a new
-/// inconsistency; it just avoids a shadow radius nearly an order of
-/// magnitude larger than the box it decorates.
-fn paint_circle_shadow(canvas: &mut Canvas, circle: Circle<f64>, shadow: &BoxShadow) {
-    let silhouette = circle
-        .inflate(shadow.spread_radius)
-        .translate(shadow.offset.into());
-    canvas.draw_shadow(
-        &Path::circle(silhouette.center, silhouette.radius),
-        shadow.color,
-        shadow.blur_radius,
-    );
+/// Fitted once, before anything is derived from the shape. A border's inner edge, a padding box
+/// and a shadow's silhouette are computed from the radii the fill is drawn with; from the
+/// authored ones, each would be fitted by a factor of its own and leave the outer curve. A rect
+/// or a radius that is not finite stays as authored, for the canvas to refuse.
+pub(super) fn fitted_rrect(rect: Rect<f64>, radius: BorderRadius) -> RRect {
+    let authored = [
+        radius.top_left,
+        radius.top_right,
+        radius.bottom_right,
+        radius.bottom_left,
+    ];
+    let finite = rect.is_finite()
+        && authored
+            .iter()
+            .all(|corner| corner.x.is_finite() && corner.y.is_finite());
+    let [top_left, top_right, bottom_right, bottom_left] = authored.map(|corner| {
+        if finite && !(corner.x > 0.0 && corner.y > 0.0) {
+            Radius::ZERO
+        } else {
+            corner
+        }
+    });
+    let rrect = RRect::from_rect_and_corners(rect, top_left, top_right, bottom_right, bottom_left);
+    if finite { rrect.normalized() } else { rrect }
 }
 
-/// Paints a uniform border on a circle as a stroked circle centered at
-/// `radius - width / 2` so its outer edge lands directly on the fill radius,
-/// matching the inside-stroke convention `paint_border` uses for the rect and
-/// rounded-rect paths without needing a double-rounded-rect contour.
-/// A width *exactly* at
-/// the diameter still satisfies that invariant — the stroke centers at
-/// radius 0 and spans `±radius`, so it paints a full disc in the border
-/// color. Only a width that *exceeds* the diameter is unsatisfiable
-/// (it would need a negative stroke-center radius), and that case is
-/// skipped rather than clamped, since clamping paints a disc **outside**
-/// the fill instead of a ring inside it (see the guard below).
+/// Paints the border of a circle, inside its fill.
 ///
-/// A non-uniform border on a circle is unimplemented: combining per-side
-/// border widths or colours with curved shapes is not supported yet (matching
-/// `paint_border` below), and falling through to the per-side strip painter
-/// would draw a square frame around a circular fill. So this warns at most
-/// once per process ([`WARN_CIRCLE_NON_UNIFORM_BORDER`]) and paints nothing.
+/// A uniform border is a circle stroked at `radius - width / 2`, so its outer edge lands on the
+/// fill radius. A width exactly at the diameter is a full disc in the border colour; a wider one
+/// would need a stroke centre of negative radius, and at zero it would paint a disc outside the
+/// fill, so it paints nothing.
+///
+/// Sides of one colour and different widths are one ring, its hole the circle's box inset by
+/// each side's width with each corner's radii shrunk by the sides beside it: a path about the
+/// circle's centre, which stays where the fill is ([`circle_ring`]). A hole of no area leaves a
+/// full disc.
+///
+/// Sides of different colours are not painted: the per-side strips of [`paint_border`] would
+/// draw a square frame around a round fill. That warns once per process
+/// ([`WARNED_CIRCLE_BORDER_COLORS`]).
 fn paint_circle_border(canvas: &mut Canvas, circle: Circle<f64>, border: &ResolvedBorder) {
+    if border.non_finite {
+        canvas.refuse_non_finite_draw();
+        return;
+    }
     if !border.sides().into_iter().any(ResolvedSide::paints) {
         return;
     }
-    let Some(side) = border.uniform_side() else {
-        WARN_CIRCLE_NON_UNIFORM_BORDER.call_once(|| {
+    if let Some(side) = border.uniform_side() {
+        let width = side.logical();
+        if width > circle.radius * 2.0 {
+            return;
+        }
+        canvas.draw_circle(
+            circle.center,
+            circle.radius - width / 2.0,
+            &Paint::stroke(side.color, width),
+        );
+        return;
+    }
+    let Some(color) = border.shared_color() else {
+        if first_to_warn(&WARNED_CIRCLE_BORDER_COLORS) {
             tracing::warn!(
-                "non-uniform border on a BoxShape::Circle is not painted; \
-                 per-side circular borders are not supported yet \
+                "a border of different side colours on a BoxShape::Circle is not painted \
                  (this warn fires once per process)"
             );
-        });
+        }
         return;
     };
-    let width = side.logical();
-    let diameter = circle.radius * 2.0;
-    if width > diameter {
-        // Past the diameter the invariant is unsatisfiable: the stroke
-        // center would need a negative radius, and pinning it at 0 while
-        // keeping the full `width` puts the stroke's outer edge at
-        // `width / 2 > radius` -- a disc bulging OUTSIDE the fill rather
-        // than a ring inside it. Skip instead of painting that.
-        //
-        // Exactly AT the diameter is not this case and must not be folded
-        // into it: `radius - width / 2` is 0, and a stroke of width
-        // `2 * radius` centered there spans `±radius`, landing its outer
-        // edge exactly on the fill radius. That is a full disc in the
-        // border color, which is the correct rendering of a border as
-        // thick as the shape -- skipping it would silently drop the
-        // border color instead.
-        //
-        // Deliberate: without this guard an over-wide border would reach
-        // `draw_circle` with a zero-or-negative radius. FLUI declines to
-        // paint rather than depend on a backend's handling of a degenerate
-        // radius.
-        return;
-    }
-    let stroke_radius = circle.radius - width / 2.0;
-    let paint = Paint::stroke(side.color, width);
-    canvas.draw_circle(circle.center, stroke_radius, &paint);
-}
-
-/// One box shadow: the casting silhouette is the decoration's shape
-/// (the rounded rect, or the plain rect as a zero-radius one),
-/// inflated by the spread radius and displaced by the offset; the blur
-/// radius rides as the shadow primitive's elevation (the engine's blur
-/// input).
-fn paint_shadow(canvas: &mut Canvas, rect: Rect<f64>, rrect: Option<RRect>, shadow: &BoxShadow) {
-    let base = rrect.unwrap_or_else(|| RRect::from_rect_circular(rect, 0.0));
-    let mut silhouette = base.inflate(shadow.spread_radius);
-    silhouette.rect = silhouette.rect.translate_offset(shadow.offset);
-    canvas.draw_shadow(
-        &Path::from_rrect(silhouette),
-        shadow.color,
-        shadow.blur_radius,
-    );
-}
-
-/// Paints an inner box shadow clipped to the decoration's padding edge
-/// (inside any solid border, CSS Backgrounds 3 §7.1.1).
-///
-/// For `BoxShape::Circle`, `RRect::from_rect_circular` with radius equal to half
-/// the inner diameter evaluates the exact Euclidean circle SDF in the shadow shader.
-fn paint_inset_shadow(
-    canvas: &mut Canvas,
-    rect: Rect<f64>,
-    silhouette: &Silhouette,
-    border: Option<&ResolvedBorder>,
-    shadow: &BoxShadow,
-) {
-    use crate::display_list::BlurSigma;
-    use flui_foundation::geometry::Radius;
-
-    let Some(sigma) = BlurSigma::from_blur_radius(shadow.blur_radius) else {
-        canvas.refuse_non_finite_draw();
-        return;
-    };
-    if border.is_some_and(|border| border.non_finite) {
-        canvas.refuse_non_finite_draw();
-        return;
-    }
-
-    let padding_box = match silhouette {
-        Silhouette::Circle(circle) => {
-            if !circle.center.x.is_finite()
-                || !circle.center.y.is_finite()
-                || !circle.radius.is_finite()
-            {
-                canvas.refuse_non_finite_draw();
-                return;
-            }
-            let inset = match border {
-                Some(b) => b.uniform_side().map_or(0.0, ResolvedSide::logical),
-                _ => 0.0,
-            };
-            let inner_radius = circle.radius - inset;
-            if !inner_radius.is_finite() || inner_radius <= 0.0 {
-                if !inner_radius.is_finite()
-                    || !shadow.offset.dx.is_finite()
-                    || !shadow.offset.dy.is_finite()
-                    || !shadow.spread_radius.is_finite()
-                {
-                    canvas.refuse_non_finite_draw();
-                }
-                return;
-            }
-            let diameter = inner_radius * 2.0;
-            let bounds = Rect::from_xywh(
-                circle.center.x - inner_radius,
-                circle.center.y - inner_radius,
-                diameter,
-                diameter,
-            );
-            RRect::from_rect_circular(bounds, inner_radius)
-        }
-        Silhouette::RRect(rrect) => {
-            let raw_corners = [
-                rrect.top_left,
-                rrect.top_right,
-                rrect.bottom_right,
-                rrect.bottom_left,
-            ];
-            if !rrect.rect.is_finite()
-                || !raw_corners
-                    .into_iter()
-                    .all(|rad| rad.x.is_finite() && rad.y.is_finite())
-            {
-                canvas.refuse_non_finite_draw();
-                return;
-            }
-            let clean = |rad: Radius<f64>| {
-                if rad.x > 0.0 && rad.y > 0.0 {
-                    rad
-                } else {
-                    Radius::ZERO
-                }
-            };
-            let base = RRect::from_rect_and_corners(
-                rrect.rect,
-                clean(raw_corners[0]),
-                clean(raw_corners[1]),
-                clean(raw_corners[2]),
-                clean(raw_corners[3]),
-            )
-            .normalized();
-            let (l, t, r, b) = border.map_or((0.0, 0.0, 0.0, 0.0), |bdr| {
-                (
-                    bdr.left.logical(),
-                    bdr.top.logical(),
-                    bdr.right.logical(),
-                    bdr.bottom.logical(),
-                )
-            });
-            let inner_rect = Rect::from_ltrb(
-                base.rect.left() + l,
-                base.rect.top() + t,
-                base.rect.right() - r,
-                base.rect.bottom() - b,
-            );
-            if !(inner_rect.width() > 0.0 && inner_rect.height() > 0.0) {
-                if !inner_rect.is_finite()
-                    || !shadow.offset.dx.is_finite()
-                    || !shadow.offset.dy.is_finite()
-                    || !shadow.spread_radius.is_finite()
-                {
-                    canvas.refuse_non_finite_draw();
-                }
-                return;
-            }
-            RRect::from_rect_and_corners(
-                inner_rect,
-                Radius::new(
-                    (base.top_left.x - l).max(0.0),
-                    (base.top_left.y - t).max(0.0),
-                ),
-                Radius::new(
-                    (base.top_right.x - r).max(0.0),
-                    (base.top_right.y - t).max(0.0),
-                ),
-                Radius::new(
-                    (base.bottom_right.x - r).max(0.0),
-                    (base.bottom_right.y - b).max(0.0),
-                ),
-                Radius::new(
-                    (base.bottom_left.x - l).max(0.0),
-                    (base.bottom_left.y - b).max(0.0),
-                ),
-            )
-        }
-        Silhouette::Rect => {
-            let (l, t, r, b) = border.map_or((0.0, 0.0, 0.0, 0.0), |bdr| {
-                (
-                    bdr.left.logical(),
-                    bdr.top.logical(),
-                    bdr.right.logical(),
-                    bdr.bottom.logical(),
-                )
-            });
-            let inner_rect = Rect::from_ltrb(
-                rect.left() + l,
-                rect.top() + t,
-                rect.right() - r,
-                rect.bottom() - b,
-            );
-            if !(inner_rect.width() > 0.0 && inner_rect.height() > 0.0) {
-                if !inner_rect.is_finite()
-                    || !shadow.offset.dx.is_finite()
-                    || !shadow.offset.dy.is_finite()
-                    || !shadow.spread_radius.is_finite()
-                {
-                    canvas.refuse_non_finite_draw();
-                }
-                return;
-            }
-            RRect::from_rect_circular(inner_rect, 0.0)
-        }
-    };
-
-    canvas.draw_inset_shadow(
-        padding_box,
-        shadow.offset,
-        sigma,
-        shadow.spread_radius,
-        shadow.color,
-    );
+    let widths = border.sides().map(ResolvedSide::logical);
+    canvas.draw_path(&circle_ring(circle, widths), &Paint::fill(color));
 }
 
 /// Resolves an alignment-relative [`Gradient`] into a pixel-space
@@ -718,11 +556,10 @@ fn paint_decoration_image(
 ///
 /// Each band lies INSIDE the shape's edge: its inner edge is the outer edge moved by the
 /// resolved width, a whole number of device pixels, so the engine fits the two edges of every
-/// band that many pixels apart. A uniform border is a filled outer/inner rounded-rect pair
-/// (`draw_drrect`). A border whose painted sides share one colour under a radius is one ring
-/// too, its inner shape the outer one inset by each side's width with each corner's radii
-/// shrunk by the sides beside it. Any other border is four filled edge rectangles, and the
-/// radius is ignored on that path.
+/// band that many pixels apart. A uniform border, and one under a radius whose painted sides
+/// share one colour, is one ring (`draw_drrect`) whose hole is
+/// [`ResolvedBorder::inner_edge`]. Any other border is four filled edge rectangles, and the
+/// radius is ignored on that path. `rrect`'s radii are already fitted ([`fitted_rrect`]).
 ///
 /// `pub(crate)`: also reused by `TableBorder::paint` for `TableBorder`'s outer edge, so the
 /// split is written once.
@@ -732,16 +569,14 @@ pub(crate) fn paint_border(
     rrect: Option<RRect>,
     border: &ResolvedBorder,
 ) {
-    use flui_foundation::geometry::Radius;
-
     if border.non_finite {
         canvas.refuse_non_finite_draw();
         return;
     }
-    let outer = rrect.unwrap_or_else(|| RRect::from_rect_circular(rect, 0.0));
-    if let Some(side) = border.uniform_side() {
-        let inner = outer.inflate(-side.logical());
-        canvas.draw_drrect(outer, inner, &Paint::fill(side.color));
+    let one_ring = rrect.is_some() || border.uniform_side().is_some();
+    if one_ring && let Some(color) = border.shared_color() {
+        let outer = rrect.unwrap_or_else(|| RRect::from_rect(rect));
+        canvas.draw_drrect(outer, border.inner_edge(&outer), &Paint::fill(color));
         return;
     }
     let [left, top, right, bottom] = border.sides();
@@ -751,25 +586,6 @@ pub(crate) fn paint_border(
         right.logical(),
         bottom.logical(),
     );
-    if let (Some(rrect), Some(color)) = (rrect, border.shared_color()) {
-        let shrink = |radius: Radius<f64>, x: f64, y: f64| {
-            Radius::new((radius.x - x).max(0.0), (radius.y - y).max(0.0))
-        };
-        let inner = RRect::from_rect_and_corners(
-            Rect::from_ltrb(
-                rrect.rect.left() + l,
-                rrect.rect.top() + t,
-                rrect.rect.right() - r,
-                rrect.rect.bottom() - b,
-            ),
-            shrink(rrect.top_left, l, t),
-            shrink(rrect.top_right, r, t),
-            shrink(rrect.bottom_right, r, b),
-            shrink(rrect.bottom_left, l, b),
-        );
-        canvas.draw_drrect(rrect, inner, &Paint::fill(color));
-        return;
-    }
     let (x0, y0, x1, y1) = (rect.min.x, rect.min.y, rect.max.x, rect.max.y);
     if top.paints() {
         canvas.draw_rect(Rect::from_ltrb(x0, y0, x1, y0 + t), &Paint::fill(top.color));

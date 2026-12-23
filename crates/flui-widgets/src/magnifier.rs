@@ -1,14 +1,21 @@
 //! [`RawMagnifier`]: a loupe that shows what is painted behind it, enlarged.
 
-use flui_foundation::geometry::{Offset, Point, Radius, Rect, Size};
+use std::any::Any;
+
+use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, RRect, Radius, Rect, Size};
 use flui_objects::{Oval, StackFit};
 use flui_painting::BoxShape;
-use flui_painting::paint::{ImageFilter, ImageSampling, ImageTransform};
-use flui_painting::styling::{Border, BorderRadius, BorderSide, BoxDecoration, BoxShadow};
+use flui_painting::paint::{Clip, ClipOp, ImageFilter, ImageSampling, ImageTransform, Path};
+use flui_painting::styling::{
+    Border, BorderRadius, BorderSide, BoxDecoration, BoxShadow, DecorationPaintOptions,
+};
+use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_view::prelude::{BuildContext, StatelessView};
 use flui_view::{BoxedView, Child, IntoView, ViewExt};
 
-use crate::{BackdropFilter, ClipOval, ClipRRect, DecoratedBox, SizedBox, Stack};
+use crate::{
+    BackdropFilter, ClipOval, ClipRRect, CustomPaint, DecoratedBox, LayoutBuilder, SizedBox, Stack,
+};
 
 /// How many times a [`RawMagnifier`] enlarges: finite and above zero.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -58,14 +65,15 @@ pub enum MagnifierShape {
     Capsule,
 }
 
-/// What a [`RawMagnifier`] draws over its edge, in its shape: a border and
+/// What a [`RawMagnifier`] draws at its edge, in its shape: a border and
 /// shadows.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
 pub struct MagnifierDecoration {
     /// The line along the outline.
     pub border: Option<BorderSide>,
-    /// The shadows the magnifier casts.
+    /// The shadows the magnifier casts: outside its shape, never over what it
+    /// shows, or inside it for an inset one.
     pub shadows: Vec<BoxShadow>,
 }
 
@@ -103,6 +111,9 @@ impl MagnifierDecoration {
 ///
 /// A size or an offset that makes the enlargement non-finite draws the
 /// shape without the backdrop, and logs an error.
+///
+/// It is built for the size it is laid out at, as a [`LayoutBuilder`] is, so it has no dry
+/// layout, and no intrinsic size along a side asked for as infinite.
 #[derive(Clone, Debug, StatelessView)]
 pub struct RawMagnifier {
     size: Size<f64>,
@@ -143,7 +154,8 @@ impl RawMagnifier {
         self
     }
 
-    /// The border and shadows over the edge.
+    /// The border along the edge and the shadows it casts. An outer shadow
+    /// falls outside the outline and never over what the magnifier shows.
     #[must_use]
     pub fn decoration(mut self, decoration: MagnifierDecoration) -> Self {
         self.decoration = decoration;
@@ -157,11 +169,11 @@ impl RawMagnifier {
         self
     }
 
-    /// The transform that shows the point `focal_offset` from the centre at
+    /// The transform of a loupe of `size` that shows the point `focal_offset` from the centre at
     /// the centre, `scale` times larger: `p ↦ c + s·(p − (c + f))`.
-    fn filter(&self) -> Option<ImageFilter> {
+    fn filter(&self, size: Size<f64>) -> Option<ImageFilter> {
         let s = self.scale.get();
-        let centre = Point::new(self.size.width / 2.0, self.size.height / 2.0);
+        let centre = Point::new(size.width / 2.0, size.height / 2.0);
         let focal = Point::new(
             centre.x + self.focal_offset.dx,
             centre.y + self.focal_offset.dy,
@@ -180,7 +192,7 @@ impl RawMagnifier {
             }),
             Err(error) => {
                 tracing::error!(
-                    size = ?self.size,
+                    ?size,
                     focal_offset = ?self.focal_offset,
                     %error,
                     "a RawMagnifier cannot enlarge"
@@ -190,8 +202,8 @@ impl RawMagnifier {
         }
     }
 
-    fn clip(&self, content: BoxedView) -> BoxedView {
-        let Size { width, height } = self.size;
+    fn clip(&self, size: Size<f64>, content: BoxedView) -> BoxedView {
+        let Size { width, height } = size;
         match self.shape {
             MagnifierShape::Circle => {
                 let side = width.min(height);
@@ -214,45 +226,135 @@ impl RawMagnifier {
         }
     }
 
-    fn outline(&self) -> Option<BoxedView> {
-        let MagnifierDecoration { border, shadows } = &self.decoration;
-        if border.is_none() && shadows.is_empty() {
-            return None;
-        }
-        let mut decoration = BoxDecoration::new();
-        decoration.border = border.map(Border::all);
-        decoration.box_shadow = (!shadows.is_empty()).then(|| shadows.clone());
+    /// `decoration` in the outline's shape at `size`.
+    fn shaped(&self, size: Size<f64>, mut decoration: BoxDecoration) -> BoxDecoration {
         match self.shape {
             MagnifierShape::Circle => decoration.shape = BoxShape::Circle,
             MagnifierShape::RoundedRect { radius } => {
                 decoration.border_radius = Some(BorderRadius::all(Radius::circular(radius)));
             }
             MagnifierShape::Capsule => {
-                let radius = self.size.width.min(self.size.height) / 2.0;
+                let radius = size.width.min(size.height) / 2.0;
                 decoration.border_radius = Some(BorderRadius::all(Radius::circular(radius)));
             }
         }
+        decoration
+    }
+
+    /// The shadows cast outside the outline, cut out of it: they are painted
+    /// over the enlarged backdrop, which they must not darken, and painted
+    /// under it they would be enlarged with it.
+    fn cast_shadows(&self, size: Size<f64>) -> Option<BoxedView> {
+        let shadows: Vec<BoxShadow> = self
+            .decoration
+            .shadows
+            .iter()
+            .filter(|shadow| !shadow.inset)
+            .copied()
+            .collect();
+        (!shadows.is_empty()).then(|| {
+            let painter = CastShadows {
+                decoration: self.shaped(size, BoxDecoration::new().set_box_shadow(Some(shadows))),
+            };
+            CustomPaint::new()
+                .foreground_painter(painter)
+                .child(SizedBox::expand())
+                .boxed()
+        })
+    }
+
+    /// The magnifier laid out at `size`: the enlargement, the glass, its shadows and its border
+    /// all follow that one size, which is not the requested one where the parent's constraints
+    /// do not allow it.
+    fn laid_out(&self, size: Size<f64>) -> impl IntoView + use<> {
+        let content = match self.child.clone().into_inner() {
+            Some(child) => child,
+            None => SizedBox::expand().boxed(),
+        };
+        let content = match self.filter(size) {
+            Some(filter) => BackdropFilter::new(filter).child(content).boxed(),
+            None => content,
+        };
+        let mut layers = vec![self.clip(size, content)];
+        layers.extend(self.cast_shadows(size));
+        layers.extend(self.outline(size));
+        Stack::new(layers).fit(StackFit::Expand)
+    }
+
+    /// The border and the shadows cast inside the outline.
+    fn outline(&self, size: Size<f64>) -> Option<BoxedView> {
+        let MagnifierDecoration { border, shadows } = &self.decoration;
+        let inner: Vec<BoxShadow> = shadows
+            .iter()
+            .filter(|shadow| shadow.inset)
+            .copied()
+            .collect();
+        if border.is_none() && inner.is_empty() {
+            return None;
+        }
+        let mut decoration = BoxDecoration::new();
+        decoration.border = border.map(Border::all);
+        decoration.box_shadow = (!inner.is_empty()).then_some(inner);
         Some(
-            DecoratedBox::new(decoration)
+            DecoratedBox::new(self.shaped(size, decoration))
                 .child(SizedBox::expand())
                 .boxed(),
         )
     }
 }
 
+/// Paints a decoration's outer shadows everywhere but inside its shape.
+#[derive(Debug, PartialEq)]
+struct CastShadows {
+    decoration: BoxDecoration,
+}
+
+impl CustomPainter for CastShadows {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        let size = ctx.size();
+        let rect = Rect::from_xywh(0.0, 0.0, size.width, size.height);
+        let canvas = ctx.canvas();
+        canvas.save();
+        match (self.decoration.shape, self.decoration.border_radius) {
+            // The circle's own path, which clips where it stands: a sharp circle's shadow is
+            // drawn there, where a rounded rectangle is fitted to the device grid
+            // (ADR-0425 §4) and would leave a wider ring on one side.
+            (BoxShape::Circle, _) => canvas.clip_path_with(
+                &Path::circle(rect.center(), size.width.min(size.height) / 2.0),
+                ClipOp::Difference,
+                Clip::AntiAlias,
+            ),
+            (BoxShape::Rectangle, radii) => {
+                let radii = radii.unwrap_or_default();
+                let outline = RRect::from_rect_and_corners(
+                    rect,
+                    radii.top_left,
+                    radii.top_right,
+                    radii.bottom_right,
+                    radii.bottom_left,
+                );
+                canvas.clip_rrect_with(outline, ClipOp::Difference, Clip::AntiAlias);
+            }
+        }
+        self.decoration.paint(
+            canvas,
+            rect,
+            DevicePixelRatio::ONE,
+            DecorationPaintOptions::default(),
+        );
+        canvas.restore();
+    }
+
+    fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
+        (old as &dyn Any).downcast_ref::<Self>() != Some(self)
+    }
+}
+
 impl StatelessView for RawMagnifier {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        let content = match self.child.clone().into_inner() {
-            Some(child) => child,
-            None => SizedBox::expand().boxed(),
-        };
-        let content = match self.filter() {
-            Some(filter) => BackdropFilter::new(filter).child(content).boxed(),
-            None => content,
-        };
-        let mut layers = vec![self.clip(content)];
-        layers.extend(self.outline());
-        SizedBox::new(self.size.width, self.size.height)
-            .child(Stack::new(layers).fit(StackFit::Expand))
+        let magnifier = self.clone();
+        SizedBox::new(self.size.width, self.size.height).child(LayoutBuilder::new(
+            move |_ctx, constraints| magnifier.laid_out(constraints.biggest()),
+        ))
     }
 }

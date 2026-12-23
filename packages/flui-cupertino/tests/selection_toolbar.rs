@@ -148,7 +148,7 @@ fn drawn(t: &mut Tester, bar: Color, divider: Color, ratio: f64) -> Drawn {
                     Point::new(x / ratio, y / ratio)
                 }));
             }
-            DrawOp::Shadow { color, .. } => drawn.shadows.push(*color),
+            DrawOp::BoxShadow { color, .. } => drawn.shadows.push(*color),
             DrawOp::Paragraph { color, .. } => drawn.labels.push(*color),
             _ => {}
         }

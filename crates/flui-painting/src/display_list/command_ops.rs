@@ -5,6 +5,7 @@
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 
 use super::BlurSigma;
+use super::box_shadow::BoxShadowSide;
 use super::command::{DrawCommand, DrawOp};
 use super::payload::{StoredPayload, resolve};
 
@@ -250,7 +251,7 @@ pub(crate) fn paragraph_shadow_extent(
 
 /// How many elevations a shadow's ink reaches past its path. The GPU's
 /// shadow, the analytic instance (`flui-engine`'s
-/// `try_draw_analytic_box_shadow`) and the blurred path alike (ADR-0428),
+/// `try_draw_analytic_elevation`) and the blurred path alike (ADR-0428),
 /// blurs with a sigma of one elevation out to three sigma, around a copy of
 /// the shape offset half an elevation down, both scaled by the transform's
 /// largest basis scale and applied the same on both axes. The reach is
@@ -288,7 +289,7 @@ impl DrawOp {
             | Self::ImageFiltered { .. }
             | Self::Texture { .. }
             | Self::Shadow { .. }
-            | Self::InsetShadow { .. }
+            | Self::BoxShadow { .. }
             | Self::Arc { .. }
             | Self::DRRect { .. }
             | Self::Points { .. }
@@ -328,7 +329,7 @@ impl DrawOp {
             | Self::ImageFiltered { .. }
             | Self::Texture { .. }
             | Self::Shadow { .. }
-            | Self::InsetShadow { .. }
+            | Self::BoxShadow { .. }
             | Self::Arc { .. }
             | Self::DRRect { .. }
             | Self::Points { .. }
@@ -382,6 +383,8 @@ impl DrawOp {
     ///   unbounded when a face gives no bounds to take them from;
     /// - a shadow reaches [`SHADOW_REACH`] elevations past its path in every
     ///   direction of the target, a spread;
+    /// - a box's outer shadow reaches `BlurSigma::reach` past its silhouette at
+    ///   its offset, a spread; an inner one stays inside its box;
     /// - a rectangle, an oval, a rounded rectangle or superellipse, a circle,
     ///   a line, a set of points or a path whose paint holds a mask filter
     ///   reaches three sigma of its blur and a pixel past its ink, a spread
@@ -478,8 +481,21 @@ impl DrawOp {
                 rect: resolve(payloads, *path).compute_bounds(),
                 spread: *elevation * SHADOW_REACH,
             }),
-            DrawOp::InsetShadow { silhouette, .. } => {
-                bounded(resolve(payloads, *silhouette).bounding_rect())
+            DrawOp::BoxShadow {
+                silhouette,
+                side,
+                offset,
+                sigma,
+                ..
+            } => {
+                let silhouette = resolve(payloads, *silhouette).bounding_rect();
+                Some(match side {
+                    BoxShadowSide::Outer => DamageExtent::Bounded {
+                        rect: silhouette.translate_offset(*offset),
+                        spread: sigma.reach(),
+                    },
+                    BoxShadowSide::Inset { .. } => DamageExtent::rect(silhouette),
+                })
             }
             DrawOp::Paragraph {
                 paragraph, offset, ..
@@ -613,8 +629,20 @@ impl DrawOp {
             DrawOp::Shadow {
                 path, elevation, ..
             } => Some(resolve(payloads, *path).compute_bounds().expand(*elevation)),
-            DrawOp::InsetShadow { silhouette, .. } => {
-                Some(resolve(payloads, *silhouette).bounding_rect())
+            DrawOp::BoxShadow {
+                silhouette,
+                side,
+                offset,
+                sigma,
+                ..
+            } => {
+                let silhouette = resolve(payloads, *silhouette).bounding_rect();
+                Some(match side {
+                    BoxShadowSide::Outer => {
+                        silhouette.translate_offset(*offset).expand(sigma.reach())
+                    }
+                    BoxShadowSide::Inset { .. } => silhouette,
+                })
             }
             DrawOp::Points { points, paint, .. } => {
                 let stroke_half = paint.effective_stroke_width() * 0.5;
