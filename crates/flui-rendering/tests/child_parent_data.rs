@@ -200,7 +200,7 @@ fn a_torn_list_reads_a_copy_of_a_child_it_does_not_own() {
     let inner = Host::default();
     let (mut owner, inner_id, child) = host_over_a_leaf(inner.shares());
     let outer_id = owner.insert(Box::new(outer.shares()) as BoxedRenderObject);
-    owner.adopt_render_child(outer_id, inner_id);
+    flui_rendering::testing::append_child(&mut owner, outer_id, inner_id);
     flui_rendering::testing::raw_tree::append_unlinked_child(&mut owner, outer_id, child);
     owner.set_root_id(Some(outer_id));
     owner.layout_pass().run_layout().expect("layout succeeds");
@@ -253,7 +253,7 @@ fn a_sliver_list_child_keeps_the_layout_offset_its_list_wrote() {
         constraints: vertical_constraints(0.0),
     }) as BoxedRenderObject);
     let list = owner
-        .insert_sliver_child_render_object(
+        .insert_child_render_object(
             host,
             Box::new(RenderSliverFixedExtentList::new(item_extent, 3)) as BoxedSliverObject,
         )

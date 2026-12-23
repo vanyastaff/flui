@@ -2,9 +2,9 @@
 //! (ADR-0237 decision 9).
 //!
 //! A queue keeps the room its largest frame grew, so a later frame of that
-//! size does not grow it again: a mount queues every node it creates, and its
-//! queues stay that wide for the owner's life. Under memory pressure that room
-//! is the easy memory, and the next burst of marks grows it back.
+//! size does not grow it again: a frame that marks every row of a long table
+//! leaves its queues that wide for the owner's life. Under memory pressure that
+//! room is the easy memory, and the next burst of marks grows it back.
 
 use flui_foundation::memory::MemoryPressureLevel;
 

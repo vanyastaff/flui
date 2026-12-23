@@ -205,18 +205,6 @@ impl<P: Protocol> RenderEntry<P> {
         }
     }
 
-    /// Creates a new render entry at `depth` in the tree.
-    #[must_use]
-    pub fn with_depth(render_object: Box<dyn RenderObject<P>>, depth: u16) -> Self {
-        Self {
-            render_object: Some(render_object),
-            state: RenderState::new(),
-            links: NodeLinks::with_depth(depth),
-            attachment: AttachmentState::NEW,
-            site: flui_foundation::CreationSite::unknown(),
-        }
-    }
-
     pub(crate) fn next_attachment_epoch(&self) -> Option<AttachmentEpoch> {
         self.attachment.next_epoch()
     }
