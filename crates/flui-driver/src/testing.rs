@@ -40,6 +40,7 @@ pub use simulator_recording::record_simulator_windows;
 pub use simulator_recording::{
     RECORD_MAX_DEPTH, RECORD_MAX_NODES, RecordSource, RecordedDevice, RecordedElement,
     RecordedWindows, SimulatorRecording, record_tree, wait_for_committed_window,
+    wait_for_committed_window_on,
 };
 pub use simulator_screen::ScriptedSimulatorScreen;
 pub use xcrun::{ScriptedXcrun, host_xcrun_with, simulator_lock_in};

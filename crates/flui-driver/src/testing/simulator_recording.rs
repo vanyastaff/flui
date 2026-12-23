@@ -6,10 +6,11 @@
 //! reader (`accessibility::MacAccessibility`'s calls), so what a recording holds is what the lane
 //! reads.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use flui_foundation::{MonotonicClock, SystemClock};
 use flui_protocol::error::ErrorCode;
 use flui_protocol::session::Placement;
 use flui_protocol::tree::{OUTLINE_TEXT_LIMIT, Tree};
@@ -222,7 +223,8 @@ impl RecordedDevice {
 /// Wait until `driver`'s app shows a window that has committed its semantics tree, within
 /// `within`: an app on a simulator binds its endpoint before its scene connects, so a session
 /// attached at once finds no window yet, then a window whose read answers busy. What the
-/// real-Simulator runs and the recorder wait for before they read.
+/// real-Simulator runs and the recorder wait for before they read. The OS clock times it
+/// ([`wait_for_committed_window_on`]).
 ///
 /// # Errors
 ///
@@ -232,7 +234,24 @@ pub fn wait_for_committed_window(
     driver: &mut Driver,
     within: Duration,
 ) -> crate::error::Result<()> {
-    let deadline = Instant::now() + within;
+    wait_for_committed_window_on(driver, within, &SystemClock, std::thread::sleep)
+}
+
+/// [`wait_for_committed_window`] timed by `clock`, pausing between tries with `pause`, so a test
+/// runs it on a virtual timeline (`ManualClock`, which `pause` advances) with no wall-clock
+/// sleep: it asks the app only while its deadline on `clock` is ahead, and each pause is the
+/// poll or the time left, whichever is shorter.
+///
+/// # Errors
+///
+/// As [`wait_for_committed_window`].
+pub fn wait_for_committed_window_on(
+    driver: &mut Driver,
+    within: Duration,
+    clock: &dyn MonotonicClock,
+    mut pause: impl FnMut(Duration),
+) -> crate::error::Result<()> {
+    let deadline = clock.now() + within;
     loop {
         if !driver.windows()?.is_empty() {
             match driver.main_window()?.read() {
@@ -242,9 +261,9 @@ pub fn wait_for_committed_window(
             }
         }
         // The pause ends at the deadline at the latest, and nothing is asked once it has passed.
-        let left = deadline.saturating_duration_since(Instant::now());
-        std::thread::sleep(left.min(COMMIT_POLL));
-        if Instant::now() >= deadline {
+        let left = deadline.saturating_duration_since(clock.now());
+        pause(left.min(COMMIT_POLL));
+        if clock.now() >= deadline {
             return Err(Error::Timeout {
                 awaited: Awaited::Agent,
                 effect: None,

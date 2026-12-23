@@ -25,10 +25,11 @@ use flui_driver::protocol::method::{self, Method as _};
 use flui_driver::protocol::tree::{OUTLINE_TEXT_LIMIT, Rect, Tree};
 use flui_driver::testing::{
     RECORD_MAX_DEPTH, RecordSource, RecordedDevice, RecordedElement, RecordedWindows, Reply,
-    ScriptedAgent, SimulatorRecording, record_tree, wait_for_committed_window,
+    ScriptedAgent, SimulatorRecording, record_tree, wait_for_committed_window_on,
 };
 use flui_driver::{Driver, Error};
 use flui_foundation::sync::CrossThreadMutex;
+use flui_foundation::{ManualClock, MonotonicClock as _};
 use serde_json::json;
 
 /// A recording, by its file under `tests/ios/`.
@@ -664,39 +665,44 @@ fn identity_texts_replay_as_far_as_the_identity_reads_them() {
     );
 }
 
-/// An app that never commits a window: the wait asks it only while its deadline is ahead, and
-/// gives up at the deadline, not a poll past it. With a deadline of 130 ms and a poll of 100 ms,
-/// a wait that sleeps a whole poll after its second ask, at about 110 ms, ends near 210 ms, and
-/// one that asks after its last check asks again there.
+/// An app that never commits a window, on a virtual timeline each request moves 7 ms on: the
+/// wait asks it only while its deadline is ahead, each pause is no longer than the time left, and
+/// it gives up once the deadline has passed. With a deadline of 130 ms and a poll of 100 ms the
+/// second pause starts at 114 ms, so a pause of a whole poll would end at 214 ms.
 #[test]
 fn the_wait_for_a_committed_window_keeps_to_its_deadline() {
+    let clock = ManualClock::new();
+    let started = clock.now();
+    let within = Duration::from_millis(130);
+    let deadline = started + within;
     let asked: Arc<CrossThreadMutex<Vec<Instant>>> = Arc::default();
     let log = Arc::clone(&asked);
+    let agent_clock = clock.clone();
     let agent = ScriptedAgent::start(
         &[method::WindowList::NAME],
         Box::new(move |_, _| {
-            log.lock().push(Instant::now());
+            log.lock().push(agent_clock.now());
+            agent_clock.advance(Duration::from_millis(7));
             Reply::Result(json!({ "windows": [] }))
         }),
     )
     .expect("the stand-in binds its endpoint");
     let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
         .expect("the driver attaches");
-    let within = Duration::from_millis(130);
-    let slack = Duration::from_millis(50);
-    let started = Instant::now();
-    let waited = wait_for_committed_window(&mut driver, within);
-    let ended = started.elapsed();
+    let mut pauses: Vec<(Duration, Duration)> = Vec::new();
+    let waited = wait_for_committed_window_on(&mut driver, within, &clock, |pause| {
+        pauses.push((pause, deadline.saturating_duration_since(clock.now())));
+        clock.advance(pause);
+    });
     assert!(matches!(waited, Err(Error::Timeout { .. })), "{waited:?}");
-    assert!(ended < within + slack, "gave up after {ended:?}");
+    assert!(clock.now() >= deadline, "it gave up before its deadline");
+    for (pause, left) in &pauses {
+        assert!(pause <= left, "paused {pause:?} with {left:?} left");
+    }
     let asked = asked.lock().clone();
-    assert_ne!(asked.len(), 0, "the app was asked at least once");
+    assert_eq!(asked.len(), 2, "{asked:?}");
     for at in asked {
-        assert!(
-            at.duration_since(started) < within,
-            "asked {:?} after it started",
-            at.duration_since(started)
-        );
+        assert!(at < deadline, "asked {:?} in", at.duration_since(started));
     }
 }
 
