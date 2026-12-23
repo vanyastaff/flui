@@ -4,17 +4,18 @@
 
 use std::sync::Arc;
 
-use parley::FontData;
 use parley::layout::PositionedLayoutItem;
+use parley::{Alignment, FontData, Glyph, GlyphRun, Layout, Line};
 use smallvec::SmallVec;
 
-use super::{ParagraphLayout, SpanSourceMap};
+use super::{ParagraphLayout, SpanBrush, SpanSourceMap};
 use crate::display_list::{FontBlob, FontFace, RunData, ShapedGlyph, ShapedParagraph};
 use crate::display_list::{
     INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_LINES, INLINE_RUNS, INLINE_SPANS,
     SpanDescription,
 };
 use crate::glyphs::{FaceKey, Synthesis};
+use crate::parley_text::line_ends::{LineEnds, ROUNDED};
 use crate::styling::Color;
 use flui_foundation::geometry::{Rect, Size};
 
@@ -30,34 +31,49 @@ impl ParagraphLayout {
 
     /// A box every glyph of the kept lines inks within, relative to the
     /// paragraph's origin: what [`ShapedParagraph::ink_bounds`] says of its
-    /// painting, read off the lines without collecting it. `None` when a face
-    /// gives no bounds to take it from.
+    /// painting, read off the lines without collecting it, and a box that holds
+    /// that one for lines no layout holds yet. `None` when a face gives no bounds
+    /// to take it from.
     pub(crate) fn ink(&self) -> Option<Rect<f64>> {
-        let ink = self.shaping.ink.get_or_init(|| {
-            let mut faces = Faces::default();
-            let mut ink = InkBounds::default();
-            for line in self.shaping.layout.lines().take(self.kept()) {
-                for item in line.items() {
-                    let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
-                        continue;
-                    };
-                    let mut pens = Pens::NONE;
-                    for glyph in glyph_run.positioned_glyphs() {
-                        // A glyph past `u16` is not painted.
-                        if u16::try_from(glyph.id).is_ok() {
-                            pens.add(glyph.x, glyph.y);
-                        }
-                    }
-                    let run = glyph_run.run();
-                    let traits = faces.traits(run.font()).1;
-                    let synthesis =
-                        synthesis_of(&run.synthesis(), run.font_attrs().weight.value(), &traits);
-                    ink.add(traits.em_bounds, pens, run.font_size(), synthesis);
-                }
-            }
-            ink.finish()
-        });
+        let ink = match &self.counted {
+            Some(counted) => self.counted_ink(&counted.ends, counted.hang),
+            None => *self.shaping.ink.get_or_init(|| {
+                let lines = self.shaping.layout.lines().take(self.kept());
+                ink_of(lines, |run| Pens::of(run.positioned_glyphs()))
+            }),
+        };
         ink.map(InkBox::rect)
+    }
+
+    /// The box around everywhere the counted lines can put a pen, grown by what any
+    /// glyph of the text inks around its own; whitespace hangs up to `hang` past an
+    /// end of its line.
+    fn counted_ink(&self, ends: &LineEnds, hang: f32) -> Option<InkBox> {
+        let around = ends.overhang(|| glyph_overhang(&self.shaping.layout))?;
+        if around == InkBox::NOTHING {
+            return Some(around);
+        }
+        let around = around.rect();
+        let (width, reach) = (self.alignment_width, self.lines.reach);
+        let (left, right) = match self.alignment {
+            None => (0.0, reach + hang),
+            Some(Alignment::Right) => (width - reach - hang, width + hang),
+            Some(Alignment::Center) => {
+                let beside = (width - reach) / 2.0 - hang;
+                (beside, width - beside)
+            }
+            Some(_) => (-hang, reach + hang),
+        };
+        // A pen stands where the clusters before it were added to the start of its
+        // line, which rounds otherwise than the line's own sum.
+        let rounded = (width + hang) * ROUNDED;
+        let (first, last) = self.lines.baselines();
+        Some(InkBox::around(Rect::from_ltrb(
+            f64::from(left - rounded) + around.min.x,
+            f64::from(first) + around.min.y,
+            f64::from(right + rounded) + around.max.x,
+            f64::from(last) + around.max.y,
+        )))
     }
 
     /// The paragraph with its paint runs coloured `runs`; with `casts`, only
@@ -78,8 +94,7 @@ impl ParagraphLayout {
         // Sized from the kept lines up front, so a paragraph that casts every
         // glyph fills each list once and boxes it without reallocating.
         let (run_count, glyph_count) = self
-            .shaping
-            .layout
+            .layout()
             .lines()
             .take(self.kept())
             .flat_map(|line| line.items())
@@ -103,7 +118,7 @@ impl ParagraphLayout {
         let mut item: Option<(usize, std::ops::Range<usize>)> = None;
         let mut starts: Vec<usize> = Vec::new();
         let mut taken = 0_usize;
-        for (line_index, line) in self.shaping.layout.lines().take(self.kept()).enumerate() {
+        for (line_index, line) in self.layout().lines().take(self.kept()).enumerate() {
             let line_metrics = line.metrics();
             baselines.push(line_metrics.baseline);
             for line_item in line.items() {
@@ -186,7 +201,7 @@ impl ParagraphLayout {
             .map(|span| span.description(span.paint_run.and_then(run_color)))
             .collect::<SmallVec<[SpanDescription; INLINE_SPANS]>>();
         let ink = ink.finish();
-        if casts.is_none() {
+        if casts.is_none() && self.counted.is_none() {
             // Every glyph kept: the box `ink` would walk them again for.
             let known = self.shaping.ink.get_or_init(|| ink);
             debug_assert_eq!(*known, ink, "BUG: a painting inks where its layout says");
@@ -365,6 +380,15 @@ impl Pens {
         max_y: f32::NEG_INFINITY,
     };
 
+    /// The pens of `glyphs`, where each stands. A glyph past `u16` is not painted.
+    fn of(glyphs: impl Iterator<Item = Glyph>) -> Self {
+        let mut pens = Self::NONE;
+        for glyph in glyphs.filter(|glyph| u16::try_from(glyph.id).is_ok()) {
+            pens.add(glyph.x, glyph.y);
+        }
+        pens
+    }
+
     /// Adds a glyph whose pen is at `x` on a baseline at `y`.
     fn add(&mut self, x: f32, y: f32) {
         self.min_x = self.min_x.min(x);
@@ -372,6 +396,36 @@ impl Pens {
         self.min_y = self.min_y.min(y);
         self.max_y = self.max_y.max(y);
     }
+}
+
+/// How far around its pen any glyph of `layout`, whose lines hold all of them, inks.
+pub(super) fn glyph_overhang(layout: &Layout<SpanBrush>) -> Option<InkBox> {
+    ink_of(layout.lines(), |run| Pens::of(run.glyphs()))
+}
+
+/// The box the glyphs of `lines` ink within, the pens of each run where `pens` puts
+/// them; `None` when a face gives no bounds to take it from.
+fn ink_of<'l>(
+    lines: impl Iterator<Item = Line<'l, SpanBrush>>,
+    pens: impl Fn(&GlyphRun<'l, SpanBrush>) -> Pens,
+) -> Option<InkBox> {
+    let mut faces = Faces::default();
+    let mut ink = InkBounds::default();
+    for item in lines.flat_map(|line| line.items()) {
+        let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
+            continue;
+        };
+        let run = glyph_run.run();
+        let traits = faces.traits(run.font()).1;
+        let synthesis = synthesis_of(&run.synthesis(), run.font_attrs().weight.value(), &traits);
+        ink.add(
+            traits.em_bounds,
+            pens(&glyph_run),
+            run.font_size(),
+            synthesis,
+        );
+    }
+    ink.finish()
 }
 
 /// The union of every glyph's ink box, relative to the paragraph's origin.
@@ -432,7 +486,7 @@ impl InkBounds {
         if self.unbounded {
             return None;
         }
-        Some(self.rect.map_or(InkBox([0.0; 4]), InkBox::around))
+        Some(self.rect.map_or(InkBox::NOTHING, InkBox::around))
     }
 }
 
@@ -442,6 +496,9 @@ impl InkBounds {
 pub(in crate::parley_text) struct InkBox([f32; 4]);
 
 impl InkBox {
+    /// The box of a paragraph without a glyph.
+    const NOTHING: Self = Self([0.0; 4]);
+
     /// The narrowest box of `f32`s that holds `rect`. A side past their range stands at its
     /// end: a glyph is placed in `f32`, so nothing is drawn past it.
     fn around(rect: Rect<f64>) -> Self {

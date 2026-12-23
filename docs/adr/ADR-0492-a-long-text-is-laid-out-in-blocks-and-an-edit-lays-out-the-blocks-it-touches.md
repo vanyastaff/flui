@@ -10,6 +10,7 @@
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md) (a recolour shapes nothing),
   [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) (one layout measures and paints),
   [ADR-0204](ADR-0204-synthetic-semantics-nodes.md) (the runs a field publishes)
+- **Revised:** 2026-12-23: §2 says how a block's lines follow a new width (ADR-0491)
 
 ## Context and problem statement
 
@@ -93,8 +94,10 @@ again when it is next painted.
 
 The fonts, a style that shapes, the sizing, the weight, the direction and the alignment are one for
 all blocks, and a change of one lays every block out. A block is shaped with no colour, so a recolour
-lays out none and rebuilds no glyphs. A new width breaks a block's lines again only where that moves
-them, as it does for one paragraph.
+lays out none and rebuilds no glyphs. At a new width a block's lines are added up from its shaping and
+placed when the block is painted or asked, as one paragraph's are
+([ADR-0491](ADR-0491-the-lines-of-a-paragraph-at-a-width-are-added-up-from-its-shaping-and-placed-when-something-reads-them.md)),
+and Parley breaks those that sums do not tell.
 
 A layout goes through the text context's buffers and not its shape cache, where 625 blocks would push
 out what labels share.

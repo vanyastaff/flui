@@ -34,13 +34,14 @@ fn layout_failure_matrix() {
 }
 
 /// Frame failure matrix: paint refuses to start with layout pending, a panicking
-/// effect descriptor fills its node once, a run reads a frame that unwound as empty, a pass that
+/// effect descriptor fills its node once and leaves the next node nothing, a run reads a frame that unwound as empty, a pass that
 /// unwound keeps a real repaint.
 #[test]
 fn frame_failure_matrix() {
     let cases: &[(&str, fn())] = &[
         ("paint_before_layout::run_paint_refuses_to_start_with_layout_work_pending", crate::paint_before_layout::run_paint_refuses_to_start_with_layout_work_pending),
         ("effect_descriptor_poison::a_panicking_descriptor_under_a_repaint_fills_its_box_once", crate::effect_descriptor_poison::a_panicking_descriptor_under_a_repaint_fills_its_box_once),
+        ("effect_descriptor_poison::a_clipper_that_panics_leaves_no_effect_to_the_next_node", crate::effect_descriptor_poison::a_clipper_that_panics_leaves_no_effect_to_the_next_node),
         ("effect_descriptor_poison::a_frame_that_unwinds_reads_as_a_frame_that_painted_nothing", crate::effect_descriptor_poison::a_frame_that_unwinds_reads_as_a_frame_that_painted_nothing),
         ("retained_boundary_layers::a_pass_that_unwinds_does_not_downgrade_a_real_repaint_to_an_update", crate::retained_boundary_layers::a_pass_that_unwinds_does_not_downgrade_a_real_repaint_to_an_update),
     ];
@@ -157,6 +158,9 @@ fn paint_matrix() {
         ("measured_children::a_row_that_reads_back_its_drawing_is_painted", crate::measured_children::a_row_that_reads_back_its_drawing_is_painted),
         ("measured_children::a_row_that_asks_where_its_drawing_is_is_measured_under_its_own_clip", crate::measured_children::a_row_that_asks_where_its_drawing_is_is_measured_under_its_own_clip),
         ("measured_children::a_hidden_row_keeps_the_order_it_paints_its_children_in", crate::measured_children::a_hidden_row_keeps_the_order_it_paints_its_children_in),
+        ("measured_children::a_measure_follows_the_scopes_a_row_paints_in", crate::measured_children::a_measure_follows_the_scopes_a_row_paints_in),
+        ("measured_children::a_row_a_track_moves_is_painted_wherever_it_is_laid_out", crate::measured_children::a_row_a_track_moves_is_painted_wherever_it_is_laid_out),
+        ("measured_children::a_measure_stops_at_what_the_scene_reads", crate::measured_children::a_measure_stops_at_what_the_scene_reads),
         ("measured_children::a_measure_of_a_row_walks_only_its_changed_children", crate::measured_children::a_measure_of_a_row_walks_only_its_changed_children),
         ("measured_children::a_child_too_far_to_keep_is_not_measured_again", crate::measured_children::a_child_too_far_to_keep_is_not_measured_again),
         ("measured_children::a_pending_layer_update_is_measured_once", crate::measured_children::a_pending_layer_update_is_measured_once),

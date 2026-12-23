@@ -12,8 +12,7 @@ use flui_foundation::geometry::{Offset, Rect};
 use parley::layout::BreakReason;
 
 use super::ParagraphLayout;
-use super::shape::is_hard_break as is_break;
-use crate::text_boundaries::{grapheme_bounds, graphemes, word_at};
+use crate::text_boundaries::{grapheme_bounds, graphemes, is_line_break, word_at};
 use crate::typography::{
     LineMetrics, TextAffinity, TextBox, TextCharacter, TextLineBounds, TextLineLayout, TextLineRun,
     TextPosition, TextRange,
@@ -87,8 +86,7 @@ impl ParagraphLayout {
 
     /// Places the kept lines' clusters where paint puts their glyphs.
     fn place_lines(&self) -> Vec<PlacedLine> {
-        self.shaping
-            .layout
+        self.layout()
             .lines()
             .take(self.kept())
             .map(|line| {
@@ -140,7 +138,10 @@ impl ParagraphLayout {
                     bottom: metrics.block_max_coord,
                     start,
                     text_start: text.start,
-                    text_end: text.start + self.shaping.text[text].trim_end_matches(is_break).len(),
+                    text_end: text.start
+                        + self.shaping.text[text]
+                            .trim_end_matches(is_line_break)
+                            .len(),
                     clusters,
                     logical_order,
                 }
@@ -422,7 +423,7 @@ impl ParagraphLayout {
         if layouts.is_empty() {
             layouts.push(TextLineLayout {
                 top: 0.0,
-                bottom: f64::from(self.line_height),
+                bottom: f64::from(self.lines.height),
                 start: 0,
                 runs: Vec::new(),
             });
@@ -517,8 +518,7 @@ impl ParagraphLayout {
     /// line box of the paragraph's line height.
     pub(crate) fn line_metrics(&self) -> Vec<LineMetrics> {
         let mut metrics: Vec<LineMetrics> = self
-            .shaping
-            .layout
+            .layout()
             .lines()
             .take(self.kept())
             .enumerate()
@@ -533,7 +533,7 @@ impl ParagraphLayout {
                 let with_newline = range.end.min(self.kept_text);
                 let start = range.start.min(with_newline);
                 let text = &self.shaping.text[start..with_newline];
-                let without_newline = text.trim_end_matches(is_break);
+                let without_newline = text.trim_end_matches(is_line_break);
                 let end_index = start + without_newline.len();
                 let visible_end = start + without_newline.trim_end().len();
                 let ends_paragraph = !self.ellipsized && range.end >= self.shaping.text.len();
@@ -555,7 +555,7 @@ impl ParagraphLayout {
             })
             .collect();
         if metrics.is_empty() {
-            let height = f64::from(self.line_height);
+            let height = f64::from(self.lines.height);
             metrics.push(LineMetrics::new(
                 true,
                 height * 0.8,
@@ -629,7 +629,7 @@ mod tests {
                 })
                 .expect("valid fixture shapes");
             let mut marked = BTreeSet::new();
-            for line in paragraph.shaping.layout.lines() {
+            for line in paragraph.layout().lines() {
                 for run in line.runs() {
                     for cluster in run.clusters() {
                         if cluster.is_word_boundary() {

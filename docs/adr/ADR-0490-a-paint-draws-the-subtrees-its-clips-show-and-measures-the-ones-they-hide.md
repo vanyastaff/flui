@@ -17,6 +17,8 @@
   [ADR-0441](ADR-0441-a-viewport-is-a-repaint-boundary.md) (a viewport is a repaint boundary),
   [ADR-0478](ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md)
   (a paint that panics; a measure is one)
+- **Revised:** 2026-12-23: §4 names the paragraph whose lines no layout holds yet among the ones a measure
+  answers a larger box for (ADR-0491 §4)
 - **Sources:** `chromium/chromium@d3196b84`
   `third_party/blink/renderer/platform/graphics/paint/cull_rect.cc:49-70` (a cull rect is kept
   until a scroll moves it far enough, and is expanded by twice that distance) and
@@ -216,7 +218,8 @@ flags. Two things differ:
   it with `take() -> Measured`: the extent, whether the recording moves with its start (§1), whether
   the painter drew without reading back a command it had drawn, and the recording itself where a
   caller's value is in it. Text goes through `Canvas::draw_or_measure(outline, draw)`: a measuring
-  canvas adds the outline, the ink of the laid-out lines (`ParagraphLayout::ink`), and never runs
+  canvas adds the outline, the ink of the laid-out lines or the box that holds the ink of counted ones
+  (`ParagraphLayout::ink`), and never runs
   `draw`, which collects the glyph list; the text a `TextPainter` lays out and each block of a
   `LongTextPainter` go through it alike. The canvas counts what it left unbuilt, so `Canvas::len`,
   `is_empty` and `bounds` answer as a drawing canvas does. Its list alone lacks the texts. A painter that takes
@@ -255,9 +258,11 @@ pipeline is free, as the values of a content the scene replaced do, and a destru
 there panics out of that release. A pass that unwinds, a subscriber of its events having panicked,
 drops what its collections hold as it unwinds.
 
-A measured reach holds the painted one. It is the same value but for the shadow of a paragraph only
-some spans of which cast one, where it is the box of the whole paragraph's ink under that shadow. A
-child the wider box does not hide is painted, and its parts decide whether it stays (§3).
+A measured reach holds the painted one. It is the same value but for two paragraphs: one only some
+spans of which cast a shadow, where it is the box of the whole paragraph's ink under that shadow, and
+one whose lines no layout holds yet, which answers a box larger by an em, the whitespace its lines end with
+and the lines above and below that hold no ink (ADR-0491 §4). A child the wider box does not hide is painted, and
+its parts decide whether it stays (§3).
 
 A measure is taken as the node's paint: it clears the flags, spends the layer updates and keeps the
 child paint orders that hit testing reads. A child that is painted after its measure (its ink shows
@@ -266,9 +271,10 @@ so that paint compares every run with the previous content's and keeps none by f
 
 Some subtrees only a paint can bound: one that holds a repaint boundary, a node whose paint panics or
 one that reads back what it drew, one that is `Pinned`, one that is `Unbounded` (it fills its clip, or
-draws under a transform), one whose reach is past what §3 keeps. A measure stops at the first of these
-that it cannot read on past; it reads on past a transform, since a clip of the subtree's own around it
-may still bound the whole. The walk answers a `Walked`, and one slot a child (`ReachCache`) keeps
+draws under a transform), one whose reach is past what §3 keeps. A measure stops at a repaint boundary, at a
+run its painter read back and at a scope the scene reads; it reads on past a transform, since a clip of the
+subtree's own around it may still bound the whole, and past a child only a paint bounds, since the paint then
+reads what was learned of the others. The walk answers a `Walked`, and one slot a child (`ReachCache`) keeps
 what of it holds for the next walk:
 
 ```rust
@@ -509,7 +515,8 @@ the resize this record starts from, those of `crates/flui-widgets/perf/baseline/
 ### 1. A hidden child is measured
 
 - Good, because the bound comes from the code that draws: `DisplayList::damage_extent` is what a
-  run drew, and the measuring canvas computes the same value.
+  run drew, and the measuring canvas computes the same value, or for text whose lines were counted a
+  box that holds it (§4).
 - Good, because the costly part of a text row, its glyph list, is never built for a row that does
   not show.
 - Good, because a render object needs no second method, and one that knows nothing of measuring is

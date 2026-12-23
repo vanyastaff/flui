@@ -953,6 +953,17 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - Android reads the whole text for a key and for a caret move, and sends it at each edit (`Ledger::publish`, `crates/flui-native/src/text/android.rs`). The Web host reads all of it for both too (`push_text`, `push_selection`, `crates/flui-native/src/text/web.rs`), to send an `EditContext` the part that changed and a `textarea` the whole value.
 - The entry closes when a key in a text of 10 000 lines costs what it costs in one of 100 with semantics on, as `perf_scaling_a_key_in_a_long_field_costs_what_it_does_in_a_short_one` holds it without, and when neither host reads a whole text to pass on an edit of it or a caret move.
 
+### Text Parley still breaks or places at each width
+
+> **Environments:** all · **Who it hurts:** Apps that show long pages of Chinese, Japanese or Thai, or text full of hyphens, links or highlights, in a window being resized · **Parity:** none (text layout has no row)
+
+- The lines of a paragraph at a new width are added up from its shaping ([ADR-0491](adr/ADR-0491-the-lines-of-a-paragraph-at-a-width-are-added-up-from-its-shaping-and-placed-when-something-reads-them.md)), unless a line ends inside a word: after a hyphen or a zero-width space, or between ideographs. The cluster at such an edge is shaped again and may come out wider, so Parley breaks the text at each width that moves its lines, out of view as well as in it. So it does for the texts ADR-0491 §1 makes no table for: a script whose words a dictionary tells apart, spans of several sizes, glyph clusters that several advances add up to.
+- HarfBuzz says of each cluster whether an edge before it changes anything, and `parley_engine` keeps that flag (`ShapedCluster::is_safe_to_break_before`), but no public call of `parley` 0.14.0 gives it. With it such an edge can be added up too, and a text no longer has to be broken a word a line to see that its words keep their widths (`LineEnds::stand_alone`).
+- A hidden paragraph with a span background or a decoration has its lines placed by each measure of it (`SpanDecor::paint_backgrounds`, `SpanDecor::decorated`), since where they are drawn is read off the lines. A box that holds them (`DecorationMetrics` bounds how far a line reaches from its baseline) would do for a canvas that only measures.
+- A paragraph in view is placed by a new `BreakLines` at each width that moves its lines, and each starts a `Reshaper` that reads the face again; no public call takes one to reuse.
+- A label an ellipsis cuts is shaped again at each width that cuts it (`TextContext::ellipsize`), where the same table can say what fits beside the ellipsis.
+- The entry closes when a page of 1 000 wrapped Chinese paragraphs, or of paragraphs with a link in each, is resized at the cost of the same page of plain English, and one of cut labels shapes nothing, each held by a perf scenario.
+
 ### A field of many lines lacks some of the platform's own editing
 
 > **Environments:** all · **Who it hurts:** Users who edit more than a few lines and expect the keys and gestures of the platform's text view · **Parity:** none (text editing has no row)

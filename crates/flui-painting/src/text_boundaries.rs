@@ -34,6 +34,15 @@ fn word_segmenter() -> WordSegmenterBorrowed<'static> {
     const { WordSegmenter::new_for_non_complex_scripts(WordBreakInvariantOptions::default()) }
 }
 
+/// Whether painted text ends its line at `character`, however wide its box is.
+///
+/// These are the characters Parley ends a line at. A vertical tab, a form feed and
+/// U+0085 are not among them: a line may end after one, and need not.
+#[must_use]
+pub fn is_line_break(character: char) -> bool {
+    matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
 /// The start of the line that holds byte `at`: just past the last LF before
 /// it, or `0`. Always a grapheme and a word boundary.
 fn line_start(text: &str, at: usize) -> usize {

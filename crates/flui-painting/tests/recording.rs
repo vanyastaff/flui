@@ -265,15 +265,25 @@ pub(crate) fn a_canvas_records_into_a_buffer_it_was_handed() {
         recorded.room() >= room,
         "the recording kept the buffer's room"
     );
+    let mut lent = RecordingCanvas::new();
+    lent.record_into(heavy());
+    lent.canvas().draw_rect(rect, &Paint::fill(Color::BLUE));
+    assert!(lent.take().list.room() >= room, "so does a lent canvas");
 
-    let mut touched = Canvas::new();
-    touched.draw_rect(rect, &Paint::fill(Color::BLUE));
-    touched.record_into(heavy());
-    assert_eq!(
-        touched.take_recording().iter().count(),
-        1,
-        "a canvas that recorded keeps its ops"
-    );
+    for (name, draws) in [("a draw", true), ("a clip, which has no extent", false)] {
+        let mut touched = Canvas::new();
+        if draws {
+            touched.draw_rect(rect, &Paint::fill(Color::BLUE));
+        } else {
+            touched.clip_rect(rect);
+        }
+        touched.record_into(heavy());
+        assert_eq!(
+            touched.take_recording().iter().count(),
+            1,
+            "a canvas that recorded {name} keeps it"
+        );
+    }
 }
 /// A finished `DisplayList` moves to another thread (the GPU hand-off) intact.
 pub(crate) fn a_finished_display_list_is_sendable_to_another_thread() {
@@ -1126,6 +1136,15 @@ pub(crate) fn a_painter_that_reads_or_replaces_a_measure_is_told_of() {
         text.paint(measuring.canvas(), Offset::ZERO);
         assert_eq!(measuring.take().drawn_blind, still_blind, "{name}");
         assert_eq!(measuring.canvas().len(), 0, "{name}: nothing is drawn yet");
+    }
+    // What a painter starts anew is a canvas like any other, and draws.
+    let anew: [fn(&mut Canvas); 2] = [Canvas::reset, |canvas| drop(canvas.take_recording())];
+    for start_anew in anew {
+        let canvas = measuring.start_at(Offset::ZERO);
+        start_anew(canvas);
+        text.paint(canvas, Offset::ZERO);
+        assert_eq!(canvas.display_list().iter().count(), drawn.len());
+        drop(measuring.take());
     }
 }
 

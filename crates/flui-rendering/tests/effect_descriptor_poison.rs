@@ -9,7 +9,9 @@ use std::rc::Rc;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Size;
+use flui_interaction::pointer::{InteractionLane, PathClipTarget};
 use flui_objects::{RenderColoredBox, RenderFlex, RenderRepaintBoundary};
+use flui_painting::paint::{Clip, Path};
 use flui_rendering::{
     constraints::BoxConstraints,
     pipeline::{PaintPanicSite, PipelineOwner},
@@ -22,12 +24,14 @@ use flui_rendering::{
 /// tests that poison through a descriptor build.
 ///
 /// `skip_paint` gates the walk out before `paint_effects` runs at all.
+/// `clip` is resolved by the walk once `paint_effects` has answered, after the opacity.
 #[derive(Debug)]
 struct PoisonedDescriptor {
     armed: Rc<Cell<bool>>,
     calls: Rc<Cell<usize>>,
     alpha: u8,
     skip_paint: bool,
+    clip: Option<PathClipTarget>,
 }
 
 impl flui_foundation::inspect::Inspect for PoisonedDescriptor {
@@ -77,15 +81,24 @@ impl flui_rendering::traits::RenderBox for PoisonedDescriptor {
         self.skip_paint
     }
 
-    fn paint_effects(&self, _size: Size) -> flui_rendering::traits::PaintEffects {
+    fn paint_effects(&self, size: Size) -> flui_rendering::traits::PaintEffects {
         self.calls.set(self.calls.get() + 1);
         assert!(
             !self.armed.get(),
             "PoisonedDescriptor: armed, poisoning descriptor build on purpose",
         );
-        flui_rendering::traits::PaintEffects::NONE.with_opacity(
+        let mut effects = flui_rendering::traits::PaintEffects::NONE.with_opacity(
             flui_rendering::traits::PaintOpacity::new(f64::from(self.alpha) / 255.0),
-        )
+        );
+        effects.clip =
+            self.clip
+                .clone()
+                .map(|target| flui_rendering::traits::PaintClip::PathTarget {
+                    target,
+                    size,
+                    behavior: Clip::AntiAlias,
+                });
+        effects
     }
 }
 
@@ -109,6 +122,7 @@ fn mount(
                     calls,
                     alpha,
                     skip_paint,
+                    clip: None,
                 })
                 .label("fx")
                 .child(box_node(RenderColoredBox::red(20.0, 20.0))),
@@ -197,6 +211,7 @@ pub(crate) fn a_frame_that_unwinds_reads_as_a_frame_that_painted_nothing() {
                     calls: Rc::new(Cell::new(0)),
                     alpha: 128,
                     skip_paint: false,
+                    clip: None,
                 })
                 .label("fx")
                 .child(box_node(RenderColoredBox::red(20.0, 20.0))),
@@ -229,4 +244,47 @@ pub(crate) fn a_frame_that_unwinds_reads_as_a_frame_that_painted_nothing() {
         !run.painted(),
         "the frame that unwound produced no layer tree"
     );
+}
+
+/// A clipper that panics as the walk resolves its path takes the node's opacity, resolved
+/// before it, with it: the node is filled without its effects, and the sibling painted next
+/// draws under none.
+///
+/// Fails when what the node resolved is kept: the sibling's paint starts with that opacity.
+pub(crate) fn a_clipper_that_panics_leaves_no_effect_to_the_next_node() {
+    let lane = InteractionLane::try_new().expect("an interaction lane");
+    let handle = lane.dispatch_handle();
+    lane.enter(|| {
+        let clipper = |_: Size| -> Path { panic!("this clipper cannot answer") };
+        let target = handle
+            .register_path_clipper(clipper)
+            .expect("a clipper's target");
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let (root, registry) = tree::mount(
+            &mut owner,
+            box_node(RenderFlex::row())
+                .child(
+                    box_node(PoisonedDescriptor {
+                        armed: Rc::new(Cell::new(false)),
+                        calls: Rc::new(Cell::new(0)),
+                        alpha: 128,
+                        skip_paint: false,
+                        clip: Some(target),
+                    })
+                    .label("fx")
+                    .child(box_node(RenderColoredBox::red(20.0, 20.0))),
+                )
+                .child(box_node(RenderColoredBox::red(20.0, 20.0))),
+        );
+        owner.set_root_id(Some(root));
+        owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(200.0, 200.0))));
+        let tree = SceneHost::new()
+            .run_frame(&mut owner)
+            .expect("a clipper's panic is contained in its node")
+            .expect("the frame paints the fill and the sibling");
+        assert_eq!(opacity_alphas(&tree), Vec::<f64>::new());
+        let taken = owner.take_paint_panics();
+        assert_eq!(taken.panics.len(), 1, "one report: {taken:?}");
+        assert_eq!(Some(taken.panics[0].render_id), registry.get("fx"));
+    });
 }

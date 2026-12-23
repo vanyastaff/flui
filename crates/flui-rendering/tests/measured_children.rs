@@ -5,9 +5,11 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use flui_foundation::geometry::{Offset, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_foundation::{RenderId, TextDirection, Variable};
+use flui_layer::{LayerLink, MotionTrack, Spring, SpringTrack, TrackTime, TransformTrack};
 use flui_objects::{RenderClipRect, RenderOpacity, RenderRepaintBoundary};
 use flui_painting::TextPainter;
 use flui_painting::paint::{Clip, Paint};
@@ -19,7 +21,7 @@ use flui_rendering::{
     context::{BoxHitTestContext, BoxLayoutContext, PaintContext},
     parent_data::BoxParentData,
     testing::{TreeNode, box_node, update_render_object},
-    traits::RenderBox,
+    traits::{PaintEffects, PaintOpacity, PaintTransform, RenderBox},
 };
 
 use crate::paint_reach::{FAR, ROW_LABELS, STRIPS, Stage, Strip, Strips, Window, far, strip_at};
@@ -163,6 +165,8 @@ pub(crate) fn a_panic_only_a_measure_meets_is_nobodys() {
             let (fails, calls) = (Rc::clone(&failing), Rc::clone(&called));
             drawn(move |ctx| {
                 calls.set(calls.get() + 1);
+                // What it read makes no panic of a paint another's.
+                let _ = ctx.canvas().display_list();
                 assert!(!fails.get(), "this row cannot paint");
                 draw_label(ctx);
                 let text = ctx.canvas().display_list().iter().next();
@@ -372,11 +376,26 @@ pub(crate) fn a_reach_too_far_to_keep_leaves_no_older_one() {
 type Draw = Box<dyn Fn(&mut PaintContext<'_, Variable>)>;
 
 /// A 100 x 20 box over its children, all at its origin, that paints with a function.
-struct Drawn(Draw);
+struct Drawn {
+    draw: Draw,
+    /// The first child it lays out: the ones before it are not where its layout put them.
+    first: usize,
+    effects: PaintEffects,
+}
 
 /// A [`Drawn`] that paints with `draw`.
 pub(crate) fn drawn(draw: impl Fn(&mut PaintContext<'_, Variable>) + 'static) -> TreeNode {
-    box_node(Drawn(Box::new(draw)))
+    box_node(Drawn::new(draw))
+}
+
+impl Drawn {
+    fn new(draw: impl Fn(&mut PaintContext<'_, Variable>) + 'static) -> Self {
+        Self {
+            draw: Box::new(draw),
+            first: 0,
+            effects: PaintEffects::NONE,
+        }
+    }
 }
 
 impl std::fmt::Debug for Drawn {
@@ -401,7 +420,7 @@ impl RenderBox for Drawn {
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
     ) -> flui_rendering::RenderResult<Size> {
-        for i in 0..ctx.child_count() {
+        for i in self.first..ctx.child_count() {
             let _ = ctx.layout_child(i, BoxConstraints::loose(Size::new(100.0, 20.0)))?;
             ctx.position_child(i, Offset::ZERO);
         }
@@ -409,7 +428,11 @@ impl RenderBox for Drawn {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
-        (self.0)(ctx);
+        (self.draw)(ctx);
+    }
+
+    fn paint_effects(&self, _size: Size) -> PaintEffects {
+        self.effects.clone()
     }
 
     fn hit_test(&self, _ctx: &mut BoxHitTestContext<'_, Variable, BoxParentData>) -> bool {
@@ -665,6 +688,124 @@ pub(crate) fn a_hidden_row_keeps_the_order_it_paints_its_children_in() {
             "each strip its parent paints is presented"
         );
     }
+}
+
+/// A measure follows the scopes a painter opens as a paint does: a child of a hidden row is
+/// presented at the opacity of the scopes it is painted in, as one of a row in view is, and
+/// what is drawn after a scope has ended and a child placed elsewhere, after one the layout
+/// left out, count: a row that shows by one of them is painted.
+pub(crate) fn a_measure_follows_the_scopes_a_row_paints_in() {
+    let mut strips = Strips::default();
+    let still = || PaintTransform::at_rest(Matrix4::translation(0.0, 0.0, 0.0));
+    let own = Rect::from_ltrb(0.0, 0.0, 100.0, 20.0);
+    // A clip of the row's own bounds what it draws under a transform.
+    let mut faded = || {
+        drawn(move |ctx| {
+            ctx.with_clip_rect(own, Clip::HardEdge, |ctx| {
+                ctx.with_opacity(PaintOpacity::new(0.5), |ctx| {
+                    ctx.with_transform(still(), |ctx| ctx.paint_child(0));
+                    ctx.paint_child(1);
+                });
+                ctx.paint_child(2);
+            });
+        })
+        .child(strips.next())
+        .child(strips.next())
+        .child(strips.next())
+    };
+    let (shown, hidden) = (faded(), faded());
+    let ending_in_view = drawn(move |ctx| {
+        ctx.with_clip_rect(own, Clip::HardEdge, |ctx| draw_line(ctx, 0.0));
+        draw_line(ctx, 10.0 - 2.0 * FAR);
+    });
+    let placing_in_view = box_node(Drawn {
+        first: 1,
+        ..Drawn::new(|ctx| {
+            ctx.paint_child(0);
+            ctx.paint_child_at(1, Offset::new(0.0, 20.0 - 3.0 * FAR));
+        })
+    })
+    .child(strips.next())
+    .child(strips.next());
+    let root = box_node(far())
+        .label("window")
+        .child(shown)
+        .child(hidden)
+        .child(ending_in_view)
+        .child(placing_in_view);
+    let mut stage = Stage::of(root, strips);
+    assert_eq!(
+        work(&mut stage),
+        (1 + (1 + 3) + 1 + 2, (1 + 3) + 1 + 2),
+        "the window, the first row and the last two are painted"
+    );
+    let presented = stage.owner.presented_nodes();
+    let opacities = [0, 1, 2, 3, 4, 5].map(|i| {
+        presented
+            .iter()
+            .find(|node| node.id == stage.strips[i])
+            .map(|node| node.opacity)
+    });
+    let of_a_row = [Some(0.5), Some(0.5), Some(1.0)];
+    assert_eq!(opacities, [of_a_row; 2].concat()[..]);
+}
+
+/// A row a track moves draws where the track is at a tick, with no other transform too: it is
+/// painted though its box is hidden.
+pub(crate) fn a_row_a_track_moves_is_painted_wherever_it_is_laid_out() {
+    let mut strips = Strips::default();
+    let still = || {
+        MotionTrack::from(
+            SpringTrack::try_new(
+                Spring::try_with_damping_ratio(1.0, 900.0, 1.0).expect("a spring"),
+                TrackTime::from_nanos(0),
+                0.0,
+                0.0,
+                0.25,
+            )
+            .expect("an axis"),
+        )
+    };
+    let mut effects = PaintEffects::NONE;
+    effects.track = Some(Arc::new(TransformTrack::translation(still(), still())));
+    let moved = box_node(Drawn {
+        effects,
+        ..Drawn::new(only_children)
+    })
+    .child(strips.next());
+    let root = box_node(far())
+        .label("window")
+        .child(box_node(RenderClipRect::new(Clip::None)))
+        .child(moved);
+    let mut stage = Stage::of(root, strips);
+    assert_eq!(
+        work(&mut stage),
+        (1 + 1 + 1, 1 + 1 + 1),
+        "the row and its strip are measured, then painted"
+    );
+}
+
+/// A measure stops at a scope the scene reads besides its pixels, since only a paint places it:
+/// what the row draws in it is left to that paint.
+///
+/// Fails against a measure that reads on: it measures the strip under no clip, for a reach
+/// nothing asks for, and the paint draws it all the same.
+pub(crate) fn a_measure_stops_at_what_the_scene_reads() {
+    let mut strips = Strips::default();
+    let led = drawn(|ctx| {
+        ctx.with_leader(LayerLink::new(), Size::ZERO, |ctx| ctx.paint_child(0));
+    })
+    .child(strips.next());
+    let root = box_node(far())
+        .label("window")
+        .child(box_node(RenderClipRect::new(Clip::None)))
+        .child(led);
+    let mut stage = Stage::of(root, strips);
+    assert_eq!(
+        work(&mut stage),
+        (1 + 1 + 1, 1 + 1),
+        "the row is measured, then painted with its strip"
+    );
 }
 
 /// A measure reads the reach kept of a child that owes nothing, and walks only the child that

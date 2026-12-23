@@ -9,9 +9,9 @@
 //! records, shared through an [`Arc`], so a hit copies no glyph and breaks no
 //! line; the width, the alignment and the line limit are therefore part of the
 //! key, and a paragraph laid out at another width is not found here: the
-//! painter that laid it out breaks its own shaping into lines again instead
-//! (`TextContext::relayout`), as Skia does, or keeps its lines where
-//! the width moves none (`stable_widths`). The entry
+//! painter that laid it out keeps the shaping and adds its lines up at the new
+//! width (`shape::widths`), or has Parley break it again (`TextContext::relayout`),
+//! as Skia does. The entry
 //! also keeps the paragraph its first painter built for the display list, which
 //! the later painters share.
 //!
@@ -41,6 +41,7 @@ use lru::LruCache;
 use parley::Layout;
 use smallvec::SmallVec;
 
+use super::line_ends::LineEnds;
 use super::shape::{InkBox, ParagraphLayout, ParagraphSpec, ShapedSpan, SpanBrush};
 use crate::display_list::ShapedParagraph;
 use crate::styling::Color;
@@ -57,10 +58,10 @@ const MAX_ENTRIES: usize = 16 * 1024;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 /// The largest entry kept, counted as [`held_bytes`] plus [`key_bytes`]: about
-/// 400 characters of text on a few lines, with the painting and key it keeps.
-/// A longer one is rarely laid out twice the same, and would push out many
-/// short ones.
-const MAX_ENTRY_BYTES: usize = 32 * 1024;
+/// 400 characters of text on a few lines, with the painting, the line ends and the
+/// key it keeps. A longer one is rarely laid out twice the same, and would push out
+/// many short ones.
+const MAX_ENTRY_BYTES: usize = 36 * 1024;
 
 /// How many paragraphs laid out once are remembered by hash, waiting for the
 /// second layout that admits them. A paragraph that comes back after more
@@ -107,9 +108,17 @@ pub(super) struct Shaping {
     pub(super) run_colors: Box<[Option<Color>]>,
     /// The narrowest and widest width of the text: `(min, max)`, with every soft
     /// break taken and with none.
-    pub(super) content_widths: (f64, f64),
+    pub(super) content_widths: (f32, f32),
     /// Whether a cluster moves the pen back, once a breaking has asked.
     pub(super) steps_back: Option<bool>,
+    /// Whether no span gives the line it is on a box of its own but by the font of its
+    /// glyphs, which the layout tells ([`LineEnds::read`]).
+    pub(super) one_line_box: bool,
+    /// Set once a width has moved the lines: the next that does reads [`Self::ends`].
+    pub(super) moved: OnceLock<()>,
+    /// Where the lines may end, once a width has moved them; `None` inside where
+    /// sums do not tell ([`LineEnds::read`]).
+    pub(super) ends: OnceLock<Option<Arc<LineEnds>>>,
     /// The box the kept lines' glyphs ink within, once
     /// [`ink`](ParagraphLayout::ink) has asked; a breaking makes a new shaping of
     /// the same glyphs, whose lines are asked again.
@@ -173,6 +182,18 @@ impl HeldShaping {
             Self::Shared(kept) => {
                 Arc::try_unwrap(kept).map_or_else(|kept| kept.shaping.clone(), |kept| kept.shaping)
             }
+        }
+    }
+
+    /// The shaping for this holder alone to change: a copy of the one it shared.
+    pub(super) fn to_mut(&mut self) -> &mut Shaping {
+        if matches!(self, Self::Shared(_)) {
+            let shared = std::mem::replace(self, Self::Own(Shaping::default()));
+            *self = Self::Own(shared.into_copy());
+        }
+        match self {
+            Self::Own(shaping) => shaping,
+            Self::Shared(_) => unreachable!("BUG: a shared shaping was just copied"),
         }
     }
 
@@ -515,8 +536,9 @@ fn spec_hash(spec: &ParagraphSpec<'_>) -> u64 {
 /// An estimate of the bytes `paragraph`'s layout holds, from what Parley's
 /// public API counts (characters, glyphs, runs, lines) and the record sizes
 /// of Parley 0.13, with the text and span records the paragraph holds beside
-/// it and the [`ShapedParagraph`] its painting keeps. Lengths, not
-/// capacities: a buffer may hold up to twice its length.
+/// it, and, made after it is kept, the table of its line ends and the
+/// [`ShapedParagraph`] of its painting. Lengths, not capacities: a buffer may
+/// hold up to twice its length.
 fn held_bytes(paragraph: &ParagraphLayout) -> usize {
     let layout: &Layout<SpanBrush> = &paragraph.shaping.layout;
     let characters = paragraph.shaping.text.chars().count();
@@ -543,6 +565,7 @@ fn held_bytes(paragraph: &ParagraphLayout) -> usize {
         + paragraph.shaping.text.len()
         + size_of_val(paragraph.shaping.spans.as_slice())
         + size_of_val(&*paragraph.shaping.run_colors)
+        + LineEnds::bytes_for(&paragraph.shaping.text)
         + painted_bytes(paragraph, glyphs, line_runs)
 }
 
