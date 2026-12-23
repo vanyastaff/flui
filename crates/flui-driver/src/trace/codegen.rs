@@ -104,7 +104,7 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
     if options.launch.contains("Launch::") {
         uses.name("Launch");
     }
-    let (mut statements, mut not_generated) = (0, 0);
+    let (mut drives, mut not_generated) = (false, 0);
     let (mut through_os, mut need_lane, mut prefer_os) = (0, 0, 0);
     for step in &steps {
         if let Some(main) = listed_main_window(step) {
@@ -113,7 +113,7 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
         match run.statement(step) {
             Statement::LeftOut => {}
             Statement::Code(code) => {
-                statements += 1;
+                drives = true;
                 match asked_for_os(&step.command.params) {
                     Some(true) => need_lane += 1,
                     Some(false) => prefer_os += 1,
@@ -202,11 +202,7 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
     }
     out.push_str("\n#[test]\n");
     let _ = writeln!(out, "fn {name}() -> flui_driver::Result<()> {{");
-    let driver = if statements > 0 {
-        "mut driver"
-    } else {
-        "_driver"
-    };
+    let driver = if drives { "mut driver" } else { "_driver" };
     let _ = writeln!(
         out,
         "    let {driver} = Driver::launch({})?;",

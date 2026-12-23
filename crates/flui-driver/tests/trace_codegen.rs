@@ -543,6 +543,8 @@ fn codegen_names_no_answer_the_test_does_not_use() {
         test.contains("// not generated: recording.stop (seq 3): it failed in the trace"),
         "{test}"
     );
+    // One statement is enough for the test to use its driver.
+    assert!(test.contains("    let mut driver = "), "{test}");
 }
 
 /// The generated test sends its input to the app unless a command says otherwise, so it says when

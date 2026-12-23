@@ -222,8 +222,8 @@ fn a_replay_tells_the_drivers_own_failures_apart() {
     let report = trace::replay(&trace, &mut interrupted()).expect("the replay runs");
     let divergence = report.divergence.expect("another failure");
     assert_eq!(
-        (divergence.expected, divergence.actual),
-        (json!("lane"), json!("interrupted_by_user"))
+        (&*divergence.at, divergence.expected, divergence.actual),
+        ("/error", json!("lane"), json!("interrupted_by_user"))
     );
 }
 
