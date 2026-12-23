@@ -6,11 +6,12 @@
 /// moves a coordinate by a unit vector's component, and what a point has over
 /// a side is how many pixels it lies within it.
 struct ClipShape {
-    // Of the first side along each axis, the left and the top.
+    // Of the first side along each axis.
     first: vec2<f32>,
-    // Of the last side along each axis, the right and the bottom.
+    // Of the last side along each axis.
     last: vec2<f32>,
-    // Of the corners, clockwise from the top left. A square one has neither.
+    // Of the corners: of both first sides, then in turn around the box from the
+    // last side of the first axis. A square one has neither.
     radii_x: vec4<f32>,
     radii_y: vec4<f32>,
     // How both coordinates change by a pixel along the screen's x, then its y.

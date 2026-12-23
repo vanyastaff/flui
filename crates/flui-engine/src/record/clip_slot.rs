@@ -17,12 +17,14 @@ use glam::{DMat4, DVec2, Vec2Swizzles, dvec2};
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct ClipSlot {
-    /// The coordinates of the left side and the top.
+    /// The coordinates of the first side along each axis: the left and the top,
+    /// or the top and the left where the first axis is the shape's y.
     first: [f32; 2],
-    /// The coordinates of the right side and the bottom.
+    /// The coordinates of the last side along each axis.
     last: [f32; 2],
-    /// The corners' radii along the first axis, clockwise from the top left. A
-    /// square corner has neither radius.
+    /// The corners' radii along the first axis: of the corner of both first
+    /// sides, then in turn around the box from the last side of the first axis.
+    /// A square corner has neither radius.
     radii_x: [f32; 4],
     /// The corners' radii along the second axis.
     radii_y: [f32; 4],
@@ -47,8 +49,8 @@ const _: () =
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FittedSlot {
     pub(crate) slot: ClipSlot,
-    /// Whether the slot is near its shape: exact on a side, and at most an
-    /// eighth of a pixel's area off at a corner that bends within about a
+    /// Whether the slot is near its shape: exact on a side, and about an eighth
+    /// of a pixel's area off at worst at a corner that bends within about a
     /// pixel, where a mask is up to a sixteenth off anywhere on the edge.
     pub(crate) is_near: bool,
 }
@@ -170,9 +172,11 @@ impl ClipSlot {
         /// The product of two sides is within eleven levels of their corner.
         const LEAN: f64 = 0.2;
         /// The width in pixels under which a corner of any length is drawn
-        /// square. The shader reads a point as at most 10^4 radii away, which
-        /// this keeps over 600 pixels.
-        const NARROWEST: f64 = 1.0 / 16.0;
+        /// square; none so narrow is near. The shader takes the distance to a
+        /// corner by its slope, which past the end of a long narrow one stays a
+        /// fraction of a pixel for hundreds of them. A box thinner than a pixel
+        /// has square corners alone, so it leaves nothing past its ends.
+        const NARROWEST: f64 = 0.5;
 
         let (a, b) = (transform.x_axis.x, transform.x_axis.y);
         let (c, d) = (transform.y_axis.x, transform.y_axis.y);
@@ -289,8 +293,8 @@ impl ClipSlot {
         self.kind & Self::ROUNDED == 0
     }
 
-    /// The coordinates of the left side and the top, in which two shapes that
-    /// differ in their place alone differ.
+    /// The coordinates of the first side along each axis, in which two shapes
+    /// that differ in their place alone differ.
     #[inline]
     pub(crate) const fn first_sides(&self) -> [f32; 2] {
         self.first

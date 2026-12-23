@@ -760,10 +760,10 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   `a_rounded_clip_of_any_size_cuts_where_its_corners_are`); a corner is held to the `f32` of its
   radius, 3 levels of 255 at 10^5 pixels. A corner far longer than wide, a square corner whose sides
   lean and opposite corners past each other both ways take a mask where a mask holds them
-  (`FittedSlot::is_near`), and a clip squeezed to a line leaves nothing beside it
-  (`a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it`). A run no rounded clip cuts takes the
-  pipeline whose shader holds none, in both passes
-  (`an_unclipped_run_beside_a_clipped_one_takes_the_pipeline_without_a_clip`).
+  (`FittedSlot::is_near`), and a clip squeezed under a pixel leaves nothing beside its box
+  (`a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it`). A run of rectangles, circles or
+  glyphs that no rounded clip cuts takes the pipeline whose shader holds none, in the ordered pass
+  too (`an_unclipped_run_beside_a_clipped_one_takes_the_pipeline_without_a_clip`).
 - **A clip that contains its draws needs no mask.** Under a chain only a mask holds, none is
   resolved where every pixel the draws write lies in the clip's interior (`MaskInterior`,
   `a_clip_that_contains_its_draws_resolves_no_mask`). That verdict is kept with the clip's masks
@@ -870,7 +870,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `(BlendKey, Samples)`. A mode with a fixed-function state of its own is `BlendKey::Fixed`. On
   a device with `DUAL_SOURCE_BLENDING` the seven `FOLDED_MODES` share `BlendKey::Folded`, whose
   fragment stage reads the draw's mode: a gradient's from bits 8 to 12 of its instance flags
-  (`folded_mode_flags`), a shape's from the second word of its batch's clip uniform (ADR-0456
+  (`folded_mode_flags`), a shape's from the high bits of its batch's clip uniform (ADR-0456
   §2). A `GradientRun` carries the mode beside the scissor, and the fragment emits premultiplied
   colour.
 - **Stops are bounded.** Stops live in an `Rgba32Float` texture (GLES 3.0 and WebGL2 have no

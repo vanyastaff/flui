@@ -805,19 +805,29 @@ fn a_rounded_clip_of_any_size_cuts_where_its_corners_are() {
     }
 }
 
-/// A rounded clip squeezed along one axis to nothing, a card turned to its edge,
-/// leaves its area of a draw that is not squeezed with it: no pixel beside the
-/// line it has become. An exact quarter turn leaves a cosine of 6e-17 in place
-/// of zero, and no mask holds a shape under such a squeeze.
+/// A rounded clip squeezed along one axis to nothing, a card or a circle turned
+/// to its edge, leaves its area of a draw that is not squeezed with it: no pixel
+/// beside the line it has become, nor past its end. An exact quarter turn leaves
+/// a cosine of 6e-17 in place of zero, and no mask holds a shape under such a
+/// squeeze.
 ///
-/// Red-check: with its corners drawn as the ellipses they are, the upright card
-/// squeezed by 1e-5 covers 2.8 pixels.
+/// Red-check: with corners under half a pixel across drawn as the ellipses they
+/// are, the upright card squeezed by 1e-5 covers 2.8 pixels and the circle
+/// 13.6.
 #[test]
 fn a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it() {
     const SIZE: u32 = 96;
     let mut stage = Stage::new((SIZE, SIZE));
     let card = RRect::from_rect_circular(Rect::from_ltrb(-25.0, -20.0, 25.0, 20.0), 6.0);
-    for squeezed in [1.0e-5, 5.0e-7, 6.0e-17] {
+    // Its end is in the middle of the frame, where the line is under a sixteenth
+    // of a pixel wide.
+    let circle = RRect::from_rect_circular(Rect::from_ltrb(-2000.0, 0.0, 2000.0, 4000.0), 2000.0);
+    for (name, shape, squeezed) in [
+        ("card", card, 1.0e-5),
+        ("card", card, 5.0e-7),
+        ("card", card, 6.0e-17),
+        ("circle", circle, 4.5e-5),
+    ] {
         for angle in [0.0, 0.3, std::f64::consts::FRAC_PI_4] {
             let rendered = stage
                 .frame(|painter| {
@@ -825,7 +835,7 @@ fn a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it() {
                         * Matrix4::rotation_z(angle)
                         * Matrix4::scaling(squeezed, 1.0, 1.0);
                     painter.state.concat(&place, flui_layer::Motion::Moving);
-                    painter.clip_rrect(card, Clip::AntiAlias);
+                    painter.clip_rrect(shape, Clip::AntiAlias);
                     let back = Matrix4::scaling(squeezed.recip(), 1.0, 1.0);
                     painter.state.concat(&back, flui_layer::Motion::Moving);
                     painter.draw_rect(
@@ -834,7 +844,7 @@ fn a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it() {
                     );
                 })
                 .expect("a clip squeezed to a line fits a frame");
-            let what = format!("squeezed by {squeezed}, turned {angle}");
+            let what = format!("a {name} squeezed by {squeezed}, turned {angle}");
             assert_eq!(rendered.work.clip_masks, 0, "{what}: cut by its slot");
             let covered = rendered.pixels.as_chunks::<4>().0.iter();
             let covered = covered.map(|pixel| u32::from(pixel[0])).sum::<u32>();
@@ -897,7 +907,6 @@ fn an_unclipped_run_beside_a_clipped_one_takes_the_pipeline_without_a_clip() {
 }
 
 /// A draw of any kind under one rounded clip is cut at the clip's contour, at
-/// A draw of any kind under one rounded clip is cut at the clip's contour, at
 /// rest and turned, alone in its frame and beside two more clips, and in a
 /// viewport that cuts the card by a rectangle on whole pixels. Where the slot
 /// a draw carries is near the shape, the draw is cut by it and no mask is
@@ -930,6 +939,7 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
     const DRIFT: i32 = 17;
     let image = Image::from_rgba8(32, 32, [255, 0, 0, 255].repeat(32 * 32));
     let mut stage = Stage::new(SIZE);
+    // A word tall enough that a stem of it is solid ink for a corner to cut,
     // and where the first such block lies from the paragraph's origin.
     const SOLID: usize = 12;
     let word = super::glyph_route::paragraph(160.0);

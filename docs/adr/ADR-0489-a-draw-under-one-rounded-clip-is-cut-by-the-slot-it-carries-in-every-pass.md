@@ -95,8 +95,8 @@ draw, most of them inside the shape, so its cost is fill rate and it takes the s
   a circular corner keeps its slot at any uniform scale, and a card of them that shrinks to nothing
   never changes what cuts it. An elliptical corner does, and one in a skew: their ends bend to less
   than that while the corner is still longer than a pixel.
-- A corner under a sixteenth of a pixel across is held square whatever its length. A clip squeezed to
-  a line, a card turned to its edge, is then no wider than its box.
+- A corner under half a pixel across is held square whatever its length. A clip squeezed under a
+  pixel, a card turned to its edge, then leaves nothing beside its box.
 - The corners are parted along one axis, and the two of each side along the other, where the radii of
   a side always fit. The first axis is the one along which the corners do not reach past each other.
 
@@ -132,7 +132,9 @@ Three shapes take a mask, since there the slot is far from the area and not only
 A mask holds no coordinate past `GPU_CLIP_LIMIT` (2^20) and refuses the frame, which a card that
 grows from nothing far from its origin reaches in its first frames, so a shape no mask holds is
 left to its slot, near or not, up to 2^62 across, whose squares an `f32` holds
-(`ClipSlot::placed`).
+(`ClipSlot::placed`). A shape hundreds of pixels across squeezed to a few is the one that is then cut
+by a slot far from it: a circle of radius 1500 squeezed to 2 pixels is up to 100 levels off at its
+ends and covers 4% more than its area.
 
 Taking the area of a pixel in four quarters, each by its nearest side, is within 12 levels at every
 corner. It takes a full-screen gradient 1.36 times as long under a clip on an integrated GPU, and 1.46
