@@ -251,7 +251,7 @@ impl GpuContext {
                     window.rebuild(&gpu).map(|()| window.surface().is_some())
                 }
             };
-            crate::executor::pulse::beat();
+            crate::pulse::beat();
             match rebuilt {
                 Ok(holds_target) => refusals.served(id, holds_target),
                 Err(error) => refusals.refuse(id, error),

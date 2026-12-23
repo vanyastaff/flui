@@ -595,7 +595,7 @@ ADR-0045 decision 7 stands per executor and slot.
   long as the thread gets something done every `WEDGED_AFTER` (five seconds), with no
   borrow of the host or a runtime held. Each call of the backend that returns is something done, and
   so is each pipeline built, by the frame or by the warm-up worker the frame waits for and the
-  threads that build for it (`executor::pulse`): a process's first frame on Direct3D 12 waits two to
+  threads that build for it (`pulse`): a process's first frame on Direct3D 12 waits two to
   four seconds for its pipelines where one thread builds them all, and a deadline over the whole wait
   takes that for a wedge where another window opens or closes meanwhile. Five seconds are meant to be
   above what one call takes that still returns: an

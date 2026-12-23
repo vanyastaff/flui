@@ -264,9 +264,9 @@ impl SharedState {
     /// and answers whether it goes on. An executor that died during the call
     /// before leaves the rest to its stop (ADR-0305 §9).
     ///
-    /// [`pulse`]: super::pulse
+    /// [`pulse`]: crate::pulse
     pub(crate) fn work_goes_on(&self) -> bool {
-        super::pulse::beat();
+        crate::pulse::beat();
         self.health() != ExecutorHealth::Died
     }
 
@@ -317,7 +317,7 @@ impl SharedState {
 
     /// The pulse of the raster thread, if there is one.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn pulse(&self) -> Option<&Arc<super::pulse::Pulse>> {
+    pub(crate) fn pulse(&self) -> Option<&Arc<crate::pulse::Pulse>> {
         self.doorbell.as_ref().map(|doorbell| &doorbell.pulse)
     }
 
@@ -547,7 +547,7 @@ pub(crate) struct Doorbell {
     stepped: Condvar,
     /// What the thread gets done inside a turn.
     #[cfg(not(target_arch = "wasm32"))]
-    pulse: Arc<super::pulse::Pulse>,
+    pulse: Arc<crate::pulse::Pulse>,
     /// The platform's wait the owner waits on the thread through, notified
     /// with each step.
     #[cfg_attr(

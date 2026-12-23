@@ -47,7 +47,6 @@ use flui_foundation::panic::{FirstPanic, discard_payload};
 
 use crate::{
     device::{domain::DeviceDomain, pipeline_device::PipelineSource},
-    executor::pulse::{self, Pulse},
     pipelines::{
         WarmupScope,
         build_pool::{BuildPool, Builders, WarmupThreads},
@@ -55,6 +54,7 @@ use crate::{
         registered::Programs,
         store::PipelineStore,
     },
+    pulse::{self, Pulse},
     replay::{
         pipeline_deferred::DeferredPipeline, pipeline_library::PipelineLibrary,
         pipeline_set::PipelineSet,
@@ -842,8 +842,8 @@ mod tests {
             domain::DeviceDomain,
             samples::{PassDepth, Samples},
         },
-        executor::pulse::Pulse,
         pipelines::{WarmupScope, registered::Programs},
+        pulse::Pulse,
         replay::{pipeline_deferred::DeferredPipeline, pipeline_set::PipelineSet},
     };
 

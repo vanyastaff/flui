@@ -178,7 +178,7 @@ impl<'a> PipelineDevice<'a> {
             "created a render pipeline"
         );
         // A frame may build dozens, each in a moment, and take seconds.
-        crate::executor::pulse::beat();
+        crate::pulse::beat();
         pipeline
     }
 }
@@ -254,7 +254,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     fn a_pipeline_a_raster_thread_builds_is_a_beat() {
         const BEFORE: std::time::Duration = std::time::Duration::from_millis(20);
-        let pulse = std::sync::Arc::new(crate::executor::pulse::Pulse::default());
+        let pulse = std::sync::Arc::new(crate::pulse::Pulse::default());
         let asked = web_time::Instant::now();
         std::thread::sleep(BEFORE);
         std::thread::scope(|threads| {

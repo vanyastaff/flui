@@ -32,18 +32,11 @@ mod device_health;
 mod draw;
 mod idle;
 mod inbox;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) mod pulse;
 mod sender;
 mod shared;
 mod slot;
 mod snapshot;
 mod surface;
-/// The web's executor turns inline, so nobody waits for its thread.
-#[cfg(target_arch = "wasm32")]
-pub(crate) mod pulse {
-    pub(crate) fn beat() {}
-}
 #[cfg(not(target_arch = "wasm32"))]
 mod thread;
 mod tracks;
@@ -676,7 +669,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         for entry in &mut self.slots {
             if let Some(slot) = entry.take() {
                 first.contain(|| self.backend.detach(slot.id));
-                pulse::beat();
+                crate::pulse::beat();
                 settled += close(&slot.inbox, &mut first);
             }
         }
@@ -1118,7 +1111,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         {
             self.slots[index] = None;
             first.contain(|| self.backend.detach(slot));
-            pulse::beat();
+            crate::pulse::beat();
         }
         // The pending frame leaves with its presentation, unsettled.
         let frame = {

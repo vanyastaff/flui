@@ -372,7 +372,7 @@ impl PipelineStore {
         };
         let mut caught = flui_foundation::panic::FirstPanic::new();
         caught.contain(|| store.save());
-        crate::executor::pulse::beat();
+        crate::pulse::beat();
         if let Some(payload) = caught.into_payload() {
             crate::pipelines::discard_logged(
                 payload,

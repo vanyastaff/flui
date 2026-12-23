@@ -20,7 +20,7 @@ use flui_foundation::{
     sync::{CrossThreadCondvar, CrossThreadMutex},
 };
 
-use crate::executor::pulse::beating_as_this_thread;
+use crate::pulse::beating_as_this_thread;
 
 /// How many threads a warm-up builds on.
 #[cfg(not(target_arch = "wasm32"))]
@@ -434,7 +434,7 @@ mod tests {
     use flui_foundation::sync::CrossThreadMutex;
 
     use super::{BuildPool, Builders, Pending, WarmupThreads};
-    use crate::executor::pulse::{Pulse, beat};
+    use crate::pulse::{Pulse, beat};
 
     /// Longer than any thread here takes to start, on a machine however busy.
     const PATIENCE: Duration = Duration::from_secs(20);

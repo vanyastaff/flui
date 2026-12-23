@@ -19,6 +19,7 @@ use syn::visit::Visit;
 const ROWS: &[(&str, usize)] = &[
     ("error", 0),
     ("pixel_space", 0),
+    ("pulse", 0),
     ("shaders", 1),
     ("device", 1),
     ("resources", 2),
