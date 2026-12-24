@@ -6,7 +6,7 @@ use super::image::Image;
 use super::image_gain_map::{attach as attach_gain_map, is_jpeg};
 use super::image_hdr::{Cicp, HdrConversion};
 use super::image_orientation::Turn;
-use super::image_png::{DecodedPng, is_png};
+use super::image_png::is_png;
 use super::image_profile::{
     SourcePixels, WorkingConversion, cicp_profile, parse_profile, profile_cicp, refuse_profile,
 };
@@ -166,10 +166,10 @@ impl Image {
         size_for: impl FnOnce((u32, u32)) -> (u32, u32),
     ) -> Result<DecodedImage, ImageDecodeError> {
         // The formats this build decodes are PNG through `png`, which gives its
-        // `cICP` and `iCCP`; JPEG and GIF through `image`, which gives a JPEG's APP2
-        // ICC profile, a JPEG's gain map read beside it (`image_gain_map`); and
-        // KTX2. AVIF, HEIF and JPEG XL have no decoder in the build (docs/gaps.md,
-        // "No HDR, wide gamut or colour management").
+        // `cICP` and `iCCP`; JPEG through `zune-jpeg`, which gives its APP2 ICC
+        // profile, a JPEG's gain map read beside it (`image_gain_map`); GIF through
+        // `image`; and KTX2. AVIF, HEIF and JPEG XL have no decoder in the build
+        // (docs/gaps.md, "No HDR, wide gamut or colour management").
         if let Some(image) = decode_ktx2(bytes) {
             let pixels = image?;
             let source_size = (pixels.width(), pixels.height());
@@ -184,6 +184,7 @@ impl Image {
         }
         let Decoded {
             image,
+            translucent,
             profile,
             cicp,
             turn,
@@ -214,7 +215,6 @@ impl Image {
                 .and_then(|pixels| pixels.checked_mul(8))
                 .unwrap_or(u64::MAX);
             Ok(if sixteen_bit && rgba16_bytes <= MAX_DECODED_IMAGE_BYTES {
-                let translucent = image.color().has_alpha();
                 let rgba = image.into_rgba16();
                 SourcePixels::Rgba16(turn.image(if reduced {
                     super::image_downscale::downscale16(rgba, translucent, target)?
@@ -222,7 +222,7 @@ impl Image {
                     rgba
                 }))
             } else {
-                SourcePixels::Rgba8(turn.image(rgba8_at(image, target, reduced)?))
+                SourcePixels::Rgba8(turn.image(rgba8_at(image, translucent, target, reduced)?))
             })
         };
         let pixels = match SourceColour::of(cicp, profile.as_deref()) {
@@ -233,7 +233,7 @@ impl Image {
                 conversion.convert(&source(image)?, MAX_DECODED_IMAGE_BYTES)?
             }
             SourceColour::Srgb => {
-                let rgba = turn.image(rgba8_at(image, target, reduced)?);
+                let rgba = turn.image(rgba8_at(image, translucent, target, reduced)?);
                 let (width, height) = rgba.dimensions();
                 Self::try_from_rgba8(width, height, rgba.into_raw())
                     .map_err(|error| ImageDecodeError::Malformed(error.to_string()))?
@@ -251,14 +251,15 @@ impl Image {
     }
 }
 
-/// `image` as RGBA8 at `target`, reduced in premultiplied alpha when `reduced`.
+/// `image` as RGBA8 at `target`, reduced when `reduced`, in premultiplied alpha where it
+/// is `translucent`.
 fn rgba8_at(
     image: image::DynamicImage,
+    translucent: bool,
     target: (u32, u32),
     reduced: bool,
 ) -> Result<image::RgbaImage, ImageDecodeError> {
     if reduced {
-        let translucent = image.color().has_alpha();
         super::image_downscale::downscale(image.into_rgba8(), translucent, target)
     } else {
         Ok(image.into_rgba8())
@@ -268,11 +269,16 @@ fn rgba8_at(
 /// A source decoded at its own size and depth, as it is stored, what names its
 /// colour (the ICC profile it carries and a PNG's `cICP` code points), and the turn
 /// its Exif asks for.
-struct Decoded {
-    image: image::DynamicImage,
-    profile: Option<Vec<u8>>,
-    cicp: Option<Cicp>,
-    turn: Turn,
+pub(super) struct Decoded {
+    pub(super) image: image::DynamicImage,
+    /// Whether a pixel may let anything through: an opaque source decodes with an alpha
+    /// channel too, and reduces without weighing by it.
+    pub(super) translucent: bool,
+    /// The ICC profile, inflated.
+    pub(super) profile: Option<Vec<u8>>,
+    /// A PNG's `cICP` code points.
+    pub(super) cicp: Option<Cicp>,
+    pub(super) turn: Turn,
 }
 
 /// How a decoded source reaches the working encoding.
@@ -322,25 +328,20 @@ impl SourceColour {
 }
 
 /// The source decoded at its own size and depth, bounded before any pixel is
-/// decoded, with what names its colour. A PNG decodes through `png`, every other
-/// format through `image`.
+/// decoded, with what names its colour. A PNG decodes through `png`, a JPEG through
+/// `zune-jpeg`, and every other format, with the JPEGs `image_jpeg` leaves, through
+/// `image`.
 fn decode_full(bytes: &[u8]) -> Result<Decoded, ImageDecodeError> {
     use image::ImageDecoder as _;
 
     let limit = MAX_DECODED_IMAGE_BYTES;
     if is_png(bytes) {
-        let DecodedPng {
-            image,
-            profile,
-            cicp,
-            turn,
-        } = super::image_png::decode(bytes, limit)?;
-        return Ok(Decoded {
-            image,
-            profile,
-            cicp,
-            turn,
-        });
+        return super::image_png::decode(bytes, limit);
+    }
+    if is_jpeg(bytes)
+        && let Some(decoded) = super::image_jpeg::decode(bytes, limit)
+    {
+        return decoded;
     }
     let malformed = |error: image::ImageError| match error {
         image::ImageError::Limits(_) => ImageDecodeError::TooLarge {
@@ -374,9 +375,11 @@ fn decode_full(bytes: &[u8]) -> Result<Decoded, ImageDecodeError> {
     let profile = decoder.icc_profile().ok().flatten();
     // An Exif the decoder fails to read asks for no turn, for the same reason.
     let turn = decoder.orientation().map_or_default(Turn::from);
+    let translucent = decoder.color_type().has_alpha();
     let image = image::DynamicImage::from_decoder(decoder).map_err(malformed)?;
     Ok(Decoded {
         image,
+        translucent,
         profile,
         cicp: None,
         turn,

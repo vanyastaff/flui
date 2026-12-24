@@ -7,12 +7,13 @@
 //! HLG raises each channel to the system gamma instead of applying the OOTF to the
 //! luminance.
 
+use std::convert::Infallible;
+
 use super::ImageDecodeError;
-use super::half_float;
 use super::image::{Image, ImagePixels};
+use super::image_channels::{self, Linear, Planes, Sample};
 use super::image_profile::SourcePixels;
 use super::image_range::ImageRange;
-use crate::styling::linear_to_srgb;
 
 /// The nits SDR white sits at in an HDR image: the HDR reference white of ITU-R
 /// BT.2408.
@@ -39,6 +40,9 @@ const DISPLAY_P3_TO_BT709: [[f32; 3]; 3] = [
     [-0.042_056_9, 1.042_057_1, 0.0],
     [-0.019_637_6, -0.078_636_1, 1.098_273_5],
 ];
+
+/// The rows that leave a colour as it is.
+const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// An image's coding-independent code points (ITU-T H.273), from a PNG's `cICP`
 /// chunk or an ICC profile's `cicp` tag.
@@ -77,14 +81,13 @@ impl HdrPrimaries {
         }
     }
 
-    /// Linear RGB in these primaries as linear RGB in sRGB's.
-    fn to_bt709(self, rgb: [f32; 3]) -> [f32; 3] {
-        let matrix = match self {
-            Self::Bt709 => return rgb,
+    /// The rows that take linear RGB in these primaries to linear RGB in sRGB's.
+    const fn to_bt709(self) -> [[f32; 3]; 3] {
+        match self {
+            Self::Bt709 => IDENTITY,
             Self::DisplayP3 => DISPLAY_P3_TO_BT709,
             Self::Bt2020 => BT2020_TO_BT709,
-        };
-        matrix.map(|row| row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2])
+        }
     }
 }
 
@@ -142,49 +145,58 @@ impl HdrConversion {
         }
         let malformed =
             |error: &dyn std::fmt::Display| ImageDecodeError::Malformed(error.to_string());
-        let row_channels = width as usize * 4;
-        let mut row = vec![0.0_f32; row_channels];
-        let mut data = Vec::with_capacity(row_channels * 2 * height as usize);
-        for y in 0..height {
-            source.read_row(y, &mut row);
-            for pixel in row.as_chunks::<4>().0 {
-                let [red, green, blue] = self.working_linear([pixel[0], pixel[1], pixel[2]]);
-                for channel in [
-                    linear_to_srgb(red),
-                    linear_to_srgb(green),
-                    linear_to_srgb(blue),
-                    pixel[3],
-                ] {
-                    data.extend_from_slice(&half_float::encode(channel).to_le_bytes());
-                }
-            }
-        }
+        let data = match source {
+            SourcePixels::Rgba8(pixels) => self.convert_samples(pixels.as_raw()),
+            SourcePixels::Rgba16(pixels) => self.convert_samples(pixels.as_raw()),
+        };
         Image::try_from_pixels(width, height, data, ImagePixels::Rgba16Float)
             .map_err(|error| malformed(&error))?
             .try_with_range(ImageRange::Hdr)
             .map_err(|error| malformed(&error))
     }
 
-    /// An encoded pixel as linear light in sRGB's primaries, `1.0` at 203 nits.
-    fn working_linear(self, encoded: [f32; 3]) -> [f32; 3] {
-        let nits = match self.transfer {
-            HdrTransfer::Pq => encoded.map(pq_nits),
-            HdrTransfer::Hlg => {
-                let scene = encoded.map(hlg_scene_linear);
-                let weights = self.primaries.luminance();
-                let luminance =
-                    weights[0] * scene[0] + weights[1] * scene[1] + weights[2] * scene[2];
-                // BT.2100's OOTF: F_D = L_W · Y_S^(γ−1) · E, zero where Y_S is.
-                let gain = if luminance > 0.0 {
-                    HLG_NOMINAL_PEAK_NITS * luminance.powf(HLG_SYSTEM_GAMMA - 1.0)
-                } else {
-                    0.0
-                };
-                scene.map(|channel| gain * channel)
+    /// The straight RGBA `samples` in the working encoding, as `Rgba16Float` bytes.
+    fn convert_samples<S: Sample>(self, samples: &[S]) -> Vec<u8> {
+        let pixels = samples.as_chunks::<4>().0;
+        let to_srgb = self.primaries.to_bt709();
+        let linear = match self.transfer {
+            HdrTransfer::Pq => {
+                Linear::of_curve::<S>(|code| pq_nits(code) / HDR_REFERENCE_WHITE_NITS, to_srgb)
             }
+            HdrTransfer::Hlg => Linear::of_curve::<S>(hlg_scene_linear, IDENTITY),
         };
-        self.primaries
-            .to_bt709(nits.map(|nits| nits / HDR_REFERENCE_WHITE_NITS))
+        let weights = self.primaries.luminance();
+        let converted = image_channels::to_rgba16_float(pixels, |block, planes| {
+            linear.read(block, planes);
+            if self.transfer == HdrTransfer::Hlg {
+                apply_ootf(planes, weights);
+                image_channels::mix(planes, to_srgb, [0.0; 3]);
+            }
+            Ok::<(), Infallible>(())
+        });
+        match converted {
+            Ok(bytes) => bytes,
+            Err(never) => match never {},
+        }
+    }
+}
+
+/// Turns HLG's scene light into the light of a 1000-nit display, `1.0` at 203 nits, by
+/// BT.2100's OOTF: F_D = L_W · Y_S^(γ−1) · E, zero where Y_S is. `weights` are the
+/// luminance of the planes' primaries.
+fn apply_ootf(planes: &mut Planes, weights: [f32; 3]) {
+    let [red, green, blue] = planes;
+    for ((red, green), blue) in red.iter_mut().zip(green).zip(blue) {
+        let luminance = weights[0] * *red + weights[1] * *green + weights[2] * *blue;
+        let gain = if luminance > 0.0 {
+            HLG_NOMINAL_PEAK_NITS / HDR_REFERENCE_WHITE_NITS
+                * luminance.powf(HLG_SYSTEM_GAMMA - 1.0)
+        } else {
+            0.0
+        };
+        for channel in [red, green, blue] {
+            *channel *= gain;
+        }
     }
 }
 
