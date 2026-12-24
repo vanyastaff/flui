@@ -420,7 +420,7 @@ impl<K, T> Drop for Unanswered<K, T> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::{
         panic::{AssertUnwindSafe, catch_unwind},
