@@ -238,12 +238,13 @@ mod tests {
     /// by.
     #[test]
     fn the_shader_reads_the_taps_the_plan_counts() {
+        let shader = crate::shaders::BLUR.wgsl();
         for constant in [
             format!("const NEAR_TAPS: i32 = {NEAR_TAPS};"),
             format!("const ALL_TAPS: i32 = {ALL_TAPS};"),
             format!("const HALVE_OFFSET: f32 = {HALVE_OFFSET};"),
         ] {
-            assert!(crate::shaders::BLUR.contains(&constant), "{constant}");
+            assert!(shader.contains(&constant), "{constant}");
         }
     }
 

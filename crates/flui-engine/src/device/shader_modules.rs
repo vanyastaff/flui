@@ -1,8 +1,6 @@
 //! The shader modules of one device, each compiled once (ADR-0456 §5).
 
-use std::borrow::Cow;
-
-use crate::device::built_once::Interned;
+use crate::{device::built_once::Interned, shaders::ShaderText};
 
 /// The shader modules compiled on one device, found by their WGSL.
 ///
@@ -17,14 +15,14 @@ use crate::device::built_once::Interned;
 /// its module with its pipelines.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ShaderModules {
-    compiled: Interned<Cow<'static, str>, wgpu::ShaderModule>,
+    compiled: Interned<ShaderText, wgpu::ShaderModule>,
     /// How many modules were created.
     #[cfg(all(test, feature = "testing"))]
     created: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl ShaderModules {
-    /// The module of `wgsl`, compiled on `device` under `label` the first time it is asked
+    /// The module of `shader`, compiled on `device` under `label` the first time it is asked
     /// for. `device` must be the one every other module here was compiled on.
     ///
     /// A thread waits for a source another thread is compiling and for no other.
@@ -32,16 +30,16 @@ impl ShaderModules {
         &self,
         device: &wgpu::Device,
         label: &str,
-        wgsl: Cow<'static, str>,
+        shader: ShaderText,
     ) -> wgpu::ShaderModule {
-        let (module, _) = self.compiled.get_or_build(wgsl.clone(), || {
+        let (module, _) = self.compiled.get_or_build(shader, || {
             #[expect(
                 clippy::disallowed_methods,
                 reason = "ADR-0456 §5: the one site that compiles the engine's own shaders"
             )]
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(wgsl),
+                source: wgpu::ShaderSource::Wgsl(shader.wgsl()),
             });
             #[cfg(all(test, feature = "testing"))]
             self.created
@@ -65,7 +63,7 @@ impl ShaderModules {
 
     /// The sources that have a module.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn texts(&self) -> rustc_hash::FxHashSet<Cow<'static, str>> {
+    pub(crate) fn texts(&self) -> rustc_hash::FxHashSet<ShaderText> {
         self.compiled.keys().into_iter().collect()
     }
 
@@ -75,9 +73,9 @@ impl ShaderModules {
         self.compiled.keys().len()
     }
 
-    /// Whether `wgsl` has a module.
+    /// Whether `shader` has a module.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn holds(&self, wgsl: &str) -> bool {
-        self.compiled.keys().iter().any(|held| held == wgsl)
+    pub(crate) fn holds(&self, shader: ShaderText) -> bool {
+        self.compiled.keys().contains(&shader)
     }
 }
