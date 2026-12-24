@@ -23,7 +23,8 @@ mod show;
 #[derive(Debug, Clone, clap::Args)]
 pub(super) struct Kept {
     /// Keep a trace of the session in this new directory, such as `login.flui-trace`:
-    /// `flui drive trace codegen` writes a test from it
+    /// `flui drive trace show` tells what each step did, and `flui drive trace codegen` writes a test
+    /// from it
     #[arg(long = "trace", value_name = "DIR")]
     dir: Option<PathBuf>,
     /// Keep the app's text and what is typed in the trace. Without it a trace holds of them only what
@@ -31,7 +32,8 @@ pub(super) struct Kept {
     /// or its role alone
     #[arg(long, requires = "dir")]
     keep_text: bool,
-    /// Keep the screenshots the commands take in the trace, its text still left out
+    /// Keep the screenshots the commands take, and a picture of the window before and after each act, in
+    /// the trace, its text still left out
     #[arg(long, requires = "dir")]
     keep_captures: bool,
 }

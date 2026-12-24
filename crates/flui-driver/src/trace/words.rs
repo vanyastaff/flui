@@ -78,6 +78,11 @@ fn value_in_words(
                 return element_in_words(element, of_handle, home);
             }
         }
+        "window" => {
+            if let Some(window) = read::<WindowId>(value) {
+                return window.to_string();
+            }
+        }
         "locator" => {
             if let Some(mut locator) = read::<Locator>(value) {
                 leave_out(home, &mut locator);

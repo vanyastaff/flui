@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use flui_driver::trace::{GapRow, Privacy, Row, Shown, Step, Trace, TraceError};
@@ -180,29 +180,28 @@ fn line(text: &str) -> String {
     format!("{}… {more} more characters", printable(&kept))
 }
 
-/// What a window held at one moment, read from the trace.
+/// What a window held at one moment, as far as the trace reads.
 struct Moment<'a> {
     shown: &'a Shown,
     tree: Option<Tree>,
     picture: Option<PathBuf>,
+    /// Why a part of it does not read: a trace is a directory, which a copy may lack files of.
+    unread: Option<String>,
 }
 
 impl<'a> Moment<'a> {
-    fn read(trace: &Trace, shown: &'a Shown) -> CliResult<Self> {
+    fn read(trace: &Trace, shown: &'a Shown) -> Self {
+        let tree = trace.tree(shown);
         let picture = shown.picture.as_deref();
-        let read = || {
-            Ok(Self {
-                shown,
-                tree: trace.tree(shown)?,
-                picture: picture.map(|name| trace.evidence(name)).transpose()?,
-            })
-        };
-        read().map_err(|error: flui_driver::Error| {
-            CliError::Refused(format!(
-                "what the window showed does not read: {}",
-                printable(&error)
-            ))
-        })
+        let picture = picture.map(|name| trace.evidence(name)).transpose();
+        let unread = tree.as_ref().err().or(picture.as_ref().err());
+        let unread = unread.map(ToString::to_string);
+        Self {
+            shown,
+            tree: tree.unwrap_or_default(),
+            picture: picture.unwrap_or_default(),
+            unread,
+        }
     }
 
     fn to_json(&self) -> Value {
@@ -210,14 +209,34 @@ impl<'a> Moment<'a> {
             "window": self.shown.window,
             "outline": self.tree.as_ref().map(|tree| outline(&tree.nodes)),
             "picture": self.picture,
+            "unread": self.unread,
         })
+    }
+
+    /// The elements, then [`beside`](Self::beside) them.
+    fn text(&self) -> String {
+        let elements = self.tree.as_ref().map(|tree| outline(&tree.nodes));
+        let none = || "(the trace holds none of its elements)\n".to_owned();
+        elements.unwrap_or_else(none) + &self.beside()
+    }
+
+    /// Where its picture is, and what of it does not read.
+    fn beside(&self) -> String {
+        let mut text = String::new();
+        if let Some(file) = &self.picture {
+            let _ = writeln!(text, "picture: {}", file.display());
+        }
+        if let Some(why) = &self.unread {
+            let _ = writeln!(text, "! {}", line(why));
+        }
+        text
     }
 }
 
 fn one(trace: &Trace, step: &Step<'_>) -> CliResult<()> {
     let read = |shown| Moment::read(trace, shown);
-    let before = step.before.map(read).transpose()?;
-    let after = step.after().map(read).transpose()?;
+    let before = step.before.map(read);
+    let after = step.after().map(read);
     let both = before.as_ref().zip(after.as_ref());
     let difference = both.and_then(|(before, after)| Difference::between(before, after));
     let result = step.result;
@@ -255,41 +274,19 @@ fn one(trace: &Trace, step: &Step<'_>) -> CliResult<()> {
     match &before {
         Some(before) => {
             let _ = writeln!(text, "\n{} before the step:", before.shown.window);
-            text.push_str(&held(before));
+            text.push_str(&before.text());
         }
         None => text.push_str("\nThe trace does not say what the window showed before the step\n"),
     }
     if let Some(difference) = &difference {
         text.push_str("\nwhat the step changed (- before, + after, ~ its actions alone):\n");
         text.push_str(&difference.lines(trace.header().privacy));
-        text.push_str(&picture(difference.after));
+        text.push_str(&difference.after.beside());
     } else if let Some(after) = &after {
         let _ = writeln!(text, "\n{} after the step:", after.shown.window);
-        text.push_str(&held(after));
+        text.push_str(&after.text());
     }
     answer::to_stdout(&text)
-}
-
-/// The elements of `moment`, and where its picture is.
-fn held(moment: &Moment<'_>) -> String {
-    let elements = moment.tree.as_ref().map(|tree| outline(&tree.nodes));
-    let elements = elements.map_or_else(
-        || "(the trace holds none of its elements)\n".to_owned(),
-        |elements| elements.lines().fold(String::new(), escaped_line),
-    );
-    elements + &picture(moment)
-}
-
-/// Adds a line of an outline, whose texts are escaped but for what turns a line's direction.
-fn escaped_line(mut text: String, line: &str) -> String {
-    text.push_str(&printable(&line));
-    text.push('\n');
-    text
-}
-
-fn picture(moment: &Moment<'_>) -> String {
-    let file = moment.picture.as_deref().map(Path::display);
-    file.map_or_else(String::new, |file| format!("picture: {file}\n"))
 }
 
 /// What differs between two moments of one window.
@@ -326,7 +323,7 @@ impl<'a> Difference<'a> {
         } = self;
         let of = |node: &Node| {
             let line = element_line(node, None, TextLimit::WHOLE);
-            printable(&line.trim_start_matches("- ").trim_end())
+            line.trim_start_matches("- ").trim_end().to_owned()
         };
         let nodes = before.tree.iter().flat_map(|tree| tree.nodes.iter());
         let was: BTreeMap<ElementId, &Node> = nodes.map(|node| (node.id, node.node())).collect();

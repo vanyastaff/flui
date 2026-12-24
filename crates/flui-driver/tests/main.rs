@@ -92,6 +92,7 @@ mod trace_privacy;
 mod trace_replay;
 #[cfg(any(unix, windows))]
 mod trace_shown;
+mod trace_words;
 mod trees;
 mod wayland_lane;
 #[cfg(windows)]

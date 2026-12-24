@@ -93,8 +93,8 @@ impl TraceOptions {
         self
     }
 
-    /// Keeping the captures the session takes as evidence when `keep_captures`, the text of the
-    /// rows still redacted: for an app whose screen shows nothing to withhold (a password field
+    /// Keeping the captures the session takes, and the window's pixels around each command that
+    /// acts, as evidence when `keep_captures`, the text of the rows still redacted: for an app whose screen shows nothing to withhold (a password field
     /// draws its text obscured) while what is typed into it is. A trace that keeps text keeps
     /// them anyway; any other says in a result's `withheld` how many it left out.
     pub fn keep_captures(mut self, keep_captures: bool) -> Self {
