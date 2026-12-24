@@ -48,11 +48,36 @@ impl HeadlessAgentService {
     /// Once a process has made `u32::MAX` services.
     #[must_use]
     pub fn new(token: impl Into<String>, app: AppDescription, reply_timeout: Duration) -> Self {
+        Self::serving(token.into(), app, reply_timeout, false)
+    }
+
+    /// As [`Self::new`], for a window that is given a picture
+    /// ([`HeadlessWindow::with_snapshot`](crate::host::HeadlessWindow::with_snapshot)): the
+    /// service says that it answers `window.screenshot`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::new`].
+    #[must_use]
+    pub fn with_screenshots(
+        token: impl Into<String>,
+        app: AppDescription,
+        reply_timeout: Duration,
+    ) -> Self {
+        Self::serving(token.into(), app, reply_timeout, true)
+    }
+
+    fn serving(
+        token: String,
+        app: AppDescription,
+        reply_timeout: Duration,
+        serves_window_screenshot: bool,
+    ) -> Self {
         let epoch = Epoch::try_new(|| RUNS.next().map(NonZeroU32::get))
             .expect("BUG: a process starts fewer than u32::MAX headless agents");
         Self {
             service: Service::new(ServiceConfig {
-                token: token.into(),
+                token,
                 epoch,
                 app,
                 limits: Limits {
@@ -62,7 +87,7 @@ impl HeadlessAgentService {
                 on_driver_gone: None,
                 records_native: false,
                 config: None,
-                serves_window_screenshot: false,
+                serves_window_screenshot,
             }),
         }
     }

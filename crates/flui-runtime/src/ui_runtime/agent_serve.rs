@@ -626,7 +626,7 @@ impl Serve for method::WindowScreenshot {
                     crate::snapshot::WindowSnapshotAnswer::Refused(refusal) => Err(match refusal {
                         crate::snapshot::WindowSnapshotRefusal::NoImage => {
                             AgentError::SnapshotGone {
-                                reason: "no valid retained image available",
+                                reason: "the window is covered or hidden and kept no picture, or a plugin draws it",
                             }
                         }
                         crate::snapshot::WindowSnapshotRefusal::DeviceLost => {

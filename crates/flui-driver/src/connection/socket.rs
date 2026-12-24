@@ -102,7 +102,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const LEAVING: Duration = Duration::from_millis(250);
 
 /// Where the app's agent listens.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Endpoint {
     /// A pipe name on Windows, a socket path elsewhere, `@name` for a Linux abstract socket.

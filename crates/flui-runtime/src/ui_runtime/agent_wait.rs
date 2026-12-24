@@ -178,8 +178,9 @@ impl UiRuntime {
     }
 
     /// Evaluates every parked wait whose condition holds without reading settledness: after the
-    /// owner presented a frame (`frame`, which also counts that frame for every wait), and at each
-    /// owner wake that ran none. A condition that is pure code and panics answers its own wait
+    /// owner presented a frame (`frame`, which also counts that frame for every wait), at each
+    /// owner wake that ran none, and after a frame settled or was corrected outside its turn. A
+    /// condition that is pure code and panics answers its own wait
     /// `platform`, and the panic continues once the rest are put back.
     pub(crate) fn evaluate_agent_waits(&self, frame: bool) {
         self.evaluate_parked_waits(frame, Answering::Holds);

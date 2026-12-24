@@ -164,6 +164,30 @@ place_handle! {
     WindowId, "w", regions: false, "^w[1-9][0-9]*(\\.[1-9][0-9]*)?$"
 }
 
+impl ElementId {
+    /// The render object that published the element, by its name in the app's inspected trees: a
+    /// FLUI app keeps the two under one id. `None` for a region a render object marks inside
+    /// itself, which has no object of its own.
+    ///
+    /// ```
+    /// use flui_protocol::tree::ElementId;
+    ///
+    /// # fn main() -> Result<(), flui_protocol::tree::ParseHandleError> {
+    /// let button: ElementId = "e12.3".parse()?;
+    /// assert_eq!(button.render_object().map(|object| object.to_string()), Some("r11.3".to_owned()));
+    /// let link: ElementId = "e12r".parse()?;
+    /// assert_eq!(link.render_object(), None);
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn render_object(self) -> Option<crate::inspect::InspectHandle> {
+        handle::object(self.0).map(|(slot, generation)| {
+            crate::inspect::InspectHandle::render_object(slot, generation)
+        })
+    }
+}
+
 /// A resolved element across windows, `w3/e12` on the wire (ADR-0238 §4).
 ///
 /// An [`ElementId`] is scoped to its window, so a session that spans windows names both.

@@ -102,6 +102,15 @@ fn names(events: &[Event]) -> Vec<EventName> {
     events.iter().map(Event::name).collect()
 }
 
+/// The number of each frame in `events`, which holds nothing else, and whether it was presented.
+fn frames(events: &[Event]) -> Vec<(u64, bool)> {
+    let frame = |event: &Event| match event {
+        Event::WindowFrame(frame) => (frame.frame, frame.presented),
+        other => panic!("a frame alone was asked for: {other:?}"),
+    };
+    events.iter().map(frame).collect()
+}
+
 #[test]
 fn a_subscriber_hears_a_frame_then_the_tree_it_published() {
     let (ui_runtime, window, mut sink) = shown();
@@ -194,6 +203,168 @@ fn each_emitted_event_arrives_under_its_name() {
     );
     let spelled: Vec<&str> = events.iter().map(|event| event.name().name()).collect();
     assert_eq!(spelled, ["window.frame", "window.snapshot_changed"]);
+}
+
+/// A tree that is read says which frame it is in, by the number the frame's event has: a reader
+/// that hears of a later one knows that it may read something else, and one whose reading asked
+/// for a frame of its own, as a reading of the layers does, knows that frame for its own.
+#[test]
+fn a_reading_of_a_tree_names_the_frame_it_is_in() {
+    use flui_protocol::inspect::{InspectParams, InspectReading};
+
+    use crate::sink::SubmitVerdict;
+
+    let (ui_runtime, window, mut sink) = shown();
+    let stream =
+        subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
+    let whole = InspectParams::new(window_id(&ui_runtime));
+    let of_widgets = |params: &InspectParams| -> InspectReading {
+        let reply = window
+            .call::<method::InspectWidgetTree>(params.clone())
+            .expect("the inbox has room");
+        answer(&ui_runtime, reply).expect("the widgets are read")
+    };
+    let of_layers = |sink: &mut ScriptedSink| -> InspectReading {
+        let mut reply = window
+            .call::<method::InspectLayerTree>(whole.clone())
+            .expect("the inbox has room");
+        let _report = ui_runtime.drain_commands();
+        frame(&ui_runtime, sink);
+        reply
+            .try_take()
+            .expect("the window showed a scene")
+            .expect("the layers are read")
+    };
+    let told = || frames(&drain(&stream));
+
+    let before = of_widgets(&whole).frame.expect("a window has a frame");
+    tap(&ui_runtime, &window);
+    frame(&ui_runtime, &mut sink);
+    assert_eq!(told(), [(before + 1, true)], "the tap shows a later one");
+    assert_eq!(of_widgets(&whole).frame, Some(before + 1));
+
+    assert_eq!(of_layers(&mut sink).frame, Some(before + 2));
+    assert_eq!(
+        told(),
+        [(before + 2, true)],
+        "the frame the reading asked for"
+    );
+    assert_eq!(of_widgets(&whole).frame, Some(before + 2));
+
+    // The backend found nothing changed: the window shows the frame before still.
+    let mut unchanged = ScriptedSink::new(|_, _| SubmitVerdict::NoPresent);
+    assert_eq!(of_layers(&mut unchanged).frame, Some(before + 2));
+    assert!(told().is_empty(), "and no frame is told");
+}
+
+/// A frame is told as it is counted, in the order in which the window showed and skipped them, by
+/// the number a reading taken then names.
+#[test]
+fn frames_are_told_in_their_order() {
+    let (ui_runtime, window, _sink) = shown();
+    let stream =
+        subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
+    let state = ui_runtime.presentations.primary();
+    let last = state.last_frame_number();
+    state.record_frame_rendered();
+    assert_eq!(state.last_frame_number(), last + 1);
+    state.record_frame_dropped();
+    state.record_frame_rendered();
+    assert_eq!(
+        frames(&drain(&stream)),
+        [(last + 1, true), (last + 2, false), (last + 3, true)]
+    );
+}
+
+/// A sink with a raster thread of its own gives a frame's verdict after the frame's turn, and an
+/// app that has gone idle takes no other: the frame is told as it settles, and the waits for it are
+/// answered then.
+#[test]
+fn a_frame_that_settles_after_its_turn_is_told_with_no_other_turn() {
+    use flui_foundation::PresentationAddress;
+
+    use crate::sink::{FrameSettlement, Settled, SubmitVerdict};
+
+    let (mut ui_runtime, window, _sink) = shown();
+    // As an application's host does, which answers for its own half after its own turns alone.
+    ui_runtime.composes_host_half = true;
+    let stream =
+        subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
+    let mut waits = WaitParams::new(
+        window_id(&ui_runtime),
+        Condition::Event(EventFilter::new(EventName::WindowFrame)),
+    );
+    waits.timeout_ms = Some(60_000);
+    let last = ui_runtime.presentations.primary().last_frame_number();
+    tap(&ui_runtime, &window);
+    let mut wait = window
+        .call::<method::WaitUntil>(waits)
+        .expect("the inbox has room");
+    let _report = ui_runtime.drain_commands();
+    let mut queues = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
+    frame(&ui_runtime, &mut queues);
+    assert!(drain(&stream).is_empty(), "nothing is known of it yet");
+    assert!(wait.try_take().is_none());
+
+    let address = PresentationAddress {
+        ui_runtime_id: ui_runtime.id(),
+        presentation_id: ui_runtime.presentation_id(),
+    };
+    let settlement = FrameSettlement::new(address, queues.epochs[0], SubmitVerdict::Presented);
+    assert_eq!(ui_runtime.settle_frame(settlement), Settled::Applied);
+    assert_eq!(frames(&drain(&stream)), [(last + 1, true)]);
+    let outcome: WaitOutcome = wait
+        .try_take()
+        .expect("the settlement answered")
+        .expect("the wait ran");
+    assert_eq!(outcome.end, WaitEnd::Satisfied);
+}
+
+/// A frame that was told as shown and turns out to have failed is told once more, as not shown,
+/// to an application that takes no other turn.
+#[test]
+fn a_fault_found_after_a_frame_is_told_with_no_other_turn() {
+    use flui_foundation::{GpuFault, PresentationAddress};
+
+    use crate::sink::{Settled, SubmitVerdict};
+
+    let (mut ui_runtime, window, _sink) = shown();
+    ui_runtime.composes_host_half = true;
+    tap(&ui_runtime, &window);
+    let mut presents = ScriptedSink::always_presents();
+    frame(&ui_runtime, &mut presents);
+    let shown = ui_runtime.presentations.primary().last_frame_number();
+    let stream =
+        subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
+    let mut waits = WaitParams::new(
+        window_id(&ui_runtime),
+        Condition::Event(EventFilter::new(EventName::WindowFrame)),
+    );
+    waits.timeout_ms = Some(60_000);
+    let mut wait = window
+        .call::<method::WaitUntil>(waits)
+        .expect("the inbox has room");
+    let _report = ui_runtime.drain_commands();
+    assert!(wait.try_take().is_none());
+
+    let address = PresentationAddress {
+        ui_runtime_id: ui_runtime.id(),
+        presentation_id: ui_runtime.presentation_id(),
+    };
+    let epoch = *presents.epochs.last().expect("the frame reached the sink");
+    let settled = ui_runtime.correct_settled_frame(
+        address,
+        epoch,
+        SubmitVerdict::Failed,
+        GpuFault::Validation,
+    );
+    assert_eq!(settled, Settled::Applied);
+    assert_eq!(frames(&drain(&stream)), [(shown + 1, false)]);
+    let outcome = wait
+        .try_take()
+        .expect("the correction answered")
+        .expect("the wait ran");
+    assert_eq!(outcome.end, WaitEnd::Satisfied);
 }
 
 /// `window.opened` and `window.announcement_added` are in the vocabulary and nothing emits them

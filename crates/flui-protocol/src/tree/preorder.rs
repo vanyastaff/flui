@@ -125,6 +125,25 @@ impl<T> Preorder<T> {
     pub fn into_nodes(self) -> impl ExactSizeIterator<Item = T> {
         self.nodes.into_iter().map(|placed| placed.node)
     }
+
+    /// Every node with its depth, in the order they are read: what a client builds a tree of its own
+    /// from, with no node of the answer copied.
+    ///
+    /// ```
+    /// use flui_protocol::tree::Preorder;
+    ///
+    /// let window = Preorder::under("window", [Preorder::leaf("menu"), Preorder::leaf("status")]);
+    /// let nodes: Vec<_> = window.into_nodes_at_depths().collect();
+    /// assert_eq!(nodes, [(0, "window"), (1, "menu"), (1, "status")]);
+    /// ```
+    pub fn into_nodes_at_depths(self) -> impl ExactSizeIterator<Item = (usize, T)> {
+        self.nodes.into_iter().map(|placed| {
+            (
+                usize::try_from(placed.depth).unwrap_or(usize::MAX),
+                placed.node,
+            )
+        })
+    }
 }
 
 impl<T> Default for Preorder<T> {

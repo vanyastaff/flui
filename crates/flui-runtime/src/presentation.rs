@@ -976,11 +976,19 @@ impl PresentationState {
     /// Record a successfully presented frame.
     pub(crate) fn record_frame_rendered(&self) {
         self.frames_rendered.set(self.frames_rendered.get() + 1);
+        self.tell_agents_of_frame(true);
     }
 
     /// Record a frame dropped due to a surface error.
     pub(crate) fn record_frame_dropped(&self) {
         self.frames_dropped.set(self.frames_dropped.get() + 1);
+        self.tell_agents_of_frame(false);
+    }
+
+    fn tell_agents_of_frame(&self, presented: bool) {
+        if let Some(agent) = self.agent_side.get() {
+            agent.frame_counted(self, presented);
+        }
     }
 
     /// Record a frame the backend could not put on screen, returning the new
