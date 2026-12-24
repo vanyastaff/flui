@@ -8,11 +8,14 @@ use web_time::Instant;
 
 use super::{FailureRetry, PresentationState};
 
-const RECENT_SHOWN_CAP: usize = 16;
+/// How many of the last shown frames a fault the GPU reports late may still correct.
+pub(crate) const RECENT_SHOWN_CAP: usize = 16;
 
 #[derive(Debug, Clone, Copy, Default)]
 struct ShownRecord {
     epoch: FrameEpoch,
+    /// The number it was counted as; `None` for one that changed nothing.
+    number: Option<u64>,
     serial: u64,
     faulted: bool,
 }
@@ -42,6 +45,8 @@ impl Default for RecentShownFrames {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LateFaultContext {
+    /// The number the frame was counted as; `None` for one that changed nothing.
+    pub(crate) number: Option<u64>,
     pub(crate) serial: u64,
     pub(crate) prior_streak: u32,
     pub(crate) later_clean_shown: bool,
@@ -62,10 +67,16 @@ impl PresentationState {
         self.frame_failure_streak.set(streak);
     }
 
-    /// Record that `epoch` settled as shown (`Presented` or `NoPresent`) when
-    /// the presentation's streak stood at `streak_before`, before the
-    /// optimistic commit resets the streak.
-    pub(crate) fn record_shown_frame(&self, epoch: FrameEpoch, streak_before: u32) {
+    /// Record that `epoch` settled as shown when the presentation's streak
+    /// stood at `streak_before`, before the optimistic commit resets the
+    /// streak: `Presented`, to be counted as frame `number`, or `NoPresent`,
+    /// which is not counted.
+    pub(crate) fn record_shown_frame(
+        &self,
+        epoch: FrameEpoch,
+        number: Option<u64>,
+        streak_before: u32,
+    ) {
         let mut recent = self.recent_shown_frames.get();
         recent.next_serial = recent.next_serial.saturating_add(1);
         let serial = recent.next_serial;
@@ -77,6 +88,7 @@ impl PresentationState {
         }
         recent.entries[recent.head] = ShownRecord {
             epoch,
+            number,
             serial,
             faulted: false,
         };
@@ -97,7 +109,7 @@ impl PresentationState {
             .iter()
             .position(|entry| entry.serial != 0 && entry.epoch == epoch && !entry.faulted)?;
         recent.entries[index].faulted = true;
-        let serial = recent.entries[index].serial;
+        let ShownRecord { serial, number, .. } = recent.entries[index];
         let prior_streak = match recent.last_fault {
             Some((prev_serial, streak)) if prev_serial.saturating_add(1) == serial => streak,
             _ => 0,
@@ -108,6 +120,7 @@ impl PresentationState {
             .any(|entry| entry.serial > serial && !entry.faulted);
         self.recent_shown_frames.set(recent);
         Some(LateFaultContext {
+            number,
             serial,
             prior_streak,
             later_clean_shown,

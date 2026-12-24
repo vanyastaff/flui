@@ -189,8 +189,7 @@ impl Row {
     /// The first of `params` that names a place in one run of the app and does not say which.
     fn place_of_a_run(&self, params: &Value) -> Option<&'static str> {
         let is_given = |value: Option<&Value>| value.is_some_and(|value| !value.is_null());
-        // Where no window can stand beside it, as in `app.trail`, the entry is a handle itself.
-        if is_given(params.get(SINCE)) && self.takes("window") {
+        if is_given(params.get(SINCE)) && self.counts_since() {
             return Some("`since`");
         }
         (!SCHEMA.points(self.name, params).is_empty()).then_some("a point")

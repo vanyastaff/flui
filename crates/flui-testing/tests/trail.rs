@@ -24,6 +24,7 @@ fn followed() -> (BuildOwner, Trail) {
 fn handlers(trail: &Trail) -> Vec<u32> {
     let reading = trail.read(&Query {
         since: 0,
+        until: None,
         window: None,
         framework: false,
         max_entries: usize::MAX,

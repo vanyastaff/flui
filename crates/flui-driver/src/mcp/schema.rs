@@ -44,10 +44,13 @@ impl Written {
             }
         };
         at("/required", &without_window);
-        at("/properties/window", &|window| {
-            window["description"] =
-                json!("The window (`w1@7f2m`); the app's only one when left out.");
-        });
+        // Where the method itself lets it be left out, it says what that means.
+        if row.needs_window() {
+            at("/properties/window", &|window| {
+                window["description"] =
+                    json!("The window (`w1@7f2m`); the app's only one when left out.");
+            });
+        }
         at("/properties/snapshot", &|snapshot| {
             snapshot["description"] =
                 json!("What to read back once the app settled: `delta` when left out.");
@@ -55,9 +58,8 @@ impl Written {
                 snapshot.remove("default");
             }
         });
-        // A place in one run of the app, which only a handle beside it says; one that no window stands
-        // beside is a handle itself.
-        if row.takes("window") {
+        // A place in one run of the app, which only a handle beside it says.
+        if row.counts_since() {
             at(&format!("/properties/{SINCE}"), &|since| {
                 let said = since["description"].as_str().unwrap_or_default();
                 since["description"] =

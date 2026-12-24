@@ -29,6 +29,8 @@ pub(crate) struct HeldEvent {
     /// The event.
     pub event: PointerEvent,
     row: Option<HeldInputRow>,
+    /// How far the window's input journal had come before the event.
+    journalled_before: u64,
 }
 
 impl HeldEvent {
@@ -201,7 +203,17 @@ impl HeldPointerQueue {
         event: PointerEvent,
         has_active_contact_sequence: bool,
     ) {
-        self.append_recorded(surface, event, has_active_contact_sequence, None);
+        self.append_recorded(surface, event, has_active_contact_sequence, None, 0);
+    }
+
+    /// How far the window's input journal had come before the first event that
+    /// still waits; `None` while none does. What the journal holds past that
+    /// has not all been dispatched.
+    pub(crate) fn journalled_before(&self) -> Option<u64> {
+        let before = |held: &HeldEvent| held.journalled_before;
+        // A coalesced move keeps the place of its first packet in the journal,
+        // and stands in the queue where its last one came.
+        self.events.iter().map(before).min()
     }
 
     /// Admit one event for `surface` of the window whose pointer may already
@@ -209,17 +221,22 @@ impl HeldPointerQueue {
     /// recording runs: the row is admitted when the event is dispatched, or
     /// as undelivered when the queue refuses or discards it. A move coalesces
     /// only with a move of the same pointer on the same surface.
+    ///
+    /// `journalled_before` is how far the window's input journal had come
+    /// before the event ([`Self::journalled_before`]).
     pub(crate) fn append_recorded(
         &mut self,
         surface: InputSurface,
         event: PointerEvent,
         has_active_contact_sequence: bool,
         row: Option<HeldInputRow>,
+        journalled_before: u64,
     ) {
         let mut held = HeldEvent {
             surface,
             event,
             row,
+            journalled_before,
         };
         let pointer_id = held.event.pointer_id();
         let motion_class = Self::motion_class(&held.event);
@@ -276,7 +293,9 @@ impl HeldPointerQueue {
             && newer.try_coalesce_from(older).is_ok()
         {
             // The older packet retires here, its history kept by the newer one.
-            let _ = self.events.remove(index);
+            if let Some(older) = self.events.remove(index) {
+                held.journalled_before = older.journalled_before;
+            }
             self.events.push_back(held);
             self.counters.coalesced_events = self.counters.coalesced_events.saturating_add(1);
             return;
@@ -1259,7 +1278,10 @@ mod tests {
         PointerEventExt as _, make_cancel_event_for_id, make_down_event_for_id,
         make_move_event_for_id, make_up_event_for_id,
     };
-    use flui_interaction::{events::PointerEvent, ids::PointerId};
+    use flui_interaction::{
+        events::PointerEvent,
+        ids::{InputSurface, PointerId},
+    };
 
     use super::{HELD_POINTER_CAPACITY, HeldPointerQueue, HeldPointerReplay};
 
@@ -1320,6 +1342,45 @@ mod tests {
 
     fn queue() -> RefCell<HeldPointerQueue> {
         RefCell::new(HeldPointerQueue::new(PresentationId::new(1)))
+    }
+
+    fn the_journals_place_is_that_of_the_first_event_that_waits() {
+        let queue = queue();
+        let hold = |event: PointerEvent, journalled_before: u64| {
+            queue.borrow_mut().append_recorded(
+                InputSurface::Window,
+                event,
+                false,
+                None,
+                journalled_before,
+            );
+        };
+        assert_eq!(queue.borrow().journalled_before(), None);
+        let (moved, pressed) = (pointer(1), pointer(2));
+        hold(hover(moved, 1.0), 4);
+        hold(down(pressed), 5);
+        hold(hover(moved, 2.0), 6);
+        assert_eq!(
+            queue.borrow().journalled_before(),
+            Some(4),
+            "the move that is last holds what the first one said"
+        );
+
+        // A handler that fails ends the replay, and the rest waits on.
+        let mut replay = HeldPointerReplay::begin(&queue).expect("no replay is in flight");
+        let dispatched = replay.next().expect("the press is first");
+        assert!(matches!(dispatched.event, PointerEvent::Down(_)));
+        drop(replay);
+        assert_eq!(queue.borrow().journalled_before(), Some(4));
+        drain(&queue);
+        assert_eq!(queue.borrow().journalled_before(), None);
+
+        hold(down(pressed), 7);
+        hold(up(pressed), 8);
+        let mut replay = HeldPointerReplay::begin(&queue).expect("no replay is in flight");
+        drop(replay.next());
+        drop(replay);
+        assert_eq!(queue.borrow().journalled_before(), Some(8));
     }
 
     fn latest_motion_moves_to_the_arrival_tail_across_interleaved_pointers() {
@@ -1902,6 +1963,10 @@ mod tests {
         crate::table_test::run_table(
             "held_input_reentry_matrix",
             &[
+                (
+                    "the_journals_place_is_that_of_the_first_event_that_waits",
+                    the_journals_place_is_that_of_the_first_event_that_waits as fn(),
+                ),
                 (
                     "latest_motion_moves_to_the_arrival_tail_across_interleaved_pointers",
                     latest_motion_moves_to_the_arrival_tail_across_interleaved_pointers as fn(),

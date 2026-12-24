@@ -1607,6 +1607,7 @@ impl UiRuntime {
             .agent_side
             .set(Some(&super::agent_side::AGENT_OWNER_SIDE));
         let window = window_of(presentation);
+        let is_first = state.dev_agent.borrow().is_none();
         let (port, collecting, trail, fresh) = {
             let mut slot = state.dev_agent.borrow_mut();
             let slot = slot.get_or_insert_with(|| {
@@ -1636,6 +1637,9 @@ impl UiRuntime {
             let trail = slot.trail.trail().clone();
             (Arc::clone(&slot.port), collecting, trail, fresh)
         };
+        if is_first {
+            state.begin_frame_cuts();
+        }
         if fresh {
             // Collection starts: no frame reported to an agent before the first vend, and the
             // tree may be a new owner's after a restart. The hub starts at what is shown, so a

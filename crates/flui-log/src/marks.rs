@@ -105,6 +105,7 @@ mod tests {
     fn marks_of(trail: &flui_foundation::trail::Trail) -> Vec<(Option<u32>, String)> {
         let reading = trail.read(&Query {
             since: 0,
+            until: None,
             window: None,
             framework: true,
             max_entries: usize::MAX,
