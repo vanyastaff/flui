@@ -161,8 +161,10 @@ fn fills(winding: i32, even_odd: bool) -> bool {
 
 /// Cuts contours into tiles. Kept from path to path, so a warm frame bins in
 /// memory it holds.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct TileBinner {
+    /// The side of a tile, in tile units.
+    tile: f64,
     /// A cell's share of its row's winding, then the winding of its reach's
     /// top left corner.
     winding: Vec<i32>,
@@ -184,24 +186,46 @@ pub(crate) struct TileBinner {
 
 /// The left side of the reach of column `col`, from the grid's origin. The
 /// top side of a row's reach is the same number.
-fn reach_start(col: usize) -> f64 {
-    col as f64 * TILE - REACH
+fn reach_start(tile: f64, col: usize) -> f64 {
+    col as f64 * tile - REACH
 }
 
 /// The right side of the reach of column `col`, from the grid's origin.
-fn reach_end(col: usize) -> f64 {
-    (col + 1) as f64 * TILE + REACH
+fn reach_end(tile: f64, col: usize) -> f64 {
+    (col + 1) as f64 * tile + REACH
 }
 
 /// The cells from the one a coordinate `low` may still reach to the one
 /// `high` may, clamped to `count` cells; empty when `count` is zero.
-fn reached(low: f64, high: f64, count: usize) -> std::ops::Range<usize> {
-    let first = (((low - REACH) / TILE).floor() - 1.0).max(0.0) as usize;
-    let last = (((high + REACH) / TILE).floor() + 1.0).max(0.0) as usize;
+fn reached(tile: f64, low: f64, high: f64, count: usize) -> std::ops::Range<usize> {
+    let first = (((low - REACH) / tile).floor() - 1.0).max(0.0) as usize;
+    let last = (((high + REACH) / tile).floor() + 1.0).max(0.0) as usize;
     first.min(count)..last.saturating_add(1).min(count)
 }
 
+impl Default for TileBinner {
+    fn default() -> Self {
+        Self::with_tile(TILE)
+    }
+}
+
 impl TileBinner {
+    /// A binner whose tiles are `tile` units a side.
+    pub(crate) fn with_tile(tile: f64) -> Self {
+        Self {
+            tile,
+            winding: Vec::new(),
+            ends: Vec::new(),
+            listed: Vec::new(),
+            runs: Vec::new(),
+            row_runs: Vec::new(),
+            side: Vec::new(),
+            cols: 0,
+            rows: 0,
+            origin: DVec2::ZERO,
+        }
+    }
+
     /// Bins `edges`, the closed contours of a fill in tile space, into `tiles`.
     ///
     /// A refusal leaves `tiles` empty.
@@ -226,8 +250,10 @@ impl TileBinner {
         if !(low.x < high.x && low.y < high.y) {
             return Ok(());
         }
-        self.origin = ((low - REACH) / TILE).floor() * TILE;
-        let extent = ((high + REACH - self.origin) / TILE).ceil().max(DVec2::ONE);
+        self.origin = ((low - REACH) / self.tile).floor() * self.tile;
+        let extent = ((high + REACH - self.origin) / self.tile)
+            .ceil()
+            .max(DVec2::ONE);
         // At most 2^17 each, by `FARTHEST`.
         (self.cols, self.rows) = (extent.x as usize, extent.y as usize);
         let cells = self.cols * self.rows;
@@ -261,6 +287,7 @@ impl TileBinner {
     /// Lists the edge from `a` to `b` in every tile whose reach it enters,
     /// and counts it for the corners of the rows whose top it crosses.
     fn list(&mut self, a: DVec2, b: DVec2) {
+        let tile = self.tile;
         if a == b {
             return;
         }
@@ -271,8 +298,8 @@ impl TileBinner {
         // Asked only where the edge crosses a top or a bottom, so it is not
         // level.
         let x_at = |y: f64| (a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y)).clamp(x_low, x_high);
-        for row in reached(a.y.min(b.y), a.y.max(b.y), self.rows) {
-            let (top, bottom) = (reach_start(row), reach_end(row));
+        for row in reached(tile, a.y.min(b.y), a.y.max(b.y), self.rows) {
+            let (top, bottom) = (reach_start(tile, row), reach_end(tile, row));
             let (a_above, b_above) = (a.y <= top, b.y <= top);
             if (a_above && b_above) || (a.y >= bottom && b.y >= bottom) {
                 continue;
@@ -293,19 +320,19 @@ impl TileBinner {
                 // left side at the crossing has it to its left, as the
                 // columns below read it.
                 let crossing = if a_above { a.x } else { b.x };
-                let mut col = ((crossing + REACH) / TILE).ceil().max(0.0) as usize;
-                while col > 0 && reach_start(col - 1) >= crossing {
+                let mut col = ((crossing + REACH) / tile).ceil().max(0.0) as usize;
+                while col > 0 && reach_start(tile, col - 1) >= crossing {
                     col -= 1;
                 }
-                while col < self.cols && reach_start(col) < crossing {
+                while col < self.cols && reach_start(tile, col) < crossing {
                     col += 1;
                 }
                 if col < self.cols {
                     self.winding[row * self.cols + col] += step;
                 }
             }
-            for col in reached(a.x.min(b.x), a.x.max(b.x), self.cols) {
-                let (left, right) = (reach_start(col), reach_end(col));
+            for col in reached(tile, a.x.min(b.x), a.x.max(b.x), self.cols) {
+                let (left, right) = (reach_start(tile, col), reach_end(tile, col));
                 let (a_left, b_left) = (a.x <= left, b.x <= left);
                 if (a_left && b_left) || (a.x >= right && b.x >= right) {
                     continue;
@@ -391,7 +418,7 @@ impl TileBinner {
     /// that meets there is given this value, so their sides are one line to
     /// the rasteriser.
     fn corner(&self, col: usize, row: usize) -> DVec2 {
-        self.origin + dvec2(col as f64, row as f64) * TILE
+        self.origin + dvec2(col as f64, row as f64) * self.tile
     }
 
     /// Writes the vertices of the tiles with pieces and of the cells the fill
@@ -420,7 +447,7 @@ impl TileBinner {
                 let count = (pieces.end - pieces.start) as u16;
                 let base = tiles.vertices.len() as u32;
                 for (right, down) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
-                    let in_tile = dvec2(right as f64, down as f64) * TILE;
+                    let in_tile = dvec2(right as f64, down as f64) * self.tile;
                     tiles.vertices.push(TileVertex::new(
                         self.corner(col + right, row + down),
                         in_tile + REACH,
