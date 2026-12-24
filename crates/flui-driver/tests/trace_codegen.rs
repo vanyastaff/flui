@@ -1236,6 +1236,25 @@ fn codegen_does_not_send_a_call_whose_recorded_parameters_are_not_this_protocols
     assert!(test.contains("//! Not generated: 2 command(s)"), "{test}");
 }
 
+/// The label of a command is written where a command was done: a call that carried one beside another
+/// action did something else, and the test says that it left it out.
+#[test]
+fn codegen_writes_a_label_for_the_action_that_reads_one() {
+    let done = |action: &str| {
+        let target = json!({ "locator": { "identifier": "row" } });
+        let params = json!({ "target": target, "action": action, "command": "Archive" });
+        once(
+            "element.perform_action",
+            params,
+            json!({ "path": "semantic" }),
+        )
+    };
+    let [command, other] = ["command", "invoke"].map(done);
+    assert!(command.contains(".command(\"Archive\")"), "{command}");
+    assert!(!other.contains(".command("), "{other}");
+    assert!(other.contains("//! Not generated: 1 command(s)"), "{other}");
+}
+
 #[test]
 fn a_generated_tests_name_is_one_a_function_can_have() {
     let trace = written("counter", "keep_text", &[]);

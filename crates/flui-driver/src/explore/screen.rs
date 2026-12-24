@@ -491,8 +491,9 @@ fn kind_of(node: &Node, is_leaf: bool, parent: Option<&mut Above>) -> Kind {
     match &node.identifier {
         Some(identifier) => without_digits(identifier).hash(&mut hasher),
         None if is_row => {}
-        // How many texts a row has differs from row to row.
-        None if in_row && is_leaf && !is_pressed(node) => {}
+        // How many texts a row has differs from row to row. One that offers commands is told as a
+        // button is, or the commands of two texts of a row would be one move.
+        None if in_row && is_leaf && !is_pressed(node) && node.commands.is_empty() => {}
         None if in_row => hasher.write_usize(place),
         None if is_pressed(node) => node.name.as_deref().map(without_digits).hash(&mut hasher),
         None => {}
@@ -686,6 +687,18 @@ mod tests {
         let rows = rows.map(|commands| with(Role::ListItem, &commands));
         let list = Preorder::under(node(Role::List, ""), rows);
         assert_eq!(offered(shown(Preorder::under(window(), [list]))), [2, 2]);
+
+        let leaves = |name: &str| {
+            let leaves =
+                ["Call", "Remove"].map(|what| with(Role::Label, &[&format!("{what} {name}")]));
+            Preorder::under(node(Role::ListItem, ""), leaves)
+        };
+        let list = Preorder::under(node(Role::List, ""), ["Ann", "Bo"].map(leaves));
+        assert_eq!(
+            offered(shown(Preorder::under(window(), [list]))),
+            [2, 2],
+            "what one text of a row offers is not what the next does"
+        );
 
         let groups = ["Undo", "Redo", "Undo"].map(|label| with(Role::Group, &[label]));
         assert_eq!(offered(shown(Preorder::under(window(), groups))), [2, 1]);

@@ -875,6 +875,21 @@ fn a_command_is_read_and_done_by_its_label() {
     assert_eq!(done.borrow().len(), 2, "nothing else was done");
 }
 
+/// The root of a window is the window whatever it offers, and offers it as any element does.
+#[test]
+fn a_root_with_commands_is_the_window_still() {
+    for is_barred in [false, true] {
+        let mut f = Fixture::new();
+        f.add(None, 1, |c| {
+            c.add_custom_action("Undo", noop());
+            c.set_blocks_user_actions(is_barred);
+        });
+        let root = f.only(e(1));
+        assert_eq!(root.role, Role::Window, "barred: {is_barred}");
+        assert_eq!(root.commands.len(), usize::from(!is_barred));
+    }
+}
+
 /// What one node publishes for `set_value`: a text value, a numeric range,
 /// and which handlers it registers.
 struct ValueShape {

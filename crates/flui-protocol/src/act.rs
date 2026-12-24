@@ -26,7 +26,8 @@ pub struct ActionRequest {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub value: Option<String>,
-    /// The label of the command to do, for `command`: one of the element's `commands`, as it is written.
+    /// The label of the command to do, for `command`: one of the element's `commands`, as it is written
+    /// there. Of two with one label neither is done.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
@@ -194,7 +195,8 @@ pub struct ActParams {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub value: Option<String>,
-    /// The label of the command to do, for `command`: one of the element's `commands`, as it is written.
+    /// The label of the command to do, for `command`: one of the element's `commands`, as it is written
+    /// there. Of two with one label neither is done.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")

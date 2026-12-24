@@ -8,7 +8,8 @@
 //!
 //! A node has one [`SemanticsRole`] and typed [`States`]
 //! (ADR-0206). [`resolve_role`] maps the role; a node that declares none is
-//! static text when it is named and a plain container otherwise. Conflicting
+//! static text when it is named, a group when it offers custom actions and a
+//! plain container otherwise. Conflicting
 //! roles never reach here: merging settled them
 //! ([`more_specific_role`](crate::configuration::more_specific_role)).
 //!
@@ -1042,8 +1043,9 @@ pub(crate) fn to_published_node(
     if space != Affine::IDENTITY {
         node.set_transform(space);
     }
-    // Only a root that declares no role and has no name becomes the window.
-    if is_root && data.attrs.role == SemanticsRole::None && node.role() == Role::GenericContainer {
+    // Only a root that declares no role and has no name becomes the window, whatever it offers.
+    let is_nothing_else = matches!(node.role(), Role::GenericContainer | Role::Group);
+    if is_root && data.attrs.role == SemanticsRole::None && is_nothing_else {
         node.set_role(Role::Window);
     }
     // The window clips the root anyway, and AccessKit would count the owner's
