@@ -70,6 +70,7 @@ use flui_view::CloseReason;
 use crate::text_store_host::RecordingTextStoreHost;
 
 mod accessibility;
+mod app_links;
 mod clock;
 mod dev_agent;
 mod errors;
@@ -176,6 +177,8 @@ pub struct HeadlessHost {
     /// The closes the window's platform lets the application refuse
     /// ([`close_vetoes`](flui_runtime::owner_turn::close_vetoes)).
     close_vetoes: Vec<CloseReason>,
+    /// The links of the application its services open.
+    app_links: app_links::KitLinks,
     /// Where a quit the application or the user asked for stands.
     quit: QuitRequest,
     /// A quit no window holds any more, which the turn carries out.
@@ -312,6 +315,7 @@ impl HeadlessHost {
             None,
             &AppRegistrations::new(),
             Some(plugin),
+            window.host_bridge.clone(),
         );
         Ok(Self::assemble(
             window,
@@ -416,6 +420,7 @@ impl HeadlessHost {
                 storage.as_ref(),
                 &application,
                 None,
+                window.host_bridge.clone(),
             ),
         };
         host = host.with_capabilities(registry);
@@ -516,6 +521,7 @@ impl HeadlessHost {
             session_end_releases: Rc::default(),
             text_sizing: None,
             windows,
+            app_links: app_links::KitLinks::default(),
         }
     }
 
@@ -774,6 +780,7 @@ impl HeadlessHost {
             // settle: there is nothing left to frame.
             return Turn::default();
         }
+        self.open_app_links();
         // A frame or mode a widget set reaches the UI runtime before the frame, as a
         // window system's state notice does. Walked by position rather than
         // over a collected list, so an idle pump asks nothing of the heap.

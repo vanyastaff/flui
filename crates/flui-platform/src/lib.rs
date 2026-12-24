@@ -178,7 +178,8 @@ pub use notice::{
     SessionEndPhase, SessionEndRequest, SessionEndSupport, SystemNotice,
 };
 pub use opened::{
-    Launch, MAX_OPENED_ITEMS, MAX_OPENED_URL_LEN, OpenTarget, Opened, OpenedFile, OpenedOverflow,
+    Launch, MAX_OPENED_ITEMS, MAX_OPENED_URL_LEN, OPEN_LINK_ACTION, OpenTarget, Opened, OpenedFile,
+    OpenedOverflow,
 };
 pub use owner_wait::OwnerWait;
 pub use preferences::locale::{InvalidLocale, Locale};

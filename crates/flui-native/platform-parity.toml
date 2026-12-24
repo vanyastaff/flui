@@ -1318,8 +1318,8 @@ note = 'Linux uses StatusNotifierItem'
 [[group.section.row]]
 id = "local-notifications"
 feature = 'Local notifications'
-status = { windows = "missing", macos = "missing", wayland = "missing", x11 = "missing", ios = "missing", android = "missing", web = "missing", headless = "missing" }
-note = 'Needs app identity'
+status = { windows = "partial", macos = "missing", wayland = "partial", x11 = "partial", ios = "missing", android = "missing", web = "partial", headless = "yes" }
+note = "`flui-system`'s `Notifications`: a title, a body and up to three buttons under an id, replaced and withdrawn by it; a press opens a link of the application through its `Router` ([ADR-0532](adr/ADR-0532-a-press-on-a-notification-is-a-link-of-the-application.md)). Windows: a toast that launches the link, in the name of the application's id. Linux: the `Notification` portal, whose press the host hears on the application's bus name; run against a stand-in portal and a caller on a private bus. Web: the browser's `Notification`, without buttons, while the page is open; run against a stand-in class. Owed: a toast shown and pressed on a real Windows, packaged and not, with the application running and closed, kept in the notification center (Microsoft asks a Start shortcut for an activator there, and says nothing of the registry), and one of the longest texts; GNOME and KDE, a Flatpak started by a press; a real browser."
 
 [[group.section.row]]
 id = "taskbar-and-dock-progress-badge"

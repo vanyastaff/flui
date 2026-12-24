@@ -26,6 +26,7 @@ mod dialogs;
 mod grants;
 mod launcher;
 mod launcher_entry;
+mod notifications;
 mod os;
 mod request;
 mod secrets;
@@ -57,6 +58,8 @@ use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 use crate::autostart::Autostart;
 use crate::dialog::FileDialogs;
 use crate::grant::Grants;
+use crate::notifications::Notifications;
+use crate::notifications::lane::LaneNotifications;
 use crate::off_owner::{OffOwner, Place};
 use crate::os::Os;
 use crate::providers::{NO_APP_ID, Providers, Provision};
@@ -705,6 +708,7 @@ pub(crate) fn providers(reach: Reach) -> Providers {
     let entry = configure.clone();
     let dirs = configure.clone();
     let secrets = configure.clone();
+    let notifications = configure.clone();
     let grants = configure;
     Providers {
         launcher: Provision::provided(move |ctx: &ProviderContext<'_>| {
@@ -754,12 +758,33 @@ pub(crate) fn providers(reach: Reach) -> Providers {
                     if let Ok(place) = portal.reserve() {
                         let app = app.clone();
                         portal.spawn_reserved(place, move |bus| {
-                            service.serve(secrets::SecretService::new(bus, app))
+                            crate::secrets::lane::serve(
+                                service,
+                                secrets::SecretService::new(bus, app),
+                            )
                         });
                     }
                 }),
                 ctx,
             ))
+        }),
+        notifications: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            let portal = notifications(ctx);
+            if portal.reach.borrow().app_id.is_none() {
+                return Err(Unsupported::new(NO_APP_ID));
+            }
+            let backend = LaneNotifications::new(ctx, move |service| {
+                // As above: with no place free, what waits is refused.
+                if let Ok(place) = portal.reserve() {
+                    portal.spawn_reserved(place, move |bus| {
+                        crate::notifications::lane::serve(
+                            service,
+                            notifications::PortalNotifications::new(bus),
+                        )
+                    });
+                }
+            });
+            Notifications::try_new(backend, ctx)
         }),
         // No portal shows a message box or a share sheet, and the jump list
         // is Windows': refused for good, never faked.

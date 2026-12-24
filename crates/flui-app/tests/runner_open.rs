@@ -31,6 +31,7 @@ use flui_app::{
 };
 use flui_native::testing::HeadlessPlatform;
 use flui_platform::{Launch, OpenTarget, Opened, OpenedFile, PlatformWindow, WindowId};
+use flui_view::LifecycleContextExt as _;
 use flui_view::navigation::OpenDeclarations;
 use flui_view::{CloseGuard, NewWindow, PendingClose, View, Windows};
 use flui_widgets::prelude::*;
@@ -190,6 +191,160 @@ pub(crate) fn an_undeclared_scheme_opens_nothing() {
         !built_page(&built, "main", &Page::Note { id: 3 }),
         "the stack is unchanged"
     );
+    drop(run);
+}
+
+/// The application's own links, as a service of its own is handed them.
+enum OwnLinks {}
+
+impl flui_platform::capability::Capability for OwnLinks {
+    type Handle = ();
+    const NAME: &'static str = "own-links";
+}
+
+/// Hands the test the links of the run the widget is in.
+#[derive(Clone, Default)]
+struct KeepsLinks(Rc<RefCell<Option<flui_platform::capability::AppLinks>>>);
+
+impl flui_platform::capability::Plugin for KeepsLinks {
+    fn register(&self, registrar: &mut flui_platform::capability::CapabilityRegistrar) {
+        let kept = Rc::clone(&self.0);
+        registrar.provide::<OwnLinks>(
+            move |ctx: &flui_platform::capability::ProviderContext<'_>| {
+                kept.replace(ctx.app_links().ok());
+                Ok(())
+            },
+        );
+    }
+}
+
+#[derive(Clone, StatefulView)]
+struct AcquiresLinks(Router<Page>);
+
+struct Acquired;
+
+impl StatefulView for AcquiresLinks {
+    type State = Acquired;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        ctx.capability::<OwnLinks>()
+            .expect("the plugin provides it");
+        Acquired
+    }
+}
+
+impl ViewState<AcquiresLinks> for Acquired {
+    fn build(&self, view: &AcquiresLinks, _ctx: &dyn BuildContext) -> impl IntoView {
+        view.0.clone()
+    }
+}
+
+/// A link a service of the application opens, from any thread, takes the way
+/// of one the system opens the running application with: into the main window,
+/// or into the one it reopens after the last closed. The application's
+/// declarations admit it before it is shown to a user, and a run that ended
+/// refuses it.
+pub(crate) fn a_service_opens_the_applications_own_links() {
+    let built = Built::default();
+    let kept = KeepsLinks::default();
+    let run = HeadlessRun::start(
+        Application::new()
+            .declares(DECLARES)
+            .plugin(kept.clone())
+            .config(AppConfig::new().exit_policy(ExitPolicy::ExplicitQuit)),
+        AcquiresLinks(router("main", &built)),
+    );
+    turns(&run, 2);
+    let links = kept.0.borrow().clone();
+    if cfg!(all(target_os = "linux", not(feature = "single-instance"))) {
+        assert!(links.is_none(), "a desktop would call a name nobody serves");
+        return;
+    }
+    let links = links.expect("a scheme is declared");
+    assert!(links.admits("myapp:///note/3"));
+    assert!(
+        !links.admits("https://notes.example.com/note/3"),
+        "a desktop opens it in the browser"
+    );
+    assert!(!links.admits("other:///note/3") && !links.admits("note/3"));
+
+    let pressed = links.clone();
+    std::thread::spawn(move || pressed.open("myapp:///note/3"))
+        .join()
+        .expect("no panic")
+        .expect("the run goes on");
+    turns(&run, 2);
+    assert!(built_page(&built, "main", &Page::Note { id: 3 }));
+
+    let window = run.open_windows().pop().expect("the main window");
+    assert!(window.simulate_close(), "the user closes it");
+    turns(&run, 3);
+    assert!(run.open_windows().is_empty());
+    links.open("myapp:///note/4").expect("the run goes on");
+    turns(&run, 3);
+    assert_eq!(run.open_windows().len(), 1, "the main window reopens");
+    assert!(built_page(&built, "main", &Page::Note { id: 4 }));
+
+    drop(run);
+    assert!(links.open("myapp:///note/5").is_err(), "the run ended");
+}
+
+/// Without a scheme or a page of its own an application has no link a service
+/// could open; neither has a process the desktop does not reach, because the
+/// application runs several instances on Linux or this one runs beside another.
+pub(crate) fn an_application_no_link_reaches_has_none_of_its_own() {
+    const DOMAIN: OpenDeclarations =
+        OpenDeclarations::new().associated_domains(&["notes.example.com"]);
+    let alone = HeadlessPlatform::new;
+    let beside = || HeadlessPlatform::new().beside_another_instance();
+    for (application, platform, on_linux_alone) in [
+        (Application::new(), alone(), false),
+        (Application::new().declares(DOMAIN), alone(), false),
+        (
+            Application::new().declares(DECLARES).single_instance(false),
+            alone(),
+            true,
+        ),
+        (Application::new().declares(DECLARES), beside(), false),
+    ] {
+        let built = Built::default();
+        let kept = KeepsLinks::default();
+        let run = HeadlessRun::start_on(
+            application.plugin(kept.clone()),
+            AcquiresLinks(router("main", &built)),
+            platform,
+        );
+        turns(&run, 2);
+        assert!(!built.borrow().is_empty(), "the window opened");
+        assert_eq!(
+            kept.0.borrow().is_none(),
+            !on_linux_alone || cfg!(target_os = "linux")
+        );
+        drop(run);
+    }
+}
+
+/// More links than a user presses at once are refused, not lost in silence.
+pub(crate) fn a_link_past_the_bound_is_refused() {
+    let built = Built::default();
+    let kept = KeepsLinks::default();
+    let run = HeadlessRun::start(
+        Application::new().declares(DECLARES).plugin(kept.clone()),
+        AcquiresLinks(router("main", &built)),
+    );
+    turns(&run, 2);
+    let Some(links) = kept.0.borrow().clone() else {
+        return;
+    };
+    let open = |note: usize| links.open(format!("myapp:///note/{note}"));
+    assert!((0..16).all(|note| open(note).is_ok()));
+    assert_eq!(
+        open(16),
+        Err(flui_platform::capability::AppLinkRefused::Full)
+    );
+    turns(&run, 2);
+    assert!(built_page(&built, "main", &Page::Note { id: 15 }));
+    assert_eq!(open(17), Ok(()), "the owner's turn made room");
     drop(run);
 }
 

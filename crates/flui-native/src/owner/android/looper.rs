@@ -1377,6 +1377,10 @@ impl host::Launch for AndroidLoop {
         None
     }
 
+    fn answers_the_desktop(&self) -> bool {
+        true
+    }
+
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {
         super::launch::string_extra(&self.app, key)
     }

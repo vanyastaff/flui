@@ -1455,6 +1455,10 @@ impl flui_native::AppHandler for RunnerHandler {
             if let (Some(routing), Some(origin)) = (&routing, owner.page_origin()) {
                 routing.set_page_origin(origin);
             }
+            if let Some(routing) = &routing {
+                let links = routing.app_links(owner.answers_the_desktop());
+                APP_RUNTIME.with(|slot| slot.borrow().host_bridge().route_app_links(links));
+            }
             // Refuses what launched the application, in the log, when the
             // bootstrap fails or panics.
             let launching = match (&routing, owner.take_launch_opened()) {

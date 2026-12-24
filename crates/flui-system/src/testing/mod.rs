@@ -26,6 +26,7 @@ pub(crate) mod win32;
 pub(crate) mod window;
 
 mod grants;
+mod notifications;
 mod secrets;
 
 use std::{cell::Cell, cell::RefCell, fmt, rc::Rc};
@@ -46,6 +47,7 @@ use crate::dialog::{
 };
 use crate::grant::Grants;
 use crate::jump_list::{JumpList, JumpListBackend, JumpListResult, JumpListTask};
+use crate::notifications::Notifications;
 use crate::os::{Architecture, Os, OsBackend, OsInfo, OsVersion};
 use crate::providers::{Providers, Provision};
 use crate::secrets::Secrets;
@@ -56,6 +58,7 @@ use crate::shortcuts::{
 use crate::taskbar::{EntryState, Honoured, TaskbarBackend, TaskbarEntry};
 use crate::user_dirs::{UserDir, UserDirBackend, UserDirResult, UserDirs};
 pub use grants::{GrantStore, ScriptedGrants};
+pub use notifications::ScriptedNotifications;
 pub use secrets::{ScriptedSecrets, SecretVault};
 
 /// One dialog a [`ScriptedFileDialogs`] was asked to show.
@@ -552,6 +555,7 @@ pub struct ScriptedSystem {
     os: ScriptedOs,
     grants: ScriptedGrants,
     secrets: ScriptedSecrets,
+    notifications: ScriptedNotifications,
 }
 
 impl Default for ScriptedSystem {
@@ -589,6 +593,7 @@ impl ScriptedSystem {
             os: ScriptedOs::default(),
             grants: ScriptedGrants::default(),
             secrets: ScriptedSecrets::default(),
+            notifications: ScriptedNotifications::default(),
         }
     }
 
@@ -663,6 +668,12 @@ impl ScriptedSystem {
     pub fn secrets(&self) -> &ScriptedSecrets {
         &self.secrets
     }
+
+    /// The notifications the plugin provides over.
+    #[must_use]
+    pub fn notifications(&self) -> &ScriptedNotifications {
+        &self.notifications
+    }
 }
 
 impl Plugin for ScriptedSystem {
@@ -679,6 +690,7 @@ impl Plugin for ScriptedSystem {
         let os = self.os.clone();
         let grants = self.grants.clone();
         let secrets = self.secrets.clone();
+        let notifications = self.notifications.clone();
         Providers {
             launcher: Provision::provided(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Launcher::new(launcher.clone(), ctx))
@@ -715,6 +727,9 @@ impl Plugin for ScriptedSystem {
             }),
             secrets: Provision::provided(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Secrets::new(secrets.clone(), ctx))
+            }),
+            notifications: Provision::provided(move |ctx: &ProviderContext<'_>| {
+                Notifications::try_new(notifications.of(ctx), ctx)
             }),
         }
         .register(registrar);

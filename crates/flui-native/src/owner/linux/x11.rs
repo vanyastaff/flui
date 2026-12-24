@@ -1591,6 +1591,10 @@ impl host::Launch for X11Loop {
         None
     }
 
+    fn answers_the_desktop(&self) -> bool {
+        self.instance.is_some()
+    }
+
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {
         host::environment_launch_value(key)
     }

@@ -659,6 +659,7 @@ pub(crate) fn providers() -> Providers {
                 ctx,
             ))
         }),
+        notifications: Provision::Refused(UnsupportedReason::NotYetOnThisHost),
         secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
             let (activity, java) = host::<SecretCapability>(ctx, Reach::FrameworkOnly)?;
             let folder = keystore::folder(&activity);

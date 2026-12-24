@@ -9,6 +9,7 @@ mod conformance;
 mod dialogs;
 mod grants;
 mod launcher;
+mod notifications;
 #[cfg(target_os = "linux")]
 #[expect(
     clippy::disallowed_types,

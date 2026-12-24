@@ -28,10 +28,12 @@ use std::rc::Rc;
 use flui_foundation::PresentationAddress;
 use flui_foundation::panic::FirstPanic;
 use flui_native::PlatformProxy;
-use flui_platform::{OpenTarget, Opened, OpenedFile, PlatformWindow};
+use flui_platform::capability::AppLinks;
+use flui_platform::{Launch, OpenTarget, Opened, OpenedFile, PlatformWindow, UnsupportedReason};
 use flui_runtime::ui_runtime::UiRuntime;
 use flui_view::navigation::{OpenDeclarations, OpenedUrl};
 
+use super::app_links::AppLinkQueue;
 use super::host::{APP_RUNTIME, MainWindow, ReopenAnswer};
 use crate::app::window_registry::{OpenDestination, WindowRegistry};
 
@@ -178,6 +180,8 @@ pub(crate) struct OpenRouting {
     /// The run's owner, which a loan's end asks for a turn: set as the run
     /// starts (`AppHandler::ready`), before any URL is lent.
     owner: OnceCell<PlatformProxy>,
+    /// The links the application's own services open.
+    app_links: OnceCell<AppLinkQueue>,
 }
 
 /// The origin of the page a web run is in: as the platform said it, which
@@ -226,6 +230,7 @@ impl OpenRouting {
             newest_for_application: Cell::new(None),
             page_origin: RefCell::new(None),
             owner: OnceCell::new(),
+            app_links: OnceCell::new(),
         }
     }
 
@@ -237,6 +242,47 @@ impl OpenRouting {
             self.owner.set(proxy).is_ok(),
             "BUG: a run's routing is bound to its owner once"
         );
+    }
+
+    /// The way the application's own services open its links in this run, or
+    /// why none would reach it, this process not being the one that
+    /// [answers the desktop](flui_native::OwnerPlatform::answers_the_desktop)
+    /// included. Asked once, as the run starts, after
+    /// [`bind_owner`](Self::bind_owner) and
+    /// [`set_page_origin`](Self::set_page_origin).
+    pub(crate) fn app_links(
+        &self,
+        answers_the_desktop: bool,
+    ) -> Result<AppLinks, UnsupportedReason> {
+        // A Linux desktop hands a press to the name one instance answers at.
+        let keeps_one_instance =
+            cfg!(feature = "single-instance") && self.settings.single_instance != Some(false);
+        let origin = self
+            .page_origin
+            .borrow()
+            .as_ref()
+            .and_then(|origin| origin.parsed.clone());
+        let declarations = self.declarations();
+        if origin.is_none() && declarations.declared_url_schemes().is_empty() {
+            return Err(AppLinks::UNDECLARED);
+        }
+        if cfg!(target_os = "linux") && !keeps_one_instance {
+            return Err(UnsupportedReason::NotDeclared {
+                what: "one instance of the application (the `single-instance` feature and \
+                       no `single_instance(false)`)",
+            });
+        }
+        if !answers_the_desktop {
+            return Err(UnsupportedReason::Unavailable);
+        }
+        let owner = self
+            .owner
+            .get()
+            .expect("BUG: a run's routing is bound to its owner first");
+        let links = self
+            .app_links
+            .get_or_init(|| AppLinkQueue::new(declarations, origin, owner.clone()));
+        Ok(AppLinks::new(links.clone()))
     }
 
     /// Ask the owner for a turn: the next one runs the routing step
@@ -371,9 +417,15 @@ impl OpenRouting {
         first.resume();
     }
 
+    /// Route the links the application's own services opened, then
     /// [`route_held`](Self::route_held), while anything waits: the owner's
     /// turn calls it.
     pub(crate) fn route_owed(&self) {
+        let links = self.app_links.get().map(AppLinkQueue::take);
+        if let Some(links) = links.filter(|links| !links.is_empty()) {
+            let (opened, _) = Opened::bounded(links, [], OpenTarget::Application, Launch::Running);
+            self.deliver(opened);
+        }
         if !self.returned.borrow().is_empty() || !self.held.borrow().is_empty() {
             self.route_held();
         }
@@ -690,7 +742,8 @@ impl OpenRouting {
 impl Drop for OpenRouting {
     fn drop(&mut self) {
         let returned = std::mem::take(self.returned.get_mut()).len();
-        let held = self.held.get_mut().take_all() + returned;
+        let opened = self.app_links.get().map_or(0, AppLinkQueue::end);
+        let held = self.held.get_mut().take_all() + returned + opened;
         let refusal = if super::terminal::is_terminal() {
             Refusal::RunFailed
         } else {
