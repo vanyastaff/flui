@@ -289,6 +289,10 @@ impl RuntimeWork {
                 });
             }
             Self::Frame(address, frame) => {
+                // Another frame may have drawn it since its sizes were answered.
+                if frame.is_resumed() && !runtime.presentation_owes_frame(address.presentation_id) {
+                    return;
+                }
                 // The interaction layer samples this frame at its vsync, on
                 // the timeline input arrives on (ADR-0207 §2).
                 runtime.note_frame_request(address.presentation_id, frame.request);
@@ -325,8 +329,11 @@ impl RuntimeWork {
                 let _ = runtime.handle_system_back(address.presentation_id);
             }
             Self::TextSizingSettled(address, work, outcome, held) => {
-                let accepted = runtime.enter(|runtime| runtime.settle_text_sizing(work, outcome));
-                if accepted && let Some(frame) = held {
+                runtime.enter(|runtime| {
+                    runtime.settle_text_sizing(work, outcome);
+                });
+                // Input accepted meanwhile may have refused the answer: the frame then draws that input.
+                if let Some(frame) = held {
                     // Behind the work accepted meanwhile, as any other: input that came first
                     // reaches the frame. Past the callback's budget it stays queued, and the
                     // continuation runs it.

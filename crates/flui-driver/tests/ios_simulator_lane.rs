@@ -9,6 +9,7 @@ use std::time::Duration;
 use flui_driver::Error;
 use flui_driver::coordinates::{self, DevicePoint};
 use flui_driver::lane::ios_simulator::device::{self, DeviceState, Simulator, Udid};
+use flui_driver::lane::ios_simulator::display;
 use flui_driver::lane::ios_simulator::screenshot;
 use flui_driver::lane::ios_simulator::xcode::{self, HID_CAPABILITY};
 use flui_driver::lane::ios_simulator::xcrun::{XcrunCommand, XcrunReply};
@@ -1073,4 +1074,54 @@ fn a_capture_is_of_the_display_the_window_is_on() {
             assert_eq!(named, option.as_deref(), "{row}: {capture}");
         }
     }
+}
+
+/// Two of the entries `simctl io enumerate` printed for an iPhone Duo (iOS 27.1, Xcode 27.1), and
+/// the port of the second.
+const DUO_DISPLAYS: &str = "\
+Port:
+    UUID: B001FA3B-F19A-411E-B52A-E5A0818FAED8
+    Class: Display
+    Port Identifier: com.apple.framebuffer.display
+    Power state: On
+    Display class: 0
+    Default width: 2007
+    Default height: 2853
+    Default pixel format: 'BGRA'
+Connected Screens:
+    (1) LCD:
+        Screen ID: 1
+        Name: LCD
+        Unique ID: D0CCCE4A-D3C3-4B7F-ADDB-A0F45B97BB3B
+        Device Name: primary
+        Seed: 23
+        Screen Type: Integrated
+        Pixel Size: {1398, 2034}
+        Dot Pitch: 460
+        Preferred UI Scale: 3
+        Pixel Format: 'BGRA'
+        Colorspace: DCI-P3
+        UI Orientation: Portrait
+    (3) LCD-1:
+        Screen ID: 3
+        Name: LCD-1
+        Unique ID: 354DC7E1-274F-4438-AD5B-ECD52272154E
+        Device Name: primary-1
+        Seed: 24
+        Screen Type: Integrated
+        Pixel Size: {2007, 2853}
+        Dot Pitch: 460
+        Preferred UI Scale: 3
+        Pixel Format: 'BGRA'
+        Colorspace: sRGB
+        UI Orientation: Portrait
+";
+
+#[test]
+fn a_foldable_iphones_displays_are_read_from_what_simctl_prints() {
+    let displays: Vec<_> = display::parse_displays(DUO_DISPLAYS)
+        .iter()
+        .map(|display| (display.id, display.pixels))
+        .collect();
+    assert_eq!(displays, [(1, (1398, 2034)), (3, (2007, 2853))]);
 }

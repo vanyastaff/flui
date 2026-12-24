@@ -7,7 +7,8 @@
 //! and the capability doubles ([`FakeTextInput`], [`FakeAccessibility`]). They are
 //! named here and nowhere else: the crate root names no double.
 //!
-//! With the `testing` feature too, the submodules: the application handlers a
+//! With the `testing` feature too, a text sizing capture a test withdraws ([`unscaled_capture`]) and
+//! the submodules: the application handlers a
 //! test runs a platform with, what a test of a host's windows needs from the
 //! host itself, such as turns of its event loop for a window fixture's `settle`,
 //! the scenarios every host runs over its own clipboard, and the properties of
@@ -35,6 +36,8 @@ pub use crate::owner::headless::{
 pub use crate::preferences::headless::HeadlessPreferences;
 #[cfg(feature = "scripted")]
 pub use crate::text::headless::FakeTextInput;
+#[cfg(feature = "testing")]
+pub use crate::text::sizing::unscaled_capture;
 #[cfg(feature = "scripted")]
 pub use crate::window::headless::{
     HeadlessHostWindow, HeadlessOpenWindows, HeadlessWindowPolicy, HeadlessWindowSystem,

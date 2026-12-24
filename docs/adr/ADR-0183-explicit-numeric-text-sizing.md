@@ -157,13 +157,18 @@ readiness/park cue. Waiting for that producer cue retains the document barrier.
 Numeric admission alone never publishes geometry or completion callbacks.
 
 A frame whose sizes are all answered before the delivery that ran it ends is drawn in that
-delivery: the accepted settlement puts the frame, with its vsync, at the back of the owner's FIFO,
-behind the work accepted meanwhile. A frame runs again at most eight times, since each run may find
-the sizes of one more round of layout and a source may answer nothing it was asked. Past that, for
-an answer that comes later and for the frame of another presentation, the settlement asks the
-window for a frame. `sizes_answered_at_once_draw_the_frame_in_its_own_delivery`,
-`sizes_answered_after_the_delivery_ask_the_window_for_the_frame` and
-`a_source_that_answers_nothing_is_not_asked_without_end` pin the three.
+delivery: the settlement puts the frame, with its vsync, at the back of the owner's FIFO, behind the
+work accepted meanwhile. Input among that work may refuse the answer, and the frame then draws the
+input. A frame of the window that comes first and draws the content leaves the held one nothing to
+do, and it is dropped. A frame runs again at most eight times, since each run may find the sizes of
+one more round of layout and a source may answer nothing it was asked. Past that, for an answer that
+comes later and for the frame of another presentation, the settlement asks the window for a frame.
+`tests/contracts/resumed_text_frame.rs` pins the drawn frame, the dropped one, the late answer and
+the bound; `owner_delivery_contract` the refused answer.
+
+A frame finds a capture that is current: one withdrawn since the last turn (UIKit changes a window's
+traits just before it lays the window out turned) is taken anew before the frame, not at the end of
+its turn (`a_capture_withdrawn_before_a_frame_is_taken_anew_for_it`).
 
 `registered_text_preparation_preserves_the_actual_presentation_attempt` pins
 fractional continuation and rejection of an obsolete already-pending rebuild.

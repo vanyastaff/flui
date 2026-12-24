@@ -31,6 +31,11 @@ impl FrameRun {
         }
     }
 
+    /// Whether this is a run after the first.
+    pub(super) fn is_resumed(self) -> bool {
+        self.runs_left < RESUMED_RUNS
+    }
+
     /// The same frame once more, for the same vsync, without the reports its first run consumed: an
     /// earlier frame shown, content the platform lost. `None` once its runs are used up.
     fn again(mut self) -> Option<Self> {
@@ -154,5 +159,26 @@ impl TextSizingFrontier {
             RuntimeWork::TextSizingSettled(self.address, self.work, outcome, resumes),
             effects,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_after_the_first_keeps_the_vsync_and_not_the_reports() {
+        let vsync = flui_platform::EventTime::from_nanos(7);
+        let first = FrameRun::first(FrameRequest::from(vsync).content_lost());
+        assert!(!first.is_resumed());
+        let again = first.again().expect("the first of the runs left");
+        assert!(again.is_resumed());
+        assert!(!again.request.content_lost);
+        assert_eq!(again.request.presented, None);
+        assert_eq!(again.request.vsync, first.request.vsync);
+        assert_eq!(
+            std::iter::successors(Some(again), |run| run.again()).count(),
+            usize::from(RESUMED_RUNS)
+        );
     }
 }

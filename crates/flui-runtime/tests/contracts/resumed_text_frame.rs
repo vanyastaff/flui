@@ -19,6 +19,8 @@ enum Answer {
     AtOnce,
     /// Keeps the frontier for [`Host::answer_kept`].
     Later,
+    /// As [`Self::AtOnce`], and a newer frame of the window waits behind the answer.
+    BeforeNewerFrame,
     /// Says it answered, and admitted nothing.
     Empty,
 }
@@ -27,6 +29,7 @@ struct Host {
     admission: RefCell<TextSizingAdmission>,
     answer: Cell<Answer>,
     kept: RefCell<Option<TextSizingFrontier>>,
+    newer: RefCell<Option<flui_runtime::owner::FrameDispatcher>>,
     asked: Cell<usize>,
     frames: Cell<usize>,
     scenes: Cell<usize>,
@@ -93,6 +96,14 @@ impl OwnerEffects for Host {
             Answer::AtOnce => {
                 self.admit(&frontier);
                 self.settle(frontier);
+            }
+            Answer::BeforeNewerFrame => {
+                self.admit(&frontier);
+                self.settle(frontier);
+                if self.asked.get() == 2 {
+                    let newer = self.newer.take().expect("the frame dispatcher");
+                    newer.deliver(crate::VSYNC, self).expect("queued");
+                }
             }
             Answer::Later => {
                 self.kept.replace(Some(frontier));
@@ -162,6 +173,7 @@ fn host(answer: Answer) -> (OwnerHost, PresentationAddress, Host) {
         admission: RefCell::new(admission),
         answer: Cell::new(answer),
         kept: RefCell::new(None),
+        newer: RefCell::new(owner.frame_dispatcher(address).ok()),
         asked: Cell::new(0),
         frames: Cell::new(0),
         scenes: Cell::new(0),
@@ -220,4 +232,13 @@ fn a_source_that_answers_nothing_is_not_asked_without_end() {
     host.answer.set(Answer::AtOnce);
     deliver(&owner, address, &host);
     assert_eq!(host.scenes.get(), 1, "an answer still heals the frame");
+}
+
+/// The newer frame draws what the answer made ready, so the one held for it has nothing left to do.
+#[test]
+fn a_held_frame_does_not_repeat_the_newer_one_that_drew_its_content() {
+    let (owner, address, host) = host(Answer::BeforeNewerFrame);
+    deliver(&owner, address, &host);
+    assert_eq!(host.scenes.get(), 1);
+    assert_eq!(host.frames.get(), 3, "first, resumed once, and the newer");
 }

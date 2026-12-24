@@ -1184,12 +1184,21 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
     }
     assert_eq!(
         effects.requests.get(),
-        usize::from(case != TextServiceCase::Unavailable)
+        match case {
+            TextServiceCase::Unavailable => 0,
+            // The replacement asks for its own sizes in the same delivery.
+            TextServiceCase::Replace => 2,
+            _ => 1,
+        }
     );
     // An answer given while the host is asked shows the frame that waited for it in the same delivery.
     assert_eq!(
         effects.scenes.get(),
-        usize::from(case == TextServiceCase::Ready)
+        usize::from(matches!(
+            case,
+            TextServiceCase::Ready | TextServiceCase::Replace
+        )),
+        "one scene, of the replacement where the input came before the answer"
     );
     if case == TextServiceCase::Unavailable {
         use flui_platform::text::store::{

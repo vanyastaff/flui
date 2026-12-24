@@ -15,6 +15,8 @@
   soon as they are answered, in the same refresh. It was shown a refresh later for each round of
   sizes, two for a page of the gallery
   ([ADR-0183](/docs/adr/ADR-0183-explicit-numeric-text-sizing.md)).
+- **`flui-app`**: a frame of an iOS or Android window takes the system's text sizes anew when the system changed them
+  since the last turn, and is not a refresh late.
 - **`flui-app`**: while an iOS window turns, the window's own colour shows beside the frame, where a
   strip of the system's background showed
   ([ADR-0469](/docs/adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md)).
