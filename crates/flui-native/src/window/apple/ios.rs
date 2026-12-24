@@ -1094,15 +1094,7 @@ impl FluiView {
     /// to 0.4 s after the rotation began, the old one stretched until then (iOS 27.1 Simulator). The
     /// frame renders on this thread, and the wait holds it, so the flag is cleared after the frame.
     fn run_resized_frame(&self) {
-        // SAFETY: `layer` is a `UIView` property that is never nil; it is sent to this view on the main
-        // thread, and the annotation states its type.
-        let layer: Retained<CALayer> = unsafe { msg_send![self, layer] };
-        // SAFETY: the array is read here, on the main thread, and no layer is added or removed meanwhile.
-        let metal = unsafe { layer.sublayers() }.and_then(|layers| {
-            layers
-                .iter()
-                .find_map(|layer| layer.downcast::<CAMetalLayer>().ok())
-        });
+        let metal = self.metal_layers().pop();
         if let Some(metal) = &metal {
             metal.setPresentsWithTransaction(true);
         }
@@ -1112,6 +1104,32 @@ impl FluiView {
             }
         });
         self.run_asked_frame();
+    }
+
+    /// The layers wgpu's surfaces draw into, the live one last: each surface adds its own over the
+    /// others, and none leaves the view with its surface.
+    fn metal_layers(&self) -> Vec<Retained<CAMetalLayer>> {
+        // SAFETY: `layer` is a `UIView` property that is never nil; it is sent to this view on the main
+        // thread, and the annotation states its type.
+        let layer: Retained<CALayer> = unsafe { msg_send![self, layer] };
+        // SAFETY: the array is read here, on the main thread, and no layer is added or removed meanwhile.
+        let layers = unsafe { layer.sublayers() };
+        layers.map_or_else(Vec::new, |layers| {
+            layers
+                .iter()
+                .filter_map(|layer| layer.downcast::<CAMetalLayer>().ok())
+                .collect()
+        })
+    }
+
+    /// Takes out the layers of surfaces released before the last one. The last keeps the picture on the
+    /// screen until the surface about to be made has drawn over it.
+    fn remove_covered_layers(&self) {
+        let mut layers = self.metal_layers();
+        layers.pop();
+        for covered in layers {
+            covered.removeFromSuperlayer();
+        }
     }
 
     /// Runs the frame the window was asked for now, if one is wanted and the lifecycle lets the window
@@ -2235,6 +2253,9 @@ impl IOSWindow {
             // The surface comes back before the snapshot that runs the frames
             // again. A panicking rebuild still lets the frames run again.
             Foreground => {
+                if let Some(marker) = MainThreadMarker::new() {
+                    failure.contain(|| self.native.get(marker).view.remove_covered_layers());
+                }
                 if let Some(rebuilt) = failure
                     .contain(|| {
                         self.delivery
@@ -2849,7 +2870,8 @@ pub enum IOSSceneEvent {
         /// Failed attachment, whose native resources have been retired.
         attachment: IOSSceneAttachmentId,
     },
-    /// Terminal session disposal. This persistent identity cannot reconnect.
+    /// Terminal session disposal. The system may still connect a scene to the identity it discarded,
+    /// as a new session; one the application closed cannot reconnect.
     Discarded {
         /// Persistent session identity.
         session: IOSSceneSessionId,

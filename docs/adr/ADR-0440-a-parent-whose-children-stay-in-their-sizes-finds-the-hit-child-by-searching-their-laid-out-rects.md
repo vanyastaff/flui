@@ -1,6 +1,8 @@
 # ADR-0440: A parent whose children stay in their sizes finds the hit child by searching their laid-out rects
 
 - **Status:** Implemented (2026-12-12)
+- **Superseded-by:** [ADR-0521](ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)
+  for the form of the declaration only (an associated constant)
 - **Date:** 2026-12-12
 - **Related:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) (the placement stamp a
   lent rect is read under), [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md)

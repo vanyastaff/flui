@@ -12,6 +12,7 @@
 //! A run is reordered in itself: its batches and their instances change places
 //! in the stretch of the arenas the run already holds.
 
+use flui_painting::paint::BlendMode;
 use rustc_hash::FxHashMap;
 
 use super::{Placed, PlacedBoxes};
@@ -56,9 +57,19 @@ impl CopyOrder {
                 continue;
             };
             let range = range.clone();
-            if self.repeats_apart(&segment.resident_mesh_batches[range.clone()])
-                && self.group(segment, range.clone())
-            {
+            let batches = &segment.resident_mesh_batches[range.clone()];
+            // A mode that changes pixels its shape leaves uncovered reaches out of
+            // its box. Nothing in the segment is drawn after one: recording it
+            // seals the segment (`DrawBatcher::draw_path`).
+            debug_assert!(
+                batches
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .all(|batch| batch.pipeline_key.blend_mode() == BlendMode::SrcOver),
+                "BUG: a path is recorded after one of another blend mode in its segment"
+            );
+            if self.repeats_apart(batches) && self.group(segment, range.clone()) {
                 self.rewrite(segment, range);
             }
         }
@@ -161,9 +172,7 @@ const fn shape_of(batch: &ResidentMeshBatch) -> (EntryId, Generation) {
 
 #[cfg(test)]
 mod tests {
-    use flui_painting::paint::BlendMode;
-
-    use super::CopyOrder;
+    use super::{BlendMode, CopyOrder};
     use crate::{
         device::samples::SingleCoverage,
         record::{

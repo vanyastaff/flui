@@ -727,7 +727,10 @@ fn any_other_paint_of_a_path_made_as_one_shape_reads_its_curves() {
         TileMode::Clamp,
     );
     let paints: [(&str, Paint); 4] = [
-        ("a stroke", Paint::stroke(Color::RED, 3.0)),
+        (
+            "a stroke",
+            Paint::stroke(Color::RED, 3.0).with_shared_edges(true),
+        ),
         (
             "an aliased fill",
             Paint::fill(Color::RED).with_anti_alias(false),

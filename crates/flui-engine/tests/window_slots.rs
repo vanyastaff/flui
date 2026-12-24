@@ -2315,8 +2315,8 @@ mod debug_overlay_tests {
             "inspect_overlays must use CachePolicy::Bypass and leave RecordingCache untouched"
         );
         assert_eq!(
-            repaint_counters.dashed_strokes_drawn_solid, 1,
-            "real repaint reports its own dashed stroke without double-counting the idle inspection"
+            repaint_counters.dashed_strokes_drawn_solid, 0,
+            "a stroke drawn from the path cache is reported by the frame that cut it alone"
         );
         let repaint_presented = slot.read_presented_bytes().expect("repaint readback");
         // Background `[24, 30, 36]` tinted once with `palette[0]` (`[0, 70, 63, 85]`):

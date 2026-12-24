@@ -1831,6 +1831,16 @@ fn a_warm_walk_deeper_than_eight_boundaries_allocates_nothing() {
 /// its encode allocation count constant from frame to frame (ADR-0454 §3).
 #[test]
 fn warm_four_sample_path_frame_allocates_nothing() {
+    check_a_warm_path_frame(true);
+}
+
+/// The same frame drawn by default, its fills, strokes and dashes as tiles at one sample.
+#[test]
+fn warm_path_tiles_frame_allocates_nothing() {
+    check_a_warm_path_frame(false);
+}
+
+fn check_a_warm_path_frame(shares_edges: bool) {
     let _guard = HEAP_LOCK.lock();
     use std::sync::Arc;
 
@@ -1903,9 +1913,10 @@ fn warm_four_sample_path_frame_allocates_nothing() {
     diagonal.move_to(Point::new(16.0, 140.0));
     diagonal.line_to(Point::new(240.0, 210.0));
 
-    let fill_paint = Paint::fill(Color::rgba(60, 180, 240, 220));
-    let stroke_paint = Paint::stroke(Color::rgb(240, 160, 40), 2.0);
-    let mut dash_paint = Paint::stroke(Color::rgb(220, 60, 80), 1.5);
+    let fill_paint = Paint::fill(Color::rgba(60, 180, 240, 220)).with_shared_edges(shares_edges);
+    let stroke_paint = Paint::stroke(Color::rgb(240, 160, 40), 2.0).with_shared_edges(shares_edges);
+    let mut dash_paint =
+        Paint::stroke(Color::rgb(220, 60, 80), 1.5).with_shared_edges(shares_edges);
     dash_paint.dash_pattern = Some(DashPattern::new(vec![8.0, 4.0], 0.0));
 
     let record_once = |painter: &mut FramePainter| {
@@ -1923,7 +1934,7 @@ fn warm_four_sample_path_frame_allocates_nothing() {
     for _ in 0..3 {
         painter.begin_frame().expect("warmup begin");
         record_once(&mut painter);
-        let mut encoder = FrameEncoder::new(&device, Some("warmup four-sample"));
+        let mut encoder = FrameEncoder::new(&device, Some("warmup"));
         painter
             .render_to_texture(&target, &mut encoder)
             .expect("warmup encode");
@@ -1940,7 +1951,7 @@ fn warm_four_sample_path_frame_allocates_nothing() {
         assert_eq!(
             (rec_spent.allocations, rec_spent.reallocations),
             (0, 0),
-            "warm four-sample path recording must perform 0 heap allocations: {rec_spent:?}"
+            "warm path recording must perform 0 heap allocations: {rec_spent:?}"
         );
 
         let mut encoder = FrameEncoder::new(&device, Some("measured four-sample"));
@@ -1948,28 +1959,29 @@ fn warm_four_sample_path_frame_allocates_nothing() {
             HeapCounts::during(|| painter.render_to_texture(&target, &mut encoder));
         encoded.expect("measured four-sample encode");
         let work = encoder.work();
-        assert!(
+        assert_eq!(
             work.multisample_passes > 0,
-            "four-sample path frame must open at least one multisample pass"
+            shares_edges,
+            "paths that share edges take four samples, any others one"
         );
         assert_eq!(work.sample_downgrades, 0);
         assert_eq!(
             work.texture_creations, 0,
-            "warm four-sample frame must reuse its cached attachment and seed scratch"
+            "warm frame must reuse its cached attachment and seed scratch"
         );
         assert_eq!(
             painter.take_pipeline_builds(),
             0,
-            "warm four-sample frame must compile 0 pipelines mid-frame"
+            "warm frame must compile 0 pipelines mid-frame"
         );
         *slot = enc_spent.allocations;
         queue.submit(encoder.finish());
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         painter.finish_frame();
     }
-    eprintln!("warm four-sample path frame encode allocations (wgpu-core): {encode_allocs:?}");
+    eprintln!("warm path frame encode allocations (wgpu-core): {encode_allocs:?}");
     assert_eq!(
         encode_allocs[0], encode_allocs[1],
-        "warm four-sample path encode allocations must not grow across frames: {encode_allocs:?}"
+        "warm path encode allocations must not grow across frames: {encode_allocs:?}"
     );
 }

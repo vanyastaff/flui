@@ -18,11 +18,11 @@ use super::{
         command_ir::{DrawRun, DrawSegment},
         instancing::{EllipticalRectInstance, FittedPlacement, RectInstance},
         state_stack::{Fitted, GpuStateStack, NotSnapped},
-        tessellator::{fitted_rrect, rrect_strictly_nests},
     },
     DrawBatcher, RecordTarget,
     bands::{band_sides_stay_apart, fitted_local_insets, grid_scale, uniform_inset},
     corners::BoxCorners,
+    rings::{fitted_rrect, rrect_strictly_nests},
 };
 
 /// The horizontal and vertical semi-axes of the corners of `rrect`, as [`RRect::normalized`]
@@ -62,13 +62,13 @@ impl DrawBatcher {
         paint: &Paint,
     ) -> bool {
         let rrect = rrect.normalized();
-        // A coordinate that is not finite places no contour, and the
-        // tessellator asserts on the path it would make of it.
+        // A coordinate that is not finite places no contour, and its
+        // path is refused.
         if !rrect.rect.is_finite() {
             return true;
         }
-        // An inverted box has no contour to centre the stroke on; the
-        // tessellated route strokes the path it makes of it.
+        // An inverted box has no contour to centre the stroke on; its
+        // path is stroked instead.
         if !(rrect.rect.width() > 0.0 && rrect.rect.height() > 0.0) {
             return false;
         }
@@ -147,11 +147,11 @@ impl DrawBatcher {
 
     /// Records the ring between `outer` and `inner`, a solid `SrcOver` fill
     /// whose bounds went through the grid as `placed`, as one instance whose
-    /// hole is `inner`. Its corners are read as the tessellated ring reads
+    /// hole is `inner`. Its corners are read as the ring's path (`ring_path`) reads
     /// them: each shape normalized on its placed rectangle. `false` when
     /// either shape has no area or a coordinate that is not finite, or `inner`
     /// does not provably nest in `outer`
-    /// (`rrect_strictly_nests`), whose difference the tessellated route cuts.
+    /// (`rrect_strictly_nests`), whose difference is cut as a path (`ring_path`).
     pub(super) fn try_record_elliptical_ring(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,

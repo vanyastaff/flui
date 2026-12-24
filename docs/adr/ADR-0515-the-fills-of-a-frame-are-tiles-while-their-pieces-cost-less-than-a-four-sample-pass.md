@@ -12,7 +12,9 @@
   [ADR-0482](ADR-0482-a-four-sample-pass-is-bounded-to-the-rects-that-hold-its-edges-where-they-cost-less-than-its-target.md)
   (what the pass costs)
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
-  (the recordings kept between frames)
+  (the recordings kept between frames),
+  [ADR-0520](ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)
+  (strokes, which are weighed and drawn with the fills)
 
 ## Context and problem statement
 
@@ -106,7 +108,7 @@ cache holds, and goes with its entry.
 The step is all or nothing. A frame stays tiles when `lyon` fails on one of its fills, when the memory
 ledger has no room for all the meshes that are to be drawn by instance, and when the device has no four samples for the
 format of its target. A pass that is refused its attachment later, at replay, draws these triangles at
-one sample, as it draws a stroke (ADR-0454).
+one sample, as it draws every tessellated edge (ADR-0454).
 
 A kept recording was taken before that step, so it holds tiles, and each frame it is spliced into
 decides for itself.
@@ -140,9 +142,9 @@ capacity of the largest sheet, and cutting stops there.
   would make the image depend on the frames before.
 - Bad, because a frame past the bound has cut the tiles it does not draw, once for each shape, and
   holds triangles beside them.
-- Bad, because a frame with a stroke or another draw at four samples has that pass anyway, and its
+- Bad, because a frame with another draw at four samples, a shaded path or an advanced blend, has that pass anyway, and its
   tiles are weighed as if they saved it. Taking that into account would change the edges of every
-  icon while a stroke is on screen.
+  icon while such a draw is on screen.
 - Neutral, because a fill of a few pixels with many edges is tiles in a small frame, exact at a cost
   below that of a pass.
 
@@ -165,7 +167,7 @@ capacity of the largest sheet, and cutting stops there.
   kept over five frames.
 - `a_partial_frame_draws_its_fills_as_the_image_was_drawn` redraws a part of a window's retained image
   on either route and compares every pixel with the image before.
-- `a_stroke_and_a_fill_past_a_sheet_are_drawn_from_triangles` and
+- `a_path_the_tiles_refuse_is_drawn_from_triangles` and
   `a_path_no_tile_can_hold_is_refused` hold §3.
 
 ## Pros and cons of the options

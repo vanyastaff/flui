@@ -72,7 +72,9 @@ period to know.
    frame demand (`request_input_frame`), never by running one.
    The frame a new size asks for runs at once too, inside the view's `layoutSubviews`, whatever the
    link does: in the first rotation after a launch the system sends no tick for about half a second,
-   and the old frame would be shown stretched until one came.
+   and the old frame would be shown stretched until one came. It is presented in the transaction of
+   that layout pass (`CAMetalLayer.presentsWithTransaction`, set for this frame alone), the one a
+   rotation animates: presented apart from it, it was shown up to 0.4 s after the rotation began.
 2. **Android.** A delivered frame posts one more choreographer callback, so a choreographer with
    none posted passed a whole frame with nothing asked for. A turn that handed the window input
    (`process_input_events` answers whether it did) and finds none posted delivers the frame the
@@ -91,6 +93,7 @@ period to know.
   before they stop.
 - Bad, because a frame run at once that misses the refresh it aimed at, or one run for a new size in
   a refresh a tick already served, shares the next one with the frame of the tick after it.
+- Bad, because the frame of a new size holds the main thread on iOS until Metal has scheduled it.
 - Neutral, because key and text input, and a frame asked for by anything but the pointer input
   decision 1 lists or a new size (an animation), still wait for the tick on iOS; on Android any input
   event the looper hands the window counts.

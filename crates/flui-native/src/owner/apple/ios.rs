@@ -455,6 +455,7 @@ enum SceneAction {
     Open(SceneOrigin, Vec<String>, flui_platform::Launch),
 }
 struct SceneState {
+    /// The sessions the application closed itself: a scene of one is refused.
     terminal_sessions: FxHashSet<IOSSceneSessionId>,
     session: Option<SessionRecord>,
     handler: Option<Box<dyn SceneConsumer>>,
@@ -1204,15 +1205,15 @@ define_class!(
             })
         }
 
-        /// UIKit names the sessions the user closed. A session closed while the application did not run is
-        /// named at the next launch, by an identifier the new launch's scene may already hold, so a session
-        /// with a scene is live and stays.
         #[unsafe(method(application:didDiscardSceneSessions:))]
         fn discarded(&self, _application: &UIApplication, sessions: &NSSet<UISceneSession>) {
             os_entry("application:didDiscardSceneSessions:", (), AfterPanic::Answer(|()| ()), || {
                 Self::with_platform(|platform| {
-                    for session in sessions.iter().filter(|session| session.scene().is_none()) {
-                        platform.discard_closed(IOSSceneSessionId(session.persistentIdentifier().to_string()));
+                    for session in sessions {
+                        platform.discard_closed(
+                            IOSSceneSessionId(session.persistentIdentifier().to_string()),
+                            session.scene().is_some(),
+                        );
                     }
                 });
             });
@@ -1396,20 +1397,27 @@ impl IOSLoop {
             .map(|record| (Rc::clone(&record.window), record.installed))
     }
 
-    /// UIKit discarded `session`, which has no scene. One this launch never connected was closed in an
-    /// earlier launch: its identifier is not marked as closed for good, since UIKit may still connect a
-    /// scene to it.
-    fn discard_closed(&self, session: IOSSceneSessionId) {
+    /// UIKit discarded `session`, whose scene is connected or not. It also names a session closed in an
+    /// earlier launch, by the identifier this launch's scene holds, so a connected scene keeps its window
+    /// unless its disconnection was told already.
+    fn discard_closed(&self, session: IOSSceneSessionId, connected: bool) {
         let held = {
             let state = self.state().borrow();
-            let record = state.session.as_ref().map(|record| &record.origin);
-            record
-                .into_iter()
-                .chain(&state.reservation)
-                .any(|origin| origin.session == session)
+            state.session.as_ref().is_some_and(|record| {
+                record.origin.session == session && (!connected || record.retiring)
+            }) || state
+                .reservation
+                .as_ref()
+                .is_some_and(|origin| origin.session == session && !connected)
         };
         if held {
             self.enqueue(SceneAction::Discard(session, false));
+        } else {
+            tracing::debug!(
+                session = session.as_str(),
+                connected,
+                "UIKit discarded a session that has no window to close"
+            );
         }
     }
 
@@ -1444,8 +1452,11 @@ impl IOSLoop {
         );
         let (pause, drive) = {
             let mut state = self.state().borrow_mut();
-            if let SceneAction::Discard(session, _) = &action {
-                state.terminal_sessions.insert(session.clone());
+            if let SceneAction::Discard(session, ours) = &action {
+                // UIKit may connect a scene to an identifier it discarded, as a new session.
+                if *ours {
+                    state.terminal_sessions.insert(session.clone());
+                }
                 if state
                     .reservation
                     .as_ref()
@@ -1787,12 +1798,11 @@ impl IOSLoop {
             SceneAction::Rollback(origin) => {
                 let record = {
                     let mut state = self.state().borrow_mut();
-                    if !state.terminal_sessions.contains(&origin.session)
-                        && state.session.as_ref().is_some_and(|record| {
-                            record.origin.session == origin.session
-                                && record.origin.attachment == origin.attachment
-                        })
-                    {
+                    if state.session.as_ref().is_some_and(|record| {
+                        !record.closing
+                            && record.origin.session == origin.session
+                            && record.origin.attachment == origin.attachment
+                    }) {
                         state.session.take()
                     } else {
                         None

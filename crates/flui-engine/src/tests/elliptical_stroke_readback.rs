@@ -1191,12 +1191,12 @@ fn recorded(draw: impl FnOnce(&mut FramePainter)) -> (usize, usize, usize) {
     painter.current_rounded_box_counts()
 }
 
-/// Which strokes and rings leave the tessellated route. A stroke whose
+/// Which strokes and rings are one instance, and which a path. A stroke whose
 /// corners are all rounded is one instance under any join, and one with a
 /// square corner only under a round join, whose ink the contour's distance
-/// reaches; under a miter join its square corner keeps the tessellated
-/// route. A ring is one instance while its inner box provably nests in the
-/// outer one; one that crosses it keeps the tessellated difference. A
+/// reaches; under a miter join a box with a square corner and a rounded
+/// one is a path. A ring is one instance while its inner box provably nests in the
+/// outer one; one that crosses it is a path. A
 /// concentric ring with circular corners stays the `RectInstance` band.
 #[test]
 fn elliptical_strokes_and_nested_rings_draw_as_one_instance() {
@@ -1253,7 +1253,7 @@ fn elliptical_strokes_and_nested_rings_draw_as_one_instance() {
 
     // Off the grid, a stroke thinner than a pixel is the shader's thin band,
     // whose two sides stay apart only in a box 2 + w device pixels across:
-    // a smaller box keeps the tessellated route, a larger one is an instance.
+    // a smaller box is drawn as a path, a larger one is an instance.
     let turned_stroke = |side: f64| {
         recorded(|painter| {
             painter.rotate(0.436_332_3);
@@ -1349,7 +1349,6 @@ fn draws_an_elliptical_instance_cannot_draw_keep_their_routes() {
             "multiplied ring",
             fill.clone().with_blend_mode(BlendMode::Multiply),
         ),
-        ("stroked ring", stroke.clone()),
     ] {
         let (_, elliptical, _) = recorded(|painter| {
             painter.draw_drrect(SHAPE.rrect(), nested.rrect(), &paint);
@@ -1357,7 +1356,7 @@ fn draws_an_elliptical_instance_cannot_draw_keep_their_routes() {
         assert_eq!(elliptical, 0, "a {label} is one instance");
     }
     // A concentric band on circular corners whose sides fit 5 and 4 pixels
-    // wide at that phase: the `RectInstance` refuses it, and it tessellates.
+    // wide at that phase: the `RectInstance` refuses it, and it is a path.
     let circular = RoundedBox {
         edges: SHAPE.edges,
         corners: [corner(12.0, 12.0); 4],
