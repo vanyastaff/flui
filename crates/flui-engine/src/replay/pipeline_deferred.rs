@@ -76,11 +76,33 @@ pub(crate) enum DeferredPipeline {
         /// Whether this draw uses single-coverage `Depth16Unorm`.
         stroke_depth: StrokeDepth,
     },
+    /// The pipeline of glyphs drawn in gradients (ADR-0509), in a pass at this
+    /// count and stroke depth.
+    GlyphGradient(Samples, StrokeDepth),
     /// The two-plane Y'CbCr pipeline of an external texture, in a pass at
     /// this count and stroke depth.
     ExternalYuv(Samples, StrokeDepth),
     /// Every pipeline of a 3D scene.
     Scene3d,
+}
+
+/// The passes a frame opens.
+const PASSES: [(Samples, StrokeDepth); 3] = [
+    (Samples::One, StrokeDepth::Absent),
+    (Samples::Four, StrokeDepth::Absent),
+    (Samples::Four, StrokeDepth::Present),
+];
+
+/// Takes into `mine`, indexed by sample count and stroke depth, what `theirs`
+/// holds and it does not.
+#[cfg(not(target_arch = "wasm32"))]
+fn absorb_passes<T>(mine: &mut [[Option<T>; 2]; 2], theirs: [[Option<T>; 2]; 2]) {
+    let theirs = theirs.into_iter().flatten();
+    for (mine, theirs) in mine.as_flattened_mut().iter_mut().zip(theirs) {
+        if mine.is_none() {
+            *mine = theirs;
+        }
+    }
 }
 
 impl DeferredPipeline {
@@ -103,6 +125,7 @@ impl DeferredPipeline {
             }),
             Self::FilteredComposite(_, route) => Self::FilteredComposite(BlendMode::SrcOver, route),
             Self::Programs | Self::ImageShader { .. } => Self::ImageShaders,
+            Self::GlyphGradient(..) => Self::GlyphGradient(Samples::One, StrokeDepth::Absent),
             Self::ExternalYuv(..) => Self::ExternalYuv(Samples::One, StrokeDepth::Absent),
             Self::ClipMasks
             | Self::Filters
@@ -158,12 +181,7 @@ impl PipelineSet {
         let folds = folds_porter_duff(device);
         // An unfiltered texture under a mode, in each pass a frame opens.
         let composites = |mode, route| {
-            [
-                (Samples::One, StrokeDepth::Absent),
-                (Samples::Four, StrokeDepth::Absent),
-                (Samples::Four, StrokeDepth::Present),
-            ]
-            .map(|(samples, stroke_depth)| {
+            PASSES.map(|(samples, stroke_depth)| {
                 DeferredPipeline::TextureComposite(TextureCompositeKey {
                     mode,
                     route,
@@ -198,6 +216,11 @@ impl PipelineSet {
         // through the walk.
         deferred.extend(composites(BlendMode::SrcOver, TexelRoute::Walked));
         deferred.push(DeferredPipeline::PathShadow);
+        deferred.extend(
+            PASSES.map(|(samples, stroke_depth)| {
+                DeferredPipeline::GlyphGradient(samples, stroke_depth)
+            }),
+        );
         deferred.push(DeferredPipeline::FourSampleStrokeDepth);
         if can_isolate {
             deferred.push(DeferredPipeline::PortableCoverage);
@@ -308,18 +331,11 @@ impl PipelineSet {
                 });
             }
         }
-        deferred.push(DeferredPipeline::ExternalYuv(
-            Samples::One,
-            StrokeDepth::Absent,
-        ));
-        deferred.push(DeferredPipeline::ExternalYuv(
-            Samples::Four,
-            StrokeDepth::Absent,
-        ));
-        deferred.push(DeferredPipeline::ExternalYuv(
-            Samples::Four,
-            StrokeDepth::Present,
-        ));
+        deferred.extend(
+            PASSES.map(|(samples, stroke_depth)| {
+                DeferredPipeline::ExternalYuv(samples, stroke_depth)
+            }),
+        );
         deferred.push(DeferredPipeline::Scene3d);
         if can_isolate && can_filter_image {
             deferred.push(DeferredPipeline::ImageIsolation {
@@ -485,6 +501,9 @@ impl PipelineSet {
                     let _ = programs.get_or_build_image_shader(gpu, mode, geometry, stroke_depth);
                 }
             }
+            DeferredPipeline::GlyphGradient(samples, stroke_depth) => {
+                let _ = self.glyph_gradient(device, samples, stroke_depth);
+            }
             DeferredPipeline::ExternalYuv(samples, stroke_depth) => {
                 let _ = self.external_yuv(device, samples, stroke_depth);
             }
@@ -514,6 +533,7 @@ impl PipelineSet {
             scene3d,
             portable_coverage,
             external_yuv,
+            glyph_gradient,
             path_shadow,
             background_clear,
             clip_mask,
@@ -537,6 +557,7 @@ impl PipelineSet {
             texture_bind_group_layout: _,
             glyph_atlas_bind_group_layout: _,
             gradient_bind_group_layout: _,
+            glyph_gradient_bind_group_layout: _,
             surface_format: _,
             clip_table_bind_group_layout: _,
             shape_group_one: _,
@@ -580,13 +601,8 @@ impl PipelineSet {
                 *mine = theirs;
             }
         }
-        for (mine_row, theirs_row) in self.external_yuv.iter_mut().zip(external_yuv) {
-            for (mine, theirs) in mine_row.iter_mut().zip(theirs_row) {
-                if mine.is_none() {
-                    *mine = theirs;
-                }
-            }
-        }
+        absorb_passes(&mut self.glyph_gradient, glyph_gradient);
+        absorb_passes(&mut self.external_yuv, external_yuv);
         self.deferred_complete |= deferred_complete && self.programs.is(&other_programs);
     }
 }
@@ -676,8 +692,8 @@ mod tests {
     /// and clipped ones divert to `isolation_pass` on a one-source device, so their
     /// four-sample `SingleCoverage` shape pipelines are omitted there, while its
     /// folded modes share one pipeline.
-    const DEFERRED_ENTRIES: usize = 267;
-    const DEFERRED_PIPELINES: u32 = 389;
+    const DEFERRED_ENTRIES: usize = 270;
+    const DEFERRED_PIPELINES: u32 = 392;
 
     fn build_every_deferred(set: &mut PipelineSet, device: &wgpu::Device) -> u32 {
         set.deferred(device)

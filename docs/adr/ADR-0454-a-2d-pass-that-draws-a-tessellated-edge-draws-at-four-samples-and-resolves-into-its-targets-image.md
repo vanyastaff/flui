@@ -7,6 +7,8 @@
   samples end with the pass (option 9). A pass without such geometry keeps one sample, no
   multisample attachment outlives its pass, and the attachments live in a cache that the engine's
   memory ledger bounds.
+- **Revised:** 2026-12-24: `ResidentMesh` and the `GradientGlyph` of ADR-0509 are named among the kinds §1 builds at
+  both counts.
 - **Superseded-by:**
   - [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
     for §3's byte bound of the attachment cache and its refusal by that bound only: the ledger's
@@ -179,7 +181,8 @@ The families split into two closed sets:
 
 - Built at both counts: the pipelines a segment's runs bind, one per `DrawRun` kind (`Rect`,
   `EllipticalRect`, `Circle`, `Arc`, `Shadow`, the three gradients and their meshes, `Tess`,
-  `CachedImage`, `ExternalImage`, `Glyph`) under the modes each kind is drawn in directly.
+  `ResidentMesh`, `CachedImage`, `ExternalImage`, `Glyph`, `GradientGlyph`) under the modes each kind is
+  drawn in directly.
 - Built at `Four` only, the seeding draw and the empty draw of §3. At `One` only, every other family: the early-Z
   families (early-Z admits no four-sample pass, §3), the composites a pass of their own draws
   (the advanced-blend composite, the portable isolation's composite, the backdrop composite, the
@@ -412,7 +415,7 @@ saturates at 0.05 px and a 0.1 px line draws five times its weight; flutter/flut
 
 Instanced shapes, analytic lines and glyphs keep computing coverage in the fragment shader, in a
 pass at either count. Their quads reach 1.5 device px past the shape
-(`shaders/rect_instanced.wgsl:103`, `FRINGE` in `replay/flush/early_z.rs`), where the analytic
+(`fringe_device` in `shaders/rect_instanced.wgsl` and `shaders/rect_rounded_z.wgsl`), where the analytic
 coverage is already 0. Every sample of a pixel whose coverage is above 0 lies inside the quad, so
 the sample mask is full there and an edge is not smoothed twice. Alpha-to-coverage stays off: it
 would quantise analytic coverage to five levels. An image quad computes no edge coverage, so in a

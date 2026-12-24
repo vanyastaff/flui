@@ -90,7 +90,7 @@ pub(crate) fn everything(
             run.face().key(),
             run.font_size(),
             run.baseline(),
-            run.color(),
+            run.fill(),
             run.glyphs()
         )
     }));
@@ -985,7 +985,12 @@ pub(crate) fn a_recoloured_layout_broken_again_paints_its_new_colours() {
     let colors = |painter: &TextPainter| {
         painted(painter)
             .runs()
-            .map(|run| (run.color(), run.glyphs().len()))
+            .map(|run| {
+                (
+                    run.fill().and_then(flui_painting::GlyphFill::color),
+                    run.glyphs().len(),
+                )
+            })
             .collect::<Vec<_>>()
     };
     assert_eq!(colors(&moved), colors(&fresh));
@@ -1093,7 +1098,7 @@ pub(crate) fn a_recolour_before_the_first_drawing_is_drawn() {
     let runs = |painter: &TextPainter| {
         painted(painter)
             .runs()
-            .map(|run| run.color())
+            .map(|run| run.fill().and_then(flui_painting::GlyphFill::color))
             .collect::<Vec<_>>()
     };
     let (red, blue) = (Color::RED, Color::BLUE);

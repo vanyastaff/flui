@@ -5,6 +5,7 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::Offset;
 use flui_layer::SceneBuilder;
 use flui_painting::FontCollection;
+use flui_painting::GlyphFill;
 use flui_painting::{Canvas, TextPainter};
 use flui_painting::{
     styling::Color,
@@ -1474,7 +1475,8 @@ fn a_colr_foreground_glyph_paints_in_its_runs_colour() {
         assert!(
             paragraph
                 .runs()
-                .all(|run| run.color() == span && run.glyphs().iter().all(|glyph| glyph.id == 1)),
+                .all(|run| run.fill().and_then(GlyphFill::color) == span
+                    && run.glyphs().iter().all(|glyph| glyph.id == 1)),
             "{row}: precondition: the run is the generated font's 'A' in the span's colour"
         );
         let resolved = span.unwrap_or(paragraph_colour);

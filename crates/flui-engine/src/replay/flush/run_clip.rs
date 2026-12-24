@@ -21,14 +21,10 @@ pub(super) fn run_clip(
     run: &RecordedRun,
 ) -> ClipForm {
     let form = run.clip.form_through(segment.attachment_to_root);
-    if form == ClipForm::Slot {
-        if matches!(run.kind, DrawRun::Shadow(_)) || run_needs_portable(device, segment, run) {
-            return ClipForm::Mask;
-        }
-        debug_assert!(
-            segment.draws_carry_a_slot(&run.kind),
-            "BUG: a draw recorded under a chain of the form Slot carries it"
-        );
+    if form == ClipForm::Slot
+        && (matches!(run.kind, DrawRun::Shadow(_)) || run_needs_portable(device, segment, run))
+    {
+        return ClipForm::Mask;
     }
     form
 }

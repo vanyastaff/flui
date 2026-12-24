@@ -139,8 +139,8 @@ impl DrawList {
                 | DrawOp::Points { paint, .. }
                 | DrawOp::Vertices { paint, .. }
                 | DrawOp::Paint { paint } => Some(paint.color),
-                DrawOp::Paragraph { color, .. }
-                | DrawOp::ParagraphShadow { color, .. }
+                DrawOp::Paragraph { fill, .. } => fill.color(),
+                DrawOp::ParagraphShadow { color, .. }
                 | DrawOp::Shadow { color, .. }
                 | DrawOp::BoxShadow { color, .. }
                 | DrawOp::Color { color, .. } => Some(*color),

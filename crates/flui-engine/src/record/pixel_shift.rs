@@ -306,7 +306,7 @@ impl Shift for RadialGradientInstance {
             bounds: _,
             center: _,
             radius: _,
-            tile_mode: _,
+            padding: _,
             corner_radii: _,
             stop_count: _,
             stop_offset: _,

@@ -2,8 +2,10 @@
 
 - **Status:** Implemented (2026-12-23)
 - **Date:** 2026-12-23
+- **Superseded-by:** [ADR-0510](ADR-0510-the-runs-of-a-segment-have-one-order-and-every-pass-draws-in-it.md)
+  for the clip of a joined run and which of two runs moves in "The step", and for "Early-Z first" only
 - **Related:** [ADR-0427](ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)
-  §3 (early-Z batches the kinds of a segment it can draw; this record orders the others),
+  §3 (the pass that tests depth, which draws the runs of a segment early-Z has every pipeline for),
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
   §9 (a kept chunk is captured from and spliced into the open segment, before this step),
   [ADR-0481](ADR-0481-a-stroke-whose-blend-is-not-idempotent-tests-and-writes-a-monotonic-per-draw-depth-step-in-its-pass.md)
@@ -129,7 +131,8 @@ state covers them (`TessellatedBatch::runs_on_into`), the rule the recorder merg
   (`src/tests/run_order_readback.rs`) reads back rects, images, paths and gradients laid over each
   other against the last draw over each pixel.
 - `a_scissor_bounds_what_a_draw_meets`, `a_run_of_unknown_reach_meets_every_other`,
-  `a_run_joins_one_of_its_own_clip_and_blend` and `a_long_page_joins_within_the_bound`
+  `a_run_joins_one_whose_clip_is_in_its_draws_and_of_its_blend` and
+  `a_long_page_joins_within_the_bound`
   (`record/run_order.rs`) hold the rules above one at a time.
 - `runs_drawn_together_come_back_apart_from_a_rewind` (`src/painter/tests/chunk_scope.rs`) holds
   that a list's fault finds the runs as they were recorded.
@@ -142,4 +145,4 @@ state covers them (`TessellatedBatch::runs_on_into`), the rule the recorder merg
 - `rows_of_mixed_content_draw_each_kind_once` (`src/tests/run_order_readback.rs`) and the perf
   scenario `mixed_list_frame` count the draws.
 - `hundred_material_cards_draw_in_four_calls_without_tessellation`
-  (`src/tests/card_batching.rs`) holds that early-Z keeps its segments.
+  (`src/tests/card_batching.rs`) counts the draws of cards early-Z has every pipeline for.

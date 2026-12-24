@@ -102,7 +102,7 @@ fn toolbar_under(theme: ThemeData, direction: TextDirection, platform: TargetPla
     let labels = commands
         .iter()
         .filter_map(|command| match &command.op {
-            DrawOp::Paragraph { color, .. } => Some(*color),
+            DrawOp::Paragraph { fill, .. } => fill.color(),
             _ => None,
         })
         .collect::<Vec<Color>>();
@@ -250,7 +250,7 @@ fn drawn_text(t: &mut Tester, text: &str) -> Option<(f64, f64, Color)> {
         DrawOp::Paragraph {
             paragraph,
             offset,
-            color,
+            fill,
         } if paragraph.text() == text => {
             // A mirrored icon draws under a flip, so its edges are read
             // through the transform and sorted.
@@ -258,7 +258,7 @@ fn drawn_text(t: &mut Tester, text: &str) -> Option<(f64, f64, Color)> {
             let (b, _) = command
                 .transform
                 .transform_point(offset.dx + paragraph.size().width, offset.dy);
-            Some((a.min(b), a.max(b), *color))
+            Some((a.min(b), a.max(b), fill.color()?))
         }
         _ => None,
     })

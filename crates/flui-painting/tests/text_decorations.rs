@@ -9,7 +9,7 @@ use flui_painting::paint::PaintStyle;
 use flui_painting::styling::Color;
 use flui_painting::typography::{
     DecorationThickness, TextBaseline, TextDecoration, TextDecorationLines, TextDecorationStyle,
-    TextSpan, TextStyle,
+    TextFill, TextSpan, TextStyle,
 };
 use flui_painting::{
     Canvas, DisplayList, DrawOp, FontCollection, Invalidation, ShapedParagraph, TextContext,
@@ -139,7 +139,7 @@ pub(crate) fn an_underline_lies_where_the_font_puts_it() {
     let painter = painter_of(
         &fonts,
         middle_span(TextStyle {
-            color: Some(Color::BLUE),
+            fill: Some(TextFill::Color(Color::BLUE)),
             ..decorated(TextDecoration::UNDERLINE)
         }),
     );
@@ -372,7 +372,7 @@ pub(crate) fn a_decoration_takes_its_glyphs_colour_unless_it_names_one() {
         let painter = painter_of(
             &fonts,
             middle_span(TextStyle {
-                color: glyphs,
+                fill: glyphs.map(TextFill::Color),
                 ..decorated(decoration)
             }),
         );
@@ -397,7 +397,7 @@ pub(crate) fn a_decoration_takes_its_glyphs_colour_unless_it_names_one() {
 pub(crate) fn a_recoloured_decoration_takes_its_glyphs_new_colour() {
     let fonts = FontCollection::new();
     let underlined = |color: Color| TextStyle {
-        color: Some(color),
+        fill: Some(TextFill::Color(color)),
         ..decorated(TextDecoration::UNDERLINE)
     };
     let own = |color: Color| middle_span(underlined(color));

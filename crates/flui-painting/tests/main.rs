@@ -425,6 +425,53 @@ mod text_context;
 mod text_counted_lines;
 #[path = "text_decorations.rs"]
 mod text_decorations;
+#[path = "text_fill.rs"]
+mod text_fill;
+
+/// A text is filled with a colour or a gradient, laid over the text it was set for (ADR-0509).
+#[test]
+fn text_fill_contract() {
+    use text_fill as tf;
+    run_cases(
+        "text_fill",
+        &[
+            (
+                "a_gradient_is_laid_over_the_text_it_was_set_for",
+                tf::a_gradient_is_laid_over_the_text_it_was_set_for,
+            ),
+            (
+                "a_new_gradient_shapes_and_lays_out_nothing",
+                tf::a_new_gradient_shapes_and_lays_out_nothing,
+            ),
+            (
+                "two_trees_over_one_shaping_keep_their_gradients",
+                tf::two_trees_over_one_shaping_keep_their_gradients,
+            ),
+            (
+                "each_word_has_the_fill_of_its_own",
+                tf::each_word_has_the_fill_of_its_own,
+            ),
+            (
+                "a_fill_no_text_shows_changes_nothing",
+                tf::a_fill_no_text_shows_changes_nothing,
+            ),
+            (
+                "a_decoration_takes_the_gradient_of_its_glyphs",
+                tf::a_decoration_takes_the_gradient_of_its_glyphs,
+            ),
+            (
+                "a_gradient_that_cannot_be_drawn_paints_its_flat_colour",
+                tf::a_gradient_that_cannot_be_drawn_paints_its_flat_colour,
+            ),
+            ("fills_are_interpolated", tf::fills_are_interpolated),
+            ("a_long_text_is_one_box", tf::a_long_text_is_one_box),
+            (
+                "a_long_text_is_filled_from_its_top_however_far_down",
+                tf::a_long_text_is_filled_from_its_top_however_far_down,
+            ),
+        ],
+    );
+}
 #[path = "text_layout_pipeline.rs"]
 mod text_layout_pipeline;
 #[path = "text_overflow.rs"]

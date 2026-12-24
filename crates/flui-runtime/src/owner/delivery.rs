@@ -45,6 +45,13 @@ pub trait OwnerEffects {
     );
     /// Invoke the concrete driver installed for this exact surface binding.
     fn frame(&self, address: PresentationAddress, runtime: &mut UiRuntime);
+    /// Give `runtime` its turn without a frame
+    /// ([`RuntimeOperation::Background`](super::RuntimeOperation::Background)).
+    /// A host whose drivers have work of their own in such a turn overrides it
+    /// and runs the pump in it.
+    fn background(&self, _id: flui_foundation::UiRuntimeId, runtime: &mut UiRuntime) {
+        runtime.pump_background();
+    }
     /// Withdraw native routing and retire resources before terminal UI callbacks.
     fn retire_presentation(
         &self,

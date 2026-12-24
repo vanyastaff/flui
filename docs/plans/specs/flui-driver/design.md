@@ -101,8 +101,8 @@ payload passes over it. A page's script takes strings, so there the frame is its
 no binary frame either.
 
 ```text
-→ {"hello":{"token":"…","protocol":"0.67","client":"flui-driver/0.1.0"}}
-← {"hello":{"protocol":"0.67","epoch":"3k7f2m9","app":{…},"capabilities":{…}}}
+→ {"hello":{"token":"…","protocol":"0.68","client":"flui-driver/0.1.0"}}
+← {"hello":{"protocol":"0.68","epoch":"3k7f2m9","app":{…},"capabilities":{…}}}
 → {"id":7,"epoch":"3k7f2m9","method":"element.locate","params":{…}}   (another run answers `stale`)
 ← {"id":7,"result":{…}}            | {"id":7,"error":{"code":…,"message":…,"retry":…,"effect":…}}
 → {"cancel":7}                             (nobody waits for request 7: it does not run if it had not begun)
@@ -234,8 +234,11 @@ pub enum Expectation { Name(TextMatch), Value(TextMatch), State(StateFilter), Co
 pub struct WaitOutcome { pub end: WaitEnd, pub frames: u64, pub observation: Observation,
                          pub unsettled: Vec<UnsettledCause> }   // pending frame, transient callbacks, timers, images
 pub struct InspectNode { pub id: InspectHandle, pub kind: String, pub fields: Vec<InspectField>,
-                         pub rect: Option<LogicalRect>, pub links: Vec<InspectHandle>,
+                         pub rect: Option<LogicalRect>, pub shown: Option<InspectShown>,
+                         pub links: Vec<InspectHandle>,
                          pub omitted_children: u32 }   // in a `Preorder`: one list, each node with its depth
+pub struct InspectShown { pub rect: LogicalRect, pub visible: Option<LogicalRect>,
+                          pub opacity: f64, pub order: u32 }   // in the window, after its last frame
 pub struct Screenshot { pub source: CaptureSource, pub width: u32, pub height: u32,
                         pub scale: f64, pub frame: Option<u64>,
                         pub region: Option<LogicalRect>, pub blob: BlobRef,
@@ -315,12 +318,15 @@ Gesture-arena `Decision` rows from the same tap feed the inspector timeline.
 All three trees are walked through ADR-0242's `InspectTree` and answer the owned `Inspect`
 snapshot, so every property arrives typed:
 
-- `inspect.widget_tree`: the element tree implements `InspectTree`. Each node reports its view kind,
-  key, element kind (`debug_kind`), lifecycle state, the linked render id, the creation site, and
-  the fields of `View::inspect` when the view describes itself.
+- `inspect.widget_tree`: the element tree and the lists that build their rows as they scroll into
+  view, one tree through `InspectTree`. Each node reports its view kind and the module that declares
+  it, key, element kind (`debug_kind`), lifecycle state, the linked render id, the creation site,
+  and the fields of `View::inspect` when the view describes itself.
 - `inspect.render_tree`: the render tree's `InspectTree` replaces `PipelineOwner::debug_diagnostics_tree`.
   It reports constraints, size, offset, dirty flags and the linked semantics node, with the render
-  object's own `Inspect` fields.
+  object's own `Inspect` fields, and where the window shows the object
+  (`InspectNode::shown`): its box and the part of it no clip cuts away, its opacity, and its place
+  in the paint order, so a client finds what lies under a point of a picture without a round trip.
 - `inspect.layer_tree`: the layer tree's `InspectTree`, which `flui_layer::testing::inspect` builds on.
 
 Ids are `InspectId`s with a kind prefix (`v`, `r`, `l`) and the generational slot of the tree's

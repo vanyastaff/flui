@@ -209,7 +209,7 @@ impl PendingWork {
 /// spin at full CPU speed re-processing the same leftover work on every
 /// rapid re-wake instead of being bounded like any other no-present,
 /// gate-open frame.
-#[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 pub(super) fn keeps_frame_gate_open(
     needs_redraw: bool,
     frame_scheduled: bool,
@@ -258,63 +258,68 @@ pub(super) fn after_pump(presented: bool, holding: bool, keeps_gate_open: bool) 
     }
 }
 
-/// The pace a BACKGROUNDED pump (frames disabled) is bounded to on Android,
-/// armed as a deadline ([`BackgroundPace`]). iOS needs none: its display link
-/// runs the pump at most once per refresh and not at all while held
-/// (ADR-0268). No runner sleeps on its loop thread (ADR-0353,
-/// [`FallbackWake`]).
-#[cfg(any(target_os = "android", test))]
-pub(super) const BACKGROUNDED_PUMP_PACE: std::time::Duration = std::time::Duration::from_millis(16);
+/// The least time between two turns of the runtimes that run no frames
+/// ([`BackgroundPace`]): about one refresh of a 60 Hz display.
+const BACKGROUND_TURN_PACE: std::time::Duration = std::time::Duration::from_millis(16);
 
-/// The bound on backgrounded pumps (frames disabled) as a deadline instead of
-/// a sleep on the loop thread, for a backend whose wake-deadline hook brings
-/// the loop back: a pump that leaves work asking for another wake defers the
-/// next pump by [`BACKGROUNDED_PUMP_PACE`], and the loop keeps delivering
-/// input and lifecycle events meanwhile.
+/// The bound on the turns of the runtimes no window of which is seen
+/// (ADR-0507), as a deadline rather than a sleep on the loop's thread.
 ///
-/// One-shot, like [`FallbackWake`]: the wake the deadline brings consumes it,
-/// so a deadline source that is never served cannot keep reporting a past
-/// instant.
+/// No present and no display bounds such a turn, so a task that asks for its
+/// next poll at once would spin the loop. A turn asked for sooner than
+/// [`BACKGROUND_TURN_PACE`] after the last is owed instead, and the loop keeps
+/// delivering input and lifecycle events meanwhile. One pace holds for the
+/// whole loop, so a second hidden window adds no turns.
 ///
-/// Owner-thread state (ADR-0323 §1): the Android frame driver and the loop's
-/// wake-deadline query, both on the loop's thread, are all that reach it.
-#[cfg(any(target_os = "android", test))]
+/// Owner-thread state: the owner's turn and the loop's question about its
+/// deadline, both on the loop's thread, are all that reach it.
 #[derive(Debug, Default)]
-pub(super) struct BackgroundPace {
-    deadline: std::cell::Cell<Option<web_time::Instant>>,
+pub(in crate::app) struct BackgroundPace {
+    /// The earliest instant of the next turn; `None` until one ran.
+    next: std::cell::Cell<Option<web_time::Instant>>,
+    /// Whether a turn asked for before `next` waits for it.
+    owed: std::cell::Cell<bool>,
 }
 
-#[cfg(any(target_os = "android", test))]
 impl BackgroundPace {
-    /// Whether a wake at `now` may pump: not while an armed deadline lies
-    /// ahead. A deadline that has passed is consumed by the wake reading it.
-    pub(super) fn admit(&self, now: web_time::Instant) -> bool {
-        match self.deadline.get() {
-            Some(at) if now < at => false,
-            Some(_) => {
-                self.deadline.set(None);
-                true
-            }
-            None => true,
+    /// Whether a turn asked for at `now` runs now. One that does not is owed
+    /// ([`Self::next_turn`]).
+    pub(in crate::app) fn admit(&self, now: web_time::Instant) -> bool {
+        let runs = self.next.get().is_none_or(|next| now >= next);
+        if runs {
+            self.next.set(now.checked_add(BACKGROUND_TURN_PACE));
         }
+        self.owed.set(!runs);
+        runs
     }
 
-    /// A pump at `now` left work that asks for another wake: the next pump
-    /// waits until one pace later.
-    pub(super) fn defer(&self, now: web_time::Instant) {
-        self.deadline.set(now.checked_add(BACKGROUNDED_PUMP_PACE));
+    /// Owe a turn asked for at `now` whatever the last one was: a runtime it
+    /// is for cannot be served while its own code runs the loop.
+    pub(in crate::app) fn owe(&self, now: web_time::Instant) {
+        if self.next.get().is_none_or(|next| now >= next) {
+            self.next.set(now.checked_add(BACKGROUND_TURN_PACE));
+        }
+        self.owed.set(true);
     }
 
-    /// Frames are enabled again: no pump is deferred any more, and a deadline
-    /// left armed would be reported as due on every wake with nothing to
-    /// consume it.
-    pub(super) fn clear(&self) {
-        self.deadline.set(None);
+    /// No runtime is without frames any more, so no turn is owed.
+    pub(in crate::app) fn clear(&self) {
+        self.owed.set(false);
     }
 
-    /// The armed deadline, for the wake-deadline hook.
-    pub(super) fn next_wake(&self) -> Option<web_time::Instant> {
-        self.deadline.get()
+    /// When the loop gives the next turn: at once past the pace for one that is
+    /// owed, and at `due`, the earliest deadline of those runtimes, but not
+    /// sooner than the pace allows either. So a deadline a turn left unserved
+    /// costs a turn per pace, not a spinning loop.
+    pub(in crate::app) fn next_turn(
+        &self,
+        due: Option<web_time::Instant>,
+    ) -> Option<web_time::Instant> {
+        let next = self.next.get();
+        if self.owed.get() {
+            return next;
+        }
+        due.map(|due| next.map_or(due, |next| due.max(next)))
     }
 }
 
@@ -1029,46 +1034,76 @@ mod desktop_pacing_tests {
 
 #[cfg(test)]
 mod background_pace_tests {
+    use std::time::Duration;
+
     use web_time::Instant;
 
-    use super::{BACKGROUNDED_PUMP_PACE, BackgroundPace};
+    use super::{BACKGROUND_TURN_PACE, BackgroundPace};
 
-    /// A backgrounded pump that leaves work defers the next one by a pace
-    /// instead of sleeping, and the wake the deadline brings consumes it.
+    /// Red-check: admit every turn, or forget the one that came too soon.
     #[test]
-    fn a_background_pump_defers_the_next_by_one_pace() {
+    fn a_turn_asked_for_too_soon_is_owed_at_the_pace() {
         let pace = BackgroundPace::default();
         let start = Instant::now();
-        assert!(pace.admit(start), "nothing armed: the first pump runs");
-        assert_eq!(pace.next_wake(), None);
+        let next = start + BACKGROUND_TURN_PACE;
+        assert!(pace.admit(start), "the first turn waits for nothing");
+        assert_eq!(pace.next_turn(None), None, "and leaves none owed");
 
-        pace.defer(start);
-        let deadline = start + BACKGROUNDED_PUMP_PACE;
+        assert!(!pace.admit(start + Duration::from_millis(1)));
+        assert_eq!(pace.next_turn(None), Some(next));
+        assert!(!pace.admit(start + Duration::from_millis(2)));
         assert_eq!(
-            pace.next_wake(),
-            Some(deadline),
-            "the hook reports the pace"
-        );
-        assert!(
-            !pace.admit(start + BACKGROUNDED_PUMP_PACE / 2),
-            "a wake before the pace does not pump"
-        );
-        assert_eq!(
-            pace.next_wake(),
-            Some(deadline),
-            "and leaves the deadline armed"
+            pace.next_turn(None),
+            Some(next),
+            "asked for twice, owed once"
         );
 
-        assert!(pace.admit(deadline), "the wake the deadline brings pumps");
-        assert_eq!(
-            pace.next_wake(),
-            None,
-            "and consumes the deadline, so a past instant is never reported again"
-        );
+        assert!(pace.admit(next));
+        assert_eq!(pace.next_turn(None), None, "the turn it was owed as ran");
+    }
 
-        pace.defer(deadline);
+    /// Red-check: report the deadline as it is, and a turn that leaves one
+    /// unserved has the loop wake for a past instant again and again.
+    #[test]
+    fn a_deadline_waits_for_the_pace_and_no_longer() {
+        let pace = BackgroundPace::default();
+        let start = Instant::now();
+        assert_eq!(pace.next_turn(Some(start)), Some(start), "no turn ran yet");
+
+        assert!(pace.admit(start));
+        let next = start + BACKGROUND_TURN_PACE;
+        assert_eq!(pace.next_turn(Some(start)), Some(next));
+        let later = next + Duration::from_secs(1);
+        assert_eq!(pace.next_turn(Some(later)), Some(later));
+    }
+
+    /// Red-check: owe it at the instant of the last turn, and the loop spins
+    /// while the runtime's code runs it.
+    #[test]
+    fn a_turn_nobody_could_take_is_owed_a_pace_later() {
+        let pace = BackgroundPace::default();
+        let start = Instant::now();
+        pace.owe(start);
+        let next = start + BACKGROUND_TURN_PACE;
+        assert_eq!(pace.next_turn(None), Some(next));
+
+        assert!(pace.admit(next));
+        pace.owe(next);
+        let after = next + BACKGROUND_TURN_PACE;
+        assert_eq!(pace.next_turn(None), Some(after));
+        pace.owe(next + Duration::from_millis(1));
+        assert_eq!(pace.next_turn(None), Some(after), "asked for twice");
+    }
+
+    /// Red-check: keep the turn owed once every runtime runs frames, and the
+    /// loop wakes for it with nothing to serve.
+    #[test]
+    fn frames_that_come_back_leave_no_turn_owed() {
+        let pace = BackgroundPace::default();
+        let start = Instant::now();
+        assert!(pace.admit(start));
+        assert!(!pace.admit(start));
         pace.clear();
-        assert_eq!(pace.next_wake(), None, "frames enabled again drop the pace");
-        assert!(pace.admit(deadline));
+        assert_eq!(pace.next_turn(None), None);
     }
 }

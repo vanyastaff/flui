@@ -80,7 +80,7 @@ impl Lerp for crate::typography::TextStyle {
         let shadows = match (&self.shadows, &other.shadows) {
             (Some(from), Some(to)) if from.len() == to.len() => Some(
                 from.iter()
-                    .zip(to)
+                    .zip(to.iter())
                     .map(|(a, b)| crate::styling::Shadow {
                         color: a.color.lerp_to(&b.color, t),
                         offset: flui_foundation::geometry::Offset::new(
@@ -89,7 +89,7 @@ impl Lerp for crate::typography::TextStyle {
                         ),
                         blur_radius: scalar(&a.blur_radius, &b.blur_radius).max(0.0),
                     })
-                    .collect::<crate::typography::SharedSlice<crate::styling::Shadow>>(),
+                    .collect::<std::sync::Arc<[crate::styling::Shadow]>>(),
             ),
             _ => near.shadows.clone(),
         };
@@ -118,7 +118,9 @@ impl Lerp for crate::typography::TextStyle {
         let spacing =
             |a: &f64, b: &f64| scalar(a, b).clamp(-f64::from(f32::MAX), f64::from(f32::MAX));
         Self {
-            color: both(self.color.as_ref(), other.color.as_ref(), t, colour),
+            fill: both(self.fill.as_ref(), other.fill.as_ref(), t, |a, b| {
+                a.lerp_to(b, t)
+            }),
             background_color: both(
                 self.background_color.as_ref(),
                 other.background_color.as_ref(),

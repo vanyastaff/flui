@@ -658,7 +658,7 @@ pub(crate) fn the_ellipsis_is_painted_as_the_root_is() {
     let paragraph = painted(&coloured);
     let runs: Vec<_> = paragraph.runs().collect();
     let last = runs.last().expect("the ellipsis is a run");
-    assert_eq!(last.color(), None, "the colour of the command");
+    assert_eq!(last.fill(), None, "the fill of the command");
     assert_eq!(last.glyphs().len(), 1);
     assert!((f64::from(last.glyphs()[0].x) - place.0).abs() < 0.01);
     let ink = paragraph.ink_bounds().expect("faces with bounds");

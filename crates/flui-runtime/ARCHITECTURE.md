@@ -1573,7 +1573,12 @@ widgets, `inspect_render` for render objects. The snapshot becomes the protocol'
 `agent_inspect.rs` (the protocol crate has no foundation edge), a list in the tree's order whose nodes
 say their depth, written with an iterative walk: a deep chain costs no Rust stack here and no nesting
 in the JSON, which a reader follows 128 levels down at most. At most 4096 nodes are reported whatever
-the caller asks. Ids on the wire are the tree's own handles (`v3.2`, `r12`), an `InspectHandle`; a
+the caller asks. A render object says where the window shows it (`InspectNode::shown`) from
+`PipelineOwner::presented_nodes`: one walk over all the window draws, however small the part of the
+tree asked for, since a place in the paint order is known only from the whole. A window whose layout
+is withdrawn answers no places, and neither does one with a render object that panics when asked
+where it is drawn: that panic is logged and the tree is answered. Ids on the wire are the
+tree's own handles (`v3.2`, `r12`), an `InspectHandle`; a
 `root` that is a node of another tree is `invalid_argument`. A root that left its tree is `NodeGone`
 (`gone`); a tree a frame holds is `TreeBusy` (`busy`, retry `soon`). `inspect.layer_tree` is read from
 the next scene the window shows: the sink takes the scene a frame paints and the window keeps no

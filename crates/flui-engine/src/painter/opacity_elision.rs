@@ -103,7 +103,7 @@ pub(super) fn try_elide_opacity_segment(
     if !segment.runs.iter().all(|r| {
         matches!(
             r.kind,
-            DrawRun::Rect(_) | DrawRun::Circle(_) | DrawRun::Glyph(_)
+            DrawRun::Rect(_) | DrawRun::Circle(_) | DrawRun::Glyph(_) | DrawRun::GradientGlyph(_)
         )
     }) {
         return false;

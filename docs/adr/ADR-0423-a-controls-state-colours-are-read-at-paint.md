@@ -2,6 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-08
+- **Revised:** 2026-12-24: the colour a style paints its glyphs with is its `fill` (ADR-0509 §1).
 - **Related:** [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §3 (the
   states this record reads at paint, and its painter form, which this keeps),
   [ADR-0013](ADR-0013-render-object-attach-self-dirty-handle.md) (a render object's self-dirty
@@ -35,9 +36,9 @@ recomposing.
 
 What the code offers: `RenderPhysicalShape`'s colour, shadow colour and elevation setters are
 paint-only and normalise the elevation (`crates/flui-objects/src/proxy/physical_model.rs`);
-`TextPainter::paint` reads the root style's colour at paint and hands it to
+`TextPainter::paint` reads the root style's fill at paint and hands it to
 `Canvas::draw_paragraph` (`crates/flui-painting/src/text_painter/paint.rs`), though the shaped
-runs store span colours relative to that root (`parley_text/shape.rs`); a render object subscribes
+runs store span fills relative to that root (`parley_text/shape.rs`); a render object subscribes
 a `Listenable` to its invalidation handle through `RenderSubscription`
 (`crates/flui-objects/src/subscription.rs`); `flui_foundation::ValueListenable<T>` and
 `ValueNotifier<T>` exist.
@@ -155,11 +156,11 @@ Option 3.
    source; a setter given the same field of the same source does nothing. The elevation is
    normalised where it is read, so a live elevation that is not finite or is negative paints as
    zero whoever wrote it, and the owner normalises too.
-4. **The label's foreground.** `TextStyle` keeps its serialisable `color`. `DefaultTextStyle`
+4. **The label's foreground.** `TextStyle` keeps its `fill` as a value. `DefaultTextStyle`
    gains a live colour beside its style (`DefaultTextStyle::live_color(value)`, a
    `PaintValue<Color>` that reads the foreground from the control's source, which clears the
-   style's own colour, so one of the two is set): `Text` and `RichText` whose merged style names
-   no colour shape their paragraph with no root colour, so every span that names one keeps it,
+   style's own fill, so one of the two is set): `Text` and `RichText` whose merged style names
+   no fill shape their paragraph with no root fill, so every span that names one keeps it,
    and `RenderParagraph` paints the others with the value read at paint
    (`TextPainter::paint_with_root_color`). A `DefaultTextStyle` below that replaces the style
    replaces the live colour too, as it replaces the colour today; `AnimatedDefaultTextStyle`

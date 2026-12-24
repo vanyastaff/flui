@@ -10,8 +10,8 @@
 //! [`describe_approximate_paint_clip`](crate::traits::RenderObject::describe_approximate_paint_clip).
 //! The input-region walk and the presented-node walk compose through them, and
 //! [`PipelineOwner::presented_placement`] answers one node by them, so none of the three
-//! disagrees on what is drawn where. Every hook they call is pure in `(self, size)` and runs no
-//! user code.
+//! disagrees on what is drawn where. The hooks they call are the render objects' own, pure in
+//! `(self, size)`; one that panics unwinds out of the walk.
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};

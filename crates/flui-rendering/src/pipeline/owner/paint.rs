@@ -1525,7 +1525,9 @@ impl PaintInputs<'_> {
 /// paint extent in either axis direction: a reversed sliver flips its content
 /// inside that extent. `None` when the box is empty or not finite, which no
 /// frame publishes (ADR-0054).
-fn painted_box(node: &crate::storage::RenderNode) -> Option<flui_foundation::geometry::Rect> {
+pub(super) fn painted_box(
+    node: &crate::storage::RenderNode,
+) -> Option<flui_foundation::geometry::Rect> {
     use flui_foundation::geometry::{Axis, Point, Rect};
     let rect = if let Some(entry) = node.as_sliver() {
         let geometry = entry.state().geometry()?;

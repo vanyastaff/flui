@@ -55,9 +55,9 @@ fn dispatch_command(command: DrawCommand<'_>, dispatcher: &mut LayerDispatcher<'
         DrawOp::Paragraph {
             paragraph,
             offset,
-            color,
+            fill,
         } => {
-            dispatcher.render_paragraph(paragraph, *offset, *color, transform);
+            dispatcher.render_paragraph(paragraph, *offset, fill, transform);
         }
         DrawOp::ParagraphShadow {
             paragraph,

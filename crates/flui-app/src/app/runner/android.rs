@@ -2,10 +2,7 @@ use flui_scheduler::AppLifecycleState;
 use flui_view::View;
 use flui_widgets::app_root;
 
-use super::frame_pacing::{
-    BackgroundPace, FallbackGate, PendingWork, WakeAction, frame_is_dirty, keeps_frame_gate_open,
-    wake_action,
-};
+use super::frame_pacing::{FallbackGate, PendingWork, WakeAction, frame_is_dirty, wake_action};
 use super::host::{APP_RUNTIME, OwnerHostClearGuard, install_owner_platform, with_owner_platform};
 use super::owner_dispatch::{
     ExitWatchdog, RuntimeEvent, RuntimeTask, dispatch_platform_ui_runtime, install_input_wiring,
@@ -113,25 +110,14 @@ where
 
         // 0. The platform clipboard (ADR-0312 §6) was installed with the
         // owner platform; the ui_runtime below takes it through `build_lending_ui_runtime`.
-        //
-        // 0b. The bound on backgrounded pumps: a deadline the wake hook
-        // reports, not a sleep on the loop thread.
-        let background_pace = std::rc::Rc::new(BackgroundPace::default());
 
-        // The existing owner wake carries runtime deadlines, which count the
+        // The owner's wake deadline carries the runtime's, which count the
         // raster work of the window while its frames run (a lost device's next
-        // rebuild, a surface's next attempt), and the background pace.
-        // Geometry refresh is owner work even while a hidden presentation
-        // cannot produce frames.
-        {
-            let background_pace = std::rc::Rc::clone(&background_pace);
-            super::host::route_wake_deadline(move || {
-                super::host::merge_wake_deadlines(
-                    APP_RUNTIME.with(|slot| slot.borrow().next_wake()),
-                    background_pace.next_wake(),
-                )
-            });
-        }
+        // rebuild, a surface's next attempt). What a stopped activity still
+        // has to do is the owner's turn's (`AppRuntime::turn_deadline`).
+        super::host::route_wake_deadline(move || {
+            APP_RUNTIME.with(|slot| slot.borrow().next_wake())
+        });
 
         // 1. Open window (wraps the existing ANativeWindow). `Ready` is
         // guaranteed inside `on_ready` (ADR-0039 §1).
@@ -274,11 +260,7 @@ where
         install_input_wiring(owner_dispatch, window.as_ref());
 
         let frame = installation.frame_driver(super::frame_driver::FrameDriver::Android(
-            AndroidFrameDriver {
-                raster,
-                hot_reload,
-                background_pace,
-            },
+            AndroidFrameDriver { raster, hot_reload },
         ))?;
         let binding = frame.binding;
         routes.route_frame_requested(move |request| {
@@ -405,9 +387,17 @@ where
                     // costs the turn none of the others; the first resumes
                     // after all of them.
                     let mut first = flui_foundation::panic::FirstPanic::new();
+                    // The commands application code queued for its windows: this
+                    // wake is the one a command asks for.
+                    first.contain(|| {
+                        super::owner_dispatch::apply_queued_window_commands(
+                            std::thread::current().id(),
+                        );
+                    });
                     first.contain(super::host::drive_native_text_sizing);
                     first.contain(super::host::serve_clipboard_expiries);
                     first.contain(super::host::serve_raster_idle_release);
+                    first.contain(super::owner_dispatch::serve_unseen_runtimes);
                     // What an opened URL's loan returned is routed here,
                     // outside the destructor that returned it.
                     first.contain(super::host::route_owed_opened_urls);
@@ -467,7 +457,6 @@ where
 pub(super) struct AndroidFrameDriver {
     raster: RasterSlot,
     hot_reload: crate::app::hot_reload::ScenePlugin,
-    background_pace: std::rc::Rc<BackgroundPace>,
 }
 
 impl AndroidFrameDriver {
@@ -518,9 +507,8 @@ impl AndroidFrameDriver {
                 ui_runtime.needs_redraw(),
                 PendingWork::of(ui_runtime),
                 raster_deadline,
-                // Android paces only its backgrounded pump
-                // (`BackgroundPace`): a rendering wake has no fallback
-                // deferral to consult (ADR-0353).
+                // A rendering wake has no fallback deferral to consult here
+                // (ADR-0353).
                 FallbackGate::default(),
             );
             let scheduler = ui_runtime.scheduler();
@@ -540,9 +528,6 @@ impl AndroidFrameDriver {
             )
         });
 
-        if action != WakeAction::PumpBackground {
-            self.background_pace.clear();
-        }
         // The plugin drew the frame: the runtime's background work runs in
         // place of the widget frame.
         if let Some(owned) = plugin_frame {
@@ -557,26 +542,10 @@ impl AndroidFrameDriver {
         match action {
             WakeAction::Skip => return,
             WakeAction::PumpBackground => {
-                // A wake before the pace deadline does not pump; the
-                // deadline, reported through the wake hook, brings the next.
-                if !self.background_pace.admit(now) {
-                    return;
-                }
                 // Frames disabled: service owner commands, async tasks, and
                 // input deadlines without animation or a visual frame. See
                 // `UiRuntime::pump_background` for the latch-first order.
                 ui_runtime.pump_background();
-                // A self-re-arming task has no vsync or present to bound it
-                // here, so work that asks for another wake defers the next
-                // pump by a pace (ADR-0353). A deadline, not a sleep: the
-                // loop thread keeps delivering input and lifecycle events.
-                if keeps_frame_gate_open(
-                    ui_runtime.needs_redraw(),
-                    ui_runtime.scheduler().is_frame_scheduled(),
-                    ui_runtime.has_pending_work(),
-                ) {
-                    self.background_pace.defer(crate::app::runner::run_now());
-                }
                 // A backgrounded presentation reports what its earlier frames
                 // left.
                 self.raster.report_frame_panic(ui_runtime);

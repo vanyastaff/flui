@@ -10,9 +10,10 @@
 //!   a style's family; `fallback_tables` holds each platform's lists.
 //! - `font_resolve` — picking a family the collection actually holds.
 
-use flui_foundation::geometry::Size;
+use flui_foundation::geometry::{Rect, Size};
 
-use crate::typography::TextStyle;
+use crate::display_list::{GlyphFill, UNFILLED};
+use crate::typography::{TextFill, TextStyle};
 
 mod context;
 pub(crate) mod error;
@@ -39,8 +40,8 @@ pub use system_fallback::{FaceRef, ScriptCode, SystemFallback};
 /// is classified there and, if it paints, painted here.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct SpanPaint<'a> {
-    /// The glyph colour.
-    pub(crate) glyph: Option<crate::styling::Color>,
+    /// What the glyphs are painted with.
+    pub(crate) fill: Option<&'a TextFill>,
     /// The colour filled behind the span's line boxes.
     pub(crate) background: Option<crate::styling::Color>,
     /// The shadows the span's glyphs cast; `None` inherits.
@@ -52,7 +53,7 @@ pub(crate) struct SpanPaint<'a> {
 impl<'a> SpanPaint<'a> {
     pub(crate) fn of(style: &'a TextStyle) -> Self {
         let TextStyle {
-            color,
+            fill,
             background_color,
             shadows,
             decoration,
@@ -70,7 +71,7 @@ impl<'a> SpanPaint<'a> {
             font_variations: _,
         } = style;
         Self {
-            glyph: *color,
+            fill: fill.as_ref(),
             background: *background_color,
             shadows: shadows.as_deref(),
             decoration: *decoration,
@@ -78,15 +79,21 @@ impl<'a> SpanPaint<'a> {
     }
 }
 
-/// The colour a style names for its glyphs.
-pub(crate) fn paint_color(style: &TextStyle) -> Option<crate::styling::Color> {
-    SpanPaint::of(style).glyph
+/// What a style fills its text with.
+pub(crate) fn span_fill(style: &TextStyle) -> Option<&TextFill> {
+    SpanPaint::of(style).fill
 }
 
-/// The colour a paragraph is drawn in whose root is styled `root`: black where it names none.
-pub(crate) fn drawn_color(root: Option<&TextStyle>) -> crate::styling::Color {
-    root.and_then(paint_color)
-        .unwrap_or(crate::styling::Color::BLACK)
+/// What a paragraph is drawn with whose root is styled `root` and whose text has the box
+/// `bounds`: the default colour where the style names no fill.
+pub(crate) fn drawn_fill(
+    root: Option<&TextStyle>,
+    bounds: impl FnOnce() -> Option<Rect<f64>>,
+) -> GlyphFill {
+    root.and_then(span_fill)
+        .map_or(GlyphFill::Color(UNFILLED), |fill| {
+            GlyphFill::placed(fill, bounds)
+        })
 }
 
 /// Text layout result containing computed metrics.

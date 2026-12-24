@@ -213,7 +213,7 @@ impl ArenaBases {
             DrawRun::ResidentMesh(_) => self.resident_mesh_batches,
             DrawRun::CachedImage(_) => self.cached_images,
             DrawRun::ExternalImage(_) => self.external_images,
-            DrawRun::Glyph(_) => self.glyphs,
+            DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => self.glyphs,
         }
     }
 }
@@ -636,6 +636,16 @@ impl DrawSegment {
                 Some(instance)
             },
         )?;
+        let stops = current_gradient_stops.get(mark.stops..)?;
+        let glyphs = glyph_batch.instances.get(mark.glyphs..)?;
+        // A glyph drawn in a gradient names a header its own chunk added.
+        let glyphs = if stops.is_empty() {
+            glyphs.to_vec()
+        } else {
+            rebased(None, glyphs, |glyph: &GlyphInstance| {
+                glyph.with_stops_from(stops_mark)
+            })?
+        };
         let mesh_indices = rebased(
             None,
             gradient_mesh_indices.get(mark.mesh_indices..)?,
@@ -758,8 +768,8 @@ impl DrawSegment {
             linear_gradients,
             radial_gradients,
             sweep_gradients,
-            glyphs: glyph_batch.instances.get(mark.glyphs..)?.to_vec(),
-            stops: current_gradient_stops.get(mark.stops..)?.to_vec(),
+            glyphs,
+            stops: stops.to_vec(),
             mesh_vertices: gradient_mesh_vertices.get(mark.mesh_vertices..)?.to_vec(),
             mesh_indices,
             vertices: vertices.get(mark.vertices..)?.to_vec(),

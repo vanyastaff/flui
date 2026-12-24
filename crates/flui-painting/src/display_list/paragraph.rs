@@ -17,8 +17,10 @@ use flui_foundation::geometry::{Offset, Rect, Size};
 use smallvec::SmallVec;
 
 use crate::glyphs::{FaceKey, FontBytes, GlyphKey, PlacedGlyph, RunKey, SubpixelBin, Synthesis};
-use crate::styling::Color;
+
 use crate::typography::FontFamilyName;
+
+use super::{GlyphFill, OwnFill, PlacedFills};
 
 /// A font file's bytes and the id that names them in a [`FaceKey`].
 ///
@@ -111,7 +113,7 @@ pub(crate) struct RunData {
     pub(crate) font_size: f32,
     pub(crate) coords: Range<u32>,
     pub(crate) synthesis: Synthesis,
-    pub(crate) color: Option<Color>,
+    pub(crate) fill: Option<OwnFill>,
     pub(crate) baseline: f32,
     pub(crate) glyphs: Range<u32>,
 }
@@ -127,22 +129,24 @@ pub(crate) struct SpanDescription {
     pub(crate) weight: f32,
     pub(crate) italic: bool,
     pub(crate) size: Option<f32>,
-    /// The span's colour where it is not the paragraph command's.
-    pub(crate) color: Option<Color>,
+    /// The span's fill where it is not the paragraph command's, among [`ShapedParagraph::fills`].
+    pub(crate) fill: Option<OwnFill>,
 }
 
 /// The first of the families a span was shaped with (`resolve_families`). A paragraph
 /// records one per span every time it is shaped, so it holds the style's own shared name or
 /// a one-byte generic, and its text is made only when a snapshot prints it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ShapedFamily {
-    /// The family's name when it is one the collection holds; `None` for a generic.
-    pub(crate) name: Option<FontFamilyName>,
-    /// Which generic, when `name` is `None`.
-    pub(crate) generic: GenericFamily,
+pub(crate) enum ShapedFamily {
+    /// One the collection holds.
+    Named(FontFamilyName),
+    Generic(GenericFamily),
 }
 
-/// A CSS generic family, one byte beside [`ShapedFamily::name`].
+// Each span of a paragraph holds one: a generic stands where a name has its length.
+const _: () = assert!(size_of::<ShapedFamily>() == size_of::<FontFamilyName>());
+
+/// A CSS generic family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GenericFamily {
     Serif,
@@ -155,29 +159,43 @@ pub(crate) enum GenericFamily {
 impl fmt::Display for ShapedFamily {
     /// `Name("Roboto")` for a held family, the generic's name (`SansSerif`) otherwise.
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.name {
-            Some(name) => write!(out, "Name({:?})", name.as_str()),
-            None => fmt::Debug::fmt(&self.generic, out),
+        match self {
+            Self::Named(name) => write!(out, "Name({:?})", name.as_str()),
+            Self::Generic(generic) => fmt::Debug::fmt(generic, out),
         }
     }
 }
 
-impl fmt::Display for SpanDescription {
+/// A span as [`ShapedParagraph::describe_spans`] prints it.
+struct PrintedSpan<'a> {
+    span: &'a SpanDescription,
+    /// What it is painted with where that is not the paragraph command's fill.
+    fill: Option<&'a GlyphFill>,
+}
+
+impl fmt::Display for PrintedSpan<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { span, fill } = self;
         write!(
             out,
             "len={} family={} weight={} style={}",
-            self.len,
-            self.family,
-            self.weight,
-            if self.italic { "Italic" } else { "Normal" }
+            span.len,
+            span.family,
+            span.weight,
+            if span.italic { "Italic" } else { "Normal" }
         )?;
-        if let Some(size) = self.size {
+        if let Some(size) = span.size {
             write!(out, " size={size:.2}")?;
         }
-        if let Some(color) = self.color {
-            let [r, g, b, a] = color.to_rgba8();
-            write!(out, " color=#{r:02x}{g:02x}{b:02x}{a:02x}")?;
+        match fill {
+            None => {}
+            Some(GlyphFill::Color(color)) => {
+                let [r, g, b, a] = color.to_rgba8();
+                write!(out, " color=#{r:02x}{g:02x}{b:02x}{a:02x}")?;
+            }
+            Some(GlyphFill::Gradient(placed)) => {
+                write!(out, " gradient of {} stops", placed.shader().color_count())?;
+            }
         }
         Ok(())
     }
@@ -208,6 +226,8 @@ pub struct ShapedParagraph {
     pub(crate) glyphs: SmallVec<[ShapedGlyph; INLINE_GLYPHS]>,
     pub(crate) coords: SmallVec<[i16; INLINE_COORDS]>,
     pub(crate) spans: SmallVec<[SpanDescription; INLINE_SPANS]>,
+    /// What the spans are painted with that have a fill of their own.
+    pub(crate) fills: PlacedFills,
 }
 
 // Each capacity is sized so the inline table costs no more bytes than the
@@ -217,7 +237,7 @@ pub struct ShapedParagraph {
 
 /// Faces a paragraph keeps inline: one, unless a fallback face shaped a run.
 pub(crate) const INLINE_FACES: usize = 1;
-/// Runs a paragraph keeps inline: one line of one face, size and colour.
+/// Runs a paragraph keeps inline: one line of one face, size and fill.
 pub(crate) const INLINE_RUNS: usize = 1;
 /// Glyphs a paragraph keeps inline: a short label, 12 bytes each.
 pub(crate) const INLINE_GLYPHS: usize = 8;
@@ -225,6 +245,9 @@ pub(crate) const INLINE_GLYPHS: usize = 8;
 pub(crate) const INLINE_COORDS: usize = 8;
 /// Spans a paragraph keeps inline: a plain label is one.
 pub(crate) const INLINE_SPANS: usize = 1;
+
+// Every text on a page is painted as one of these, kept while it is shown.
+const _: () = assert!(size_of::<ShapedParagraph>() <= 384);
 
 impl ShapedParagraph {
     /// The whole text the paragraph was shaped from: what an ellipsis stands for and what a line
@@ -263,13 +286,16 @@ impl ShapedParagraph {
     }
 
     /// One line per span naming what reached the shaper (family, weight,
-    /// style, size, and a span colour where one differs from the root's), so
+    /// style, size, and a span fill where one differs from the root's), so
     /// a snapshot that prints them moves when a span is restyled.
     #[must_use]
     pub fn describe_spans(&self) -> Vec<String> {
         self.spans
             .iter()
-            .map(SpanDescription::to_string)
+            .map(|span| {
+                let fill = span.fill.and_then(|own| self.fills.get(own));
+                PrintedSpan { span, fill }.to_string()
+            })
             .collect::<Vec<String>>()
     }
 
@@ -315,7 +341,7 @@ impl fmt::Debug for ShapedParagraph {
 }
 
 /// One run of a [`ShapedParagraph`]: glyphs of one face, size, variation
-/// instance, synthesis and colour on one line.
+/// instance, synthesis and fill on one line.
 #[derive(Clone, Copy)]
 pub struct ShapedRun<'a> {
     paragraph: &'a ShapedParagraph,
@@ -355,12 +381,11 @@ impl<'a> ShapedRun<'a> {
         self.data.synthesis
     }
 
-    /// The run's colour where it is not the paragraph command's: a span
-    /// coloured apart from the paragraph's root colour. `None` paints in the
-    /// command's colour.
+    /// What the run is painted with where that is not the paragraph command's
+    /// fill: a span with one of its own. `None` paints with the command's.
     #[must_use]
-    pub fn color(&self) -> Option<Color> {
-        self.data.color
+    pub fn fill(&self) -> Option<&'a GlyphFill> {
+        self.data.fill.and_then(|own| self.paragraph.fills.get(own))
     }
 
     /// The run's glyphs, in visual order.
@@ -442,7 +467,6 @@ impl<'a> ShapedRun<'a> {
             size: self.data.font_size * scale,
             scale,
             synthesis: self.data.synthesis,
-            color: self.data.color,
             baseline: (self.data.baseline * scale).round(),
             base: (lead.0 + inner.0, lead.1 + inner.1),
             fraction,
@@ -460,7 +484,6 @@ pub struct GridPlacement {
     size: f32,
     scale: f32,
     synthesis: Synthesis,
-    color: Option<Color>,
     /// The line's baseline in device pixels, rounded.
     baseline: f32,
     /// The whole pixels of the paragraph's top-left.
@@ -498,7 +521,6 @@ impl GridPlacement {
             key: glyph_key,
             x,
             y,
-            color: self.color,
         })
     }
 }

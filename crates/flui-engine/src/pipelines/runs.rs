@@ -32,6 +32,9 @@ pub(crate) struct RunLayouts {
     pub(crate) glyph: wgpu::PipelineLayout,
     /// The viewport, the glyph atlas and the clip table.
     pub(crate) glyph_clipped: wgpu::PipelineLayout,
+    /// The viewport, the glyph atlas beside the gradient stops and the clip
+    /// table.
+    pub(crate) glyph_gradient: wgpu::PipelineLayout,
 }
 
 /// The run pipelines of one pass sample count.
@@ -181,6 +184,33 @@ impl RunPipelines {
             })
         }
     }
+}
+
+/// The pipeline of a run of glyphs some of which are drawn in a gradient
+/// (ADR-0509 §5): built by the warm-up, or by the first frame that draws one,
+/// since a run in colours alone draws through [`RunPipelines::glyph`].
+pub(crate) fn glyph_gradient_pipeline(
+    gpu: PipelineDevice<'_>,
+    surface_format: wgpu::TextureFormat,
+    layouts: &RunLayouts,
+    samples: Samples,
+    stroke_depth: StrokeDepth,
+) -> wgpu::RenderPipeline {
+    create_unit_quad_pipeline(
+        gpu,
+        &layouts.glyph_gradient,
+        &blended_target(surface_format, wgpu::BlendState::ALPHA_BLENDING),
+        QuadPipelineSpec {
+            shader_label: "Instanced Glyph Gradient Pipeline",
+            pipeline_label: "Instanced Glyph Gradient Pipeline",
+            shader_source: Cow::Borrowed(crate::shaders::GLYPH_GRADIENT),
+            vertex_entry: "vs_main",
+            instance_layout: crate::record::instancing::GlyphInstance::layout(),
+            constants: &[],
+        },
+        samples,
+        PassDepth::passthrough(stroke_depth).state(),
+    )
 }
 
 /// The seeding draw of a four-sample pass that loads (ADR-0454 §3): a

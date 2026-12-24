@@ -76,6 +76,8 @@ use flui_widgets::{
     Text, Texture, Viewport,
 };
 
+#[path = "perf/gradient_text.rs"]
+mod gradient_text;
 #[path = "perf/long_field.rs"]
 mod long_field;
 

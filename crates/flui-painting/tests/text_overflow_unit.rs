@@ -8,10 +8,11 @@
 //! from the shaped lines.
 
 use flui_foundation::TextDirection;
+use flui_painting::GlyphFill;
 use flui_painting::ShapedParagraph;
 use flui_painting::TextPainter;
 use flui_painting::testing::text_context_shapings;
-use flui_painting::typography::{TextOverflow, TextSpan};
+use flui_painting::typography::{TextFill, TextOverflow, TextSpan};
 
 use crate::text_rewrap::keeping_nothing;
 
@@ -72,13 +73,13 @@ pub(crate) fn a_truncated_paragraph_paints_exactly_the_lines_it_measured() {
         .iter()
         .filter_map(|command| match &command.op {
             DrawOp::Paragraph {
-                paragraph, color, ..
-            } => Some((paragraph, *color)),
+                paragraph, fill, ..
+            } => Some((paragraph, fill.clone())),
             _ => None,
         })
         .collect();
     assert_eq!(recorded.len(), 1, "one paragraph op, got {list:?}");
-    let (layout, color) = recorded[0];
+    let (layout, fill) = recorded[0].clone();
     assert_eq!(
         layout.line_count(),
         1,
@@ -102,7 +103,11 @@ pub(crate) fn a_truncated_paragraph_paints_exactly_the_lines_it_measured() {
         ink_right <= 80.0 + 1.0,
         "the painted ellipsis line inks to {ink_right}, past the 80 px it was measured at"
     );
-    assert_eq!(color, Color::BLACK, "no root colour set → black");
+    assert_eq!(
+        fill,
+        GlyphFill::Color(Color::BLACK),
+        "no root colour set → black"
+    );
     // The same paint records the same layout: nothing re-shaped at paint.
     let mut again = Canvas::new();
     painter.paint(&mut again, Offset::ZERO);
@@ -159,14 +164,16 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
 
     struct Painted {
         paragraph: Arc<ShapedParagraph>,
-        color: Color,
+        fill: GlyphFill,
         glyphs: Vec<PlacedGlyph>,
+        /// What each run is painted with, where not with the command's fill.
+        fills: Vec<Option<GlyphFill>>,
     }
     fn painted(painter: &TextPainter, rasterizer: &mut FontRasterizer) -> Painted {
         let mut canvas = Canvas::new();
         painter.paint(&mut canvas, Offset::ZERO);
         let DrawOp::Paragraph {
-            paragraph, color, ..
+            paragraph, fill, ..
         } = canvas
             .finish()
             .get(0)
@@ -187,10 +194,12 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
                     .collect::<Vec<PlacedGlyph>>()
             })
             .collect::<Vec<PlacedGlyph>>();
+        let fills = paragraph.runs().map(|run| run.fill().cloned()).collect();
         Painted {
             paragraph,
-            color,
+            fill,
             glyphs,
+            fills,
         }
     }
 
@@ -320,6 +329,7 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
                 &mut rasterizer,
             );
             assert_eq!(recoloured.glyphs, fresh.glyphs, "{name}: placed glyphs");
+            assert_eq!(recoloured.fills, fresh.fills, "{name}: the runs' fills");
             assert_eq!(
                 recoloured.paragraph.size(),
                 fresh.paragraph.size(),
@@ -330,7 +340,7 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
                 fresh.paragraph.describe_spans(),
                 "{name}: spans"
             );
-            assert_eq!(recoloured.color, fresh.color, "{name}: command colour");
+            assert_eq!(recoloured.fill, fresh.fill, "{name}: command fill");
             assert_eq!(
                 Arc::ptr_eq(&previous.paragraph, &recoloured.paragraph),
                 keeps,
@@ -363,8 +373,8 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
     );
     let after = painted(&painter, &mut rasterizer);
     assert_eq!(
-        after.glyphs.last().map(|glyph| glyph.color),
-        Some(None),
+        after.fills.last(),
+        Some(&None),
         "the ellipsis paints as the root does"
     );
 }
@@ -399,7 +409,7 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
             .expect("valid fixture lays out");
         painter
     }
-    fn recorded(painter: &TextPainter) -> (Arc<ShapedParagraph>, Color) {
+    fn recorded(painter: &TextPainter) -> (Arc<ShapedParagraph>, GlyphFill) {
         let mut canvas = Canvas::new();
         painter.paint(&mut canvas, Offset::ZERO);
         // The span's background and shadow are recorded before its glyphs.
@@ -408,8 +418,8 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
             .iter()
             .find_map(|command| match &command.op {
                 DrawOp::Paragraph {
-                    paragraph, color, ..
-                } => Some((Arc::clone(paragraph), *color)),
+                    paragraph, fill, ..
+                } => Some((Arc::clone(paragraph), fill.clone())),
                 _ => None,
             })
             .expect("paint records a Paragraph")
@@ -445,7 +455,7 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
 
     // Every field set, none defaulted: a new field fails to compile here.
     let TextStyle {
-        color,
+        fill,
         background_color,
         font_size,
         sizing,
@@ -461,7 +471,7 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
         shadows,
         decoration,
     } = TextStyle {
-        color: Some(Color::RED),
+        fill: Some(TextFill::Color(Color::RED)),
         background_color: Some(Color::rgb(250, 240, 10)),
         font_size: Some(30.0),
         sizing: Some(TextSizingIntent::Fixed),
@@ -622,7 +632,7 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
         (
             "child color",
             child_style(TextStyle {
-                color,
+                fill: fill.clone(),
                 ..TextStyle::new()
             }),
             Paint,
@@ -660,13 +670,13 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
             "root color",
             root(
                 TextStyle {
-                    color,
+                    fill,
                     ..root_style.clone()
                 },
                 base_child.clone(),
             ),
             Paint,
-            color,
+            Some(Color::RED),
         ),
         (
             "span text",
@@ -726,8 +736,8 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
 
     // Controls: the fixture shapes real glyphs, and the geometry oracle sees
     // a spacing change.
-    let (base_paragraph, base_color) = recorded(&laid_out(&mut ctx, base.clone()));
-    assert_eq!(base_color, Color::BLUE);
+    let (base_paragraph, base_fill) = recorded(&laid_out(&mut ctx, base.clone()));
+    assert_eq!(base_fill, GlyphFill::Color(Color::BLUE));
     assert!(
         base_paragraph.runs().any(|run| !run.glyphs().is_empty()),
         "the fixture shapes glyphs; without a font this test would pass vacuously"
@@ -751,7 +761,7 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
         painter
             .layout(&mut ctx, 0.0, WIDTH)
             .expect("valid fixture lays out");
-        let (after, color) = recorded(&painter);
+        let (after, painted) = recorded(&painter);
         if answer != expected {
             failures.push(format!(
                 "{field}: set_text answered {answer:?}, expected {expected:?}"
@@ -761,7 +771,10 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
         if answer == Paint {
             let fresh = recorded(&laid_out(&mut fresh_ctx, varied)).0;
             let colors = |paragraph: &ShapedParagraph| -> Vec<Option<Color>> {
-                paragraph.runs().map(|run| run.color()).collect()
+                paragraph
+                    .runs()
+                    .map(|run| run.fill().and_then(GlyphFill::color))
+                    .collect()
             };
             if text_context_shapings(&ctx) != shaped {
                 failures.push(format!("{field}: a paint change reshaped"));
@@ -776,10 +789,10 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
             }
         }
         if let Some(expected_color) = command_color
-            && color != expected_color
+            && painted.color() != Some(expected_color)
         {
             failures.push(format!(
-                "{field}: the paragraph command carries {color:?}, expected {expected_color:?}"
+                "{field}: the paragraph command carries {painted:?}, expected {expected_color:?}"
             ));
         }
     }

@@ -60,6 +60,13 @@ const STILL: &str = "FLUI_NATIVE_LINUX_STILL";
 /// animates without end.
 const ANIMATE: &str = "FLUI_NATIVE_LINUX_ANIMATE";
 
+/// Set in the child's environment to have a timer of its window print
+/// [`TICK_LINE`] over and over.
+const TICK: &str = "FLUI_NATIVE_LINUX_TICK";
+
+/// The line [`TICK`] prints.
+const TICK_LINE: &str = "native-linux tick";
+
 /// Set in the child's environment: the child prints [`WARMED_LINE`] each time
 /// the engine's pipeline warm-up reports it has built every order it was
 /// given.
@@ -246,6 +253,51 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
     );
 }
 
+/// A timer of an application goes on while the compositor suspends its only
+/// window (ADR-0507). The scripted compositor withholds the window's frame
+/// callback meanwhile, as a real one does for a surface nobody sees, and draws
+/// no frame for the ticks.
+///
+/// Red-check: leave the runtimes without frames out of the owner's turn, and
+/// the ticks stop with the frames.
+pub(crate) fn a_timer_goes_on_in_a_suspended_wayland_window() {
+    use flui_native::testing::wayland_compositor::{
+        Configure, Offer, ScriptedCompositor, Step, ToplevelState,
+    };
+
+    let lavapipe = lavapipe();
+    let compositor = ScriptedCompositor::start(Offer::default()).expect("the compositor starts");
+    let mut child = spawn_child(&[
+        ("WAYLAND_DISPLAY", path_text(compositor.socket())),
+        (QUIT_AT_EOF, "1"),
+        (TICK, "1"),
+        ("WGPU_BACKEND", "vulkan"),
+        ("VK_DRIVER_FILES", lavapipe),
+        ("VK_ICD_FILENAMES", lavapipe),
+    ]);
+    let mut lines = OutputLines::follow(&mut child);
+    let ticks = lines.wait_for(TICK_LINE, Duration::from_secs(30));
+    compositor.play(Step::Enter(0));
+    compositor.play(Step::Configure(
+        Configure::default()
+            .state(ToplevelState::Activated)
+            .state(ToplevelState::Suspended),
+    ));
+    // The turn that hears of the suspension, and the ticks already written.
+    std::thread::sleep(Duration::from_millis(500));
+    lines.take_written();
+    let before = compositor.heard().frames;
+    let went_on = (0..5).all(|_| lines.wait_for(TICK_LINE, Duration::from_secs(5)));
+    let after = compositor.heard().frames;
+    drop(child.stdin.take());
+    let mut output = finish_child(child, CHILD_BUDGET);
+    output.stdout = lines.finish();
+    assert_host(&output, "Wayland");
+    assert!(ticks, "the shown window ticks\n{}", describe(&output));
+    assert!(went_on, "a suspended one ticks on\n{}", describe(&output));
+    assert_eq!(after, before, "and draws nothing\n{}", describe(&output));
+}
+
 /// The child's standard output, read line by line as the child writes it.
 struct OutputLines {
     lines: mpsc::Receiver<String>,
@@ -288,6 +340,11 @@ impl OutputLines {
                 return true;
             }
         }
+    }
+
+    /// Take the lines the child has written by now.
+    fn take_written(&mut self) {
+        self.read.extend(self.lines.try_iter());
     }
 
     /// Everything the child wrote, once it has exited.
@@ -456,7 +513,8 @@ pub(crate) fn an_app_runs_on_the_native_x11_host() {
 
 /// The child's side: run the application and print the host
 /// `current_platform` started. Its window shows a still color under
-/// [`STILL`], animates under [`ANIMATE`], and otherwise quits once it paints;
+/// [`STILL`], animates under [`ANIMATE`], prints [`TICK_LINE`] over and over
+/// under [`TICK`], and otherwise quits once it paints;
 /// [`QUIT_AT_EOF`] asks the application to quit once the input closes, and
 /// [`REPORT_WARMUP`] prints the pipeline warm-up's reports. It does nothing
 /// unless [`CHILD`] is set.
@@ -494,6 +552,8 @@ pub(crate) fn child() {
             application.run_resident(|_: &AppHandle| {
                 flui_widgets::ColoredBox::new(flui_painting::styling::Color::rgb(200, 40, 40))
             })
+        } else if std::env::var_os(TICK).is_some() {
+            application.run_resident(|_: &AppHandle| Ticking)
         } else if std::env::var_os(ANIMATE).is_some() {
             application.run_resident(|_: &AppHandle| flui_widgets::ActivityIndicator::new())
         } else {
@@ -707,6 +767,44 @@ impl Drop for Xvfb {
     fn drop(&mut self) {
         let _ = self.server.kill();
         let _ = self.server.wait();
+    }
+}
+
+/// The main window's content under [`TICK`]: a still colour, and a task that
+/// prints a line for each tick of a timer.
+#[derive(Clone, StatefulView)]
+struct Ticking;
+
+struct TickingState {
+    task: Option<flui_scheduler::TaskToken>,
+}
+
+impl StatefulView for Ticking {
+    type State = TickingState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> TickingState {
+        TickingState { task: None }
+    }
+}
+
+impl ViewState<Ticking> for TickingState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        let timer = ctx.timer().expect("the runtime keeps time");
+        let driver = ctx.async_driver().expect("the runtime runs tasks");
+        self.task = Some(driver.spawn_local(Box::pin(async move {
+            loop {
+                timer.sleep(Duration::from_millis(50)).await;
+                println!("{TICK_LINE}");
+            }
+        })));
+    }
+
+    fn build(&self, _view: &Ticking, _ctx: &dyn BuildContext) -> impl IntoView {
+        flui_widgets::ColoredBox::new(flui_painting::styling::Color::rgb(40, 40, 200))
+    }
+
+    fn dispose(&mut self) {
+        self.task = None;
     }
 }
 

@@ -1520,10 +1520,11 @@ or quarter turn, or a fill behind it that such a layer, an unresolved clip shape
 filter or a replacing save layer keeps from being known (`UnresolvedEffect`), or anything else
 painted over the box after it (`PaintedOver`), bold and regular spans mixed at a size from 18.66
 px to under 24 px whose runs do not say which is which (`MixedWeight`), or a run whose painted
-font size is not a finite positive number (`NonFinite`) makes the text `NotChecked` with why: those
-six reasons are every `ContrastUnknown`. A text under
+font size is not a finite positive number (`NonFinite`), or a run filled with a gradient
+(`GradientFill`) makes the text `NotChecked` with why: those
+seven reasons are every `ContrastUnknown`. A text under
 a clip of any shape is judged against what is behind its box: the clip hides part of the text,
-not the fill behind what shows. Colours are the run's span colour or the paragraph command's,
+not the fill behind what shows. Colours are the run's own fill or the paragraph command's,
 sizes the run's times the axis scale it is painted under; the requirement is WCAG 1.4.3's 4.5:1,
 or 3:1 from 24 px or 18.66 px bold, compared as computed: WCAG does not round, and the colours
 are exact, so the 0.01 Flutter's `textContrastGuideline` allows for its sampled pixels has nothing

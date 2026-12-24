@@ -1,4 +1,5 @@
 use flui::foundation::TextDirection;
+use flui::painting::styling::LinearGradient;
 use flui::painting::typography::{
     FontStyle, FontWeight, TextAlign, TextDecoration, TextOverflow, TextSpan, TextStyle,
 };
@@ -17,7 +18,7 @@ pub(super) const PARAGRAPH: &str =
 type Styled = fn() -> TextStyle;
 
 /// One style field each.
-const STYLES: [(&str, Styled); 7] = [
+const STYLES: [(&str, Styled); 8] = [
     (".with_font_size(24.0)", || {
         TextStyle::new().with_font_size(24.0)
     }),
@@ -29,6 +30,12 @@ const STYLES: [(&str, Styled); 7] = [
     }),
     (".with_color(..)", || {
         TextStyle::new().with_color(swatch::SUBJECT)
+    }),
+    (".with_gradient(LinearGradient::horizontal(..))", || {
+        TextStyle::new().with_gradient(LinearGradient::horizontal(vec![
+            swatch::SUBJECT,
+            swatch::OTHER,
+        ]))
     }),
     (".with_letter_spacing(4.0)", || {
         TextStyle::new().with_letter_spacing(4.0)

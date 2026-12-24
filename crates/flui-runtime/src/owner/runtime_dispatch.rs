@@ -343,8 +343,8 @@ impl RuntimeWork {
             Self::Runtime(_, RuntimeOperation::FontsChanged) => {
                 runtime.enter(UiRuntime::fonts_changed);
             }
-            Self::Runtime(_, RuntimeOperation::Background) => {
-                runtime.pump_background();
+            Self::Runtime(id, RuntimeOperation::Background) => {
+                effects.background(id, runtime);
             }
             Self::Runtime(id, RuntimeOperation::Lifecycle(state)) => {
                 effects.runtime_lifecycle(id, state);

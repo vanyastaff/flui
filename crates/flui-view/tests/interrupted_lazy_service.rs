@@ -71,7 +71,7 @@ impl View for Item {
 }
 
 /// A list of `count` items made by `item`.
-fn list_of(count: usize, item: impl Fn(usize) -> BoxedView + 'static) -> SliverList {
+pub(crate) fn list_of(count: usize, item: impl Fn(usize) -> BoxedView + 'static) -> SliverList {
     SliverList::new(
         count,
         ITEM_EXTENT,
@@ -222,6 +222,36 @@ fn an_eviction_that_panics_leaves_its_index_to_the_item() {
     let (_, mounted) = at(&list).expect("the band reaches the item again");
     assert_ne!(mounted, evicted);
     assert!(list.owner.take_recovered_panics().is_empty());
+}
+
+/// A keyed resident of a list that left the page waits for a parent to take it, and is dropped in
+/// the lazy service of that frame, which has no list to serve: what its destructor raises goes on
+/// all the same.
+#[test]
+fn a_panic_of_a_list_that_left_goes_on_from_a_service_with_nothing_to_do() {
+    let armed = Rc::new(Cell::new(false));
+    let keys: [GlobalKey<_>; 3] = std::array::from_fn(|_| GlobalKey::new());
+    let mut list = LazyList::over(&viewport(3, {
+        let armed = Rc::clone(&armed);
+        move |index| {
+            let guarded = Guarded {
+                key: Some(keys[index].clone()),
+                fails: Rc::default(),
+                armed: Rc::clone(&armed),
+            };
+            guarded.boxed()
+        }
+    }));
+    let residents = standing(&list);
+    assert_eq!(residents.len(), 3);
+
+    armed.set(true);
+    let empty = LazyViewport { slivers: vec![] };
+    assert_eq!(failure(|| list.show(&empty)), "the view cannot be dropped");
+    for (index, resident) in residents {
+        assert!(list.tree.get(resident).is_none(), "{index}");
+    }
+    list.run_frame();
 }
 
 /// A resident that fails, and whose state panics as it leaves for that, leaves its index to the

@@ -288,19 +288,22 @@ impl DrawSegment {
             }
             _ => None,
         };
+        let placed = |glyph: GlyphInstance| {
+            moved(glyph, shift)
+                .with_stops_after(stop_base)
+                .with_clip_id(clip_id)
+        };
+        let headers_stay = stop_base == 0 || stops.is_empty();
         match &kept {
             None => {
-                if shift.is_none() && clip_id == 0 && clip.is_none() {
+                if shift.is_none() && clip_id == 0 && clip.is_none() && headers_stay {
                     self.glyph_batch
                         .instances
                         .extend_from_slice(&mut self.budget, glyphs);
                 } else {
-                    self.glyph_batch.instances.extend(
-                        &mut self.budget,
-                        glyphs
-                            .iter()
-                            .map(|&glyph| moved(glyph, shift).with_clip_id(clip_id)),
-                    );
+                    self.glyph_batch
+                        .instances
+                        .extend(&mut self.budget, glyphs.iter().copied().map(placed));
                 }
             }
             Some(kept) => self.glyph_batch.instances.extend(
@@ -309,7 +312,7 @@ impl DrawSegment {
                     .iter()
                     .zip(kept.windows(2))
                     .filter(|(_, counts)| counts[1] > counts[0])
-                    .map(|(&glyph, _)| moved(glyph, shift).with_clip_id(clip_id)),
+                    .map(|(&glyph, _)| placed(glyph)),
             ),
         }
         self.current_gradient_stops
@@ -518,7 +521,7 @@ impl DrawSegment {
                 }
             }
             match rebased_run(&run, bases, absorbed, resident_absorbed, kept) {
-                None if matches!(run, DrawRun::Glyph(_)) => {
+                None if matches!(run, DrawRun::Glyph(_) | DrawRun::GradientGlyph(_)) => {
                     merges = true;
                     after_cull = true;
                 }
@@ -603,7 +606,9 @@ fn rebased_run(
     kept: Option<&[usize]>,
 ) -> Option<DrawRun> {
     let range = match (kept, run) {
-        (Some(kept), DrawRun::Glyph(range)) => kept[range.start]..kept[range.end],
+        (Some(kept), DrawRun::Glyph(range) | DrawRun::GradientGlyph(range)) => {
+            kept[range.start]..kept[range.end]
+        }
         _ => run.range(),
     };
     if range.is_empty() {

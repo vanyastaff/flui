@@ -221,9 +221,9 @@ left-aligned text in any box its lines fit as they stand, shares the shaping (th
 layout, its text and span records) through an `Arc`, with no shaping, no line
 breaking and no copy. In a box that ends the lines elsewhere, or under another
 alignment, line limit, wrapping or ellipsis, its lines are found anew from that
-shaping and nothing is shaped. A colour is in no shaping: the painter holds the
-colours of its spans' glyphs beside it (`GlyphColors`). The first painting of a kept
-shaping is kept with it and the colours it is in, so a later painter in those paints
+shaping and nothing is shaped. A fill is in no shaping: the painter holds the
+fills of its spans' glyphs beside it (`GlyphFills`). The first painting of a kept
+shaping is kept with it and the fills it is in, so a later painter in those paints
 that `ShapedParagraph` instead of collecting its glyphs again, and one in others
 builds its own. A paragraph lays out into a shaping of its own and moves into an
 `Arc` only when it is kept: a text the second time it is shaped, a further layout of
@@ -299,14 +299,18 @@ characters without a script that begin a paragraph (ADR-0492 §1), which
 of shapings an edit makes and the order of what the blocks paint. The blocks stay
 out of the shape cache, where a long text would push out what labels share.
 
-`TextPainter::paint` records `DrawOp::Paragraph { paragraph, offset, color }`
+`TextPainter::paint` records `DrawOp::Paragraph { paragraph, offset, fill }`
 with the very `Arc<ShapedParagraph>` its cache holds (ADR-0065, ADR-0416 §4):
-the engine rasterises those runs and shapes nothing. The root colour rides on
-the command; a span's own colour is carried by its runs. The layout names no colour:
-the painter keeps each span's beside it, so a root recolour keeps the very `Arc`
-(unless it takes the colour of a span, or leaves one behind), a span recolour builds a
-new paragraph from the measured layout, and no recolour shapes or breaks a line
-(ADR-0065). `describe_spans` prints the colour a
+the engine rasterises those runs and shapes nothing. The root's fill, a colour or a
+gradient, rides on the command; a span's own is carried by its runs. The layout names
+no fill: the painter keeps each span's beside it, so a new fill of the root keeps the
+very `Arc` (unless it takes the colour of a span, or leaves one behind), a span's builds
+a new paragraph from the measured layout, and none shapes or breaks a line
+(ADR-0065). A gradient is laid over the box of the text it was set for
+(`parley_text/shape/text_box.rs`), and crosses the display list as a `PlacedGradient`,
+which can be drawn there: one that cannot is the flat colour of its fill
+([ADR-0509](../../docs/adr/ADR-0509-a-text-is-filled-with-a-colour-or-a-gradient-and-the-glyph-pipeline-draws-both.md)).
+`describe_spans` prints the fill a
 span paints with. `TextStyle::layout_affecting_eq` and
 `TextSpan::layout_affecting_eq` destructure every field with no `..`, so a new
 field is classified as shaping or not before it compiles;
@@ -315,7 +319,7 @@ each classification against the shaped paragraph. A `ShapedParagraph` names no
 shaper: its text, size, line count and ink bounds, a face table of
 `FontBlob`s (the font bytes and the blob id keys name them by), and runs of
 glyph ids and logical positions with each run's face, size, variation
-coordinates, synthesis and colour (decision 18). Truncation keeps the lines
+coordinates, synthesis and fill (decision 18). Truncation keeps the lines
 the metrics keep; an ellipsis is a run of its own, in the style of the root
 (ADR-0503 §4).
 
@@ -326,7 +330,7 @@ distinct shadow list in span order, one `DrawOp::ParagraphShadow` per shadow,
 then the paragraph. A shadow's paragraph is built from the measured layout
 without shaping (`ParagraphLayout::silhouette`): the glyphs whose cluster starts
 in a casting span, attributed by byte offset since spans that differ only in
-paint share a run, with every run colour cleared. `SpanPaint::of` destructures
+paint share a run, with every run's fill cleared. `SpanPaint::of` destructures
 every paint field of a style with no `..`, the twin of `layout_affecting_eq`. A
 blur is a `BlurSigma`, finite, non-negative and at most 128 logical pixels; a
 shadow with a non-finite radius or offset, or a transparent colour, records
@@ -369,7 +373,7 @@ The raster side is `glyphs` (ADR-0416 §5). What crosses to the engine is the
 `FontRegistry` (`FontRegistry::prepare_run`, which also interns the run's
 variation coordinates) and places the run's glyphs with
 `ShapedRun::placed_glyphs(key, whole, offset, scale)`: `PlacedGlyph { key:
-GlyphKey, x, y, color }` in device pixels, the paragraph's top-left being
+GlyphKey, x, y }` in device pixels, the paragraph's top-left being
 `whole + offset`. `whole` is whole pixels, which only move the glyphs;
 `offset` is split in `f64` into whole pixels and a fraction narrowed to `f32`.
 The pen, that fraction plus `x × scale`, is floored into a whole column and

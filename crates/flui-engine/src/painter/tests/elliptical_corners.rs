@@ -544,12 +544,15 @@ fn elliptical_clip_rrect_uses_sdf_slot_and_clips_to_ellipses() {
                 });
             }
             painter.begin_frame().expect("frame begins");
-            // A second run lets early-Z admit the segment so the analytic SDF
-            // clip slot of elliptical corners is exercised with zero mask passes.
-            painter.draw_rect(
-                Rect::from_xywh(0.0, 0.0, 1.0, 1.0),
-                &Paint::fill(Color::BLACK),
-            );
+            let passes_before = painter.replay.early_z_passes();
+            // Three rectangles beside the clipped one send the segment to the
+            // early-Z pass, whose shader then cuts by the slot of the corners.
+            for left in 0..3 {
+                painter.draw_rect(
+                    Rect::from_xywh(f64::from(left), 0.0, 1.0, 1.0),
+                    &Paint::fill(Color::BLACK),
+                );
+            }
             placement.apply(&mut painter);
             painter.clip_rrect(rrect, clip);
             painter.draw_rect(BOX.inflate(4.0, 4.0), &Paint::fill(Color::WHITE));
@@ -557,6 +560,7 @@ fn elliptical_clip_rrect_uses_sdf_slot_and_clips_to_ellipses() {
                 .render_to_view(&view, &mut encoder)
                 .expect("elliptical clip frame renders");
             let work = encoder.work();
+            let early_z_passes = painter.replay.early_z_passes() - passes_before;
             painter
                 .submit_encoder(encoder)
                 .expect("elliptical clip frame submits");
@@ -564,6 +568,11 @@ fn elliptical_clip_rrect_uses_sdf_slot_and_clips_to_ellipses() {
             let pixels =
                 crate::tests::support::readback_bytes(&device, &queue, &target, SIZE, SIZE);
             let label = format!("{row}, {clip:?}");
+            assert_eq!(
+                early_z_passes,
+                usize::from(expect_early_z_slot),
+                "{label}: the pass"
+            );
             if expect_early_z_slot {
                 assert_eq!(
                     work.clip_masks, 0,

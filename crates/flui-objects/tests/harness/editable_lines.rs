@@ -745,8 +745,8 @@ fn painted_lines(run: &FrameRun) -> Vec<(String, f64, Color)> {
             DrawOp::Paragraph {
                 paragraph,
                 offset,
-                color,
-            } => Some((paragraph, offset.dy, *color)),
+                fill,
+            } => Some((paragraph, offset.dy, fill.color()?)),
             _ => None,
         })
         .flat_map(|(paragraph, dy, color)| {

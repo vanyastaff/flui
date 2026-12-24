@@ -321,7 +321,7 @@ impl super::FramePainter {
     }
 
     /// Draws a shaped paragraph with its top-left at `position` (local
-    /// pixels); `color` paints every glyph without a span colour of its own.
+    /// pixels); `fill` paints every glyph without a fill of its own.
     ///
     /// Glyphs are placed under the current transform, clip, and opacity and
     /// recorded into the current segment like any other primitive; bitmaps
@@ -330,12 +330,13 @@ impl super::FramePainter {
         &mut self,
         paragraph: &flui_painting::ShapedParagraph,
         position: flui_foundation::geometry::Point<f64>,
-        color: flui_painting::styling::Color,
+        fill: impl Into<flui_painting::GlyphFill>,
     ) {
+        let fill = fill.into();
         tracing::trace!(
             lines = paragraph.line_count(),
             ?position,
-            ?color,
+            ?fill,
             "FramePainter::draw_paragraph"
         );
         let cull = self.glyph_cull();
@@ -351,7 +352,7 @@ impl super::FramePainter {
             glyph_atlas,
             paragraph,
             position,
-            color,
+            &fill,
             crate::record::batches::GlyphInk::Text,
             cull,
         );
@@ -398,7 +399,7 @@ impl super::FramePainter {
             glyph_atlas,
             paragraph,
             position,
-            color,
+            &flui_painting::GlyphFill::Color(color),
             crate::record::batches::GlyphInk::Silhouette,
             cull,
         );

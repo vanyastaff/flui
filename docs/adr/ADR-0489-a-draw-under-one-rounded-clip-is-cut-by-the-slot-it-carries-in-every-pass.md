@@ -195,10 +195,11 @@ off at a radius of 1, and a linear ramp one pixel wide up to 11 off a side at 45
   `a_rounded_clip_far_from_the_origin_cuts_where_it_stands` compares a clip at 10^6, 10^7 and 10^9
   pixels with the same one near the origin.
   `coverage_blend_reads_back_as_specified` blends through the slot and through a mask to one value.
-- `an_unclipped_run_beside_a_clipped_one_takes_the_pipeline_without_a_clip` counts the pipelines of
-  the ordered pass.
-- `run_clip` asserts in debug builds that each draw of a run it leaves to the slot carries one
-  (`DrawSegment::draws_carry_a_slot`), so every readback of the engine checks it.
+- `a_large_unclipped_fill_beside_a_clipped_one_takes_the_pipeline_without_a_clip` counts the pipelines
+  of the ordered and the early-Z pass
+  ([ADR-0510](ADR-0510-the-runs-of-a-segment-have-one-order-and-every-pass-draws-in-it.md) §4).
+- `RunOrder::join` asserts in debug builds that each draw recorded under a chain of the form `Slot`
+  carries one (`DrawSegment::draws_carry_a_slot`), so every readback of the engine checks it.
 
 ## Pros and cons of the options
 

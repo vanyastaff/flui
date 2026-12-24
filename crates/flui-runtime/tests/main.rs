@@ -196,6 +196,8 @@ mod settledness;
 mod table_test;
 #[path = "contracts/text_frame.rs"]
 mod text_frame;
+#[path = "contracts/unseen_runtime.rs"]
+mod unseen_runtime;
 #[path = "contracts/window_background.rs"]
 mod window_background;
 

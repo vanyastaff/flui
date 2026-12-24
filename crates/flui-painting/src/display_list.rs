@@ -22,6 +22,7 @@ mod command;
 mod command_ops;
 pub(crate) mod fingerprint;
 mod finite;
+mod glyph_fill;
 #[cfg(debug_assertions)]
 mod inked;
 mod paragraph;
@@ -37,6 +38,8 @@ pub use fingerprint::CommandValues;
 pub use finite::RefusedOps;
 pub(crate) use finite::{PaintVerdict, TransformRefusal};
 use finite::{RefusalReason, Replacement, payload_finite};
+pub use glyph_fill::{GlyphFill, PlacedGradient};
+pub(crate) use glyph_fill::{OwnFill, PlacedFills, UNFILLED};
 #[cfg(debug_assertions)]
 pub(crate) use inked::Inked;
 pub use paragraph::{FontBlob, FontFace, GridPlacement, ShapedGlyph, ShapedParagraph, ShapedRun};

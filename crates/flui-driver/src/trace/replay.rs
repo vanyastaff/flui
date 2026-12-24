@@ -90,6 +90,12 @@ fn is_of_the_run(
 /// Fields a replay compares only at exact fidelity: where things were.
 const POSITIONS: &[&str] = &["rect", "surface_rect", "point", "at", "x", "y"];
 
+/// Whether the field `key` of the object at `at` says where something was. `visible` is a
+/// rectangle only of an inspected node's `shown`, and elsewhere whether an element is seen.
+fn is_a_position(at: &str, key: &str) -> bool {
+    POSITIONS.contains(&key) || (key == "visible" && at.ends_with("/shown"))
+}
+
 /// What a replay came to.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
@@ -215,8 +221,8 @@ impl Divergence {
 /// - **What a host tells its app** (in `app.build` all but the name and the identifier, in
 ///   `window.environment` the brightness, the insets and the preferences) is left out as well. The motion
 ///   and the text sizing in force are compared where both runs hold the same preference for them.
-/// - **Positions** (`rect`, `surface_rect`, `point`, `at`, `x`, `y`) are compared only when the
-///   header's fidelity is exact.
+/// - **Positions** (`rect`, `surface_rect`, `point`, `at`, `x`, `y`, and the `visible` part of an
+///   inspected render object) are compared only when the header's fidelity is exact.
 /// - **Text** in a redacted trace is compared redacted: the replay's result is redacted the same
 ///   way first, and the report counts the texts it could not compare.
 /// - **A failure** compares by its wire code, or by the name of the driver's own failure.
@@ -637,7 +643,7 @@ impl Compare<'_> {
                         || is_of_the_clock(key)
                         // A payload's number counts what one connection sent.
                         || (key == "id" && at.ends_with("/blob"))
-                        || (!self.positions && POSITIONS.contains(&key.as_str()))
+                        || (!self.positions && is_a_position(&at, key))
                     {
                         continue;
                     }

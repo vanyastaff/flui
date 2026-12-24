@@ -812,8 +812,8 @@ fn the_additivity_check_refuses_a_removed_field_a_respelled_name_and_a_new_requi
 fn an_inspect_snapshot_keeps_its_wire_spelling() {
     use flui_protocol::{
         geometry::LogicalRect, inspect::InspectField, inspect::InspectHandle,
-        inspect::InspectLevel, inspect::InspectNode, inspect::InspectReading, inspect::InspectUnit,
-        inspect::InspectValue, tree::Preorder,
+        inspect::InspectLevel, inspect::InspectNode, inspect::InspectReading,
+        inspect::InspectShown, inspect::InspectUnit, inspect::InspectValue, tree::Preorder,
     };
 
     let mut padding = InspectField::new(
@@ -833,6 +833,10 @@ fn an_inspect_snapshot_keeps_its_wire_spelling() {
     text.fields
         .push(InspectField::new("text", InspectValue::Str("Save".into())));
     text.links.push(handle("s4"));
+    let mut faded = InspectShown::new(LogicalRect::new(24.0, 24.0, 40.0, 16.0), 1);
+    faded.visible = Some(LogicalRect::new(24.0, 24.0, 40.0, 8.0));
+    faded.opacity = 0.5;
+    text.shown = Some(faded);
     let mut root = InspectNode::new(handle("r12"), "RenderPadding");
     root.fields = vec![attached, padding];
     root.rect = Some(LogicalRect {
@@ -842,6 +846,9 @@ fn an_inspect_snapshot_keeps_its_wire_spelling() {
         height: 32.0,
     });
     root.omitted_children = 2;
+    let mut cut_away = InspectShown::new(LogicalRect::new(16.0, 408.0, 344.0, 32.0), 0);
+    cut_away.visible = None;
+    root.shown = Some(cut_away);
 
     let mut reading = InspectReading::default();
     reading.nodes = Preorder::under(root, [Preorder::leaf(text)]);
@@ -867,12 +874,22 @@ fn an_inspect_snapshot_keeps_its_wire_spelling() {
                     }
                 ],
                 "rect": {"x": 8.0, "y": 8.0, "width": 344.0, "height": 32.0},
+                "shown": {
+                    "rect": {"x": 16.0, "y": 408.0, "width": 344.0, "height": 32.0},
+                    "order": 0
+                },
                 "omitted_children": 2
             }, {
                 "id": "r19",
                 "depth": 1,
                 "kind": "RenderParagraph",
                 "fields": [{"name": "text", "value": {"type": "str", "value": "Save"}}],
+                "shown": {
+                    "rect": {"x": 24.0, "y": 24.0, "width": 40.0, "height": 16.0},
+                    "visible": {"x": 24.0, "y": 24.0, "width": 40.0, "height": 8.0},
+                    "opacity": 0.5,
+                    "order": 1
+                },
                 "links": ["s4"]
             }],
             "truncated": true

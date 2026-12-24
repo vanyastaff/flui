@@ -511,13 +511,13 @@ Two IRs sit in a producer/consumer chain
 - **Order is the compositing order.** Recording appends typed `DrawRun` ranges in painter order,
   and items replay in recorded order through one loop (`replay/items.rs`). `RecordTarget::seal`
   consumes the mutable segment into a `SealedSegment`, and once the frame is recorded
-  `SegmentPool::join_runs` joins a run to the last of its kind where it meets no run between them,
-  in a segment early-Z has no batch for (`record/run_order.rs`, ADR-0488). A join waits for the end
-  of the recording because a list that faults cuts a sealed segment back to the runs it held where
-  the list began. Nested filters, opacity and advanced shapes carry
-  the same read-only boundary. Gradient tables and viewport uniforms are immutable per encoded
-  flush, and buffer-pool slots stay distinct until the frame's encoders are submitted or
-  discarded.
+  `SegmentPool::join_runs` joins each run with the last of its kind where one of the two meets no run
+  drawn between them (`record/run_order.rs`, ADR-0488), whatever clips their draws carry and
+  whichever pass draws them (ADR-0510). A join waits for the end of the recording because a list
+  that faults cuts a sealed segment back to the runs it held where the list began. Nested filters,
+  opacity and advanced shapes carry the same read-only boundary. Gradient tables and viewport
+  uniforms are immutable per encoded flush, and buffer-pool slots stay distinct until the frame's
+  encoders are submitted or discarded.
 - **Adjacent geometry shares a pass.** Tessellated and instanced runs replay in the sealed order in
   one pass on one attachment; texture runs and portable destination-reading coverage end a pass.
   A tessellated run invalidates the quad state cache, so the next quad restores its inputs,
@@ -779,9 +779,10 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   radius, 3 levels of 255 at 10^5 pixels. A corner far longer than wide, a square corner whose sides
   lean and opposite corners past each other both ways have no slot (`ClipSlot::placed`) and take a
   mask, which leaves nothing beside a clip squeezed to a line
-  (`a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it`). A run of rectangles, circles or
-  glyphs that no rounded clip cuts takes the pipeline whose shader holds none, in the ordered pass
-  too (`an_unclipped_run_beside_a_clipped_one_takes_the_pipeline_without_a_clip`).
+  (`a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it`). Rectangles, circles and glyphs that
+  no slot cuts take the pipeline whose shader holds none, in either pass, but for a small stretch of
+  them between draws with a slot (`replay/flush/clip_stretch.rs`,
+  `a_large_unclipped_fill_beside_a_clipped_one_takes_the_pipeline_without_a_clip`).
 - **A clip that contains its draws needs no mask.** Under a chain only a mask holds, none is
   drawn where its tiles cover every pixel the draws write (`contains_its_draws`,
   `a_clip_that_contains_its_draws_resolves_no_mask`). That verdict is kept with the clip's masks
@@ -1131,6 +1132,16 @@ and a glyph run is a primitive family of the segment.
   glyph up in the atlas, rasterises it on first use, and pushes a `GlyphInstance` under the
   scissor, clip expression and opacity every instance gets. `DrawRun::Glyph` keeps its place
   among the other families (`glyph_colour_lands_as_recorded`).
+- **A gradient fills glyphs where they stand**
+  ([ADR-0509](../../docs/adr/ADR-0509-a-text-is-filled-with-a-colour-or-a-gradient-and-the-glyph-pipeline-draws-both.md)
+  §5, `record/batches/text/fill.rs`). The quad of such a glyph is a `GlyphInstance` whose colour lanes
+  hold its place in the box of the text and the index of a header, which stands among the segment's
+  gradient stops after the ones it names. A paragraph with a gradient in it is one
+  `DrawRun::GradientGlyph`, its plain runs included, drawn in the order and the pass of the others through
+  a deferred pipeline that reads the atlas and the stops in one bind group (`gradient_text_reads_back`).
+  In the order of the runs it is a glyph run like a plain one, and the two join, so a list with prices in
+  gradients among its labels is one draw. A segment with such a run takes no early depth pass, as one with
+  a radial gradient takes none.
 - **Two routes**
   ([ADR-0430](../../docs/adr/ADR-0430-a-glyph-is-a-hinted-mask-on-the-resting-device-grid-and-a-canonical-distance-field-under-motion.md),
   `record/batches/text/route.rs`). Under a `Direct` grid with equal scales, a run of at most
@@ -1166,8 +1177,9 @@ and a glyph run is a primitive family of the segment.
   Skia's correcting table (`resources/glyph_coverage.rs`, `CoverageTable`) as an `R8Unorm` 256 by
   8 texture at binding 3 of its bind group; `glyph_coverage` (`shaders/include/glyph_coverage.wgsl`)
   picks the row from the clamped luma of the instance's encoded colour and corrects a mask's and
-  a distance field's coverage in both glyph pipelines
+  a distance field's coverage in every glyph pipeline
   (`text_ink_gap_between_light_and_dark_narrows`, `both_glyph_pipelines_apply_one_correction`,
+  `a_gradient_of_one_colour_is_corrected_as_the_colour_is`,
   `coverage_table_matches_skia_at_sampled_points`). A colour glyph's texels and a shadow's
   silhouette, whose `GlyphPage` (`record/instancing.rs`) marks its coverage uncorrected, are not
   corrected (`a_text_shadow_silhouette_is_not_corrected`,

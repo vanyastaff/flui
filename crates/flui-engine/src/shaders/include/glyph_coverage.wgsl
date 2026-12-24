@@ -1,4 +1,4 @@
-// Skia's correcting table for glyph coverage (ADR-0471 §1), included by both
+// Skia's correcting table for glyph coverage (ADR-0471 §1), included by the
 // glyph shaders: `CoverageTable` in `resources/glyph_coverage.rs` builds it as
 // 256 coverage entries by 8 text-luminance rows of `R8Unorm`, and the glyph
 // atlas binds it beside its pages.
