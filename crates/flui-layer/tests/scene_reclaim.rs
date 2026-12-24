@@ -602,8 +602,8 @@ fn rects(widths: &[f64]) -> DisplayList {
 
 /// A run truncated out of the content a patch is building (the paint of a
 /// subtree a clip hides all of) goes back to the owner at once: the next run
-/// of the same patch is written into its chunk and hands its emptied buffer
-/// back, emptied. A chunk someone else holds, or one whose buffer holds room
+/// of the same patch is written into its chunk, and the list it was recorded in comes
+/// back emptied. A chunk someone else holds, or one whose buffer holds room
 /// for more than 256 commands, is not taken.
 #[test]
 fn a_run_left_out_of_a_content_is_written_as_the_next_run() {

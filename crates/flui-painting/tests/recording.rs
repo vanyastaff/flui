@@ -385,13 +385,13 @@ pub(crate) fn a_run_is_recorded_into_the_buffers_of_the_one_before() {
 }
 
 /// A run a scene keeps stands in buffers of exactly its length, and the list it was recorded in
-/// keeps its room for the next. A long run is handed over with its buffers.
+/// keeps its room for the next, which is given back down to the room asked for.
 pub(crate) fn a_kept_run_fills_its_buffers() {
     use flui_foundation::testing::heap::HeapCounts;
 
     let fill = Paint::fill(Color::RED);
     // Each of its own: a list keeps a path drawn twice in a row once.
-    let triangles: Vec<Path> = (0..100)
+    let triangles: Vec<Path> = (0..300)
         .map(|side| {
             let mut triangle = Path::new();
             triangle.move_to(Point::new(0.0, 0.0));
@@ -443,10 +443,35 @@ pub(crate) fn a_kept_run_fills_its_buffers() {
         "no path has more room than it takes: {bytes_a_path:?}"
     );
 
-    let (mut long, _) = recorded(100, run);
+    let (mut longest, _) = recorded(300, DisplayList::new());
+    longest.clear();
+    let (mut long, _) = recorded(100, longest);
     let mut kept = DisplayList::new();
-    let (spent, ()) = HeapCounts::during(|| kept.refill(&mut long));
-    assert_eq!((spent.allocations, kept.len(), long.len()), (0, 100, 0));
+    kept.refill(&mut long);
+    assert_eq!(
+        (kept.len(), kept.room()),
+        (100, 100),
+        "the scene keeps the room of the run, not of the longest one before it"
+    );
+    let room = long.room();
+    assert!(room >= 300, "the emptied list keeps it: {room}");
+    long.shrink_to(room);
+    assert_eq!(long.room(), room, "no more than was asked for");
+    long.shrink_to(128);
+    assert_eq!(long.room(), 128);
+    kept.shrink_to(8);
+    assert_eq!((kept.len(), kept.room()), (100, 100), "a list in use stays");
+
+    let (mut fitting, _) = recorded(100, DisplayList::new());
+    let room = fitting.room();
+    assert!((101..200).contains(&room), "it grew to {room}");
+    let mut kept = DisplayList::new();
+    kept.refill(&mut fitting);
+    assert_eq!(
+        (kept.room(), fitting.room()),
+        (100, room),
+        "a run near the room it was recorded in is moved out of it too"
+    );
 }
 
 /// A finished `DisplayList` moves to another thread (the GPU hand-off) intact.

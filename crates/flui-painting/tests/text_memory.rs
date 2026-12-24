@@ -76,24 +76,77 @@ pub(crate) fn a_new_text_asks_for_what_it_keeps() {
     }
 }
 
-/// A painter whose text changes keeps its buffers for the next one: that asks the heap for
-/// less than half of what a new painter does.
+/// A painter whose text changes keeps its buffers for the next one, whether that is asked how wide
+/// it is first or laid out at once: it asks the heap for less than half of what a new painter does.
 pub(crate) fn a_changed_text_is_shaped_where_the_last_one_was() {
     let mut context = warm();
     let new = laid_out(&mut context, "Total: 9").allocations;
     let mut painter = painter("Total: 10");
-    let mut lay_out = |painter: &mut TextPainter| {
+    let mut lay_out = |painter: &mut TextPainter, is_asked: bool| {
+        if is_asked {
+            TextMeasurement::new(&mut context, &TextSizing::fixed())
+                .max_intrinsic_width(painter)
+                .expect("the fixture measures");
+        }
         painter
             .layout(&mut context, 0.0, 2000.0)
             .expect("the fixture lays out");
     };
-    lay_out(&mut painter);
-    for total in (11..20).chain(98..105) {
+    lay_out(&mut painter, false);
+    let rows = (11..20).zip([false, true].into_iter().cycle());
+    for (total, is_asked) in rows.chain((98..105).map(|total| (total, false))) {
         painter.set_text(Some(TextSpan::new(format!("Total: {total}")).into()));
-        let (heap, ()) = HeapCounts::during(|| lay_out(&mut painter));
+        let (heap, ()) = HeapCounts::during(|| lay_out(&mut painter, is_asked));
         assert!(
             2 * heap.allocations < new,
-            "{total}: {heap:?}, a new one {new}"
+            "{total}, asked first: {is_asked}: {heap:?}, a new one {new}"
+        );
+    }
+}
+
+/// The buffers stay with the painter whatever it is asked between a change and the layout: of a text
+/// that changes once more, asked under the sizing it is laid out in or another, or under a sizing
+/// without its answers yet.
+pub(crate) fn a_question_before_the_layout_keeps_the_buffers() {
+    type Question = fn(&mut TextPainter, &mut TextContext);
+    fn ask(painter: &TextPainter, context: &mut TextContext, sizing: &TextSizing) -> bool {
+        let width = TextMeasurement::new(context, sizing).max_intrinsic_width(painter);
+        width.is_ok()
+    }
+    let questions: [(&str, Question); 3] = [
+        ("of a text that changes again", |painter, context| {
+            assert!(ask(painter, context, &TextSizing::fixed()));
+            painter.set_text(Some(TextSpan::new("Total: 12").into()));
+        }),
+        (
+            "of a text that changes again, under another sizing",
+            |painter, context| {
+                let larger = TextSizing::linear(1.5).expect("a factor");
+                assert!(ask(painter, context, &larger));
+                painter.set_text(Some(TextSpan::new("Total: 12").into()));
+            },
+        ),
+        ("without an answer yet", |painter, context| {
+            let (unanswered, _admission) = TextSizing::captured();
+            assert!(!ask(painter, context, &unanswered));
+        }),
+    ];
+    let mut context = warm();
+    let new = laid_out(&mut context, "Total: 10").allocations;
+    for (name, question) in questions {
+        let mut painter = painter("Total: 10");
+        let lay_out = |painter: &mut TextPainter, context: &mut TextContext| {
+            painter
+                .layout(context, 0.0, 2000.0)
+                .expect("the fixture lays out");
+        };
+        lay_out(&mut painter, &mut context);
+        painter.set_text(Some(TextSpan::new("Total: 11").into()));
+        question(&mut painter, &mut context);
+        let (heap, ()) = HeapCounts::during(|| lay_out(&mut painter, &mut context));
+        assert!(
+            2 * heap.allocations < new,
+            "{name}: {heap:?}, a new one {new}"
         );
     }
 }

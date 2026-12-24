@@ -612,6 +612,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             return;
         }
         let mut list = std::mem::take(&mut build.open);
+        self.work.run_peak = self.work.run_peak.max(list.len());
         let Some(open) = open else {
             debug_assert!(
                 false,
@@ -662,7 +663,8 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         };
         *ordinal += 1;
         build.builder.chunk(chunk);
-        build.open = list;
+        self.work.trim_run_buffer(&mut list);
+        self.build().open = list;
     }
 
     /// Pushes `layer`, an effect `owner` painted, and opens it.

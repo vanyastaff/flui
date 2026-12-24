@@ -964,12 +964,22 @@ fn allocated(min_width: f32, box_width: f32, reach: f32, wraps: bool) -> f32 {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Unpainted;
 
-/// A layout nothing reads any more, given to the next one.
+/// The buffers of a layout nothing reads any more, to shape another text into.
+pub(crate) struct ShapingBuffers(Arc<Shaping>);
+
+impl ParagraphLayout {
+    /// What of the layout another text is shaped into.
+    pub(crate) fn into_buffers(self) -> ShapingBuffers {
+        ShapingBuffers(self.shaping)
+    }
+}
+
+/// What an earlier shaping leaves the next one.
 pub(crate) enum Dropped {
-    /// Its buffers, to shape into.
-    Buffers(ParagraphLayout),
-    /// Its shaping, of the text and settings the next one has but for its box and on the same
-    /// fonts, to break into lines there.
+    /// The buffers of a layout, to shape into.
+    Buffers(ShapingBuffers),
+    /// The shaping of a layout, of the text and settings the next one has but for its box and on the
+    /// same fonts, to break into lines there.
     Shaping(ParagraphLayout),
 }
 
@@ -989,9 +999,8 @@ impl Start {
     fn of(paragraph: &ParagraphSpec<'_>, before: Option<Dropped>) -> Self {
         match before {
             Some(Dropped::Shaping(layout)) if layout.holds_whole(paragraph) => Self::Lines(layout),
-            Some(Dropped::Shaping(layout) | Dropped::Buffers(layout)) => {
-                Self::Spans(Some(layout.shaping))
-            }
+            Some(Dropped::Shaping(layout)) => Self::Spans(Some(layout.shaping)),
+            Some(Dropped::Buffers(buffers)) => Self::Spans(Some(buffers.0)),
             None => Self::Spans(None),
         }
     }

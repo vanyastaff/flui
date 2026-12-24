@@ -6,7 +6,7 @@ use smallvec::SmallVec;
 
 use super::constraints::ShapedBox;
 use super::measure::{ResolvedText, collect_authored_spans};
-use super::probe::Probe;
+use super::probe::{NextShaping, Probe};
 use super::sizing::{INLINE_REQUESTS, Policy};
 use super::{
     DEFAULT_FONT_SIZE, TextBaseline, TextConstraints, TextMeasurementError, TextPainter, TextSizing,
@@ -48,28 +48,26 @@ impl<'a> TextMeasurement<'a> {
         };
         let sizing = self.effective_sizing(painter);
         let fonts = TextPainter::font_key(self.context);
-        let probe = painter.probe.take(&fonts, &sizing);
-        if let Some(cache) = painter.layout_cache.current_mut()
+        // Every setter that changes what is shaped drops the current
+        // layout, so only the box can have changed here.
+        if let Some(cache) = &mut painter.layout_cache
             && cache.fonts.matches(&fonts)
             && cache.sizing.matches(&sizing)
+            && (cache.constraints.is_same(&constraints) || cache.move_to_box(constraints, shaped))
         {
-            // Every setter that changes what is shaped drops the current
-            // layout, so only the box can have changed here.
-            if cache.constraints.is_same(&constraints) || cache.move_to_box(constraints, shaped) {
-                sizing.retain_resolved(&cache.answers);
-                return Ok(());
-            }
-            // The next layout breaks its shaping into lines again.
-            painter.layout_cache.resize();
-        } else {
-            painter.layout_cache.invalidate();
+            sizing.retain_resolved(&cache.answers);
+            // What a measurement under other fonts or another sizing left is not asked for again.
+            painter.next_shaping = NextShaping::default();
+            return Ok(());
         }
-        let text = painter.text.as_ref().ok_or(TextLayoutError::TextNotSet)?;
-        painter
-            .text_direction
-            .ok_or(TextLayoutError::TextDirectionNotSet)?;
-        let resolved = prepare(text, &sizing, self.context.spare_spans())?;
-        painter.commit_layout(self.context, resolved, constraints, shaped, sizing, probe)?;
+        let resolved = match resolved(painter, &sizing, self.context) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                painter.mark_needs_layout();
+                return Err(error);
+            }
+        };
+        painter.commit_layout(self.context, resolved, constraints, shaped, sizing)?;
         Ok(())
     }
 
@@ -94,8 +92,10 @@ impl<'a> TextMeasurement<'a> {
         let fonts = TextPainter::font_key(self.context);
         let laid_out = painter
             .layout_cache
-            .current()
+            .as_ref()
             .filter(|cache| cache.fonts.matches(&fonts) && cache.sizing.matches(&sizing));
+        // The sizes a probe was shaped at stay resolved until its text is prepared again.
+        let mut held = None;
         let before = if let Some(cache) = laid_out {
             sizing.retain_resolved(&cache.answers);
             let Probed::In(shaped) = shaped else {
@@ -105,36 +105,39 @@ impl<'a> TextMeasurement<'a> {
             if moves_to(&mut layout, shaped) {
                 return Ok(Some(read(&layout)));
             }
-            Some(layout)
-        } else if let Some(mut probe) = painter.probe.take(&fonts, &sizing) {
+            Some(Dropped::Shaping(layout))
+        } else if let Some(mut probe) = painter.next_shaping.take_measured(&fonts, &sizing) {
+            sizing.retain_resolved(&probe.answers);
             let answers = match shaped {
                 Probed::Anywhere => true,
                 Probed::In(shaped) => moves_to(&mut probe.layout, shaped),
             };
             if answers {
-                sizing.retain_resolved(&probe.answers);
                 let answer = read(&probe.layout);
-                painter.probe.keep(probe);
+                painter.next_shaping.keep(probe);
                 return Ok(Some(answer));
             }
-            Some(probe.layout)
+            held = Some(probe.answers);
+            Some(Dropped::Shaping(probe.layout))
         } else {
             None
         };
 
         let resolved = prepare(text, &sizing, self.context.spare_spans())?;
+        drop(held);
+        let before = before.or_else(|| painter.next_shaping.take(&fonts, &sizing));
         let shaped = match shaped {
             Probed::Anywhere => ShapedBox::UNBOUNDED,
             Probed::In(shaped) => shaped,
         };
         let spec = painter.paragraph_spec(&resolved, shaped);
-        let layout = self.context.relayout(&spec, before.map(Dropped::Shaping))?;
+        let layout = self.context.relayout(&spec, before)?;
         self.context.keep_spans(resolved.spans);
         let answer = read(&layout);
         if laid_out.is_none() {
-            painter.probe.keep(Box::new(Probe {
+            painter.next_shaping.keep(Box::new(Probe {
                 fonts,
-                sizing,
+                sizing: sizing.0,
                 answers: super::sizing::leased(resolved.answers),
                 layout,
             }));
@@ -236,6 +239,19 @@ fn moves_to(layout: &mut ParagraphLayout, shaped: ShapedBox) -> bool {
         max_height,
     } = shaped;
     layout.move_to_box(min_width, max_width, max_height) != Moved::Unknown
+}
+
+/// The painter's text resolved under `sizing` to be laid out.
+fn resolved(
+    painter: &TextPainter,
+    sizing: &TextSizing,
+    context: &mut TextContext,
+) -> Result<ResolvedText, TextMeasurementError> {
+    let text = painter.text.as_ref().ok_or(TextLayoutError::TextNotSet)?;
+    painter
+        .text_direction
+        .ok_or(TextLayoutError::TextDirectionNotSet)?;
+    prepare(text, sizing, context.spare_spans())
 }
 
 /// Resolve `text`'s spans and sizes under `sizing`, copying the spans' texts

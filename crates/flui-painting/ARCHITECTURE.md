@@ -133,7 +133,8 @@ The wire carries no serde ([ADR-0066](../../docs/adr/ADR-0066-display-list-comma
 A canvas holds each paint it draws with once (`PaintPool`, `src/canvas/paint_pool.rs`):
 draws with equal paints share an allocation, within a recording and from one recording to
 the next. The four paints met last are compared first, the others are told apart by a hash
-kept beside each, and those of a recording that draws with more than 64 are looked up in a
+kept beside each, and once there are more than 64, those of earlier recordings among them, they are
+looked up in a
 SipHash-seeded `HashMap`. The recordings after `take_recording` share its paints until the
 canvas has met 64 and begins again; a paint with a shader, which may hold a caller's
 image, always goes with its recording. `Path` is
@@ -175,11 +176,12 @@ without building it, is stored once (ADR-0333). `const` assertions in
 at most 72; `display_list_record` (criterion) measures the recording cost.
 
 A run is recorded into the buffers of the runs before it and kept in a list of its own.
-`DisplayList::refill` moves up to 64 commands out of a recording: where the kept list has no room
-for them it takes a buffer of exactly their number, so a scene grows by what its runs draw and the
-recording keeps the buffers it grew. A longer run changes places with the list, buffers and all,
-since a copy of it would cost more than the room it saves. `take_room` gives an empty list each
-buffer of another empty one that has more room than its own.
+`DisplayList::refill` moves the commands out of a recording: where the kept list has no room for
+them it takes a buffer of exactly their number, so a scene grows by what its runs draw and the
+recording keeps the buffers it grew. Handing a long run over with its buffers would save the move,
+and have the scene keep the slack of a buffer grown by doubling, or of a longer run recorded there
+before, and the next recording grow one again. `take_room` gives an empty list each buffer of
+another empty one that has more room than its own.
 
 `Canvas::finish` is infallible: an unbalanced save fires a `debug_assert`
 and a `tracing::warn!`, then the list ships as recorded, which is what
@@ -211,7 +213,8 @@ What a query shapes of a text that is not laid out yet stays with the painter as
 (`src/text_painter/probe.rs`): the next query and the layout move its lines (ADR-0491) or
 break them again, so a text asked for its widths, its height and its baseline and then laid
 out is shaped once. A text that is laid out answers a query for another box from a copy of
-its layout that shares the shaping. A changed text or setting drops the probe with the layout.
+its layout that shares the shaping. A changed text or setting leaves of either its buffers alone, for the next
+text to be shaped in (`NextShaping`).
 Merged/scaled span styles and the root default are prepared once per uncached
 measurement. A committed layout reuses that owned typography for its intrinsic
 widths; height and dry probes use the same preparation path.

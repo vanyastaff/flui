@@ -1,3 +1,9 @@
+### Added
+
+- **`flui-painting`**: `DisplayList::refill` moves what another list recorded into this one, in buffers of its size,
+  and leaves that list its own to record into again; `DisplayList::take_room` takes the larger buffers of an emptied
+  list, and `DisplayList::shrink_to` gives back what an empty one has past a number of commands.
+
 ### Changed
 
 - **`flui-painting`**: a text asked for its intrinsic widths, its height or its baseline before it is laid out is

@@ -155,7 +155,7 @@ fn quick_hash(paint: &Paint) -> u32 {
     hasher.finish() as u32
 }
 
-/// Where the paints of each hash stand, in a recording that draws with more than [`KEPT`].
+/// Where the paints of each hash stand, once a canvas holds more than [`KEPT`] of them.
 #[derive(Debug, Default)]
 #[expect(
     clippy::disallowed_types,

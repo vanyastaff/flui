@@ -1,5 +1,5 @@
-//! Process-isolated allocator witness for warm committed transform queries
-//! and hit tests.
+//! Process-isolated allocator witness for warm committed transform queries, hit tests
+//! and repaints.
 
 use std::hint::black_box;
 
@@ -356,4 +356,199 @@ fn watches_ended_before_a_frame_hold_nothing() {
     watch_and_end(8);
     let (heap, ()) = HeapCounts::during(|| watch_and_end(1_000));
     assert_eq!(heap.live_bytes, 0, "{heap:?}");
+}
+
+/// A leaf that strokes `count` lines, each time in one of two colours.
+#[derive(Debug)]
+struct Lines {
+    count: u32,
+    red: bool,
+    is_boundary: bool,
+}
+
+impl flui_foundation::inspect::Inspect for Lines {
+    fn kind(&self) -> &'static str {
+        "Lines"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for Lines {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<
+            '_,
+            flui_foundation::Leaf,
+            flui_rendering::parent_data::BoxParentData,
+        >,
+    ) -> flui_rendering::RenderResult<Size> {
+        Ok(ctx.constraints().constrain(Size::new(10.0, 10.0)))
+    }
+
+    fn paint(&self, ctx: &mut flui_rendering::context::PaintContext<'_, flui_foundation::Leaf>) {
+        use flui_foundation::geometry::Point;
+        use flui_painting::{paint::Paint, styling::Color};
+
+        let color = if self.red { Color::RED } else { Color::BLUE };
+        for line in 0..self.count {
+            let y = 10.0 * f64::from(line) / f64::from(self.count);
+            ctx.canvas().draw_line(
+                Point::new(0.0, y),
+                Point::new(10.0, y),
+                &Paint::stroke(color, 1.0),
+            );
+        }
+    }
+
+    fn is_repaint_boundary(&self) -> bool {
+        self.is_boundary
+    }
+}
+
+/// A column of `Lines` over the scene its frames are applied to.
+struct Repainted {
+    owner: PipelineOwner,
+    scene: SceneHost,
+    column: flui_foundation::RenderId,
+    leaves: Vec<flui_foundation::RenderId>,
+}
+
+impl Repainted {
+    fn new(leaves: impl IntoIterator<Item = Lines>) -> Self {
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let column = owner.set_root_render_object(Box::new(flui_objects::RenderFlex::column()));
+        let leaves = leaves
+            .into_iter()
+            .map(|leaf| {
+                owner
+                    .insert_child_render_object(column, Box::new(leaf))
+                    .expect("the leaf attaches")
+            })
+            .collect();
+        owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(400.0, 4000.0))));
+        Self {
+            owner,
+            scene: SceneHost::new(),
+            column,
+            leaves,
+        }
+    }
+
+    /// Repaints `leaves` in the other colour, and shows the frame.
+    fn repaint(&mut self, leaves: &[flui_foundation::RenderId]) {
+        for &leaf in leaves {
+            flui_rendering::testing::update_render_object::<Lines>(
+                &mut self.owner,
+                leaf,
+                |lines| {
+                    lines.red = !lines.red;
+                    flui_rendering::RenderUpdateImpact::PAINT
+                },
+            );
+        }
+        let (painted, _) = self.scene.apply(&mut self.owner, PipelineOwner::run_frame);
+        painted.expect("the tree paints");
+        self.scene.shown();
+    }
+
+    /// What a repaint of every leaf asks of the heap, once warm.
+    fn warm_repaint(&mut self) -> u64 {
+        let leaves = self.leaves.clone();
+        for _ in 0..8 {
+            self.repaint(&leaves);
+        }
+        HeapCounts::during(|| self.repaint(&leaves)).0.allocations
+    }
+}
+
+/// The runs of a repaint are recorded one after another in the same buffers. A node more in a
+/// boundary asks the heap for nothing, and a boundary more for a part of what the scene keeps of
+/// several.
+#[test]
+fn a_warm_repaint_records_every_run_into_the_buffers_of_the_last() {
+    for is_boundary in [false, true] {
+        let [few, many] = [4, 36].map(|leaves| {
+            let lines = |_| Lines {
+                count: 6,
+                red: false,
+                is_boundary,
+            };
+            Repainted::new((0..leaves).map(lines)).warm_repaint()
+        });
+        let of_the_scene = if is_boundary { 32 / 4 } else { 0 };
+        assert!(
+            many <= few + of_the_scene,
+            "{few} allocations for 4 leaves and {many} for 36, each a boundary: {is_boundary}"
+        );
+    }
+}
+
+/// A long run stands beside a leaf that changes: it is recorded again on each frame, into the room
+/// it took on the ones before.
+#[test]
+fn a_long_run_that_recurs_keeps_its_room() {
+    let [beside_short, beside_long] = [6, 1_000].map(|count| {
+        let lines = |count| Lines {
+            count,
+            red: false,
+            is_boundary: false,
+        };
+        let mut tree = Repainted::new([lines(6), lines(count)]);
+        let changed = [tree.leaves[0]];
+        for _ in 0..12 {
+            tree.repaint(&changed);
+        }
+        let (heap, ()) = HeapCounts::during(|| tree.repaint(&changed));
+        (heap.allocations, heap.reallocations)
+    });
+    assert_eq!(beside_long, beside_short);
+}
+
+/// The room of a very long run goes with the render object that painted it: the frames that
+/// follow without it are painted in as much as those before it.
+#[test]
+fn a_very_long_run_leaves_no_room_behind() {
+    let lines = |count| Lines {
+        count,
+        red: false,
+        is_boundary: false,
+    };
+    let mut tree = Repainted::new([lines(6)]);
+    let short = tree.leaves.clone();
+    for _ in 0..12 {
+        tree.repaint(&short);
+    }
+    let before = HeapCounts::now().live_bytes;
+
+    let long = (tree.owner)
+        .insert_child_render_object(tree.column, Box::new(lines(20_000)))
+        .expect("the leaf attaches");
+    for _ in 0..2 {
+        tree.repaint(&[long]);
+    }
+    // Its commands are recorded again beside a leaf that changed, and the scene keeps the ones it
+    // has: the buffers they were recorded in go on to the next runs.
+    for _ in 0..2 {
+        tree.repaint(&short);
+    }
+    let with_it = HeapCounts::now().live_bytes;
+    // A line takes more than 64 bytes of the list the scene keeps.
+    assert!(
+        with_it > before + 20_000 * 64,
+        "{with_it} bytes with the long run, {before} before it"
+    );
+
+    tree.owner.remove_render_object(long);
+    for _ in 0..12 {
+        tree.repaint(&short);
+    }
+    let after = HeapCounts::now().live_bytes;
+    assert!(
+        after < before + 64 * 1024,
+        "{after} bytes after the long run, {before} before it"
+    );
 }

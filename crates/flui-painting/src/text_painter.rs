@@ -18,7 +18,7 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
 use crate::display_list::ShapedParagraph;
-use crate::parley_text::{Dropped, GlyphFills, Moved, ParagraphLayout};
+use crate::parley_text::{GlyphFills, Moved, ParagraphLayout};
 
 mod constraints;
 mod decor;
@@ -30,6 +30,8 @@ mod measurement;
 mod paint;
 mod probe;
 mod sizing;
+
+use probe::NextShaping;
 
 pub use constraints::TextConstraints;
 pub use long_text::{LineLayouts, LongTextPainter};
@@ -108,91 +110,13 @@ pub struct TextPainter {
     /// What is left out where the box is too small, and what stands for it.
     pub(super) overflow: TextOverflow,
 
-    /// Cached layout result, or the buffers of the one an invalidation dropped.
-    pub(super) layout_cache: LayoutSlot,
+    /// The layout every query reads, once the text is laid out as it stands.
+    pub(super) layout_cache: Option<TextLayoutCache>,
 
-    /// What a measurement shaped of the text before any layout of it.
-    probe: probe::ProbeSlot,
-}
-
-/// A painter's one layout slot: the cached layout, or the buffers of the one
-/// an invalidation dropped.
-///
-/// An invalidation keeps only the dropped layout's buffers, in the same slot: the next layout
-/// hands them to the shaping, which builds a text near the last one in length into them. So a
-/// painter whose text changes a little reshapes without asking for them again, and a painter
-/// holds room for one layout, not two.
-#[derive(Debug, Default)]
-pub(super) enum LayoutSlot {
-    /// Never laid out, or the dropped layout's buffers were handed on.
-    #[default]
-    Empty,
-    /// The layout every query reads.
-    Current(TextLayoutCache),
-    /// Invalidated: the dropped layout, kept for its buffers; no query reads it.
-    Stale(ParagraphLayout),
-    /// Laid out at other widths than the next layout's, every other input
-    /// unchanged: the dropped layout, whose shaping the next layout breaks
-    /// into lines again; no query reads it.
-    Resized(ParagraphLayout),
-}
-
-impl LayoutSlot {
-    /// The current layout, if the painter has one.
-    pub(super) fn current(&self) -> Option<&TextLayoutCache> {
-        match self {
-            Self::Current(cache) => Some(cache),
-            Self::Empty | Self::Stale(_) | Self::Resized(_) => None,
-        }
-    }
-
-    /// The current layout, mutably.
-    pub(super) fn current_mut(&mut self) -> Option<&mut TextLayoutCache> {
-        match self {
-            Self::Current(cache) => Some(cache),
-            Self::Empty | Self::Stale(_) | Self::Resized(_) => None,
-        }
-    }
-
-    /// Drops the current layout and keeps its buffers; the rest of the cache
-    /// (its paragraph, decor and answers) goes now. A layout kept for a new
-    /// width is kept only for its buffers from now on: what it shaped may no
-    /// longer be what the next layout lays out.
-    fn invalidate(&mut self) {
-        if matches!(self, Self::Empty | Self::Stale(_)) {
-            return;
-        }
-        if let Self::Current(TextLayoutCache { layout, .. }) | Self::Resized(layout) =
-            std::mem::take(self)
-        {
-            *self = Self::Stale(layout);
-        }
-    }
-
-    /// Drops the current layout for one at other widths, keeping its
-    /// shaping for the next layout to break into lines again. The caller
-    /// asserts that nothing else the layout depends on has changed: the
-    /// text, styles and settings, the fonts and the sizing.
-    pub(super) fn resize(&mut self) {
-        if let Self::Current(_) = self
-            && let Self::Current(cache) = std::mem::take(self)
-        {
-            *self = Self::Resized(cache.layout);
-        }
-    }
-
-    /// Whatever layout the slot holds, for the next layout to start from,
-    /// leaving the slot empty: its shaping after a resize, else its buffers;
-    /// `None` when the slot holds none.
-    pub(super) fn take_dropped(&mut self) -> Option<Dropped> {
-        match std::mem::take(self) {
-            Self::Empty => None,
-            Self::Current(TextLayoutCache { layout, .. }) | Self::Stale(layout) => {
-                Some(Dropped::Buffers(layout))
-            }
-            Self::Resized(layout) => Some(Dropped::Shaping(layout)),
-        }
-    }
+    /// What the next shaping starts from: a text measured before it is laid out, or the buffers of
+    /// an outdated layout. A painter holds this or `layout_cache`, not both, unless it is asked
+    /// under fonts or a sizing its layout is not of.
+    next_shaping: NextShaping,
 }
 
 /// Cached layout information.
@@ -202,7 +126,8 @@ pub(super) struct TextLayoutCache {
     /// layout from another UI runtime's fonts, or from before a registration, is
     /// measured again.
     pub(super) fonts: crate::text_layout::FontsKey,
-    pub(super) sizing: TextSizing,
+    /// How its sizes were resolved, without the attempt that asked: only the policy is compared.
+    sizing: sizing::Policy,
     /// Live resolved answers remain authoritative after warm-cache eviction.
     pub(super) answers: Box<[TextResolvedSize]>,
     /// The box it is laid out in.
@@ -231,7 +156,7 @@ impl TextLayoutCache {
     /// Takes the box `constraints`, `shaped` as the shaper takes it, where the
     /// layout's own shaping tells the lines it has there, and drops what was
     /// painted of them where one moves. `false` where the text is to be laid
-    /// out again ([`LayoutSlot::resize`]).
+    /// out again.
     pub(super) fn move_to_box(
         &mut self,
         constraints: TextConstraints,
@@ -297,8 +222,8 @@ impl TextPainter {
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
-            layout_cache: LayoutSlot::Empty,
-            probe: probe::ProbeSlot::default(),
+            layout_cache: None,
+            next_shaping: NextShaping::default(),
         }
     }
 
@@ -376,7 +301,7 @@ impl TextPainter {
     #[inline]
     #[must_use]
     pub fn has_layout(&self) -> bool {
-        self.layout_cache.current().is_some()
+        self.layout_cache.is_some()
     }
 
     /// Returns the text alignment.
@@ -460,7 +385,7 @@ impl TextPainter {
             let authored = measure::authored_styles(new);
             let styles = authored.iter().map(Option::as_ref);
             let ellipsis = self.ellipsis_style(new.style());
-            if let Some(cache) = self.layout_cache.current_mut() {
+            if let Some(cache) = &mut self.layout_cache {
                 let fills = GlyphFills::of(new);
                 // The painting stands while its spans' fills do beside the one it is
                 // drawn with.
@@ -584,11 +509,18 @@ impl TextPainter {
 
     /// Invalidates the layout cache.
     ///
-    /// The dropped layout's buffers are kept for the next layout to build
+    /// The dropped layout's buffers are kept for the next shaping to build
     /// into, so a painter whose text changes reshapes without reallocating
     /// them.
     pub fn mark_needs_layout(&mut self) {
-        self.probe.clear();
-        self.layout_cache.invalidate();
+        // Both are taken out before either goes, so nothing of the old text is left to answer for the new.
+        let (cache, start) = (
+            self.layout_cache.take(),
+            std::mem::take(&mut self.next_shaping),
+        );
+        self.next_shaping = match cache {
+            Some(cache) => NextShaping::of_buffers(cache.layout),
+            None => start.outdated(),
+        };
     }
 }

@@ -95,10 +95,6 @@ const IDENTITY: &Matrix4 = &IDENTITY_MATRIX;
 /// The capacity a command list takes when it leaves its inline command.
 const FIRST_SPILL: usize = 4;
 
-/// The most commands [`DisplayList::refill`] moves one by one. What a longer run fills of its
-/// buffers is worth more than the moves.
-const MOVED: usize = 64;
-
 // A stored command is its op and one word for its transform, and an op that
 // carries a payload larger than the others holds its id (ADR-0333).
 const _: () = assert!(size_of::<TransformId>() == size_of::<usize>());
@@ -278,6 +274,23 @@ impl DisplayList {
         if self.payloads.capacity() < emptied.payloads.capacity() {
             std::mem::swap(&mut self.payloads, &mut emptied.payloads);
         }
+    }
+
+    /// Gives back what room past `room` commands an empty list holds, as [`Vec::shrink_to`]
+    /// does: a painter passes its buffers on from run to run, so the room of the
+    /// longest one would go round with them for good. Does nothing where the list holds a
+    /// command.
+    pub fn shrink_to(&mut self, room: usize) {
+        if !self.is_empty() {
+            return;
+        }
+        if self.transforms.capacity() > room {
+            self.transforms = SmallVec::with_capacity(room);
+        }
+        if self.commands.capacity() > room {
+            self.commands = SmallVec::with_capacity(room);
+        }
+        self.payloads.shrink_to(room);
     }
 
     /// The commands the list holds room for without allocating.
@@ -601,16 +614,11 @@ impl DisplayList {
     /// room for the next run, which the canvas records into
     /// ([`Canvas::record_into`](crate::Canvas::record_into)): how a scene keeps a run.
     ///
-    /// A run of up to [`MOVED`] commands is moved out of the buffers it was recorded in. Each
-    /// buffer of this list is written again where it has the room, and is otherwise made for
-    /// exactly what it holds from now on, so a scene keeps no room its runs do not fill. A
-    /// longer run is handed over with its buffers for the ones this list had.
+    /// The commands are moved, whatever their number: each buffer of this list is written again where
+    /// it has the room, and is otherwise made for exactly what it holds. `recording` keeps its own, so a
+    /// recording grows no buffer for a run no longer than the last ones.
     pub fn refill(&mut self, recording: &mut Self) {
         self.clear();
-        if recording.commands.len() > MOVED {
-            std::mem::swap(self, recording);
-            return;
-        }
         self.refused = std::mem::take(&mut recording.refused);
         self.bounds = recording.bounds.take();
         self.damage = recording.damage.take();

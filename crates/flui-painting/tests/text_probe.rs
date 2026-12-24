@@ -236,11 +236,13 @@ pub(crate) fn a_question_under_other_fonts_or_sizes_is_shaped_for_them() {
     assert_eq!(width(&mut ctx, &fixed), mono);
 }
 
-/// A box no text fits in is refused, and the next question is answered.
+/// A box no text fits in is refused, and so is a sizing without its answers yet. The next question is
+/// answered from the same shaping.
 pub(crate) fn a_refused_question_leaves_the_next_one_its_answer() {
     let mut ctx = keeping_nothing(&fonts());
     let text = painter(TextSpan::new(PROSE));
     let answers = asked(&text, &mut ctx, NARROW);
+    let shaped = text_context_shapings(&ctx);
     let refused = TextMeasurement::new(&mut ctx, &TextSizing::fixed())
         .dry_size(&text, TextConstraints::of_width(0.0, f64::NAN));
     assert!(
@@ -252,5 +254,44 @@ pub(crate) fn a_refused_question_leaves_the_next_one_its_answer() {
         ),
         "{refused:?}"
     );
+    let (unanswered, _admission) = TextSizing::captured();
+    let refused = TextMeasurement::new(&mut ctx, &unanswered).max_intrinsic_width(&text);
+    assert!(
+        matches!(refused, Err(TextMeasurementError::Pending(_))),
+        "{refused:?}"
+    );
     assert_eq!(asked(&text, &mut ctx, NARROW), answers);
+    assert_eq!(text_context_shapings(&ctx), shaped);
+}
+
+/// A measured text holds the sizes it was shaped at, so the next question is answered though
+/// nothing else keeps them.
+pub(crate) fn a_measured_text_is_answered_at_the_sizes_it_was_shaped_at() {
+    use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
+    let request = TextSizeRequest {
+        size: TextSize::try_new(14.0).expect("authored size"),
+        profile: TextScaleProfile::Body,
+    };
+    let (sizing, mut admission) = TextSizing::captured();
+    admission.set_warm_capacity(0);
+    let mut ctx = keeping_nothing(&fonts());
+    let mut text = painter(TextSpan::new(PROSE));
+    // Its lines are broken again in another box, which reads the sizes anew.
+    text.set_text_align(TextAlign::Justify);
+
+    let cohort = sizing.begin_cohort();
+    let attempt = cohort.policy();
+    attempt.resolve(request).expect_err("no answer yet");
+    admission
+        .admit([(request, TextSize::try_new(21.0).expect("answer"))])
+        .expect("the first answer");
+    let width = TextMeasurement::new(&mut ctx, &attempt)
+        .max_intrinsic_width(&text)
+        .expect("the text is measured");
+    drop((attempt, cohort));
+
+    let size = TextMeasurement::new(&mut ctx, &sizing)
+        .dry_size(&text, TextConstraints::of_width(0.0, NARROW))
+        .expect("the sizes it was measured at are held");
+    assert!(size.width <= NARROW && NARROW < width, "{size:?}, {width}");
 }

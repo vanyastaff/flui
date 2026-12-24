@@ -454,6 +454,10 @@ fn text_memory_contract() {
                 tm::a_changed_text_is_shaped_where_the_last_one_was,
             ),
             (
+                "a_question_before_the_layout_keeps_the_buffers",
+                tm::a_question_before_the_layout_keeps_the_buffers,
+            ),
+            (
                 "a_text_does_not_keep_the_room_of_one_unlike_it",
                 tm::a_text_does_not_keep_the_room_of_one_unlike_it,
             ),
@@ -618,6 +622,10 @@ fn text_probe_contract() {
             (
                 "a_refused_question_leaves_the_next_one_its_answer",
                 tp::a_refused_question_leaves_the_next_one_its_answer,
+            ),
+            (
+                "a_measured_text_is_answered_at_the_sizes_it_was_shaped_at",
+                tp::a_measured_text_is_answered_at_the_sizes_it_was_shaped_at,
             ),
         ],
     );
