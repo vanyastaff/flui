@@ -251,8 +251,7 @@ impl ElementTree {
 
     /// Finalize one child subtree and mount a keyless replacement in its exact slot.
     ///
-    /// Validation completes before mutation. The old parent-child
-    /// `GlobalKey` reservation is then withdrawn, the old subtree is finalized,
+    /// Validation completes before mutation. The old subtree is then finalized,
     /// and the replacement is inserted through the unbounded insertion path.
     /// Only after insertion succeeds is the parent's child-id slot committed,
     /// the replacement scheduled for its initial build, and render reordering
@@ -308,7 +307,6 @@ impl ElementTree {
             "BUG: a replacement child's reverse edge must match its containing parent and slot",
         );
 
-        contain_cleanup(|| owner.forget_global_key_reservation(parent, old_child));
         contain_cleanup(|| self.remove_subtree(old_child, owner, SubtreeRemoval::Finalize));
         let replacement = contain_window(|| self.insert(view, parent, slot, owner))
             .unwrap_or_else(|payload| self.abandon_replacement(parent, old_child, payload, owner));
@@ -456,8 +454,9 @@ impl ElementTree {
     ///
     /// The insert returns a child or leaves nothing behind: whatever panics, in
     /// the window or outside it, the element is out of the tree again, its
-    /// render object, its `GlobalKey` and its parent's claim on the key with it,
-    /// before the panic is reported or goes on.
+    /// render object and its `GlobalKey` with it, before the panic is reported
+    /// or goes on. Its parent's claim on the key counts for nothing then
+    /// (ADR-0050 §2).
     ///
     /// # The containment window
     ///
@@ -595,7 +594,7 @@ impl ElementTree {
             Ok(id) => id,
             Err(payload) => {
                 if let Some(id) = minted {
-                    self.withdraw_insert(parent, InsertedChild::Minted(id), owner);
+                    self.withdraw_insert(InsertedChild::Minted(id), owner);
                 }
                 return Err(ChildHookPanic {
                     withdrawn: minted,
@@ -607,24 +606,22 @@ impl ElementTree {
         };
 
         if let Err(payload) = contain_window(|| self.join_parent(id, view, parent, slot, owner)) {
-            self.withdraw_insert(parent, InsertedChild::Minted(id), owner);
+            self.withdraw_insert(InsertedChild::Minted(id), owner);
             std::panic::resume_unwind(payload);
         }
         Ok(InsertedChild::Minted(id))
     }
 
-    /// Take the element of a failed insert out of the tree again, with the
-    /// claim `parent` made on its `GlobalKey`. The insert's own panic is the one
-    /// that goes on: one a destructor raises here is destroyed.
+    /// Take the element of a failed insert out of the tree again: a claim on its
+    /// `GlobalKey` counts for nothing once it is out. The insert's own panic is
+    /// the one that goes on: one a destructor raises here is destroyed.
     #[cold]
     #[inline(never)]
     pub(super) fn withdraw_insert(
         &mut self,
-        parent: ElementId,
         inserted: InsertedChild,
         owner: &mut crate::ElementOwner<'_>,
     ) {
-        contain_cleanup(|| owner.forget_global_key_reservation(parent, inserted.id()));
         contain_cleanup(|| match inserted {
             InsertedChild::Minted(id) => drop(self.discard_unannounced(id, owner)),
             InsertedChild::Retaken(id) => self.remove_subtree(id, owner, SubtreeRemoval::Finalize),

@@ -270,7 +270,7 @@ fn views_in(source: &str, views: &mut BTreeSet<String>) {
             views.extend(name_at(rest));
         }
         if line.starts_with("#[derive(") {
-            // `ViewEq` compares a value; it declares no view.
+            // `ViewValue` compares a value; it declares no view.
             derived = line
                 .split(|c: char| !(c.is_alphanumeric() || c == '_'))
                 .any(|name| name.ends_with("View"));
@@ -587,7 +587,7 @@ fn the_view_reader_finds_impls_and_derives() {
         ("#[derive(Debug, StatefulView)]\nstruct Menu;", "Menu"),
         ("#[derive(Clone, Debug)]\npub struct MenuController {", ""),
         (
-            "#[derive(Clone, PartialEq, ViewEq)]\npub struct Speed(f64);",
+            "#[derive(Clone, PartialEq, ViewValue)]\npub struct Speed(f64);",
             "",
         ),
         ("impl From<BoxedView> for Slot {", ""),

@@ -355,12 +355,22 @@ fn register_every_kind(
     owner: &InteractionDispatchHandle,
     captured: &std::rc::Rc<()>,
 ) -> Result<usize, InteractionDispatchError> {
+    let before = std::rc::Rc::strong_count(captured);
+    register_each_kind(owner, || std::rc::Rc::<()>::clone(captured))?;
+    Ok(std::rc::Rc::strong_count(captured) - before)
+}
+
+/// Registers one target of every kind, and the axis of the scroll target, each
+/// with an answer of `capture` in what it holds. An owner that closes destroys
+/// them in this order.
+fn register_each_kind(
+    owner: &InteractionDispatchHandle,
+    mut capture: impl FnMut() -> std::rc::Rc<dyn std::any::Any>,
+) -> Result<(), InteractionDispatchError> {
     use flui_foundation::geometry::Axis;
     use flui_interaction::pointer::{EventPropagation, MouseRegionCallbacks};
     use std::rc::Rc;
 
-    let before = Rc::strong_count(captured);
-    let capture = || Rc::clone(captured);
     let held = capture();
     owner.register_pointer(move |_| {
         let _ = &held;
@@ -404,7 +414,124 @@ fn register_every_kind(
         unreachable!("no mask is resolved")
     })?;
     owner.register_local_payload(capture())?;
-    Ok(Rc::strong_count(captured) - before)
+    Ok(())
+}
+
+/// Tells which capture was destroyed, and then panics if it is told to.
+struct TellsOnDrop {
+    name: usize,
+    panics: bool,
+    destroyed: std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
+}
+
+impl Drop for TellsOnDrop {
+    fn drop(&mut self) {
+        self.destroyed.borrow_mut().push(self.name);
+        assert!(!self.panics, "capture {} cannot be dropped", self.name);
+    }
+}
+
+/// Whichever captures panic when they are dropped, each of what an owner
+/// registered is destroyed, once and in order, and the first panic goes on.
+#[test]
+fn captures_are_destroyed_in_order_whichever_of_them_panics() {
+    use flui_interaction::__runtime::presentation_dispatch;
+    use std::rc::Rc;
+
+    const KINDS: usize = 9;
+    // The last round has them all panic.
+    for round in 0..=KINDS {
+        let lane = InteractionLane::try_new().expect("lane");
+        let owner = presentation_dispatch(&lane.dispatch_handle());
+        let destroyed = Rc::default();
+        lane.enter(|| {
+            let mark = owner.target_mark().expect("the lane lives");
+            let mut names = 0..;
+            register_each_kind(&owner, || {
+                let name = names.next().expect("there are more names");
+                Rc::new(TellsOnDrop {
+                    name,
+                    panics: round == KINDS || round == name,
+                    destroyed: Rc::clone(&destroyed),
+                })
+            })
+            .expect("the lane is entered");
+            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                owner.withdraw_targets_since(mark);
+            }))
+            .expect_err("the panic goes on");
+            assert_eq!(
+                flui_foundation::panic::payload_text(payload.as_ref()),
+                Some(format!("capture {} cannot be dropped", round % KINDS).as_str())
+            );
+            assert_eq!(*destroyed.borrow(), Vec::from_iter(0..KINDS), "{round}");
+        });
+    }
+}
+
+/// An owner that closes destroys what its handlers captured in the order they
+/// were registered in, however many there are.
+#[test]
+fn a_closing_owner_destroys_its_captures_in_registration_order() {
+    use flui_interaction::__runtime::{CloseMode, close_dispatch_in, presentation_dispatch};
+    use std::rc::Rc;
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let owner = presentation_dispatch(&lane.dispatch_handle());
+    let destroyed = Rc::default();
+    lane.enter(|| {
+        for name in 0..64 {
+            let captured = TellsOnDrop {
+                name,
+                panics: false,
+                destroyed: Rc::clone(&destroyed),
+            };
+            owner
+                .register_pointer(move |_| {
+                    let _ = &captured;
+                })
+                .expect("target");
+        }
+    });
+    close_dispatch_in(&lane, &owner, CloseMode::Ordinary);
+    assert_eq!(*destroyed.borrow(), Vec::from_iter(0..64));
+}
+
+/// What tells the axis of a scroll target goes when the target takes it back,
+/// and nothing is declared for a target that was withdrawn.
+#[test]
+fn a_withdrawn_declaration_is_destroyed_and_a_withdrawn_target_takes_none() {
+    use flui_foundation::geometry::Axis;
+    use flui_interaction::__runtime::presentation_dispatch;
+    use flui_interaction::pointer::EventPropagation;
+    use std::rc::Rc;
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let owner = presentation_dispatch(&lane.dispatch_handle());
+    let captured = Rc::new(());
+    lane.enter(|| {
+        let mark = owner.target_mark().expect("the lane lives");
+        let pointer = owner.register_pointer(|_| {}).expect("target");
+        let scroll = owner
+            .register_scroll(|_| EventPropagation::Continue)
+            .expect("target");
+        let declare = || {
+            let held = Rc::clone(&captured);
+            let told = move || Rc::strong_count(&held) > 0;
+            owner.declare_scroll_target_axis(scroll.clone(), Axis::Vertical, told)
+        };
+        assert_eq!(declare(), Ok(()));
+        assert_eq!(Rc::strong_count(&captured), 2);
+        assert_eq!(owner.withdraw_scroll_target_axis(scroll.clone()), Ok(()));
+        assert_eq!(Rc::strong_count(&captured), 1);
+
+        owner.withdraw_targets_since(mark);
+        assert_eq!(declare(), Err(InteractionDispatchError::TargetGone));
+        assert_eq!(
+            owner.declare_scroll_contact_feed(pointer),
+            Err(InteractionDispatchError::TargetGone)
+        );
+    });
 }
 
 /// What an owner registered since a mark leaves the lane, whatever a destructor

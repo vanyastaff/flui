@@ -132,8 +132,9 @@ when it can identify both the failed child and a valid local repair:
    every other retake framework tail stay outside or between those catches.
    Inside a catch or outside, an insert either returns a child or leaves
    nothing: a mint is discarded, and a retaken element finalized, with its
-   render objects, its key and its parent's claim on the key, before the panic
-   is recovered or goes on (`ElementTree::withdraw_insert`).
+   render objects and its key, before the panic is recovered or goes on
+   (`ElementTree::withdraw_insert`). Its parent's claim on the key counts for
+   nothing then (ADR-0050 §2).
    Sparse and dense reconciliation use these same primitives and substitute only the
    failed final slot before continuing siblings. Below an error view nothing is
    substituted, for a hook of phase one or an item builder either: the panic goes on

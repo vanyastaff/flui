@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-08-24)
 - **Date:** 2026-08-24
+- **Revised:** 2026-12-24: §2 and §3 say that a child that left the tree keeps its record, which the verification passes over, where the text had a withdrawal of the reservation
 - **Supersedes in part:** ADR-0043 §2 (hash-keyed `GlobalKey` authorities become key-identity-keyed)
 - **Related:** [ADR-0043](ADR-0043-presentation-bundled-trees-and-realm-globalkey-scope.md) (the two `GlobalKey` authorities — this ADR corrects its "key hash → …" wording to "key → …" and adds the per-frame ledgers alongside them); [ADR-0027](ADR-0027-owner-affine-ui-realms.md) (owner-affine UI runtimes)
 - **Issue:** #531 — verify GlobalKey reservations by identity at frame finalization
@@ -48,7 +49,7 @@ Every path where a parent declares a child carrying a `GlobalKey` records `paren
 
 The third is not optional. A parent that keeps its keyed child across a rebuild is still claiming the key this frame; without that record, a second parent grafting the element would look like a lone, legal reparent. Flutter records from `Element.updateChild`, which covers update and inflate alike.
 
-A parent that gives a child up mid-frame withdraws its reservation (`id_reconcile::remove_child`), mirroring `_debugRemoveGlobalKeyReservationFor`. A root mount records nothing: a reservation names the declaring *parent*, and a root has none.
+A child that leaves the tree in the frame it was declared in keeps its record: the verification passes over an element that is gone (§3), and an `ElementId` names one element for good, so no claim is withdrawn and there is no counterpart of `_debugRemoveGlobalKeyReservationFor`. A root mount records nothing: a reservation names the declaring *parent*, and a root has none.
 
 Reservations are held in declaration order — an ordered parent list plus each parent's own ordered declarations — so the duplicate report is reproducible run to run. Flutter iterates a `HashMap` here and its "older parent" is whichever the hash order surfaced first.
 
@@ -64,9 +65,9 @@ The two ledgers do not double-report: a robbery is not recorded when the robbed 
 
 ### 3. Verification, repair, then report — at the frame boundary
 
-`BuildOwner::finalize_tree` runs the inactive-element unmount sweep and then verifies both ledgers, matching where Flutter calls `_debugVerifyGlobalKeyReservation` (after `_inactiveElements._unmountAll`). Verification skips a parent no longer in the tree and a child that ends the frame with no parent — both cases describe a claim nobody kept — and skips a robbed parent whose child came home.
+`BuildOwner::finalize_tree` runs the inactive-element unmount sweep and then verifies both ledgers, matching where Flutter calls `_debugVerifyGlobalKeyReservation` (after `_inactiveElements._unmountAll`). Verification skips a parent no longer in the tree and a child that is out of it too or ends the frame with no parent, since each describes a claim nobody kept, and it skips a robbed parent whose child came home.
 
-A key claimed twice is a duplicate. That includes one parent claiming it for two different children, which Flutter skips here (`framework.dart:3248`) and leaves to `_debugVerifyIllFatedPopulation`, its registry-watching third mechanism. FLUI has no third mechanism to leave it to, and the shape is reachable: the eager same-parent check in `retake_active_global_key` is debug-only, so in release the second attachment mounts a genuine second element under one key. Skipping it here would make "reports in every profile" false exactly where it matters.
+A key claimed twice is a duplicate. A parent that declares the same child again makes the same claim, not a second: two lazy lists that hold one key take the element from each other in each pass of the frame's layout, and end in one report. A duplicate includes one parent claiming it for two different children, which Flutter skips here (`framework.dart:3248`) and leaves to `_debugVerifyIllFatedPopulation`, its registry-watching third mechanism. FLUI has no third mechanism to leave it to, and the shape is reachable: the eager same-parent check in `retake_active_global_key` is debug-only, so in release the second attachment mounts a genuine second element under one key. Skipping it here would make "reports in every profile" false exactly where it matters.
 
 Repair runs **before** the report is recorded: any parent still listing the contested child that is not its real parent has that edge dropped. A dangling child edge makes teardown cascade secondary failures on top of the real one, which is the same reason Flutter calls `forgetChild` there. Today the production graft already unlinks before it relinks, so the repair is usually a no-op — it is there so a report never leaves the tree worse than it found it.
 

@@ -799,7 +799,6 @@ pub(crate) fn replace_failed_resident(
     );
 
     manager.borrow_mut().forget_child(failed);
-    contain_cleanup(|| owner.forget_global_key_reservation(host, failed));
     contain_cleanup(|| tree.remove_subtree(failed, owner, SubtreeRemoval::Finalize));
     let mut failure = FirstPanic::new();
     let replacement = failure.contain(|| tree.insert(view, host, logical_index, owner));

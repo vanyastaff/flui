@@ -536,3 +536,81 @@ fn a_key_kept_in_place_and_mounted_elsewhere_is_reported() {
     assert_eq!(reports.len(), 1, "one key, two parents: {reports:?}");
     assert_ne!(reports[0].first_parent, reports[0].second_parent);
 }
+
+/// The report names the parents in the order of their newest builds: one that builds again in the
+/// frame declares its key anew, after the others.
+#[test]
+fn a_parent_that_builds_again_declares_its_key_after_the_others() {
+    for builds_again in [false, true] {
+        let key = GlobalKey::new();
+        let held = Keyed {
+            key: key.clone(),
+            tag: 1,
+        };
+        let other = KeyedLeaf { key: key.clone() };
+        let row = |child: BoxedView| {
+            Row {
+                children: vec![child],
+            }
+            .boxed()
+        };
+        let mut trees = Trees::new();
+        trees.declare(vec![row(held.boxed()), row(other.boxed())]);
+        trees.build();
+        let [first, second] = trees.children(trees.root)[..] else {
+            panic!("the root has two rows");
+        };
+        if builds_again {
+            let node = trees.tree.get_mut(first).expect("the row stands");
+            node.element_mut().mark_needs_build();
+            trees
+                .owner
+                .schedule_build_for(first, 1, flui_view::RebuildReason::ParentUpdate);
+            trees.build();
+        }
+        trees.owner.finalize_tree(&mut trees.tree);
+
+        let reports = trees.owner.take_global_key_diagnostics();
+        let named: Vec<_> = reports
+            .iter()
+            .map(|report| (report.first_parent, report.second_parent))
+            .collect();
+        let expected = if builds_again {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        assert_eq!(named, [expected], "builds again: {builds_again}");
+    }
+}
+
+/// Two lazy lists that hold one key take the element from each other in every pass of the frame's
+/// layout. That is one mistake of the application's, reported once a frame, however many passes
+/// there were.
+#[test]
+fn two_lazy_lists_that_hold_one_key_are_reported_once_a_frame() {
+    use crate::interrupted_lazy_service::list_of;
+    use crate::lazy_update_containment::{LazyList, LazyViewport};
+
+    let key = GlobalKey::new();
+    let list = |tag| {
+        let key = key.clone();
+        list_of(1, move |_| {
+            Keyed {
+                key: key.clone(),
+                tag,
+            }
+            .boxed()
+        })
+    };
+    let page = LazyViewport {
+        slivers: vec![list(1), list(2)],
+    };
+    let mut lists = LazyList::over(&page);
+    lists.owner.finalize_tree(&mut lists.tree);
+    let reports = lists.owner.take_global_key_diagnostics();
+    let [report] = &reports[..] else {
+        panic!("one key, two lists: {reports:?}");
+    };
+    assert_ne!(report.first_parent, report.second_parent);
+}

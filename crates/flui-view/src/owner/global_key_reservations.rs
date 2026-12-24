@@ -55,8 +55,8 @@
 //!    eager same-parent check already has.
 //! 3. **Verification order is deterministic.** Both ledgers are held in
 //!    declaration order rather than hash order, so the report is
-//!    reproducible: the parent that declared the key first in the frame is
-//!    always `first_parent`.
+//!    reproducible. The order is of parents: `first_parent` is the one whose
+//!    newest build in the frame was the first to declare anything.
 //! 4. **One parent declaring a key for two children is reported here.** There
 //!    is no separate mechanism to leave it to: the eager check in
 //!    `element_tree::retake_active_global_key` catches the shape in debug
@@ -108,7 +108,8 @@ pub struct DuplicateGlobalKey {
     /// The key's hash, for correlating with tracing output; zero for a key
     /// that panicked.
     pub key_hash: u64,
-    /// The parent that declared the key **first**, and the element it named.
+    /// The parent whose claim on the key comes **first**: of the claimants, the
+    /// one whose newest build was the first to declare anything in the frame.
     pub first_parent: ElementId,
     /// The element the first declaration named.
     pub first_child: ElementId,
@@ -148,21 +149,89 @@ struct Displacement {
     taken_by: ElementId,
 }
 
-/// The frame's reservations, in declaration order.
+/// What a frame recorded against each parent, the parents in the order they came in.
 ///
-/// Declaration order is load-bearing, not incidental: it is what makes the
-/// duplicate report reproducible across runs (see this module's property
-/// 3). `parents` is the ordered parent list and `by_parent` holds each
-/// parent's own ordered declarations.
+/// The order is load-bearing: it makes the duplicate report the same on every run (this module's
+/// property 3).
+struct Ledger<T> {
+    /// A parent that was withdrawn leaves its place empty, and comes in last if it is recorded
+    /// again.
+    order: Vec<Option<ElementId>>,
+    records: FxHashMap<ElementId, Records<T>>,
+}
+
+/// What a [`Ledger`] holds against one parent, in the order it was made.
+struct Records<T> {
+    /// The parent's place in [`Ledger::order`].
+    place: usize,
+    made: Vec<T>,
+}
+
+impl<T> Default for Ledger<T> {
+    fn default() -> Self {
+        Self {
+            order: Vec::new(),
+            records: FxHashMap::default(),
+        }
+    }
+}
+
+impl<T> Ledger<T> {
+    fn record(&mut self, parent: ElementId, record: T) {
+        let records = self.records.entry(parent).or_insert_with(|| {
+            self.order.push(Some(parent));
+            Records {
+                place: self.order.len() - 1,
+                made: Vec::new(),
+            }
+        });
+        records.made.push(record);
+    }
+
+    fn of(&self, parent: ElementId) -> &[T] {
+        self.records
+            .get(&parent)
+            .map_or(&[], |records| records.made.as_slice())
+    }
+
+    /// Takes out what is held against `parent`, for the caller to drop.
+    fn withdraw(&mut self, parent: ElementId) -> Option<Records<T>> {
+        let withdrawn = self.records.remove(&parent)?;
+        self.order[withdrawn.place] = None;
+        if self.records.is_empty() {
+            // A frame that ends with nothing recorded clears nothing.
+            self.order.clear();
+        }
+        Some(withdrawn)
+    }
+
+    fn parents(&self) -> impl Iterator<Item = ElementId> {
+        self.order.iter().flatten().copied()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
+    /// Empties the ledger, a record at a time in the order they were made: a map cleared whole
+    /// leaks what stands behind a destructor that panics.
+    fn clear(&mut self, failure: &mut FirstPanic) {
+        for parent in self.order.drain(..).flatten() {
+            let records = self.records.remove(&parent);
+            for record in records.into_iter().flat_map(|records| records.made) {
+                failure.retire(record);
+            }
+        }
+    }
+}
+
+/// The two ledgers of a frame (this module's "The mechanism").
 #[derive(Default)]
 pub(crate) struct GlobalKeyReservations {
-    parents: Vec<ElementId>,
-    by_parent: FxHashMap<ElementId, Vec<Reservation>>,
-    /// Parents robbed of a keyed child by someone else's graft, in the order
-    /// they were robbed. Cleared for a parent the moment it rebuilds — see
-    /// [`Displacement`].
-    displaced_parents: Vec<ElementId>,
-    displaced: FxHashMap<ElementId, Vec<Displacement>>,
+    declared: Ledger<Reservation>,
+    /// Against the parents robbed of a keyed child by someone else's graft. A parent leaves it
+    /// the moment it rebuilds: see [`Displacement`].
+    displaced: Ledger<Displacement>,
 }
 
 impl GlobalKeyReservations {
@@ -173,55 +242,19 @@ impl GlobalKeyReservations {
 
     /// Record that `parent` declared `child` carrying `key` in this frame.
     ///
-    /// Re-declaring the same `(parent, child)` pair overwrites rather than
-    /// accumulating — a parent that rebuilds twice in one frame has still
-    /// only made one claim on the key.
+    /// A `(parent, child)` declared twice is one claim, whichever of the claims on the key it is
+    /// ([`SeenKeys::claim`]). A child that leaves the tree again in this frame keeps its record,
+    /// which [`verify`] passes over: an [`ElementId`] names one element for good.
     pub(crate) fn reserve(&mut self, parent: ElementId, child: ElementId, key: &dyn ViewKey) {
-        let entries = match self.by_parent.entry(parent) {
-            std::collections::hash_map::Entry::Occupied(occupied) => occupied.into_mut(),
-            std::collections::hash_map::Entry::Vacant(vacant) => {
-                self.parents.push(parent);
-                vacant.insert(Vec::new())
-            }
-        };
-        if let Some(existing) = entries.iter_mut().find(|entry| entry.child == child) {
-            existing.key = OwnedGlobalKey::new(key.clone_key());
-            return;
-        }
-        entries.push(Reservation {
-            child,
-            key: OwnedGlobalKey::new(key.clone_key()),
-        });
+        let key = OwnedGlobalKey::new(key.clone_key());
+        self.declared.record(parent, Reservation { child, key });
     }
 
-    /// Drop `parent`'s reservation on `child`.
+    /// Record that `taken_by` grafted `child`, which carries `key`, out of `losing_parent`.
     ///
-    /// Called when a child leaves the tree after its parent claimed its key in
-    /// this frame (its insert failed, or a hook of its build), so that the
-    /// claim cannot make the parent look like a duplicate claimant.
-    ///
-    /// The copy of the key is dropped last, with the ledger settled: it is the
-    /// application's, and its destructor may panic.
-    pub(crate) fn forget(&mut self, parent: ElementId, child: ElementId) {
-        let Some(entries) = self.by_parent.get_mut(&parent) else {
-            return;
-        };
-        let forgotten: Vec<Reservation> = entries
-            .extract_if(.., |entry| entry.child == child)
-            .collect();
-        if entries.is_empty() {
-            self.by_parent.remove(&parent);
-            self.parents.retain(|&id| id != parent);
-        }
-        drop(forgotten);
-    }
-
-    /// Record that `taken_by` grafted `child` — which carries `key` — out
-    /// of `losing_parent`.
-    ///
-    /// A no-op when `losing_parent` has already declared that child itself
-    /// this frame: the ordinary reservation walk will report that conflict,
-    /// and recording it twice would report one defect twice.
+    /// A no-op when `losing_parent` has already declared that child itself this frame: the
+    /// reservation walk reports that conflict, and recording it twice would report one defect
+    /// twice.
     pub(crate) fn displace(
         &mut self,
         losing_parent: ElementId,
@@ -229,30 +262,17 @@ impl GlobalKeyReservations {
         key: &dyn ViewKey,
         taken_by: ElementId,
     ) {
-        let already_declared = self
-            .by_parent
-            .get(&losing_parent)
-            .is_some_and(|entries| entries.iter().any(|entry| entry.child == child));
-        if already_declared {
+        let mut declared = self.declared.of(losing_parent).iter();
+        if declared.any(|declared| declared.child == child) {
             return;
         }
-        let entries = match self.displaced.entry(losing_parent) {
-            std::collections::hash_map::Entry::Occupied(occupied) => occupied.into_mut(),
-            std::collections::hash_map::Entry::Vacant(vacant) => {
-                self.displaced_parents.push(losing_parent);
-                vacant.insert(Vec::new())
-            }
-        };
-        if let Some(existing) = entries.iter_mut().find(|entry| entry.child == child) {
-            existing.key = OwnedGlobalKey::new(key.clone_key());
-            existing.taken_by = taken_by;
-            return;
-        }
-        entries.push(Displacement {
+        let key = OwnedGlobalKey::new(key.clone_key());
+        let robbery = Displacement {
             child,
-            key: OwnedGlobalKey::new(key.clone_key()),
+            key,
             taken_by,
-        });
+        };
+        self.displaced.record(losing_parent, robbery);
     }
 
     /// Drop everything this frame recorded *about* `parent`, because
@@ -266,39 +286,23 @@ impl GlobalKeyReservations {
     /// is exactly how a parent consents to having lost a child: the tree it
     /// is about to produce is the one that will be checked.
     ///
-    /// The copies of the keys are dropped last, as in [`Self::forget`].
+    /// The copies of the keys are dropped last, with both ledgers settled: they
+    /// are the application's, and a destructor of one may panic.
     pub(crate) fn note_parent_rebuild(&mut self, parent: ElementId) {
-        let reserved = self.by_parent.remove(&parent);
-        if reserved.is_some() {
-            self.parents.retain(|&id| id != parent);
-        }
-        let displaced = self.displaced.remove(&parent);
-        if displaced.is_some() {
-            self.displaced_parents.retain(|&id| id != parent);
-        }
-        drop((reserved, displaced));
+        let declared = self.declared.withdraw(parent);
+        let displaced = self.displaced.withdraw(parent);
+        drop((declared, displaced));
     }
 
     /// Whether anything was recorded this frame.
     pub(crate) fn is_empty(&self) -> bool {
-        self.by_parent.is_empty() && self.displaced.is_empty()
+        self.declared.is_empty() && self.displaced.is_empty()
     }
 
     /// Forget everything recorded.
-    ///
-    /// The copies of the keys are dropped one by one, in declaration order: a
-    /// map cleared whole leaks what stands behind a destructor that panics.
     pub(crate) fn clear(&mut self, failure: &mut FirstPanic) {
-        for parent in self.parents.drain(..) {
-            for reservation in self.by_parent.remove(&parent).into_iter().flatten() {
-                failure.retire(reservation);
-            }
-        }
-        for parent in self.displaced_parents.drain(..) {
-            for displacement in self.displaced.remove(&parent).into_iter().flatten() {
-                failure.retire(displacement);
-            }
-        }
+        self.declared.clear(failure);
+        self.displaced.clear(failure);
     }
 }
 
@@ -316,29 +320,42 @@ struct SeenKeys<'a> {
     buckets: std::collections::HashMap<u64, Vec<SeenKey<'a>>>,
 }
 
-/// One key already claimed during this verification pass, and by whom for
-/// which child.
+/// The parent that declared a key, and the child it declared it for.
+type Claim = (ElementId, ElementId);
+
+/// One key claimed during this verification pass, and each claim on it once.
 struct SeenKey<'a> {
     key: &'a dyn ViewKey,
-    parent: ElementId,
-    child: ElementId,
+    first: Claim,
+    others: Vec<Claim>,
 }
 
 impl<'a> SeenKeys<'a> {
-    /// Claims `key` for `child` under `parent`, or answers the
-    /// `(parent, child)` that already did.
+    /// Claims `key` for `child` under `parent`, or answers the claim that came first.
+    ///
+    /// A claim made twice is no conflict of its own: two lazy lists that hold one key take the
+    /// element from each other in every pass of the frame's layout, and declare it each time.
     fn claim(
         &mut self,
         key: &'a dyn ViewKey,
         parent: ElementId,
         child: ElementId,
-    ) -> Option<(ElementId, ElementId)> {
+    ) -> Option<Claim> {
+        let claim = (parent, child);
         let bucket = self.buckets.entry(key.key_hash()).or_default();
-        if let Some(seen) = bucket.iter().find(|seen| seen.key.key_eq(key)) {
-            return Some((seen.parent, seen.child));
+        let Some(seen) = bucket.iter_mut().find(|seen| seen.key.key_eq(key)) else {
+            bucket.push(SeenKey {
+                key,
+                first: claim,
+                others: Vec::new(),
+            });
+            return None;
+        };
+        if seen.first == claim || seen.others.contains(&claim) {
+            return None;
         }
-        bucket.push(SeenKey { key, parent, child });
-        None
+        seen.others.push(claim);
+        Some(seen.first)
     }
 }
 
@@ -373,14 +390,11 @@ pub(crate) fn verify(
 ) {
     let mut seen = SeenKeys::default();
 
-    for &parent in &reservations.parents {
-        let Some(entries) = reservations.by_parent.get(&parent) else {
-            continue;
-        };
+    for parent in reservations.declared.parents() {
         if !tree.contains(parent) {
             continue;
         }
-        for entry in entries {
+        for entry in reservations.declared.of(parent) {
             let Some(child_node) = tree.get(entry.child) else {
                 continue;
             };
@@ -388,15 +402,9 @@ pub(crate) fn verify(
                 continue;
             }
             let claimed = failure.contain(|| seen.claim(entry.key.as_ref(), parent, entry.child));
-            let Some((first_parent, first_child)) = claimed.flatten() else {
+            let Some(first) = claimed.flatten() else {
                 continue;
             };
-            if first_parent == parent && first_child == entry.child {
-                // Not a second claim at all — `reserve` keeps one entry per
-                // `(parent, child)`, so this can only be reached if a caller
-                // hand-built the ledger. Nothing to report.
-                continue;
-            }
 
             // A key claimed twice by ONE parent for two different children
             // is reported here too. There is no
@@ -409,7 +417,7 @@ pub(crate) fn verify(
             reports.push(report_duplicate(
                 tree,
                 entry.key.as_ref(),
-                (first_parent, first_child),
+                first,
                 (parent, entry.child),
                 failure,
             ));
@@ -427,14 +435,11 @@ fn verify_displacements(
     reports: &mut Vec<DuplicateGlobalKey>,
     failure: &mut FirstPanic,
 ) {
-    for &losing_parent in &reservations.displaced_parents {
-        let Some(entries) = reservations.displaced.get(&losing_parent) else {
-            continue;
-        };
+    for losing_parent in reservations.displaced.parents() {
         if !tree.contains(losing_parent) {
             continue;
         }
-        for entry in entries {
+        for entry in reservations.displaced.of(losing_parent) {
             let Some(child_node) = tree.get(entry.child) else {
                 continue;
             };
@@ -465,8 +470,8 @@ fn verify_displacements(
 fn report_duplicate(
     tree: &mut ElementTree,
     key: &dyn ViewKey,
-    first: (ElementId, ElementId),
-    second: (ElementId, ElementId),
+    first: Claim,
+    second: Claim,
     failure: &mut FirstPanic,
 ) -> DuplicateGlobalKey {
     let (first_parent, first_child) = first;
