@@ -1,27 +1,7 @@
-//! GPU readback acceptance gate for the morphology (dilate/erode) filter pass.
+//! Readbacks of the dilate and erode filter.
 //!
-//! ## Test inventory
-//!
-//! | # | Gate | Requirement |
-//! |---|------|-------------|
-//! | M2 | GPU | dilate opaque: content border expands by ceil(radius) |
-//!
-//! ## Premul-direct invariant
-//!
-//! max/min operates on **premultiplied** RGBA — there is NO unpremultiply step.
-//! Adjacent pixels `(128,128,128,255)` and `(128,128,128,128)` have premul-max
-//! RGB=128 but unpremul-max RGB=255, so a translucent pair would discriminate
-//! the two paths. **Unasserted:** no test pins this.
-//!
-//! ## Decal semantics
-//!
-//! Pixels outside the declared `content_bounds` in UV substitute transparent
-//! black (`vec4(0)`) for both dilate and erode rather than clamping to the edge
-//! colour.
-//!
-//! All tests use `testing` feature-gate and follow the same harness
-//! pattern as `tests::color_matrix_filter`.  The 64×64 surface avoids DX12
-//! small-texture copy artefacts.
+//! Both read premultiplied channels as they are, and transparency past the
+//! content they are drawn from, not its edge.
 
 #[cfg(all(test, feature = "testing"))]
 mod gpu_tests {
@@ -33,7 +13,7 @@ mod gpu_tests {
 
     use crate::{
         painter::FramePainter,
-        record::command_ir::{ImageFilterSpec, MorphOp},
+        record::command_ir::{ImageFilterPass, ImageFilterSpec, MorphOp},
     };
 
     // ── Harness constants ─────────────────────────────────────────────────────
@@ -112,7 +92,7 @@ mod gpu_tests {
     /// border, proving the filter expanded the content by ceil(radius) pixels.
     ///
     /// **Proves:**
-    /// - The H→V two-pass scan correctly expands the content by `ceil(radius)`.
+    /// - The passes across and down expand the content by `ceil(radius)`.
     /// - Interior pixels of the content rect stay at their original colour.
     ///
     /// **Fails if:** the dilate kernel has the wrong sign convention, the passes
@@ -284,17 +264,126 @@ mod gpu_tests {
         );
     }
 
-    // ── M3: erode opaque — border contracts ───────────────────────────────────
+    /// Dilated and eroded, a picture of translucent cells of different colours
+    /// is the extreme of each premultiplied channel over the kernel's window,
+    /// texel for texel, whatever passes its radii take along each axis.
+    #[test]
+    fn a_morphology_is_the_extreme_of_its_window() {
+        const WIDTH: u32 = 128;
+        const HEIGHT: u32 = 96;
+        /// Where the picture lies: clear of the surface's edges, and an odd
+        /// number of texels from them.
+        const CONTENT: [u32; 4] = [9, 7, 119, 89];
 
-    // ── M4: discriminating premul (G2 anti-vacuous) ───────────────────────────
+        let (device, queue) = acquire_test_device_and_queue();
+        let draw = |radius: [f32; 2], op: MorphOp| {
+            let (surface_tex, surface_view) = crate::tests::support::create_sampleable_target(
+                &device,
+                "Morphology Window Surface",
+                WIDTH,
+                HEIGHT,
+                SURFACE_FORMAT,
+            );
+            clear_surface(&device, &queue, &surface_view, wgpu::Color::TRANSPARENT);
+            let mut painter = FramePainter::with_shared_device(
+                Arc::clone(&device),
+                Arc::clone(&queue),
+                SURFACE_FORMAT,
+                (WIDTH, HEIGHT),
+            );
+            painter.save_layer_with_image_filter(ImageFilterSpec::Chain(smallvec::smallvec![
+                ImageFilterPass::Morph { radius, op }
+            ]));
+            // Cells of 5 by 3 texels, each channel from a multiplicative hash of its place.
+            for (row, y) in (CONTENT[1]..CONTENT[3]).step_by(3).enumerate() {
+                for (column, x) in (CONTENT[0]..CONTENT[2]).step_by(5).enumerate() {
+                    let cell = (row as u32 * 64 + column as u32 + 1).wrapping_mul(0x9E37_79B1);
+                    let [red, green, blue, alpha] = cell.to_be_bytes();
+                    let width = 5.min(CONTENT[2] - x);
+                    let height = 3.min(CONTENT[3] - y);
+                    painter.draw_rect(
+                        Rect::from_xywh(
+                            f64::from(x),
+                            f64::from(y),
+                            f64::from(width),
+                            f64::from(height),
+                        ),
+                        &Paint::fill(Color::rgba(red, green, blue, alpha.max(40)))
+                            .with_anti_alias(false),
+                    );
+                }
+            }
+            painter.restore_layer();
+            let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+            painter
+                .render(
+                    crate::device::RenderTarget::sampleable(&surface_view, &surface_tex),
+                    &mut encoder,
+                )
+                .expect("a morphology renders");
+            queue.submit(encoder.finish());
+            crate::tests::support::readback_pixels(&device, &queue, &surface_tex, WIDTH, HEIGHT)
+        };
+        let content = draw([0.0, 0.0], MorphOp::Dilate);
+        let [x, y] = [CONTENT[0] as usize, CONTENT[1] as usize];
+        assert_ne!(content[y * WIDTH as usize + x], [0; 4]);
+        assert_eq!(content[y * WIDTH as usize + x - 1], [0; 4]);
 
-    // ── M5: decal boundary ────────────────────────────────────────────────────
-
-    // ── M6: grown_bounds wiring ───────────────────────────────────────────────
-
-    // ── Erode shrinks at the viewport decal boundary ───────────────────────────
-
-    // ── Tight-bounds dilate — corner growth and placement ──────────────────────
-
-    // ── Tight-bounds erode shrinks at the content-rect edge ────────────────────
+        // One, two and three passes an axis, and none along one of them.
+        for radius in [
+            [1.0, 5.0],
+            [13.0, 2.0],
+            [40.0, 30.0],
+            [70.0, 6.0],
+            [0.0, 7.0],
+        ] {
+            for op in [MorphOp::Dilate, MorphOp::Erode] {
+                let extreme = |a: u8, b: u8| match op {
+                    MorphOp::Dilate => a.max(b),
+                    MorphOp::Erode => a.min(b),
+                };
+                let neutral = match op {
+                    MorphOp::Dilate => 0,
+                    MorphOp::Erode => 255,
+                };
+                let along = |read: &[[u8; 4]], reach: i64, step: [i64; 2]| -> Vec<[u8; 4]> {
+                    let [width, height] = [i64::from(WIDTH), i64::from(HEIGHT)];
+                    (0..width * height)
+                        .map(|at| {
+                            (-reach..=reach).fold([neutral; 4], |acc, tap| {
+                                let x = at % width + tap * step[0];
+                                let y = at / width + tap * step[1];
+                                let inside = (0..width).contains(&x) && (0..height).contains(&y);
+                                let texel = if inside {
+                                    read[(y * width + x) as usize]
+                                } else {
+                                    [0; 4]
+                                };
+                                std::array::from_fn(|channel| extreme(acc[channel], texel[channel]))
+                            })
+                        })
+                        .collect()
+                };
+                let across = along(&content, radius[0] as i64, [1, 0]);
+                let expected = along(&across, radius[1] as i64, [0, 1]);
+                let drawn = draw(radius, op);
+                let wrong = (0..expected.len()).find(|&at| drawn[at] != expected[at]);
+                assert!(
+                    wrong.is_none(),
+                    "{op:?} by {radius:?}: {:?} is {:?} and not {:?}",
+                    wrong.map(|at| (at % WIDTH as usize, at / WIDTH as usize)),
+                    wrong.map(|at| drawn[at]),
+                    wrong.map(|at| expected[at])
+                );
+                // An erosion whose window is wider than the picture leaves none of it.
+                let picture = f64::from(CONTENT[2] - CONTENT[0]);
+                let window = 2.0 * f64::from(radius[0]) + 1.0;
+                let shows = op == MorphOp::Dilate || window <= picture;
+                assert!(
+                    expected != content && expected.iter().any(|texel| *texel != [0; 4]) == shows,
+                    "{op:?} by {radius:?} changes the picture, and leaves some of it: {shows}"
+                );
+            }
+        }
+    }
 }

@@ -286,10 +286,10 @@ impl FramePainter {
                 )
             });
             let has_tiled_blur = last_tiled_blur.is_some();
-            let all_per_pixel = passes.iter().all(|pass| {
+            let resampled = passes.iter().any(|pass| {
                 matches!(
                     pass,
-                    ImageFilterPass::Lut(_) | ImageFilterPass::ColorMatrix(_)
+                    ImageFilterPass::Resample { .. } | ImageFilterPass::Projective(_)
                 )
             });
             let creates_alpha = passes
@@ -305,10 +305,12 @@ impl FramePainter {
                 ContentBounds::Empty | ContentBounds::Unbounded => None,
                 ContentBounds::Bounded(bounds) => Some(if has_tiled_blur {
                     bounds
-                } else if all_per_pixel {
-                    bounds.expand_to_int()
-                } else {
+                } else if resampled {
+                    // Transparent texels around the content, for an edge read
+                    // between them to fade over.
                     bounds.expand(2.0).expand_to_int()
+                } else {
+                    bounds.expand_to_int()
                 }),
             };
             let fallback_input = if has_tiled_blur {
