@@ -1065,6 +1065,85 @@ pub(crate) fn a_path_holds_the_corners_it_is_drawn_with() {
     assert!(held.is_some_and(|corner| corner.x.is_nan()), "{held:?}");
 }
 
+/// A corner without a positive radius on both axes is square and takes no room from the others,
+/// for the shape as for the path of it: beside such a corner the radii that fit stay as they
+/// are, and the ones that do not are scaled without it. A hit test of the shape and one of its
+/// path answer alike.
+pub(crate) fn a_corner_square_on_one_axis_takes_no_room_from_the_others() {
+    let rect = Rect::from_xywh(3.0, 5.0, 100.0, 20.0);
+    let square = [
+        Radius::elliptical(200.0, 0.0),
+        Radius::elliptical(0.0, 200.0),
+        Radius::elliptical(200.0, -4.0),
+        Radius::elliptical(-4.0, 200.0),
+    ];
+    // Radii that fit the box, and radii scaled to half of what they are.
+    for others in [10.0, 20.0].map(Radius::circular) {
+        for (corner, at) in square
+            .into_iter()
+            .flat_map(|c| (0..4).map(move |at| (c, at)))
+        {
+            let mut given = [others; 4];
+            given[at] = corner;
+            let mut drawn = [Radius::circular(10.0); 4];
+            drawn[at] = Radius::ZERO;
+
+            let [tl, tr, br, bl] = given;
+            let rounded = RRect::from_rect_and_corners(rect, tl, tr, br, bl);
+            let squircle = RSuperellipse::from_rect_and_corners(rect, tl, tr, br, bl);
+            let [tl, tr, br, bl] = drawn;
+            assert_eq!(
+                rounded.normalized(),
+                RRect::from_rect_and_corners(rect, tl, tr, br, bl),
+                "{given:?}"
+            );
+            assert_eq!(
+                squircle.normalized(),
+                RSuperellipse::from_rect_and_corners(rect, tl, tr, br, bl),
+                "{given:?}"
+            );
+
+            let rounded_path = Path::from_rrect(rounded);
+            agree(
+                rect,
+                |at| rounded.contains(at),
+                |at| rounded_path.contains(at),
+            );
+            let squircle_path = Path::from_rsuperellipse(squircle);
+            agree(
+                rect,
+                |at| squircle.contains(at),
+                |at| squircle_path.contains(at),
+            );
+        }
+    }
+}
+
+/// Asserts that `shape` and `path` hold the same points of `rect` and around it, apart from those
+/// within a tenth of the outline, where the curves of a path only come close to the shape.
+fn agree(rect: Rect<f64>, shape: impl Fn(Point<f64>) -> bool, path: impl Fn(Point<f64>) -> bool) {
+    let mut held = 0;
+    for row in 0..48 {
+        for column in 0..208 {
+            let at = Point::new(
+                rect.left() - 1.8 + f64::from(column) * 0.5,
+                rect.top() - 1.8 + f64::from(row) * 0.5,
+            );
+            let inside = shape(at);
+            let around = [(-0.1, 0.0), (0.1, 0.0), (0.0, -0.1), (0.0, 0.1)];
+            if around
+                .iter()
+                .any(|&(dx, dy)| shape(Point::new(at.x + dx, at.y + dy)) != inside)
+            {
+                continue;
+            }
+            assert_eq!(path(at), inside, "{at:?}");
+            held += usize::from(inside);
+        }
+    }
+    assert!(held > 7_000, "{held} points inside");
+}
+
 /// A pill whose height is not a whole number stays one wherever it is moved: the move may round
 /// its side an ulp shorter than its two radii, which are then fitted to the side it has.
 pub(crate) fn a_moved_pill_keeps_radii_that_fit_its_sides() {

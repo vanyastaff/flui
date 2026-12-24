@@ -6,7 +6,7 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::Paint;
 use flui_painting::paint::TextureId;
-use flui_painting::{DisplayList, DrawOp};
+use flui_painting::{DamageExtent, DisplayList, DrawOp};
 use smallvec::SmallVec;
 
 use super::geometry::{Reach, Scope};
@@ -66,6 +66,9 @@ pub struct Chunk {
     version: ContentVersion,
     commands: DisplayList,
     bounds: Bounds,
+    /// How far a blur in it reaches, already in `bounds`, equally in every direction of the
+    /// surface ([`Scope::spread`]).
+    spread: f64,
     textures: SmallVec<[TextureId; 1]>,
     reads_destination: bool,
 }
@@ -87,6 +90,7 @@ impl Chunk {
             version,
             commands,
             bounds: Bounds::Finite(Rect::ZERO),
+            spread: 0.0,
             textures: SmallVec::new(),
             reads_destination: false,
         };
@@ -117,6 +121,7 @@ impl Chunk {
     /// so a caller runs this with no borrow held.
     pub(crate) fn empty(&mut self) {
         self.bounds = Bounds::Finite(Rect::ZERO);
+        self.spread = 0.0;
         self.reads_destination = false;
         self.textures.clear();
         self.commands.clear();
@@ -131,7 +136,12 @@ impl Chunk {
     /// destination from its commands.
     fn measure(&mut self) {
         let commands = &self.commands;
-        self.bounds = match commands.damage_extent() {
+        let extent = commands.damage_extent();
+        self.spread = match extent {
+            Some(DamageExtent::Bounded { spread, .. }) => spread,
+            Some(DamageExtent::Unbounded) | None => 0.0,
+        };
+        self.bounds = match extent {
             None => Bounds::Finite(Rect::ZERO),
             Some(extent) => match extent.covering_rect() {
                 Some(rect) if rect.is_finite() => Bounds::Finite(rect),
@@ -183,6 +193,14 @@ impl Chunk {
     #[must_use]
     pub fn bounds(&self) -> Bounds {
         self.bounds
+    }
+
+    /// What replaying it draws, in the boundary's space.
+    pub(crate) fn scope(&self) -> Scope {
+        Scope {
+            spread: self.spread,
+            ..Scope::drawn(Reach::of(self.bounds))
+        }
     }
 
     /// The external textures it draws, each once.
@@ -293,7 +311,7 @@ pub(crate) enum LinkRole {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Level {
     /// The union of what its chunks draw.
-    pub(crate) chunks: Reach,
+    pub(crate) chunks: Scope,
     /// How many of its entries are a chunk or an effect: those a block of
     /// siblings can bound, as a child boundary's subtree is its version's to
     /// know.
@@ -303,7 +321,7 @@ pub(crate) struct Level {
 
 impl Level {
     const EMPTY: Self = Self {
-        chunks: Reach::Nothing,
+        chunks: Scope::EMPTY,
         bounded: 0,
         holds_effect: false,
     };
@@ -379,7 +397,7 @@ impl From<Effect> for DrawnEffect {
 fn read_draws(effects: &[EffectScope], layers: &mut [DrawnEffect], stale: impl Fn(usize) -> bool) {
     for (at, (scope, layer)) in effects.iter().zip(&mut *layers).enumerate() {
         if stale(at) {
-            layer.draws = (!scope.holds_slot).then(|| Scope::drawn(scope.level.chunks));
+            layer.draws = (!scope.holds_slot).then_some(scope.level.chunks);
         }
     }
     // The effects stand in paint order, an effect before those in its scope:
@@ -582,7 +600,7 @@ impl Stream {
                 }
                 Entry::Chunk { chunk, .. } => {
                     level.bounded += 1;
-                    level.chunks = level.chunks.union(Reach::of(chunk.bounds()));
+                    level.chunks = level.chunks.join(chunk.scope());
                     chunk_textures.extend(chunk.textures().iter().map(|texture| (*texture, index)));
                     if chunk.reads_destination() {
                         chunk_closures.push(index);
@@ -620,7 +638,7 @@ impl Stream {
             }
         }
         blocks.refill(families, false, |position| match &entries[position] {
-            Entry::Chunk { chunk, .. } => Scope::drawn(Reach::of(chunk.bounds())),
+            Entry::Chunk { chunk, .. } => chunk.scope(),
             Entry::Slot { .. } | Entry::Effect { .. } => Scope::ANYWHERE,
         });
         *held = entries;
@@ -776,7 +794,7 @@ impl LayerIndexes {
 /// an effect as its layer among `layers` says.
 fn drawn_by<'s>(stream: &'s Stream, layers: &'s [DrawnEffect]) -> impl Fn(usize) -> Scope + 's {
     |position| match &stream.entries[position] {
-        Entry::Chunk { chunk, .. } => Scope::drawn(Reach::of(chunk.bounds())),
+        Entry::Chunk { chunk, .. } => chunk.scope(),
         Entry::Effect { .. } => position_of(&stream.effects, EntryIndex::at(position))
             .and_then(|at| layers[at].draws)
             .unwrap_or(Scope::ANYWHERE),
@@ -916,7 +934,7 @@ impl BoundaryContent {
     }
 
     /// What the top-level chunks draw, in the boundary's space.
-    pub(crate) fn top_chunks(&self) -> Reach {
+    pub(crate) fn top_chunks(&self) -> Scope {
         self.stream.top.chunks
     }
 

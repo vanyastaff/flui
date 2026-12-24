@@ -12,7 +12,7 @@ use crate::{
     paint::{Paint, Path, Shader},
     styling::{BorderRadius, BoxDecoration, Color, Gradient, ResolvedBorder},
 };
-use flui_foundation::geometry::{Circle, DevicePixelRatio, Offset, Point, RRect, Radius, Rect};
+use flui_foundation::geometry::{Circle, DevicePixelRatio, Offset, Point, RRect, Rect};
 
 use super::box_shadow_paint::{
     CastShape, circle_rrect, paint_inset_shadow, paint_outer_shadow, shadow_outset,
@@ -385,33 +385,32 @@ fn decoration_rrect(rect: Rect<f64>, decoration: &BoxDecoration) -> Option<RRect
         .map(|radius| fitted_rrect(rect, radius))
 }
 
-/// `rect` with the corners `radius` authors, fitted to it: a corner without a positive radius on
-/// both axes is square, and radii that overlap shrink together ([`RRect::normalized`]).
+/// `rect` with the corners `radius` authors as they are drawn: a corner without a positive radius
+/// on both axes is square, and radii that overlap shrink together ([`RRect::normalized`]).
 ///
 /// Fitted once, before anything is derived from the shape. A border's inner edge, a padding box
 /// and a shadow's silhouette are computed from the radii the fill is drawn with; from the
 /// authored ones, each would be fitted by a factor of its own and leave the outer curve. A rect
 /// or a radius that is not finite stays as authored, for the canvas to refuse.
 pub(super) fn fitted_rrect(rect: Rect<f64>, radius: BorderRadius) -> RRect {
-    let authored = [
+    let corners = [
         radius.top_left,
         radius.top_right,
         radius.bottom_right,
         radius.bottom_left,
     ];
+    let [top_left, top_right, bottom_right, bottom_left] = corners;
+    let authored =
+        RRect::from_rect_and_corners(rect, top_left, top_right, bottom_right, bottom_left);
     let finite = rect.is_finite()
-        && authored
+        && corners
             .iter()
             .all(|corner| corner.x.is_finite() && corner.y.is_finite());
-    let [top_left, top_right, bottom_right, bottom_left] = authored.map(|corner| {
-        if finite && !(corner.x > 0.0 && corner.y > 0.0) {
-            Radius::ZERO
-        } else {
-            corner
-        }
-    });
-    let rrect = RRect::from_rect_and_corners(rect, top_left, top_right, bottom_right, bottom_left);
-    if finite { rrect.normalized() } else { rrect }
+    if finite {
+        authored.normalized()
+    } else {
+        authored
+    }
 }
 
 /// Paints the border of a circle, inside its fill.

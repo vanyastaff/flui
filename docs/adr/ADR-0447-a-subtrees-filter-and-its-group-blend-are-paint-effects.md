@@ -1174,7 +1174,7 @@ A `Proposed` record supersedes nothing. Accepting this one supersedes these clau
 | ADR-0490 §2 | "Inside a transform scope, under a node's own transform effect and inside a pinned scope it is `Open` again" | Also under a node whose own effects hold one whose `effect_reach` is not `Ink` (§6) |
 | ADR-0490 §2 | "An update of a node's own effects can bring or take a transform and so open or close the cull below it" | An update that raises an effect's class of reach is also refused and repaints (§6) |
 | ADR-0490 §3 | "A scale the scene applies above the content is the one case the walk cannot see" | A shear or a turned uneven scale above the content is another, for a node under a blur of its own (§6) |
-| ADR-0425 §8 | "a node does not know the scale above it", for the stored bounds | Stands, and is why a stored bound holds a filter's reach in local units. Both `StoredBounds` members take it |
+| ADR-0425 §8 | "a node does not know the scale above it", for the stored bounds | Stands, and is why a stored bound holds a filter's reach in local units, in the one box a node keeps ([ADR-0517](ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)) |
 | ADR-0321 §1 | `opacity`: "its own, every ancestor's and their paint scopes', multiplied" | Each factor is the composite's `shown_alpha` (§3): a subtree drawn under a mode that shows no colour of its source is presented at 0 |
 
 ADR-0102 §6 stands: a group composites its whole region with its mode. ADR-0099 §1 to §4 state
