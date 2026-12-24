@@ -371,7 +371,9 @@ fn a_scale_between_two_levels_mixes_them() {
 }
 
 /// An image drawn at its own size shows its own texels at every quality, whole and cropped,
-/// whatever its side: no pixel is mixed with its neighbour or with a coarser level.
+/// whatever its side: no pixel is mixed with its neighbour or with a coarser level. A sampler
+/// that interpolates takes the texel's centre to 1/256 of a texel, so a neighbour may move a
+/// colour by one code; the nearest texel is the texel.
 ///
 /// Red-check: add one to the level in `read_point` of `texture_image.wgsl` and a pixel is a mean
 /// of four texels.
@@ -392,6 +394,7 @@ fn an_image_at_its_own_size_shows_its_texels() {
                 FilterQuality::High,
             ] {
                 let paint = Paint::fill(Color::WHITE).with_filter_quality(quality);
+                let within = u8::from(quality != FilterQuality::None);
                 let frame = render(
                     &mut painter,
                     &device,
@@ -408,10 +411,15 @@ fn an_image_at_its_own_size_shows_its_texels() {
                 );
                 for y in 0..side - start {
                     for x in 0..side - start {
-                        assert_eq!(
-                            pixel_at(&frame.pixels, SIZE, x + 3, y + 7),
-                            texel(x + start, y + start),
-                            "side {side} from {start}, {quality:?}, pixel ({x}, {y})"
+                        let shown = pixel_at(&frame.pixels, SIZE, x + 3, y + 7);
+                        let texel = texel(x + start, y + start);
+                        assert!(
+                            shown
+                                .iter()
+                                .zip(texel)
+                                .all(|(a, b)| a.abs_diff(b) <= within),
+                            "side {side} from {start}, {quality:?}, pixel ({x}, {y}): \
+                             {shown:?} for {texel:?}"
                         );
                     }
                 }
