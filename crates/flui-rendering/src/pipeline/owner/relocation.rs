@@ -462,7 +462,6 @@ impl PipelineOwner {
                 root.clear_needs_layout();
                 root.clear_needs_compositing_bits_update();
                 root.clear_needs_paint();
-                root.clear_needs_semantics();
             }
             self.mark_needs_layout(root_id);
             self.mark_needs_compositing_bits_update(root_id);

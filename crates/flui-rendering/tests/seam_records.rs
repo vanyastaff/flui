@@ -198,7 +198,7 @@ fn the_layout_record_holds_what_was_laid_out_and_nothing_owed() {
             "`{name}` is laid out or owed, and only one"
         );
     }
-    for owed in ["needs_layout", "needs_paint", "needs_semantics"] {
+    for owed in ["needs_layout", "needs_paint"] {
         assert!(
             reported.contains(owed),
             "`{owed}` is a fact the tree reports"

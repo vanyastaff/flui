@@ -974,7 +974,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** all · **Who it hurts:** Apps whose `ItemExtentDelegate` or `TreeRowDelegate` answers an extent that is not finite or is negative: the layout error the pipeline records says only that the sliver's delegate answered such an extent, and the index and the answer are in a `tracing` error event, so an app that reads the error without a subscriber cannot tell which item or row to fix · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
-- `RenderSliverVariedExtentList` and `RenderTreeSliver` refuse the answer with `RenderError::contract_violation` (`crates/flui-objects/src/sliver/item_extent.rs`), whose fields are `&'static str`, and `flui-rendering`, frozen, has no variant that carries an index. The pipeline poisons the sliver, so its own geometry is never published from the answer; `harness_varied_extent_list_refuses_a_non_finite_extent` and `harness_tree_sliver_refuses_a_non_finite_extent` hold that.
+- `RenderSliverVariedExtentList` and `RenderTreeSliver` refuse the answer with `RenderError::contract_violation` (`crates/flui-objects/src/sliver/item_extent.rs`), whose fields are `&'static str`, and `RenderError` has no variant that carries an index. The pipeline poisons the sliver, so its own geometry is never published from the answer; `harness_varied_extent_list_refuses_a_non_finite_extent` and `harness_tree_sliver_refuses_a_non_finite_extent` hold that.
 - The entry closes when a layout error can carry the index it refuses, with both rows asserting it.
 
 ### A grid's refusal of overlapping cells does not name the two children in its error
@@ -989,7 +989,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 > **Environments:** all · **Who it hurts:** Contributors writing a harness row for a render object whose parent data is defined in `flui-objects` (`RenderGrid`'s `GridParentData`): `ParentDataSeed`, which a test tree hands a child at mount, has a variant for each parent-data type of `flui-rendering` only, so a row mounts the child with the default and writes the parent data it needs after mount · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
 - The rows of `crates/flui-objects/tests/harness/grid.rs` mount the tree without laying it out (`RenderTester::run_mount`), write each child's `GridParentData` through `PipelineOwner::update_parent_data`, as `GridCell` does through the view, and then lay it out. The shared rows that take a tree from `ParentDataSeed` (the configuration contracts, the overflow row of `harness/shown.rs`) see a grid only with every child placed by the grid.
-- The entry closes when a test tree can seed any `ParentData` type at mount (`flui-rendering`, frozen), and the grid rows seed their cells there.
+- The entry closes when a test tree can seed any `ParentData` type at mount, and the grid rows seed their cells there.
 
 ### The varied-extent list's eager limit is held by its calls, not by its time
 

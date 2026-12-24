@@ -26,12 +26,7 @@ use crate::pipeline::PipelineOwner;
 /// what it answered, where its parent put it, and what its layout computed beyond that
 /// ([`RenderObject::inspect_layout`](crate::traits::RenderObject::inspect_layout)), but for a
 /// layout builder's `needs_build`, which says its children owe a build.
-pub const OWED_FACTS: &[&str] = &[
-    "needs_layout",
-    "needs_paint",
-    "needs_semantics",
-    "needs_build",
-];
+pub const OWED_FACTS: &[&str] = &["needs_layout", "needs_paint", "needs_build"];
 
 /// The fields of a layer a record prints, in a boundary's content and in a presented scene: all
 /// but a picture's fingerprint, which holds across one build only and whose commands the

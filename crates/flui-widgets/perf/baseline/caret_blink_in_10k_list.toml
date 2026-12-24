@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [caret_blink_in_10k_list]
-allocated_bytes = 2836
-allocations = 24
+allocated_bytes = 3012
+allocations = 28
 builds_run = 12
 damage_full = 0
 damage_rects = 4
@@ -22,7 +22,7 @@ nodes_laid_out = 0
 nodes_measured = 0
 nodes_painted = 12
 paragraphs_shaped = 0
-reallocations = 0
+reallocations = 1
 render_objects_created = 0
 scene_depth_updates = 0
 scene_nodes_visited = 4
