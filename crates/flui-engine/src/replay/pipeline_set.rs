@@ -502,7 +502,7 @@ fn clip_table_bind_group_layout(gpu: PipelineDevice<'_>) -> GroupLayout {
         "Segment Clip Table Bind Group Layout",
         &[wgpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: true,

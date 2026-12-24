@@ -27,6 +27,7 @@ struct VertexOutput {
     @location(4) world_pos: vec2<f32>,
     @location(5) @interpolate(flat) stroke_width: f32,
     @location(6) @interpolate(flat) clip_id: u32,
+    @location(7) clip_place: vec2<f32>,
 }
 
 struct Viewport {
@@ -61,6 +62,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.rect_size = instance.bounds.zw;
     out.corner_radii = instance.corner_radii;
     out.world_pos = device_pos;
+    out.clip_place = placeInClip(instance.clip_id, device_pos);
     out.stroke_width = instance.stroke_width;
     out.clip_id = instance.clip_id;
     return out;
@@ -86,6 +88,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let normal = sdRoundedBoxNormal(p, half, in.corner_radii);
     let coverage = bandCoverage(dist, in.stroke_width, derivatives, normal);
     let alpha = select(subpixelCoverage(shape, coverage), coverage, band);
-    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
+    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id, in.clip_place);
     return vec4<f32>(in.color.rgb, in.color.a * alpha * clip_alpha);
 }

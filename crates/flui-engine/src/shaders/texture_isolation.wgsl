@@ -22,7 +22,7 @@ struct ImageIsolationOutput {
 fn fs_main(in: VertexOutput) -> ImageIsolationOutput {
     var output: ImageIsolationOutput;
     output.source = sampledImage(in);
-    output.coverage = clipAlphaFromTable(in.position.xy + image_isolation.origin, in.world_pos, in.clip_id);
+    output.coverage = clipAlphaFromTable(in.position.xy + image_isolation.origin, in.world_pos, in.clip_id, in.clip_place);
     output.source *= output.coverage;
     return output;
 }

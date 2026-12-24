@@ -37,6 +37,7 @@ struct VertexOutput {
     @location(7) @interpolate(flat) stop_offset: u32,
     @location(8) @interpolate(flat) clip_and_flags: vec2<u32>,
     @location(9) @interpolate(flat) corner_radii_y: vec4<f32>,
+    @location(10) clip_place: vec2<f32>,
 }
 
 // Uniforms
@@ -82,6 +83,7 @@ fn vertexStage(
 
     out.clip_position = vec4<f32>(clip_x, clip_y, instance.transform_translate.z, 1.0);
     out.world_pos = world_pos;
+    out.clip_place = placeInClip(instance.stops_and_clip.z, world_pos);
     out.local_pos = local_pos;
     out.linear_parameter = instance.geometry;
     out.rect_size = instance.bounds.zw;
@@ -111,6 +113,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
         in.clip_position.xy,
         in.world_pos,
         in.clip_and_flags.x,
+        in.clip_place,
     );
     let edge_alpha = gradientEdgeCoverage(
         in.stop_count,
