@@ -40,7 +40,8 @@ impl Seen {
 pub(crate) const CLOSE: &str = "Connection: close";
 
 /// Answers every request on a connection with `respond`, until the client
-/// closes it or a response says [`CLOSE`]. Its threads end with the process.
+/// closes it or a response says [`CLOSE`]; an empty response ends the
+/// connection without a byte of an answer. Its threads end with the process.
 pub(crate) struct Server {
     pub(crate) address: SocketAddr,
     log: Arc<Log>,
@@ -112,6 +113,9 @@ fn serve(stream: TcpStream, respond: &(impl Fn(&Seen) -> Vec<u8> + ?Sized), log:
         }
         log.seen.lock().push(seen.clone());
         let response = respond(&seen);
+        if response.is_empty() {
+            return;
+        }
         let closes = response
             .windows(CLOSE.len())
             .any(|bytes| bytes == CLOSE.as_bytes());

@@ -4,25 +4,34 @@
 //! the same event from the main queue.
 //!
 //! These are cases of `appkit_window`, whose harness gives them the main
-//! thread. They come first in its list: `application:openURLs:` counts as
-//! reaching a running application only after AppKit's launch finished inside
-//! the loop, and the other cases finish the launch by hand.
+//! thread. Each needs a process of its own, as nextest runs every case: a
+//! loop's launch is the process's, and `application:openURLs:` counts as
+//! reaching a running application only after `applicationDidFinishLaunching:`.
+//! AppKit tells the delegate so after its loop has started, so the main queue
+//! is served before it: an open sent from bootstrap through the main queue
+//! arrives while the application is still launching, and is its launch. The
+//! cases that open to a running application send their event from a turn the
+//! launch's own notification queues ([`send_once_launched`]).
 
 use std::cell::Cell;
+use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
 use flui_native::testing::app::{AppCall, AppLog};
 use flui_native::{AppHandler, MacOSPlatform, Platform as _, QuitAnswer};
 use flui_platform::Launch;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, class, msg_send};
-use objc2_app_kit::NSApplication;
-use objc2_foundation::{NSError, NSString, NSURL};
+use objc2_app_kit::{NSApplication, NSApplicationDidFinishLaunchingNotification};
+use objc2_foundation::{
+    NSError, NSNotification, NSNotificationCenter, NSObjectProtocol, NSString, NSURL,
+};
 
 /// `kCoreEventClass`, the class of the events every application answers.
 const CORE_EVENT: u32 = u32::from_be_bytes(*b"aevt");
@@ -93,6 +102,57 @@ fn send_to_this_process(class: u32, id: u32, about: &About) {
 /// it runs.
 fn send_from_the_loop(class: u32, id: u32, about: About) {
     DispatchQueue::main().exec_async(move || send_to_this_process(class, id, &about));
+}
+
+/// Send the event from the turn of the main queue that
+/// `NSApplicationDidFinishLaunchingNotification` queues, so it reaches an
+/// application whose launch is over: the notification is the one AppKit tells
+/// the delegate by (`applicationDidFinishLaunching:`), and the turn it queues
+/// runs after every observer of it heard it, the delegate included. Sent from
+/// bootstrap instead, the event arrives before it, as the launch.
+///
+/// The event is sent once; the observer stays until the returned value drops.
+#[expect(
+    unsafe_code,
+    reason = "AppKit's notification name and Foundation's observer, bound for this function alone"
+)]
+fn send_once_launched(class: u32, id: u32, about: About) -> LaunchObserver {
+    let about = Cell::new(Some(about));
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+        if let Some(about) = about.take() {
+            send_from_the_loop(class, id, about);
+        }
+    });
+    let center = NSNotificationCenter::defaultCenter();
+    // SAFETY: the name is AppKit's immutable notification-name constant; a
+    // `nil` object hears the notification from any sender and a `nil` queue
+    // runs the block where AppKit posts it, the main thread; the observer is
+    // removed when `LaunchObserver` drops.
+    let token = unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(NSApplicationDidFinishLaunchingNotification),
+            None,
+            None,
+            &block,
+        )
+    };
+    LaunchObserver { center, token }
+}
+
+/// The observer [`send_once_launched`] adds, removed as it drops.
+struct LaunchObserver {
+    center: Retained<NSNotificationCenter>,
+    token: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+}
+
+impl Drop for LaunchObserver {
+    #[expect(unsafe_code, reason = "Foundation's observer removal")]
+    fn drop(&mut self) {
+        let token: &AnyObject = (*self.token).as_ref();
+        // SAFETY: `token` is the observer `addObserverForName:` returned to
+        // this centre.
+        unsafe { self.center.removeObserver(token) };
+    }
 }
 
 /// A case's time to hear its event. An event that reached no one asks the
@@ -171,15 +231,16 @@ pub(super) fn a_quit_is_asked_of_the_application_and_ends_the_loop_on_its_consen
     );
 }
 
-/// Run an application that `about` is opened in by the event `id` of `class`,
-/// until it hears of it.
+/// Run an application that `about` is opened in by the event `id` of `class`
+/// once its launch is over, until it hears of it.
 fn opened_while_running(class: u32, id: u32, about: About) -> Rc<AppLog> {
     let platform = MacOSPlatform::try_new().expect("the AppKit platform");
     let log = AppLog::new();
     let patience = Patience::default();
     let started = patience.clone();
+    let waited = patience.clone();
+    let launched = send_once_launched(class, id, about);
     log.bootstrap(move |_| {
-        send_from_the_loop(class, id, about);
         started.start();
         Ok(())
     });
@@ -193,6 +254,8 @@ fn opened_while_running(class: u32, id: u32, about: About) -> Rc<AppLog> {
     Box::new(platform)
         .run(Rc::clone(&log) as Rc<dyn AppHandler>)
         .expect("the loop ran");
+    drop(launched);
+    assert!(!waited.ran_out(), "the open reached no one: {log:?}");
     log
 }
 

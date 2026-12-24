@@ -39,6 +39,31 @@ pub(super) enum Disposition {
     Cancel,
 }
 
+/// What a task's metrics tell.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Measured {
+    /// The task's connection carried other tasks beside it.
+    pub(super) multiplexed: bool,
+    /// How far the task's response got.
+    pub(super) reached: Reached,
+}
+
+/// How far a task's response got, from what its delegate heard: it only
+/// rises.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Reached {
+    /// Nothing the delegate heard shows a byte of a response.
+    #[default]
+    Nothing,
+    /// A byte of the response arrived: the session handed its head over, or
+    /// the metrics saw the response start. A response whose connection ended
+    /// inside its body can end its task with no head handed over, and then
+    /// only the metrics know. Apple documents no order between the metrics
+    /// and the task's end; in the runs seen (macOS 27) the metrics came
+    /// first, and metrics that came after the end are too late for it.
+    Response,
+}
+
 /// One task's transfer, shared by the session's delegate and the request's
 /// thread.
 #[derive(Default)]
@@ -56,9 +81,11 @@ struct TransferState {
     chunks: VecDeque<Vec<u8>>,
     /// The bytes in `chunks`.
     buffered: usize,
-    /// The task's connection carried other tasks beside it, once the task
-    /// reported how it went.
+    /// The task's connection carried other tasks beside it, once its metrics
+    /// said so.
     multiplexed: bool,
+    /// How far the task's response got.
+    reached: Reached,
     /// The task ended: completed (`Ok`), failed or cancelled.
     end: Option<Result<(), HttpError>>,
     /// The delegate suspended the task while the buffer is full.
@@ -133,7 +160,7 @@ impl Transfer {
 
     /// The delegate heard the task's response, whose head `read_head` reads:
     /// the head is left for the request's thread, and a head the contract
-    /// refuses cancels the task.
+    /// refuses cancels the task. Either way the response arrived.
     pub(super) fn responded(
         &self,
         read_head: impl FnOnce() -> Result<Head, HttpError>,
@@ -145,7 +172,10 @@ impl Transfer {
         } else {
             Disposition::Cancel
         };
-        self.lock().head = Some(head);
+        let mut state = self.lock();
+        state.head = Some(head);
+        state.reached = Reached::Response;
+        drop(state);
         self.changed.notify_all();
         disposition
     }
@@ -193,11 +223,13 @@ impl Transfer {
         self.changed.notify_all();
     }
 
-    /// The delegate heard how the task went, before its end; `read` answers
-    /// whether its connection carried others beside it.
-    pub(super) fn measured(&self, read: impl FnOnce() -> bool) {
-        let multiplexed = contain_os_entry("a URL session task's metrics", read);
-        self.lock().multiplexed = multiplexed.unwrap_or(false);
+    /// The delegate heard how the task went; `read` reads its metrics.
+    /// Metrics that failed to read tell nothing, and lower no reach.
+    pub(super) fn measured(&self, read: impl FnOnce() -> Measured) {
+        let measured = contain_os_entry("a URL session task's metrics", read).unwrap_or_default();
+        let mut state = self.lock();
+        state.multiplexed = measured.multiplexed;
+        state.reached = state.reached.max(measured.reached);
     }
 
     /// Whether the task's connection carried others beside it, once the task
@@ -207,10 +239,12 @@ impl Transfer {
     }
 
     /// The delegate heard the task's end. `read_failure` reads why it
-    /// failed; `None` is a task that completed.
-    pub(super) fn completed(&self, read_failure: impl FnOnce() -> Option<HttpError>) {
+    /// failed, for a response that got as far as the delegate heard by then;
+    /// `None` is a task that completed.
+    pub(super) fn completed(&self, read_failure: impl FnOnce(Reached) -> Option<HttpError>) {
+        let reached = self.lock().reached;
         let end = contain_os_entry("a URL session task's end", || {
-            read_failure().map_or(Ok(()), Err)
+            read_failure(reached).map_or(Ok(()), Err)
         })
         .unwrap_or_else(|| Err(delegate_failed("end")));
         self.end(end);
@@ -294,7 +328,7 @@ mod tests {
         );
 
         let transfer = Transfer::default();
-        delegate_method(|| transfer.completed(|| panic!("reading the error failed")));
+        delegate_method(|| transfer.completed(|_| panic!("reading the error failed")));
         assert!(settled(&transfer), "the end's panic left the transfer open");
         assert!(host_failure(transfer.await_head(&|_| ())));
     }
@@ -304,7 +338,7 @@ mod tests {
     #[test]
     fn a_task_ends_as_its_delegate_read_it() {
         let transfer = Transfer::default();
-        transfer.completed(|| Some(HttpError::Timeout));
+        transfer.completed(|_| Some(HttpError::Timeout));
         transfer.end(Err(HttpError::Cancelled));
         assert_eq!(transfer.await_head(&|_| ()).err(), Some(HttpError::Timeout));
 
@@ -314,7 +348,7 @@ mod tests {
             transfer.received(|| b"body".to_vec(), || ()),
             Disposition::Allow
         );
-        transfer.completed(|| None);
+        transfer.completed(|_| None);
         assert!(transfer.await_head(&|_| ()).is_ok());
         assert_eq!(
             transfer.await_chunk(|| ()),
@@ -359,10 +393,76 @@ mod tests {
         assert!(answered.is_ok());
         assert_eq!(told.take(), [Upload::Started, Upload::Finished]);
 
-        transfer.measured(|| true);
+        transfer.measured(|| Measured {
+            multiplexed: true,
+            reached: Reached::Response,
+        });
         assert!(transfer.is_multiplexed());
         delegate_method(|| transfer.measured(|| panic!("reading the metrics failed")));
         assert!(!transfer.is_multiplexed());
+    }
+
+    /// The task's end reads its failure for a response that got as far as
+    /// the delegate heard: a head handed over, or metrics that saw the
+    /// response start where the session held its head back. What rose stays.
+    #[test]
+    fn a_failure_is_read_for_how_far_the_response_got() {
+        /// What the delegate hears before the end.
+        type Heard = dyn Fn(&Transfer);
+        fn started() -> Measured {
+            Measured {
+                multiplexed: false,
+                reached: Reached::Response,
+            }
+        }
+        fn unseen() -> Measured {
+            Measured::default()
+        }
+        let cases: [(&str, &Heard, Reached); 6] = [
+            ("nothing heard", &|_| (), Reached::Nothing),
+            (
+                "metrics saw the response start",
+                &|transfer| transfer.measured(started),
+                Reached::Response,
+            ),
+            (
+                "metrics that failed to read",
+                &|transfer| delegate_method(|| transfer.measured(|| panic!("no metrics"))),
+                Reached::Nothing,
+            ),
+            (
+                "a head handed over, no metrics",
+                &|transfer| {
+                    let _ = transfer.responded(|| Ok(head()));
+                },
+                Reached::Response,
+            ),
+            (
+                "a head the contract refused",
+                &|transfer| {
+                    let _ = transfer.responded(|| Err(HttpError::Cancelled));
+                },
+                Reached::Response,
+            ),
+            (
+                "metrics that saw nothing after a head",
+                &|transfer| {
+                    let _ = transfer.responded(|| Ok(head()));
+                    transfer.measured(unseen);
+                },
+                Reached::Response,
+            ),
+        ];
+        for (case, steps, expected) in cases {
+            let transfer = Transfer::default();
+            steps(&transfer);
+            let reached = Cell::new(None);
+            transfer.completed(|got| {
+                reached.set(Some(got));
+                None
+            });
+            assert_eq!(reached.get(), Some(expected), "{case}");
+        }
     }
 
     /// A buffer at its limit suspends the task once, and the reader resumes
