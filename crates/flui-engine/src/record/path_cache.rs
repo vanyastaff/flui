@@ -43,6 +43,7 @@ use crate::record::path_tiles::{
     FillTiler, TileScale, contours,
     pages::{PlacedTiles, TilePages, TilePlacement},
 };
+use crate::record::tessellator::Tessellator;
 use crate::resources::generation::{Generation, GenerationMint};
 use crate::resources::memory::{
     DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder, MemoryLedger,
@@ -113,6 +114,36 @@ pub(crate) struct TileHit {
     /// Where the drawn path's first contour starts, in the path's own space:
     /// the origin of the tile space its instance places.
     pub(crate) anchor: [f64; 2],
+}
+
+/// The mesh of a fill recorded as tiles ([`PathCache::mesh_of_tiles`]).
+pub(crate) struct TileMesh {
+    pub(crate) slot: EntryId,
+    pub(crate) generation: Generation,
+    /// The mesh's local box, `[left, top, right, bottom]`.
+    pub(crate) bounds: [f32; 4],
+    /// Tile units to a unit of the mesh's path.
+    units: f64,
+    /// Where tile space starts, in the space of the mesh's path.
+    anchor: [f64; 2],
+}
+
+impl TileMesh {
+    /// The transform that draws the mesh where `affine` draws the tiles.
+    pub(crate) fn placed(&self, affine: [f32; 6]) -> [f32; 6] {
+        let [m00, m01, m10, m11, tx, ty] = affine.map(f64::from);
+        let [m00, m01, m10, m11] = [m00, m01, m10, m11].map(|m| m * self.units);
+        let [across, down] = self.anchor;
+        [
+            m00,
+            m01,
+            m10,
+            m11,
+            tx - (m00 * across + m10 * down),
+            ty - (m01 * across + m11 * down),
+        ]
+        .map(|m| m as f32)
+    }
 }
 
 /// What the entry of a tile key holds in place of triangles.
@@ -620,6 +651,78 @@ impl<S: BuildHasher> PathCache<S> {
             }),
             _ => None,
         }
+    }
+
+    /// The pieces the tiles at `(slot, generation)` list, if the slot still
+    /// holds that generation.
+    pub(crate) fn tile_pieces(&self, slot: EntryId, generation: Generation) -> Option<u32> {
+        let entry = self.recency.peek(slot)?;
+        match &entry.tiles {
+            Some(TileFill::Placed { placement, .. }) if entry.generation == Some(generation) => {
+                Some(placement.pieces())
+            }
+            _ => None,
+        }
+    }
+
+    /// The mesh that draws the fill whose tiles are at `(slot, generation)`,
+    /// where a tile unit is at most `unit_pixels` device pixels long: cut with
+    /// `tessellator` on a miss, and kept as the mesh of any other path is.
+    /// `None` when the entry is gone, the path cannot be tessellated, or the
+    /// cache has no room for one more entry.
+    pub(crate) fn mesh_of_tiles(
+        &mut self,
+        slot: EntryId,
+        generation: Generation,
+        unit_pixels: f32,
+        tessellator: &mut Tessellator,
+    ) -> Option<TileMesh> {
+        let entry = self.recency.peek(slot)?;
+        let CutFor::Tiles(scale) = entry.params.cut_for else {
+            return None;
+        };
+        if entry.generation != Some(generation) {
+            return None;
+        }
+        // The entry's own path: a drawn one differs from it by its place, which
+        // is in the instance.
+        let path = entry.path.clone();
+        let units = scale.units();
+        let max_scale = (f64::from(unit_pixels) * units) as f32;
+        let paint = Paint::default();
+        let key = self.key(&path, &paint, max_scale);
+        let (slot, generation, bounds) = match self.get_for_solid(&key) {
+            Some(SolidPathHit::Resident {
+                slot,
+                generation,
+                bounds,
+            }) => (slot, generation, bounds),
+            Some(SolidPathHit::Baked(positions, _)) => {
+                let bounds = position_bounds(positions);
+                let slot = self.find(&key)?;
+                (slot, self.recency.peek(slot)?.generation?, bounds)
+            }
+            None => {
+                tessellator.set_max_scale(max_scale);
+                let (vertices, indices) = tessellator
+                    .tessellate_flui_path_fill(&path, &paint)
+                    .inspect_err(|error| tracing::warn!(%error, "failed to tessellate a path"))
+                    .ok()?;
+                let (mut kept_vertices, mut kept_indices) = self.room_for(&key)?;
+                kept_vertices.extend(vertices.iter().map(|vertex| vertex.position));
+                kept_indices.extend_from_slice(indices);
+                let bounds = position_bounds(&kept_vertices);
+                let slot = self.keep(&key, (kept_vertices, kept_indices), None);
+                (slot, self.recency.peek(slot)?.generation?, bounds)
+            }
+        };
+        Some(TileMesh {
+            slot,
+            generation,
+            bounds,
+            units,
+            anchor: contours::anchor(&path).to_array(),
+        })
     }
 
     /// Makes the tile pages placed in since the last call and uploads what

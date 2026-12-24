@@ -1235,10 +1235,12 @@ What still draws from `lyon`'s triangles in a four-sample pass, and what the til
   path's shadow, a masked fill and an aliased one. `lyon` leaves the engine when these are tiles;
 - a fill in a mode outside `PipelineKey::for_tiles` (`Plus`, the `Replacing` and `Masking` modes,
   the advanced modes): the coverage of a tile is in its colour, and those modes need it apart;
-- a crowded fill, more than eight pieces to a tile of its box (`CROWDED` in
-  `record/path_tiles.rs`): a letter drawn as a path, a shape of a few pixels with many edges. The
-  bound is set from one run on two adapters and no perf scenario holds it. A mask cut on the CPU
-  into an atlas (ADR-0512, option 9) would draw these at one sample;
+- every fill of a frame whose tiles list more than a piece for each twenty pixels of the target
+  (`DrawBatcher::settle_fills`, [ADR-0515](adr/ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)):
+  letters drawn as paths in their hundreds. The bound is set for an integrated GPU, so a fast one
+  draws such a frame up to 0.3 ms slower than it could, and the pass a frame has for its strokes is
+  not counted. A mask cut on the CPU into an atlas (ADR-0512, option 9) would draw these at one
+  sample;
 - a fill whose paint sets `Paint::shares_edges`. Tiles drawn into a four-sample pass with a mask of
   samples (ADR-0512, option 7) would fill a shared edge without triangles;
 - a fill whose transform leans the path's axes more than 30 degrees from a right angle, a shear
@@ -1263,9 +1265,9 @@ What still draws from `lyon`'s triangles in a four-sample pass, and what the til
 - a placement the pages have no room for is remembered as a refusal until the entry ages out;
 - the tiles have been drawn on lavapipe alone. Owed: the engine's readback tests of
   `path_tiles_readback.rs` on Direct3D 12, Metal, a mobile Vulkan driver and WebGL2, where the
-  sheet is a float texture read with `texelFetch`; and the times of the route in the engine's own
-  frames beside its four-sample pass bounded to rects (ADR-0482), since the numbers of ADR-0512
-  are of a bench outside it.
+  sheet is a float texture read with `texelFetch`; and the times of the route on Metal and on
+  a mobile GPU, whose four-sample pass costs another share of a frame than on the desktop adapters
+  ADR-0515 set its bound on.
 
 The entry closes when each line is built, measured, or stated as the rule in an ADR.
 

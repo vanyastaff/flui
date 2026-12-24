@@ -288,6 +288,13 @@ pub(crate) struct TilePlacement {
     indices: Span,
 }
 
+impl TilePlacement {
+    /// The pieces the path's tiles list.
+    pub(crate) const fn pieces(&self) -> u32 {
+        self.pieces.len
+    }
+}
+
 /// What a draw of a placed path binds and draws.
 #[derive(Clone, Debug)]
 pub(crate) struct PlacedTiles<'a> {

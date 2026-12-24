@@ -881,6 +881,7 @@ impl FramePainter {
         self.finish_current_segment();
         encoder.count_work(self.send_glyphs()?);
         let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
+        self.batcher.settle_fills(&mut items, self.size);
         self.segment_pool.join_runs(&mut items);
 
         self.resources.uniform_pool_mut().begin_batch();

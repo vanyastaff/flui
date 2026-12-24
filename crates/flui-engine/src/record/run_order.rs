@@ -19,6 +19,8 @@
 //! What cuts a draw is mostly in the draw itself, a scissor and the slot it
 //! names, so runs under different clips join as well ([`cut_alike`]).
 
+mod copies;
+
 use crate::{
     device::samples::SingleCoverage,
     record::{
@@ -69,11 +71,64 @@ struct Latest {
     ink: PixelBox,
 }
 
+/// What is placed already, with the boxes a later draw is compared with.
+#[derive(Debug, Default)]
+struct PlacedBoxes {
+    placed: Vec<Placed>,
+    blocks: Vec<Block>,
+}
+
+impl PlacedBoxes {
+    fn clear(&mut self) {
+        self.placed.clear();
+        self.blocks.clear();
+    }
+
+    /// How many are placed.
+    const fn len(&self) -> usize {
+        self.placed.len()
+    }
+
+    fn place(&mut self, run: Placed) {
+        if self.placed.len().is_multiple_of(BLOCK) {
+            self.blocks.push(Block {
+                ink: PixelBox::EMPTY,
+                last_place: 0,
+            });
+        }
+        self.placed.push(run);
+        if let Some(block) = self.blocks.last_mut() {
+            block.ink = block.ink.union(run.ink);
+            block.last_place = block.last_place.max(run.place);
+        }
+    }
+
+    /// Whether `ink` meets nothing drawn after `place`, before which `since`
+    /// were placed.
+    fn apart_since(&self, since: usize, place: usize, ink: PixelBox) -> bool {
+        let oldest = since / BLOCK;
+        if self.blocks.len() - oldest > MAX_BLOCKS {
+            return false;
+        }
+        (oldest..self.blocks.len()).rev().all(|at| {
+            let block = self.blocks[at];
+            if block.last_place <= place || !block.ink.meets(ink) {
+                return true;
+            }
+            let start = at * BLOCK;
+            let end = self.placed.len().min(start + BLOCK);
+            self.placed[start..end]
+                .iter()
+                .all(|placed| placed.place <= place || !placed.ink.meets(ink))
+        })
+    }
+}
+
 /// The scratch of [`Self::join`], kept between segments.
 #[derive(Debug, Default)]
 pub(crate) struct RunOrder {
-    placed: Vec<Placed>,
-    blocks: Vec<Block>,
+    boxes: PlacedBoxes,
+    copies: copies::CopyOrder,
 }
 
 impl RunOrder {
@@ -93,8 +148,7 @@ impl RunOrder {
         if !repeats_a_kind(&segment.runs) {
             return;
         }
-        self.placed.clear();
-        self.blocks.clear();
+        self.boxes.clear();
         let mut latest: [Option<Latest>; KINDS] = [None; KINDS];
         let mut kept = 0;
         let mut moved = false;
@@ -113,15 +167,15 @@ impl RunOrder {
             });
             if let Some(last) = last {
                 let joined = last.ink.union(ink);
-                if self.apart_since(*last, ink) {
+                if self.boxes.apart_since(last.since, last.place, ink) {
                     // Back to where the last of its kind is drawn.
                     extend(&mut segment.runs, last.place, index, ink);
                     last.ink = joined;
                     let place = last.place;
-                    self.place(Placed { ink, place });
+                    self.boxes.place(Placed { ink, place });
                     continue;
                 }
-                if self.apart_since(*last, last.ink) {
+                if self.boxes.apart_since(last.since, last.place, last.ink) {
                     // The last of its kind goes on to where this run is drawn,
                     // and leaves an empty run behind.
                     extend(&mut segment.runs, last.place, index, ink);
@@ -133,13 +187,13 @@ impl RunOrder {
                     let before = last.ink;
                     *last = Latest {
                         place: kept,
-                        since: self.placed.len(),
+                        since: self.boxes.len(),
                         joins,
                         ink: joined,
                     };
                     segment.runs.swap(kept, index);
                     for ink in [before, ink] {
-                        self.place(Placed { ink, place: kept });
+                        self.boxes.place(Placed { ink, place: kept });
                     }
                     kept += 1;
                     continue;
@@ -147,12 +201,12 @@ impl RunOrder {
             }
             latest[kind] = Some(Latest {
                 place: kept,
-                since: self.placed.len(),
+                since: self.boxes.len(),
                 joins,
                 ink,
             });
             segment.runs.swap(kept, index);
-            self.place(Placed { ink, place: kept });
+            self.boxes.place(Placed { ink, place: kept });
             kept += 1;
         }
         if moved {
@@ -168,42 +222,15 @@ impl RunOrder {
         segment.runs.truncate(&mut segment.budget, kept);
     }
 
+    /// Brings the copies of a shape in each run of paths next to each other
+    /// ([`copies`]), after [`Self::join`] has brought the runs together.
+    pub(crate) fn gather_copies(&mut self, segment: &mut DrawSegment) {
+        self.copies.gather(segment);
+    }
+
     /// Frees the scratch.
     pub(crate) fn release(&mut self) {
         *self = Self::default();
-    }
-
-    fn place(&mut self, run: Placed) {
-        if self.placed.len().is_multiple_of(BLOCK) {
-            self.blocks.push(Block {
-                ink: PixelBox::EMPTY,
-                last_place: 0,
-            });
-        }
-        self.placed.push(run);
-        if let Some(block) = self.blocks.last_mut() {
-            block.ink = block.ink.union(run.ink);
-            block.last_place = block.last_place.max(run.place);
-        }
-    }
-
-    /// Whether `ink` meets no run drawn after `last`.
-    fn apart_since(&self, last: Latest, ink: PixelBox) -> bool {
-        let oldest = last.since / BLOCK;
-        if self.blocks.len() - oldest > MAX_BLOCKS {
-            return false;
-        }
-        (oldest..self.blocks.len()).rev().all(|at| {
-            let block = self.blocks[at];
-            if block.last_place <= last.place || !block.ink.meets(ink) {
-                return true;
-            }
-            let start = at * BLOCK;
-            let end = self.placed.len().min(start + BLOCK);
-            self.placed[start..end]
-                .iter()
-                .all(|run| run.place <= last.place || !run.ink.meets(ink))
-        })
     }
 }
 

@@ -59,6 +59,8 @@ mod elliptical_stroke_readback;
 #[cfg(feature = "testing")]
 mod fragment_program_readback;
 #[cfg(feature = "testing")]
+mod frame_fills_readback;
+#[cfg(feature = "testing")]
 mod glyph_key_readback;
 #[cfg(feature = "testing")]
 mod gradient_oklab_readback;

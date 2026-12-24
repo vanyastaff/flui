@@ -292,11 +292,17 @@ impl ResidentMeshBatch {
         self.instance_start..self.instance_start + self.instance_count
     }
 
-    /// Whether one draw can cover this batch's instances and `next`'s: the
-    /// same entry, pipeline, scissor and clip, instances that follow this
-    /// batch's own, and no single-coverage step, which each stroke that needs
-    /// one takes alone (ADR-0481 §2).
+    /// Whether one draw can cover this batch's instances and `next`'s: they
+    /// draw alike ([`Self::draws_with`]) and `next`'s follow this batch's own.
     pub(crate) fn runs_on_into(&self, next: &Self) -> bool {
+        self.draws_with(next) && self.instances().end == next.instance_start
+    }
+
+    /// Whether this batch and `next` could be one draw, were their instances
+    /// next to each other: the same entry, pipeline, scissor and clip, and no
+    /// single-coverage step, which each stroke that needs one takes alone
+    /// (ADR-0481 §2).
+    pub(crate) fn draws_with(&self, next: &Self) -> bool {
         use crate::device::samples::SingleCoverage;
         self.single_coverage == SingleCoverage::NotNeeded
             && next.single_coverage == SingleCoverage::NotNeeded
@@ -306,7 +312,6 @@ impl ResidentMeshBatch {
             && self.pipeline_key == next.pipeline_key
             && self.scissor == next.scissor
             && self.clip == next.clip
-            && self.instances().end == next.instance_start
     }
 }
 
@@ -540,6 +545,59 @@ impl SealedSegment {
     /// Joins the segment's runs, which nothing recorded after may name.
     pub(crate) fn join_runs(&mut self, order: &mut RunOrder) {
         order.join(&mut self.0);
+        order.gather_copies(&mut self.0);
+    }
+
+    /// Draws the segment's tiles from the meshes `mesh_of` gives for them, with
+    /// the pixels a tile unit is long under the batch's transforms. A run with
+    /// a batch that has no mesh stays tiles, so that a run draws one way.
+    ///
+    /// The runs keep the pixels they were recorded to change: a mesh lies within
+    /// the box of its tiles.
+    pub(crate) fn draw_tiles_as_meshes(
+        &mut self,
+        mut mesh_of: impl FnMut(&ResidentMeshBatch, f32) -> Option<crate::record::path_cache::TileMesh>,
+    ) {
+        let segment = &mut *self.0;
+        for run in 0..segment.runs.len() {
+            let DrawRun::PathTiles(range) = &segment.runs[run].kind else {
+                continue;
+            };
+            let range = range.clone();
+            let meshes: Option<Vec<_>> = segment.resident_mesh_batches[range.clone()]
+                .iter()
+                .map(|batch| {
+                    let longest = segment
+                        .mesh_instances(batch)
+                        .iter()
+                        .map(|copy| {
+                            let [m00, m01, m10, m11, ..] = copy.affine;
+                            m00.hypot(m01).max(m10.hypot(m11))
+                        })
+                        .fold(0.0, f32::max);
+                    mesh_of(batch, longest)
+                })
+                .collect();
+            let Some(meshes) = meshes else {
+                continue;
+            };
+            for (batch, mesh) in segment.resident_mesh_batches[range.clone()]
+                .iter_mut()
+                .zip(meshes)
+            {
+                let held = batch.instances();
+                for copy in
+                    &mut segment.resident_mesh_instances[held.start as usize..held.end as usize]
+                {
+                    copy.affine = mesh.placed(copy.affine);
+                }
+                batch.slot = mesh.slot;
+                batch.generation = mesh.generation;
+                batch.mesh_bounds = mesh.bounds;
+                batch.geometry = PathGeometry::Mesh;
+            }
+            segment.runs[run].kind = DrawRun::ResidentMesh(range);
+        }
     }
 }
 impl std::ops::Deref for SealedSegment {
@@ -761,6 +819,13 @@ impl DrawSegment {
             | DrawRun::Glyph(_)
             | DrawRun::GradientGlyph(_) => false,
         }
+    }
+
+    /// The batches that draw tiles.
+    pub(crate) fn tile_batches(&self) -> impl Iterator<Item = &ResidentMeshBatch> {
+        self.resident_mesh_batches
+            .iter()
+            .filter(|batch| batch.geometry == PathGeometry::Tiles)
     }
 
     /// The instances `batch`, one of the segment's, draws.
@@ -1136,7 +1201,8 @@ impl DrawSegment {
         use crate::device::samples::SingleCoverage;
         use DrawRun::{
             Arc, CachedImage, Circle, EllipticalRect, ExternalImage, Glyph, GradientGlyph,
-            LinearGradient, RadialGradient, Rect, ResidentMesh, Shadow, SweepGradient, Tess,
+            LinearGradient, PathTiles, RadialGradient, Rect, ResidentMesh, Shadow, SweepGradient,
+            Tess,
         };
         let incoming_steps = self.run_single_coverage_steps(&run);
         let merge = if let Some(previous) = self
@@ -1157,6 +1223,7 @@ impl DrawSegment {
                 | (SweepGradient(a), SweepGradient(b))
                 | (Tess(a), Tess(b))
                 | (ResidentMesh(a), ResidentMesh(b))
+                | (PathTiles(a), PathTiles(b))
                 | (CachedImage(a), CachedImage(b))
                 | (ExternalImage(a), ExternalImage(b))
                 | (Glyph(a), Glyph(b))

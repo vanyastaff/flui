@@ -475,6 +475,23 @@ impl DrawSegment {
         known.map_or(PixelBox::EVERYWHERE, |()| held).rounded_out()
     }
 
+    /// How many copies `batch` draws, each counted by the part of its box the
+    /// scissor leaves.
+    pub(crate) fn copies_in_sight(&self, batch: &ResidentMeshBatch) -> f64 {
+        let area = |held: PixelBox| {
+            f64::from(held.right - held.left).max(0.0) * f64::from(held.bottom - held.top).max(0.0)
+        };
+        let mut copies = 0.0;
+        let known = self.visit_resident_mesh_boxes(batch, &mut |drawn, scissor| {
+            let drawn = PixelBox::from(drawn);
+            let whole = area(drawn);
+            if whole > 0.0 {
+                copies += area(drawn.within(scissor)) / whole;
+            }
+        });
+        known.map_or(f64::from(batch.instance_count), |()| copies)
+    }
+
     /// Whether `ink`, kept for `run` since it was recorded, still holds every
     /// sample its shapes cover. The shapes moved with their recording, and
     /// each position rounded once on the way
