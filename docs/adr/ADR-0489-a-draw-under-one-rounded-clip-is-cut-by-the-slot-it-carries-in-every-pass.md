@@ -91,7 +91,7 @@ form `Mask` resolve one, over the pixels those runs write.
 **A draw that its clip holds whole is not cut.** Most draws under a rounded clip lie inside it, the
 rows of a card and the text of a dialog, and a slot would have each of their pixels ask for a shape
 that cuts none. A rounded box is convex, so it holds a box of pixels whose four corners it holds
-(`ClipSlot::holds`). As a segment is sealed, each run under a slot is asked this of the pixels it
+(`ClipSlot::holds`). Once a frame is recorded, each run under a slot is asked this of the pixels it
 reaches, which the order of runs measures in any case (ADR-0510), and then each draw of a run the
 edge meets (`DrawSegment::uncut_held_draws`), but for the letters of a text, which are many and small.
 A draw that is held names no slot. A run of them is of the form `Scissor`, so one that isolates its
@@ -135,8 +135,9 @@ An instance names its entry of the table in a lane of its own, a shadow in the b
 above the eighth (`SHADOW_CLIP_SHIFT`), so that it stays 128 bytes; a tessellated batch and a fill of an
 image or a program hold the slot in their uniform.
 
-**Coverage** (`clipShapeCoverage`, `shaders/include/clip.wgsl`) runs at every pixel of a clipped
-draw, most of them inside the shape, so its cost is fill rate and it takes the shape once a pixel:
+**Coverage** (`clipShapeCoverage`, `shaders/include/clip.wgsl`) runs at the pixels of a clipped draw that are
+not in the middle, which on a small card or a thin band is most of them, so its cost is fill rate and it
+takes the shape once a pixel:
 
 - Beside the corners a pixel is whole after one comparison, or is cut by the nearest side along each
   axis. One line leaves a trapezoid or a triangle of a pixel (`cutByLine`), exact at every angle.

@@ -676,6 +676,44 @@ mod tests {
         );
     }
 
+    /// A shape that goes on for any number of pixels past the screen has a middle that ends within
+    /// the sides in view, by the shader's own `f32`, and holds what lies far from them.
+    ///
+    /// Red-check: without `FARTHEST` the offset of a shape of 10^8 pixels is rounded by several of
+    /// them, and pixels past a side are told to be in the middle.
+    #[test]
+    fn the_middle_of_a_shape_of_any_size_ends_within_the_sides_in_view() {
+        use flui_foundation::geometry::Point;
+
+        for far in [1.0e4, 4.7e6, 3.3e8, 2.9e9] {
+            for bounds in [
+                Rect::from_ltrb(-far, -0.7 * far, 60.25, 50.5),
+                Rect::from_ltrb(20.25, 30.5, 0.7 * far, far),
+            ] {
+                let shape = RRect::from_rect_circular(bounds, 9.0);
+                let slot = ClipSlot::rrect(shape, &DMat4::IDENTITY, false).expect("it has a slot");
+                let [scale_x, scale_y, offset_x, offset_y] = slot.middle;
+                let mut in_middle = 0;
+                for (x, y) in (0..80).flat_map(|y: u16| (0..80).map(move |x: u16| (x, y))) {
+                    let place = [
+                        (f32::from(x) + 0.5) * scale_x + offset_x,
+                        (f32::from(y) + 0.5) * scale_y + offset_y,
+                    ];
+                    if place.iter().all(|along| along.abs() < 1.0) {
+                        in_middle += 1;
+                        let is_whole = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].iter().all(
+                            |(to_x, to_y)| {
+                                shape.contains(Point::new(f64::from(x) + to_x, f64::from(y) + to_y))
+                            },
+                        );
+                        assert!(is_whole, "the pixel at {x}, {y} is cut by {bounds:?}");
+                    }
+                }
+                assert!(in_middle >= 2000, "{in_middle} pixels of {bounds:?}");
+            }
+        }
+    }
+
     /// A shape holds a box of pixels exactly where it holds each point of it, whatever its
     /// corners are and however it is turned: told against the shape itself, at the points a
     /// tenth of a pixel inside the box and as far outside it.

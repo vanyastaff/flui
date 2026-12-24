@@ -85,16 +85,16 @@ impl DrawSegment {
             self.runs[at].ink = Some(ink);
             if slot.holds(ink) {
                 self.name_no_slot(&kind, |_| true);
+                debug_assert!(!self.draws_carry_a_slot(&kind), "{kind:?} keeps its slot");
                 self.runs[at].uncut = true;
                 continue;
             }
             if kind.range().len() < 2 || !has_a_box_a_draw(&kind) {
                 continue;
             }
-            // Without its scissor: the pass of a run the clip cuts has none at the clip's bounds.
             drawn.clear();
-            let known = self.visit_boxes(&kind, Reach::Ink, &mut |reached, _| {
-                drawn.push(PixelBox::from(reached).rounded_out());
+            let known = self.visit_boxes(&kind, Reach::Ink, &mut |reached, scissor| {
+                drawn.push(PixelBox::from(reached).within(scissor).rounded_out());
             });
             if known.is_some() {
                 self.name_no_slot(&kind, |at| slot.holds(drawn[at]));
