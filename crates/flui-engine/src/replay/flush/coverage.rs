@@ -539,7 +539,7 @@ impl GpuReplay {
                                 mesh.indices.slice(..),
                                 wgpu::IndexFormat::Uint32,
                             );
-                            pass.draw_indexed(0..mesh.index_count, 0, batch.instances());
+                            pass.draw_indexed(mesh.drawn, 0, batch.instances());
                         }
                         ResidentGeometry::Baked {
                             vertex_buffer,

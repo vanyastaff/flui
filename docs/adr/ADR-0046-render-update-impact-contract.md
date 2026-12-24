@@ -148,10 +148,9 @@ accessor, `Copy`, `Hash`, `Default`, process-global counter, or exhaustion
 path. `RenderClipPath` and `RenderPhysicalShape` borrow the token in their
 setters and clone it only on replacement. This makes callback identity explicit
 without publishing an address protocol or adding ambient runtime state.
-For value-configured material shapes, `PathClipConfiguration` persists the
-effective rounded-rectangle or stadium configuration on
-`RenderPhysicalShape`; mounted updates replace the owner-lane clipper only
-when that value changes, matching `ShapeBorderClipper::shouldReclip` rather
+A shape that is a value needs no function and no token: `RenderPhysicalModel`
+holds its `SurfaceOutline` (a rectangle with corner radii, a stadium or an oval)
+and a setter compares it, matching `ShapeBorderClipper::shouldReclip` rather
 than treating each rebuilt callback as a new source.
 
 The same audit applies to all other in-workspace implementations. A layout,
@@ -309,8 +308,8 @@ prelude. `flui-view` re-exports the same canonical type from its root and
 prelude for implementor ergonomics; it does not define a wrapper or alias with
 different semantics.
 
-`ClipSourceToken` and `PathClipConfiguration` are intentionally exported
-from `flui-objects`, the crate that owns both render objects storing them.
+`ClipSourceToken` is intentionally exported from `flui-objects`, the crate that
+owns both render objects storing it.
 `flui-widgets::ClipPath` and
 `PhysicalShape` allocate it during construction; clones share the token and
 new configurations do not. The typed builder/setter replaces the temporary raw

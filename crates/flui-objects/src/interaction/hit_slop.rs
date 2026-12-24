@@ -15,7 +15,11 @@ use flui_foundation::Single;
 use flui_foundation::geometry::{EdgeInsets, Point, Rect, Size};
 use flui_interaction::events::PointerKind;
 use flui_interaction::gesture::GestureSettingsProvider;
-use flui_rendering::{RenderUpdateImpact, parent_data::BoxParentData, traits::RenderBox};
+use flui_rendering::RenderUpdateImpact;
+use flui_rendering::context::BoxHitTestContext;
+use flui_rendering::context::proxy_queries::forward_hit_test;
+use flui_rendering::parent_data::BoxParentData;
+use flui_rendering::traits::RenderBox;
 
 /// Where a [`RenderHitSlop`] reads its minimum target side.
 #[derive(Debug, Clone, PartialEq)]
@@ -168,7 +172,9 @@ impl RenderBox for RenderHitSlop {
 
     flui_rendering::forward_single_child_box_queries!();
 
-    flui_rendering::forward_single_child_box_hit_test!();
+    fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
+        forward_hit_test(self.has_child, ctx)
+    }
 
     fn hit_slop_area(&self, size: Size, kind: PointerKind) -> Option<Rect> {
         let area = self.area(size, kind);

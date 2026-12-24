@@ -10,7 +10,7 @@
 /// that keeps a place past that, as a kept recording does, reads it through
 /// [`RecencyList::peek`] and tells the value it named from a later one by a
 /// generation the value carries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct EntryId(u32);
 
 #[derive(Debug)]

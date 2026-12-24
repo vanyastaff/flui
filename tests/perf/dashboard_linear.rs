@@ -54,7 +54,7 @@ const MATCHES_NO_ORDER: &str = "q";
 /// Elements a sort of the table builds again, the same at every size: the
 /// table, its header and its card, the row that leaves the mouse and the one
 /// that comes under it, and no other row.
-const SORT_REBUILDS: u64 = 61;
+const SORT_REBUILDS: u64 = 62;
 
 /// Elements a resize builds again, the same at every size: the scaffold and
 /// what reads the window's size, and no row or card.

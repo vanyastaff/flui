@@ -675,6 +675,10 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderViewport<O> {
     type Arity = Variable;
     type ParentData = BoxParentData;
 
+    /// `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
     /// A repaint boundary (ADR-0441): its content records apart from the
     /// boundary above it, so a repaint outside the scroll view neither walks
     /// nor composes the slivers it holds.

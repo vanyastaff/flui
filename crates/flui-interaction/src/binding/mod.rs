@@ -168,8 +168,8 @@ use crate::{
     },
     ids::{EmbeddedSurfaceId, InputSurface, PointerId, SurfaceIdsExhausted},
     pointer::{
-        DownHit, HitTestResult, MouseTracker, PanZoomAdmissionAuthority, PointerMotionKind,
-        PointerRouter, ResolvedRouteToken, SamplingClock, TapRegionRegistry,
+        DownHit, HitPaths, HitTestResult, MouseTracker, PanZoomAdmissionAuthority,
+        PointerMotionKind, PointerRouter, ResolvedRouteToken, SamplingClock, TapRegionRegistry,
         pointer_capture::ContactCapture,
     },
 };
@@ -408,6 +408,8 @@ pub struct GestureBinding {
     /// Contacts whose packet a dispatch on the stack is delivering, innermost
     /// last.
     in_flight: RefCell<SmallVec<[PointerId; 2]>>,
+    /// Storage of the hit paths of this presentation.
+    hit_paths: HitPaths,
     /// The presentation's tap regions (ADR-0424 §2). The build owner of the presentation
     /// holds the same `Rc`.
     tap_regions: Rc<TapRegionRegistry>,
@@ -478,6 +480,7 @@ impl GestureBinding {
             surfaces: IdMint::new(),
             sequences,
             in_flight: RefCell::default(),
+            hit_paths: HitPaths::default(),
             tap_regions: TapRegionRegistry::new(),
             owed_taps: RefCell::default(),
         }
@@ -822,6 +825,13 @@ impl GestureBinding {
             .arena()
             .is_motion_latched(|pointer| self.contacts.contains(pointer))
             || self.pan_zooms.any_claimed()
+    }
+
+    /// The paths a hit test of this presentation walks into.
+    #[inline]
+    #[must_use]
+    pub fn hit_paths(&self) -> &HitPaths {
+        &self.hit_paths
     }
 
     /// Mouse tracking state owned by the same presentation as gesture routes.

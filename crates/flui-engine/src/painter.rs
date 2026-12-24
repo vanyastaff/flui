@@ -16,6 +16,7 @@ use crate::{
     record::batches::{DrawBatcher, FillRoute, RecordTarget, SegmentPool},
     record::command_ir::{DrawItem, DrawSegment},
     record::compositor::LayerCompositor,
+    record::gpu_pages::PageUploads,
     record::state_stack::GpuStateStack,
     replay::GpuReplay,
     replay::pipeline_library::PipelineLibrary,
@@ -871,34 +872,36 @@ impl FramePainter {
             Some(FillRoute::Tiles)
         };
         let policy = self.replay.edge_policy();
+        self.resources.uniform_pool_mut().begin_batch();
+        let mut uploads = PageUploads {
+            device: &self.device,
+            queue: &self.queue,
+            ledger: &mut self.resources.memory,
+        };
         let (fills, triangles_uploaded) = self.batcher.settle_fills(
             &mut items,
             route,
             self.size,
             &|reached, size| policy.price(reached, size),
-            &self.device,
-            &mut self.resources.memory,
+            &mut uploads,
         );
         encoder.count_uploaded_bytes(triangles_uploaded);
         self.fills_drawn = follow.unwrap_or(fills);
         self.segment_pool.join_runs(&mut items);
 
-        self.resources.uniform_pool_mut().begin_batch();
         let partial_rects = std::mem::take(&mut self.partial_rects);
         let resident_uploaded = self
             .batcher
             .path_cache
-            .prepare_resident_meshes(&self.device, &mut self.resources.memory);
+            .prepare_resident_meshes(&mut uploads);
         encoder.count_uploaded_bytes(resident_uploaded);
         // The pages of the fills drawn as tiles (ADR-0512). The ledger may
         // refuse a new page, and with it the frame; a frame that draws no tiles
         // asks for none.
         let tiles_uploaded = match fills {
             FillRoute::Tiles => self.batcher.path_cache.prepare_tiles(
-                &self.device,
-                &self.queue,
+                &mut uploads,
                 self.pipelines.current().path_tile_sheet_layout(),
-                &mut self.resources.memory,
             ),
             FillRoute::Triangles => Ok(0),
         };

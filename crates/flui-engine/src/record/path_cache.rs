@@ -39,6 +39,12 @@ use flui_painting::paint::{
 };
 use hashbrown::HashTable;
 
+mod mesh_pages;
+
+pub(crate) use mesh_pages::PlacedMesh;
+use mesh_pages::{MeshPages, MeshPlacement};
+
+use crate::record::gpu_pages::PageUploads;
 use crate::record::path_tiles::{
     PathTiler, TileScale, contours,
     pages::{PlacedTiles, TilePages, TilePlacement},
@@ -64,29 +70,6 @@ const MAX_RECYCLED_INDICES: usize = 6144;
 /// Minimum vertex count for a cached path mesh to live on the GPU once hit on
 /// two consecutive draw ticks (ADR-0466 §3).
 pub(crate) const RESIDENT_MESH_VERTICES: usize = 256;
-
-/// The GPU half of a [`CachedPath`] whose vertex count reached
-/// [`RESIDENT_MESH_VERTICES`] and was hit on two consecutive draw ticks
-/// (ADR-0466 §1).
-pub(crate) struct ResidentMesh {
-    /// Untransformed local positions (`[f32; 2]` per vertex, 8 bytes).
-    pub(crate) positions: wgpu::Buffer,
-    /// Triangle indices (`u32`, 4 bytes each).
-    pub(crate) indices: wgpu::Buffer,
-    /// Number of indices in [`Self::indices`].
-    pub(crate) index_count: u32,
-    /// Placement generation checked on splice and at replay (ADR-0461 §3).
-    pub(crate) generation: Generation,
-}
-
-impl ResidentMesh {
-    /// Bytes held on the GPU by the position and index buffers together.
-    #[inline]
-    pub(crate) fn bytes(&self) -> usize {
-        usize::try_from(self.positions.size().saturating_add(self.indices.size()))
-            .unwrap_or(usize::MAX)
-    }
-}
 
 /// Outcome of looking up a solid-colour path in [`PathCache::get_for_solid`].
 pub(crate) enum SolidPathHit<'a> {
@@ -115,6 +98,29 @@ pub(crate) struct TileHit {
     /// Where the drawn path's first contour starts, in the path's own space:
     /// the origin of the tile space its instance places.
     pub(crate) anchor: [f64; 2],
+}
+
+/// Whether pages of `bytes` more may be made. What needs none has room in a
+/// ledger that is past its limit already.
+fn has_room_for(ledger: &MemoryLedger, bytes: u64) -> bool {
+    bytes == 0 || ledger.has_room(bytes)
+}
+
+/// What [`PathCache::cut_tile_mesh`] answers for a fill.
+pub(crate) struct CutMesh {
+    pub(crate) vertices: usize,
+    pub(crate) lives: MeshLives,
+}
+
+/// Where the triangles of a fill are when a frame asks for them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MeshLives {
+    /// In pages on the GPU.
+    OnGpu,
+    /// In the cache's memory, cut by an earlier frame.
+    InTheCache,
+    /// In the cache's memory, cut for this frame.
+    SinceThisFrame,
 }
 
 /// The triangles of a fill that is placed as tiles, in the tile space of its
@@ -230,8 +236,8 @@ pub struct PathCache<S = RandomState> {
     current_frame: u64,
     /// Monotonic generation mint for cached path placements (ADR-0461 §3).
     generations: GenerationMint,
-    /// Slots marked `wanted` during recording whose GPU buffers have not been
-    /// uploaded yet; drained by [`Self::prepare_resident_meshes`].
+    /// Slots marked `wanted` during recording whose triangles have no place on
+    /// the GPU yet; drained by [`Self::place_wanted_meshes`].
     pending_resident: Vec<EntryId>,
     /// GPU bytes of resident meshes dropped since the last ledger report,
     /// retired until in-flight submissions complete (ADR-0461 §1).
@@ -243,6 +249,8 @@ pub struct PathCache<S = RandomState> {
     dashed_strokes_drawn_solid: u64,
     /// Where the tiles of the entries of tile keys live (ADR-0512).
     tile_pages: TilePages,
+    /// Where the triangles of the entries that draw from the GPU live (ADR-0466).
+    mesh_pages: MeshPages,
 }
 
 impl<S> std::fmt::Debug for PathCache<S> {
@@ -346,8 +354,8 @@ struct CachedPath {
     /// The box of `vertices`, once recording promoted this entry to live on
     /// the GPU.
     wanted: Option<[f32; 4]>,
-    /// GPU-resident position and index buffers once prepared (ADR-0466 §1).
-    gpu: Option<ResidentMesh>,
+    /// Where the triangles lie on the GPU, once placed (ADR-0466 §1).
+    gpu: Option<MeshPlacement>,
     /// `Some` for the entry of a tile key ([`CutFor::Tiles`]), which holds no
     /// triangles.
     tiles: Option<TileFill>,
@@ -360,15 +368,10 @@ impl CachedPath {
         self.wanted.is_some() || matches!(self.tiles, Some(TileFill::Placed { .. }))
     }
 
-    #[inline]
-    fn gpu_bytes(&self) -> usize {
-        self.gpu.as_ref().map_or(0, ResidentMesh::bytes)
-    }
-
-    /// The bytes the entry is charged, its CPU and GPU halves together.
+    /// The bytes the entry is charged: its CPU half, since the pages its GPU half lies in are
+    /// charged whole.
     fn bytes(&self) -> usize {
         entry_bytes(&self.vertices, &self.indices, self.dash.as_ref())
-            .saturating_add(self.gpu_bytes())
     }
 
     /// The entry's buffers, emptied, for the entry that takes its place; new
@@ -436,13 +439,16 @@ impl<S: BuildHasher> PathCache<S> {
             tiler: PathTiler::default(),
             dashed_strokes_drawn_solid: 0,
             tile_pages: TilePages::default(),
+            mesh_pages: MeshPages::default(),
         }
     }
 
-    /// The bytes the ledger is told: the entries' own and the tile pages on
-    /// the GPU.
+    /// The bytes the ledger is told: the entries' own and the pages of
+    /// tiles and of meshes.
     fn held(&self) -> u64 {
-        (self.bytes as u64).saturating_add(self.tile_pages.bytes())
+        (self.bytes as u64)
+            .saturating_add(self.tile_pages.bytes())
+            .saturating_add(self.mesh_pages.bytes())
     }
 
     /// Total geometry bytes currently cached.
@@ -736,7 +742,7 @@ impl<S: BuildHasher> PathCache<S> {
     }
 
     /// Cuts the fill whose tiles are at `(slot, generation)` into triangles in
-    /// the space of its tiles, once, and answers how many vertices they have:
+    /// the space of its tiles, once, and answers what they are:
     /// none for an entry that is gone, which draws nothing either way. `None`
     /// when the path cannot be tessellated, or is a stroke that may be thinner
     /// than half a pixel (ADR-0520 §5).
@@ -748,20 +754,33 @@ impl<S: BuildHasher> PathCache<S> {
         slot: EntryId,
         generation: Generation,
         tessellator: &mut Tessellator,
-    ) -> Option<usize> {
+    ) -> Option<CutMesh> {
+        let gone = CutMesh {
+            vertices: 0,
+            lives: MeshLives::SinceThisFrame,
+        };
         let Some(entry) = self.recency.peek_mut(slot) else {
-            return Some(0);
+            return Some(gone);
         };
         if entry.generation != Some(generation) {
-            return Some(0);
+            return Some(gone);
         }
         let (Some(TileFill::Placed { mesh, .. }), CutFor::Tiles(scale)) =
             (&mut entry.tiles, entry.params.cut_for)
         else {
-            return Some(0);
+            return Some(gone);
         };
         match mesh {
-            TileMesh::Cut => return Some(entry.vertices.len()),
+            TileMesh::Cut => {
+                return Some(CutMesh {
+                    vertices: entry.vertices.len(),
+                    lives: if entry.gpu.is_some() {
+                        MeshLives::OnGpu
+                    } else {
+                        MeshLives::InTheCache
+                    },
+                });
+            }
             TileMesh::Failed => return None,
             TileMesh::NotCut => {}
         }
@@ -808,37 +827,35 @@ impl<S: BuildHasher> PathCache<S> {
             .bytes
             .saturating_sub(held)
             .saturating_add(entry.bytes());
-        Some(entry.vertices.len())
+        Some(CutMesh {
+            vertices: entry.vertices.len(),
+            lives: MeshLives::SinceThisFrame,
+        })
     }
 
     /// Has the triangles of [`Self::cut_tile_mesh`] at `slots` live on the GPU
-    /// from this frame on, where each copy is an instance, and answers the bytes
-    /// uploaded. `None` when the ledger has no room for all of them beside the
-    /// meshes that wait already: nothing is uploaded then, and the room is left
-    /// to the tiles.
+    /// from this frame on, and answers the bytes uploaded for them and for the
+    /// meshes that waited. `None` when the ledger has no room for one of them:
+    /// none is kept then, and the room is left to the tiles.
     pub(crate) fn keep_tile_meshes_on_gpu(
         &mut self,
-        slots: &[EntryId],
-        device: &wgpu::Device,
-        ledger: &mut MemoryLedger,
+        slots: impl Iterator<Item = EntryId> + Clone,
+        uploads: &mut PageUploads<'_>,
     ) -> Option<u64> {
-        let to_upload = |slot: &EntryId| {
-            self.recency
-                .peek(*slot)
-                .filter(|entry| entry.gpu.is_none())
-                .map_or(0, |entry| {
-                    size_of_val(&*entry.vertices) + size_of_val(&*entry.indices)
-                })
-        };
-        let bytes: usize = slots
-            .iter()
-            .chain(&self.pending_resident)
-            .map(to_upload)
+        // What cannot fit however it is laid out is not laid out at all.
+        let bytes: u64 = slots
+            .clone()
+            .filter_map(|slot| self.recency.peek(slot))
+            .map(|entry| (size_of_val(&*entry.vertices) + size_of_val(&*entry.indices)) as u64)
             .sum();
-        if !ledger.has_room(bytes as u64) {
+        let past_the_pages = bytes.saturating_sub(self.mesh_pages.free_bytes());
+        if !has_room_for(uploads.ledger, past_the_pages) {
             return None;
         }
-        for &slot in slots {
+        // The fills are placed before the meshes that waited: a refusal takes
+        // none of their room.
+        let waited = std::mem::take(&mut self.pending_resident);
+        for slot in slots.clone() {
             if let Some(entry) = self.recency.peek_mut(slot)
                 && entry.wanted.is_none()
                 && !entry.indices.is_empty()
@@ -847,7 +864,19 @@ impl<S: BuildHasher> PathCache<S> {
                 self.pending_resident.push(slot);
             }
         }
-        Some(self.prepare_resident_meshes(device, ledger))
+        self.place_wanted_meshes(uploads.ledger);
+        self.pending_resident = waited;
+        let is_refused = |slot: EntryId| {
+            let entry = self.recency.peek(slot);
+            entry.is_some_and(|entry| entry.gpu.is_none() && !entry.indices.is_empty())
+        };
+        if slots.clone().any(is_refused) {
+            for slot in slots {
+                self.take_mesh_back(slot);
+            }
+            return None;
+        }
+        Some(self.prepare_resident_meshes(uploads))
     }
 
     /// Makes the tile pages placed in since the last call and uploads what
@@ -859,12 +888,10 @@ impl<S: BuildHasher> PathCache<S> {
     /// limit; what was placed is uploaded by the next call that is admitted.
     pub(crate) fn prepare_tiles(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        uploads: &mut PageUploads<'_>,
         sheet_layout: &wgpu::BindGroupLayout,
-        ledger: &mut MemoryLedger,
     ) -> crate::error::Result<u64> {
-        self.tile_pages.prepare(device, queue, sheet_layout, ledger)
+        self.tile_pages.prepare(uploads, sheet_layout)
     }
 
     /// What a draw of the tiles at `(slot, generation)` binds, if the slot
@@ -883,86 +910,62 @@ impl<S: BuildHasher> PathCache<S> {
             .flatten()
     }
 
-    /// Creates and uploads GPU position and index buffers for every entry
-    /// promoted during recording whose buffers are not yet resident, returning
-    /// the bytes written (ADR-0466 §1, §3).
-    ///
-    /// If the ledger's hard limit refuses an entry's GPU bytes, that entry
-    /// keeps `gpu: None` and replay falls back to its CPU vertices.
-    pub(crate) fn prepare_resident_meshes(
-        &mut self,
-        device: &wgpu::Device,
-        ledger: &mut MemoryLedger,
-    ) -> u64 {
-        use wgpu::util::DeviceExt as _;
-        if self.pending_resident.is_empty() {
-            return 0;
-        }
-        let mut uploaded = 0_u64;
-        for place in self.pending_resident.drain(..) {
+    /// Places every entry promoted during recording in the pages of meshes. One
+    /// the ledger has no room for, or no page can hold, is not wanted any more:
+    /// it is drawn from its CPU vertices until a later frame asks again.
+    fn place_wanted_meshes(&mut self, ledger: &MemoryLedger) {
+        while let Some(place) = self.pending_resident.pop() {
             // An entry evicted since left its place empty, or to one that is
             // not wanted yet or is queued on its own account.
             let Some(entry) = self.recency.peek_mut(place) else {
                 continue;
             };
-            if entry.wanted.is_none() || entry.gpu.is_some() {
+            if entry.wanted.is_none() || entry.gpu.is_some() || entry.indices.is_empty() {
                 continue;
             }
-            let Some(generation) = entry.generation else {
-                continue;
-            };
-            if entry.vertices.is_empty() || entry.indices.is_empty() {
-                continue;
+            entry.gpu = self
+                .mesh_pages
+                .place(&entry.vertices, &entry.indices, &mut self.dropped);
+            if entry.gpu.is_none() || !has_room_for(ledger, self.mesh_pages.to_make()) {
+                self.take_mesh_back(place);
             }
-            let Ok(index_count) = u32::try_from(entry.indices.len()) else {
-                continue;
-            };
-            let pos_bytes: &[u8] = bytemuck::cast_slice(&entry.vertices);
-            let idx_bytes: &[u8] = bytemuck::cast_slice(&entry.indices);
-            let gpu_bytes = pos_bytes.len().saturating_add(idx_bytes.len());
-            if ledger
-                .admit("resident path mesh bytes", gpu_bytes as u64)
-                .is_err()
-            {
-                // Reset `wanted` so the current frame falls back to baked CPU
-                // vertices and a later consecutive hit retries promotion once
-                // memory pressure clears.
-                entry.wanted = None;
-                continue;
-            }
-            let positions = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Resident Path Positions"),
-                contents: pos_bytes,
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Resident Path Indices"),
-                contents: idx_bytes,
-                usage: wgpu::BufferUsages::INDEX,
-            });
-            let mesh = ResidentMesh {
-                positions,
-                indices,
-                index_count,
-                generation,
-            };
-            let actual_bytes = mesh.bytes();
-            entry.gpu = Some(mesh);
-            self.bytes = self.bytes.saturating_add(actual_bytes);
-            uploaded = uploaded.saturating_add(gpu_bytes as u64);
         }
-        uploaded
     }
 
-    /// Returns the GPU-resident mesh for `(slot, generation)` if the slot still
-    /// holds that generation and its GPU buffers are prepared.
+    /// Takes the triangles of the entry at `place` out of the pages of meshes:
+    /// it is drawn from its CPU vertices until it is wanted again.
+    fn take_mesh_back(&mut self, place: EntryId) {
+        if let Some(entry) = self.recency.peek_mut(place) {
+            entry.wanted = None;
+            if let Some(placement) = entry.gpu.take() {
+                self.mesh_pages.release(placement, &mut self.dropped);
+            }
+        }
+    }
+
+    /// Places every entry promoted during recording in the pages of meshes the
+    /// ledger has room for, makes those that are new and uploads what was
+    /// placed, returning the bytes written (ADR-0466 §1, §3).
+    pub(crate) fn prepare_resident_meshes(&mut self, uploads: &mut PageUploads<'_>) -> u64 {
+        self.place_wanted_meshes(uploads.ledger);
+        let uploaded = self.mesh_pages.prepare(uploads);
+        // There was room for every page when the last mesh was placed in it.
+        uploaded.unwrap_or_else(|error| {
+            tracing::warn!(%error, "a page of path meshes was refused");
+            0
+        })
+    }
+
+    /// What a draw of the mesh at `(slot, generation)` binds, if the slot still
+    /// holds that generation and its pages are on the GPU.
     pub(crate) fn resident_mesh(
         &self,
         slot: EntryId,
         generation: Generation,
-    ) -> Option<&ResidentMesh> {
-        let mesh = self.recency.peek(slot)?.gpu.as_ref()?;
-        (mesh.generation == generation).then_some(mesh)
+    ) -> Option<PlacedMesh<'_>> {
+        let entry = self.recency.peek(slot)?;
+        let placement = entry.gpu.filter(|_| entry.generation == Some(generation))?;
+        self.mesh_pages.placed(placement)
     }
 
     /// Returns the CPU positions and indices for `(slot, generation)` when the
@@ -1005,10 +1008,8 @@ impl<S: BuildHasher> PathCache<S> {
     pub(crate) fn drop_gpu_meshes_for_test(&mut self) {
         self.pending_resident.clear();
         for &place in &self.entries {
-            if let Some(mesh) = self.recency.get(place).gpu.take() {
-                let bytes = mesh.bytes();
-                self.bytes = self.bytes.saturating_sub(bytes);
-                self.dropped.add(MemoryClass::Cache, bytes as u64);
+            if let Some(placement) = self.recency.get(place).gpu.take() {
+                self.mesh_pages.release(placement, &mut self.dropped);
             }
         }
     }
@@ -1027,16 +1028,17 @@ impl<S: BuildHasher> PathCache<S> {
             .count()
     }
 
-    /// Takes the entry at `place` out of the cache and answers it. Its GPU
-    /// half is retired: work already submitted may still read it.
+    /// Takes the entry at `place` out of the cache and answers it. Its
+    /// spans on the GPU are lent again, and a page this leaves empty is retired:
+    /// work already submitted may still read it.
     fn remove(&mut self, place: EntryId) -> CachedPath {
         let mut removed = self.recency.remove(place);
         if let Ok(occupied) = self.entries.find_entry(removed.hash, |&held| held == place) {
             let _ = occupied.remove();
         }
         self.bytes = self.bytes.saturating_sub(removed.bytes());
-        if let Some(mesh) = removed.gpu.take() {
-            self.dropped.add(MemoryClass::Cache, mesh.bytes() as u64);
+        if let Some(placement) = removed.gpu.take() {
+            self.mesh_pages.release(placement, &mut self.dropped);
         }
         if let Some(TileFill::Placed { placement, .. }) = removed.tiles.take() {
             self.tile_pages.release(placement, &mut self.dropped);
@@ -1161,6 +1163,7 @@ impl<S: BuildHasher> PathCache<S> {
         self.pending_resident = Vec::new();
         self.ptr_index = rustc_hash::FxHashMap::default();
         self.tiler = PathTiler::default();
+        self.mesh_pages.release_scratch();
     }
 }
 
@@ -1367,6 +1370,8 @@ mod tests {
     use flui_foundation::geometry::{Point, Rect};
     use flui_painting::paint::{Paint, Path};
 
+    #[cfg(feature = "testing")]
+    use super::PageUploads;
     use super::PathCache;
     use crate::resources::memory::{MemoryHolder, MemoryLedger, evict_aged, evict_to};
 
@@ -1828,7 +1833,7 @@ mod tests {
         use super::{RESIDENT_MESH_VERTICES, SolidPathHit};
         use crate::resources::memory::DrawTick;
 
-        let (device, _queue) = crate::tests::support::noop_device_and_queue();
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
         let mut ledger = MemoryLedger::new(None);
         let mut cache = PathCache::new(8);
         let paint = Paint::default();
@@ -1850,13 +1855,18 @@ mod tests {
         else {
             panic!("expected resident promotion on second consecutive tick");
         };
-        let uploaded = cache.prepare_resident_meshes(&device, &mut ledger);
+        let uploaded = cache.prepare_resident_meshes(&mut PageUploads {
+            device: &device,
+            queue: &queue,
+            ledger: &mut ledger,
+        });
         assert_eq!(uploaded, cpu_bytes as u64);
         assert_eq!(cache.resident_count(), 1);
+        // The first pages: 4096 positions and 8192 indices.
         assert_eq!(
-            cache.bytes(),
-            cpu_bytes * 2,
-            "ledger counts both CPU and GPU halves"
+            cache.held(),
+            cpu_bytes as u64 + 4096 * 8 + 8192 * 4,
+            "the ledger counts the CPU half and the pages of the GPU half"
         );
         assert!(cache.retain(std::iter::once((slot, generation))));
 
@@ -1864,7 +1874,7 @@ mod tests {
         // fresh generation.
         cache.insert(&cache.key(&path, &paint, 1.0), &verts, &indices);
         assert_eq!(cache.resident_count(), 0);
-        assert_eq!(cache.bytes(), cpu_bytes);
+        assert_eq!(cache.held(), cpu_bytes as u64, "the pages went with it");
         assert!(
             !cache.retain(std::iter::once((slot, generation))),
             "old generation must fail retain after ReplaceInPlace"
@@ -1881,11 +1891,10 @@ mod tests {
         use super::{RESIDENT_MESH_VERTICES, SolidPathHit};
         use crate::resources::memory::DrawTick;
 
-        let (device, _queue) = crate::tests::support::noop_device_and_queue();
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
         let mut cache = PathCache::new(8);
         let paint = Paint::default();
         let path = triangle(5.0);
-        // 512 vertices -> 512 * 8 + 3 * 4 = 4 108 bytes > hard limit (4 * 1 024 = 4 096).
         let verts = vec![[0.0_f32, 0.0]; RESIDENT_MESH_VERTICES * 2];
         let indices = vec![0_u32, 1, 2];
         let gpu_bytes = (verts.len() * 8 + indices.len() * 4) as u64;
@@ -1899,11 +1908,19 @@ mod tests {
             .expect("promoted on tick 2");
         assert!(matches!(hit, SolidPathHit::Resident { .. }));
 
-        // Tiny budget (hard limit 4 096 B) refuses the 4 108 B GPU upload and
-        // resets `wanted = false`.
-        let mut tight_ledger = MemoryLedger::new(Some(1024));
-        assert_eq!(cache.prepare_resident_meshes(&device, &mut tight_ledger), 0);
+        // A hard limit of 40 000 bytes has room for the page of positions and
+        // not for that of indices: neither is made.
+        let mut tight_ledger = MemoryLedger::new(Some(10_000));
+        assert_eq!(
+            cache.prepare_resident_meshes(&mut PageUploads {
+                device: &device,
+                queue: &queue,
+                ledger: &mut tight_ledger,
+            }),
+            0
+        );
         assert_eq!(cache.resident_count(), 0);
+        assert_eq!(cache.mesh_pages.bytes(), 0, "nothing stays placed");
 
         // Next consecutive tick with headroom: `get_for_solid` re-marks
         // `wanted = true` and queues promotion again; prepare succeeds.
@@ -1915,10 +1932,133 @@ mod tests {
 
         let mut roomy_ledger = MemoryLedger::new(None);
         assert_eq!(
-            cache.prepare_resident_meshes(&device, &mut roomy_ledger),
+            cache.prepare_resident_meshes(&mut PageUploads {
+                device: &device,
+                queue: &queue,
+                ledger: &mut roomy_ledger,
+            }),
             gpu_bytes
         );
         assert_eq!(cache.resident_count(), 1);
+    }
+
+    /// Fills there is no room for take none from a mesh that waited since the
+    /// recording: it is placed once they are refused.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn refused_fills_leave_the_room_to_a_mesh_that_waited() {
+        use super::RESIDENT_MESH_VERTICES;
+        use crate::resources::memory::DrawTick;
+
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        // Room for a page of positions of 32 KiB and one of 64, and their indices.
+        let mut ledger = MemoryLedger::new(Some(40_000));
+        let mut cache = PathCache::new(8);
+        let paint = Paint::default();
+        let waiting = triangle(4.0);
+        cache.begin_draw(DrawTick::from_count(1));
+        let shapes = [
+            (triangle(5.0), 4000),
+            (triangle(6.0), 12_000),
+            (waiting.clone(), RESIDENT_MESH_VERTICES),
+        ];
+        for (path, vertices) in &shapes {
+            let key = cache.key(path, &paint, 1.0);
+            cache.insert(&key, &vec![[0.0; 2]; *vertices], &[0, 1, 2]);
+        }
+        cache.begin_draw(DrawTick::from_count(2));
+        let hit = cache.get_for_solid(&cache.key(&waiting, &paint, 1.0));
+        assert!(hit.is_some());
+        let fills: Vec<_> = (cache.entries.iter().copied())
+            .filter(|&place| {
+                cache
+                    .recency
+                    .peek(place)
+                    .is_some_and(|it| it.wanted.is_none())
+            })
+            .collect();
+        assert_eq!(fills.len(), 2);
+
+        let mut uploads = PageUploads {
+            device: &device,
+            queue: &queue,
+            ledger: &mut ledger,
+        };
+        let kept = cache.keep_tile_meshes_on_gpu(fills.iter().copied(), &mut uploads);
+        assert_eq!(kept, None);
+        assert_eq!(cache.mesh_pages.bytes(), 0, "nothing of them stays placed");
+        assert!(cache.prepare_resident_meshes(&mut uploads) > 0);
+        assert_eq!(cache.resident_count(), 1);
+    }
+
+    /// A mesh there is no room for leaves the room to those that wait beside it.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_refused_mesh_takes_no_other_with_it() {
+        use super::RESIDENT_MESH_VERTICES;
+        use crate::resources::memory::DrawTick;
+
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        // Room for the first pair of pages, 64 KiB, and not for a page of 20 000 positions.
+        let mut ledger = MemoryLedger::new(Some(20_000));
+        let mut cache = PathCache::new(8);
+        let paint = Paint::default();
+        let shapes = [
+            (triangle(4.0), RESIDENT_MESH_VERTICES),
+            (triangle(5.0), 20_000),
+            (triangle(6.0), RESIDENT_MESH_VERTICES),
+        ];
+        cache.begin_draw(DrawTick::from_count(1));
+        for (path, vertices) in &shapes {
+            let key = cache.key(path, &paint, 1.0);
+            cache.insert(&key, &vec![[0.0; 2]; *vertices], &[0, 1, 2]);
+        }
+        cache.begin_draw(DrawTick::from_count(2));
+        for (path, _) in &shapes {
+            assert!(cache.get_for_solid(&cache.key(path, &paint, 1.0)).is_some());
+        }
+        let uploaded = cache.prepare_resident_meshes(&mut PageUploads {
+            device: &device,
+            queue: &queue,
+            ledger: &mut ledger,
+        });
+        assert_eq!(cache.resident_count(), 2);
+        assert_eq!(uploaded, 2 * (RESIDENT_MESH_VERTICES as u64 * 8 + 3 * 4));
+    }
+
+    /// Two meshes share a pair of pages: the second one's indices count from
+    /// where its positions start, and the first one's going leaves it in place.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn meshes_share_their_pages() {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let mut ledger = MemoryLedger::new(None);
+        let mut pages = super::MeshPages::default();
+        let mut dropped = super::DroppedBytes::default();
+        let positions = [[0.0_f32; 2]; 5];
+        let first = pages.place(&positions, &[0, 1, 2], &mut dropped);
+        let first = first.expect("a page holds five positions");
+        let second = pages.place(&positions, &[2, 3, 4, 0, 1, 2], &mut dropped);
+        let second = second.expect("the same page holds ten");
+        assert_eq!(pages.moved, [7, 8, 9, 5, 6, 7]);
+        assert!(pages.placed(first).is_none(), "no page is made yet");
+        let uploaded = pages.prepare(&mut PageUploads {
+            device: &device,
+            queue: &queue,
+            ledger: &mut ledger,
+        });
+        assert_eq!(uploaded.expect("room"), 2 * 5 * 8 + 9 * 4);
+        let on_gpu = pages.placed(first).expect("on the GPU");
+        let beside = pages.placed(second).expect("on the GPU");
+        assert_eq!((on_gpu.drawn, beside.drawn), (0..3, 3..9));
+        assert_eq!(on_gpu.pages, beside.pages);
+
+        let held = pages.bytes();
+        pages.release(first, &mut dropped);
+        assert_eq!(pages.bytes(), held);
+        assert!(pages.placed(second).is_some());
+        pages.release(second, &mut dropped);
+        assert_eq!(pages.bytes(), 0);
     }
 
     /// The triangle each `apex` names, looked up and, on a miss, inserted, as

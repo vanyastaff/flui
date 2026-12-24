@@ -93,7 +93,7 @@ fn agent_can_mount_read_drive_and_assert_the_counter() {
 /// button composes, and the painted text, read off the paragraph under the shown count.
 mod render_tree {
     use flui::prelude::*;
-    use flui::rendering::objects::{RenderParagraph, RenderPhysicalShape};
+    use flui::rendering::objects::{RenderParagraph, RenderPhysicalModel};
     use flui::testing::scenario::{Find, Tester, find};
 
     use super::AgentCounter;
@@ -114,10 +114,10 @@ mod render_tree {
     fn agent_can_inspect_the_render_tree_before_and_after_a_tap() {
         let mut t = Tester::mount(Theme::new(ThemeData::light(), AgentCounter));
 
-        // `ElevatedButton` composes a Material surface as a `RenderPhysicalShape`.
+        // `ElevatedButton` composes a Material surface as a `RenderPhysicalModel`.
         assert!(
-            !t.frame().render_all::<RenderPhysicalShape>().is_empty(),
-            "expected ElevatedButton's RenderPhysicalShape in the render tree"
+            !t.frame().render_all::<RenderPhysicalModel>().is_empty(),
+            "expected ElevatedButton's RenderPhysicalModel in the render tree"
         );
         let paragraphs = t.frame().render_all::<RenderParagraph>().len();
         assert_eq!(painted_text(&mut t, &find::text("0")), "0");

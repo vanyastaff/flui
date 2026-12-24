@@ -346,14 +346,12 @@ between children, and each child starts after the one before it in index order o
 before; NaN spacing fails the comparison and scans the same way. The search runs only while every
 child declares `RenderBox::HIT_TEST_STAYS_IN_SIZE`
 ([ADR-0440](../../docs/adr/ADR-0440-a-parent-whose-children-stay-in-their-sizes-finds-the-hit-child-by-searching-their-laid-out-rects.md)).
-`RenderFlex`, `RenderMouseRegion`, `RenderListener`, `RenderColoredBox`, `RenderSizedBox`,
-`RenderPadding`, `RenderConstrainedBox`, `RenderDecoratedBox`, `RenderStack`, `RenderListBody`,
-`RenderTable`, `RenderWrap`, `RenderGrid`, `RenderParagraph`, `RenderRepaintBoundary` and
-`RenderOpacity` declare it: each one's `hit_test` misses outside its size before anything else,
-and none has a hit-test transform or an expanded hit area. A type that is hit outside its size on
-purpose (`RenderTransform`, `RenderFractionalTranslation`, `RenderRotatedBox`,
-`RenderAnimatedTransform`, a follower, `RenderContainer` with a transform, `RenderHitSlop`) must
-not declare it. `RenderTable::hit_test` binary-searches its `row_tops` and calls
+A box whose `hit_test` misses outside its size before anything else, and that has no hit-test
+transform and no expanded hit area, declares it; `each_box_says_whether_it_is_hit_outside_its_size`
+(`tests/harness/flex_hit.rs`) holds the catalog to that and lists the boxes that are hit outside
+their size on purpose or test their child first (`RenderTransform`, `RenderHitSlop`, a follower,
+`RenderContainer`, which may hold a transform). Those must not declare it.
+`RenderTable::hit_test` binary-searches its `row_tops` and calls
 `try_hit_test_children_in_sequence` on each candidate row's horizontal range while every cell
 stayed inside its row interval, falling back to scanning otherwise. `RenderWrap::hit_test` tests
 any shown overflow indicator first, then binary-searches its committed cross-axis run intervals

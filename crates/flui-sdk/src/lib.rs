@@ -354,6 +354,7 @@ pub mod interaction {
 pub mod painting {
     pub use flui_painting::Alignment;
     pub use flui_painting::AlignmentDirectional;
+    pub use flui_painting::AlignmentGeometry;
     pub use flui_painting::BlurSigma;
     pub use flui_painting::BoxShadowSide;
     pub use flui_painting::Canvas;
@@ -398,7 +399,7 @@ pub mod rendering {
         pub use flui_objects::MainAxisSize;
         pub use flui_objects::StackFit;
         pub use flui_objects::TrackSize;
-        pub use flui_objects::{PathClipConfiguration, RenderPhysicalShape, TranslationFraction};
+        pub use flui_objects::{RenderPhysicalModel, SurfaceOutline, TranslationFraction};
     }
 }
 
