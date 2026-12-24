@@ -67,13 +67,8 @@ pub struct ColorStop {
 /// assert_eq!(placed.color_at(0.2), Color::WHITE);
 /// ```
 ///
-/// An empty array does not compile, and colours counted at run time go through
-/// [`ColorRamp::try_even`] and [`ColorRamp::try_new`]:
-///
-/// ```compile_fail
-/// let none: [flui_painting::styling::Color; 0] = [];
-/// let _ = flui_painting::styling::ColorRamp::from(none);
-/// ```
+/// An empty array does not compile (`tests/compile_fail/color_ramp_of_no_colors.rs`), and colours
+/// counted at run time go through [`ColorRamp::try_even`] and [`ColorRamp::try_new`].
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(try_from = "StoredRamp", into = "StoredRamp"))]
