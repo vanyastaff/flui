@@ -104,11 +104,11 @@ trait Argument: ToValue + Sized {
   `#[derive(Argument)]` serves an enum of unit variants, as a choice, by the names its `Inspect` gives them. The filled value is
   the field's `ToValue`, the one an inspector shows, so there is no second set of conversions; a parsed field's is its `Display`.
 - **`parse`** takes a field of another type through its `Display` and `FromStr`, and with `Option<T>` written so, through those of
-  `T`, as clap's derive reads the type's spelling. `like` is one text it accepts, which the agent is shown; without it `parse`
-  does not compile, since nothing else says how a date is written.
-- **`least`, `most`, `one_of`** are expressions over `self`, compared in the field's own type, a parsed one by its `PartialOrd`; for
-  a text `least` and `most` count its characters. `one_of = self.sizes` is a list of choices only the running application knows. A
-  field without them has the bounds of its type.
+  `T`, as clap's derive reads the type's spelling. `like` is one text it accepts, which the agent is shown; with neither it nor
+  `one_of`, `parse` does not compile, since nothing else says how a date is written.
+- **`least`, `most`, `one_of`** are expressions over `self`, of the field's own type and compared in it, a parsed one by its
+  `PartialOrd` and `PartialEq`; for a text `least` and `most` count its characters. `one_of = self.sizes` is a list of choices only the
+  running application knows. A field without them has the bounds of its type.
 - **An open `Option` left `None`** is a question the interface asks: "Remind me" opens a date picker where the date is `None`. An
   agent that gives the date gets what follows the picker. The action does both, as it reads the field.
 
@@ -164,7 +164,8 @@ The agent's label is checked against the published tree and the offer's gate on 
 Whatever fails in 1 to 3 is `WrongArguments`: every wrong field with what was expected and what came, and the forms as they are now.
 The act is refused `invalid_argument`, retry `never`, with no action run. An agent that read an older bound is told the present one
 by the same answer, so no separate word for a stale form is needed. `Clone`, `FromStr` and the bounds are the author's code and run
-where the action would: a panic in one is the answer a panicking handler has.
+where the action would: a panic in one is the answer a panicking handler has. A bound that follows a field whose value could not be read
+is that of the filled value, and the answer names both.
 
 A bound is what the interface says of the operation, not a lock on it. Of two calls before a frame, the second is judged by the
 bounds of the build before the first, and the action, which reads the state itself, is what refuses it.
@@ -173,9 +174,10 @@ Rules a table test holds, one row each:
 
 - an integer is a whole number, `12.0` too, over all of `i64` and `u64`; a client that keeps numbers as doubles is exact to 2^53;
 - a float takes an integer, is judged after it was rounded to an `f32` field, and is never infinite or not a number;
-- a text has at most 4096 characters where the author gives no other bound, and the whole object at most 64 KiB;
+- a text has at most 4096 characters where the author gives no other bound or list, and the whole object at most 64 KiB;
 - `null` is a value of an `Option` alone, and a name left out is not `null`: it keeps the filled value;
-- an empty object is no arguments, and the filled values given back are what no arguments do;
+- an empty object is no arguments, and the filled values given back are what no arguments do, but for a text the application filled in
+  longer than a call may give;
 - a range with its ends the wrong way round takes nothing.
 
 ### §4. What an agent reads and sends
@@ -244,18 +246,18 @@ button, its shortcut and its menu entry follow one gate.
 
 ### Confirmation
 
-- The compiler, by fixtures of `crates/flui-sdk/tests/ui/`: an open field whose type is no `Argument`, a `least` on a flag, `parse`
-  without `like`, an open field of a type that is not `Clone`.
+- The compiler, by the fixture `open_field_of_no_argument` of `crates/flui-sdk/tests/ui/`: an open field whose type is no `Argument`,
+  a `least` on a flag, an open field of a type that is not `Clone`, a choice of another type than the field's. What the mark alone
+  shows to be wrong, `parse` without `like` among it, is a unit test of the derive.
 - `flui-semantics`: a read between a change and its flush shows the form beside the label it belongs to; a bound that changed alone
-  grows the revision with no call of the adapter, and an equal one does neither.
-- `flui-widgets`: the field set and the others kept; a bound over a field of the same call; the action asked once for the made
-  intent; a filled value out of its bounds offers nothing; a screen reader's request does the filled one. For a button: off with its
-  action and with no rebuild from outside when the action tells, the form on its click, and press, key and click through one chain.
-- `flui-runtime`: the table of §3, each refusal with no action run, and one answer that names several; a panic in `FromStr`; the
-  delta of an act that moved a bound names the element.
-- `flui-driver`: an exploration finds an action that fails at the greatest value, and shortens it to that argument; a redacting trace
-  holds no value of a call, of a form and of a refusal, nor a name the intent does not have. `flui-protocol`: a choice with a quote,
-  a bar and a line break stays one choice of one line.
+  grows the revision with no call of the adapter, names the element in the delta, and an equal one does neither.
+- `flui-widgets`: the table of §3, each refusal with no action run and one answer that names several; the field set and the others kept;
+  a bound over a field of the same call; the action asked once for the made intent; a filled value out of its bounds offers nothing; a
+  screen reader's request does the filled one. For a button: off with its action and with no rebuild from outside when the action
+  tells, the form on its click, and press, key and click through one chain.
+- `flui-driver`: a panic in `FromStr` is the answer and the next call is served; a redacting trace holds no value of a call, of a form
+  and of a refusal; an exploration finds an action that fails at the greatest value, and shortens it to that argument.
+  `flui-protocol`: a choice with a quote, a bar and a line break stays one choice of one line.
 - The size job builds a project whose button performs an intent with arguments and that serves no agent, and its `nm` step finds no
   symbol of `serde_json` in it.
 

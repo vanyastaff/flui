@@ -45,6 +45,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         #[automatically_derived]
         impl #impl_generics #arguments::Argument for #name #ty_generics #where_clause {
             type Bound = #arguments::NoBounds;
+            type Choice = Self;
 
             fn kind() -> #arguments::ArgumentKind {
                 #arguments::variants(&[#(#names),*])

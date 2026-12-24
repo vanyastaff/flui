@@ -2,7 +2,7 @@
 //! takes and refuses, and how a command of a row is offered with them and done.
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 use std::str::FromStr;
@@ -12,11 +12,16 @@ use flui_protocol::error::ErrorCode;
 use flui_testing::scenario::{CommandCall, TestError, Tester, find};
 use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
-use flui_widgets::arguments::{Argument, ArgumentForm, ArgumentValue, ArgumentValues};
+use flui_widgets::arguments::{
+    Argument, ArgumentForm, ArgumentReader, ArgumentValue, ArgumentValues, OpenField, arguments_of,
+};
 use flui_widgets::{
     Action, ActionOutcome, Actions, Alternative, Column, ControlSpec, GestureAlternatives,
-    GestureCommand, Intent, SizedBox, Text,
+    GestureCommand, Intent, Semantics, SizedBox, Text,
 };
+
+use crate::common::{lay_out, tight};
+use crate::drag_and_drop::custom_action;
 
 /// A day of the year, which reads and writes itself as `03-31`.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
@@ -74,7 +79,7 @@ struct Order {
     /// The last one.
     #[argument(parse, like = "03-31", least = self.from)]
     until: Option<Day>,
-    #[argument(one_of = [6_i64, 12, -1])]
+    #[argument(one_of = [6, 12, -1])]
     r#box: i64,
 }
 
@@ -276,6 +281,107 @@ fn a_call_is_told_everything_that_is_wrong() {
     );
 }
 
+/// A price, which is shown in whole cents and read with whatever stands behind them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Price(f64);
+
+impl fmt::Display for Price {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:.2}", self.0)
+    }
+}
+
+impl FromStr for Price {
+    type Err = std::num::ParseFloatError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse().map(Self)
+    }
+}
+
+/// A list of values is of the field's own type, a text's of any text. A call gives one of them and no other,
+/// also where another one looks the same.
+#[test]
+fn a_field_is_one_of_the_values_listed_for_it() {
+    #[derive(Clone, Intent)]
+    struct Choose {
+        sizes: Vec<String>,
+        #[argument(one_of = self.sizes)]
+        size: String,
+        #[argument(one_of = ["red", "green"])]
+        colour: Option<String>,
+        #[argument(one_of = [Wrapping::Gift])]
+        wrapping: Wrapping,
+        #[argument(parse, one_of = [Price(1.0), Price(2.0)])]
+        price: Price,
+    }
+
+    let filled = Choose {
+        sizes: vec!["S".to_owned(), "L".to_owned()],
+        size: "S".to_owned(),
+        colour: None,
+        wrapping: Wrapping::Gift,
+        price: Price(1.0),
+    };
+    assert_eq!(
+        written(&filled.arguments().expect("each is one of its list")),
+        [
+            "size: \"S\"|\"L\" = \"S\"",
+            "colour?: \"red\"|\"green\" = null",
+            "wrapping: \"Gift\" = \"Gift\"",
+            "price: \"1.00\"|\"2.00\" = \"1.00\"",
+        ]
+    );
+    let given = |name: &str, value: &str| {
+        let given = ArgumentValues::new().with(name, value);
+        let made = filled.with_arguments(&given);
+        made.map(|made| assert!(made.is_some()))
+            .map_err(|wrong| wrong.to_string())
+    };
+    for (name, value) in [("size", "L"), ("colour", "red"), ("price", "2")] {
+        assert_eq!(given(name, value), Ok(()), "{name}");
+    }
+    let refused = [
+        ("size", "XL", "size takes \"S\"|\"L\", not \"XL\""),
+        (
+            "colour",
+            "blue",
+            "colour takes \"red\"|\"green\", not \"blue\"",
+        ),
+        (
+            "wrapping",
+            "Plain",
+            "wrapping takes \"Gift\", not \"Plain\"",
+        ),
+        (
+            "price",
+            "1.004",
+            "price takes \"1.00\"|\"2.00\", not \"1.004\"",
+        ),
+    ];
+    for (name, value, expected) in refused {
+        assert_eq!(given(name, value), Err(expected.to_owned()));
+    }
+}
+
+/// An intent may have a parameter for the type of an open field, which then is an argument's.
+#[test]
+fn a_field_of_a_parameters_type_is_open() {
+    #[derive(Clone, Intent)]
+    struct Pick<T: Clone + 'static> {
+        #[argument]
+        value: T,
+    }
+
+    let number = Pick { value: 3_u8 }.arguments();
+    assert_eq!(written(&number.expect("it is one")), ["value: 0..=255 = 3"]);
+    let flag = Pick { value: true }.arguments();
+    assert_eq!(
+        written(&flag.expect("it is one")),
+        ["value: true|false = true"]
+    );
+}
+
 /// An intent that opens nothing takes nothing.
 #[test]
 fn an_intent_without_open_fields_takes_no_arguments() {
@@ -373,15 +479,19 @@ impl ViewState<Shop> for ShopState {
 }
 
 /// The shop with so many apples, the shelf it shows, and what its action was asked about.
-fn shop(apples: u32) -> (Tester, SharedSignal<Shelf>, Rc<RefCell<Vec<u32>>>) {
+fn shop(apples: u32) -> Shop {
     let taken = Vec::new();
-    let shelf = SharedSignal::new(Shelf { apples, taken });
-    let asked = Rc::<RefCell<Vec<u32>>>::default();
-    let t = Tester::mount(Shop {
-        shelf: shelf.clone(),
-        asked: Rc::clone(&asked),
-    });
-    (t, shelf, asked)
+    Shop {
+        shelf: SharedSignal::new(Shelf { apples, taken }),
+        asked: Rc::default(),
+    }
+}
+
+/// [`shop`], open.
+fn open_shop(apples: u32) -> (Tester, SharedSignal<Shelf>, Rc<RefCell<Vec<u32>>>) {
+    let shop = shop(apples);
+    let (shelf, asked) = (shop.shelf.clone(), Rc::clone(&shop.asked));
+    (Tester::mount(shop), shelf, asked)
 }
 
 fn arguments_offered(t: &mut Tester) -> Vec<String> {
@@ -395,7 +505,7 @@ fn arguments_offered(t: &mut Tester) -> Vec<String> {
 /// it is filled for a call without any, and is told by the next frame what the new state allows.
 #[test]
 fn a_command_is_done_with_the_arguments_of_a_call() {
-    let (mut t, shelf, asked) = shop(20);
+    let (mut t, shelf, asked) = open_shop(20);
     let apples = find::text("Apples");
     assert_eq!(arguments_offered(&mut t), ["count: 1..=20 = 1"]);
 
@@ -415,7 +525,7 @@ fn a_command_is_done_with_the_arguments_of_a_call() {
 /// action is disabled for is declined.
 #[test]
 fn a_wrong_argument_runs_no_action() {
-    let (mut t, shelf, asked) = shop(20);
+    let (mut t, shelf, asked) = open_shop(20);
     let apples = find::text("Apples");
     asked.borrow_mut().clear();
     let refused = t
@@ -451,7 +561,7 @@ fn a_wrong_argument_runs_no_action() {
 /// does nothing.
 #[test]
 fn a_command_that_cannot_be_done_as_filled_is_not_offered() {
-    let (mut t, shelf, _) = shop(1);
+    let (mut t, shelf, _) = open_shop(1);
     t.command(&find::text("Apples"), "Take Apples");
     t.pump();
     let row = t.read(&find::text("Apples"));
@@ -459,5 +569,72 @@ fn a_command_that_cannot_be_done_as_filled_is_not_offered() {
     t.tap(&find::text("Take Apples"));
     t.pump();
     assert_eq!(shelf.peek(|shelf| shelf.taken.clone()), [1]);
+    t.finish();
+}
+
+/// Assistive technology knows no arguments: it does the command as it is filled in.
+#[test]
+fn a_screen_reader_does_the_command_as_it_is_filled() {
+    let shop = shop(20);
+    let shelf = shop.shelf.clone();
+    let mut laid = lay_out(shop, tight(400.0, 300.0));
+    laid.enable_semantics();
+    laid.pump();
+    custom_action(&mut laid, "Take Apples");
+    laid.pump();
+    assert_eq!(shelf.peek(|shelf| shelf.taken.clone()), [1]);
+}
+
+/// An action that performs no intent takes arguments of its own.
+#[test]
+fn an_action_of_an_annotation_takes_arguments() {
+    #[derive(Clone, StatelessView)]
+    struct Volume(Rc<Cell<u32>>);
+    impl StatelessView for Volume {
+        fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+            let takes = |level: u32| {
+                let level = OpenField::new("level", "How loud.", &level).most(10);
+                arguments_of([level.filled()])
+            };
+            let set = Rc::clone(&self.0);
+            let forms = takes(5).expect("five of ten").into();
+            Semantics::new()
+                .container(true)
+                .label("Music")
+                .custom_action_with(
+                    "Set the volume",
+                    || true,
+                    forms,
+                    move |_ctx, given| {
+                        let mut level = 5;
+                        if let Some(mut reader) = ArgumentReader::new(given) {
+                            reader.read("level", &mut level);
+                            reader.finish(takes(level), || takes(5))?;
+                        }
+                        set.set(level);
+                        Ok(ActionOutcome::Performed)
+                    },
+                )
+                .child(SizedBox::new(80.0, 48.0))
+        }
+    }
+
+    let level = Rc::<Cell<u32>>::default();
+    let mut t = Tester::mount(Volume(Rc::clone(&level)));
+    let music = find::text("Music");
+    let row = t.read(&music);
+    assert_eq!(written(&row.forms[0].arguments), ["level: 0..=10 = 5"]);
+    let to = |level: u32| CommandCall::new("Set the volume").with("level", level);
+    t.command(&music, to(9));
+    assert_eq!(level.get(), 9);
+    let refused = t.try_command(&music, to(11)).expect_err("ten at most");
+    assert!(
+        refused.to_string().contains("level takes 0..=10, not 11"),
+        "{refused}"
+    );
+    drop(refused);
+    assert_eq!(level.get(), 9);
+    t.command(&music, "Set the volume");
+    assert_eq!(level.get(), 5);
     t.finish();
 }

@@ -127,13 +127,17 @@ impl GestureCommand {
     /// with them, and to nobody while a field it is filled with lies out of its own bounds.
     #[must_use]
     pub fn new<I: Intent>(label: impl Into<String>, intent: I) -> Self {
-        let arguments = intent.arguments().ok().map(ArgumentForms::from);
+        let label: Rc<str> = Rc::from(label.into());
+        let arguments = intent.arguments().map(ArgumentForms::from);
+        if let Err(filled) = &arguments {
+            tracing::debug!(%label, %filled, "a command filled out of its own bounds is offered to nobody");
+        }
         Self {
-            label: Rc::from(label.into()),
+            label,
             intent: Rc::new(intent),
             intent_name: std::any::type_name::<I>(),
             keys: Vec::new(),
-            arguments,
+            arguments: arguments.ok(),
         }
     }
 

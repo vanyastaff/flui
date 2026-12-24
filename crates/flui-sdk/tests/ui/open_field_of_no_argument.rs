@@ -17,6 +17,12 @@ struct Mute {
     quiet: bool,
 }
 
+#[derive(Clone, Intent)]
+struct Pack {
+    #[argument(one_of = ["6", "12"])]
+    bottles: u32,
+}
+
 #[derive(Intent)]
 struct Add {
     #[argument]

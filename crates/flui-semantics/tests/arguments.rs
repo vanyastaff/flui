@@ -10,7 +10,8 @@ use flui_protocol::arguments::CommandCall;
 use flui_protocol::snapshot::ChangedField;
 use flui_protocol::tree::{ElementId, ReadQuery};
 use flui_semantics::arguments::{
-    ArgumentForm, ArgumentForms, ArgumentReader, OpenField, arguments_of,
+    ArgumentForm, ArgumentForms, ArgumentKind, ArgumentReader, ArgumentValues, FilledArgument,
+    OpenField, arguments_of,
 };
 use flui_semantics::{
     ActionOutcome, SemanticsAction, SemanticsActionError, SemanticsActionHandler,
@@ -165,7 +166,7 @@ fn the_values_of_a_call_reach_the_command() {
     );
 }
 
-/// A command keeps being the one an agent read while its arguments change: its call is judged by those of now.
+/// A command keeps being the one an agent read while its arguments change.
 #[test]
 fn a_command_whose_arguments_changed_is_the_same_command() {
     let taken = Rc::<RefCell<Vec<u32>>>::default();
@@ -182,4 +183,76 @@ fn a_command_whose_arguments_changed_is_the_same_command() {
     let did = resolved.expect("it is the same command").invoke();
     assert_eq!(did, Ok(ActionOutcome::Performed));
     assert_eq!(*taken.borrow(), [2]);
+}
+
+/// What one field takes, and the text of the refusal where it is filled out of its bounds.
+fn written(filled: FilledArgument) -> Result<String, String> {
+    let forms = arguments_of([filled]).map_err(|wrong| wrong.to_string())?;
+    Ok(format!("{} = {}", forms[0].kind, forms[0].default))
+}
+
+/// A form lists the first of many choices and says how many more there are. Each of them is one a field may
+/// hold, listed or not.
+#[test]
+fn one_of_many_choices_is_told_by_the_first_of_them() {
+    let all: Vec<u32> = (0..70).collect();
+    let held = |held: u32| written(OpenField::new("page", "", &held).one_of(&all).filled());
+    let line = held(69).expect("it is the last of them");
+    assert!(line.starts_with("0|1|2|"), "{line}");
+    assert!(line.contains("|63|") && !line.contains("64"), "{line}");
+    assert!(
+        line.contains(" 6 more") && line.ends_with(" = 69"),
+        "{line}"
+    );
+    assert!(held(70).is_err());
+
+    let forms = arguments_of([OpenField::new("page", "", &0_u32).one_of(&all).filled()]);
+    let [form] = &*forms.expect("the first of them") else {
+        panic!("one field is one form");
+    };
+    let ArgumentKind::Choice { values, more } = &form.kind else {
+        panic!("{form:?}");
+    };
+    assert_eq!((values.len(), *more), (ArgumentKind::MAX_LISTED, 6));
+}
+
+/// A text takes at most what its form says, and one that is listed is taken however long it is.
+#[test]
+fn only_the_limit_a_form_tells_holds_for_a_text() {
+    let long = "x".repeat(5_000);
+    let values = ArgumentValues::new().with("note", long.as_str());
+    let read = |form: fn(&String) -> FilledArgument| {
+        let mut reader = ArgumentReader::new(&values).expect("a value is given");
+        let mut note = String::new();
+        reader.read("note", &mut note);
+        let made = arguments_of([form(&note)]);
+        reader.finish(made, || Ok(Vec::new()))
+    };
+    let refused = read(|note| OpenField::new("note", "", note).filled());
+    let refused = refused.expect_err("it is longer than any text of a call");
+    assert!(
+        refused.to_string().starts_with("note takes text"),
+        "{refused}"
+    );
+    let taken = read(|note| {
+        let templates = ["short".to_owned(), "x".repeat(5_000)];
+        OpenField::new("note", "", note).one_of(&templates).filled()
+    });
+    assert_eq!(taken, Ok(()));
+}
+
+/// An intent written by hand may read a value and tell nothing of it, or tell of one it does not read. A call
+/// that gives such a value is refused rather than done without it.
+#[test]
+fn a_value_that_is_only_read_or_only_told_of_is_refused() {
+    let given = ArgumentValues::new().with("count", "many").with("size", 2);
+    let mut reader = ArgumentReader::new(&given).expect("values are given");
+    reader.read("count", &mut 1_u32);
+    let told = arguments_of([OpenField::new("size", "", &1_u32).filled()]);
+    let refused = reader.finish(told, || Ok(Vec::new()));
+    let refused = refused.expect_err("neither is an argument");
+    assert_eq!(
+        refused.to_string(),
+        "there is no argument count; there is no argument size"
+    );
 }

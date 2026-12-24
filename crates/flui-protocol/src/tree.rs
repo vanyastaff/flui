@@ -259,8 +259,8 @@ impl schemars::JsonSchema for ElementRef {
     }
 }
 
-/// A published revision of a window's semantics tree: it grows by one at every publish that
-/// changed the tree, so two readings compare by revision. Only the tree's owner advances it,
+/// A revision of a window's semantics tree: it grows by one at every publish after which an agent may
+/// read another tree, so two readings compare by revision. Only the tree's owner advances it,
 /// with [`next`](Self::next); a reader compares what it was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(

@@ -276,8 +276,11 @@ impl Walk {
         };
         match value {
             Value::Object(fields) => {
-                // The wire's one `cursor` is a composition's, which counts the characters of its text.
-                fields.remove("cursor");
+                // A composition's `cursor` counts the characters of its text. An argument may be called so,
+                // and its name is kept.
+                if field != Field::Arguments {
+                    fields.remove("cursor");
+                }
                 if let Some(inspected) = inspected_value(fields) {
                     // A caret's offset or a length says how long the text beside it is, and a
                     // view's number is what the app shows.

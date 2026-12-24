@@ -33,6 +33,9 @@ pub trait Argument: ToValue + Sized {
     /// [`NoBounds`] for a type whose values have no order.
     type Bound: Argument;
 
+    /// What `one_of` lists: the type itself, `str` for a text, and for an `Option` what its value is one of.
+    type Choice: ToValue + ?Sized;
+
     /// Whether `null` is a value of the type, as it is of an `Option`.
     const NULLABLE: bool = false;
 
@@ -65,6 +68,7 @@ impl ToValue for NoBounds {
 
 impl Argument for NoBounds {
     type Bound = Self;
+    type Choice = Self;
 
     fn kind() -> ArgumentKind {
         ArgumentKind::Variant { names: Vec::new() }
@@ -125,6 +129,7 @@ fn given(value: &ArgumentValue) -> Value<'_> {
 
 impl Argument for bool {
     type Bound = NoBounds;
+    type Choice = Self;
 
     fn kind() -> ArgumentKind {
         ArgumentKind::Flag
@@ -156,6 +161,7 @@ macro_rules! integers {
     ($($number:ty),+) => {$(
         impl Argument for $number {
             type Bound = Self;
+            type Choice = Self;
 
             fn kind() -> ArgumentKind {
                 ArgumentKind::Integer {
@@ -184,6 +190,7 @@ fn end(bound: ArgumentValue) -> Whole {
 
 impl Argument for f64 {
     type Bound = Self;
+    type Choice = Self;
 
     fn kind() -> ArgumentKind {
         ArgumentKind::Number {
@@ -217,6 +224,7 @@ impl Argument for f64 {
 
 impl Argument for f32 {
     type Bound = Self;
+    type Choice = Self;
 
     fn kind() -> ArgumentKind {
         f64::kind()
@@ -245,6 +253,7 @@ impl Argument for f32 {
 
 impl Argument for String {
     type Bound = u32;
+    type Choice = str;
 
     fn kind() -> ArgumentKind {
         ArgumentKind::Text {
@@ -263,6 +272,7 @@ impl Argument for String {
 
 impl<A: Argument> Argument for Option<A> {
     type Bound = A::Bound;
+    type Choice = A::Choice;
 
     const NULLABLE: bool = true;
 
@@ -386,16 +396,15 @@ impl<'a, A: Argument> OpenField<'a, A> {
         self.bounded(End::Most, &bound.shown())
     }
 
-    /// The field, whose value is one of `choices`: those a call could give for it, told apart by how they
-    /// are shown.
+    /// The field, whose value is one of `choices`, told apart by how they are shown.
     #[must_use]
-    pub fn one_of<C: ToValue>(mut self, choices: &(impl AsRef<[C]> + ?Sized)) -> Self {
-        let choices = choices.as_ref().iter();
-        let choices = choices.filter_map(|choice| Some(A::read(choice.to_value()).ok()?.shown()));
+    pub fn one_of<C: Borrow<A::Choice>>(mut self, choices: &(impl AsRef<[C]> + ?Sized)) -> Self {
+        // Only a number that is not finite is no value of its own type, and it is no choice.
+        let shown = |choice: &C| Some(A::read(choice.borrow().to_value()).ok()?.shown());
+        let choices: Vec<ArgumentValue> = choices.as_ref().iter().filter_map(shown).collect();
         let value = self.value.shown();
-        let (kind, is_among) = one_of(choices, |choice| *choice == value);
-        self.fits &= is_among || value == ArgumentValue::Null;
-        self.kind = kind;
+        self.fits &= value == ArgumentValue::Null || choices.contains(&value);
+        self.kind = listed(choices.into_iter());
         self
     }
 
@@ -487,23 +496,12 @@ fn characters(text: &str) -> u32 {
     u32::try_from(text.chars().count()).unwrap_or(u32::MAX)
 }
 
-/// One of `choices`, of which a form lists the first; whether one of them `is_held`.
-fn one_of(
-    choices: impl Iterator<Item = ArgumentValue>,
-    is_held: impl Fn(&ArgumentValue) -> bool,
-) -> (ArgumentKind, bool) {
-    let mut values = Vec::new();
-    let mut more = 0;
-    let mut is_among = false;
-    for choice in choices {
-        is_among |= is_held(&choice);
-        if values.len() < ArgumentKind::MAX_LISTED {
-            values.push(choice);
-        } else {
-            more += 1;
-        }
+/// One of `choices`, of which a form lists the first.
+fn listed(choices: impl ExactSizeIterator<Item = ArgumentValue>) -> ArgumentKind {
+    ArgumentKind::Choice {
+        more: choices.len().saturating_sub(ArgumentKind::MAX_LISTED),
+        values: choices.take(ArgumentKind::MAX_LISTED).collect(),
     }
-    (ArgumentKind::Choice { values, more }, is_among)
 }
 
 /// An open field of a type of the application's, shown through its `Display` and read through its
@@ -578,17 +576,16 @@ impl<'a, T: Display> ParsedField<'a, T> {
         self.bounded(End::Most, bound, holds)
     }
 
-    /// The field, whose value is one of `choices`, told apart by how they are shown.
+    /// The field, whose value is one of `choices`.
     #[must_use]
-    pub fn one_of(mut self, choices: &(impl AsRef<[T]> + ?Sized)) -> Self {
-        let value = self.value.map(ToString::to_string).into();
-        let choices = choices
-            .as_ref()
-            .iter()
-            .map(|choice| choice.to_string().into());
-        let (kind, is_among) = one_of(choices, |choice| *choice == value);
-        self.fits &= is_among || value == ArgumentValue::Null;
-        self.kind = kind;
+    pub fn one_of(mut self, choices: &(impl AsRef<[T]> + ?Sized)) -> Self
+    where
+        T: PartialEq,
+    {
+        let choices = choices.as_ref();
+        self.fits &= self.value.is_none_or(|value| choices.contains(value));
+        let shown = choices.iter().map(|choice| choice.to_string().into());
+        self.kind = listed(shown);
         self
     }
 
@@ -677,7 +674,8 @@ impl<'a> ArgumentReader<'a> {
     }
 
     /// Whether the call is right, by the arguments of the intent it `made`: each name is one the intent has,
-    /// each value was read, and each field lies within the bounds it has beside the others.
+    /// each value was read, and each field lies within the bounds it has beside the others. A field whose value
+    /// was not read keeps what it was filled with, and so do the bounds that follow it.
     ///
     /// # Errors
     ///
@@ -688,7 +686,7 @@ impl<'a> ArgumentReader<'a> {
         made: Result<Vec<ArgumentForm>, WrongArguments>,
         now: impl FnOnce() -> Result<Vec<ArgumentForm>, WrongArguments>,
     ) -> Result<(), WrongArguments> {
-        let (forms, out_of_bounds) = match made {
+        let (forms, mut out_of_bounds) = match made {
             Ok(forms) => (forms, Vec::new()),
             Err(WrongArguments { wrong, forms, .. }) => (forms, wrong),
         };
@@ -696,24 +694,30 @@ impl<'a> ArgumentReader<'a> {
         for form in &forms {
             let given = self.given.get(&form.name);
             let unread = self.unread.iter().find(|(name, _)| *name == form.name);
-            if let (Some(given), Some((_, error))) = (given, unread) {
-                let unfit =
-                    WrongArgument::unfit(form.name.clone(), given.clone(), form.kind.clone());
-                wrong.push(unfit.detail(error.detail.clone()));
-            } else if let Some(out) = out_of_bounds.iter().find(|out| out.name == form.name) {
-                wrong.push(out.clone());
-            } else if let Some(given) = given.filter(|given| is_too_long(given, &form.kind)) {
-                wrong.push(WrongArgument::unfit(
-                    form.name.clone(),
-                    given.clone(),
-                    form.kind.clone(),
-                ));
+            let out = out_of_bounds.iter().position(|out| out.name == form.name);
+            let out = out.map(|at| out_of_bounds.swap_remove(at));
+            if unread.is_none()
+                && out.is_none()
+                && !given.is_some_and(|given| is_too_long(given, &form.kind))
+            {
+                continue;
             }
+            let detail = unread.and_then(|(_, error)| error.detail.clone());
+            // What the call gave, or what the intent holds where another value moved the bounds.
+            let value = given.unwrap_or(&form.default).clone();
+            wrong.push(
+                WrongArgument::unfit(form.name.clone(), value, form.kind.clone())
+                    .detail(detail.or_else(|| out?.detail)),
+            );
         }
-        let unknown = self
-            .given
-            .iter()
-            .filter(|(name, _)| !self.names.contains(name));
+        // An intent written by hand may refuse or read a name it tells nothing of, or tell of one it does not
+        // read: neither is an argument it has.
+        wrong.append(&mut out_of_bounds);
+        let is_open = |name: &str| {
+            self.names.iter().any(|open| *open == name)
+                && forms.iter().any(|form| form.name == name)
+        };
+        let unknown = self.given.iter().filter(|(name, _)| !is_open(name));
         wrong.extend(unknown.map(|(name, value)| WrongArgument::unknown(name, value.clone())));
         if wrong.is_empty() {
             return Ok(());
@@ -723,21 +727,19 @@ impl<'a> ArgumentReader<'a> {
     }
 }
 
-/// Whether `given` is a text of more characters than a call may give for `kind`. A text the application
+/// Whether `given` is a text of more characters than a form says a call may give. A text the application
 /// filled in is as long as it is: no limit of a call takes an operation from a person.
 fn is_too_long(given: &ArgumentValue, kind: &ArgumentKind) -> bool {
-    let most = match kind {
-        ArgumentKind::Text { most_chars, .. } => *most_chars,
-        _ => ArgumentKind::MAX_CHARS,
-    };
-    matches!(given, ArgumentValue::Text(text) if characters(text) > most)
+    match (given, kind) {
+        (ArgumentValue::Text(text), ArgumentKind::Text { most_chars, .. }) => {
+            characters(text) > *most_chars
+        }
+        _ => false,
+    }
 }
 
 fn parsed<T: FromStr<Err: Display>>(given: Value<'_>) -> Result<T, ArgumentError> {
     match given {
-        Value::Str(text) if characters(text) > ArgumentKind::MAX_CHARS => {
-            Err(ArgumentError::default())
-        }
         Value::Str(text) => text
             .parse()
             .map_err(|error: T::Err| ArgumentError::because(error.to_string())),

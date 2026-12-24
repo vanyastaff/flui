@@ -152,6 +152,20 @@ whole_numbers!(
     i8 as i64, i16 as i64, i32 as i64, i64 as i64, u8 as u64, u16 as u64, u32 as u64, u64 as u64
 );
 
+impl From<usize> for ArgumentValue {
+    fn from(number: usize) -> Self {
+        // No target has a pointer wider than 64 bits.
+        u64::try_from(number).unwrap_or(u64::MAX).into()
+    }
+}
+
+impl From<isize> for ArgumentValue {
+    fn from(number: isize) -> Self {
+        // No target has a pointer wider than 64 bits.
+        i64::try_from(number).unwrap_or(i64::MAX).into()
+    }
+}
+
 impl From<f64> for ArgumentValue {
     /// A number that is not finite has no JSON: it is given as its name, `"NaN"` or `"inf"`, which no
     /// argument that is a number takes.
@@ -482,14 +496,17 @@ fn range(least: Option<String>, most: Option<String>) -> String {
     }
 }
 
-/// `name` as the program's source writes it, and quoted where it is no name of a program, so that no name
-/// ends the line it is in.
+/// `name` as the program's source writes it, and quoted where it is no name of a program or too long for one,
+/// so that no name ends the line it is in or takes it over.
 fn bare(name: &str, limit: TextLimit) -> String {
-    if !name.is_empty()
+    /// The longest name written bare whatever the limit.
+    const LONGEST: usize = 100;
+    let is_name = !name.is_empty()
+        && name.len() <= LONGEST
         && name
             .chars()
-            .all(|char| char == '_' || char.is_alphanumeric())
-    {
+            .all(|char| char == '_' || char.is_alphanumeric());
+    if is_name {
         name.to_owned()
     } else {
         Quoted::new(name, limit).to_string()
@@ -731,14 +748,19 @@ impl WrongArguments {
 }
 
 impl fmt::Display for WrongArguments {
+    /// The first of them, and how many more there are: a call may give thousands of names.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (at, wrong) in self.wrong.iter().enumerate() {
+        const TOLD: usize = 16;
+        for (at, wrong) in self.wrong.iter().take(TOLD).enumerate() {
             if at > 0 {
                 f.write_str("; ")?;
             }
             wrong.fmt(f)?;
         }
-        Ok(())
+        match self.wrong.len().saturating_sub(TOLD) {
+            0 => Ok(()),
+            more => write!(f, "; {more} more are wrong"),
+        }
     }
 }
 

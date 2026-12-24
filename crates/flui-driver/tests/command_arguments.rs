@@ -7,6 +7,7 @@ use std::str::FromStr;
 
 use flui_driver::protocol::arguments::{ActionForm, ArgumentKind};
 use flui_driver::protocol::error::ErrorCode;
+use flui_driver::protocol::input_recording::REDACTED;
 use flui_driver::trace::{self, CodegenOptions, Trace, TraceOptions};
 use flui_driver::{CommandCall, Driver, Error, Launch, Locator, expect};
 use flui_view::prelude::*;
@@ -15,6 +16,8 @@ use flui_widgets::{
     Actions, Alternative, CallbackAction, Column, ControlSpec, GestureAlternatives, GestureCommand,
     Intent, SizedBox, Text,
 };
+
+use serde_json::json;
 
 use crate::trace::{record, trace_dir};
 
@@ -48,6 +51,9 @@ struct Open {
     quiet: bool,
     #[argument(parse, like = "brass")]
     key: Metal,
+    /// Which of the shelves is open: a name that the protocol gives to something else.
+    #[argument]
+    cursor: u32,
 }
 
 /// A safe that says how it was opened.
@@ -76,6 +82,7 @@ impl ViewState<Safe> for SafeState {
             minutes: 5,
             quiet: false,
             key: Metal("brass".to_owned()),
+            cursor: 0,
         };
         let open = GestureCommand::new("Open the safe", filled);
         let control = SizedBox::new(24.0, 24.0).child(Text::new("+"));
@@ -145,7 +152,7 @@ fn a_command_is_done_with_what_its_form_offers() {
     let names = form.arguments.iter().map(|argument| &*argument.name);
     assert_eq!(
         names.collect::<Vec<_>>(),
-        ["code", "minutes", "quiet", "key"]
+        ["code", "minutes", "quiet", "key", "cursor"]
     );
     assert!(matches!(form.arguments[2].kind, ArgumentKind::Flag));
 
@@ -198,16 +205,48 @@ fn a_trace_holds_no_value_of_an_argument() {
     let calls = steps
         .iter()
         .filter(|step| step.command.method == "element.perform_action");
-    for call in calls {
-        let given = &call.command.params["arguments"];
-        assert!(given["code"].is_string(), "the names are kept: {given}");
-    }
+    let given = calls.map(|step| &step.command.params["arguments"]);
+    let given: Vec<_> = given.collect();
+    let mark = REDACTED;
+    assert_eq!(
+        given,
+        [
+            &json!({ "code": mark, "minutes": mark, "pin": mark }),
+            &json!({ "code": mark, "minutes": mark, "quiet": mark }),
+        ],
+        "the names are kept"
+    );
 
-    let report = trace::replay(&trace, &mut safe()).expect("it is replayed");
+    refuses_to_open_again(&trace);
+}
+
+/// An argument may have a name the protocol gives to something else. It is replaced as any other, so the call is
+/// not taken for one without arguments.
+#[test]
+fn a_trace_keeps_that_an_argument_was_given() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "cursor");
+    let trace = record(&mut safe(), &dir, TraceOptions::new(&dir), |driver| {
+        let call = CommandCall::new("Open the safe").with("cursor", 3);
+        let mut window = driver.main_window()?;
+        window.locate(Locator::named("Safe")).command(call)?;
+        Ok(())
+    });
+    refuses_to_open_again(&trace);
+    let steps = trace.steps();
+    let given = steps
+        .iter()
+        .find_map(|step| step.command.params.get("arguments"));
+    assert_eq!(given, Some(&json!({ "cursor": REDACTED })));
+}
+
+/// Neither a replay of `trace` nor the test made of it opens the safe, since what was given is not known.
+fn refuses_to_open_again(trace: &Trace) {
+    let report = trace::replay(trace, &mut safe()).expect("it is replayed");
     assert!(!report.matched());
     let refused = report.refused.expect("nothing says what to give");
     assert!(refused.reason.contains("redacted"), "{}", refused.reason);
-    let test = trace::codegen(&trace, &CodegenOptions::new("opened", "safe()")).expect("a test");
+    let test = trace::codegen(trace, &CodegenOptions::new("opened", "safe()")).expect("a test");
     assert!(!test.contains(".command("), "{test}");
 }
 

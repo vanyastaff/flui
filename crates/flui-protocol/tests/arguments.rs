@@ -192,6 +192,26 @@ fn a_refusal_names_every_wrong_value() {
     assert!(long.to_string().len() < 300);
 }
 
+/// What a call names is the caller's text: a name too long for one is cut, and of thousands the first are told.
+#[test]
+fn a_refusal_is_short_whatever_the_call_names() {
+    let unknown = |name: String| WrongArgument::unknown(name, ArgumentValue::Null);
+    let long = unknown("n".repeat(60_000)).to_string();
+    assert!(long.len() < 300, "{}", long.len());
+    assert!(long.contains("more characters"), "{long}");
+
+    let names = (0..1_000).map(|at| unknown(format!("n{at}"))).collect();
+    let many = WrongArguments::new(names, Vec::new()).to_string();
+    assert!(
+        many.starts_with("there is no argument n0; there is no argument n1; "),
+        "{many}"
+    );
+    assert!(
+        many.ends_with("no argument n15; 984 more are wrong"),
+        "{many}"
+    );
+}
+
 /// A number that has no JSON is given as its name, so an argument that is a number refuses it.
 #[test]
 fn a_number_that_is_not_finite_is_no_number() {
@@ -199,6 +219,8 @@ fn a_number_that_is_not_finite_is_no_number() {
     assert_eq!(ArgumentValue::from(f32::INFINITY), "inf".into());
     assert_eq!(Finite::new(f64::NEG_INFINITY), None);
     assert_eq!(ArgumentValue::from(None::<u8>), ArgumentValue::Null);
+    assert_eq!(ArgumentValue::from(12_usize), 12.into());
+    assert_eq!(ArgumentValue::from(-1_isize), (-1).into());
 }
 
 /// An operation with no open field takes a call that gives nothing and names what else it is given.

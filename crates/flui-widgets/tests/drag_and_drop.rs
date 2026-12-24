@@ -398,7 +398,7 @@ fn focus_row(laid: &mut LaidOut, label: &str) {
 }
 
 /// Invoke the custom action labelled `label`, as assistive technology does.
-fn custom_action(laid: &mut LaidOut, label: &str) {
+pub(crate) fn custom_action(laid: &mut LaidOut, label: &str) {
     let (target, id) = laid
         .a11y_tree()
         .and_then(|tree| {
