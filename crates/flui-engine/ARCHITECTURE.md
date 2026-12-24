@@ -982,8 +982,9 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 - **The fills of a frame are tiles while their pieces cost less than a four-sample pass**
   ([ADR-0515](../../docs/adr/ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)).
   `DrawBatcher::settle_fills` (`record/batches/frame_fills.rs`) adds up the pieces of the recorded
-  frame's tiles before its runs are joined, and past a piece for each twenty pixels of the target
-  makes each run of tiles a run of the meshes of the same fills. A recording kept between frames holds
+  frame's tiles before its runs are joined, and past a piece for each twenty pixels of the
+  pass the fills would open (`EdgePolicy::price`) makes each run of tiles a run of the triangles their
+  cache entries hold beside them (`PathCache::cut_tile_mesh`). A recording kept between frames holds
   the tiles, and each frame decides (`frame_fills_readback.rs`).
 - **A pass with a tessellated edge draws at four samples.** `RenderTarget::begin_pass`
   (`replay/sample_pass.rs`) opens a pass at `Samples::Four` when its runs hold a tessellated
