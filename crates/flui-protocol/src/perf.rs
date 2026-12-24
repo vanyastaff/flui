@@ -1,8 +1,9 @@
 //! Frame performance over a span (ADR-0238 §10): what `perf.stop` reports and the budget
 //! `perf.expect` judges it against.
 //!
-//! Times are milliseconds. Dropped and janky frames need the presentation's refresh period;
-//! when it is unknown they are `None`, and a budget that names them cannot judge.
+//! Times are milliseconds. Dropped and janky frames need the presentation's refresh period, or
+//! the interval of its frames where the host shows each for several refreshes; when neither is
+//! known they are `None`, and a budget that names them cannot judge.
 
 use crate::tree::WindowId;
 use crate::verdict::Verdict;
@@ -350,8 +351,9 @@ pub struct PerfReport {
     )]
     pub refresh_period_ms: Option<f64>,
     /// Frames that missed their present deadline: whose frame time exceeded the refresh
-    /// period the frame was judged against, each against the period of the display the window
-    /// was on when it presented. A frame that missed the deadline only in its submit is not
+    /// period the frame was judged against, each against that of the display the window was on
+    /// when it presented, or against the interval of its frames where the host showed each for
+    /// several refreshes. A frame that missed the deadline only in its submit is not
     /// counted, since the frame time does not hold the submit. `None` when a frame of the span
     /// had no known period.
     #[cfg_attr(

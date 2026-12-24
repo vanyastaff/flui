@@ -59,12 +59,14 @@ pub(super) fn read(
         return Ok(environment);
     };
     // Taken apart whole: a preference added to the schema says here whether a window's widgets
-    // are built in it. The haptics, the gestures and the wheel are the input's.
+    // are built in it. The haptics, the gestures and the wheel are the input's, and the energy
+    // saver decides how often the host asks for a frame.
     let Preferences {
         text_scale,
         motion,
         high_contrast,
         haptics: _,
+        energy_saver: _,
         text_weight,
         locales,
         regional,

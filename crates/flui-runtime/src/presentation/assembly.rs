@@ -26,7 +26,7 @@ use flui_view::__runtime::{CloseGuardSource, WidgetsBinding};
 use super::test_platform_window;
 use super::{
     FailureRetry, PointerResampling, PresentationLifecycle, PresentationState, PresentationWindow,
-    RuntimeCapabilities, show_cursor,
+    RuntimeCapabilities, show_cursor, window_pace::WindowPace,
 };
 use crate::epoch::TreeRevision;
 use crate::frame_failure::SegmentPhase;
@@ -79,23 +79,17 @@ impl PresentationState {
     /// window (ADR-0210 §4, ADR-0236 §6).
     fn build_haptics(
         window: &Rc<dyn PlatformWindow>,
-        display: &Rc<Cell<Option<flui_platform::WindowDisplay>>>,
+        pace: &Rc<WindowPace>,
         gestures: &GestureBinding,
         request_frame: impl Fn() + 'static,
     ) -> flui_interaction::haptics::HapticsHost {
         let actuator = Rc::downgrade(window);
-        let display = Rc::downgrade(display);
+        let pace = Rc::downgrade(pace);
         let haptics = flui_interaction::haptics::HapticsHost::builder(gestures, move || {
             actuator.upgrade().and_then(|window| window.haptics())
         })
         .frame_requester(request_frame)
-        .refresh_period(move || {
-            display
-                .upgrade()
-                .and_then(|display| display.get())
-                .and_then(|display| display.refresh_period)
-                .map(flui_platform::RefreshPeriod::get)
-        })
+        .refresh_period(move || pace.upgrade()?.interval())
         .deadline_factor(gestures.default_profiles().haptic_frame_deadline_factor())
         .build();
         let snapshot = window.state();
@@ -276,8 +270,8 @@ impl PresentationState {
             let request_frame = Arc::clone(&request_frame);
             widgets.set_on_need_frame(move || request_frame());
         }
-        let window_display = Rc::new(Cell::new(None));
-        let haptics = Self::build_haptics(&window, &window_display, &gestures, {
+        let pace = Rc::<WindowPace>::default();
+        let haptics = Self::build_haptics(&window, &pace, &gestures, {
             let request_frame = Arc::clone(&request_frame);
             move || request_frame()
         });
@@ -345,7 +339,7 @@ impl PresentationState {
             )),
             window_visible: Cell::new(snapshot.is_seen()),
             window_focused: Cell::new(snapshot.focus.is_focused()),
-            window_display,
+            pace,
             tracks_shown: Cell::default(),
             window_execution: Cell::new(snapshot.execution),
             closing_requested: Cell::new(false),
@@ -473,8 +467,8 @@ impl PresentationState {
             &ClockSource::Platform,
             flui_interaction::gesture::GestureSettings::default().into(),
         );
-        let window_display = Rc::new(Cell::new(None));
-        let haptics = Self::build_haptics(&window, &window_display, &gestures, || {});
+        let pace = Rc::<WindowPace>::default();
+        let haptics = Self::build_haptics(&window, &pace, &gestures, || {});
         let alive = Rc::new(());
         let focus = FocusManager::new();
         let written = WrittenText::default();
@@ -521,7 +515,7 @@ impl PresentationState {
             )),
             window_visible: Cell::new(snapshot.is_seen()),
             window_focused: Cell::new(snapshot.focus.is_focused()),
-            window_display,
+            pace,
             tracks_shown: Cell::default(),
             window_execution: Cell::new(snapshot.execution),
             closing_requested: Cell::new(false),

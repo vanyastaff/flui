@@ -87,7 +87,7 @@ use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::panic::FirstPanic;
 use flui_platform::transfer::data::DragTransport;
 use flui_platform::{
-    Brightness, DisplayRevision, DisplaySnapshot, SessionEndAnswer, SessionEndPhase, SystemNotice,
+    DisplayRevision, DisplaySnapshot, SessionEndAnswer, SessionEndPhase, SystemNotice,
     SystemPreferences, WindowId,
 };
 use rustix::event::{EventfdFlags, eventfd};
@@ -766,8 +766,9 @@ pub(crate) trait LoopWindows: OpenWindows {
     /// [`read_stale`](Self::read_stale).
     fn refresh(&self);
 
-    /// The colour scheme the system applies changed.
-    fn observe_appearance(&self, appearance: Brightness);
+    /// What the windows follow of the system's `preferences` may have changed: the colour
+    /// scheme, and whether the machine saves energy.
+    fn observe_preferences(&self, preferences: &dyn LinuxPreferences);
 
     /// How many frames the windows' handlers produced.
     fn frames(&self) -> u64;
@@ -954,10 +955,10 @@ impl X11Loop {
             .ends_loop(true)
     }
 
-    /// The colour scheme the portal reported, to each window.
-    fn deliver_appearance(&self) {
+    /// What the portal reported, to each window.
+    fn deliver_preferences(&self) {
         if let Some(source) = self.portal.source() {
-            self.windows.observe_appearance(source.appearance());
+            self.windows.observe_preferences(source.as_ref());
         }
     }
 
@@ -1153,7 +1154,7 @@ impl X11Loop {
             host_notices.deliver(self);
         }
         self.deliver_forwarded();
-        self.deliver_appearance();
+        self.deliver_preferences();
         match self.displays.snapshot() {
             Ok(snapshot) if turns.displays != Some(snapshot.revision()) => {
                 turns.displays = Some(snapshot.revision());
@@ -1483,7 +1484,7 @@ impl host::Loop for X11Loop {
         guard.preferences = Some(preferences);
         // A window the bootstrap opens starts in the portal's colour scheme,
         // not in the light one it would otherwise wait a turn to leave.
-        self.deliver_appearance();
+        self.deliver_preferences();
         self.app
             .ready(OwnerPlatform::new(Rc::clone(&platform), Rc::clone(&hooks)))
             .map_err(PlatformError::bootstrap)?;

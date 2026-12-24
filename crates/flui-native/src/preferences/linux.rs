@@ -7,7 +7,10 @@
 //! immutable accepted snapshot; no portal request runs in build/layout/paint.
 //! The watch is told of changes and reads when told: a signal, a change of the
 //! portal's owner or a retry is one `ReadAll` call, whose answer
-//! ([`settings`]) is published as one snapshot.
+//! ([`settings`]) is published as one snapshot. Whether the machine saves
+//! energy is told by another interface of the portal
+//! (`org.freedesktop.portal.PowerProfileMonitor`), which is read beside the
+//! settings in the same way.
 //!
 //! The portal reports motion, contrast, text scale, the color scheme, the
 //! accent colour and GNOME's clock format and overlay scrolling; the preferred
@@ -16,14 +19,21 @@
 //! and glibc read them.
 
 use std::{
-    sync::{Arc, Weak, mpsc},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{Brightness, SystemPreferences};
 use futures_util::{FutureExt, StreamExt};
-use zbus::Proxy;
+use zbus::{
+    OwnedVariant, Proxy,
+    proxy::{OwnerChangedStream, SignalStream},
+};
 
 use crate::{
     PlatformError, executor::NativeExecutor, owner::signal::OwnerSignal,
@@ -34,6 +44,10 @@ use crate::{
 mod settings;
 
 use settings::{Missing, NAMESPACES, PortalSettings, Setting, SettingsReply};
+
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
+const PORTAL_OBJECT: &str = "/org/freedesktop/portal/desktop";
+const POWER_PROFILE: &str = "org.freedesktop.portal.PowerProfileMonitor";
 
 /// How long a read may take. Nothing waits for it but the watch, and the bus
 /// holds the first call while it starts the portal, which takes a fraction of
@@ -84,6 +98,7 @@ impl ConnectRetry {
     }
 }
 
+#[derive(Clone, PartialEq)]
 struct Observation {
     active: bool,
     accepted: SystemPreferences,
@@ -121,6 +136,10 @@ impl crate::owner::linux::LinuxPreferences for PreferenceSource {
     /// The accepted `color-scheme`; light until the portal says otherwise.
     fn appearance(&self) -> Brightness {
         self.observation.lock().appearance
+    }
+
+    fn saves_energy(&self) -> bool {
+        self.observation.lock().accepted.energy_saver() == Some(true)
     }
 }
 
@@ -165,14 +184,13 @@ impl Drop for PreferenceSource {
     }
 }
 
-/// The portal's settings between one read and the next, across connections,
-/// and where what they make of the preferences goes.
+/// What the portal's interfaces make of the preferences between one read and the next, across
+/// connections, and where it goes.
 struct Watch<'a> {
     observation: &'a CrossThreadMutex<Observation>,
     signal: &'a Weak<OwnerSignal>,
     /// What the process environment gives, which every snapshot is made over.
     environment: SystemPreferences,
-    settings: PortalSettings,
 }
 
 impl<'a> Watch<'a> {
@@ -183,43 +201,70 @@ impl<'a> Watch<'a> {
             observation,
             signal,
             environment: observation.lock().accepted.clone(),
-            settings: PortalSettings::default(),
         }
     }
 
     /// Read every observed setting in one call, and publish what they make as
     /// one snapshot: the owner never sees one setting of a change without the
     /// others the portal had by then.
-    async fn read(&mut self, proxy: &Proxy<'_>, missing: Missing) -> ReadOutcome {
-        match proxy
-            .call::<_, _, SettingsReply>("ReadAll", &(NAMESPACES.as_slice(),))
-            .await
-        {
-            Ok(reply) => {
-                if self.settings.take(reply, missing) {
-                    self.publish();
-                    ReadOutcome::Answered
-                } else {
-                    ReadOutcome::Retry
-                }
-            }
-            Err(error) if heals_by_itself(&error) => ReadOutcome::Retry,
-            Err(_) => ReadOutcome::Waits,
+    async fn reads_settings(
+        &self,
+        portal: &Proxy<'_>,
+        settings: &mut PortalSettings,
+        missing: Missing,
+    ) -> ReadOutcome {
+        let namespaces = (NAMESPACES.as_slice(),);
+        let reply: zbus::Result<SettingsReply> = portal.call("ReadAll", &namespaces).await;
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(error) => return ReadOutcome::of_failure(&error),
+        };
+        if !settings.take(reply, missing) {
+            return ReadOutcome::Retry;
         }
+        self.publish(|observation| {
+            observation.accepted = (settings.preferences(&self.environment))
+                .with_energy_saver(observation.accepted.energy_saver());
+            observation.appearance = settings.appearance();
+        });
+        ReadOutcome::Answered
     }
 
-    /// Accept what the settings make, then wake the owner if it changed
-    /// anything.
-    fn publish(&self) {
-        let accepted = self.settings.preferences(&self.environment);
-        let appearance = self.settings.appearance();
+    /// Ask whether the machine is in its power-saver profile, and publish the answer. It is
+    /// asked for each time: a value kept beside the signals would outlive the portal that told
+    /// it. A portal from before the interface (1.15) answers with an error.
+    async fn reads_power_profile(&self, properties: &Proxy<'_>, missing: Missing) -> ReadOutcome {
+        let property = (POWER_PROFILE, "power-saver-enabled");
+        let value: zbus::Result<OwnedVariant> = properties.call("Get", &property).await;
+        let saves = value.and_then(bool::try_from);
+        let (told, outcome) = match saves {
+            Ok(saves) => (Some(saves), ReadOutcome::Answered),
+            Err(error) => {
+                let outcome = ReadOutcome::of_failure(&error);
+                // As with a setting: a portal that has told it keeps it for a moment's failure.
+                if missing == Missing::Keeps {
+                    return outcome;
+                }
+                (None, outcome)
+            }
+        };
+        self.publish(|observation| {
+            let accepted = observation.accepted.clone();
+            observation.accepted = accepted.with_energy_saver(told);
+        });
+        outcome
+    }
+
+    /// Accept what `change` makes of the observation, then wake the owner if
+    /// it changed anything.
+    fn publish(&self, change: impl FnOnce(&mut Observation)) {
         let changed = {
             let mut observation = self.observation.lock();
-            let changed = observation.active
-                && (observation.accepted != accepted || observation.appearance != appearance);
+            let mut told = observation.clone();
+            change(&mut told);
+            let changed = observation.active && *observation != told;
             if changed {
-                observation.accepted = accepted;
-                observation.appearance = appearance;
+                *observation = told;
             }
             changed
         };
@@ -260,20 +305,20 @@ async fn observe_through<F>(
 ) where
     F: Future<Output = zbus::Result<zbus::Connection>>,
 {
-    let mut watch = Watch::new(observation, signal);
+    let (watch, mut settings) = (Watch::new(observation, signal), PortalSettings::default());
     let mut retries = ConnectRetry::new(schedule);
     loop {
-        let mut answered = false;
+        let answered = AtomicBool::new(false);
         if let Ok(connection) = connect().await {
             // A connection that cannot subscribe is a failed attempt like one
             // that does not connect.
             let _: zbus::Result<()> =
-                observe_connection(&connection, &mut watch, &mut ready, &mut answered).await;
+                observe_connection(&connection, &watch, &mut settings, &mut ready, &answered).await;
         }
         if let Some(ready) = ready.take() {
             let _ = ready.send(());
         }
-        let Some(pause) = retries.pause_after(answered) else {
+        let Some(pause) = retries.pause_after(answered.into_inner()) else {
             return;
         };
         tokio::time::sleep(pause).await;
@@ -296,62 +341,129 @@ async fn session_connection() -> zbus::Result<zbus::Connection> {
 /// Watch the portal over `connection` until it ends (`Ok`), or fail to
 /// subscribe to it (`Err`); `answered` is set once the portal answered a read.
 ///
+/// Its two interfaces are read beside one another, each on its own signals and retries: the
+/// portal asks another service of the system for the power profile, and one that is slow to
+/// answer holds back no setting.
+async fn observe_connection(
+    connection: &zbus::Connection,
+    watch: &Watch<'_>,
+    settings: &mut PortalSettings,
+    ready: &mut Option<mpsc::SyncSender<()>>,
+    answered: &AtomicBool,
+) -> zbus::Result<()> {
+    let interface = |name| Proxy::new(connection, PORTAL, PORTAL_OBJECT, name);
+    let portal = interface("org.freedesktop.portal.Settings").await?;
+    let properties = interface("org.freedesktop.DBus.Properties").await?;
+    // The subscriptions precede the reads: a setting change or a replacement
+    // service during bootstrap remains queued for another observation.
+    let mut settings_reads = Reads::new(
+        portal.receive_signal("SettingChanged").await?,
+        is_observed,
+        portal.receive_owner_changed().await?,
+    );
+    let mut profile_reads = Reads::new(
+        properties
+            .receive_signal_with_args("PropertiesChanged", &[(0, POWER_PROFILE)])
+            .await?,
+        |_| true,
+        properties.receive_owner_changed().await?,
+    );
+    let follows_settings = async {
+        loop {
+            let missing = settings_reads.starts();
+            let outcome = watch.reads_settings(&portal, settings, missing).await;
+            if let Some(ready) = ready.take() {
+                let _ = ready.send(());
+            }
+            if !settings_reads.next_is_due(outcome, answered).await {
+                return;
+            }
+        }
+    };
+    let follows_profile = async {
+        loop {
+            let missing = profile_reads.starts();
+            let outcome = watch.reads_power_profile(&properties, missing).await;
+            if !profile_reads.next_is_due(outcome, answered).await {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        () = follows_settings => {}
+        () = follows_profile => {}
+    }
+    Ok(())
+}
+
+/// When one interface of the portal is read: now, and at each change of it until the
+/// connection ends.
+///
 /// A signal says that a setting changed, never what the setting is: the portal
 /// passes on the signals of every backend, and the one that sent it may not be
 /// the one whose value the portal answers. So a signal is a reason to read, and
 /// the read answers every signal queued before it: a change of theme that
 /// changes ten settings costs a read as it starts and one as it ends.
-async fn observe_connection(
-    connection: &zbus::Connection,
-    watch: &mut Watch<'_>,
-    ready: &mut Option<mpsc::SyncSender<()>>,
-    answered: &mut bool,
-) -> zbus::Result<()> {
-    let proxy = Proxy::new(
-        connection,
-        "org.freedesktop.portal.Desktop",
-        "/org/freedesktop/portal/desktop",
-        "org.freedesktop.portal.Settings",
-    )
-    .await?;
-    // Both subscriptions precede the read: a setting change or a replacement
-    // service during bootstrap remains queued for another observation.
-    let mut changes = proxy.receive_signal("SettingChanged").await?;
-    let mut owners = proxy.receive_owner_changed().await?;
-    let mut missing = Missing::Withdraws;
-    let mut retry = ReadRetry::new();
-    loop {
-        while changes.next().now_or_never().flatten().is_some() {}
-        let outcome = watch.read(&proxy, missing).await;
+struct Reads<'a> {
+    signals: SignalStream<'a>,
+    /// Whether a signal is of what the watch reads.
+    observed: fn(&zbus::Message) -> bool,
+    owners: OwnerChangedStream<'a>,
+    /// What the next read makes of what the portal does not answer.
+    missing: Missing,
+    retry: ReadRetry,
+}
+
+impl<'a> Reads<'a> {
+    fn new(
+        signals: SignalStream<'a>,
+        observed: fn(&zbus::Message) -> bool,
+        owners: OwnerChangedStream<'a>,
+    ) -> Self {
+        Self {
+            signals,
+            observed,
+            owners,
+            missing: Missing::Withdraws,
+            retry: ReadRetry::new(),
+        }
+    }
+
+    /// A read starts, which answers every signal heard so far.
+    fn starts(&mut self) -> Missing {
+        while self.signals.next().now_or_never().flatten().is_some() {}
+        self.missing
+    }
+
+    /// The last read came to `outcome`, and `answered` is set where the portal answered it.
+    /// Wait until another is due: `false` once the connection ended.
+    async fn next_is_due(&mut self, outcome: ReadOutcome, answered: &AtomicBool) -> bool {
         if outcome == ReadOutcome::Answered {
-            *answered = true;
-            missing = Missing::Keeps;
+            self.missing = Missing::Keeps;
+            answered.store(true, Ordering::Relaxed);
         }
-        retry.settle(outcome);
-        if let Some(ready) = ready.take() {
-            let _ = ready.send(());
-        }
-        // A portal without the Settings interface or with no owner at all is
-        // not read again until it signals or changes hands.
+        self.retry.settle(outcome);
+        // A portal without the interface or with no owner at all is not read again until
+        // it signals or changes hands.
         loop {
             tokio::select! {
-                message = changes.next() => match message {
-                    None => return Ok(()),
-                    Some(message) if is_observed(&message) => {
-                        retry = ReadRetry::new();
-                        break;
+                message = self.signals.next() => match message {
+                    None => return false,
+                    Some(message) if (self.observed)(&message) => {
+                        self.retry = ReadRetry::new();
+                        return true;
                     }
                     Some(_) => {}
                 },
-                owner = owners.next() => {
+                owner = self.owners.next() => {
                     if owner.is_none() {
-                        return Ok(());
+                        return false;
                     }
-                    missing = Missing::Withdraws;
-                    retry = ReadRetry::new();
-                    break;
+                    self.missing = Missing::Withdraws;
+                    self.retry = ReadRetry::new();
+                    return true;
                 }
-                () = sleep_until(retry.due) => break,
+                () = sleep_until(self.retry.due) => return true,
             }
         }
     }
@@ -415,6 +527,16 @@ enum ReadOutcome {
     /// The read failed in a way only the portal's next signal or owner can
     /// change: a portal without the Settings interface, no portal on the bus.
     Waits,
+}
+
+impl ReadOutcome {
+    fn of_failure(error: &zbus::Error) -> Self {
+        if heals_by_itself(error) {
+            Self::Retry
+        } else {
+            Self::Waits
+        }
+    }
 }
 
 /// Whether a failed read can succeed on its own if asked again: the portal or

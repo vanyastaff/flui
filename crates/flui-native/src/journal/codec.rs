@@ -423,7 +423,7 @@ pub enum Row {
 #[non_exhaustive]
 pub enum PreferenceRead {
     /// The preferences the system reported.
-    Observed(SystemPreferences),
+    Observed(Box<SystemPreferences>),
     /// The read failed; a failure is not an observation.
     Failed(ReadFailure),
 }
@@ -2209,7 +2209,7 @@ fn row_from_wire(row: wire::Row) -> DtoResult<Row> {
 fn read_to_wire(read: &PreferenceRead) -> DtoResult<wire::PreferenceRead> {
     Ok(match read {
         PreferenceRead::Observed(values) => {
-            wire::PreferenceRead::Observed(preferences_to_wire(values.clone())?)
+            wire::PreferenceRead::Observed(preferences_to_wire((**values).clone())?)
         }
         PreferenceRead::Failed(failure) => wire::PreferenceRead::Failed(failure_to_wire(failure)),
     })
@@ -2218,7 +2218,7 @@ fn read_to_wire(read: &PreferenceRead) -> DtoResult<wire::PreferenceRead> {
 fn read_from_wire(read: wire::PreferenceRead) -> DtoResult<PreferenceRead> {
     Ok(match read {
         wire::PreferenceRead::Observed(values) => {
-            PreferenceRead::Observed(preferences_from_wire(values)?)
+            PreferenceRead::Observed(Box::new(preferences_from_wire(values)?))
         }
         wire::PreferenceRead::Failed(wire::Failure { kind, message }) => {
             PreferenceRead::Failed(ReadFailure { kind, message })

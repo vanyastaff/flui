@@ -2528,7 +2528,7 @@ fn a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame
         device_retry: None,
         first_mount: None,
     };
-    let period = ui_runtime.refresh_interval(presentation);
+    let period = ui_runtime.frame_interval(presentation);
     let armed = |driver: &DesktopFrameDriver| {
         driver
             .deadlines
