@@ -923,14 +923,24 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   (`folded_mode_flags`), a shape's from the high bits of its batch's clip uniform (ADR-0456
   §2). A `GradientRun` carries the mode beside the scissor, and the fragment emits premultiplied
   colour.
-- **A gradient blends as its ramp says.** A stop is stored in two texels: as `ColorRamp::encoded`
+- **A pixel mixes two points of a gradient**
+  ([ADR-0525](../../docs/adr/ADR-0525-a-gradients-colours-are-even-points-a-pixel-mixes-two-of.md)).
+  `Ramps::pack` (`record/ramps.rs`) lays a ramp out as straight sRGB at even steps in the table of stops, a
+  texel each: the fewest whose mixes are within a quarter of an 8-bit step of the ramp at the middle
+  and the quarters between them, 257 at most (`points_follow_their_ramp`). The encoding in the gradient's flags, 3 for points, tells the
+  fragment to mix two of them (`mixGradientPoints`). A hard edge, a stop off every even step, a draw of
+  fewer than 32 pixels a step (`a_gradient_takes_points_for_the_pixels_it_covers`) and one past half of
+  the recording's budget (`points_fill_no_more_than_half_of_a_recording`) keep their stops, which the fragment
+  searches and decodes. Points of the ramps drawn lately are kept by their content: 256 KiB and the
+  ramp that filled each of two generations.
+- **A gradient blends as its ramp says.** Where it keeps its stops, a stop is stored in two texels: as `ColorRamp::encoded`
   gives it, its components in the ramp's colour space, multiplied by the alpha where the ramp is
   premultiplied, and then its place with its colour in straight sRGB. The fragment mixes two stops
   and `decodeGradientColor` (`stops.wgsl`) turns the mix into straight sRGB, by the space in bits 2
-  and 3 of the gradient's flags and the alpha in bit 4 (`pack_gradient_flags`). An Oklab mix is
+  and 3 of the gradient's flags and the alpha in bit 4 (`StopEncoding`, `pack_gradient_flags`). An Oklab mix is
   clipped to sRGB joined with the range of the two stops, as `ColorRamp::color_at` clips it
   (`a_gradient_leaves_srgb_no_further_than_its_colors`); the mix of the other two spaces lies between
-  its stops. A box, a glyph and a mask read the same ramp the same way
+  its stops. A box, a glyph and a mask read the same ramp the same way, by points and by stops
   (`a_gradient_blends_as_its_ramp_says`).
 - **Stops are bounded.** Stops live in an `Rgba32Float` texture (GLES 3.0 and WebGL2 have no
   fragment storage buffers), searched by a bounded binary search (`stops.wgsl`). A draw takes at
@@ -938,7 +948,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   seals before its stop table exceeds `GRADIENT_STOPS_PER_SEGMENT` (`GRADIENT_STOP_TABLE_ROWS` =
   2048 rows, the WebGL2 floor).
 - **A gradient dithers** ([ADR-0470](../../docs/adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md)
-  §4). `ditherGradientColor` (`stops.wgsl`) adds an 8x8 ordered (Bayer) offset of at most
+  §4, ADR-0525 §4). `ditherGradientColor` (`stops.wgsl`) adds interleaved gradient noise of at most
   `±0.5/255` to the straight encoded colour at the fragment's pixel, whatever the target's
   format; it keeps each channel's sign and does not clamp, and the stops decode with a mirrored
   sRGB transfer, so an extended stop keeps its range. Nothing else dithers, the blit included

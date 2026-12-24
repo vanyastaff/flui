@@ -8,12 +8,12 @@ use flui_painting::{GlyphFill, PlacedGradient};
 use smallvec::SmallVec;
 
 use super::route::{DeviceGrid, GlyphRoute};
-use crate::record::batches::DrawBatcher;
 use crate::record::batches::gradients::{
-    PackedGeometry, PlacedHeader, packed_geometry, place_header,
+    HeaderRamp, PackedGeometry, PlacedHeader, PlacedRamp, packed_geometry, place_header,
 };
 use crate::record::command_ir::DrawSegment;
 use crate::record::instancing::GlyphInstance;
+use crate::record::ramps::Ramps;
 
 /// What the glyphs of one run are drawn in.
 #[derive(Clone, Copy)]
@@ -100,7 +100,7 @@ pub(super) struct ParagraphGradients<'a> {
 
 struct HeldGradient<'a> {
     gradient: &'a Arc<PlacedGradient>,
-    first_stop: usize,
+    ramp: PlacedRamp,
     /// The bits of the scale its header has.
     scale: u32,
     header: u32,
@@ -116,6 +116,7 @@ impl<'a> ParagraphGradients<'a> {
     pub(super) fn run_fill(
         &mut self,
         segment: &mut DrawSegment,
+        ramps: &mut Ramps,
         fill: &'a GlyphFill,
         route: &GlyphRoute,
         font_size: f32,
@@ -138,8 +139,21 @@ impl<'a> ParagraphGradients<'a> {
                 // The painting crate refuses a gradient this one cannot pack where it is placed.
                 return Some(RunFill::color(gradient.flat()));
             };
-            let first_stop = of_gradient().next().map(|held| held.first_stop);
-            let held = hold(segment, gradient, &packed, first_stop, scale)?;
+            let placed = of_gradient().next().map(|held| held.ramp);
+            let held = if let Some(placed) = placed {
+                hold(
+                    segment,
+                    gradient,
+                    &packed,
+                    &HeaderRamp::Placed(placed),
+                    scale,
+                )?
+            } else {
+                let bounds = gradient.bounds();
+                let pixels = bounds.width() * bounds.height() * route.pixels_in_a_unit();
+                let ramp = ramps.pack(gradient.shader(), 1.0, pixels, &segment.budget)?;
+                hold(segment, gradient, &packed, &HeaderRamp::New(&ramp), scale)?
+            };
             let header = held.header;
             self.held.push(held);
             header
@@ -153,23 +167,21 @@ impl<'a> ParagraphGradients<'a> {
 }
 
 /// Adds the header of `gradient`, whose geometry is `packed`, for quads of `scale` to the
-/// segment's stops, after its stops where `first_stop` does not say that they stand there.
-/// `None` where they do not fit.
+/// segment's stops, after those of `ramp` that do not stand there yet. `None` where they do not
+/// fit.
 fn hold<'a>(
     segment: &mut DrawSegment,
     gradient: &'a Arc<PlacedGradient>,
     packed: &PackedGeometry,
-    first_stop: Option<usize>,
+    ramp: &HeaderRamp<'_>,
     scale: f32,
 ) -> Option<HeldGradient<'a>> {
     let bounds = gradient.bounds();
     let box_size = [bounds.width() as f32, bounds.height() as f32];
-    let stops = DrawBatcher::shader_to_gradient_stops(gradient.shader(), 1.0);
-    let placed = place_header(segment, &stops, first_stop, packed, box_size, scale)?;
-    let PlacedHeader { first_stop, header } = placed;
+    let PlacedHeader { ramp, header } = place_header(segment, ramp, packed, box_size, scale)?;
     Some(HeldGradient {
         gradient,
-        first_stop,
+        ramp,
         scale: scale.to_bits(),
         header,
     })

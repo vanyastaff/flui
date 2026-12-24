@@ -199,6 +199,7 @@ impl FramePainter {
             self.glyph_atlas.reset();
             self.resources.texture_cache_mut().release_refusals();
             self.segment_pool.clear();
+            self.ramps.release();
             self.pipelines.reclaim_fragment_programs();
             self.state.clear_clip_pool();
             self.batcher.reclaim_scratch();

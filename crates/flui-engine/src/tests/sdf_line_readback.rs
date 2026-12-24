@@ -331,10 +331,12 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
         let mut segment = Box::new(crate::record::command_ir::DrawSegment::default());
         let mut order = Vec::new();
         let mut pool = crate::record::batches::SegmentPool::new();
+        let mut ramps = crate::record::ramps::Ramps::default();
         let mut target = crate::record::batches::RecordTarget {
             segment: &mut segment,
             order: &mut order,
             pool: &mut pool,
+            ramps: &mut ramps,
         };
         let mut state = crate::record::state_stack::GpuStateStack::new();
 

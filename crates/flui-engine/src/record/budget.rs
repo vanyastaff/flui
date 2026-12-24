@@ -151,6 +151,12 @@ impl RecordingBudget {
         matches!(self.faults, FaultSlot::Held(_))
     }
 
+    /// Whether half of the elements a frame may record are free after `elements` more: what has a
+    /// shorter form takes the longer one only then.
+    pub(crate) const fn has_half_left_after(&self, elements: usize) -> bool {
+        self.used_elements.saturating_add(elements) <= self.elements / 2
+    }
+
     /// The bytes and elements charged so far, which a scope's rewind gives
     /// back to.
     pub(crate) fn charges(&self) -> Charges {
