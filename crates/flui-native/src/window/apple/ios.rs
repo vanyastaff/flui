@@ -1090,20 +1090,30 @@ impl FluiView {
 
     /// Runs the frame a new size asks for so that the layout pass that brought the size shows it: with
     /// `presentsWithTransaction` set, wgpu waits until Metal scheduled the frame and puts its drawable in
-    /// the current transaction, the one a rotation animates. Presented apart from it, the frame came up
-    /// to 0.4 s after the rotation began, the old one stretched until then (iOS 27.1 Simulator). The
-    /// frame renders on this thread, and the wait holds it, so the flag is cleared after the frame.
+    /// the current transaction, the one a rotation animates. The frame renders on this thread, and the
+    /// wait holds it, so the flag is cleared after the frame.
+    ///
+    /// A frame that needs text sizes the system has not been asked for yet draws nothing: it asks for
+    /// them, has the answers as it returns and wants a frame again. So the frame is run until the layer
+    /// has a drawable of the new size, at most [`RESIZED_FRAME_RUNS`] times. Left to the display link, the
+    /// two runs a first rotation needs took up to half a second, the old frame stretched meanwhile (iOS
+    /// 27.1 Simulator).
     fn run_resized_frame(&self) {
         let metal = self.metal_layers().pop();
         if let Some(metal) = &metal {
             metal.setPresentsWithTransaction(true);
         }
-        let _apart_again = std::mem::DropGuard::new(metal, |metal| {
+        let metal = std::mem::DropGuard::new(metal, |metal| {
             if let Some(metal) = metal {
                 metal.setPresentsWithTransaction(false);
             }
         });
-        self.run_asked_frame();
+        for _ in 0..RESIZED_FRAME_RUNS {
+            let asked = self.run_asked_frame();
+            if !asked || metal.as_deref().is_none_or(drawable_fills) {
+                break;
+            }
+        }
     }
 
     /// The layers wgpu's surfaces draw into, the live one last: each surface adds its own over the
@@ -1135,19 +1145,20 @@ impl FluiView {
     /// Runs the frame the window was asked for now, if one is wanted and the lifecycle lets the window
     /// draw, instead of at the link's next tick. The request carries the reading, since the link reported
     /// no vsync for it, and the link runs on, so its next tick serves a frame this one asked for or
-    /// pauses it again.
-    fn run_asked_frame(&self) {
+    /// pauses it again. Answers whether a frame ran.
+    fn run_asked_frame(&self) -> bool {
         if self.ivars().tick_held.get()
             || self.window().is_none()
             || !self.ivars().frame_demand.take()
         {
-            return;
+            return false;
         }
         let link = self.ivars().display_link.borrow().clone();
         if let Some(link) = link {
             link.setPaused(false);
         }
         self.delivery().dispatch_frame(crate::frame_request_now());
+        true
     }
 
     /// The window's input asks for a frame (a handler took the input): the same demand a redraw
@@ -1519,6 +1530,22 @@ struct WindowMetrics {
     scale: flui_foundation::geometry::DevicePixelRatio,
     safe_area: EdgeInsets,
     keyboard: flui_platform::SoftKeyboard,
+}
+
+/// How often [`FluiView::run_resized_frame`] runs the frame of one size. The gallery's first rotation
+/// needs three runs: two rounds of text sizes and the frame.
+const RESIZED_FRAME_RUNS: usize = 4;
+
+/// Whether the drawables of `layer` have its size on the screen, to a pixel: wgpu sets their size with
+/// the first frame it draws at a new one.
+fn drawable_fills(layer: &CAMetalLayer) -> bool {
+    let (drawable, bounds, scale) = (
+        layer.drawableSize(),
+        layer.bounds().size,
+        layer.contentsScale(),
+    );
+    (drawable.width - bounds.width * scale).abs() <= 1.0
+        && (drawable.height - bounds.height * scale).abs() <= 1.0
 }
 
 /// Whether `window` fills its screen, the one scene UIKit locks the pointer of
