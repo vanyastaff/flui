@@ -1003,8 +1003,9 @@ impl DrawBatcher {
         );
     }
 
-    /// Record a filled or stroked path: a solid one as tiles of its
-    /// contour or its outline, any other from the per-frame tessellation cache.
+    /// Record a filled or stroked path: one in a colour or a gradient as tiles
+    /// of its contour or its outline, any other from the per-frame tessellation
+    /// cache.
     ///
     /// # Branch ordering (must be preserved for byte-identical output)
     ///
@@ -1125,10 +1126,9 @@ impl DrawBatcher {
 
         // An anti-aliased path in a colour or a gradient is drawn as tiles at one
         // sample, a stroke as the tiles of its outline (ADR-0520), unless its
-        // paint asks for edges
-        // without seams (`Paint::shares_edges`), under a blend mode its coverage
-        // folds into (ADR-0512). What the tiles refuse is drawn from triangles
-        // below.
+        // paint asks for edges without seams (`Paint::shares_edges`), under a
+        // blend mode its coverage folds into (ADR-0512). What the tiles refuse is
+        // drawn from triangles below.
         if paint.anti_alias
             && !paint.shares_edges
             && let Some(ink) = TileInk::of(paint)

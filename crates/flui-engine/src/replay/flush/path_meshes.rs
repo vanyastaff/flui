@@ -11,10 +11,7 @@ use crate::{
     error::Result,
     pipelines::variants::ShapeGeometry,
     record::{
-        command_ir::{
-            DrawSegment, PathFill, PathGeometry, ResidentMeshBatch, ResidentMeshDraw,
-            TessellatedBatch,
-        },
+        command_ir::{DrawSegment, PathFill, PathGeometry, ResidentMeshBatch, TessellatedBatch},
         path_cache::{PathCache, ResidentMesh},
         path_tiles::pages::PlacedTiles,
         vertex::Vertex,
@@ -39,7 +36,7 @@ pub(super) struct PreparedResidentMeshes<'a> {
     instances: Option<wgpu::Buffer>,
     baked: Option<BakedBatches>,
     pub(super) clips: BatchClips,
-    /// The stops of the gradients that batches are drawn in.
+    /// The stops of the segment's gradients, for the batches drawn in one.
     stops: Option<wgpu::BindGroup>,
 }
 
@@ -187,8 +184,8 @@ impl GpuReplay {
 
     /// Prepares the segment's resident batches: their clips, their 40-byte
     /// instances, those in gradients counting their headers from the stop the
-    /// segment's own are at in the table of `stops`, and the baked geometry of those whose mesh is not on the GPU
-    /// (ADR-0466 §2).
+    /// segment's own are at in the table of `stops`, and the baked geometry of
+    /// those whose mesh is not on the GPU (ADR-0466 §2).
     pub(super) fn prepare_resident_meshes<'a>(
         &mut self,
         segment: &DrawSegment,
@@ -218,29 +215,14 @@ impl GpuReplay {
             PathGeometry::Mesh => cache.resident_mesh(batch.slot, batch.generation).is_some(),
             PathGeometry::Tiles => cache.placed_tiles(batch.slot, batch.generation).is_some(),
         };
-        let draws_gradients = segment
-            .resident_mesh_batches
-            .iter()
-            .any(|batch| batch.fill == PathFill::Gradient);
         let instances = segment.resident_mesh_batches.iter().any(on_gpu).then(|| {
-            let recorded: &[ResidentMeshDraw] = &segment.resident_mesh_instances;
-            let moved: Vec<ResidentMeshDraw>;
-            let instances = if draws_gradients && base_stop != 0 {
-                moved = recorded
-                    .iter()
-                    .map(|draw| draw.with_stops_after(base_stop))
-                    .collect();
-                &moved
-            } else {
-                recorded
-            };
             ctx.resources
                 .buffer_pool_mut()
                 .acquire_vertex_buffer_with_belt(
                     ctx.device,
                     ctx.encoder.untallied(),
                     "Resident Mesh Instance Buffer",
-                    bytemuck::cast_slice(instances),
+                    self.gradient_stops.rebased_paths(segment, base_stop),
                 )
                 .clone()
         });
@@ -261,7 +243,7 @@ impl GpuReplay {
             instances,
             baked,
             clips,
-            stops: stops.filter(|_| draws_gradients).cloned(),
+            stops: stops.cloned(),
         }))
     }
 
@@ -371,9 +353,9 @@ impl GpuReplay {
                 (DrawnPath::Tiles { .. }, PathFill::Gradient) => ShapeGeometry::GradientTiles,
             };
             if batch.fill == PathFill::Gradient && !std::mem::replace(&mut stops_bound, true) {
-                let Some(stops) = &prepared.stops else {
-                    continue;
-                };
+                let stops = prepared.stops.as_ref();
+                let stops =
+                    stops.expect("BUG: a segment with a path in a gradient packed its stops");
                 open.pass.set_bind_group(STOPS_GROUP, stops, &[]);
             }
             bound.pipeline(pipeline, batch.pipeline_key, depth, open);

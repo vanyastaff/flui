@@ -1,5 +1,5 @@
-// Where a point lies along a gradient, shared by the boxes (`gradients/*.wgsl`) and
-// the glyphs (`glyph_gradient.wgsl`) a gradient fills.
+// Where a point lies along a gradient, shared by the boxes (`gradients/*.wgsl`) and by the
+// glyphs and paths (`gradients/header.wgsl`) a gradient fills.
 //
 // Each answer is a parameter `t`, `0` at the first stop and `1` at the last, and the
 // share of the paint the point takes: `0.0` where the gradient has no colour there.

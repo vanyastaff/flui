@@ -1,4 +1,4 @@
-// Gradient stops, shared by the boxes and the glyphs a gradient fills.
+// Gradient stops, shared by the boxes, the glyphs and the paths a gradient fills.
 //
 // Stops live in one `rgba32float` texture, `gradient_stops`, which `gradient_lookup!`
 // (`shaders.rs`) binds where the including shader has room, two texels per stop: the

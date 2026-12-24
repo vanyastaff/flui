@@ -2,7 +2,8 @@
 //
 // Vertex slot 0 holds untransformed local positions (`[f32; 2]`, 8 bytes);
 // vertex slot 1 holds 40-byte `ResidentMeshDraw` instances stepped per
-// instance (`[m00, m01, m10, m11, tx, ty]` affine + straight RGBA colour).
+// instance (`[m00, m01, m10, m11, tx, ty]` affine + straight RGBA colour, or the
+// place in a gradient that `path_fill_gradient.wgsl` reads).
 // Fragment shading and per-batch SDF clip evaluation match `shape.wgsl`.
 
 struct Viewport {
