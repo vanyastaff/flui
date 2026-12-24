@@ -8,7 +8,7 @@ use flui_foundation::CreationSite;
 use flui_interaction::pointer::{HitMetadata, HitTestBehavior};
 use flui_objects::RenderMetadata;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Attaches an opaque payload to its child's position in the render tree, so
 /// that a hit test at that position can identify it.
@@ -102,31 +102,16 @@ impl Metadata {
     }
 }
 
-impl RenderView for Metadata {
+impl ConfiguredView for Metadata {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderMetadata;
+    type Render = RenderMetadata;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        let mut render_object = RenderMetadata::new();
-        render_object.set_shared_metadata(self.payload.clone());
-        render_object.set_behavior(self.behavior);
-        render_object
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        // Neither the payload nor the behavior affects layout or paint; both
-        // are read only during a hit test, which reads live state rather than
-        // anything committed by a frame.
-        render_object.set_shared_metadata(self.payload.clone());
-        render_object.set_behavior(self.behavior);
-        flui_rendering::RenderUpdateImpact::NONE
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderMetadata>,
+    ) -> RenderMetadata {
+        RenderMetadata::new(self.payload.clone(), self.behavior)
     }
 
     flui_view::single_child_view_children!();

@@ -783,8 +783,9 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// the nodes that answer `true` and their subtrees, because a node that only claims or
     /// passes presses contributes nothing outside a move area such a node reported. A
     /// region added by a node that answers `false` is never collected. Typed render
-    /// objects answer through `RenderBox::REPORTS_INPUT_REGIONS` /
-    /// `RenderSliver::REPORTS_INPUT_REGIONS`, so the answer is a property of the type.
+    /// objects answer through `RenderBox::REPORTS_INPUT_REGIONS`,
+    /// `RenderSliver::REPORTS_INPUT_REGIONS` or the `adds_regions` hook of a
+    /// [`Render`](crate::layout::Render), so the answer is a property of the type.
     /// Default: `false`.
     fn reports_input_regions(&self) -> bool {
         false

@@ -3,7 +3,7 @@
 use flui_foundation::{CreationSite, SaltedKey};
 use flui_objects::RenderRepaintBoundary;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, View};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, View};
 
 /// Isolates its child into a separate compositing layer so repaints of the
 /// child (or its siblings) don't force each other to re-paint.
@@ -71,24 +71,16 @@ impl RepaintBoundary {
     }
 }
 
-impl RenderView for RepaintBoundary {
+impl ConfiguredView for RepaintBoundary {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderRepaintBoundary;
+    type Render = RenderRepaintBoundary;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        RenderRepaintBoundary::new()
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        _render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        // A repaint boundary carries no configuration — nothing to update.
-        flui_rendering::RenderUpdateImpact::NONE
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderRepaintBoundary>,
+    ) -> RenderRepaintBoundary {
+        RenderRepaintBoundary
     }
 
     flui_view::single_child_view_children!();

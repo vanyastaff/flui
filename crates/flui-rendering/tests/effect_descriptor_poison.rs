@@ -12,6 +12,7 @@ use flui_foundation::geometry::Size;
 use flui_interaction::pointer::{InteractionLane, PathClipTarget};
 use flui_objects::{RenderColoredBox, RenderFlex, RenderRepaintBoundary};
 use flui_painting::paint::{Clip, Path};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints,
     pipeline::{PaintPanicSite, PipelineOwner},
@@ -116,7 +117,7 @@ fn mount(
     let (root_id, registry) = tree::mount(
         &mut owner,
         box_node(RenderFlex::row()).child(
-            box_node(RenderRepaintBoundary::new()).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(PoisonedDescriptor {
                     armed,
                     calls,
@@ -212,7 +213,7 @@ pub(crate) fn a_panicking_descriptor_under_a_repaint_fills_its_box_once() {
 pub(crate) fn a_frame_that_unwinds_reads_as_a_frame_that_painted_nothing() {
     let mut run = RenderTester::mount(
         box_node(RenderFlex::row()).child(
-            box_node(RenderRepaintBoundary::new()).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(PoisonedDescriptor {
                     armed: Rc::new(Cell::new(false)),
                     calls: Rc::new(Cell::new(0)),

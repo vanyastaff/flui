@@ -22,6 +22,7 @@ use flui_painting::Alignment;
 use flui_painting::styling::Color;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{
     FrameRun, RenderReads, RenderTester, box_node, update_render_object,
 };
@@ -49,7 +50,7 @@ fn controller(value: f64) -> (DrivenController, AnimationController) {
 fn mounted(node: flui_rendering::testing::TreeNode) -> FrameRun {
     RenderTester::mount(
         box_node(RenderFlex::row())
-            .child(box_node(RenderRepaintBoundary::new()).child(node.label("transform"))),
+            .child(box_node(Mounted::new(RenderRepaintBoundary)).child(node.label("transform"))),
     )
     .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
     .run_frame()
@@ -252,7 +253,7 @@ fn disposal_keeps_the_sample_until_reattach() {
         .expect("one animated transform")
         .render;
     let boundary = run
-        .only::<RenderRepaintBoundary>()
+        .only::<Mounted<RenderRepaintBoundary>>()
         .expect("one boundary")
         .render;
     let token = run

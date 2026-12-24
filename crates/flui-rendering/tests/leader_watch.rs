@@ -8,6 +8,7 @@ use flui_foundation::Listenable;
 use flui_foundation::geometry::Size;
 use flui_layer::LayerLink;
 use flui_objects::{RenderFlex, RenderLeaderLayer, RenderSizedBox};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints,
     pipeline::{LeaderWatch, PipelineCell, PipelineOwner},
@@ -371,7 +372,7 @@ fn an_unapplied_patch_drops_outside_the_pipeline_borrow() {
     // Under a boundary of its own, so its content is a record the patch keeps.
     let (root, registry) = tree::mount(
         &mut owner,
-        box_node(RenderRepaintBoundary::new()).child(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(
             box_node(RenderAnnotatedRegion::new(Arc::new(DropProbe)))
                 .label("region")
                 .child(box_node(RenderSizedBox::fixed(10.0, 10.0))),
@@ -806,7 +807,7 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
             let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
             let (root, registry) = tree::mount(
                 &mut owner,
-                box_node(RenderRepaintBoundary::new()).child(
+                box_node(Mounted::new(RenderRepaintBoundary)).child(
                     box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(build(leader(link))),
                 ),
             );
@@ -1436,7 +1437,7 @@ impl RowOfLeaders {
         let turning = |child| {
             let turn = box_node(RenderTransform::identity()).child(child);
             if in_boundaries {
-                box_node(RenderRepaintBoundary::new()).child(turn)
+                box_node(Mounted::new(RenderRepaintBoundary)).child(turn)
             } else {
                 turn
             }

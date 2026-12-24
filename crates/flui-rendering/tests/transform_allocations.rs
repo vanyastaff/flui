@@ -394,7 +394,7 @@ fn a_frame_lets_go_of_the_leaders_nobody_watches() {
             let leader = box_node(RenderLeaderLayer::new(link))
                 .child(box_node(RenderSizedBox::fixed(1.0, 10.0)));
             if own_boundaries {
-                box_node(RenderRepaintBoundary::new()).child(leader)
+                box_node(Mounted::new(RenderRepaintBoundary)).child(leader)
             } else {
                 leader
             }

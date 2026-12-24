@@ -20,6 +20,7 @@ use flui_objects::{
 };
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::context::{BoxLayoutContext, PaintContext};
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::{BoxParentData, TableCellVerticalAlignment};
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::protocol::BoxProtocol;
@@ -422,8 +423,11 @@ pub fn harness_flex_hit_reaches_a_child_moved_out_of_its_slot() {
             .child(box_node(RenderColoredBox::green(40.0, 40.0)).label("target"))
         }),
         ("hit slop", || {
-            box_node(RenderHitSlop::new(EdgeInsets::only_left(40.0), 0.0))
-                .child(box_node(RenderColoredBox::green(40.0, 40.0)).label("target"))
+            box_node(Mounted::new(RenderHitSlop::new(
+                EdgeInsets::only_left(40.0),
+                0.0,
+            )))
+            .child(box_node(RenderColoredBox::green(40.0, 40.0)).label("target"))
         }),
         ("container transform", || {
             box_node(RenderContainer::new().with_transform(Matrix4::translation(-40.0, 0.0, 0.0)))

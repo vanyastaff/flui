@@ -14,6 +14,7 @@ use flui_objects::{
     RenderColoredBox, RenderIgnorePointer, RenderListener, RenderStack, RenderTapRegion,
     RenderTapRegionScope, SubtreeAnchor,
 };
+use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::{FrameRun, Probe, RenderTester, box_node};
@@ -52,7 +53,7 @@ pub(crate) fn harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below() 
                 box_node(RenderTapRegion::new(region.id(), anchor.clone()))
                     .label("region")
                     .child(
-                        box_node(RenderIgnorePointer::new(true))
+                        box_node(Mounted::new(RenderIgnorePointer::new(true)))
                             .child(box_node(RenderColoredBox::green(100.0, 100.0))),
                     ),
             ),
@@ -92,7 +93,7 @@ pub(crate) fn harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below() 
                 box_node(RenderListener::new(None, HitTestBehavior::Translucent))
                     .label("listener")
                     .child(
-                        box_node(RenderIgnorePointer::new(true))
+                        box_node(Mounted::new(RenderIgnorePointer::new(true)))
                             .child(box_node(RenderColoredBox::green(100.0, 100.0))),
                     ),
             ),
@@ -127,7 +128,7 @@ pub(crate) fn harness_tap_region_scope_marks_its_hit_entry() {
         box_node(RenderStack::new())
             .child(box_node(RenderColoredBox::red(200.0, 200.0)).label("below"))
             .child(
-                box_node(RenderTapRegionScope::new())
+                box_node(Mounted::new(RenderTapRegionScope))
                     .label("scope")
                     .child(box_node(RenderColoredBox::green(100.0, 100.0)).label("page")),
             ),

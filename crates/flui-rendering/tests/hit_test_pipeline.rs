@@ -14,6 +14,8 @@
 
 use flui_foundation::geometry::Offset;
 use flui_objects::{RenderColoredBox, RenderFlex, RenderPadding, RenderTransform};
+use flui_rendering::layout::Mounted;
+use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::{
     pipeline::PipelineOwner,
     testing::{SceneHost, inspect},
@@ -131,12 +133,12 @@ pub(crate) fn a_subtree_walk_hits_in_its_roots_local_coordinates() {
         .insert_child_render_object(outer, Box::new(PlacedParent(vec![Offset::new(40.0, 40.0)])))
         .expect("inner insert");
     let slop = owner
-        .insert_child_render_object(
+        .insert_child_render_object::<BoxProtocol>(
             inner,
-            Box::new(flui_objects::RenderHitSlop::new(
+            Box::new(Mounted::new(flui_objects::RenderHitSlop::new(
                 flui_foundation::geometry::EdgeInsets::all(10.0),
                 0.0,
-            )),
+            ))),
         )
         .expect("slop insert");
     let slop_leaf = owner
@@ -245,7 +247,7 @@ pub(crate) fn a_subtree_walk_from_under_a_hidden_follower_hits_nothing() {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, registry) = tree::mount(
             &mut owner,
-            box_node(RenderRepaintBoundary::new()).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(RenderFlex::row()).child(
                     box_node(RenderFollowerLayer::new(link).with_show_when_unlinked(shown))
                         .label("follower")
@@ -300,7 +302,7 @@ pub(crate) fn a_subtree_walk_hits_nothing_only_where_the_window_does_not_show_it
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, registry) = tree::mount(
             &mut owner,
-            box_node(RenderRepaintBoundary::new()).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(RenderFlex::row()).child(
                     policy.child(
                         box_node(RenderPadding::all(5.0))
@@ -335,8 +337,18 @@ pub(crate) fn a_subtree_walk_hits_nothing_only_where_the_window_does_not_show_it
     for (name, policy, window, subtree) in [
         ("onstage", box_node(RenderOffstage::new(false)), 1, 1),
         ("offstage", box_node(RenderOffstage::new(true)), 0, 0),
-        ("ignoring", box_node(RenderIgnorePointer::new(true)), 0, 1),
-        ("absorbing", box_node(RenderAbsorbPointer::new(true)), 0, 1),
+        (
+            "ignoring",
+            box_node(Mounted::new(RenderIgnorePointer::new(true))),
+            0,
+            1,
+        ),
+        (
+            "absorbing",
+            box_node(Mounted::new(RenderAbsorbPointer::new(true))),
+            0,
+            1,
+        ),
     ] {
         let (window_hits, subtree_hits) = walks(policy);
         assert_eq!(
@@ -1234,12 +1246,12 @@ pub(crate) fn a_rejected_slop_rewalk_retains_its_entries_behind_an_earlier_panic
         .insert_child_render_object(root, Box::new(BombMetadataLeaf))
         .expect("bomb insert");
     let slop = owner
-        .insert_child_render_object(
+        .insert_child_render_object::<BoxProtocol>(
             root,
-            Box::new(flui_objects::RenderHitSlop::new(
+            Box::new(Mounted::new(flui_objects::RenderHitSlop::new(
                 flui_foundation::geometry::EdgeInsets::all(10.0),
                 0.0,
-            )),
+            ))),
         )
         .expect("slop insert");
     owner
@@ -1280,12 +1292,12 @@ pub(crate) fn a_contained_hit_panic_rolls_back_the_barrier_its_subtree_hit() {
         Box::new(PlacedParent(vec![Offset::new(50.0, 0.0), Offset::ZERO])) as BoxedRenderObject,
     );
     let slop = owner
-        .insert_child_render_object(
+        .insert_child_render_object::<BoxProtocol>(
             root,
-            Box::new(flui_objects::RenderHitSlop::new(
+            Box::new(Mounted::new(flui_objects::RenderHitSlop::new(
                 flui_foundation::geometry::EdgeInsets::all(10.0),
                 0.0,
-            )),
+            ))),
         )
         .expect("slop insert");
     let target = owner
@@ -1295,9 +1307,9 @@ pub(crate) fn a_contained_hit_panic_rolls_back_the_barrier_its_subtree_hit() {
         .insert_child_render_object(root, Box::new(PanicsAfterChild))
         .expect("failing insert");
     let absorb = owner
-        .insert_child_render_object(
+        .insert_child_render_object::<BoxProtocol>(
             failing,
-            Box::new(flui_objects::RenderAbsorbPointer::new(true)),
+            Box::new(Mounted::new(flui_objects::RenderAbsorbPointer::new(true))),
         )
         .expect("absorb insert");
     owner
@@ -1591,7 +1603,7 @@ pub(crate) fn the_hit_revision_moves_only_with_what_a_hit_test_reads() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root, registry) = tree::mount(
         &mut owner,
-        box_node(RenderRepaintBoundary::new()).child(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(
             box_node(RenderPadding::all(5.0))
                 .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("leaf")),
         ),

@@ -67,6 +67,7 @@ use flui_rendering::delegates::{
     SliverGridDelegate, SliverGridDelegateWithFixedCrossAxisCount, SliverGridLayout,
 };
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::{
     BoxParentData, SliverMultiBoxAdaptorParentData, StackParentData,
 };
@@ -104,7 +105,7 @@ const EXCLUSION: InputRegionKind = InputRegionKind::SystemGestureExclusion;
 /// semantics and regions.
 fn seen_child(label: &'static str, leaf: TreeNode) -> TreeNode {
     box_node(RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true))
-        .child(box_node(RenderInputRegion::new(EXCLUSION)).child(leaf.label(label)))
+        .child(box_node(Mounted::new(RenderInputRegion::new(EXCLUSION))).child(leaf.label(label)))
 }
 
 /// A [`seen_child`] of the content stack, positioned at `at`'s top left.
@@ -1403,10 +1404,9 @@ impl SliverClipKeeper {
     /// clip around `target`, and a filler, scrolled by [`CLIP_SCROLL`].
     fn shows() -> TreeNode {
         let header = sliver_node(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new())).child(
-            box_node(RenderIgnorePointer::new(true)).child(box_node(RenderSizedBox::new(
-                Some(CLIPPED_ITEM.width()),
-                Some(PINNED_HEADER),
-            ))),
+            box_node(Mounted::new(RenderIgnorePointer::new(true))).child(box_node(
+                RenderSizedBox::new(Some(CLIPPED_ITEM.width()), Some(PINNED_HEADER)),
+            )),
         );
         let clip = sliver_node(RenderSliverClipRRect::new())
             .label("clip")

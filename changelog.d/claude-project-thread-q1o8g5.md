@@ -7,6 +7,10 @@
   what a change of it marks, so no setter forgets one; `Render` names the kind of children, `Through`
   for a wrapper of one child, and the `Hooks` it adds; `Mounted` is the node, in a box tree and in a
   sliver tree alike. `flui::rendering::layout` and `flui_sdk::rendering::layout` lead to it.
+- **`flui-rendering`**: the hooks a wrapper needs for the pointer, the window and assistive
+  technology: `hit` with `Hit`, `hit_shape` and `hit_area` for a box, `targets` with `Targets`,
+  `adds_regions`, `passes_presses`, `boundary` with `Boundary`, `semantics` and `excludes_semantics`.
+  A type with `hit_shape` or `hit_area` does not compile in a sliver tree.
 - **`flui-view`**: `ConfiguredView`, a render view that answers what its render object is configured
   with, in place of a function that creates it and one that updates it.
 
@@ -39,6 +43,21 @@
   `with_always_include_semantics`, and serves a sliver tree too. It is mounted as
   `Mounted::new(RenderOpacity::new(0.5))` and changes by `Mounted::update`. The opacity of a sliver
   tree is inspected as a `RenderOpacity`.
+- **`flui-objects`**: more wrappers of one child are configurations, mounted as
+  `Mounted::new(RenderIgnorePointer::new(true))` and changed by `Mounted::update`, in a box tree and in
+  a sliver tree alike: `RenderAbsorbPointer`, `RenderIgnorePointer`, `RenderPressPassThrough`,
+  `RenderInputRegion`, `RenderMetadata`, `RenderTapRegionScope`, `RenderVisibility`,
+  `RenderRepaintBoundary`, `RenderPaintAnchor`, `RenderIndexedSemantics`, `RenderMergeSemantics`,
+  `RenderExcludeSemantics` and `RenderSliverSemanticsAnnotations`; `RenderContentShape` and
+  `RenderHitSlop` in a box tree. `RenderPressPassThrough::new` takes whether it is enabled,
+  `RenderMetadata::new` the metadata and the behaviour, and `RenderInputRegion::with_enabled`,
+  `RenderVisibility::with_maintain_semantics`, `RenderMergeSemantics::with_identifier` and
+  `RenderSliverSemanticsAnnotations::with_exclude_descendants` set the rest. The three without a
+  configuration are unit structs.
+- **`flui-objects`**: what ignores the pointer in a sliver tree is inspected as a
+  `RenderIgnorePointer`.
+- **`flui-rendering`**: a sliver that answers `joins_hits_below` joins the path of a hit below it, as a
+  box does.
 
 ### Fixed
 
@@ -82,6 +101,11 @@
 
 - **`flui-objects`**: `RenderSliverOpacity`, in place of which `RenderOpacity` serves both trees; the
   setters `set_opacity` and `set_always_include_semantics` of `RenderOpacity`, and its `Clone`.
+- **`flui-objects`**: `RenderSliverIgnorePointer`, in place of which `RenderIgnorePointer` serves both
+  trees; the setters of the wrappers that are configurations now, most of their getters, their
+  `Clone`, and `Default` but for `RenderMergeSemantics` and `RenderSliverSemanticsAnnotations`;
+  `paint_count` and `increment_paint_count` of `RenderRepaintBoundary`, which nothing in the
+  pipeline counted.
 - **`flui-testing`**: `sliver_opacity_paint_alpha` and `sliver_opacity_skip_paint` of a widget test,
   which `opacity_paint_alpha` and `opacity_skip_paint` answer for both trees.
 - **`flui-rendering`**: the compositing phase of a frame (ADR-0529): `FramePass::into_compositing`,

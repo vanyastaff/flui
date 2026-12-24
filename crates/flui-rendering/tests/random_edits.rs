@@ -199,7 +199,7 @@ impl Model {
                 clipped: true,
                 ..strip(0.0, None)
             }),
-            Kind::Boundary => box_node(RenderRepaintBoundary::new()),
+            Kind::Boundary => box_node(Mounted::new(RenderRepaintBoundary)),
             Kind::Opacity { alpha } => box_node(Mounted::new(RenderOpacity::new(*alpha))),
             Kind::Scaled { scale } => box_node(RenderTransform::new(scaling(*scale))),
             Kind::Window { scroll } => box_node(Window {

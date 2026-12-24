@@ -35,11 +35,13 @@
 
 mod children;
 mod config;
+mod hit;
 mod hooks;
 mod mounted;
 mod through;
 
 pub use children::{Children, Through};
 pub use config::RenderConfig;
-pub use hooks::{Hooks, Shown};
+pub use hit::{Hit, Targets};
+pub use hooks::{Boundary, Hooks, Shown};
 pub use mounted::{Mounted, Render};

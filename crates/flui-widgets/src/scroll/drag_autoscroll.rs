@@ -17,10 +17,10 @@ use std::time::Duration;
 
 use flui_foundation::geometry::{Axis, Vec2};
 use flui_interaction::drag::{Autoscroll, DragPoint, DragView, DropReceiver, DropReceiverSlot};
-use flui_interaction::pointer::HitTestBehavior;
-use flui_interaction::pointer::LocalPayloadTarget;
+use flui_interaction::pointer::{HitMetadata, HitTestBehavior, LocalPayloadTarget};
 use flui_objects::RenderMetadata;
 use flui_platform::transfer::data::{DropFeedback, TransferActions};
+use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::{Child, RenderObjectContext, RenderView, impl_render_view};
 
@@ -140,19 +140,23 @@ impl DragAutoscrollAnchor {
         Self { receiver, child }
     }
 
-    fn publish(&self, ctx: &RenderObjectContext<'_>, render_object: &mut RenderMetadata) {
+    /// A box that carries the receiver's ticket, registered here; without an owner lane it
+    /// carries none.
+    fn publish(&self, ctx: &RenderObjectContext<'_>) -> RenderMetadata {
         let slot: Rc<dyn Any> = Rc::new(DropReceiverSlot(
             Rc::clone(&self.receiver) as Rc<dyn DropReceiver>
         ));
-        match ctx.register_local_payload(slot) {
-            Ok(target) => {
-                render_object.set_metadata(Some(target));
+        let target = match ctx.register_local_payload(slot) {
+            Ok(target) => Some(HitMetadata::new(target)),
+            Err(error) => {
+                tracing::debug!(
+                    ?error,
+                    "scrollable mounted without an owner lane; drags do not autoscroll it yet"
+                );
+                None
             }
-            Err(error) => tracing::debug!(
-                ?error,
-                "scrollable mounted without an owner lane; drags do not autoscroll it yet"
-            ),
-        }
+        };
+        RenderMetadata::new(target, HitTestBehavior::DeferToChild)
     }
 }
 
@@ -165,13 +169,10 @@ impl std::fmt::Debug for DragAutoscrollAnchor {
 
 impl RenderView for DragAutoscrollAnchor {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderMetadata;
+    type RenderObject = Mounted<RenderMetadata>;
 
     fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut render_object = RenderMetadata::new();
-        render_object.set_behavior(HitTestBehavior::DeferToChild);
-        self.publish(ctx, &mut render_object);
-        render_object
+        Mounted::new(self.publish(ctx))
     }
 
     fn update_render_object(
@@ -181,8 +182,12 @@ impl RenderView for DragAutoscrollAnchor {
     ) -> flui_rendering::RenderUpdateImpact {
         // The receiver is the state's own, the same across rebuilds, so an
         // existing ticket still resolves to it.
-        if render_object.metadata_as::<LocalPayloadTarget>().is_none() {
-            self.publish(ctx, render_object);
+        if render_object
+            .configuration()
+            .metadata_as::<LocalPayloadTarget>()
+            .is_none()
+        {
+            return render_object.update(&mut self.publish(ctx));
         }
         flui_rendering::RenderUpdateImpact::NONE
     }
@@ -192,12 +197,18 @@ impl RenderView for DragAutoscrollAnchor {
         ctx: &RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) {
-        if let Some(target) = render_object.metadata_as::<LocalPayloadTarget>().cloned()
+        if let Some(target) = render_object
+            .configuration()
+            .metadata_as::<LocalPayloadTarget>()
+            .cloned()
             && let Err(error) = ctx.unregister_local_payload(target)
         {
             tracing::debug!(?error, "scrollable drop receiver was already unregistered");
         }
-        render_object.clear_metadata();
+        let _ = render_object.update(&mut RenderMetadata::new(
+            None,
+            HitTestBehavior::DeferToChild,
+        ));
     }
 
     flui_view::single_child_view_children!();

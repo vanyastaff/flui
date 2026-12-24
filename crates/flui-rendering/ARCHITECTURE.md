@@ -107,7 +107,11 @@ A type whose child is laid out in its own constraints at its origin is a struct 
 with `Children = Through` (`src/layout/`, ADR-0521 §1, §3, §6), not a `RenderBox` or a `RenderSliver`
 of its own. `Mounted<T>` implements `RenderObject` for both protocols, so it serves a box tree and a
 sliver tree from one declaration and has no forwarding to leave out. `T::HOOKS` adds what the type
-does beyond that.
+does beyond that. A hook answers both trees alike. A sliver is hit in its hit test extent and has
+no shape or area of its own, so a type with `hit_shape` or `hit_area` does not compile in a sliver
+tree. What follows from another answer has no hook: a node is a barrier to expanded hit areas when
+its `hit` takes the position without asking the child, and a box finds its hits inside its size
+unless it has a `hit_area`.
 
 The configuration is reached for writing by `Mounted::update` alone. It answers the impact from the
 fields that differ and leaves what they replaced in its argument; the element of a
@@ -1786,8 +1790,8 @@ so a live host update applies with no rebuild. Covered by the `hit_slop::` rows 
 child its parent did not lay out this pass, a child the parent does not present
 (`visits_child_for_semantics`), a node that skips paint, a node still needing layout, a
 sliver that is not visible — and asks each node for `describe_input_regions`. It enters only
-the nodes that add regions (`RenderObject::reports_input_regions`, answered by the type's
-`RenderBox::REPORTS_INPUT_REGIONS` / `RenderSliver::REPORTS_INPUT_REGIONS`), their
+the nodes that add regions (`RenderObject::reports_input_regions`, answered by the type: its
+`adds_regions` hook, or `REPORTS_INPUT_REGIONS` of a `RenderBox` or a `RenderSliver`), their
 ancestors and their subtrees: the render tree registers those nodes as they enter and leave
 it, and a tree with none returns no regions without walking. A node that reported regions
 has its transform and clip composed along its path from the root, through

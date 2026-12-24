@@ -1337,7 +1337,7 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
                         RenderCustomPaint::new(None, None, Size::new(40.0, 40.0)),
                     )))
                     .child(
-                        box_node(RenderRepaintBoundary::new()).child(
+                        box_node(Mounted::new(RenderRepaintBoundary)).child(
                             box_node(
                                 RenderFollowerLayer::new(follow)
                                     .with_offset(Offset::new(100.0, 0.0)),

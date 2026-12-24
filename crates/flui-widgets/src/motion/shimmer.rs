@@ -26,7 +26,8 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_semantics::SemanticsRole;
 use flui_view::prelude::*;
 use flui_view::{
-    InheritedView, RenderObjectContext, RenderView, impl_inherited_view, impl_render_view,
+    ConfiguredView, InheritedView, RenderObjectContext, RenderView, impl_inherited_view,
+    impl_render_view,
 };
 
 use crate::{Column, Semantics, SizedBox, TickerMode};
@@ -313,20 +314,16 @@ impl std::fmt::Debug for PaintAnchorView {
     }
 }
 
-impl RenderView for PaintAnchorView {
+impl ConfiguredView for PaintAnchorView {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderPaintAnchor;
+    type Render = RenderPaintAnchor;
 
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        RenderPaintAnchor::new()
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
         _ctx: &RenderObjectContext<'_>,
-        _render_object: &mut Self::RenderObject,
-    ) -> RenderUpdateImpact {
-        RenderUpdateImpact::NONE
+        _shown: Option<&RenderPaintAnchor>,
+    ) -> RenderPaintAnchor {
+        RenderPaintAnchor
     }
 
     fn has_children(&self) -> bool {

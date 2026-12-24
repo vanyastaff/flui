@@ -15,6 +15,7 @@ use flui_objects::{
     RenderColoredBox, RenderConstrainedBox, RenderFlex, RenderOpacity, RenderRepaintBoundary,
 };
 use flui_rendering::layout::Mounted;
+use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::{
     constraints::BoxConstraints,
     pipeline::PipelineOwner,
@@ -36,7 +37,7 @@ fn spec(n: usize) -> TreeNode {
         // identical fingerprint and the equivalence test would have no teeth.
         let content = box_node(Mounted::new(RenderOpacity::new(0.5)))
             .child(box_node(RenderColoredBox::red(10.0, 10.0)));
-        let mut boundary = box_node(RenderRepaintBoundary::new()).child(content);
+        let mut boundary = box_node(Mounted::new(RenderRepaintBoundary)).child(content);
         if i == 0 {
             boundary = boundary.label("first");
         }
@@ -135,10 +136,8 @@ pub(crate) fn a_retained_frame_matches_what_a_full_repaint_produces() {
 
 /// Reuse actually happens: a clean boundary's content is not repainted.
 ///
-/// The oracle is a leaf that counts its own `paint` calls. `RenderRepaintBoundary`
-/// has a `paint_count` field that looks made for this, but nothing in the
-/// pipeline ever calls `increment_paint_count` — it is a dead diagnostic, and a
-/// test reading it would always see zero.
+/// The oracle is a leaf that counts its own `paint` calls: the boundary itself does not
+/// count what the pipeline paints.
 pub(crate) fn the_content_of_a_clean_boundary_is_not_repainted() {
     use flui_foundation::Leaf;
     use flui_rendering::{
@@ -191,12 +190,12 @@ pub(crate) fn the_content_of_a_clean_boundary_is_not_repainted() {
         &mut owner,
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .label("dirty")
                     .child(box_node(CountingLeaf(Arc::clone(&dirty_paints)))),
             )
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .child(box_node(CountingLeaf(Arc::clone(&clean_paints)))),
             ),
     );
@@ -249,10 +248,6 @@ use std::sync::{
 };
 
 /// A leaf that records how many times it was painted.
-///
-/// `RenderRepaintBoundary::paint_count` looks made for this, but nothing in
-/// the pipeline calls `increment_paint_count` — it is a dead diagnostic, and a
-/// test reading it always sees zero.
 #[derive(Debug)]
 struct PaintCounter(Arc<AtomicUsize>);
 
@@ -319,14 +314,14 @@ fn mount_opacity_under_boundary(
         &mut owner,
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new()).child(
+                box_node(Mounted::new(RenderRepaintBoundary)).child(
                     box_node(Mounted::new(RenderOpacity::new(opacity)))
                         .label("opacity")
                         .child(box_node(PaintCounter(Arc::clone(&painted)))),
                 ),
             )
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .label("sibling")
                     .child(box_node(RenderColoredBox::red(10.0, 10.0))),
             ),
@@ -402,7 +397,7 @@ pub(crate) fn a_pass_that_unwinds_does_not_downgrade_a_real_repaint_to_an_update
     let (root_id, registry) = tree::mount(
         &mut owner,
         box_node(RenderFlex::row()).child(
-            box_node(RenderRepaintBoundary::new()).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(Mounted::new(RenderOpacity::new(0.5)))
                     .label("opacity")
                     .child(box_node(PaintCounter(Arc::clone(&painted))).label("content")),
@@ -466,27 +461,33 @@ fn mount_nested_under_opacity() -> (PipelineOwner, [flui_foundation::RenderId; 5
         &mut owner,
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new()).label("g").child(
-                    box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                        50.0, 50.0,
-                    ))))
+                box_node(Mounted::new(RenderRepaintBoundary))
+                    .label("g")
                     .child(
-                        box_node(RenderRepaintBoundary::new()).label("p").child(
-                            box_node(Mounted::new(RenderOpacity::new(0.5)))
-                                .label("opacity")
+                        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+                            50.0, 50.0,
+                        ))))
+                        .child(
+                            box_node(Mounted::new(RenderRepaintBoundary))
+                                .label("p")
                                 .child(
-                                    box_node(RenderFlex::column()).label("column").child(
-                                        box_node(RenderRepaintBoundary::new())
-                                            .label("inner")
-                                            .child(box_node(RenderColoredBox::red(10.0, 10.0))),
-                                    ),
+                                    box_node(Mounted::new(RenderOpacity::new(0.5)))
+                                        .label("opacity")
+                                        .child(
+                                            box_node(RenderFlex::column()).label("column").child(
+                                                box_node(Mounted::new(RenderRepaintBoundary))
+                                                    .label("inner")
+                                                    .child(box_node(RenderColoredBox::red(
+                                                        10.0, 10.0,
+                                                    ))),
+                                            ),
+                                        ),
                                 ),
                         ),
                     ),
-                ),
             )
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .label("sibling")
                     .child(box_node(RenderColoredBox::red(10.0, 10.0))),
             ),
@@ -543,7 +544,10 @@ pub(crate) fn a_boundary_removed_before_its_patch_applies_retires_every_node_und
             }
             NewBoundary => {
                 let boundary = owner
-                    .insert_child_render_object(column, Box::new(RenderRepaintBoundary::new()))
+                    .insert_child_render_object::<BoxProtocol>(
+                        column,
+                        Box::new(Mounted::new(RenderRepaintBoundary)),
+                    )
                     .expect("the column takes a child");
                 owner
                     .insert_child_render_object(boundary, Box::new(RenderColoredBox::red(5.0, 5.0)))
@@ -755,7 +759,7 @@ pub(crate) fn a_removed_root_retires_the_scene_a_pass_that_unwound_left_unrecord
         &mut owner,
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .label("boundary")
                     .child(box_node(RenderColoredBox::red(10.0, 10.0))),
             )

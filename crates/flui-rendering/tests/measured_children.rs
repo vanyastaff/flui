@@ -276,7 +276,7 @@ pub(crate) fn a_child_no_measure_answers_for_is_measured_once() {
         } else {
             // The boundary lies two nodes below the row.
             let frame = box_node(RenderClipRect::new(Clip::None))
-                .child(box_node(RenderRepaintBoundary::new()).child(strip));
+                .child(box_node(Mounted::new(RenderRepaintBoundary)).child(strip));
             box_node(RenderClipRect::new(Clip::None))
                 .label(ROW_LABELS[i])
                 .child(frame)
@@ -381,7 +381,7 @@ pub(crate) fn a_measure_no_bound_came_of_is_not_repeated_below() {
     const DEPTH: usize = 3;
     let mut strips = Strips::default();
     let mut root = box_node(far()).label("window").child(strips.next());
-    let mut nested = box_node(RenderRepaintBoundary::new()).child(strips.next());
+    let mut nested = box_node(Mounted::new(RenderRepaintBoundary)).child(strips.next());
     for _ in 0..DEPTH {
         let unclipped = Window {
             clip: Clip::None,
@@ -539,7 +539,7 @@ pub(crate) fn a_box_around_a_boundary_that_leaves_the_scene_keeps_its_ink() {
     let mount = || {
         Stage::mount(Window::new(), |i, strip| {
             if i == 1 {
-                ruled(0.0, 19.0).child(box_node(RenderRepaintBoundary::new()).child(strip))
+                ruled(0.0, 19.0).child(box_node(Mounted::new(RenderRepaintBoundary)).child(strip))
             } else {
                 strip
             }
@@ -724,7 +724,7 @@ pub(crate) fn a_hidden_row_keeps_the_order_it_paints_its_children_in() {
     .child(strips.next());
     let around_a_boundary = drawn(only_children)
         .child(strips.next())
-        .child(box_node(RenderRepaintBoundary::new()).child(strips.next()))
+        .child(box_node(Mounted::new(RenderRepaintBoundary)).child(strips.next()))
         .child(strips.next());
     let root = box_node(far())
         .label("window")

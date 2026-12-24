@@ -17,6 +17,7 @@ use flui_painting::styling::Color;
 use flui_painting::typography::{TextAffinity, TextAlign, TextPosition, TextStyle};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{
     BoxQueryRun, FrameRun, Probe, RenderReads as _, RenderTester, box_node, check_predictions,
     update_render_object,
@@ -385,7 +386,7 @@ pub(super) fn harness_editable_lines_change_while_mounted() {
 pub(super) fn harness_editable_lines_listen_while_attached() {
     let (position, writer) = ScrollPosition::with_writer(0.0);
     let mut run = RenderTester::mount(
-        box_node(RenderRepaintBoundary::new()).child(box_node(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(box_node(
             field(&numbered(6), FieldLines::ONE)
                 .with_lines(FieldLines::many(2..=2), Some(position.clone())),
         )),

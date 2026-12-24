@@ -124,7 +124,7 @@ the bar is pressed and the text around it moves the window. A caption button or 
 its subtree's presses its own (the system answers them), and
 `InputRegionSink::pass_presses_through` keeps a subtree moving the window until a move area below
 it starts cutting out again: `RenderPressPassThrough` says it, and so does an ignoring
-`RenderIgnorePointer` or `RenderSliverIgnorePointer`, whose subtree no press reaches. Inside a
+`RenderIgnorePointer` in a box tree or a sliver tree, whose subtree no press reaches. Inside a
 cut-out such a node adds a `WindowMove` region over its box, so a handle inside a button still
 moves the window.
 
