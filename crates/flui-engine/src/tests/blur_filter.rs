@@ -384,29 +384,22 @@ mod gpu_tests {
         }
     }
 
-    /// The width an edge row draws: the standard deviation of its slope,
-    /// which is the sigma of a Gaussian edge.
+    /// The width a rising edge `row` of 8-bit levels draws: half the way
+    /// between the points where it passes the levels a Gaussian edge has one
+    /// sigma before and after its middle, which is the sigma of such an edge.
     fn edge_width(row: &[f64]) -> f64 {
-        let slope: Vec<f64> = row.windows(2).map(|pair| pair[1] - pair[0]).collect();
-        let total: f64 = slope.iter().sum();
-        let at = |index: usize| {
+        let [before, after] = [-1.0, 1.0].map(|sigmas| {
+            let level = 255.0 * normal_cdf(sigmas);
+            let next = row
+                .iter()
+                .position(|&at| at >= level)
+                .expect("the edge rises past the level");
+            let (low, high) = (row[next - 1], row[next]);
             #[expect(clippy::cast_precision_loss, reason = "a column of a test frame")]
-            let at = index as f64;
-            at
-        };
-        let mean = slope
-            .iter()
-            .enumerate()
-            .map(|(i, s)| s * at(i))
-            .sum::<f64>()
-            / total;
-        let variance = slope
-            .iter()
-            .enumerate()
-            .map(|(i, s)| s * (at(i) - mean).powi(2))
-            .sum::<f64>()
-            / total;
-        variance.sqrt()
+            let start = (next - 1) as f64;
+            start + (level - low) / (high - low)
+        });
+        (after - before) / 2.0
     }
 
     /// An animated sigma draws one width where the blur halves its input

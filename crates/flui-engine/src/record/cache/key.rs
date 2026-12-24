@@ -34,13 +34,14 @@ impl CachePolicy {
     }
 }
 
-/// The painter's resources as a whole: it advances when the font source
-/// replaces the glyph atlas, whose slots' generations start again, and when
-/// a raster panic drops every recording, and a recording keyed by an older
-/// one never replays. An evicted glyph or image does not advance it: its
-/// generation tells the splice (ADR-0461 §3). The target format is not among
-/// them: a kept recording names no pipeline. Minted from an [`IdMint`], so it
-/// never repeats.
+/// The painter's resources as a whole, for the scenes of one font source: it
+/// advances when the source's fonts are reset, after which a key may name
+/// another face, and when a raster panic drops every recording, and a
+/// recording keyed by an older one never replays. An evicted glyph or image
+/// does not advance it: the generation of its tile or its own tells the
+/// splice (ADR-0461 §3). The target format is not among them: a kept
+/// recording names no pipeline. Minted from an [`IdMint`], so it never
+/// repeats.
 ///
 /// [`IdMint`]: flui_foundation::IdMint
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -48,8 +48,7 @@ pub(crate) const HARD_LIMIT_BUDGETS: u64 = 4;
 /// may evict them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MemoryClass {
-    /// Read by the open frame, or bound by every frame (the glyph atlas's
-    /// first pages): counted, never evicted.
+    /// Read by the open frame: counted, never evicted.
     Pinned,
     /// Reused by a later frame and rebuilt at a cost when evicted.
     Cache,
@@ -241,6 +240,14 @@ pub(crate) trait MemoryHolder {
     /// Evicts its entries of `class` last used before `before`, oldest
     /// first, until `need` bytes are released or none that old is left.
     fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted;
+
+    /// How many draws an entry of `class` stays after its last use though a
+    /// frame's budget asks for its bytes; the host's notice of memory
+    /// pressure takes it all the same.
+    fn spares(&self, class: MemoryClass) -> u64 {
+        let _ = class;
+        0
+    }
 
     /// How many draws an entry of `class` may go unused before the memory
     /// pass evicts it whatever the budget; `None` keeps it until the budget
@@ -604,7 +611,8 @@ fn subtract_from(
 /// Evicts across `holders` in the ledger's one order until the bytes still
 /// held, the retiring ones aside, are at most `target`: transient before
 /// cache, and within a class the entry the oldest draw used first, never
-/// one the current draw used. An eviction of texels a kept recording
+/// one the current draw used, nor one its holder still
+/// [spares](MemoryHolder::spares). An eviction of texels a kept recording
 /// samples leaves the recording: its next splice finds the entry's
 /// generation changed and records again (ADR-0461 §3). Stops when no holder
 /// has an entry left to evict.
@@ -612,6 +620,27 @@ pub(crate) fn evict_to(
     ledger: &mut MemoryLedger,
     holders: &mut [&mut dyn MemoryHolder],
     target: u64,
+) -> Evicted {
+    evict_in_order(ledger, holders, target, |holder, class| {
+        holder.spares(class)
+    })
+}
+
+/// [`evict_to`] for the host's notice of memory pressure, between frames:
+/// what the holders spare from a frame's budget goes too.
+pub(crate) fn evict_under_pressure(
+    ledger: &mut MemoryLedger,
+    holders: &mut [&mut dyn MemoryHolder],
+    target: u64,
+) -> Evicted {
+    evict_in_order(ledger, holders, target, |_, _| 0)
+}
+
+fn evict_in_order(
+    ledger: &mut MemoryLedger,
+    holders: &mut [&mut dyn MemoryHolder],
+    target: u64,
+    spared: impl Fn(&dyn MemoryHolder, MemoryClass) -> u64,
 ) -> Evicted {
     debug_assert!(
         holders.len() <= 64,
@@ -632,8 +661,11 @@ pub(crate) fn evict_to(
                 .iter()
                 .enumerate()
                 .filter(|(index, _)| stalled & (1 << index) == 0)
-                .filter_map(|(index, holder)| Some((holder.oldest(class, now)?, index)))
-                .filter(|(tick, _)| *tick < now)
+                .filter_map(|(index, holder)| {
+                    let before = now.before(spared(&**holder, class));
+                    let tick = holder.oldest(class, now)?;
+                    (tick < before).then_some((tick, index))
+                })
                 .min();
             let Some((tick, index)) = oldest else {
                 break;

@@ -2,6 +2,9 @@
 
 - **Status:** Accepted (2026-10-03)
 - **Date:** 2026-10-03
+- **Superseded-by:** [ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md)
+  for the Decision's clause that a change of source replaces the text atlas only: each source has a
+  rasterizer and glyphs of its own on the same pages, and a reset drops those of its source.
 - **Related:** [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) §3
   (the scene hook whose callback this contract governs);
   [ADR-0094](ADR-0094-hot-reload-through-subsecond.md) (the rejected record that first stated the

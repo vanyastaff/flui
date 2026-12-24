@@ -531,7 +531,8 @@ fn bicubic_high_quality_filters_the_sample_and_clamps_to_image_bounds() {
 
 /// An image shader at `FilterQuality::High` reads the same Mitchell taps where its image is
 /// magnified along both axes: a rectangle filled with the clamped image under the rotated,
-/// unevenly scaled placement matches the `f64` kernel, with `rgb <= alpha` at every pixel.
+/// unevenly scaled placement matches the `f64` kernel within two codes, with `rgb <= alpha` at
+/// every pixel. The nine fetches are the sampler's, each to 1/256 of a texel.
 ///
 /// Red-check: drop the `FLAG_BICUBIC` branch of `fs_main` in `image_shader.wgsl` and
 /// the comparison fails.
@@ -563,7 +564,7 @@ fn image_shader_high_quality_matches_mitchell_weights() {
             canvas.restore();
         },
     );
-    let (compared, differing) = compare(&frame.pixels, &placement, &texels, [0.0; 4], 1, |u, v| {
+    let (compared, differing) = compare(&frame.pixels, &placement, &texels, [0.0; 4], 2, |u, v| {
         texels.mitchell(u, v, premultiplied)
     });
     assert!(compared > 2000, "the shader covers the target: {compared}");

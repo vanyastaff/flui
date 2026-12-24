@@ -254,6 +254,11 @@ impl OwedDamage<'_> {
         }
     }
 
+    /// Owes the next frame a full repaint, whatever becomes of this one.
+    pub(crate) fn owe_next(&mut self, reason: FullReason) {
+        self.tracker.mark_full(reason);
+    }
+
     /// The frame was shown: the debt is paid. A mark made while the frame
     /// ran stays in the tracker, owed to the next frame, and any overlay
     /// rectangles this frame drew stay owed until a later shown frame covers

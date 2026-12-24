@@ -436,11 +436,14 @@ transient; a draw that cannot fit without its own entries runs over and reports
   a window frame that ends with no damage still closes its frame's memory
   (`a_window_whose_frames_end_with_no_damage_still_ages_its_entries`).
 - **One order.** `memory::evict_to` evicts transient before cache, the oldest tick first, never
-  what the current tick used, across every holder; it runs in `FramePainter::memory_pass` and at
+  what the current tick used, nor what a holder spares from a frame's budget (`MemoryHolder::spares`:
+  a glyph tile read in the last 120 draws), which a host's notice takes all the same
+  (`memory::evict_under_pressure`), across every holder; it runs in `FramePainter::memory_pass` and at
   each chunk boundary (`FramePainter::hold_budget`,
   `the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths`).
 - **What follows an eviction.** An eviction tells no other holder: a kept recording over an
-  evicted image or glyph misses at its next splice by the generation it holds (ADR-0461 §3), and
+  evicted image or a glyph tile that went misses at its next splice by the generation it holds
+  (ADR-0461 §3, ADR-0511 §4), and
   the others stay (`an_image_animated_over_a_full_budget_keeps_the_other_recordings`). The
   replay's image bind groups whose placement went are dropped in the same pass
   (`FramePainter::follow_eviction`,
@@ -493,10 +496,11 @@ of the ledger with a target:
   textures the oldest draws used first; a texture the current draw used is never dropped, an
   atlas entry gives its slot back to its page, and a page goes with its last entry.
 
-- **One recency list.** The path cache, the glyph atlas's pages, the recording cache and its
-  candidates each order their entries in a `resources::recency::RecencyList`: a use, an eviction
-  and a removal by place are O(1). A free buffer of the buffer pool needs no list: a bucket's
-  buffers are taken from the front, so the last free one is the least recently used
+- **One recency list.** The path cache, the recording cache and its candidates each order their
+  entries in a `resources::recency::RecencyList`: a use, an eviction and a removal by place are
+  O(1). A glyph page has at most 64 tiles, each with its stamp, and needs none. A free buffer of
+  the buffer pool needs none either: a bucket's buffers are taken from the front, so the last free
+  one is the least recently used
   (`eviction_takes_the_least_recently_used_free_buffer_first`).
 
 ## Recording and replay
@@ -583,16 +587,15 @@ chunk replays it instead of recording again.
   serves a chunk scrolled under a fixed clip
   (`scroll_one_row_under_fixed_clip`) and one drawn under two clips
   (`a_chunk_under_two_clips_draws_each_from_one_recording`).
-- **Invalidation.** A recording holds the generation of each glyph and image it placed
-  (ADR-0461 §3). A hit checks each and marks it used (`GlyphAtlas::retain`,
-  `TextureCache::retain`), but for the glyphs while neither glyph page can evict: the pages'
-  generation then answers for all of them
-  (`a_recording_visits_its_glyphs_only_when_a_page_can_evict`). One evicted, or placed again since
-  by an atlas reset, a repack or the atlas's own LRU, is a miss, and the recording is made again
-  (`a_recording_over_an_image_placed_again_records_again_and_draws_it`). The epoch advances only
-  for a font-source switch, whose new atlas packs from its first texel, and for a raster panic
-  (ADR-0304 §10); either drops every entry. The target format is not an input: no recording
-  names a pipeline. An admitted capture that is refused starts its key over.
+- **Invalidation.** A recording holds the generation of each image it placed (ADR-0461 §3) and of
+  each tile its glyphs lie on (ADR-0511 §4). A hit checks each and marks it used
+  (`GlyphAtlas::retain`, `TextureCache::retain`). An image evicted or placed again, or a tile that
+  went or moved on its page, is a miss, and the recording is made again
+  (`a_recording_over_an_image_placed_again_records_again_and_draws_it`,
+  `a_recording_is_kept_until_its_tile_goes_or_moves`). The epoch is one per font source: a plugin
+  loaded again drops the recordings of its own, and a raster panic (ADR-0304 §10) drops every one.
+  The target format is not an input: no recording names a pipeline. An admitted capture that is
+  refused starts its key over.
 - **Eviction.** The memory ledger's order evicts entries least recently rastered first, and
   entries past `PER_CONTENT` per chunk go at once, from a `RecencyList` indexed by content version, lineage, chunk
   slot and node,
@@ -1142,7 +1145,7 @@ and a glyph run is a primitive family of the segment.
 
 - **No shaper.** A paragraph arrives as the `ShapedParagraph` its recorder measured (ADR-0416 §4).
   The engine names no shaping crate, text context or font collection (`the_engine_does_not_shape`).
-  `etagere` stays behind `resources/glyph_atlas.rs` as `lyon` stays behind
+  The packer of a tile stays behind `resources/glyph_atlas.rs` as `lyon` stays behind
   `record/tessellator.rs`.
 - **Recording.** `DrawBatcher::draw_paragraph` registers each run's face
   (`FontRegistry::prepare_run`; a run without a face is warned and skipped), looks each placed
@@ -1186,10 +1189,10 @@ and a glyph run is a primitive family of the segment.
   `an_unplaced_colour_glyph_draws_its_field_image`,
   `a_colour_glyph_neither_image_of_which_is_placed_is_not_counted`). An `SVG ` glyph the subset
   interpreter refuses draws its outline, and the refusal its rasterizer counted is reported once
-  in `RasterCounters::svg_glyphs_drawn_as_fallback`, the count of an atlas a font source replaces
-  carried by the painter (ADR-0476 §4,
+  in `RasterCounters::svg_glyphs_drawn_as_fallback`, the count of a rasterizer a font reset
+  drops carried by the painter (ADR-0476 §4,
   `a_refused_svg_glyph_draws_its_outline_and_is_reported_once`,
-  `an_svg_refusal_count_outlives_the_atlas_a_font_source_replaces`).
+  `an_svg_refusal_count_outlives_the_rasterizer_a_font_reset_drops`).
 - **Coverage is corrected for the blend in sRGB encoding** (ADR-0471 §1). The atlas uploads
   Skia's correcting table (`resources/glyph_coverage.rs`, `CoverageTable`) as an `R8Unorm` 256 by
   8 texture at binding 3 of its bind group; `glyph_coverage` (`shaders/include/glyph_coverage.wgsl`)
@@ -1207,35 +1210,51 @@ and a glyph run is a primitive family of the segment.
   `MAX_TEXT_SHADOW_DEVICE_SIGMA`; a style value never becomes a recording error
   (`text_shadows_read_back`).
 - **The atlas** (ADR-0413) is `GlyphAtlas<R: GlyphRasterizer>`; the painter's `TextAtlas` owns a
-  `FontRasterizer` whose registry holds every face drawn through it, so a key stays valid while
-  the atlas lives and rasterisation shares no font state with a UI runtime.
-- **A font source owns its namespace.** A lent render selects a plugin font source; switching
-  between ordinary and plugin sources replaces the whole `TextAtlas` between frames and forces a
-  full repaint, because blob ids are local to an image
+  `FontRasterizer` a font source whose registry holds every face drawn through it, so a key stays
+  valid while its source keeps its faces and rasterisation shares no font state with a UI runtime.
+- **A font source owns its namespace.** Blob ids are local to the image that shapes a scene, so
+  ordinary scenes and those a plugin lends each have a rasterizer, a table of glyphs and an epoch of
+  recordings of their own, over the same pages (ADR-0511 §6). A switch between them keeps both
+  (`each_font_source_has_its_own_glyphs`, `each_font_source_keeps_its_recordings`); a plugin loaded
+  again drops what its source had, since a new face may take an old blob id. A window whose last
+  frame drew from another source, or from an earlier load, repaints in full
   (`ordinary_to_plugin_repaints_with_the_new_font`,
   `a_reloaded_plugin_repaints_with_the_new_font`, `plugin_to_ordinary_repaints_with_the_new_font`).
-  Plugin atlases copy admitted fonts into owned bytes (`FontRasterizer::with_owned_fonts`). A
-  replaced painter builds its atlas from the current source
+  The plugin source copies admitted fonts into owned bytes (`FontRasterizer::with_owned_fonts`). A
+  replaced painter starts from the current source
   (`plugin_fonts_survive_format_replacement`, `plugin_fonts_survive_domain_replacement`,
   `ordinary_fonts_retain_sources_after_replacement`).
 - **Bounded glyph placement.** Bearings widen to `i64` before forming a quad
   (`extreme_glyph_bearings_do_not_overflow_before_clipping`). A bitmap past the device's texture
-  limit is refused before eviction or growth (`rasterized_glyphs_land_and_equal_keys_share_a_slot`,
-  `a_device_oversized_glyph_retries_without_growth`). A grow copies the page's texels from its CPU
-  shadow to the slots' unchanged positions: it rasterizes no glyph and drops none
-  (`a_grow_to_4096_copies_every_slot_and_rasterizes_no_glyph`).
-- **A full glyph page grows before it evicts** (ADR-0480). A new glyph takes the page's free
-  space, else a grown page, else, at the device limit, the room of the least recently used slots
-  an earlier frame drew, else it is dropped for the frame
-  (`the_frame_that_brings_a_page_to_its_limit_keeps_what_it_drew`). Below the limit nothing is
-  evicted, so windows sharing the atlas keep their glyphs and kept recordings across each other's
-  frames (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`,
-  `the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_page_limit`). The
-  frame counter advances in each frame's memory pass, once per frame of any slot, and only
-  protects the frame being recorded; the pages' age to the memory ledger is the ledger's draw tick
-  of their last glyph, a separate clock (`at_the_page_limit_a_frame_evicts_older_glyphs_and_drops_only_what_its_own_glyphs_leave_no_room_for`,
-  `a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass`). A font-source switch
-  still replaces the atlas for every window ([gaps](../../docs/gaps.md#a-glyph-page-keeps-the-size-it-grew-to)).
+  limit is refused and evicts nothing (`rasterized_glyphs_land_and_equal_keys_share_a_slot`,
+  `a_device_oversized_glyph_is_asked_for_again`).
+- **A glyph page is made of tiles** ([ADR-0511](../../docs/adr/ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md)).
+  A tile is a square of 512 texels, or a block of them for a large glyph; it fills once, behind a
+  skyline, and goes whole. A new glyph takes the open tile, else a free cell, else a page of twice
+  the cells, else, at the device's limit, the cells read longest ago; with none it is dropped for the
+  frame (`at_the_page_limit_a_frame_takes_older_tiles_and_drops_only_what_its_own_leave_no_room_for`).
+  The end of a frame cleans a page at its limit: the tiles the draw read least go where their glyphs
+  packed anew take fewer cells, for the glyphs the frame dropped and to keep an eighth of the cells for
+  the next one; for the eighth alone, no tile that a recent draw read whole or a quarter of a cell of
+  (`a_page_with_room_between_its_glyphs_is_packed_anew_for_dropped_ones`,
+  `text_at_rest_on_a_full_page_is_not_packed_anew`,
+  `windows_that_draw_in_turn_keep_their_glyphs_on_a_full_page`,
+  `text_larger_than_the_page_leaves_the_same_glyphs_out`). Below the
+  limit nothing is evicted, so windows sharing the atlas keep their glyphs and kept recordings across
+  each other's frames (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`,
+  `the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_page_limit`).
+- **A page's records change first and its texture follows.** `GlyphAtlas::send` runs before a frame's
+  passes are encoded and after a shrink: a page of another size gets a new texture with its tiles
+  copied over on the GPU, in a submission of its own, and then the texels new since the last call
+  (`a_page_that_grows_moves_no_glyph_and_sends_no_texel_again`,
+  `the_texture_holds_each_glyph_where_its_slot_is`). No pass may be encoded against
+  `GlyphAtlas::bindings` taken before it.
+- **The pages are in the ledger's cache class** (ADR-0511 §5). Their age is the draw tick of the tiles
+  that would have to go to make a page smaller, so a page shrinks under the ceiling and, for tiles no
+  draw read in `UNREAD_DRAWS`, without one (`a_page_nobody_reads_gives_its_memory_back`). The atlas
+  frame, which advances once per frame of any slot, is a separate clock that holds a tile only while
+  the frame that read it is open
+  (`a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass`).
 
 ## Layers, effects and compositing
 

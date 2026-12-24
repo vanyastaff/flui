@@ -326,6 +326,11 @@ impl FrameEncoder {
         self.work.uploaded_bytes = self.work.uploaded_bytes.saturating_add(bytes);
     }
 
+    /// Counts the work of a submission made for this frame ahead of it.
+    pub(crate) fn count_work(&mut self, work: GpuWork) {
+        self.work += work;
+    }
+
     /// `wgpu::CommandEncoder::copy_texture_to_texture`, tallied in
     /// `texture_copies` and `copied_bytes` (ADR-0464 §3).
     pub fn copy_texture_to_texture(

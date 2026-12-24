@@ -120,16 +120,6 @@ impl<T> RecencyList<T> {
         self.get(place)
     }
 
-    /// The value at `place`, made the least recently used: the next one an
-    /// eviction takes.
-    pub(crate) fn demote(&mut self, place: EntryId) -> &mut T {
-        if self.oldest != Some(place.0) {
-            self.unlink(place.0);
-            self.link_oldest(place.0);
-        }
-        self.get(place)
-    }
-
     /// The value `place` names now, read without counting a visit; `None`
     /// once it was taken out and no later push was given the place.
     pub(crate) fn peek(&self, place: EntryId) -> Option<&T> {
@@ -238,51 +228,26 @@ impl<T> RecencyList<T> {
         }
         self.newest = Some(index);
     }
-
-    /// Links the held node at `index`, unlinked, before the oldest.
-    fn link_oldest(&mut self, index: u32) {
-        let next = self.oldest;
-        {
-            let (older, newer) = self.links(index);
-            *older = None;
-            *newer = next;
-        }
-        match next {
-            Some(next) => *self.links(next).0 = Some(index),
-            None => self.newest = Some(index),
-        }
-        self.oldest = Some(index);
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::RecencyList;
 
-    /// A demoted value leaves first, from the newest end, the middle and the
-    /// oldest end alike, and a taken place reads as nothing until a later
-    /// push is given it.
+    /// A taken place reads as nothing until a later push is given it, and
+    /// after a release.
     #[test]
-    fn a_demoted_value_leaves_first_and_a_taken_place_reads_as_nothing() {
+    fn a_taken_place_reads_as_nothing() {
         let mut list = RecencyList::new();
-        let [first, second, third] = ['a', 'b', 'c'].map(|value| list.push_newest(value));
-        list.demote(third);
-        list.demote(second);
-        assert_eq!(*list.demote(second), 'b');
-        assert_eq!(list.remove(third), 'c');
-        assert_eq!(list.peek(third), None);
-        assert_eq!(list.peek_mut(third), None);
-        list.push_newest('d');
-        assert_eq!(list.peek(third), Some(&'d'));
+        let [first, second] = ['a', 'b'].map(|value| list.push_newest(value));
+        assert_eq!(list.remove(second), 'b');
+        assert_eq!(list.peek(second), None);
+        assert_eq!(list.peek_mut(second), None);
+        list.push_newest('c');
+        assert_eq!(list.peek(second), Some(&'c'));
         assert_eq!(list.peek(first), Some(&'a'));
-        assert_eq!(drain_oldest(&mut list), "bad");
-
-        let only = list.push_newest('e');
-        list.demote(only);
-        list.push_newest('f');
-        assert_eq!(drain_oldest(&mut list), "ef");
         list.release();
-        assert_eq!(list.peek(only), None);
+        assert_eq!(list.peek(first), None);
     }
 
     fn drain_oldest(list: &mut RecencyList<char>) -> String {

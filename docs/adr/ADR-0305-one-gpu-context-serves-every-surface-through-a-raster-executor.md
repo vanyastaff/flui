@@ -39,6 +39,9 @@
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
   for the same clause for the image cache (an image entry ages by the ledger's draw tick, and
   only an entry the current turn used is immune from the budget).
+  [ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md)
+  for §1's clause that a new glyph atlas advances the recording cache's `ResourceEpoch` only: the
+  atlas outlives a change of the font source, and each source has an epoch of its own.
   [ADR-0500](ADR-0500-a-window-shows-a-swap-chain-once-it-holds-a-frame.md)
   for §2's "The executor makes no surface either" only, on a window its host composes of layers: the
   slot makes a surface on each layer, and asks for a replacement where the window shows neither them
@@ -222,9 +225,9 @@ pub struct GpuContext {
   what a driver without a disk cache of its own (Android's Vulkan drivers) needs between
   launches; lavapipe stores only a header in it.
 - **An atlas entry ages by the memory ledger's clock.** The glyph atlas follows
-  [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md):
-  a full glyph page grows before it evicts, and only at the device limit evicts the least
-  recently used glyphs an earlier frame drew. The image cache follows
+  [ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md):
+  a full glyph page grows before it evicts, and only at the device limit evicts the tile of glyphs
+  drawn from longest ago, by an earlier frame. The image cache follows
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
   §2 and §3: an entry records the draw tick of its last use, the tick advances once per executor
   turn, and the budget's order never takes an entry the current turn used. Work recorded and not

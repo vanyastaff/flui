@@ -19,12 +19,13 @@
 //!
 //! What the IR bakes from outside the chunk is in its key: the device
 //! transform (`RasterKey`), the size of the target (`AmbientKey`) and the
-//! painter's resources as a whole (`ResourceEpoch`), which a new glyph atlas
-//! or a raster panic replaces. A glyph texel or an image's atlas rectangle is
-//! valid only while its slot holds the placement the recording drew: the
-//! recording keeps the [`Generation`] of each glyph and image it names, and
-//! its splice checks each against the atlas and the texture cache (ADR-0461
-//! §3), so an eviction leaves every recording that does not name what went.
+//! painter's resources as a whole (`ResourceEpoch`), one for each font
+//! source, which a reset of its fonts or a raster panic replaces. A glyph
+//! texel or an image's atlas rectangle is valid only while what holds it is
+//! the one the recording drew: the recording keeps the [`Generation`] of
+//! each tile of glyphs and each image it names, and its splice checks each
+//! against the atlas and the texture cache (ADR-0461 §3, ADR-0511 §4), so an
+//! eviction leaves every recording that does not name what went.
 //! The scissor and clip are not in the key, so one recording serves a chunk
 //! scrolled under a fixed clip and a chunk drawn under two clips.
 //!
@@ -51,6 +52,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::record::tallied_map::TalliedMap;
+use crate::resources::glyph_atlas::FontSource;
 use crate::resources::memory::{DrawTick, Evicted, HolderReport, MemoryClass, MemoryHolder};
 use crate::resources::recency::{EntryId, RecencyList};
 
@@ -176,8 +178,11 @@ pub(crate) struct RecordingCache {
     /// The ledger's draw tick now being drawn.
     frame: u64,
     mint: IdMint<NonZeroU64>,
-    /// `None` once the mint is spent: nothing is kept after that.
-    epoch: Option<ResourceEpoch>,
+    /// The epoch of each font source's recordings, `None` once the mint is
+    /// spent: nothing is kept after that.
+    epochs: [Option<ResourceEpoch>; FontSource::COUNT],
+    /// The font source of the scenes recorded now.
+    source: FontSource,
     /// Recordings dropped since [`Self::take_evictions`] last reported.
     evictions: u64,
     /// The keys drawn but not kept yet, which a recording is captured under
@@ -189,7 +194,7 @@ pub(crate) struct RecordingCache {
 impl RecordingCache {
     pub(crate) fn new() -> Self {
         let mint = IdMint::new();
-        let epoch = mint.next().ok().map(ResourceEpoch);
+        let epochs = Self::fresh_epochs(&mint);
         Self {
             by_content: TalliedMap::new(),
             by_lineage: TalliedMap::new(),
@@ -201,28 +206,62 @@ impl RecordingCache {
             bytes: 0,
             frame: 0,
             mint,
-            epoch,
+            epochs,
+            source: FontSource::Ordinary,
             evictions: 0,
             candidates: admission::Candidates::new(),
         }
     }
 
+    fn fresh_epochs(mint: &IdMint<NonZeroU64>) -> [Option<ResourceEpoch>; FontSource::COUNT] {
+        std::array::from_fn(|_| mint.next().ok().map(ResourceEpoch))
+    }
+
     /// The epoch a recording made now is keyed by; `None` when nothing is
     /// kept.
     pub(crate) fn epoch(&self) -> Option<ResourceEpoch> {
-        self.epoch
+        self.epochs[self.source as usize]
+    }
+
+    /// Records the scenes of `source` from now on. The recordings of each
+    /// source stay while another is selected; `forget` drops those `source`
+    /// has, whose glyphs came from faces that went.
+    pub(crate) fn select_source(&mut self, source: FontSource, forget: bool) {
+        self.source = source;
+        if !forget {
+            return;
+        }
+        let passed = std::mem::replace(
+            &mut self.epochs[source as usize],
+            self.mint.next().ok().map(ResourceEpoch),
+        );
+        let dropped: Vec<EntryId> = self
+            .by_lineage
+            .values()
+            .flatten()
+            .copied()
+            .filter(|&place| {
+                self.recency
+                    .peek(place)
+                    .is_some_and(|entry| Some(entry.key.epoch) == passed)
+            })
+            .collect();
+        for place in dropped {
+            self.evict(place);
+        }
+        self.release_if_empty();
     }
 
     /// The painter's resources changed under every kept recording: they are
-    /// dropped, with the candidates keyed by the same epoch and the room
-    /// that held them, and later ones are keyed by a new epoch.
+    /// dropped, with the candidates keyed by the same epochs and the room
+    /// that held them, and later ones are keyed by new epochs.
     pub(crate) fn advance_epoch(&mut self) {
         while let Some(oldest) = self.recency.oldest() {
             self.evict(oldest);
         }
         self.release();
         self.candidates.release();
-        self.epoch = self.mint.next().ok().map(ResourceEpoch);
+        self.epochs = Self::fresh_epochs(&self.mint);
     }
 
     /// Lets the room of the list and the maps go, and what the retired-node
@@ -465,7 +504,7 @@ impl RecordingCache {
         origin: Option<ChunkOrigin<'_>>,
         recording: ChunkRecording,
     ) {
-        if self.epoch != Some(key.epoch) {
+        if self.epoch() != Some(key.epoch) {
             return;
         }
         if let Some(origin) = origin
@@ -722,7 +761,7 @@ mod tests {
     };
     use crate::record::clip_slot::ClipSlot;
     use crate::record::pixel_shift::PixelOrigin;
-    use crate::resources::glyph_atlas::GlyphPlacements;
+    use crate::resources::glyph_atlas::{FontSource, GlyphPlacements};
     use crate::resources::memory::{DrawTick, MemoryClass, MemoryHolder, MemoryLedger, evict_to};
 
     fn translated(x: f64, y: f64) -> Matrix4 {
@@ -1082,6 +1121,34 @@ mod tests {
         let fresh = key(&cache, a.content, 0.0);
         cache.insert(fresh, recording(1_000));
         assert!(cache.get(&fresh).is_some());
+    }
+
+    /// Selecting a source keeps the recordings of both; forgetting one's
+    /// drops its own and keys its next by a new epoch.
+    ///
+    /// Red-check: key the recordings of both sources by one epoch, and the
+    /// ordinary one answers for the plugin's content.
+    #[test]
+    fn each_font_source_keeps_its_recordings() {
+        let mut cache = RecordingCache::new();
+        let content = versions(1)[0];
+        let ordinary = key(&cache, content, 0.0);
+        cache.insert(ordinary, recording(1_000));
+        cache.select_source(FontSource::Plugin, false);
+        let plugin = key(&cache, content, 0.0);
+        assert!(cache.get(&plugin).is_none(), "the other source's recording");
+        cache.insert(plugin, recording(1_000));
+
+        cache.select_source(FontSource::Ordinary, false);
+        assert_eq!(key(&cache, content, 0.0), ordinary);
+        assert!(cache.get(&ordinary).is_some());
+        assert_eq!(cache.take_counts(), (0, 2_000));
+
+        cache.select_source(FontSource::Plugin, true);
+        assert_eq!(cache.take_counts(), (1, 1_000), "the plugin's went");
+        assert_ne!(key(&cache, content, 0.0), plugin);
+        cache.select_source(FontSource::Ordinary, false);
+        assert!(cache.get(&ordinary).is_some());
     }
 
     /// The bytes each test recording charges the cache.
