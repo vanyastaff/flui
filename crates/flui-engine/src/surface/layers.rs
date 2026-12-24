@@ -138,30 +138,59 @@ impl LayeredChains {
         self.window
     }
 
+    /// Whether the next present is the first of a layer the window does not show yet.
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.waiting
+    }
+
     /// The slot presented a frame through `held`. The first of a layer has the
     /// window show that layer, once the GPU drew it: composed before, it is an
     /// empty window. The wait is the one wgpu makes to resize a swap chain in place,
-    /// for all the work the GPU was given.
+    /// for all the work the GPU was given. `target`, the window, hears of it before
+    /// ([`SurfaceTarget::before_shown`]).
     ///
     /// `false` where the window system refuses the layer: the slot then presents
     /// where nobody sees it.
-    pub(crate) fn presented(&mut self, held: &HeldSurface, device: &wgpu::Device) -> bool {
+    pub(crate) fn presented(
+        &mut self,
+        held: &HeldSurface,
+        device: &wgpu::Device,
+        target: &dyn flui_platform::SurfaceTarget,
+    ) -> bool {
         if !self.waiting {
             return true;
         }
-        if let Err(error) = device.poll(wgpu::PollType::wait_indefinitely()) {
-            tracing::warn!(
-                target: "flui.gpu",
-                %error,
-                "a window's new swap chain is shown without word that its first frame is drawn"
-            );
-        }
+        wait_for_gpu(device, None);
+        target.before_shown(&|| {});
         if !self.source.show(held) {
             return false;
         }
         self.waiting = false;
         self.shown = None;
         true
+    }
+}
+
+/// The longest a host that waits for its frame before the present has it waited for on the GPU
+/// ([`SurfaceTarget::before_shown`]): as long as
+/// the owner of a window being resized waits for the whole frame.
+pub(crate) const DRAWN_WITHIN: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Waits until the GPU is done with all it was given, for `most` at the longest where that is
+/// given: what is shown then is drawn.
+pub(crate) fn wait_for_gpu(device: &wgpu::Device, most: Option<std::time::Duration>) {
+    let done = device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: most,
+    });
+    match done {
+        // One the GPU needs longer for is shown when it is drawn.
+        Ok(_) | Err(wgpu::PollError::Timeout) => {}
+        Err(error) => tracing::warn!(
+            target: "flui.gpu",
+            %error,
+            "a frame is shown without word that it is drawn"
+        ),
     }
 }
 

@@ -155,10 +155,9 @@ impl PipelineOwner {
             if !child.was_placed_by(parent_id, parent.layout_generation()) {
                 return false;
             }
-            let drawn = parent
-                .children()
-                .iter()
-                .position(|&sibling| sibling == child_id)
+            let drawn = self
+                .render_tree
+                .child_index(parent_id, child_id)
                 .is_some_and(|slot| self.last_paint_drew_slot(parent_id, slot));
             if !drawn {
                 return false;

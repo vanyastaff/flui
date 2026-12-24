@@ -3750,9 +3750,9 @@ fn a_level_is_what_win32_holds() {
     }
 }
 
-/// A live resize runs Win32's modal sizing loop: each `WM_SIZE` of it
-/// publishes the snapshot, whose metrics are the size and scale Win32 reports
-/// at that step, and announces it, all before the
+/// A live resize runs Win32's modal sizing loop: each step of it
+/// publishes the snapshot, whose metrics are the size and scale Win32 gives the
+/// window in that step, and announces it, all before the
 /// loop returns.
 fn a_live_resize_publishes_inside_its_modal_loop() {
     let platform = platform();

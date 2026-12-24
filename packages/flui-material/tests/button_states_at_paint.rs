@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_material::{ButtonStyle, ElevatedButton, InkWell, Theme, ThemeData};
-use flui_objects::{RenderErrorBox, RenderPadding, RenderPhysicalShape};
+use flui_objects::{RenderErrorBox, RenderPadding, RenderPhysicalModel};
 use flui_protocol::geometry::LogicalPoint;
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::DrawOp;
@@ -80,19 +80,19 @@ fn mount(style: ButtonStyle) -> Tester {
 fn surface(t: &mut Tester) -> (Color, f64) {
     let mut frame = t.frame();
     let color = frame
-        .read::<RenderPhysicalShape, Color>(&find::root(), RenderPhysicalShape::color)
+        .read::<RenderPhysicalModel, Color>(&find::root(), RenderPhysicalModel::color)
         .expect("the button composes one Material surface");
     let elevation = frame
-        .read::<RenderPhysicalShape, f64>(&find::root(), RenderPhysicalShape::elevation)
+        .read::<RenderPhysicalModel, f64>(&find::root(), RenderPhysicalModel::elevation)
         .expect("the button composes one Material surface");
     (color, elevation)
 }
 
-/// Whether the last presented scene fills a path with `color` and casts a
+/// Whether the last presented scene fills a rounded surface with `color` and casts a
 /// shadow at `elevation`.
 fn painted(t: &mut Tester, color: Color, elevation: f64) -> bool {
     let commands = t.frame().draw_list();
-    commands.count(|op| matches!(op, DrawOp::Path { paint, .. } if paint.color == color)) > 0
+    commands.count(|op| matches!(op, DrawOp::RRect { paint, .. } if paint.color == color)) > 0
         && commands.count(|op| matches!(op, DrawOp::Shadow { elevation: e, .. } if *e == elevation))
             > 0
 }
@@ -334,7 +334,7 @@ pub fn a_style_or_theme_change_with_no_state_change_repaints() {
     assert!(
         t.frame()
             .draw_list()
-            .count(|op| matches!(op, DrawOp::Path { paint, .. } if paint.color == first))
+            .count(|op| matches!(op, DrawOp::RRect { paint, .. } if paint.color == first))
             > 0,
         "the first theme's default fill"
     );
@@ -343,7 +343,7 @@ pub fn a_style_or_theme_change_with_no_state_change_repaints() {
     assert!(
         t.frame()
             .draw_list()
-            .count(|op| matches!(op, DrawOp::Path { paint, .. } if paint.color == second))
+            .count(|op| matches!(op, DrawOp::RRect { paint, .. } if paint.color == second))
             > 0,
         "a theme change with no state change repaints the surface"
     );

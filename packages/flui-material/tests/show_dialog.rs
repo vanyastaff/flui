@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_material::{AlertDialog, Theme, ThemeData, show_dialog};
-use flui_objects::RenderPhysicalShape;
+use flui_objects::RenderPhysicalModel;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role;
 use flui_sdk::painting::styling::Color;
@@ -151,7 +151,7 @@ pub fn dialog_covers_the_page_and_a_barrier_tap_dismisses_it_leaving_page_state_
 
     let material = t
         .frame()
-        .only::<RenderPhysicalShape>()
+        .only::<RenderPhysicalModel>()
         .expect("the pushed dialog must mount its Material surface over the page");
     assert!(
         material.size.is_some_and(|size| size.width > 0.0),

@@ -40,6 +40,8 @@ struct FakeLayers {
     added: Vec<(u64, Weak<FakeWindow>)>,
     refuses_to_add: bool,
     refuses_to_show: bool,
+    /// The window of the layers, which hears that one is about to be shown first.
+    host: Option<Arc<FakeWindow>>,
 }
 
 impl FakeLayers {
@@ -50,6 +52,7 @@ impl FakeLayers {
             added: Vec::new(),
             refuses_to_add: false,
             refuses_to_show: false,
+            host: None,
         }
     }
 }
@@ -86,6 +89,9 @@ impl LayerSource for FakeLayers {
             .iter()
             .find(|(added, layer)| *added == shown && layer.strong_count() > 0)
             .expect("the surface is one of these layers'");
+        if let Some(host) = &self.host {
+            assert_eq!(host.about_to_show().len(), 1, "the host hears of it first");
+        }
         let _ = self.asked.send(Asked::Shown(Weak::clone(layer)));
         !self.refuses_to_show
     }
@@ -97,6 +103,7 @@ struct LayeredWindow {
     context: GpuContext,
     slot: SlotId,
     refused: RefusedCalls,
+    host: Arc<FakeWindow>,
     asked: mpsc::Receiver<Asked>,
     scene: Scene,
 }
@@ -111,7 +118,7 @@ impl LayeredWindow {
         slot: impl FnOnce(WindowSlot) -> WindowSlot,
     ) -> Self {
         let (asks, asked) = mpsc::channel();
-        let (context, slot, _shown, refused) = noop_context_with_a_window(|surface| {
+        let (context, slot, host, refused) = noop_context_with_a_window(|surface| {
             let layers = layers(FakeLayers::new(surface.instance.clone(), asks));
             slot(WindowSlot::configured_without_capabilities(
                 surface,
@@ -124,6 +131,7 @@ impl LayeredWindow {
             context,
             slot,
             refused,
+            host,
             asked,
             scene: square_and_glyph(),
         }
@@ -512,9 +520,50 @@ fn the_windows_own_surface_is_kept_beside_the_layers() {
         layers.replaced(lease.replace(added));
         assert!(layers.window().is_some());
         let held = lease.surface().expect("the surface just added");
-        assert!(layers.presented(held, context.gpu().device));
+        assert!(layers.presented(held, context.gpu().device, &FakeWindow::new(7)));
         assert!(layers.window().is_some());
     }
+}
+
+/// The host hears that a frame is about to be seen right before it is: before the
+/// present on a layer the window shows, and before the window shows a layer, after
+/// that layer's first present, once for each time it is seen. What the host then has
+/// finished is drawn when it is shown.
+///
+/// Red-check: tell it before the first present of a layer too and it hears of that
+/// frame twice; show the layer first and the frame is on the screen before the host
+/// said when; have nothing finished, and a frame the host waited for is still drawn
+/// as its window takes the size.
+#[test]
+fn a_host_hears_of_a_frame_right_before_it_is_seen() {
+    let mut window = LayeredWindow::new();
+    window.presents();
+    assert_eq!(window.host.about_to_show(), [0], "before its present");
+    window.resize(300, 150);
+    window.presents();
+    assert_eq!(window.host.about_to_show(), [0, 2], "after its present");
+    window.host.draws_on(window.context.gpu().queue);
+    window.presents();
+    assert_eq!(window.host.about_to_show(), [0, 2, 2]);
+    assert!(window.host.was_shown_drawn());
+
+    let (context, factory) = noop_context();
+    let host = Arc::new(FakeWindow::new(7));
+    let surface = factory
+        .create(Arc::<FakeWindow>::clone(&host))
+        .expect("the no-op backend makes a surface for any window");
+    let mut lease = surface.lease;
+    let (asks, asked) = mpsc::channel();
+    let mut layers = LayeredChains::from_source(FakeLayers {
+        host: Some(Arc::clone(&host)),
+        ..FakeLayers::new(surface.instance, asks)
+    });
+    let layer = layers.add().expect("a layer");
+    layers.replaced(lease.replace(layer));
+    let held = lease.surface().expect("the surface just added");
+    assert!(layers.presented(held, context.gpu().device, &*host));
+    assert!(matches!(asked.try_recv(), Ok(Asked::Added(_))));
+    assert!(matches!(asked.try_recv(), Ok(Asked::Shown(_))));
 }
 
 /// Where the window system gives no layer, the swap chain changes its size in

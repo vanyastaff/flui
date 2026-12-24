@@ -129,15 +129,17 @@ impl RenderBox for RenderContentShape {
     type Arity = Single;
     type ParentData = BoxParentData;
 
+    /// `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
     flui_rendering::forward_single_child_box_layout!();
 
     flui_rendering::forward_single_child_box_queries!();
 
     fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
-        if !self
-            .shape
-            .contains(ctx.own_size(), Point::new(ctx.x(), ctx.y()))
-        {
+        let position = Point::new(ctx.x(), ctx.y());
+        if !ctx.is_within_own_size() || !self.shape.contains(ctx.own_size(), position) {
             return false;
         }
         if self.has_child {

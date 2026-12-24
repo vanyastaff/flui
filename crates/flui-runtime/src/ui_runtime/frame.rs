@@ -1419,7 +1419,7 @@ impl UiRuntime {
             // at rest then is at rest for every probe.
             let revision = presentation.hit_revision(presentation.hit_time(None));
             tracker.refresh_devices(revision, |surface, position, kind| {
-                let mut result = flui_interaction::pointer::HitTestResult::new();
+                let mut result = presentation.gestures().hit_paths().path();
                 // A committed frame has published its layout, so the
                 // tree answers; a render object's panic is a miss and
                 // reported after the refresh. Each device is probed in

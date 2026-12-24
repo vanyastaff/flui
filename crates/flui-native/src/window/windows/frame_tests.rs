@@ -3,31 +3,38 @@
 //! by the main loop, which serves the other windows meanwhile, and waited for
 //! in the window's procedure where another loop dispatches the paint.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use flui_foundation::geometry::Size;
 use flui_foundation::{
     FrameEpoch, FrameLatency, FrameStamp, GpuFrameTime, PresentationAddress, PresentationId,
     SurfaceGeneration, UiRuntimeId,
 };
 use flui_platform::{
-    CloseDecision, NewSwapChain, RedrawRequester, SurfaceTarget, SwapChainStatistics,
-    WindowCommand, WindowLevel, WindowMode, WindowOptions,
+    AspectRatio, CloseDecision, NewSwapChain, RedrawRequester, SizeConstraints, SurfaceTarget,
+    SwapChainStatistics, WindowCommand, WindowLevel, WindowMode, WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::RecordingWindowHandler;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetUpdateRect, ValidateRect};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SIZE_RESTORED, SMTO_NORMAL,
-    SendMessageTimeoutW, SendMessageW, SendNotifyMessageW, SetTimer, SetWindowsHookExW,
-    USER_TIMER_MINIMUM, WH_GETMESSAGE, WM_CLOSE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NULL,
-    WM_PAINT, WM_SIZE, WM_SIZING, WMSZ_RIGHT,
+    CallNextHookEx, DispatchMessageW, GetClientRect, GetWindowRect, MSG, PM_REMOVE, PeekMessageW,
+    SIZE_RESTORED, SMTO_NORMAL, SPI_GETDRAGFULLWINDOWS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageTimeoutW, SendMessageW, SendNotifyMessageW,
+    SetTimer, SetWindowPos, SetWindowsHookExW, SystemParametersInfoW, USER_TIMER_MINIMUM,
+    WH_GETMESSAGE, WM_CLOSE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NULL, WM_PAINT, WM_SIZE,
+    WM_SIZING, WMSZ_RIGHT,
 };
+use windows::core::BOOL;
 
+use super::resize_step::NextSize;
 use crate::WindowsPlatform;
 use crate::host_window::HostWindow;
 use crate::owner::frame_hold::{FrameHold, HOLD_GRACE};
@@ -256,7 +263,14 @@ fn frames_that_fit_a_refresh_start_with_an_empty_chain() {
                     presented.0.fetch_add(1, Ordering::SeqCst);
                     redraw.request_redraw();
                 });
-                (chain, refresh_period(owner, window.as_ref()).is_some())
+                (
+                    chain,
+                    refresh_period(
+                        &owner.display_snapshot().expect("the displays"),
+                        window.as_ref(),
+                    )
+                    .is_some(),
+                )
             }
         },
         move |(chain, period): (StandInChain, bool)| {
@@ -350,7 +364,10 @@ fn typical_start(timed: bool) -> (Duration, Option<Duration>) {
                     presented.0.fetch_add(1, Ordering::SeqCst);
                     redraw.request_redraw();
                 });
-                period.set(refresh_period(owner, window.as_ref()));
+                period.set(refresh_period(
+                    &owner.display_snapshot().expect("the displays"),
+                    window.as_ref(),
+                ));
                 (chain, period.get())
             }
         },
@@ -360,8 +377,10 @@ fn typical_start(timed: bool) -> (Duration, Option<Duration>) {
             let mut refresh = Instant::now();
             let mut waits: Vec<Duration> = (0..100)
                 .map(|_| {
+                    // A sleep ends late, which on a fast display is a good part of a refresh:
+                    // the next one is due after the refresh, not after the sleep.
                     std::thread::sleep(refresh.saturating_duration_since(Instant::now()));
-                    refresh = Instant::now() + every;
+                    refresh = (refresh + every).max(Instant::now());
                     let before = presented.count();
                     chain.shows_one();
                     presented.wait_for(before + 1)
@@ -375,9 +394,12 @@ fn typical_start(timed: bool) -> (Duration, Option<Duration>) {
     started.recv().expect("the refreshes were counted")
 }
 
-/// The refresh period of the display `window` is on, where the system names it.
-fn refresh_period(owner: &OwnerPlatform, window: &dyn HostWindow) -> Option<Duration> {
-    let displays = owner.display_snapshot().expect("the displays");
+/// The refresh period of the display among `displays` that `window` is on, where the system
+/// names it.
+fn refresh_period(
+    displays: &flui_platform::DisplaySnapshot,
+    window: &dyn HostWindow,
+) -> Option<Duration> {
     let on = window.state().outer.position()?.display();
     (displays.get(on)?.refresh_period).map(flui_platform::RefreshPeriod::get)
 }
@@ -391,7 +413,6 @@ fn refresh_period(owner: &OwnerPlatform, window: &dyn HostWindow) -> Option<Dura
 #[test]
 fn a_chains_own_statistics_tell_when_a_refresh_began() {
     use flui_platform::{DxgiFrameStatistics, DxgiShown, DxgiStatistics};
-    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
     run(
         |_, owner| {
@@ -413,12 +434,7 @@ fn a_chains_own_statistics_tell_when_a_refresh_began() {
             presents(1, DxgiShown::Nothing);
             assert_eq!(told(), None, "no present was shown");
 
-            let (mut now, mut frequency) = (0, 0);
-            // SAFETY: each call writes one `i64` through a pointer to a live local.
-            unsafe {
-                QueryPerformanceCounter(&raw mut now).expect("the counter");
-                QueryPerformanceFrequency(&raw mut frequency).expect("its rate");
-            }
+            let (now, frequency) = performance_counter();
             let shown = (Instant::now().checked_sub(Duration::from_secs(2)))
                 .expect("the machine runs for longer");
             let first = DxgiFrameStatistics::new(1, 100, now - 2 * frequency);
@@ -956,15 +972,17 @@ fn a_step_of_a_live_resize_ends_with_its_frame_shown() {
     let quickest = (0..3).map(|_| {
         let took = paint();
         window.chain.shows_one();
-        window.sizing(400);
+        window.sizing(window.width());
         took
     });
     let quickest = quickest.min().expect("three paints");
     assert!(quickest < SLICE, "a paint takes {quickest:?}");
     let next_size_waits = (0..20).any(|_| {
-        window.sizing(410);
+        window.sizing(window.width());
         paint();
-        shown_in(window.drawn.count(), &|| window.sizing(420))
+        shown_in(window.drawn.count(), &|| {
+            window.sizing(window.width());
+        })
     });
     assert!(next_size_waits, "for the frame of the paint");
     window.close();
@@ -1014,7 +1032,7 @@ fn a_tick_that_shows_nothing_ends_the_wait_for_the_display() {
                 std::thread::sleep(drawn_for);
                 target.tick_settled_notify();
             });
-            window.sizing(400);
+            window.sizing(window.width());
             started.elapsed()
         })
     });
@@ -1026,6 +1044,248 @@ fn a_tick_that_shows_nothing_ends_the_wait_for_the_display() {
     window.close();
 }
 
+/// The size a drag proposes is drawn before the window takes it, as a step of the
+/// resize: the frame reads the window at that size, and its present waits for the
+/// moment the desktop shows it beside the size, on a swap chain made for it too. The
+/// window's paints outside a step are presented at once.
+///
+/// Red-check: draw in `WM_SIZE` alone, and the window has its size first; publish the
+/// window's own size, and the frame is of the size before; forget the wait with the
+/// chain before, and a frame on a new chain is shown a refresh apart from its size.
+#[test]
+fn a_size_is_drawn_before_the_window_takes_it() {
+    let window = ResizedWindow::open();
+    let hwnd = hwnd_of(window.shown.as_ref());
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    window.handler.react_to_frame({
+        let (seen, shown) = (Rc::clone(&seen), Rc::clone(&window.shown));
+        let next_chain = Cell::new(Some(StandInChain::new(FrameLatency::Balanced)));
+        move |request| {
+            let target = shown.surface_target();
+            if let Some(chain) = next_chain.take() {
+                target.swap_chain_notify(Some(chain.told(FrameLatency::Balanced)));
+            }
+            let waits = Cell::new(false);
+            target.before_shown(&|| waits.set(true));
+            seen.borrow_mut().push(SeenFrame {
+                step: request.resize_step,
+                waits: waits.get(),
+                told: told_width(shown.as_ref()),
+                window: client_width(hwnd),
+            });
+        }
+    });
+    let mut before = client_width(hwnd);
+    for width in [400, 410, 420] {
+        window.step(width);
+        let now = client_width(hwnd);
+        assert_ne!(now, before, "the window took its size");
+        assert_eq!(told_width(window.shown.as_ref()), now);
+        let step = SeenFrame {
+            step: true,
+            waits: true,
+            told: now,
+            window: before,
+        };
+        assert_eq!(seen.take(), [step], "one frame a step");
+        before = now;
+    }
+    send(hwnd, WM_PAINT, 0, 0);
+    let paint = SeenFrame {
+        step: false,
+        waits: false,
+        told: before,
+        window: before,
+    };
+    assert_eq!(seen.take(), [paint]);
+    window.close();
+}
+
+/// A size the window does not take is told and drawn for no longer than until the
+/// drag says more: at its next proposal, after which steps are drawn as the window
+/// takes them, or at its end. The window is told and painted at its own size then.
+///
+/// Red-check: draw each proposal ahead, and a window of one size is drawn in another
+/// for as long as the drag lasts; forget the one before the end, or its paint, and it
+/// stays so.
+#[test]
+fn a_size_the_window_does_not_take_is_drawn_ahead_once() {
+    let window = ResizedWindow::open();
+    let own = client_width(hwnd_of(window.shown.as_ref()));
+    window.sizing(400);
+    assert_eq!(window.drawn.count(), 1);
+    assert_ne!(told_width(window.shown.as_ref()), own);
+    window.takes_paint();
+    for (width, paints) in [(410, true), (420, false)] {
+        window.sizing(width);
+        assert_eq!(told_width(window.shown.as_ref()), own);
+        assert_eq!(window.drawn.count(), 1, "a proposal draws nothing now");
+        assert_eq!(window.takes_paint(), paints, "its own size, once");
+    }
+    window.step(430);
+    assert_eq!(window.drawn.count(), 2, "the size it took is drawn");
+    window.chain.shows_one();
+    window.drags_again();
+    let own = client_width(hwnd_of(window.shown.as_ref()));
+    window.sizing(440);
+    assert_eq!(window.drawn.count(), 3, "another drag may give its sizes");
+    window.takes_paint();
+    window.drags_again();
+    assert_eq!(told_width(window.shown.as_ref()), own);
+    assert!(window.takes_paint(), "its own size again");
+    window.close();
+}
+
+/// A drag over a desktop that shows an outline gives the window its size as it ends:
+/// no proposal of it is drawn, or told to the application. The window asks the system
+/// at the start of each drag, since the user may change it at any time.
+///
+/// Red-check: draw the first proposal all the same, and the window shows the content of
+/// a size it does not take; ask nothing, and it does so on every such desktop.
+#[test]
+fn a_drag_that_shows_an_outline_is_drawn_when_it_ends() {
+    let window = ResizedWindow::open();
+    let hwnd = hwnd_of(window.shown.as_ref());
+    let own = client_width(hwnd);
+    let mut contents = BOOL::from(false);
+    // SAFETY: writes one `BOOL` through a pointer to a live local.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETDRAGFULLWINDOWS,
+            0,
+            Some((&raw mut contents).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .expect("a setting every desktop has");
+    send(hwnd, WM_EXITSIZEMOVE, 0, 0);
+    window.next_size(Some(NextSize::of_drag(!contents.as_bool())));
+    send(hwnd, WM_ENTERSIZEMOVE, 0, 0);
+    let asked = window.next_size(None);
+    assert_eq!(asked, NextSize::of_drag(contents.as_bool()));
+
+    window.next_size(Some(NextSize::of_drag(false)));
+    for width in [400, 410] {
+        window.sizing(width);
+        assert_eq!(window.drawn.count(), 0);
+        assert_eq!(told_width(window.shown.as_ref()), own);
+    }
+    window.step(420);
+    assert_eq!(window.drawn.count(), 1, "the size it has at the end");
+    window.close();
+}
+
+/// The present of a size drawn ahead is held back from the first moment after a refresh
+/// of the window's display, when the desktop may still be composing for it. The chain's
+/// own statistics tell of that refresh. A display whose period the system does not name
+/// has none to wait for.
+///
+/// Red-check: wait for the GPU alone, and the present follows the refresh at once.
+#[test]
+fn a_frame_before_its_size_is_not_presented_right_after_a_refresh() {
+    use flui_platform::{DxgiFrameStatistics, DxgiShown, DxgiStatistics};
+
+    let window = ResizedWindow::open();
+    let displays = window.platform.display_snapshot().expect("the displays");
+    if let Some(period) = refresh_period(&displays, window.shown.as_ref()) {
+        let since_refresh = Rc::new(Cell::new(None));
+        window.handler.react_to_frame({
+            let (since_refresh, shown) = (Rc::clone(&since_refresh), Rc::clone(&window.shown));
+            move |_| {
+                let target = shown.surface_target();
+                let presents = |number, shown| {
+                    let made = u32::try_from(number - 1).expect("a few frames");
+                    let read = SwapChainStatistics::Dxgi(DxgiStatistics::new(made, shown));
+                    target.pre_present_notify(Some(frame(number)), read);
+                };
+                presents(1, DxgiShown::Nothing);
+                let (refreshed, (now, _)) = (Instant::now(), performance_counter());
+                let first = DxgiFrameStatistics::new(1, 100, now);
+                presents(2, DxgiShown::Present(first));
+                target.before_shown(&|| {});
+                since_refresh.set(Some(refreshed.elapsed()));
+            }
+        });
+        window.sizing(400);
+        let since_refresh = since_refresh.take().expect("a frame drawn ahead");
+        let held = Duration::from_millis(1).min(period / 4);
+        assert!(since_refresh >= held, "{since_refresh:?} of {period:?}");
+    }
+    window.close();
+}
+
+/// What the performance counter reads now, and how much it counts in a second.
+fn performance_counter() -> (i64, i64) {
+    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+
+    let (mut now, mut frequency) = (0, 0);
+    // SAFETY: each call writes one `i64` through a pointer to a live local.
+    unsafe {
+        QueryPerformanceCounter(&raw mut now).expect("the counter");
+        QueryPerformanceFrequency(&raw mut frequency).expect("its rate");
+    }
+    (now, frequency)
+}
+
+/// A window with a proportion and a least size is proposed what it takes: the drag
+/// gives it that size, and its steps are drawn ahead to the end.
+///
+/// Red-check: hold the proportion alone, and the window takes another size than the
+/// one drawn, so every later step of the drag is drawn after its window's size.
+#[test]
+fn a_proportion_at_the_least_size_is_drawn_ahead_too() {
+    let window = ResizedWindow::open();
+    let shown = window.shown.as_ref();
+    let square = NonZeroU32::MIN;
+    for command in [
+        WindowCommand::SetConstraints(
+            SizeConstraints::try_new(Some(Size::new(200.0, 300.0)), None).expect("a least size"),
+        ),
+        WindowCommand::SetAspectRatio(Some(AspectRatio::new(square, square))),
+    ] {
+        shown.admit_and_apply(command).expect("a window takes it");
+    }
+    let draws_a_step = |width| {
+        let before = window.drawn.count();
+        window.step(width);
+        assert_eq!(window.drawn.count(), before + 1, "one frame a step");
+        assert_eq!(window.next_size(None), NextSize::Unknown, "{width}, taken");
+        window.chain.shows_one();
+        window.width()
+    };
+    let least = draws_a_step(10);
+    assert!(least > 10, "the least size at this display's scale");
+    assert_eq!(draws_a_step(least + 100), least + 100);
+    assert_eq!(draws_a_step(least - 50), least);
+    window.close();
+}
+
+/// What a frame of a [`ResizedWindow`] finds.
+#[derive(Debug, PartialEq, Eq)]
+struct SeenFrame {
+    step: bool,
+    /// Whether its present waits for the size beside it.
+    waits: bool,
+    /// The width of the content the application is told of, in pixels.
+    told: i32,
+    /// The width the system gives the client area.
+    window: i32,
+}
+
+/// The width of `window`'s content as its state says, in pixels.
+fn told_width(window: &dyn HostWindow) -> i32 {
+    let metrics = window.state().metrics.expect("a window with content");
+    metrics.physical().width
+}
+
+/// The width the system gives the client area of `hwnd`.
+fn client_width(hwnd: HWND) -> i32 {
+    let mut client = RECT::default();
+    // SAFETY: a plain query of a live window into a live local.
+    unsafe { GetClientRect(hwnd, &raw mut client) }.expect("a live window");
+    client.right
+}
+
 /// The longest a step of a resize waits for room and for the display.
 const SLICE: Duration = Duration::from_millis(50);
 
@@ -1033,9 +1293,10 @@ const SLICE: Duration = Duration::from_millis(50);
 /// each present.
 struct ResizedWindow {
     shown: Rc<dyn HostWindow>,
+    handler: Rc<RecordingWindowHandler>,
     drawn: Drawn,
     chain: StandInChain,
-    _platform: WindowsPlatform,
+    platform: WindowsPlatform,
 }
 
 impl ResizedWindow {
@@ -1056,35 +1317,87 @@ impl ResizedWindow {
                 drawn.0.fetch_add(1, Ordering::SeqCst);
             }
         });
-        send(hwnd_of(shown.as_ref()), WM_ENTERSIZEMOVE, 0, 0);
-        Self {
+        let window = Self {
             shown,
+            handler,
             drawn,
             chain,
-            _platform: platform,
+            platform,
+        };
+        window.drag_starts();
+        window
+    }
+
+    /// The user takes the window's edge, over a desktop that shows the window's contents
+    /// meanwhile, whatever this one is set to.
+    fn drag_starts(&self) {
+        send(hwnd_of(self.shown.as_ref()), WM_ENTERSIZEMOVE, 0, 0);
+        self.next_size(Some(NextSize::of_drag(true)));
+    }
+
+    /// What is known of the window's next size, after `set` where that is given.
+    fn next_size(&self, set: Option<NextSize>) -> NextSize {
+        let hwnd = hwnd_of(self.shown.as_ref());
+        super::proc::with_window_context(hwnd, "the next size", |context| {
+            if let Some(next) = set {
+                context.next_size.set(next);
+            }
+            context.next_size.get()
+        })
+        .expect("a live window")
+    }
+
+    /// Whether the window has something to paint, which it is taken to have painted then.
+    fn takes_paint(&self) -> bool {
+        let hwnd = hwnd_of(self.shown.as_ref());
+        // SAFETY: asks for the update region of a live window of this thread, and empties it.
+        unsafe {
+            let asked = GetUpdateRect(hwnd, None, false).as_bool();
+            assert!(ValidateRect(Some(hwnd), None).as_bool(), "a live window");
+            asked
         }
     }
 
-    /// The user is about to make the window `width` wide.
-    fn sizing(&self, width: i32) {
-        let mut edges = RECT {
-            right: width,
-            bottom: 300,
-            ..RECT::default()
-        };
-        let edges = std::ptr::from_mut(&mut edges) as isize;
+    /// The window's rectangle, whose right edge the user drags.
+    fn edges(&self) -> RECT {
+        let mut edges = RECT::default();
+        // SAFETY: a plain query of a live window into a live local.
+        unsafe { GetWindowRect(hwnd_of(self.shown.as_ref()), &raw mut edges) }
+            .expect("a live window");
+        edges
+    }
+
+    fn width(&self) -> i32 {
+        let RECT { left, right, .. } = self.edges();
+        right - left
+    }
+
+    /// The user is about to make the window `width` wide: the rectangle it gets.
+    fn sizing(&self, width: i32) -> RECT {
+        let mut edges = self.edges();
+        edges.right = edges.left + width;
+        let held = std::ptr::from_mut(&mut edges) as isize;
         let hwnd = hwnd_of(self.shown.as_ref());
-        send(hwnd, WM_SIZING, WMSZ_RIGHT as usize, edges);
+        send(hwnd, WM_SIZING, WMSZ_RIGHT as usize, held);
+        edges
     }
 
     /// One step of the resize, to `width`. Answers how long it took.
     fn step(&self, width: i32) -> Duration {
         let started = Instant::now();
-        self.sizing(width);
-        let size = (300 << 16) | width as isize;
+        let held = self.sizing(width);
+        let (width, height) = (held.right - held.left, held.bottom - held.top);
         let hwnd = hwnd_of(self.shown.as_ref());
-        send(hwnd, WM_SIZE, SIZE_RESTORED as usize, size);
+        let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+        // SAFETY: gives a live window of this thread another size.
+        unsafe { SetWindowPos(hwnd, None, 0, 0, width, height, flags) }.expect("a live window");
         started.elapsed()
+    }
+
+    /// The user lets the edge go and takes it again.
+    fn drags_again(&self) {
+        send(hwnd_of(self.shown.as_ref()), WM_EXITSIZEMOVE, 0, 0);
+        self.drag_starts();
     }
 
     fn close(self) {

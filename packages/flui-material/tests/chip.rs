@@ -26,7 +26,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_material::{Chip, Theme, ThemeData};
-use flui_objects::{RenderDecoratedBox, RenderParagraph, RenderPhysicalShape};
+use flui_objects::{RenderDecoratedBox, RenderParagraph, RenderPhysicalModel};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::tree::outline;
 use flui_protocol::wire::{ActionName, Role};
@@ -57,7 +57,7 @@ fn themed(child: impl flui_sdk::view::IntoView) -> Constrain {
 /// the chip's well fills.
 fn container_size(t: &mut Tester) -> Size {
     t.frame()
-        .only::<RenderPhysicalShape>()
+        .only::<RenderPhysicalModel>()
         .expect("Chip/FilterChip must compose one Material surface")
         .size
         .expect("the surface is laid out")

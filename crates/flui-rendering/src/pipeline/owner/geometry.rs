@@ -112,10 +112,9 @@ impl PipelineOwner {
             // the tree's parent/children links are inconsistent if this misses.
             // Not a `?`: a silent `None` here would masquerade as "not an
             // ancestor" and mask the corruption.
-            let child_index = parent_node
-                .children()
-                .iter()
-                .position(|&id| id == child)
+            let child_index = self
+                .render_tree
+                .child_index(parent, child)
                 .expect("BUG: render tree parent link has no matching child link");
             let child_offset = self
                 .render_tree

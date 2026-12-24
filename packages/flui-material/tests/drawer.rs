@@ -7,7 +7,7 @@
 //! drawer's settle reads that velocity. A drawer opens by a button that calls
 //! its handle, as an application's menu button does. The panel is read from
 //! the frame: its painted rect in the draw list, its `Material` surface (the
-//! `RenderPhysicalShape` of elevation 1) and the scrim (the
+//! `RenderPhysicalModel` of elevation 1) and the scrim (the
 //! `RenderDecoratedBox`) among the frame's render objects.
 //!
 //! Two tests stay on the widget harness, each doc naming the read the
@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use common::{lay_out_animated, tight};
 use flui_material::{Drawer, DrawerHandle, Scaffold, ScaffoldScope, TextButton, Theme, ThemeData};
-use flui_objects::{RenderDecoratedBox, RenderPhysicalShape};
+use flui_objects::{RenderDecoratedBox, RenderPhysicalModel};
 use flui_protocol::geometry::LogicalPoint;
 use flui_sdk::animation::Vsync;
 use flui_sdk::painting::DrawOp;
@@ -113,7 +113,7 @@ fn painted_x(t: &mut Tester, color: Color) -> f64 {
 /// of elevation 1.
 fn drawer_panels(t: &mut Tester) -> Vec<RenderGeometry> {
     t.frame()
-        .read_all::<RenderPhysicalShape, f64>(RenderPhysicalShape::elevation)
+        .read_all::<RenderPhysicalModel, f64>(RenderPhysicalModel::elevation)
         .into_iter()
         .filter(|(_, elevation)| *elevation == 1.0)
         .map(|(panel, _)| panel)
@@ -711,17 +711,17 @@ pub fn retained_drawer_recomputes_its_extent_after_a_collapsed_resize() {
 /// the other side at the same progress, rounding the other corners.
 pub fn a_drawer_mirrors_its_strip_inset_and_corners_with_the_reading_direction() {
     use flui_sdk::foundation::TextDirection::{self, Ltr, Rtl};
-    use flui_sdk::geometry::{EdgeInsets, Point};
+    use flui_sdk::geometry::{EdgeInsets, Point, RRect};
     use flui_sdk::widgets::Directionality;
 
     // The panel's fill: the outline of its `Material`, in its own coordinates.
-    fn panel_outline(t: &mut Tester, fill: Color) -> flui_sdk::painting::paint::Path {
+    fn panel_outline(t: &mut Tester, fill: Color) -> RRect {
         t.frame()
             .draw_list()
             .iter()
             .find_map(|command| match &command.op {
-                DrawOp::Path { path, paint } if paint.color == fill => {
-                    Some(command.payload(*path).clone())
+                DrawOp::RRect { rrect, paint } if paint.color == fill => {
+                    Some(*command.payload(*rrect))
                 }
                 _ => None,
             })
@@ -729,7 +729,7 @@ pub fn a_drawer_mirrors_its_strip_inset_and_corners_with_the_reading_direction()
     }
     // Which corners of the 304 x 400 panel the outline rounds off: top left,
     // top right, bottom right, bottom left.
-    fn rounded_corners(outline: &flui_sdk::painting::paint::Path) -> [bool; 4] {
+    fn rounded_corners(outline: RRect) -> [bool; 4] {
         [(1.0, 1.0), (303.0, 1.0), (303.0, 399.0), (1.0, 399.0)]
             .map(|(x, y)| !outline.contains(Point::new(x, y)))
     }
@@ -778,7 +778,7 @@ pub fn a_drawer_mirrors_its_strip_inset_and_corners_with_the_reading_direction()
     let panel = drawer_panels(&mut t)[0].rect().expect("laid out");
     assert_eq!(panel.left(), 400.0 - 304.0, "flush with the right side");
     assert_eq!(
-        rounded_corners(&panel_outline(&mut t, fill)),
+        rounded_corners(panel_outline(&mut t, fill)),
         FACING_LEFT,
         "rounded toward the interior, on the left"
     );
@@ -789,7 +789,7 @@ pub fn a_drawer_mirrors_its_strip_inset_and_corners_with_the_reading_direction()
     let panel = drawer_panels(&mut t)[0].rect().expect("laid out");
     assert_eq!(panel.left(), 0.0, "flush with the left side");
     assert_eq!(
-        rounded_corners(&panel_outline(&mut t, fill)),
+        rounded_corners(panel_outline(&mut t, fill)),
         FACING_RIGHT,
         "rounded toward the interior, on the right"
     );
@@ -816,10 +816,10 @@ pub fn a_drawer_mirrors_its_strip_inset_and_corners_with_the_reading_direction()
         )
     };
     let mut t = mount(controller(Ltr), 400, 400);
-    assert_eq!(rounded_corners(&panel_outline(&mut t, fill)), FACING_RIGHT);
+    assert_eq!(rounded_corners(panel_outline(&mut t, fill)), FACING_RIGHT);
     t.replace_root(controller(Rtl));
     assert_eq!(
-        rounded_corners(&panel_outline(&mut t, fill)),
+        rounded_corners(panel_outline(&mut t, fill)),
         FACING_LEFT,
         "a standalone controller's drawer follows the flip"
     );
@@ -842,10 +842,10 @@ pub fn a_drawer_mirrors_its_strip_inset_and_corners_with_the_reading_direction()
         )
     };
     let mut t = mount(bare(Ltr), 400, 400);
-    assert_eq!(rounded_corners(&panel_outline(&mut t, fill)), FACING_RIGHT);
+    assert_eq!(rounded_corners(panel_outline(&mut t, fill)), FACING_RIGHT);
     t.replace_root(bare(Rtl));
     assert_eq!(
-        rounded_corners(&panel_outline(&mut t, fill)),
+        rounded_corners(panel_outline(&mut t, fill)),
         FACING_LEFT,
         "a drawer outside a controller follows the flip"
     );
@@ -1041,7 +1041,7 @@ pub fn a_drawer_with_an_unusable_width_or_elevation_lays_out_finite() {
         ));
         let surfaces = t
             .frame()
-            .read_all::<RenderPhysicalShape, f64>(RenderPhysicalShape::elevation);
+            .read_all::<RenderPhysicalModel, f64>(RenderPhysicalModel::elevation);
         let [(panel, cast)] = surfaces.as_slice() else {
             panic!("the drawer mounts one Material surface: {surfaces:?}");
         };
@@ -1084,7 +1084,7 @@ const FLING_SETTLE_PUMPS: usize = 60;
     reason = "ADR-0400: the grab test on the widget harness finds the panels by render type"
 )]
 fn harness_panels(laid: &common::LaidOut) -> Vec<flui_sdk::foundation::RenderId> {
-    laid.find_all_by_render_type("RenderPhysicalShape")
+    laid.find_all_by_render_type("RenderPhysicalModel")
         .into_iter()
         .filter(|&id| laid.render_node(id).get::<f64>("elevation") == Ok(1.0))
         .collect()
