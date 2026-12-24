@@ -464,7 +464,7 @@ impl super::FramePainter {
             use crate::record::path_shape::PathShape;
             let gradient_or_solid_shader = paint.shader.as_ref().is_some_and(|shader| {
                 matches!(
-                    shader.unwrap_color_space().0,
+                    shader,
                     flui_painting::paint::Shader::LinearGradient { .. }
                         | flui_painting::paint::Shader::RadialGradient { .. }
                         | flui_painting::paint::Shader::SweepGradient { .. }

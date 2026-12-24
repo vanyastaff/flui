@@ -29,8 +29,9 @@
 //!   thread, each on the targets its host runs on (headless everywhere);
 //!   `redraw_poll`, the redraw decision around one native poll,
 //!   `frame_asked`, since when a desktop window wants its next frame, `frame_hold`,
-//!   how long that waits for its present to be taken, `counted_room`, how it shares a
-//!   swap chain with what its renderer draws alone, `frame_lead`, how long before
+//!   how long that waits for its present to be taken, `frame_turns`, which refreshes are
+//!   its own and which show what its renderer draws alone, `counted_room`, how the two
+//!   share a swap chain, `frame_lead`, how long before
 //!   its refresh it starts, `frame_times`, how long each took,
 //!   `wake_deadline`, the rules by which a loop arms and delivers the
 //!   application's turn and wake deadlines, and `modal_pace`, when a
@@ -84,17 +85,19 @@ pub(crate) mod call_point;
 pub(crate) mod counted_room;
 #[cfg(any(windows, linux_host, apple_host, target_os = "android", test))]
 pub(crate) mod file_uri;
-#[cfg(any(windows, x11_host, test))]
+#[cfg(any(windows, linux_host, test))]
 pub(crate) mod frame_asked;
 #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32", test))]
 pub(crate) mod frame_demand;
 #[cfg(any(windows, linux_host, test))]
 pub(crate) mod frame_hold;
-#[cfg(any(windows, x11_host, test))]
+#[cfg(any(windows, linux_host, test))]
 pub(crate) mod frame_lead;
-#[cfg(any(windows, x11_host, test))]
+#[cfg(any(windows, linux_host, test))]
 pub(crate) mod frame_times;
 pub mod frame_timing;
+#[cfg(any(windows, wayland_host, test))]
+pub(crate) mod frame_turns;
 pub(crate) mod headless;
 #[cfg(any(windows, linux_host, test))]
 pub(crate) mod launch_arguments;

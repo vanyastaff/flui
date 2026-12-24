@@ -723,8 +723,7 @@ fn any_other_paint_of_a_path_made_as_one_shape_reads_its_curves() {
     let across = Shader::linear_gradient(
         Offset::new(BOUNDS.left(), BOUNDS.top()),
         Offset::new(BOUNDS.right(), BOUNDS.top()),
-        vec![Color::RED, Color::GREEN],
-        None,
+        [Color::RED, Color::GREEN],
         TileMode::Clamp,
     );
     let paints: [(&str, Paint); 4] = [
@@ -1478,32 +1477,36 @@ fn several_circle_and_oval_path_clips_in_a_frame_cut_at_their_contours() {
 }
 
 /// Filled `Path::rectangle` and `Path::from_rrect` with linear, radial,
-/// sweep, solid, or color-space-wrapped gradient shaders dispatch through
+/// sweep, solid, or sRGB-blended gradient shaders dispatch through
 /// `draw_rect` / `draw_rrect`'s analytic `ShaderGeometry::RoundedBox` path
 /// without invoking lyon.
 #[test]
 fn gradient_rect_and_rrect_paths_use_analytic_shader_route() {
     use flui_foundation::geometry::Offset;
-    use flui_painting::paint::{GradientColorSpace, Shader, TileMode};
+    use flui_painting::paint::{Shader, TileMode};
+    use flui_painting::styling::{ColorRamp, GradientColorSpace};
 
     let (device, queue) = test_device_and_queue();
     let mut painter = FramePainter::with_shared_device(device, queue, READBACK_FORMAT, (256, 256));
-    let colors = vec![Color::RED, Color::BLUE];
+    let colors = [Color::RED, Color::BLUE];
     let linear = Shader::linear_gradient(
         Offset::new(0.0, 0.0),
         Offset::new(100.0, 100.0),
-        colors.clone(),
-        None,
+        colors,
         TileMode::Clamp,
     );
     let shaders = [
-        linear.clone(),
-        linear.with_color_space(GradientColorSpace::Oklab),
+        linear,
+        Shader::linear_gradient(
+            Offset::new(0.0, 0.0),
+            Offset::new(100.0, 100.0),
+            ColorRamp::from(colors).in_color_space(GradientColorSpace::Srgb),
+            TileMode::Clamp,
+        ),
         Shader::radial_gradient(
             Offset::new(50.0, 50.0),
             50.0,
-            colors.clone(),
-            None,
+            colors,
             TileMode::Clamp,
             None,
             None,
@@ -1511,7 +1514,6 @@ fn gradient_rect_and_rrect_paths_use_analytic_shader_route() {
         Shader::sweep_gradient(
             Offset::new(50.0, 50.0),
             colors,
-            None,
             TileMode::Clamp,
             0.0,
             std::f64::consts::TAU,

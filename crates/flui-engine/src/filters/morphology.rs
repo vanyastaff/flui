@@ -151,7 +151,6 @@ pub(crate) fn apply_morphology(
                 uniform_bytes: cast_slice(&[uniform]),
                 source: src_view,
                 target: dst,
-                timestamp_writes: None,
             },
             uniform_pool,
             device,

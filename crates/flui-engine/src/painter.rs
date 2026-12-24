@@ -363,10 +363,8 @@ impl FramePainter {
     /// once per pass (backdrop-filter flushes invoke it mid-frame), and later
     /// passes can still reference resources used by earlier passes.
     pub fn finish_frame(&mut self) {
-        // Whatever became of the frame, the scopes its ring lent and what its
-        // content measured end with it: the ring reclaims an entry no
-        // submission took, and the next frame measures its own content.
-        drop(self.resources.pass_scopes_mut().take());
+        // Whatever became of the frame, what its content measured ends with
+        // it: the next frame measures its own.
         *self.resources.content_phases_mut() = crate::device::phases::ContentPhases::default();
         // A frame that did not commit keys nothing (ADR-0473 §2).
         self.replay_resources
@@ -1349,20 +1347,6 @@ impl FramePainter {
             .take()
             .expect("BUG: the guard holds the isolation until it closes");
         guard.painter.close_isolation(open)
-    }
-
-    /// Seats the pass scopes the drawing slot's ring lends the frame's
-    /// content; `None` when its passes are not timed.
-    pub(crate) fn lend_pass_scopes(
-        &mut self,
-        scopes: Option<crate::device::timestamps::PassScopes>,
-    ) {
-        self.resources.pass_scopes_mut().lend(scopes);
-    }
-
-    /// The pass scopes seated for the frame, with the passes they timed.
-    pub(crate) fn take_pass_scopes(&mut self) -> Option<crate::device::timestamps::PassScopes> {
-        self.resources.pass_scopes_mut().take()
     }
 
     /// What the frame's content spent recording and lowering since the last

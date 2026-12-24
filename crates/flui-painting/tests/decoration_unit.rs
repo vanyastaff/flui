@@ -12,7 +12,7 @@ use flui_painting::{
     paint::PaintStyle,
     styling::{
         Border, BorderRadius, BorderRadiusExt, BorderSide, BorderStyle, BoxDecoration, BoxShadow,
-        Color, TableBorder,
+        Color, Gradient, LinearGradient, TableBorder,
     },
 };
 
@@ -582,14 +582,9 @@ pub(crate) fn a_lerped_decoration_crossfades_its_images() {
     );
 
     // A blend keeps its images when its gradient is replaced.
-    let gradient =
-        flui_painting::styling::Gradient::Linear(flui_painting::styling::LinearGradient::new(
-            flui_painting::Alignment::CENTER_LEFT,
-            flui_painting::Alignment::CENTER_RIGHT,
-            vec![Color::RED, Color::BLUE],
-            None,
-            flui_painting::paint::TileMode::Clamp,
-        ));
+    let gradient = flui_painting::styling::Gradient::Linear(
+        flui_painting::styling::LinearGradient::horizontal([Color::RED, Color::BLUE]),
+    );
     let regraded = crossfaded.clone().set_gradient(Some(gradient));
     assert_eq!(
         painted(&regraded).len(),
@@ -1468,4 +1463,34 @@ pub(crate) fn a_decoration_stays_in_the_bounds_it_states() {
             flui_foundation::geometry::DevicePixelRatio::try_new(ratio).expect("a finite ratio");
         assert_eq!(hair.ink_bounds(narrow, ratio), stated, "{ratio:?}");
     }
+}
+
+/// A decoration's gradient paints over an opaque paint, so the paint's alpha
+/// leaves the gradient's colours as they are.
+pub(crate) fn a_decorations_gradient_paints_over_an_opaque_paint() {
+    let decoration =
+        BoxDecoration::new().set_gradient(Some(Gradient::Linear(LinearGradient::horizontal([
+            Color::RED,
+            Color::BLUE,
+        ]))));
+    let list = flui_painting::testing::record(|canvas| {
+        decoration.paint(
+            canvas,
+            Rect::from_xywh(0.0, 0.0, 20.0, 10.0),
+            flui_foundation::geometry::DevicePixelRatio::ONE,
+            DecorationPaintOptions::default(),
+        );
+    });
+    let shaded: Vec<&DrawOp> = list
+        .iter()
+        .map(|command| command.op)
+        .filter(|op| matches!(op, DrawOp::Rect { paint, .. } if paint.shader.is_some()))
+        .collect();
+    assert!(
+        matches!(
+            shaded.as_slice(),
+            [DrawOp::Rect { paint, .. }] if paint.color.alpha_f32() == 1.0
+        ),
+        "{shaded:?}"
+    );
 }

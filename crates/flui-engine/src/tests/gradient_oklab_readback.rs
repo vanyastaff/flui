@@ -5,8 +5,8 @@ use flui_foundation::geometry::{Offset, Rect};
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
-    paint::{GradientColorSpace, Paint, Shader, TileMode},
-    styling::Color,
+    paint::{Paint, Shader, TileMode},
+    styling::{Color, ColorRamp, GradientColorSpace},
 };
 
 fn pixel_at(bytes: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
@@ -28,9 +28,8 @@ fn oklab_and_1024_stop_gradients_and_tile_modes_read_back() {
         let shader = Shader::simple_linear(
             Offset::new(0.0, 0.0),
             Offset::new(64.0, 0.0),
-            vec![Color::rgb(255, 0, 0), Color::rgb(0, 255, 255)],
-        )
-        .with_color_space(space);
+            ColorRamp::from([Color::rgb(255, 0, 0), Color::rgb(0, 255, 255)]).in_color_space(space),
+        );
         canvas.draw_rect(
             Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
             &Paint::fill(Color::WHITE).with_shader(shader),
@@ -72,7 +71,7 @@ fn oklab_and_1024_stop_gradients_and_tile_modes_read_back() {
         &Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
             Offset::new(0.0, 0.0),
             Offset::new(64.0, 0.0),
-            colors,
+            ColorRamp::try_even(colors).expect("1024 colours"),
         )),
     );
     builder.add_picture(canvas.finish());
@@ -101,8 +100,7 @@ fn oklab_and_1024_stop_gradients_and_tile_modes_read_back() {
         &Paint::fill(Color::WHITE).with_shader(Shader::linear_gradient(
             Offset::new(16.0, 0.0),
             Offset::new(48.0, 0.0),
-            vec![Color::RED, Color::RED],
-            None,
+            [Color::RED, Color::RED],
             TileMode::Decal,
         )),
     );
@@ -110,8 +108,7 @@ fn oklab_and_1024_stop_gradients_and_tile_modes_read_back() {
         Rect::from_xywh(0.0, 32.0, 64.0, 32.0),
         &Paint::fill(Color::WHITE).with_shader(Shader::sweep_gradient(
             Offset::new(32.0, 48.0),
-            vec![Color::GREEN, Color::GREEN],
-            None,
+            [Color::GREEN, Color::GREEN],
             TileMode::Decal,
             0.0,
             std::f64::consts::FRAC_PI_2,
@@ -142,8 +139,7 @@ fn sector_sweep_gradients_with_nonzero_start_clamp_and_decal_correctly() {
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         &Paint::fill(Color::WHITE).with_shader(Shader::sweep_gradient(
             Offset::new(32.5, 32.5),
-            vec![Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)],
-            None,
+            crate::tests::support::straight_srgb([Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)]),
             TileMode::Clamp,
             std::f64::consts::FRAC_PI_2,
             std::f64::consts::PI,
@@ -178,8 +174,7 @@ fn sector_sweep_gradients_with_nonzero_start_clamp_and_decal_correctly() {
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         &Paint::fill(Color::WHITE).with_shader(Shader::sweep_gradient(
             Offset::new(32.5, 32.5),
-            vec![Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)],
-            None,
+            crate::tests::support::straight_srgb([Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)]),
             TileMode::Decal,
             -std::f64::consts::FRAC_PI_4,
             std::f64::consts::FRAC_PI_4,
@@ -219,8 +214,7 @@ fn sweep_pixel(
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         &Paint::fill(Color::WHITE).with_shader(Shader::sweep_gradient(
             Offset::new(32.5, 32.5),
-            vec![Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)],
-            None,
+            crate::tests::support::straight_srgb([Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)]),
             tile_mode,
             start,
             end,

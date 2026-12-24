@@ -7,12 +7,15 @@ use flui_foundation::sync::CrossThreadMutex;
 
 use web_time::Instant;
 
+use crate::owner::frame_asked::FrameAsked;
+use crate::owner::frame_hold::FrameHold;
+use crate::owner::frame_lead::Start;
 use crate::owner::linux::wayland::OutputName;
 use crate::window::linux::wayland::activation::Tokens;
+use crate::window::linux::wayland::commits::{Callback, Commits};
 use crate::window::linux::wayland::configure::{GeometryConfigure, ToplevelStates, WmCapabilities};
 use crate::window::linux::wayland::decoration::FrameDrawer;
-use crate::window::linux::wayland::frame::{Callbacks, ConfigureCommit};
-use crate::window::linux::wayland::presented;
+use crate::window::linux::wayland::frame::ConfigureCommit;
 use crate::window::linux::wayland::scale::ToldScale;
 
 /// What the compositor said of one window since the owner last looked,
@@ -21,20 +24,15 @@ use crate::window::linux::wayland::scale::ToldScale;
 /// the window, so it is `Send + Sync`; nothing here runs a handler.
 pub(crate) struct ToplevelRecord {
     pub(super) protocol: CrossThreadMutex<Told>,
-    /// A frame was asked for.
-    pub(super) redraw: AtomicBool,
-    /// The frame callback that is out, if any: the compositor has not
-    /// shown the last frame yet, and the next waits for it, for its grace
-    /// at most, which grows while callbacks go unanswered
-    /// (`frame::Callbacks`).
-    pub(super) callbacks: CrossThreadMutex<Callbacks>,
+    /// Whether the window's next frame is asked for, and since when.
+    pub(super) asked: FrameAsked,
+    /// What the surface committed, and when that lets the next frame start.
+    pub(super) commits: CrossThreadMutex<Commits>,
     /// Where the newest configure is on its way to the commit that
     /// applies it: the owner holds and acknowledges it, the present on the
     /// raster thread commits it ([`ConfigureCommit`]).
     pub(super) configure_commit: CrossThreadMutex<ConfigureCommit>,
-    /// The presentation feedbacks the surface asked for, until the
-    /// compositor answers each or the window forgets it.
-    pub(super) feedbacks: CrossThreadMutex<presented::CommitFeedbacks>,
+
     /// The handler granted a close request it was asked after the fact.
     pub(super) close_granted: AtomicBool,
     /// The activation tokens the compositor and the launcher gave the
@@ -103,55 +101,6 @@ pub(super) struct Told {
     pub(super) wm: Option<WmCapabilities>,
 }
 
-/// The record's frame-callback seam, which the window's settle, its
-/// present and the callback's `done` each call in one line: the window
-/// that keeps giving its callbacks up waits longer for each, and an older
-/// callback's answer releases no newer one. Red-check: drop the give-up
-/// from `deliver_frame` and the second callback waits the first grace;
-/// answer every ticket in `callback_done` and the older answer releases
-/// the newer callback.
-#[cfg(test)]
-mod record_tests {
-    use std::time::Duration;
-
-    use super::{Instant, ToplevelRecord};
-    use crate::owner::frame_hold::{HOLD_GRACE, grace};
-
-    #[test]
-    fn the_record_backs_off_unanswered_callbacks_and_matches_answers_by_ticket() {
-        let record = ToplevelRecord::new();
-        let start = Instant::now();
-        let first = record.arm_callback(start).expect("nothing out");
-        record.deliver_frame(start + HOLD_GRACE);
-        let second_at = start + HOLD_GRACE;
-        let second = record
-            .arm_callback(second_at)
-            .expect("the first was given up");
-        assert_eq!(
-            record.callbacks.lock().gives_up_at(),
-            Some(second_at + grace(1)),
-            "a callback armed after one given up waits twice the grace"
-        );
-        record.callback_done(first, None);
-        assert!(
-            record
-                .arm_callback(second_at + Duration::from_millis(1))
-                .is_none(),
-            "the older answer leaves the newer callback out"
-        );
-        record.callback_done(second, None);
-        assert!(
-            record.arm_callback(second_at).is_some(),
-            "its own answer releases it"
-        );
-        assert_eq!(
-            record.callbacks.lock().gives_up_at(),
-            Some(second_at + HOLD_GRACE),
-            "an answered window is paced again from the first grace"
-        );
-    }
-}
-
 /// A configure, complete with its serial.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Configure {
@@ -165,10 +114,9 @@ impl ToplevelRecord {
     pub(super) fn new() -> Self {
         Self {
             protocol: CrossThreadMutex::new(Told::default()),
-            redraw: AtomicBool::new(false),
-            callbacks: CrossThreadMutex::default(),
+            asked: FrameAsked::default(),
+            commits: CrossThreadMutex::default(),
             configure_commit: CrossThreadMutex::default(),
-            feedbacks: CrossThreadMutex::default(),
             close_granted: AtomicBool::new(false),
             tokens: CrossThreadMutex::new(Tokens::default()),
             frame_shown: AtomicBool::new(false),
@@ -179,30 +127,22 @@ impl ToplevelRecord {
         }
     }
 
-    /// A present at `now` arms the frame callback its commit carries: the
-    /// ticket the callback holds, or `None` while the window still waits
-    /// on the callback out ([`Callbacks::arm`]).
-    pub(super) fn arm_callback(&self, now: Instant) -> Option<u64> {
-        self.callbacks.lock().arm(now)
+    /// What holds back the window's next frame at `now`, or would if it were asked for, where
+    /// the compositor `shows` the window or not ([`Commits::hold`]).
+    pub(super) fn frame_hold(&self, shows: bool, now: Instant) -> FrameHold {
+        let wanted = self.asked.since();
+        self.commits.lock().hold(shows, wanted, now)
     }
 
-    /// The window delivers the frame it was asked for at `now`: the frame
-    /// is no longer asked for, and a callback out past its grace is given
-    /// up, so the next one waits longer ([`Callbacks::deliver`]).
-    pub(super) fn deliver_frame(&self, now: Instant) {
-        self.redraw.store(false, Ordering::Release);
-        self.callbacks.lock().deliver(now);
+    /// The window starts the frame it was asked for at `now`.
+    pub(super) fn frame_starts(&self, now: Instant) -> Option<Start> {
+        self.asked.take();
+        self.commits.lock().frame_starts(now)
     }
 
-    /// The compositor answered the callback armed with `ticket`: the
-    /// backoff ends and the callback out is released if it is that one or
-    /// an older one ([`Callbacks::answered`]); the feedbacks asked up to
-    /// `confirms` are committed, and the window has been shown.
-    pub(super) fn callback_done(&self, ticket: u64, confirms: Option<u64>) {
-        self.callbacks.lock().answered(ticket);
-        if let Some(through) = confirms {
-            self.feedbacks.lock().confirm(through);
-        }
+    /// The compositor answered the frame `callback` of a commit: it has shown the window.
+    pub(super) fn callback_done(&self, callback: Callback) {
+        self.commits.lock().taken(callback, Instant::now());
         self.frame_shown.store(true, Ordering::Release);
     }
 

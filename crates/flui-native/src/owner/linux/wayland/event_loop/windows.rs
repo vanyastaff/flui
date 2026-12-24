@@ -21,17 +21,14 @@ pub(crate) trait LoopWindow {
     /// window's handler; the loop calls it with none of its locks held.
     fn settle(&self);
 
-    /// Whether the window has a frame to deliver now.
-    fn frame_due(&self) -> bool;
+    /// When the loop turns next for the window, `now` or before for one that has work now: to
+    /// deliver the frame it was asked for, at its time or once its wait for a frame callback
+    /// that has not come is given up (a present that was skipped never commits the callback it
+    /// armed); or to commit a configure that no frame took up.
+    fn frame_wait(&self, now: Instant) -> Option<Instant>;
 
-    /// When the window gives up on a frame callback that has not come,
-    /// with a frame asked for behind it: a present that was skipped never
-    /// commits the callback it armed; or when it commits a configure that no
-    /// frame took up.
-    fn frame_wait(&self) -> Option<Instant>;
-
-    /// What holds back a frame asked of the window now.
-    fn frame_hold(&self) -> FrameHold;
+    /// What holds back a frame asked of the window at `now`.
+    fn frame_hold(&self, now: Instant) -> FrameHold;
 
     /// When the window stops waiting for the compositor to carry out a
     /// mode change it asked for: the turn after it publishes what the

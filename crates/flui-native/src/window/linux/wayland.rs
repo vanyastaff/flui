@@ -93,6 +93,7 @@ pub(crate) use toplevel::{WaylandWindow, WaylandWindows};
 
 pub(crate) mod activation;
 pub(crate) mod client_frame;
+pub(crate) mod commits;
 pub(crate) mod configure;
 pub(crate) mod decoration;
 pub(crate) mod frame;

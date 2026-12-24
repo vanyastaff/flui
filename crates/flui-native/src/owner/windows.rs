@@ -528,6 +528,10 @@ pub(crate) trait ClassWindows: OpenWindows + std::fmt::Debug {
         None
     }
 
+    /// The loop ends: lets go of every open window's handler, then closes each window. No
+    /// handler hears `closed`, which only a close delivers.
+    fn release(&self);
+
     /// Whether any window is shown: a launch another process forwarded that
     /// opens nothing asks an application that shows none to reopen.
     #[cfg(feature = "single-instance")]
@@ -1486,12 +1490,17 @@ impl host::Loop for WindowsLoop {
         struct RunGuard(Rc<WindowsLoop>);
         impl Drop for RunGuard {
             fn drop(&mut self) {
-                // Close (which frees the owner context on this thread), and
-                // only then tell the handler the platform quits: it still
-                // observes a closed platform. The delivery hears the quit once
-                // and contains its panic: this is a destructor, possibly of an
-                // unwind already under way. The handler is released last,
-                // contained, or kept while an unwind is under way.
+                // The windows go first, while the owner's state they are closed
+                // through is there, and after the signal is closed: what a
+                // window's handler lets go of opens no other. Then close (which
+                // frees the owner context on this thread), and only then tell
+                // the handler the platform quits: it still observes a closed
+                // platform. The delivery hears the quit once and contains its
+                // panic: this is a destructor, possibly of an unwind already
+                // under way. The handler is released last, contained, or kept
+                // while an unwind is under way.
+                self.0.owner_control.close_signal();
+                self.0.windows.release();
                 self.0.owner_control.close();
                 self.0
                     .app

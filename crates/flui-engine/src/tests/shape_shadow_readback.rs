@@ -1153,7 +1153,7 @@ fn flat_shader(color: Color) -> flui_painting::paint::Shader {
     flui_painting::paint::Shader::simple_linear(
         Offset::new(0.0, 0.0),
         Offset::new(1.0, 0.0),
-        vec![color, color],
+        [color, color],
     )
 }
 
@@ -1208,7 +1208,7 @@ fn a_shaded_shape_keeps_its_mask_blur() {
     let gradient = flui_painting::paint::Shader::simple_linear(
         Offset::new(-20.0, 0.0),
         Offset::new(20.0, 0.0),
-        vec![Color::BLACK, Color::BLUE],
+        crate::tests::support::straight_srgb([Color::BLACK, Color::BLUE]),
     );
     let filter = MaskFilter::blur(BlurStyle::Normal, sigma).expect("a finite positive sigma");
     // The paint's own colour is red: the shader supplies the colour.
@@ -1382,7 +1382,7 @@ fn a_shaded_path_is_its_gradient_times_its_blurred_coverage() {
         let gradient = flui_painting::paint::Shader::simple_linear(
             Offset::new(-half_width, 0.0),
             Offset::new(half_width, 0.0),
-            vec![Color::RED, Color::BLUE],
+            crate::tests::support::straight_srgb([Color::RED, Color::BLUE]),
         );
         let filter = MaskFilter::blur(BlurStyle::Normal, sigma).expect("a finite positive sigma");
         canvas.draw_path(

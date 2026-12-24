@@ -50,7 +50,7 @@ use super::configure::{
     protocol_extent,
 };
 use super::decoration::{Decoration, Drawn};
-use super::frame::{Overdue, Pacing, Sight, first_live};
+use super::frame::{Overdue, Sight, first_live};
 use super::icon;
 use super::presented;
 use super::scale::{self, BufferScale, ScaleTold, buffer_scale};
@@ -59,6 +59,7 @@ use crate::host::{self, ScreenBounds, WindowFacets, WindowPositions};
 use crate::host_window::{CoreHostWindow, HostWindow, OwnerThreadToken};
 use crate::owner::OpenWindowError;
 use crate::owner::frame_hold::FrameHold;
+use crate::owner::frame_timing::{frame_request_now, frame_request_of};
 use crate::owner::linux::PortalSlot;
 use crate::owner::linux::wayland::SUSPENSION_VERSION;
 use crate::owner::linux::wayland::activation::ActivationToken;
@@ -962,12 +963,12 @@ impl WaylandWindow {
         };
         if resized {
             // A configured or resized window needs a frame at its size.
-            self.record.redraw.store(true, Ordering::Release);
+            self.record.asked.ask();
         }
         let frame_changed = self.sync_frame();
         if frame_changed && !self.viewported {
             // Without a viewport the content's next buffer shows them.
-            self.record.redraw.store(true, Ordering::Release);
+            self.record.asked.ask();
         }
         if let Some(configure) = configure {
             // A window that draws next takes a configure that only sizes
@@ -979,7 +980,7 @@ impl WaylandWindow {
             // fullscreen, [`Self::leave_restored_maximized`]) only once
             // the states are committed.
             let draws = size_only
-                && self.record.redraw.load(Ordering::Acquire)
+                && self.record.asked.since().is_some()
                 && !self.applied.borrow().sizing.states().suspended;
             if draws {
                 self.record.configure_commit.lock().hold(
@@ -1120,14 +1121,24 @@ impl WaylandWindow {
         }
     }
 
-    /// What decides whether the window delivers its frame now.
-    fn pacing(&self) -> Pacing {
+    /// What holds back the window's next frame at `now`, or would if it were asked for.
+    fn next_frame(&self, now: Instant) -> FrameHold {
         let applied = self.applied.borrow();
-        Pacing {
-            asked: self.record.redraw.load(Ordering::Acquire),
-            configured: applied.configured,
-            suspended: applied.sizing.states().suspended,
-            callback_until: self.record.callbacks.lock().gives_up_at(),
+        let shows = applied.configured && !applied.sizing.states().suspended;
+        self.record.frame_hold(shows, now)
+    }
+
+    /// When the frame the window was asked for starts, `now` for one that does; `None` where
+    /// none is, or what it waits for wakes the loop: the compositor, or the present of the
+    /// frame under way.
+    fn frame_starts_at(&self, now: Instant) -> Option<Instant> {
+        if self.closed.get() || self.record.asked.since().is_none() {
+            return None;
+        }
+        match self.next_frame(now) {
+            FrameHold::Free => Some(now),
+            FrameHold::Until(starts) => Some(starts),
+            FrameHold::Compositor => None,
         }
     }
 
@@ -1173,7 +1184,7 @@ impl WaylandWindow {
         if self.viewported {
             self.commit_without_frame();
         } else {
-            self.record.redraw.store(true, Ordering::Release);
+            self.record.asked.ask();
         }
     }
 
@@ -1206,9 +1217,10 @@ impl WaylandWindow {
 
     /// A frame starts: it lays out at the size of the configure held for
     /// it, which is acknowledged now, so the frame's present commits it.
-    /// No other frame is out ([`ConfigureCommit::holds_frame`](super::frame::ConfigureCommit::holds_frame)).
-    fn acknowledge_for_frame(&self, now: Instant) {
-        let held = self.record.configure_commit.lock().frame_starts(now);
+    /// No other frame is on its way, whose present would commit it at the
+    /// old size ([`Commits::hold`](super::commits::Commits::hold)).
+    fn acknowledge_for_frame(&self) {
+        let held = self.record.configure_commit.lock().release();
         if let Some(serial) = held {
             self.acknowledge(serial);
         }
@@ -1453,7 +1465,7 @@ impl PlatformWindow for WaylandWindow {
         if self.delivery.retirement().is_retired() {
             return;
         }
-        self.record.redraw.store(true, Ordering::Release);
+        self.record.asked.ask();
         // Outside a turn of the loop (a test driving it) the wake is what
         // reaches it.
         if let Some(waker) = self.waker.upgrade() {
@@ -1529,7 +1541,7 @@ impl PlatformWindow for WaylandWindow {
                 }
                 self.size_surface();
                 self.send_limits();
-                self.record.redraw.store(true, Ordering::Release);
+                self.record.asked.ask();
             }
             WindowCommand::SetConstraints(constraints) => {
                 {
@@ -1539,7 +1551,7 @@ impl PlatformWindow for WaylandWindow {
                 }
                 self.size_surface();
                 self.send_limits();
-                self.record.redraw.store(true, Ordering::Release);
+                self.record.asked.ask();
             }
             WindowCommand::SetResizable(resizable) => {
                 self.applied.borrow_mut().resizable = resizable;
@@ -1763,52 +1775,49 @@ impl LoopWindow for WaylandWindow {
         if !self.closed.get() {
             self.commit_overdue_configure(Instant::now());
         }
-        if self.frame_due() {
+        let now = Instant::now();
+        if self
+            .frame_starts_at(now)
+            .is_some_and(|starts| starts <= now)
+        {
             // A callback past its grace is given up: the present that
             // armed it committed nothing, or the compositor does not draw
             // the window, and the next callback waits longer.
-            self.record.deliver_frame(Instant::now());
-            self.acknowledge_for_frame(Instant::now());
-            self.delivery.dispatch_request_frame();
+            let start = self.record.frame_starts(now);
+            let request = frame_request_of(start).unwrap_or_else(frame_request_now);
+            self.acknowledge_for_frame();
+            if self.delivery.dispatch_frame(request) {
+                self.record.commits.lock().turns.window_rests();
+            }
         }
     }
 
-    fn frame_due(&self) -> bool {
-        let now = Instant::now();
-        // A configure that waits for a frame holds the next one back until
-        // the frame under way presented, which would otherwise carry it
-        // at the old size.
-        !self.closed.get()
-            && self.pacing().due(now)
-            && !self.record.configure_commit.lock().holds_frame(now)
-    }
-
-    fn frame_wait(&self) -> Option<Instant> {
+    fn frame_wait(&self, now: Instant) -> Option<Instant> {
         if self.closed.get() {
             return None;
         }
         // The loop also wakes to commit a configure no frame carried.
-        let configure = self.record.configure_commit.lock().wake_at(Instant::now());
-        match (self.pacing().gives_up_at(), configure) {
-            (Some(callback), Some(configure)) => Some(callback.min(configure)),
-            (callback, configure) => callback.or(configure),
-        }
+        let configure = self.record.configure_commit.lock().deadline();
+        [self.frame_starts_at(now), configure]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn mode_due(&self) -> Option<Instant> {
         self.state.mode_deadline().filter(|_| !self.closed.get())
     }
 
-    fn frame_hold(&self) -> FrameHold {
+    fn frame_hold(&self, now: Instant) -> FrameHold {
         // A closed window takes no frame; it holds the loop to nothing.
         if self.closed.get() {
             return FrameHold::Free;
         }
-        self.pacing().hold()
+        self.next_frame(now)
     }
 
     fn request_frame(&self) {
-        self.record.redraw.store(true, Ordering::Release);
+        self.record.asked.ask();
     }
 
     fn release(&self) {

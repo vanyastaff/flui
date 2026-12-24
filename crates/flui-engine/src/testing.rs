@@ -295,7 +295,7 @@ pub fn take_pass_times(renderer: &crate::HeadlessRenderer) -> crate::Result<Vec<
 }
 
 /// Builds a slot's timestamp ring on `device`, warms its readback of a frame
-/// with `passes` pass scopes under pass scopes `armed` or not, and invokes
+/// with `passes` passes, their scopes `armed` or not, and invokes
 /// `measure` with a step that reads one more frame back and takes its time
 /// (ADR-0459 §1). `None`, and `measure` not invoked, on a device without
 /// `TIMESTAMP_QUERY`, where no ring is built.

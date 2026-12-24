@@ -64,7 +64,8 @@ How does a surface present so that no present waits on a compositor that does no
   does not rely on the present call: ADR-0347 decision 5 asks for exactly that before `Mailbox`
   enters.
 - On Wayland that pacer exists: the host withholds the next frame until the callback the present
-  carried is answered, so one frame per compositor refresh is the most a window draws.
+  carried is answered, so one frame per compositor refresh is the most a window draws. How long after
+  the callback a frame starts is ADR-0514's.
 - On X11 and Win32 no callback paces a frame: there the swap chain's own room does (ADR-0495).
 
 ## Considered options

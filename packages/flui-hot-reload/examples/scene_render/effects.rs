@@ -63,20 +63,18 @@ fn nested(tree: &mut LayerTree, parent: LayerId) {
 fn gradients(tree: &mut LayerTree, parent: LayerId) {
     for index in 0..3 {
         let x = 12.0 + f64::from(index) * 60.0;
-        let colors = vec![Color::rgb(255, 100, 20), Color::rgb(30, 80, 255)];
+        let colors = [Color::rgb(255, 100, 20), Color::rgb(30, 80, 255)];
         let shader = match index {
             0 => Shader::linear_gradient(
                 Offset::new(x, 30.0),
                 Offset::new(x + 48.0, 160.0),
                 colors,
-                None,
                 TileMode::Clamp,
             ),
             1 => Shader::radial_gradient(
                 Offset::new(x + 18.0, 80.0),
                 90.0,
                 colors,
-                None,
                 TileMode::Clamp,
                 None,
                 None,
@@ -84,7 +82,6 @@ fn gradients(tree: &mut LayerTree, parent: LayerId) {
             _ => Shader::sweep_gradient(
                 Offset::new(x + 24.0, 100.0),
                 colors,
-                None,
                 TileMode::Clamp,
                 0.0,
                 std::f64::consts::TAU,
@@ -191,8 +188,7 @@ fn rounded(tree: &mut LayerTree, parent: LayerId) {
     let shader = Shader::linear_gradient(
         Offset::ZERO,
         Offset::new(15000.0, 11000.0),
-        vec![Color::rgb(0, 180, 160), Color::rgb(80, 35, 230)],
-        None,
+        [Color::rgb(0, 180, 160), Color::rgb(80, 35, 230)],
         TileMode::Clamp,
     );
     canvas.draw_rrect(

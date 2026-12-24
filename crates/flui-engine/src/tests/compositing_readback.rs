@@ -1272,8 +1272,10 @@ fn scaled_tiled_blurs_keep_unpadded_geometric_domain_without_transparent_gutter(
             Paint::fill(Color::WHITE).with_shader(Shader::linear_gradient(
                 Offset::new(10.0, 10.0),
                 Offset::new(30.0, 10.0),
-                vec![Color::rgba(240, 20, 20, 255), Color::rgba(20, 40, 240, 255)],
-                None,
+                crate::tests::support::straight_srgb([
+                    Color::rgba(240, 20, 20, 255),
+                    Color::rgba(20, 40, 240, 255),
+                ]),
                 TileMode::Clamp,
             ))
         } else {

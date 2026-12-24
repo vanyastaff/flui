@@ -58,13 +58,13 @@ impl StatelessView for Probe {
                 .text_style
                 .fill
                 .as_ref()
-                .and_then(TextFill::flat),
+                .map(TextFill::flat),
             action_color: theme
                 .text_theme
                 .action_text_style
                 .fill
                 .as_ref()
-                .and_then(TextFill::flat),
+                .map(TextFill::flat),
             selection: DefaultSelectionStyle::maybe_of(ctx),
             focus_ring: DefaultFocusRingStyle::of(ctx),
         });

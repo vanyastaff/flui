@@ -118,13 +118,7 @@ impl ShimmerBand {
             .iter()
             .all(|value| value.is_finite())
             .then(|| {
-                Shader::linear_gradient(
-                    from,
-                    to,
-                    vec![edge, self.highlight, edge],
-                    None,
-                    TileMode::Clamp,
-                )
+                Shader::linear_gradient(from, to, [edge, self.highlight, edge], TileMode::Clamp)
             })
     }
 }

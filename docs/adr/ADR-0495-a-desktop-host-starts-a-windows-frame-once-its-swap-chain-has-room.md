@@ -6,8 +6,8 @@
   "Per-backend facts" only, its X11 and Windows row (the `Fifo` acquire does the pacing): the host's
   wait for room paces them.
 - **Superseded-by:** [ADR-0514](ADR-0514-a-windows-frame-starts-as-late-before-its-refresh-as-its-frames-allow.md)
-  for §2 only, what a frame on X11 and Win32 waits for (room in the chain, and then its time, as late before its
-  refresh as the window's frames allow) and when the renderer draws a tick beside it
+  for §2 only, what a frame waits for (room in the chain, and then its time, as late before its refresh as the
+  window's frames allow) and when the renderer draws a tick beside it
 - **Related:** [ADR-0356](ADR-0356-a-surface-its-compositor-paces-presents-without-waiting-on-the-compositor.md)
   (the same rule on Wayland, by the frame callback), [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   §5 (the slot configures the surface and notifies its target) and §10 (where the executor runs),

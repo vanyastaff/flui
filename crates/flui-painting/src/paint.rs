@@ -58,9 +58,8 @@ pub use ktx2::{
 };
 pub use path::{ContourMeasure, Path, PathCommand, PathMeasure, PathOp};
 pub use shader::{
-    ColorSpaceGradient, FragmentProgram, FragmentShader, FragmentShaderError, GradientColorSpace,
-    GradientStopsError, ImageShader, ImageSlot, MAX_FRAGMENT_IMAGE_SLOTS,
-    MAX_FRAGMENT_UNIFORM_BYTES, Shader,
+    FragmentProgram, FragmentShader, FragmentShaderError, ImageShader, ImageSlot,
+    MAX_FRAGMENT_IMAGE_SLOTS, MAX_FRAGMENT_UNIFORM_BYTES, Shader,
 };
 pub use shapes::{CornerRounding, Morph, RoundedPolygon, ShapeError, material_shapes};
 pub use style::{BlurStyle, DashPattern, MaskFilter, Paint, PaintBuilder, PaintStyle};

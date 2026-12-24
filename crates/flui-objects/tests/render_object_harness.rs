@@ -6709,10 +6709,14 @@ fn harness_skeleton_band_draws_at_the_base_alpha_once() {
         })
         .collect();
     assert_eq!(paints.len(), 1, "{paints:?}");
-    let Some(Shader::LinearGradient { colors, .. }) = &paints[0].shader else {
+    let Some(Shader::LinearGradient { ramp, .. }) = &paints[0].shader else {
         panic!("the skeleton shimmers: {:?}", paints[0]);
     };
-    assert_eq!(colors[0].alpha_f32(), translucent.alpha_f32(), "{colors:?}");
+    assert_eq!(
+        ramp.stops()[0].color.alpha_f32(),
+        translucent.alpha_f32(),
+        "{ramp:?}"
+    );
     assert_eq!(
         paints[0].color.alpha_f32(),
         1.0,

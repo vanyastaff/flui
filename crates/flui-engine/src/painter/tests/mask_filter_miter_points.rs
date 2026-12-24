@@ -253,7 +253,7 @@ fn a_shaded_circle_of_no_radius_draws_as_without_its_mask_filter() {
     let flat = flui_painting::paint::Shader::simple_linear(
         Offset::new(0.0, 0.0),
         Offset::new(1.0, 0.0),
-        vec![Color::BLUE, Color::BLUE],
+        [Color::BLUE, Color::BLUE],
     );
     for (name, paint) in [
         ("filled", Paint::fill(Color::RED)),

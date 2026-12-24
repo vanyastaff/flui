@@ -15,7 +15,8 @@
 //! bounds the wait.
 //!
 //! A frame asked of a window whose frame callback is out waits for that
-//! callback or its grace, and one asked of a window the compositor has not
+//! callback or its grace, and with that answered for its own time before the
+//! refresh; one asked of a window the compositor has not
 //! configured or has suspended waits for the compositor. So the loop wakes
 //! for a deadline no earlier than the first window lets a frame through
 //! ([`deadline_wake`](crate::owner::frame_hold::deadline_wake)).
@@ -29,10 +30,9 @@ use web_time::Instant;
 /// What one turn of the loop knows when it chooses how long to block.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LoopTurn {
-    /// A window has a frame to deliver now.
-    pub(crate) frame_due: bool,
-    /// The earliest instant a window gives up on a frame callback that
-    /// never came, with a frame asked for behind it.
+    /// The earliest instant a window delivers the frame it was asked for, now
+    /// or before for one that is due: at the frame's own time, or as it gives
+    /// up on a frame callback that never came.
     pub(crate) frame_wait: Option<Instant>,
     /// When the input next delivers something no event brings: a held
     /// key's repeat.
@@ -85,9 +85,6 @@ pub(crate) fn before_poll(dispatched: usize, flush: Flush) -> BeforePoll {
 /// How long `poll` may block; `None` blocks until something wakes the
 /// loop.
 pub(crate) fn poll_timeout(turn: LoopTurn, now: Instant) -> Option<Duration> {
-    if turn.frame_due {
-        return Some(Duration::ZERO);
-    }
     [
         turn.wake_deadline,
         turn.frame_wait,
@@ -113,62 +110,59 @@ mod tests {
         let now = Instant::now();
         let ms = Duration::from_millis;
         let behind = now.checked_sub(ms(40));
-        let turn = |frame_due, frame_wait, wake_deadline| LoopTurn {
-            frame_due,
+        let turn = |frame_wait, wake_deadline| LoopTurn {
             frame_wait,
             input_due: None,
             mode_due: None,
             wake_deadline,
         };
         let repeating = |input_due, wake_deadline| LoopTurn {
-            frame_due: false,
             frame_wait: None,
             input_due,
             mode_due: None,
             wake_deadline,
         };
         let waiting = |mode_due, wake_deadline| LoopTurn {
-            frame_due: false,
             frame_wait: None,
             input_due: None,
             mode_due,
             wake_deadline,
         };
         for (case, turn, expected) in [
-            ("idle", turn(false, None, None), None),
+            ("idle", turn(None, None), None),
             (
                 "a frame to deliver",
-                turn(true, None, None),
+                turn(Some(now), None),
                 Some(Duration::ZERO),
             ),
             (
                 "a frame to deliver before a deadline ahead",
-                turn(true, None, Some(now + ms(250))),
+                turn(Some(now), Some(now + ms(250))),
                 Some(Duration::ZERO),
             ),
             (
                 "a deadline ahead",
-                turn(false, None, Some(now + ms(250))),
+                turn(None, Some(now + ms(250))),
                 Some(ms(250)),
             ),
             (
                 "a deadline that came due",
-                turn(false, None, behind),
+                turn(None, behind),
                 Some(Duration::ZERO),
             ),
             (
                 "a deadline exactly due",
-                turn(false, None, Some(now)),
+                turn(None, Some(now)),
                 Some(Duration::ZERO),
             ),
             (
                 "a frame waits on a callback that may be lost",
-                turn(false, Some(now + ms(700)), None),
+                turn(Some(now + ms(700)), None),
                 Some(ms(700)),
             ),
             (
                 "the earlier of a lost callback and a deadline",
-                turn(false, Some(now + ms(700)), Some(now + ms(100))),
+                turn(Some(now + ms(700)), Some(now + ms(100))),
                 Some(ms(100)),
             ),
             (

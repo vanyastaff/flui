@@ -19,7 +19,7 @@ use std::{fmt::Write as _, sync::Arc};
 use flui_foundation::geometry::{Offset, RRect, Radius, Rect};
 use flui_painting::{
     paint::{BlendMode, Clip, Paint, Shader, StrokeJoin, TileMode},
-    styling::Color,
+    styling::{Color, ColorRamp},
 };
 use glam::{DAffine2, DVec2, dvec2};
 
@@ -434,8 +434,7 @@ impl Ink {
                 let gradient = Shader::LinearGradient {
                     from: Offset::new(left, top),
                     to: Offset::new(right, bottom),
-                    colors: vec![Color::rgb(255, 64, 0), Color::rgb(0, 96, 255)],
-                    stops: Some(vec![0.0, 1.0]),
+                    ramp: ColorRamp::from([Color::rgb(255, 64, 0), Color::rgb(0, 96, 255)]),
                     tile_mode: TileMode::Clamp,
                 };
                 painter.draw_rrect(shape.rrect(), &solid(true).with_shader(gradient));
@@ -1320,8 +1319,7 @@ fn draws_an_elliptical_instance_cannot_draw_keep_their_routes() {
     let gradient = Shader::LinearGradient {
         from: Offset::new(-40.0, 0.0),
         to: Offset::new(40.0, 0.0),
-        colors: vec![Color::WHITE, Color::BLACK],
-        stops: None,
+        ramp: ColorRamp::from([Color::WHITE, Color::BLACK]),
         tile_mode: TileMode::Clamp,
     };
     let mut stroke = Paint::stroke(Color::WHITE, 6.0);

@@ -10,7 +10,7 @@ use std::sync::{
 use flui_foundation::FrameEpoch;
 
 #[cfg(feature = "testing")]
-use super::{ENTRY_BYTES, Stamped};
+use super::{ENTRY_BYTES, PASS_PAIRS, Stamped};
 use super::{
     MAP_DONE, MAP_DROPPED, MAP_FAILED, MAP_PENDING, MapCallbackGuard, RING, Use, duration_of,
     kept_pair,
@@ -77,14 +77,11 @@ fn the_ticks_are_the_second_stamp_less_the_first() {
     }
 }
 
-/// A frame of resolved stamps, the frame's pair at offset 0 and each pass's
-/// pair after it.
+/// A frame of resolved stamps: a begin and an end for each pass.
 #[cfg(feature = "testing")]
-fn resolved(frame: (u64, u64), passes: &[(u64, u64)]) -> [u8; ENTRY_BYTES as usize] {
+fn resolved(passes: &[(u64, u64)]) -> [u8; ENTRY_BYTES as usize] {
     let mut bytes = [0_u8; ENTRY_BYTES as usize];
-    let stamps = std::iter::once(&frame)
-        .chain(passes)
-        .flat_map(|&pair| <[u64; 2]>::from(pair));
+    let stamps = passes.iter().flat_map(|&pair| <[u64; 2]>::from(pair));
     for (at, stamp) in stamps.enumerate() {
         bytes[at * 8..at * 8 + 8].copy_from_slice(&stamp.to_le_bytes());
     }
@@ -97,6 +94,8 @@ fn stamped(epoch: u64, generation: u64, passes: u32) -> Stamped {
         epoch: FrameEpoch::from_raw(epoch),
         generation,
         passes,
+        overflowed: false,
+        offered: true,
         sequence: 0,
         faulted: false,
         #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
@@ -108,9 +107,17 @@ fn stamped(epoch: u64, generation: u64, passes: u32) -> Stamped {
 /// ring's bookkeeping runs on a host without a GPU.
 #[cfg(feature = "testing")]
 fn noop_ring() -> Box<super::GpuTimestamps> {
+    noop_ring_and_queue().0
+}
+
+/// [`noop_ring`] with its device's queue, which has to live for a command
+/// encoder to be made.
+#[cfg(feature = "testing")]
+fn noop_ring_and_queue() -> (Box<super::GpuTimestamps>, Arc<wgpu::Queue>) {
     let (device, queue) =
         crate::tests::support::noop_device_and_queue_with(wgpu::Features::TIMESTAMP_QUERY);
-    super::GpuTimestamps::try_new(&device, &queue).expect("a timestamp ring")
+    let ring = super::GpuTimestamps::try_new(&device, &queue).expect("a timestamp ring");
+    (ring, queue)
 }
 
 /// A device without `TIMESTAMP_QUERY` builds no ring, so it creates no query
@@ -127,30 +134,414 @@ fn a_device_without_timestamp_queries_builds_no_ring() {
     let _ = noop_ring();
 }
 
-/// A readback whose first stamp is 0 and whose second is not publishes no
-/// time, where the same readback with both stamps written does: the ring
-/// reads through the discard.
+/// Reads one frame of `passes` back into entry 0 of `ring`, whose passes in
+/// `undrawn` issued no draw, and answers the ticks published for it.
+#[cfg(feature = "testing")]
+fn read_frame(
+    ring: &mut super::GpuTimestamps,
+    passes: &[(u64, u64)],
+    undrawn: &[usize],
+) -> Option<u128> {
+    ring.entries[0].drawn.clear();
+    for pair in (0..passes.len()).filter(|pair| !undrawn.contains(pair)) {
+        ring.entries[0].drawn.mark(pair);
+    }
+    let count = u32::try_from(passes.len()).expect("a few passes");
+    ring.read(0, stamped(1, 0, count), &resolved(passes));
+    ring.take().map(|time| time.gpu.as_nanos())
+}
+
+/// A frame's time runs from the earliest begin to the latest end of its
+/// passes, in whatever order they ran, and is absent as soon as a stamp it
+/// rests on is missing: a frame timed without the pass that ended last would
+/// come out short.
+///
+/// Red-check: take the first pass's begin and the last pass's end and the
+/// overlapping passes answer 300; skip a missing end whoever's it is and the
+/// drawn pass without one answers 100.
 #[cfg(feature = "testing")]
 #[test]
-fn a_readback_with_an_unwritten_first_stamp_publishes_nothing() {
+fn a_frames_time_is_the_span_of_its_stamps() {
+    const ERROR: u64 = u64::MAX;
+    // (case, the passes' stamps, the passes that drew nothing, the time)
+    type Case<'a> = (&'a str, &'a [(u64, u64)], &'a [usize], Option<u128>);
+    let cases: [Case<'_>; 11] = [
+        ("one pass", &[(100, 350)], &[], Some(250)),
+        (
+            "side by side",
+            &[(200, 900), (100, 400), (300, 500)],
+            &[],
+            Some(800),
+        ),
+        (
+            "a clear without an end",
+            &[(100, 0), (150, 400)],
+            &[0],
+            Some(300),
+        ),
+        (
+            "a drawn pass without an end",
+            &[(100, 200), (150, 0)],
+            &[],
+            None,
+        ),
+        (
+            "a drawn pass with an error for its end",
+            &[(100, 200), (150, ERROR)],
+            &[],
+            None,
+        ),
+        ("a pass without a begin", &[(0, 200), (150, 400)], &[], None),
+        (
+            "a clear without a begin",
+            &[(ERROR, 0), (150, 400)],
+            &[0],
+            None,
+        ),
+        (
+            "an end before its begin",
+            &[(100, 200), (300, 250)],
+            &[],
+            None,
+        ),
+        (
+            "a quantized pass beside a longer one",
+            &[(100, 100), (100, 300)],
+            &[],
+            Some(200),
+        ),
+        (
+            "a frame shorter than the clock's quantum",
+            &[(100, 100)],
+            &[],
+            None,
+        ),
+        ("clears alone", &[(100, 0)], &[0], None),
+    ];
+    for (case, passes, undrawn, time) in cases {
+        let mut ring = noop_ring();
+        let period = ring.period_ns;
+        assert!(
+            (period - 1.0).abs() < f64::EPSILON,
+            "the no-op queue ticks in nanoseconds"
+        );
+        assert_eq!(read_frame(&mut ring, passes, undrawn), time, "{case}");
+    }
+}
+
+/// A query that still holds what the entry's last frame left was not written
+/// by this one: Metal resets no query. The begin of an older frame would make
+/// the time several frames long.
+///
+/// Red-check: drop the comparison with `previous` from `written` and the
+/// second frame answers 8,300.
+#[cfg(feature = "testing")]
+#[test]
+fn a_stamp_left_by_an_earlier_frame_is_not_this_frames() {
     let mut ring = noop_ring();
-    ring.read(0, stamped(1, 0, 0), &resolved((0, 5_000), &[]));
-    assert_eq!(ring.take(), None, "begin = 0 is no time");
-    ring.read(0, stamped(2, 0, 0), &resolved((1_000, 5_000), &[]));
     assert_eq!(
-        ring.take().map(|time| time.epoch.get()),
-        Some(2),
-        "the same frame with both stamps written is timed"
+        read_frame(&mut ring, &[(1_000, 1_200), (1_100, 1_300)], &[]),
+        Some(300)
+    );
+    assert_eq!(
+        read_frame(&mut ring, &[(1_000, 9_200), (9_100, 9_300)], &[]),
+        None,
+        "the first pass's begin is the earlier frame's"
+    );
+    assert_eq!(
+        read_frame(&mut ring, &[(20_000, 20_200), (20_100, 20_300)], &[]),
+        Some(300),
+        "the frame after it is timed"
+    );
+
+    // A faulted frame publishes nothing, and its stamps are still the ones
+    // the next frame is told from.
+    let faulted = Stamped {
+        faulted: true,
+        ..stamped(1, 0, 1)
+    };
+    ring.read(0, faulted, &resolved(&[(30_000, 30_200)]));
+    assert_eq!(read_frame(&mut ring, &[(30_000, 40_200)], &[]), None);
+
+    // Queries nobody read back: a frame says what its own queries hold, and
+    // a longer one after it has queries still unknown.
+    ring.entries[0].last.forget();
+    assert_eq!(read_frame(&mut ring, &[(50_000, 50_200)], &[]), None);
+    assert_eq!(read_frame(&mut ring, &[(60_000, 60_200)], &[]), Some(200));
+    assert_eq!(
+        read_frame(&mut ring, &[(70_000, 70_200), (45_000, 70_300)], &[]),
+        None,
+        "the second begin may be the unread frame's"
+    );
+    assert_eq!(
+        read_frame(&mut ring, &[(80_000, 80_200), (80_100, 80_300)], &[]),
+        Some(300)
     );
 }
 
+/// An entry forgets what its queries hold when the queue may have run a frame
+/// whose stamps nobody reads, and keeps it when the frame never reached the
+/// queue.
+///
+/// Red-check: drop any one `forget` from `claim` or `collect` and its case
+/// still knows every query.
+#[cfg(feature = "testing")]
+#[test]
+fn an_entry_forgets_stamps_that_nobody_read() {
+    let every = 2 * PASS_PAIRS;
+    let mut ring = noop_ring();
+    for (state, case) in [
+        (MAP_FAILED, "a failed mapping"),
+        (MAP_DROPPED, "a dropped callback"),
+    ] {
+        ring.entries[0].last = super::LastStamps::unwritten();
+        ring.entries[0].mapped.store(state, Ordering::Release);
+        ring.entries[0].in_use = Use::Submitted(stamped(1, 0, 1));
+        ring.collect();
+        assert_eq!(ring.entries[0].last.known, 0, "{case}");
+        assert_eq!(ring.entries[0].in_use, Use::Free, "{case}");
+    }
+    for (offered, known) in [(true, 0), (false, every)] {
+        ring.entries[0].last = super::LastStamps::unwritten();
+        ring.entries[0].in_use = Use::Encoded(Stamped {
+            offered,
+            ..stamped(1, 0, 1)
+        });
+        assert_eq!(ring.claim(FrameEpoch::from_raw(2)), Some(0));
+        assert_eq!(
+            ring.entries[0].last.known, known,
+            "an unwound frame, offered to the queue: {offered}"
+        );
+        ring.entries[0].in_use = Use::Free;
+    }
+}
+
+/// A pass tells its entry that it drew, by either draw call and from another
+/// encoder as a scene's worker does; one that only clears does not. A drawn
+/// pass owes its end, so a missing one makes the frame untimed.
+///
+/// Red-check: drop `mark_drawn` from `CountedPass`'s `Drop`, or `drew = true`
+/// from either draw, and the pass counts as a clear.
+#[cfg(feature = "testing")]
+#[test]
+fn a_pass_that_draws_owes_its_end() {
+    let (mut ring, _queue) = noop_ring_and_queue();
+    let device = ring.device.clone();
+    let view = crate::tests::support::create_target(
+        &device,
+        "Drawn Passes",
+        1,
+        1,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    )
+    .1;
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            "@vertex fn v() -> @builtin(position) vec4f { return vec4f(); }
+             @fragment fn f() -> @location(0) vec4f { return vec4f(); }"
+                .into(),
+        ),
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: None,
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: None,
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let indices = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 12,
+        usage: wgpu::BufferUsages::INDEX,
+        mapped_at_creation: false,
+    });
+    let desc = wgpu::RenderPassDescriptor {
+        label: None,
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &view,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    };
+
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+    let timed = ring
+        .begin(&mut encoder, FrameEpoch::from_raw(1))
+        .expect("a free entry");
+    clear_pass(&mut encoder, &view);
+    {
+        let mut pass = encoder.begin_render_pass(&desc);
+        pass.set_pipeline(&pipeline);
+        pass.draw(0..3, 0..1);
+    }
+    {
+        let mut pass = encoder.begin_render_pass(&desc);
+        pass.set_pipeline(&pipeline);
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..3, 0, 0..1);
+    }
+    let reserved = encoder.reserve_pass("");
+    let mut worker = crate::device::encoder::FrameEncoder::new(&device, None);
+    {
+        let mut pass = worker.begin_reserved_pass(reserved, &desc);
+        pass.set_pipeline(&pipeline);
+        pass.draw(0..3, 0..1);
+    }
+    let timed = ring.close_frame(&mut encoder, timed).expect("four passes");
+    let drawn = &ring.entries[timed.0].drawn;
+    assert_eq!(
+        [0, 1, 2, 3].map(|pair| drawn.has(pair)),
+        [false, true, true, true],
+        "a clear, a draw, an indexed draw, a draw on another encoder"
+    );
+}
+
+/// Begins a pass over one texel of `view`, drawing nothing.
+#[cfg(feature = "testing")]
+fn clear_pass(encoder: &mut crate::device::encoder::FrameEncoder, view: &wgpu::TextureView) {
+    let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: None,
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+}
+
+/// A frame with more passes than an entry has pairs is submitted and read
+/// back as any other, and has no time: one of the passes without a stamp may
+/// have ended last. The pass that found no pair is still recorded.
+///
+/// Red-check: drop the `overflowed` test from `GpuTimestamps::span` and the
+/// frame is timed without its last pass.
+#[cfg(feature = "testing")]
+#[test]
+fn a_frame_with_more_passes_than_pairs_has_no_time() {
+    let (mut ring, _queue) = noop_ring_and_queue();
+    let view = crate::tests::support::create_target(
+        &ring.device,
+        "Many Passes",
+        1,
+        1,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    )
+    .1;
+    for (passes, overflowed) in [(PASS_PAIRS, false), (PASS_PAIRS + 1, true)] {
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&ring.device, None);
+        let timed = ring
+            .begin(&mut encoder, FrameEpoch::from_raw(1))
+            .expect("a free entry");
+        for _ in 0..passes {
+            clear_pass(&mut encoder, &view);
+        }
+        assert_eq!(encoder.work().render_passes, passes as u64);
+        let timed = ring.close_frame(&mut encoder, timed).expect("a pass began");
+        let Use::Encoded(stamped) = ring.entries[timed.0].in_use else {
+            panic!("a closed frame is encoded");
+        };
+        assert_eq!(stamped.passes as usize, PASS_PAIRS);
+        assert_eq!(stamped.overflowed, overflowed, "{passes} passes");
+        let stamps: Vec<(u64, u64)> = (0..PASS_PAIRS as u64)
+            .map(|pass| (1_000 + pass, 2_000 + pass))
+            .collect();
+        ring.entries[timed.0].last = super::LastStamps::unwritten();
+        ring.read(timed.0, stamped, &resolved(&stamps));
+        assert_eq!(ring.take().is_none(), overflowed, "{passes} passes");
+        ring.abandon(timed);
+    }
+}
+
+/// A frame that begins no pass, as one that only copies the retained image
+/// into its window does, gives its entry back with the readback it had: it
+/// queued no mapping, so nothing of it can still arrive.
+///
+/// Red-check: keep the entry encoded in `close_frame` and `submitted` leaves
+/// it waiting for a mapping nobody asked for, so the ring's later frames are
+/// never read back.
+#[cfg(feature = "testing")]
+#[test]
+fn a_frame_without_a_pass_gives_its_entry_back() {
+    let (mut ring, _queue) = noop_ring_and_queue();
+    let readback = ring.entries[0].readback.clone();
+    for _ in 0..=RING {
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&ring.device, None);
+        let timed = ring
+            .begin(&mut encoder, FrameEpoch::from_raw(1))
+            .expect("every frame finds the entry free");
+        assert_eq!(ring.close_frame(&mut encoder, timed), None);
+    }
+    assert!(ring.entries.iter().all(|entry| entry.in_use == Use::Free));
+    assert_eq!(ring.entries[0].readback, readback, "no buffer is created");
+}
+
+/// Every render pass a frame records carries a pair, the ones a scene's
+/// worker records among them: a pass without one could end after the time
+/// says the frame did.
+///
+/// Red-check: begin the passes of `Scene3dRecording` through
+/// `begin_render_pass`, whose encoder on the worker holds no stamps, and
+/// their pairs go unwritten; the frame has no time.
+#[cfg(feature = "testing")]
+#[test]
+fn every_pass_of_a_timed_frame_carries_a_pair() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut capture = renderer.retained_capture((64, 64)).expect("capture");
+    let scene = frame_tests::blurred_clipped_and_3d();
+    for _ in 0..2 {
+        capture.apply_damage(flui_layer::DamageRegion::Full(
+            flui_layer::FullReason::FirstFrame,
+        ));
+        capture.render_scene(&scene).expect("the frame draws");
+        capture.read_rgba().expect("the GPU finishes the frame");
+    }
+    let passes = capture.counters().gpu.render_passes;
+    assert!(passes > 6, "a blur, a clip and a 3D scene: {passes} passes");
+    let Some(ring) = capture.timestamps_mut() else {
+        eprintln!("skipping: the device writes no timestamps");
+        return;
+    };
+    let placement = ring.placement().expect("the frame was timed");
+    assert_eq!(u64::from(placement.passes), passes);
+    ring.collect();
+    assert!(ring.take().is_some(), "every pair was written");
+}
 /// A readback encoded under an earlier arm delivers no pass scopes: a
 /// disarm and a re-arm between its encoding and its readback start a new
 /// generation, and the pass scopes of the frames encoded since are the
 /// only ones read.
 ///
 /// Red-check: read the pass scopes of any readback while armed (drop the
-/// `stamped.generation == self.generation` test in `GpuTimestamps::read`)
+/// `stamped.generation == self.generation` test in `publish_stamps`)
 /// and the earlier arm's pass reaches the reader.
 #[cfg(feature = "testing")]
 #[test]
@@ -158,15 +549,10 @@ fn a_readback_of_an_earlier_arm_delivers_no_pass_scopes() {
     let mut ring = noop_ring();
     ring.arm_pass_scopes(true);
     let earlier = ring.generation;
-    let frame = (1_000, 9_000);
     // Collect a pass under `earlier` first so `self.passes` holds it when
     // disarming and re-arming run.
-    ring.entries[0].labels[0] = "collected before disarm";
-    ring.read(
-        0,
-        stamped(1, earlier, 1),
-        &resolved(frame, &[(2_000, 3_000)]),
-    );
+    ring.entries[0].labels = vec!["collected before disarm"];
+    ring.read(0, stamped(1, earlier, 1), &resolved(&[(2_000, 3_000)]));
     ring.arm_pass_scopes(false);
     assert_eq!(
         ring.take_pass_times(),
@@ -184,25 +570,20 @@ fn a_readback_of_an_earlier_arm_delivers_no_pass_scopes() {
         "re-arming starts with no earlier arm's pass scopes"
     );
 
-    ring.entries[0].labels[0] = "earlier pass";
-    ring.read(
-        0,
-        stamped(2, earlier, 1),
-        &resolved(frame, &[(2_000, 3_000)]),
-    );
+    ring.entries[0].labels = vec!["earlier pass"];
+    ring.read(0, stamped(2, earlier, 1), &resolved(&[(4_000, 5_000)]));
     assert_eq!(
         ring.take_pass_times(),
         (None, Vec::new()),
         "the earlier arm's pass is not read"
     );
 
-    ring.entries[1].labels[0] = "later pass";
-    ring.entries[1].labels[1] = "earlier in gpu time";
+    ring.entries[1].labels = vec!["later pass", "earlier in gpu time"];
     let current = ring.generation;
     ring.read(
         1,
         stamped(3, current, 2),
-        &resolved(frame, &[(5_000, 6_000), (2_000, 3_000)]),
+        &resolved(&[(5_000, 6_000), (2_000, 3_000)]),
     );
     let (epoch, times) = ring.take_pass_times();
     assert_eq!(epoch.map(FrameEpoch::get), Some(3));
@@ -214,14 +595,14 @@ fn a_readback_of_an_earlier_arm_delivers_no_pass_scopes() {
 
     while ring.take().is_some() {}
     ring.entries[2].in_use = Use::Encoded(stamped(4, current, 1));
-    ring.entries[2].labels[0] = "faulted pass";
+    ring.entries[2].labels = vec!["faulted pass"];
     ring.submitted(super::TimedFrame(2));
     ring.fault_submitted(super::TimedFrame(2));
     let Use::Submitted(faulted) = ring.entries[2].in_use else {
         panic!("fault_submitted keeps the entry in flight until its readback maps");
     };
     assert!(faulted.faulted);
-    ring.read(2, faulted, &resolved(frame, &[(2_000, 3_000)]));
+    ring.read(2, faulted, &resolved(&[(2_000, 3_000)]));
     assert_eq!(ring.take(), None, "a faulted frame publishes no GPU time");
     assert_eq!(
         ring.take_pass_times(),
@@ -234,7 +615,7 @@ fn a_readback_of_an_earlier_arm_delivers_no_pass_scopes() {
 /// command buffer after the frame's last, and the copy in the one after
 /// that, all of one submission.
 ///
-/// Red-check: drop either `encoder.split()` in `GpuTimestamps::end` and the
+/// Red-check: drop either `encoder.split()` in `resolve_and_copy` and the
 /// resolve shares a buffer with the frame or with the copy.
 #[test]
 fn a_frames_resolve_and_copy_follow_its_work_in_buffers_of_their_own() {
@@ -343,6 +724,43 @@ pub(super) mod frame_tests {
         builder.build()
     }
 
+    /// A blurred square, a clip that needs a mask and a 3D scene with a
+    /// shadow, whose passes a worker records.
+    #[cfg(feature = "testing")]
+    pub(crate) fn blurred_clipped_and_3d() -> Scene {
+        use flui_foundation::geometry::{Matrix4, RRect};
+        use flui_painting::{
+            paint::{Clip, ImageFilter},
+            scene3d::{Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d},
+        };
+
+        let whole = Rect::from_xywh(0.0, 0.0, 64.0, 64.0);
+        let mut builder = SceneBuilder::new();
+        builder.push_image_filter(ImageFilter::blur(6.0));
+        let mut blurred = Canvas::new();
+        blurred.draw_rect(
+            Rect::from_xywh(8.0, 8.0, 24.0, 24.0),
+            &Paint::fill(Color::rgb(255, 0, 0)),
+        );
+        builder.add_picture(blurred.finish());
+        builder.pop();
+        builder.push_clip_rrect(RRect::from_rect_circular(whole, 18.0), Clip::AntiAlias);
+        let camera = Camera3d::perspective([0.0, 1.0, 3.0], [0.0; 3], 45.0_f64.to_radians());
+        let sun = DirectionalLight3d::new([-0.3, -0.8, -0.4], [1.0; 3], 3.0).shadows(true);
+        let scene = Scene3d::new(camera)
+            .with_lights(vec![sun])
+            .with_instance(MeshInstance3d::new(
+                Mesh3d::quad(1.5, 1.5),
+                PbrMaterial::from_color(Color::RED, 0.4),
+                Matrix4::IDENTITY,
+            ));
+        let mut canvas = Canvas::new();
+        canvas.draw_scene3d(whole, scene);
+        builder.add_picture(canvas.finish());
+        builder.pop();
+        builder.build()
+    }
+
     /// The window path's frame protocol times its frames: each frame is read
     /// back by a later one under its own epoch. A frame that fails or panics
     /// before its submission is not timed and gives its entry back, so the
@@ -422,6 +840,7 @@ pub(super) mod frame_tests {
         use flui_foundation::FrameEpoch;
 
         use super::super::{GpuTimestamps, MAP_DROPPED, MAP_PENDING, MapCallbackGuard, Use};
+        use super::clear_pass;
 
         let Some((device, queue)) =
             crate::tests::support::try_timestamp_device_and_queue("Timestamps Dropped Map")
@@ -461,10 +880,20 @@ pub(super) mod frame_tests {
         }
 
         let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
-        let (timed, _) = ring
+        let timed = ring
             .begin(&mut encoder, FrameEpoch::from_raw(99))
             .expect("the ring is usable after dropped callbacks");
-        ring.end(&mut encoder, timed, None);
+        let view = crate::tests::support::create_target(
+            &device,
+            "Timestamps Dropped Map Target",
+            1,
+            1,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        )
+        .1;
+        clear_pass(&mut encoder, &view);
+        ring.end(&mut encoder, timed);
         let _ = queue.submit(encoder.finish());
         ring.submitted(timed);
         let _ = device.poll(wgpu::PollType::wait_indefinitely());

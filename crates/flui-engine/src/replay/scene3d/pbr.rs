@@ -27,7 +27,7 @@ use super::{
     load_material_color_image, load_material_image,
     recording::{
         ColorTarget, DepthTarget, MeshBatch, PbrPass, Scene3dPass, ShadowBatch, ShadowPass,
-        TimestampSlots, WboitAccumPass, WboitResolvePass,
+        WboitAccumPass, WboitResolvePass,
     },
     resources::{AttachmentKey, MaterialViews, Scene3dResources},
     uniforms::{MESH_INSTANCE_SIZE, MeshInstance, SCENE_UNIFORMS_STRIDE, Scene3dUniforms},
@@ -683,9 +683,6 @@ impl GpuReplay {
         };
 
         for compiled_pass in &scheduled_passes {
-            let timestamps = TimestampSlots::from_writes(
-                resources.pass_scopes_mut().pass_writes(compiled_pass.label),
-            );
             let depth_target = || {
                 let decl = compiled_pass
                     .depth_attachment
@@ -710,7 +707,7 @@ impl GpuReplay {
                         ops: depth_target(),
                     },
                     pipeline: pipes_3d.shadow_pipeline.clone(),
-                    timestamps,
+                    stamp: encoder.reserve_pass(compiled_pass.label),
                 }));
             } else if compiled_pass.id == pbr_pass_id {
                 let (view, resolve) = match &msaa_view {
@@ -730,7 +727,7 @@ impl GpuReplay {
                     },
                     cull: pbr_set.cull.clone(),
                     twosided: pbr_set.twosided.clone(),
-                    timestamps,
+                    stamp: encoder.reserve_pass(compiled_pass.label),
                 })));
             } else if Some(compiled_pass.id) == accum_pass_id {
                 let views = wboit_views
@@ -771,7 +768,7 @@ impl GpuReplay {
                         pipeline: pbr_set.wboit.clone().expect(
                             "BUG: a scene with translucent instances draws at a sample count with a WBOIT pipeline",
                         ),
-                        timestamps,
+                        stamp: encoder.reserve_pass(compiled_pass.label),
                     })));
             } else if Some(compiled_pass.id) == resolve_pass_id {
                 let views = wboit_views
@@ -788,7 +785,7 @@ impl GpuReplay {
                         },
                         pipeline: pipes_3d.wboit_resolve_pipeline.clone(),
                         group: views.group.clone(),
-                        timestamps,
+                        stamp: encoder.reserve_pass(compiled_pass.label),
                     })));
             }
         }

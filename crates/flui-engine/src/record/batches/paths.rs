@@ -1536,10 +1536,7 @@ impl DrawBatcher {
         self.scratch_indices.clear();
         expand_triangle_list(mesh.mode, indices, &mut self.scratch_indices);
 
-        if let Some(flui_painting::paint::Shader::Image(image_shader)) = paint
-            .shader
-            .as_ref()
-            .map(|shader| shader.unwrap_color_space().0)
+        if let Some(flui_painting::paint::Shader::Image(image_shader)) = &paint.shader
             && image_shader.image.is_some()
         {
             let mesh = TexturedMesh {
@@ -2237,8 +2234,7 @@ mod tests {
         shaded.shader = Some(Shader::linear_gradient(
             Offset::new(0.0, 0.0),
             Offset::new(40.0, 0.0),
-            vec![Color::RED, Color::BLUE],
-            None,
+            [Color::RED, Color::BLUE],
             flui_painting::paint::TileMode::Clamp,
         ));
         let mut blurred = Paint::fill(Color::RED);

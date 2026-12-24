@@ -147,8 +147,7 @@ fn self_looping_path() {
     let grad_paint = Paint::stroke(Color::WHITE, 20.0).with_shader(Shader::linear_gradient(
         Offset::new(0.0, 0.0),
         Offset::new(f64::from(SIDE), 0.0),
-        vec![Color::rgba(255, 0, 0, 128), Color::rgba(255, 0, 0, 128)],
-        None,
+        [Color::rgba(255, 0, 0, 128), Color::rgba(255, 0, 0, 128)],
         TileMode::Clamp,
     ));
     let pixels = render_pixels(

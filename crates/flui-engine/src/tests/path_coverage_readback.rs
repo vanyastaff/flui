@@ -561,8 +561,7 @@ fn thin_strokes_follow_the_stroke_rule() {
     let shaded = paint.clone().with_shader(Shader::linear_gradient(
         Offset::new(0.0, 0.0),
         Offset::new(64.0, 0.0),
-        vec![Color::BLACK, Color::BLACK],
-        None,
+        [Color::BLACK, Color::BLACK],
         TileMode::Clamp,
     ));
     let shapes: [(&str, ShapeDraw<'_>); 8] = [

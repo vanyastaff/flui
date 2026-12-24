@@ -194,7 +194,8 @@ impl fmt::Display for PrintedSpan<'_> {
                 write!(out, " color=#{r:02x}{g:02x}{b:02x}{a:02x}")?;
             }
             Some(GlyphFill::Gradient(placed)) => {
-                write!(out, " gradient of {} stops", placed.shader().color_count())?;
+                let stops = placed.shader().ramp().map_or(0, |ramp| ramp.stops().len());
+                write!(out, " gradient of {stops} stops")?;
             }
         }
         Ok(())

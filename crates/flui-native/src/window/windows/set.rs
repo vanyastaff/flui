@@ -22,10 +22,11 @@ use super::material::{self, SystemBackdrop};
 use super::proc::{WindowRef, to_screen, with_window_context_checked};
 use super::window::{WindowsWindow, window_capabilities};
 use crate::host::WindowPositions;
-use crate::host_window::HostWindow;
+use crate::host_window::{HostWindow, delivery_of};
 use crate::owner::OpenWindowError;
 use crate::owner::OpenWindows;
 use crate::owner::frame_hold::FrameHold;
+use crate::owner::panic_boundary::contain_owner_callback;
 use crate::owner::window_roster::WindowRoster;
 use crate::owner::windows::room::HeldPaint;
 use crate::owner::windows::{ClassWindows, WindowsLoop};
@@ -200,6 +201,17 @@ impl ClassWindows for WindowSet {
                     .map_or(FrameHold::Free, |paint| FrameHold::Until(paint.until()))
             })
             .min()
+    }
+
+    /// A window holds its set, so the set lets go of its windows here or never. Every handler
+    /// goes before the first window does: a closing window hands the activation to the next.
+    fn release(&self) {
+        for window in self.open.walk() {
+            contain_owner_callback(move || delivery_of(window.as_ref()).clear());
+        }
+        for window in self.open.walk() {
+            contain_owner_callback(move || window.close_window());
+        }
     }
 
     #[cfg(feature = "single-instance")]

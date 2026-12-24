@@ -27,6 +27,7 @@ use smallvec::SmallVec;
 
 use super::debug_group::{DebugGroups, GroupDepth};
 use super::samples::{PassDepth, Samples, SingleCoverage, StrokeDepth};
+use super::timestamps::{PassStamp, PassStamps};
 use crate::pixel_space::TexelRect;
 
 fn bump(count: &mut u64) {
@@ -89,6 +90,9 @@ pub struct FrameEncoder {
     work: GpuWork,
     /// The debug groups open on the live encoder (`frame::debug_group`).
     groups: DebugGroups,
+    /// The stamps each pass takes a pair of while the frame is timed
+    /// (ADR-0516).
+    stamps: Option<PassStamps>,
     /// Every scissor a pass set, in order.
     #[cfg(test)]
     scissors: Vec<TexelRect>,
@@ -112,6 +116,7 @@ impl FrameEncoder {
             trailing: None,
             work: GpuWork::default(),
             groups: DebugGroups::default(),
+            stamps: None,
             #[cfg(test)]
             scissors: Vec::new(),
         }
@@ -219,11 +224,60 @@ impl FrameEncoder {
         self.begin_render_pass(desc)
     }
 
+    /// Stamps every pass begun from here on with a pair of `stamps`.
+    pub(crate) fn stamp_passes(&mut self, stamps: PassStamps) {
+        self.stamps = Some(stamps);
+    }
+
+    /// The stamps given back: a pass begun after this has none.
+    pub(crate) fn take_stamps(&mut self) -> Option<PassStamps> {
+        self.stamps.take()
+    }
+
+    /// Takes the stamp of a pass that a [`Self::begin_reserved_pass`] begins
+    /// later, on this encoder or on another thread's; `None` when the frame is
+    /// not timed. The pass must be begun: a pair nobody writes leaves the frame
+    /// without a time.
+    pub(crate) fn reserve_pass(&mut self, label: &'static str) -> Option<PassStamp> {
+        self.stamps.as_mut()?.next(label)
+    }
+
     /// Begins a render pass whose pipelines, bind groups and draws are tallied.
+    /// The encoder sets the pass's `timestamp_writes`; a caller leaves them
+    /// `None`.
     pub(crate) fn begin_render_pass<'e>(
         &'e mut self,
         desc: &wgpu::RenderPassDescriptor<'_>,
     ) -> CountedPass<'e> {
+        self.begin_named_pass("", desc)
+    }
+
+    /// [`Self::begin_render_pass`] for a pass a reader of pass scopes sees
+    /// under `label` (ADR-0516 §2).
+    pub(crate) fn begin_named_pass<'e>(
+        &'e mut self,
+        label: &'static str,
+        desc: &wgpu::RenderPassDescriptor<'_>,
+    ) -> CountedPass<'e> {
+        let stamp = self.reserve_pass(label);
+        self.begin_reserved_pass(stamp, desc)
+    }
+
+    /// [`Self::begin_render_pass`] with the stamp [`Self::reserve_pass`] took
+    /// for it.
+    pub(crate) fn begin_reserved_pass<'e>(
+        &'e mut self,
+        stamp: Option<PassStamp>,
+        desc: &wgpu::RenderPassDescriptor<'_>,
+    ) -> CountedPass<'e> {
+        debug_assert!(
+            desc.timestamp_writes.is_none(),
+            "BUG: the encoder stamps a pass, not its caller"
+        );
+        let desc = &wgpu::RenderPassDescriptor {
+            timestamp_writes: stamp.as_ref().map(PassStamp::writes),
+            ..desc.clone()
+        };
         bump(&mut self.work.render_passes);
         #[expect(
             clippy::disallowed_methods,
@@ -262,6 +316,8 @@ impl FrameEncoder {
             empty_draw: None,
             resolved,
             narrowed: false,
+            stamp,
+            drew: false,
             #[cfg(test)]
             scissors: &mut self.scissors,
         }
@@ -380,9 +436,8 @@ impl FrameEncoder {
             .copy_texture_to_buffer(source, destination, copy_size);
     }
 
-    /// The encoder itself, for work that is not the frame's drawing: the GPU
-    /// timer's timestamp passes and their readback (ADR-0388), which are not
-    /// tallied. A render pass cannot begin here: that method is disallowed.
+    /// The encoder itself, for work that is not the frame's drawing: uploads
+    /// and the readback of the GPU's timestamps, which are not tallied. A render pass cannot begin here: that method is disallowed.
     pub(crate) fn untallied(&mut self) -> &mut wgpu::CommandEncoder {
         &mut self.encoder
     }
@@ -465,6 +520,10 @@ pub(crate) struct CountedPass<'e> {
     resolved: Option<TexelRect>,
     /// Whether the scissor last set covers less than `resolved`.
     narrowed: bool,
+    /// The pass's stamp when its frame is timed.
+    stamp: Option<PassStamp>,
+    /// Whether the pass issued a draw.
+    drew: bool,
     #[cfg(test)]
     scissors: &'e mut Vec<TexelRect>,
 }
@@ -479,6 +538,11 @@ impl Drop for CountedPass<'_> {
             && self.narrowed
         {
             self.set_scissor(whole);
+        }
+        if self.drew
+            && let Some(stamp) = &self.stamp
+        {
+            stamp.mark_drawn();
         }
     }
 }
@@ -562,6 +626,7 @@ impl CountedPass<'_> {
 
     pub(crate) fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
         self.empty_draw = None;
+        self.drew = true;
         bump(&mut self.work.draws);
         self.pass.draw(vertices, instances);
     }
@@ -574,6 +639,7 @@ impl CountedPass<'_> {
     ) {
         bump(&mut self.work.draws);
         self.empty_draw = None;
+        self.drew = true;
         self.pass.draw_indexed(indices, base_vertex, instances);
     }
 }

@@ -219,7 +219,7 @@ fn a_gradient_of_one_colour_is_corrected_as_the_colour_is() {
     let plain = paragraph();
     let full = Rect::from_xywh(0.0, 0.0, f64::from(SIZE), f64::from(SIZE));
     for (colour, backdrop) in [(Color::BLACK, Color::WHITE), (Color::WHITE, Color::BLACK)] {
-        let gradient = LinearGradient::horizontal(vec![colour; 2]);
+        let gradient = LinearGradient::horizontal([colour; 2]);
         let filled = shaped_paragraph(
             &FontCollection::new(),
             TextSpan::styled("", TextStyle::new().with_font_size(16.0)).with_child(
