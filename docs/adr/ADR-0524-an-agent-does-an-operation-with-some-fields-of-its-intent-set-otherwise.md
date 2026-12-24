@@ -93,6 +93,8 @@ trait Intent: Any {
 trait Argument: ToValue + Sized {
     /// What bounds a value: the type itself for a number, a count of characters for a text.
     type Bound: Argument;
+    /// What an application lists the values by: the type itself, `str` for a text, those of `A` for an `Option<A>`.
+    type Choice: ToValue + ?Sized;
     fn kind() -> ArgumentKind;
     fn read(given: Value<'_>) -> Result<Self, ArgumentError>;
 }
@@ -107,8 +109,9 @@ trait Argument: ToValue + Sized {
   `T`, as clap's derive reads the type's spelling. `like` is one text it accepts, which the agent is shown; with neither it nor
   `one_of`, `parse` does not compile, since nothing else says how a date is written.
 - **`least`, `most`, `one_of`** are expressions over `self`, of the field's own type and compared in it, a parsed one by its
-  `PartialOrd` and `PartialEq`; for a text `least` and `most` count its characters. `one_of = self.sizes` is a list of choices only the
-  running application knows. A field without them has the bounds of its type.
+  `PartialOrd` and `PartialEq`; for a text `least` and `most` count its characters. `one_of = self.sizes` is a list only the
+  running application knows, and a parsed choice whose text does not read as that choice is left out of the form. A field without them
+  has the bounds of its type.
 - **An open `Option` left `None`** is a question the interface asks: "Remind me" opens a date picker where the date is `None`. An
   agent that gives the date gets what follows the picker. The action does both, as it reads the field.
 
@@ -176,8 +179,8 @@ Rules a table test holds, one row each:
 - a float takes an integer, is judged after it was rounded to an `f32` field, and is never infinite or not a number;
 - a text has at most 4096 characters where the author gives no other bound or list, and the whole object at most 64 KiB;
 - `null` is a value of an `Option` alone, and a name left out is not `null`: it keeps the filled value;
-- an empty object is no arguments, and the filled values given back are what no arguments do, but for a text the application filled in
-  longer than a call may give;
+- an empty object is no arguments, and the filled values given back are what no arguments do, also where the `Display` of a parsed one
+  leaves out a part of it, but for a text the application filled in longer than a call may give;
 - a range with its ends the wrong way round takes nothing.
 
 ### §4. What an agent reads and sends
@@ -251,7 +254,7 @@ button, its shortcut and its menu entry follow one gate.
   shows to be wrong, `parse` without `like` among it, is a unit test of the derive.
 - `flui-semantics`: a read between a change and its flush shows the form beside the label it belongs to; a bound that changed alone
   grows the revision with no call of the adapter, names the element in the delta, and an equal one does neither.
-- `flui-widgets`: the table of §3, each refusal with no action run and one answer that names several; the field set and the others kept;
+- `flui-widgets`: the table of §3; a refusal that runs no action and one that names several values; the field set and the others kept;
   a bound over a field of the same call; the action asked once for the made intent; a filled value out of its bounds offers nothing; a
   screen reader's request does the filled one. For a button: off with its action and with no rebuild from outside when the action
   tells, the form on its click, and press, key and click through one chain.

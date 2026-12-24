@@ -121,6 +121,14 @@ fn written(forms: &[ArgumentForm]) -> Vec<String> {
     forms.iter().map(line).collect()
 }
 
+/// The values `forms` show, as a call gives them back.
+fn given_back(forms: &[ArgumentForm]) -> ArgumentValues {
+    let given = ArgumentValues::new();
+    forms.iter().fold(given, |given, form| {
+        given.with(form.name.clone(), form.default.clone())
+    })
+}
+
 /// Each open field is told by its name, its bounds as they are for this order and the value it holds, with its
 /// doc comment. A field without the mark is not told of.
 #[test]
@@ -203,6 +211,10 @@ fn a_call_sets_the_fields_it_names() {
             ArgumentValues::new().with("box", -1),
             set(|order| order.r#box = -1),
         ),
+        (
+            given_back(&order().arguments().expect("every field is in its bounds")),
+            order(),
+        ),
     ];
     for (given, expected) in calls {
         assert_eq!(ordered(&given), Ok(expected), "{given:?}");
@@ -260,6 +272,14 @@ fn a_call_is_told_everything_that_is_wrong() {
                 .with("from", "05-01")
                 .with("until", "04-30"),
             "until takes text like \"03-31\" in \"05-01\".., not \"04-30\"",
+        ),
+        // Where that could not be read, it is that of the one the order is filled with.
+        (
+            ArgumentValues::new()
+                .with("from", "April")
+                .with("until", "03-31"),
+            "from takes text like \"03-31\", not \"April\" (\"a day is MM-DD\"); \
+             until takes text like \"03-31\" in \"04-01\".., not \"03-31\"",
         ),
         (
             ArgumentValues::new()
@@ -361,6 +381,145 @@ fn a_field_is_one_of_the_values_listed_for_it() {
     ];
     for (name, value, expected) in refused {
         assert_eq!(given(name, value), Err(expected.to_owned()));
+    }
+}
+
+/// A text a form shows stands for the value it shows, also where a part of the value is left out of it: the one
+/// the field holds is kept, and another is listed only where its text names it.
+#[test]
+fn a_text_a_form_shows_stands_for_its_value() {
+    #[derive(Clone, Debug, PartialEq, Intent)]
+    struct Offer {
+        #[argument(parse, one_of = [Price(1.004), Price(2.0), Price(3.004)])]
+        price: Price,
+        #[argument(parse, like = "1.00")]
+        before: Option<Price>,
+    }
+
+    let filled = Offer {
+        price: Price(1.004),
+        before: Some(Price(5.004)),
+    };
+    let forms = filled.arguments().expect("the price is one of the list");
+    assert_eq!(
+        written(&forms),
+        [
+            "price: \"1.00\"|\"2.00\" = \"1.00\"",
+            "before?: text like \"1.00\" = \"5.00\"",
+        ]
+    );
+    let made = |given: &ArgumentValues| {
+        let made = filled.with_arguments(given).expect("nothing is wrong");
+        let made: &dyn Any = &*made.expect("values are given");
+        made.downcast_ref::<Offer>().cloned()
+    };
+    assert_eq!(made(&given_back(&forms)), Some(filled.clone()));
+    let other = ArgumentValues::new()
+        .with("price", "2.00")
+        .with("before", "5.000");
+    let expected = Offer {
+        price: Price(2.0),
+        before: Some(Price(5.0)),
+    };
+    assert_eq!(made(&other), Some(expected));
+}
+
+/// A number is judged as its field holds it: whole over the whole range of an integer, and rounded for an `f32`,
+/// where one too great for it is none. A range with its ends the wrong way round takes nothing.
+#[test]
+fn a_number_is_judged_as_its_field_holds_it() {
+    #[derive(Clone, Debug, PartialEq, Intent)]
+    struct Gauge {
+        #[argument]
+        low: i64,
+        #[argument]
+        high: u64,
+        #[argument(most = 0.1)]
+        share: f32,
+        #[argument(least = 2, most = 1)]
+        nothing: Option<u8>,
+    }
+
+    let filled = Gauge {
+        low: 0,
+        high: 0,
+        share: 0.0,
+        nothing: None,
+    };
+    let given = |name: &str, value: ArgumentValue| {
+        let given = ArgumentValues::new().with(name, value);
+        let made = filled.with_arguments(&given);
+        let made = made.map_err(|wrong| wrong.to_string())?;
+        let made: &dyn Any = &*made.expect("a value is given");
+        Ok(made
+            .downcast_ref::<Gauge>()
+            .cloned()
+            .expect("a gauge stays one"))
+    };
+    let taken = [
+        (
+            "low",
+            i64::MIN.into(),
+            Gauge {
+                low: i64::MIN,
+                ..filled.clone()
+            },
+        ),
+        (
+            "low",
+            i64::MAX.into(),
+            Gauge {
+                low: i64::MAX,
+                ..filled.clone()
+            },
+        ),
+        (
+            "high",
+            u64::MAX.into(),
+            Gauge {
+                high: u64::MAX,
+                ..filled.clone()
+            },
+        ),
+        (
+            "share",
+            0.1.into(),
+            Gauge {
+                share: 0.1,
+                ..filled.clone()
+            },
+        ),
+        (
+            "share",
+            0.100_000_001.into(),
+            Gauge {
+                share: 0.1,
+                ..filled.clone()
+            },
+        ),
+    ];
+    for (name, value, expected) in taken {
+        assert_eq!(given(name, value), Ok(expected), "{name}");
+    }
+    let refused: [(&str, ArgumentValue, &str); 7] = [
+        (
+            "low",
+            u64::MAX.into(),
+            "low takes -9223372036854775808..=9223372036854775807, not 18446744073709551615",
+        ),
+        (
+            "high",
+            (-1).into(),
+            "high takes 0..=18446744073709551615, not -1",
+        ),
+        ("share", 0.11.into(), "share takes ..=0.1, not 0.11"),
+        ("share", 1e39.into(), "share takes ..=0.1, not 1e39"),
+        ("share", (-1e39).into(), "share takes ..=0.1, not -1e39"),
+        ("nothing", 1.into(), "nothing takes 2..=1, not 1"),
+        ("nothing", 2.into(), "nothing takes 2..=1, not 2"),
+    ];
+    for (name, value, expected) in refused {
+        assert_eq!(given(name, value), Err(expected.to_owned()), "{name}");
     }
 }
 

@@ -256,3 +256,19 @@ fn a_value_that_is_only_read_or_only_told_of_is_refused() {
         "there is no argument count; there is no argument size"
     );
 }
+
+/// An intent written by hand may refuse a value and leave out the form of its field. The value is told once, as
+/// the intent refused it.
+#[test]
+fn a_value_refused_without_its_form_is_told_once() {
+    let given = ArgumentValues::new().with("count", 9);
+    let mut reader = ArgumentReader::new(&given).expect("a value is given");
+    let mut count = 1_u32;
+    reader.read("count", &mut count);
+    let mut refused = arguments_of([OpenField::new("count", "", &count).most(4).filled()])
+        .expect_err("nine is too many");
+    refused.forms.clear();
+    let refused = reader.finish(Err(refused), || Ok(Vec::new()));
+    let refused = refused.expect_err("nine is too many");
+    assert_eq!(refused.to_string(), "count takes 0..=4, not 9");
+}

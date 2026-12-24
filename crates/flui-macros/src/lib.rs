@@ -369,11 +369,13 @@ pub fn derive_view_value(input: TokenStream) -> TokenStream {
 ///
 /// - `least` and `most` bound a number by its own type and a text (`String`) by its characters, both ends
 ///   included.
-/// - `one_of` lists the values there are, of the type of the field and `&str` or `String` for a text: an array, a
-///   slice or a `Vec`.
+/// - `one_of` lists the values there are, in an array, a slice or a `Vec`: of the type of the field, of `T`
+///   where that is `Option<T>`, and `&str` or `String` for a text. A field of a type parameter needs
+///   `T: Argument<Choice = T>` for it.
 /// - `parse` opens a field of a type that is no `Argument`, or `Option<T>` of one, through its `Display` and
 ///   `FromStr`; `like` is one text it reads, which the caller is shown. Its bounds are compared by its
-///   `PartialOrd` and may be borrowed, its choices by its `PartialEq`.
+///   `PartialOrd` and may be borrowed, its choices by its `PartialEq`; one whose text does not read as that
+///   choice is left out of the list.
 ///
 /// The bounds are expressions over `self`, computed when the operation is offered and again on the copy a
 /// call has made, so `least = self.from` holds for a `from` of the same call. The type must be `Clone`

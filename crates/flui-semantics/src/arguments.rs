@@ -576,16 +576,23 @@ impl<'a, T: Display> ParsedField<'a, T> {
         self.bounded(End::Most, bound, holds)
     }
 
-    /// The field, whose value is one of `choices`.
+    /// The field, whose value is one of `choices`. A form lists the value the field holds and every other whose
+    /// text reads as the same value: one that is shown with a part left out could not be given by its text.
     #[must_use]
     pub fn one_of(mut self, choices: &(impl AsRef<[T]> + ?Sized)) -> Self
     where
-        T: PartialEq,
+        T: FromStr + PartialEq,
     {
         let choices = choices.as_ref();
         self.fits &= self.value.is_none_or(|value| choices.contains(value));
-        let shown = choices.iter().map(|choice| choice.to_string().into());
-        self.kind = listed(shown);
+        let shown = |choice: &T| {
+            let shown = choice.to_string();
+            let can_be_given =
+                self.value == Some(choice) || shown.parse().is_ok_and(|read: T| read == *choice);
+            can_be_given.then(|| shown.into())
+        };
+        let shown: Vec<ArgumentValue> = choices.iter().filter_map(shown).collect();
+        self.kind = listed(shown.into_iter());
         self
     }
 
@@ -641,21 +648,41 @@ impl<'a> ArgumentReader<'a> {
         self.read_with(name, field, A::read);
     }
 
-    /// Reads the text given for `name` into `field` through its `FromStr`.
-    pub fn parse<T: FromStr<Err: Display>>(&mut self, name: &'static str, field: &mut T) {
-        self.read_with(name, field, parsed);
+    /// Reads the text given for `name` into `field` through its `FromStr`. The text the field is shown by stands
+    /// for the value it holds, also where that text leaves out a part of it.
+    pub fn parse<T: Display + FromStr<Err: Display>>(&mut self, name: &'static str, field: &mut T) {
+        if self.gives_back(name, field) {
+            self.names.push(name);
+        } else {
+            self.read_with(name, field, parsed);
+        }
     }
 
-    /// Reads the text given for `name`, or `null`, into `field` through the `FromStr` of its value.
-    pub fn parse_optional<T: FromStr<Err: Display>>(
+    /// Reads the text given for `name`, or `null`, into `field` as [`parse`](Self::parse) does its value.
+    pub fn parse_optional<T: Display + FromStr<Err: Display>>(
         &mut self,
         name: &'static str,
         field: &mut Option<T>,
     ) {
-        self.read_with(name, field, |given| match given {
-            Value::None => Ok(None),
-            given => parsed(given).map(Some),
-        });
+        if field
+            .as_ref()
+            .is_some_and(|held| self.gives_back(name, held))
+        {
+            self.names.push(name);
+        } else {
+            self.read_with(name, field, |given| match given {
+                Value::None => Ok(None),
+                given => parsed(given).map(Some),
+            });
+        }
+    }
+
+    /// Whether the call gives for `name` the text `held` is shown by.
+    fn gives_back(&self, name: &str, held: &impl Display) -> bool {
+        match self.given.get(name) {
+            Some(ArgumentValue::Text(given)) => held.to_string() == **given,
+            _ => false,
+        }
     }
 
     fn read_with<T>(
@@ -717,8 +744,13 @@ impl<'a> ArgumentReader<'a> {
             self.names.iter().any(|open| *open == name)
                 && forms.iter().any(|form| form.name == name)
         };
-        let unknown = self.given.iter().filter(|(name, _)| !is_open(name));
-        wrong.extend(unknown.map(|(name, value)| WrongArgument::unknown(name, value.clone())));
+        let unknown = self.given.iter().filter(|(name, _)| {
+            !is_open(name) && !wrong.iter().any(|told: &WrongArgument| told.name == *name)
+        });
+        let unknown: Vec<_> = unknown
+            .map(|(name, value)| WrongArgument::unknown(name, value.clone()))
+            .collect();
+        wrong.extend(unknown);
         if wrong.is_empty() {
             return Ok(());
         }
