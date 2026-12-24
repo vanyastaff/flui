@@ -47,7 +47,7 @@ pub(crate) fn answer(answer: &Value) -> Vec<Property> {
         Value::Null => Vec::new(),
         Value::Object(fields) => fields
             .iter()
-            .map(|(name, value)| Property::new(name, text(value)))
+            .map(|(name, value)| Property::new(&cut(name.clone()), text(value)))
             .collect(),
         value => vec![Property::new("answer", text(value))],
     }

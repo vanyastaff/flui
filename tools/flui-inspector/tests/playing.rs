@@ -499,8 +499,10 @@ fn a_header_that_makes_no_sense_leaves_the_window_to_be_seen() {
 fn a_step_that_says_more_than_fits_is_told_as_it_is_scrolled_to() {
     let fields = (0..3000).map(|at| (format!("field{at}"), json!(at)));
     let fields = json!({ "ok": Value::Object(fields.collect()) });
+    let mut wordy = fields.clone();
+    wordy["ok"]["a".repeat(10_000)] = json!("wordy");
     let long = json!({ "error": { "code": "busy", "message": "not now ".repeat(10_000) } });
-    let kept = Kept::written([fields.clone(), long, fields]);
+    let kept = Kept::written([fields, long, wordy]);
     let mut t = kept.played();
     at(&mut t, "before Step 2");
     t.expect(&line("bytes in all"), exists());
@@ -521,6 +523,7 @@ fn a_step_that_says_more_than_fits_is_told_as_it_is_scrolled_to() {
     t.press_keys(&["End"]);
     t.settle();
     t.expect(&line("sent at: 3 ms"), exists());
+    t.expect(&line("… 10000 bytes in all: wordy"), exists());
     t.expect(&line("field0: 0"), exists());
     t.finish();
 }

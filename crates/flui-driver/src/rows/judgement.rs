@@ -48,7 +48,7 @@ fn judge(method: &str, answer: &Value) -> serde_json::Result<Option<String>> {
         }
         "audit.accessibility" | "audit.screen" => {
             let report = read::<AuditReport>(answer)?;
-            let found = report.findings.len() + usize::try_from(report.truncated).unwrap_or(0);
+            let found = report.findings.len() as u64 + u64::from(report.truncated);
             match report.verdict {
                 Verdict::Pass => None,
                 Verdict::Fail => Some(format!("the audit found {found} defect(s)")),

@@ -22,6 +22,8 @@ use crate::tree::{Refusal, Stage, Tree};
 pub struct Recording {
     trace: Trace,
     steps: Vec<Step>,
+    /// How many of them did not do what they were sent for.
+    failed: usize,
     /// Whether it has a picture of any moment.
     has_pictures: bool,
 }
@@ -135,6 +137,7 @@ impl Recording {
             after: step.after().cloned(),
         });
         let steps: Vec<Step> = steps.collect();
+        let failed = steps.iter().filter(|step| step.failure.is_some()).count();
         let has_picture = |step: &Step| {
             let mut shown = [&step.before, &step.after].into_iter().flatten();
             shown.any(|shown| shown.picture.is_some())
@@ -143,6 +146,7 @@ impl Recording {
         Ok(Self {
             trace,
             steps,
+            failed,
             has_pictures,
         })
     }
@@ -165,6 +169,11 @@ impl Recording {
 
     pub(crate) fn steps(&self) -> &[Step] {
         &self.steps
+    }
+
+    /// How many of the steps failed.
+    pub(crate) const fn failed(&self) -> usize {
+        self.failed
     }
 
     /// The place at `step` on `side`, or on its other one where the trace holds that one alone.

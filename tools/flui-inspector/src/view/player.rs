@@ -127,7 +127,7 @@ impl StatelessView for Bar {
         let small = |color| TextStyle::new().with_font_size(13.0).with_color(color);
         let deck = &self.deck;
         let steps = deck.steps();
-        let failed = steps.iter().filter(|step| step.failure.is_some()).count();
+        let failed = deck.recording.failed();
         let mut told = match steps.len() {
             1 => "1 step".to_owned(),
             count => format!("{count} steps"),
