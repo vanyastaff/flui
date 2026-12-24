@@ -2,7 +2,7 @@
 //! [`ThemeData`](crate::ThemeData) composes them with by default.
 
 use flui_sdk::painting::styling::Color;
-use flui_sdk::painting::typography::TextStyle;
+use flui_sdk::painting::typography::{TextFill, TextStyle};
 
 /// The 15 Material 3 type-scale roles, each independently overridable.
 ///
@@ -62,7 +62,7 @@ fn merge_role(base: Option<&TextStyle>, patch: Option<&TextStyle>) -> Option<Tex
 /// Set `color` on a role if it is present, leaving `None` roles `None`.
 fn recolor_role(role: Option<&TextStyle>, color: Color) -> Option<TextStyle> {
     role.map(|style| TextStyle {
-        color: Some(color),
+        fill: Some(TextFill::Color(color)),
         ..style.clone()
     })
 }
@@ -189,7 +189,7 @@ impl TextTheme {
 fn mountain_view(low: Color, mid: Color, high: Color) -> TextTheme {
     let roboto = |color: Color| TextStyle {
         font_family: Some("Roboto".into()),
-        color: Some(color),
+        fill: Some(TextFill::Color(color)),
         ..TextStyle::default()
     };
     TextTheme {

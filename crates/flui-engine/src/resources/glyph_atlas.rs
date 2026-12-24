@@ -533,9 +533,9 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     color: Page<R::Key>,
     /// Where each placed glyph is, on either page.
     places: FxHashMap<R::Key, GlyphPlace>,
-    sampler: wgpu::Sampler,
     layout: wgpu::BindGroupLayout,
-    bind_group: wgpu::BindGroup,
+    /// What the glyph pipelines read the pages through, made again when a page is.
+    bindings: GlyphBindings,
     /// Skia's correcting table the glyph shaders read coverage through
     /// (ADR-0471 §1), built once with the atlas and kept across a reset and a
     /// grow: it depends on nothing the atlas holds.
@@ -547,7 +547,6 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
         )
     )]
     coverage_table: wgpu::Texture,
-    coverage_view: wgpu::TextureView,
     /// Colour glyphs drawn at rest whose device-size image the atlas could
     /// not place, which drew their field image instead (ADR-0471 §2), since
     /// [`Self::take_color_glyphs_unplaced`] last read them.
@@ -666,14 +665,17 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             ..Default::default()
         });
         let coverage_table = CoverageTable::skia_default().create_texture(&device, &queue);
-        let coverage_view = coverage_table.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group =
-            create_bind_group(&device, layout, &mask, &color, &sampler, &coverage_view);
+        let bindings = GlyphBindings::new(
+            &device,
+            layout,
+            [mask.view.clone(), color.view.clone()],
+            sampler,
+            coverage_table.create_view(&wgpu::TextureViewDescriptor::default()),
+        );
         let initial_bytes = mask.bytes() + color.bytes();
         let generations = GenerationMint::default();
         Self {
             coverage_table,
-            coverage_view,
             color_glyphs_unplaced: 0,
             texture_creations: 0,
             bind_group_creations: 0,
@@ -683,9 +685,8 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             mask,
             color,
             places: FxHashMap::default(),
-            sampler,
             layout: layout.clone(),
-            bind_group,
+            bindings,
             frame: 1,
             draw_tick: DrawTick::default(),
             drawn_at: DrawTick::default(),
@@ -719,14 +720,14 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         &mut self.rasterizer
     }
 
-    /// The bind group the glyph pipeline samples the two pages and the
-    /// coverage table through.
+    /// What the glyph pipelines sample the two pages and the coverage table
+    /// through.
     ///
     /// Valid for the frame it is read in: a grow rebuilds it, so a render
-    /// pass must take it after the frame's recording is complete — which is
+    /// pass must take it after the frame's recording is complete, which is
     /// the replay's order (record everything, then flush).
-    pub(crate) fn bind_group(&self) -> &wgpu::BindGroup {
-        &self.bind_group
+    pub(crate) fn bindings(&self) -> &GlyphBindings {
+        &self.bindings
     }
 
     /// Where `key`'s bitmap sits, rasterising and uploading it on first use.
@@ -904,13 +905,10 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
                 self.dropped.add(MemoryClass::Cache, outgrown);
                 self.texture_creations = self.texture_creations.saturating_add(1);
                 self.bind_group_creations = self.bind_group_creations.saturating_add(1);
-                self.bind_group = create_bind_group(
+                self.bindings = self.bindings.over(
                     &self.device,
                     &self.layout,
-                    &self.mask,
-                    &self.color,
-                    &self.sampler,
-                    &self.coverage_view,
+                    [self.mask.view.clone(), self.color.view.clone()],
                 );
                 if self.can_evict() {
                     self.mark_retained();
@@ -1000,13 +998,10 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         self.mask = Page::new(&self.device, false);
         self.color = Page::new(&self.device, true);
         self.pages = self.generations.next_page().ok();
-        self.bind_group = create_bind_group(
+        self.bindings = self.bindings.over(
             &self.device,
             &self.layout,
-            &self.mask,
-            &self.color,
-            &self.sampler,
-            &self.coverage_view,
+            [self.mask.view.clone(), self.color.view.clone()],
         );
         self.reported_full = false;
         self.scope_tracking = false;
@@ -1244,36 +1239,94 @@ fn placed<'a, K: Eq + std::hash::Hash>(
     page.glyphs.peek(place.at)
 }
 
-fn create_bind_group<K>(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    mask: &Page<K>,
-    color: &Page<K>,
-    sampler: &wgpu::Sampler,
-    coverage: &wgpu::TextureView,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Glyph Atlas Bind Group"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&mask.view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&color.view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::TextureView(coverage),
-            },
-        ],
-    })
+/// What the glyph pipelines read an atlas through: its two pages, their
+/// sampler and the coverage table, in the bind group of a run of glyphs in
+/// colours.
+#[derive(Clone)]
+pub(crate) struct GlyphBindings {
+    /// The mask page, then the colour page.
+    pages: [wgpu::TextureView; 2],
+    sampler: wgpu::Sampler,
+    coverage: wgpu::TextureView,
+    group: wgpu::BindGroup,
+}
+
+impl GlyphBindings {
+    fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        pages: [wgpu::TextureView; 2],
+        sampler: wgpu::Sampler,
+        coverage: wgpu::TextureView,
+    ) -> Self {
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Glyph Atlas Bind Group"),
+            layout,
+            entries: &Self::entries(&pages, &sampler, &coverage),
+        });
+        Self {
+            pages,
+            sampler,
+            coverage,
+            group,
+        }
+    }
+
+    /// These over other `pages`.
+    fn over(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        pages: [wgpu::TextureView; 2],
+    ) -> Self {
+        let (sampler, coverage) = (self.sampler.clone(), self.coverage.clone());
+        Self::new(device, layout, pages, sampler, coverage)
+    }
+
+    fn entries<'a>(
+        [mask, color]: &'a [wgpu::TextureView; 2],
+        sampler: &'a wgpu::Sampler,
+        coverage: &'a wgpu::TextureView,
+    ) -> [wgpu::BindGroupEntry<'a>; 4] {
+        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        [
+            entry(0, wgpu::BindingResource::TextureView(mask)),
+            entry(1, wgpu::BindingResource::TextureView(color)),
+            entry(2, wgpu::BindingResource::Sampler(sampler)),
+            entry(3, wgpu::BindingResource::TextureView(coverage)),
+        ]
+    }
+
+    /// The bind group of a run of glyphs in colours.
+    pub(crate) fn group(&self) -> &wgpu::BindGroup {
+        &self.group
+    }
+
+    /// The bind group, of `layout`, of a run of glyphs in gradients whose
+    /// stops are read through `stops` (ADR-0509).
+    pub(crate) fn with_stops(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        stops: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        let [mask, color, sampler, coverage] =
+            Self::entries(&self.pages, &self.sampler, &self.coverage);
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Glyph Atlas And Gradient Stops Bind Group"),
+            layout,
+            entries: &[
+                mask,
+                color,
+                sampler,
+                coverage,
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(stops),
+                },
+            ],
+        })
+    }
 }
 
 impl<R: GlyphRasterizer> GlyphAtlas<R> {

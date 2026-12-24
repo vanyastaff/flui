@@ -110,7 +110,7 @@ fn painted_text_style(painted: &DrawList, text: &str) -> (Color, f32) {
     let mut registry = FontRegistry::new();
     for command in painted {
         let DrawOp::Paragraph {
-            paragraph, color, ..
+            paragraph, fill, ..
         } = &command.op
         else {
             continue;
@@ -124,7 +124,9 @@ fn painted_text_style(painted: &DrawList, text: &str) -> (Color, f32) {
             .placed_glyphs(key, (0.0, 0.0), (0.0, 0.0), 1.0)
             .next()
             .expect("painted glyph");
-        return (glyph.color.unwrap_or(*color), glyph.key.size());
+        let fill = run.fill().unwrap_or(fill);
+        let color = fill.color().expect("one colour");
+        return (color, glyph.key.size());
     }
     panic!("`{text}` was never painted");
 }

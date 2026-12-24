@@ -144,7 +144,6 @@ struct PackedRadial {
     center: glam::Vec2,
     radius: f32,
     focal: [f32; 4],
-    tile: f32,
 }
 
 fn packed_radial(
@@ -152,13 +151,11 @@ fn packed_radial(
     bounds: Rect<f64>,
 ) -> Result<PackedRadial, crate::error::GeometryError> {
     use crate::error::GeometryError;
-    use flui_painting::paint::TileMode;
     let Shader::RadialGradient {
         center,
         radius,
         focal,
         focal_radius,
-        tile_mode,
         ..
     } = shader
     else {
@@ -242,12 +239,6 @@ fn packed_radial(
         center: glam::vec2(packed[0], packed[1]),
         radius: packed[2],
         focal: [packed[3], packed[4], packed[5], packed[6]],
-        tile: match tile_mode {
-            TileMode::Clamp => 0.0,
-            TileMode::Repeat => 1.0,
-            TileMode::Mirror => 2.0,
-            TileMode::Decal => 3.0,
-        },
     })
 }
 
@@ -390,6 +381,66 @@ pub(crate) fn validate_gradient_payload(
             packs_to_f32(center.dy - bounds.top())
         }
         _ => Ok(()),
+    }
+}
+
+/// A gradient's geometry in the coordinates of a box, from its top-left, as
+/// `gradients/parameter.wgsl` reads it.
+pub(super) struct PackedGeometry {
+    /// `0` for a linear gradient, `1` for a radial and `2` for a sweep.
+    pub(super) kind: u32,
+    /// Its tile mode and colour space ([`pack_gradient_flags`]).
+    ///
+    /// [`pack_gradient_flags`]: crate::record::effects::gradient::pack_gradient_flags
+    pub(super) flags: u32,
+    pub(super) geometry: [f32; 4],
+    /// A radial gradient's first circle.
+    pub(super) focal: [f32; 4],
+}
+
+/// `shader`'s geometry over `bounds`, one [`validate_gradient_payload`] admits there; `None`
+/// for a shader that is no gradient.
+pub(super) fn packed_geometry(
+    shader: &Shader,
+    bounds: Rect<f64>,
+) -> Result<Option<PackedGeometry>, crate::error::GeometryError> {
+    validate_gradient_payload(shader, bounds)?;
+    let (shader, color_space) = shader.unwrap_color_space();
+    let packed = |kind, tile_mode, geometry, focal| {
+        Ok(Some(PackedGeometry {
+            kind,
+            flags: crate::record::effects::gradient::pack_gradient_flags(tile_mode, color_space),
+            geometry,
+            focal,
+        }))
+    };
+    match shader {
+        Shader::LinearGradient {
+            from,
+            to,
+            tile_mode,
+            ..
+        } => {
+            let line = packed_linear_parameter([from.dx, from.dy], [to.dx, to.dy], bounds)?;
+            packed(0, *tile_mode, line, [0.0; 4])
+        }
+        Shader::RadialGradient { tile_mode, .. } => {
+            let circles = packed_radial(shader, bounds)?;
+            let second = [circles.center.x, circles.center.y, circles.radius, 0.0];
+            packed(1, *tile_mode, second, circles.focal)
+        }
+        Shader::SweepGradient {
+            center,
+            start_angle,
+            end_angle,
+            tile_mode,
+            ..
+        } => {
+            let [start, end] = packed_sweep_angles(*start_angle, *end_angle)?;
+            let (x, y) = (center.dx - bounds.left(), center.dy - bounds.top());
+            packed(2, *tile_mode, [x as f32, y as f32, start, end], [0.0; 4])
+        }
+        _ => Ok(None),
     }
 }
 
@@ -634,7 +685,7 @@ impl DrawBatcher {
             stop_word,
         )
         .with_corner_radii_y(corner_radii_y)
-        .with_circles(radial.focal, radial.tile)
+        .with_focal(radial.focal)
         .with_stop_offset(stop_offset)
         .with_transform(
             glam::DMat4::from_cols_array(&state.current_transform_matrix().m),

@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use parley::{Alignment, Cluster, Layout, Line};
+use parley::{Cluster, Layout, Line};
 
 use super::cutting::{CutLine, Hidden};
 use super::display::Placed;
@@ -227,26 +227,15 @@ impl ParagraphLayout {
             .filter_map(|cut| Some(cut.hidden.as_ref()?.bytes.clone()))
     }
 
-    /// Where a line that shows `cut` starts in the paragraph's box: where Parley's alignment puts
-    /// a line as wide that ends hard, which no justified text stretches.
+    /// Where a line that shows `cut` starts in the paragraph's box, the white space it ends with
+    /// among it.
     fn start_of(&self, cut: &CutLine) -> f32 {
-        let rtl = self.shaping.layout.is_rtl();
-        let free = self.alignment_width - cut.shown;
         // White space hangs past the end the text reads to: of right-to-left text, the left one.
-        let hanging = if rtl { -cut.hang } else { 0.0 };
-        hanging
-            + match self.alignment {
-                _ if free <= 0.0 => {
-                    if rtl {
-                        free
-                    } else {
-                        0.0
-                    }
-                }
-                Some(Alignment::Right) => free,
-                Some(Alignment::Center) => free * 0.5,
-                Some(Alignment::Justify) if rtl => free,
-                _ => 0.0,
-            }
+        let hanging = if self.shaping.layout.is_rtl() {
+            -cut.hang
+        } else {
+            0.0
+        };
+        hanging + self.line_start(cut.shown)
     }
 }

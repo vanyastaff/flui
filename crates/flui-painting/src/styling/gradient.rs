@@ -21,6 +21,24 @@ pub enum Gradient {
     Sweep(SweepGradient),
 }
 
+impl From<LinearGradient> for Gradient {
+    fn from(gradient: LinearGradient) -> Self {
+        Self::Linear(gradient)
+    }
+}
+
+impl From<RadialGradient> for Gradient {
+    fn from(gradient: RadialGradient) -> Self {
+        Self::Radial(gradient)
+    }
+}
+
+impl From<SweepGradient> for Gradient {
+    fn from(gradient: SweepGradient) -> Self {
+        Self::Sweep(gradient)
+    }
+}
+
 impl Gradient {
     /// Returns the colors in this gradient.
     #[inline]
@@ -42,6 +60,28 @@ impl Gradient {
             Gradient::Radial(g) => g.stops.as_deref(),
             Gradient::Sweep(g) => g.stops.as_deref(),
         }
+    }
+
+    /// The colour of the stop with the most opacity, the first of equals.
+    pub(crate) fn most_opaque_color(&self) -> Option<Color> {
+        let more_opaque = |most: Color, color: Color| {
+            if color.opacity() > most.opacity() {
+                color
+            } else {
+                most
+            }
+        };
+        self.colors().iter().copied().reduce(more_opaque)
+    }
+
+    /// This gradient with every stop in `color`.
+    pub(crate) fn in_one_color(&self, color: Color) -> Self {
+        let mut gradient = self.clone();
+        let (Self::Linear(LinearGradient { colors, .. })
+        | Self::Radial(RadialGradient { colors, .. })
+        | Self::Sweep(SweepGradient { colors, .. })) = &mut gradient;
+        colors.fill(color);
+        gradient
     }
 
     /// Linearly interpolate between two gradients.
@@ -515,12 +555,8 @@ impl SweepGradient {
         let center = lerp_alignment(a.center, b.center, t)?;
         let start_angle = lerp_finite(a.start_angle, b.start_angle, t)?;
         let end_angle = lerp_finite(a.end_angle, b.end_angle, t)?;
-        // The renderer reduces the phase before narrowing; absolute angles
-        // can exceed f32 while their signed span remains representable.
         let span = end_angle - start_angle;
-        let phase = start_angle.rem_euclid(std::f64::consts::TAU);
-        let packed_end = (phase + span) as f32;
-        let packed_span = packed_end - phase as f32;
+        let packed_span = packed_sweep_span(start_angle, end_angle)?;
         // A box dimension can round up from just above half the smallest f32
         // subnormal. Refuse centers impossible even at that scale; smaller
         // boxes can otherwise represent centers beyond the unit-box f32 range.
@@ -528,21 +564,16 @@ impl SweepGradient {
         // Extrapolation must not amplify packing error into a changed angular
         // scale. Bounded interpolation and unchanged gradients retain the
         // renderer's existing small-span representation.
-        if !span.is_finite()
-            || distorted_span(
-                a.start_angle,
-                a.end_angle,
-                b.start_angle,
-                b.end_angle,
-                span,
-                t,
-            )
-            || !packed_end.is_finite()
-            || !packed_span.is_finite()
-            || ![center.x, center.y]
-                .into_iter()
-                .all(|value| ((value * 0.5 * minimum_dimension) as f32).is_finite())
-            || (span != 0.0 && packed_span == 0.0)
+        if distorted_span(
+            a.start_angle,
+            a.end_angle,
+            b.start_angle,
+            b.end_angle,
+            span,
+            t,
+        ) || ![center.x, center.y]
+            .into_iter()
+            .all(|value| ((value * 0.5 * minimum_dimension) as f32).is_finite())
             || (!(0.0..=1.0).contains(&t)
                 && (a.start_angle != b.start_angle || a.end_angle != b.end_angle)
                 && (f64::from(packed_span) - span).abs()
@@ -693,6 +724,24 @@ fn valid_circles(positions: [f64; 4], radius: f64, focal_radius: f64, bounds: [f
     })
 }
 
+/// The signed span of a sweep from `start` to `end` as the renderer packs it. It takes the
+/// whole turns out of the start before narrowing: absolute angles can exceed `f32` while
+/// their span remains representable. `None` for angles it refuses: one that is not finite,
+/// and a span `f32` cannot hold or loses to rounding.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "narrowing checks the renderer's angle representation"
+)]
+fn packed_sweep_span(start: f64, end: f64) -> Option<f32> {
+    let span = end - start;
+    let phase = start.rem_euclid(std::f64::consts::TAU);
+    let packed_end = (phase + span) as f32;
+    let packed_span = packed_end - phase as f32;
+    let representable =
+        span.is_finite() && packed_span.is_finite() && (span == 0.0 || packed_span != 0.0);
+    (start.is_finite() && end.is_finite() && representable).then_some(packed_span)
+}
+
 #[expect(
     clippy::cast_possible_truncation,
     reason = "validate bounds-local renderer packing"
@@ -722,9 +771,14 @@ pub(crate) fn valid_bounds(
                 [bounds.width(), bounds.height()],
             )
         }
-        Gradient::Sweep(sweep) => local(sweep.center).into_iter().all(|value| {
-            value.is_finite() && (value as f32).is_finite() && (value == 0.0 || value as f32 != 0.0)
-        }),
+        Gradient::Sweep(sweep) => {
+            packed_sweep_span(sweep.start_angle, sweep.end_angle).is_some()
+                && local(sweep.center).into_iter().all(|value| {
+                    value.is_finite()
+                        && (value as f32).is_finite()
+                        && (value == 0.0 || value as f32 != 0.0)
+                })
+        }
     }
 }
 

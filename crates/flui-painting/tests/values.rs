@@ -1601,13 +1601,13 @@ pub(crate) fn rsuperellipse_paths_preserve_split_bounds_and_degenerate_corners()
 /// else switches; a style set on one end only switches at `t = 0.5`.
 pub(crate) fn text_styles_interpolate_magnitudes_and_switch_the_rest() {
     use flui_foundation::geometry::Lerp;
-    use flui_painting::typography::TextStyle;
+    use flui_painting::typography::{TextFill, TextStyle};
     let start = TextStyle {
         font_size: Some(10.0),
         font_weight: Some(FontWeight::W400),
         letter_spacing: Some(0.0),
         font_family: Some("Start".into()),
-        color: Some(Color::rgb(0, 0, 0)),
+        fill: Some(TextFill::Color(Color::rgb(0, 0, 0))),
         ..TextStyle::default()
     };
     let end = TextStyle {
@@ -1616,7 +1616,7 @@ pub(crate) fn text_styles_interpolate_magnitudes_and_switch_the_rest() {
         letter_spacing: Some(2.0),
         height: Some(1.5),
         font_family: Some("End".into()),
-        color: Some(Color::rgb(0, 0, 0)),
+        fill: Some(TextFill::Color(Color::rgb(0, 0, 0))),
         ..TextStyle::default()
     };
     let half = start.lerp_to(&end, 0.5);

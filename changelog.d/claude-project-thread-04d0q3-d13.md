@@ -21,4 +21,4 @@
 ### Removed
 
 - **`flui-painting`**: `TextStyle::foreground`, `TextStyle::background` and `TextShadow`, which
-  nothing painted. Use `TextStyle::color`, `TextStyle::background_color` and `Shadow<f64>`.
+  nothing painted. Use `TextStyle::fill`, `TextStyle::background_color` and `Shadow<f64>`.

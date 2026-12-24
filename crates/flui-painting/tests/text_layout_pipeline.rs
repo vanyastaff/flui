@@ -250,7 +250,10 @@ pub(crate) fn exact_profiles_reach_every_measurement_and_painted_run() {
                 flui_painting::glyphs::GlyphKey::rounded_size(run.font_size()),
                 "the painted glyph is keyed at its run's size"
             );
-            (run.font_size(), glyph.color)
+            (
+                run.font_size(),
+                run.fill().and_then(flui_painting::GlyphFill::color),
+            )
         })
         .collect();
     for size in [24.25, 21.5, 17.75, 28.125] {

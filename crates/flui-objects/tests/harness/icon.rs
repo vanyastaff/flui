@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use flui_objects::RenderIcon;
 use flui_painting::styling::Color;
-use flui_painting::typography::{FontWeight, TextStyle};
+use flui_painting::typography::{FontWeight, TextFill, TextStyle};
 use flui_painting::{DrawOp, ShapedParagraph};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::testing::{BoxQueryRun as _, FrameRun, Probe as _, RenderTester, box_node};
@@ -17,8 +17,11 @@ fn painted(run: &FrameRun) -> (Arc<ShapedParagraph>, Color) {
     let list = run.draw_list();
     let mut glyphs = list.iter().filter_map(|command| match &command.op {
         DrawOp::Paragraph {
-            paragraph, color, ..
-        } => Some((Arc::clone(paragraph), *color)),
+            paragraph, fill, ..
+        } => Some((
+            Arc::clone(paragraph),
+            fill.color().expect("an icon has one colour"),
+        )),
         _ => None,
     });
     let glyph = glyphs.next().expect("the glyph is painted");
@@ -84,7 +87,7 @@ pub(super) fn harness_icon_takes_a_colour_over_the_glyph_it_has() {
         assert_eq!(impact, RenderUpdateImpact::LAYOUT, "{what}");
         assert_eq!(run.box_geometry(root).width, side, "{what}");
         let (glyph, color) = painted(&run);
-        assert_eq!(Some(color), style.color, "{what}");
+        assert_eq!(Some(TextFill::Color(color)), style.fill, "{what}");
         assert!(!Arc::ptr_eq(&glyph, &shaped), "{what}");
     }
 }

@@ -15,6 +15,7 @@ mod damage_readback;
 mod frame_fault_readback;
 mod gradient_blend_readback;
 mod gradient_paint_alpha_readback;
+mod gradient_text_readback;
 mod grid_seam_readback;
 mod layer_blend;
 mod layer_effect;

@@ -23,7 +23,7 @@ use flui_foundation::geometry::{Matrix4, Point, RRect, Rect};
 use flui_layer::{Chunk, Entry, EntryAddress, EntryIndex, Layer, SceneNodeId, SceneVersion};
 use flui_painting::paint::{BlendMode, ClipOp, Paint, PaintStyle};
 use flui_painting::styling::Color;
-use flui_painting::{BoxShadowSide, DamageExtent, DrawOp, ShapedParagraph};
+use flui_painting::{BoxShadowSide, DamageExtent, DrawOp, GlyphFill, ShapedParagraph};
 use smallvec::SmallVec;
 
 use super::ContrastUnknown;
@@ -59,8 +59,8 @@ pub(super) enum Boldness {
 /// One glyph run of a painted text.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RunFacts {
-    /// The colour its glyphs paint in.
-    pub(super) color: Color,
+    /// The colour its glyphs paint in, `None` for a gradient.
+    pub(super) color: Option<Color>,
     /// Its font size in logical pixels, with the scale it is painted under.
     pub(super) font_size: f64,
 }
@@ -631,12 +631,12 @@ impl Walk<'_> {
                 DrawOp::Paragraph {
                     paragraph,
                     offset,
-                    color,
+                    fill,
                 } => self.text(
                     chunk.owner(),
                     paragraph,
                     *offset,
-                    *color,
+                    fill,
                     &transform,
                     &current,
                 ),
@@ -880,13 +880,13 @@ impl Walk<'_> {
         self.paints.push(Painted { may, mark });
     }
 
-    /// A paragraph `painter` painted at `offset` in `color`, under `transform` and `current`.
+    /// A paragraph `painter` painted at `offset` with `fill`, under `transform` and `current`.
     fn text(
         &mut self,
         painter: RenderId,
         paragraph: &ShapedParagraph,
         offset: flui_foundation::geometry::Offset<f64>,
-        color: Color,
+        fill: &GlyphFill,
         transform: &Matrix4,
         current: &Scope,
     ) {
@@ -903,11 +903,11 @@ impl Walk<'_> {
             .runs()
             .filter(|run| !run.glyphs().is_empty())
             .map(|run| RunFacts {
-                color: run.color().unwrap_or(color),
+                color: run.fill().unwrap_or(fill).color(),
                 font_size: f64::from(run.font_size()) * scale,
             })
             // A transparent run paints nothing to read; a text with no other run is not judged.
-            .filter(|run| !run.color.is_transparent())
+            .filter(|run| run.color.is_none_or(|color| !color.is_transparent()))
             .collect();
         let judged = !runs.is_empty() && !paragraph.text().trim().is_empty();
         let backdrop = if !judged {

@@ -121,32 +121,20 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
         in.corner_radii_y,
     );
 
-    // CPU-derived affine coefficients avoid distant-endpoint subtraction.
-    var t = dot(in.local_pos, in.linear_parameter.xy) + in.linear_parameter.z;
-    var valid = 1.0;
-    let tile_mode = in.clip_and_flags.y & 3u;
-    let color_space = (in.clip_and_flags.y >> 2u) & 3u;
-    if (tile_mode == 1u) {
-        t = t - floor(t);
-    } else if (tile_mode == 2u) {
-        let repeated = t - 2.0 * floor(t * 0.5);
-        t = 1.0 - abs(repeated - 1.0);
-    } else if (tile_mode == 3u && (t < 0.0 || t > 1.0)) {
-        valid = 0.0;
-    }
-
-    // Interpolate color from gradient stops
-    var color = interpolateGradientInSpace(
-        select(0.0, t, valid != 0.0),
+    let flags = in.clip_and_flags.y;
+    let t = linearParameter(in.local_pos, in.linear_parameter.xyz);
+    let parameter = tiledParameter(t, 1.0, flags & 3u);
+    let color = interpolateGradientInSpace(
+        parameter.x,
         gradientStopCount(in.stop_count),
         in.stop_offset,
-        color_space,
+        (flags >> 2u) & 3u,
         in.clip_position.xy,
     );
 
     var shaded: ShadedFragment;
     shaded.color = color;
-    shaded.coverage = edge_alpha * clip_alpha * valid;
+    shaded.coverage = edge_alpha * clip_alpha * parameter.y;
     return shaded;
 }
 

@@ -19,7 +19,7 @@ use super::payload::{
     self, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
     SpatialPlacement, SpriteAtlas, StoredPayload, TexturePlacement, VertexMesh,
 };
-use super::{BlurSigma, BoxShadowSide, ShapedParagraph};
+use super::{BlurSigma, BoxShadowSide, GlyphFill, ShapedParagraph};
 use super::{ColorFilter, ImageRepeat};
 use crate::display_list::{BlendMode, Clip, ClipOp, Paint, PointMode, TextureId};
 
@@ -282,15 +282,15 @@ pub enum DrawOp {
     /// hands over the very `Arc` its cache holds, built from the layout that
     /// gave its size — so what the engine rasterises is, by identity, what
     /// was laid out: line breaks, `max_lines`, the ellipsis, per-span faces.
-    /// `color` is the paragraph's root colour; a span whose colour differs
-    /// carries its own in its runs.
+    /// `fill` is what the text itself is painted with; a span with a fill of
+    /// its own carries it in its runs (ADR-0509 §4).
     Paragraph {
         /// The shaped text.
         paragraph: Arc<ShapedParagraph>,
         /// Top-left of the paragraph's box.
         offset: Offset<f64>,
-        /// The colour of every glyph that has no span colour of its own.
-        color: Color,
+        /// What every glyph without a span fill of its own is painted with.
+        fill: GlyphFill,
     },
 
     /// Draw the shadow a paragraph's glyphs cast (ADR-0309 §3): every

@@ -10,7 +10,9 @@
   the Consequences clause "decorations stay out of the vocabulary" only: a style accepts a
   decoration and paints it; and
   [ADR-0503](ADR-0503-a-text-that-does-not-fit-hides-a-range-of-its-line-and-an-ellipsis-stands-in-its-place.md)
-  for §2's clause on the background and the shadow of an ellipsis
+  for §2's clause on the background and the shadow of an ellipsis; and
+  [ADR-0509](ADR-0509-a-text-is-filled-with-a-colour-or-a-gradient-and-the-glyph-pipeline-draws-both.md)
+  for §1's clause that a style paints its glyphs with `color`: it has a fill
 - **Related:** [ADR-0066](ADR-0066-display-list-command-representation.md) (the closed `DrawOp`
   vocabulary), [ADR-0087](ADR-0087-raster-contract-and-cpu-backend.md) (the raster contract a new op
   joins), [ADR-0149](ADR-0149-interpolation-contracts.md) (`TextStyle` interpolation),
@@ -18,7 +20,7 @@
   command representation the new op follows)
 - **Revised:** 2026-12-23: §4 is the rule of a box decoration's shadow too, whose blur radius was
   an elevation until `DrawOp::BoxShadow` took a `BlurSigma`; the clamps it gives the engine are for
-  text.
+  text. 2026-12-24: §1 names the shadow list as the style holds it, an `Arc`.
 
 ## Context and problem statement
 
@@ -69,7 +71,7 @@ Chosen option: 3, because it paints what applications already write, and every s
 a paragraph op has to classify a shadow before it compiles.
 
 §1. **One paint vocabulary.** A `TextStyle` paints with `color` (the glyphs), `background_color`
-(the span's line boxes) and `shadows: Option<SharedSlice<Shadow>>` (`None` inherits, an empty list
+(the span's line boxes) and `shadows: Option<Arc<[Shadow]>>` (`None` inherits, an empty list
 clears). `foreground`, `background` and `TextShadow` are removed. The paint fields are read in one
 exhaustive destructure, `SpanPaint::of`, the twin of `TextStyle::layout_affecting_eq`: a new field
 does not compile until both classify it.

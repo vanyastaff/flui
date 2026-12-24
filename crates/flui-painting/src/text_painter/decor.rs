@@ -11,15 +11,16 @@ use super::built_once;
 use super::decoration::Drawn;
 use super::footprint::Footprint;
 use crate::canvas::Canvas;
-use crate::display_list::{BlurSigma, ShapedParagraph};
+use crate::display_list::{BlurSigma, GlyphFill, ShapedParagraph};
 use crate::paint::Paint;
-use crate::parley_text::{DecoratedStretch, GlyphColors, ParagraphLayout};
+use crate::parley_text::{DecoratedStretch, GlyphFills, ParagraphLayout};
 use crate::styling::{Color, Shadow};
 use crate::text_layout::SpanPaint;
 use crate::typography::{TextDecoration, TextStyle};
 
 type CachedBackgrounds = Box<[(Rect<f64>, Color)]>;
-type CachedDecorations = (Color, Box<[DecoratedStretch<Drawn>]>);
+/// The stretches, and the colour of the paragraph they were found in, where it is one.
+type CachedDecorations = (Option<Color>, Box<[DecoratedStretch<Drawn>]>);
 
 #[derive(Debug, Default)]
 struct DecorCache {
@@ -160,13 +161,13 @@ impl SpanDecor {
         }
     }
 
-    /// The stretches the spans' decorations are drawn along, over glyphs in `colors`
-    /// of a paragraph drawn in `root`. The colours of one layout stand while its decor does.
+    /// The stretches the spans' decorations are drawn along, over glyphs painted as `fills`
+    /// says in a paragraph drawn with `root`. The fills of one layout stand while its decor does.
     pub(super) fn decorated(
         &self,
         layout: &ParagraphLayout,
-        colors: &GlyphColors,
-        root: Color,
+        fills: &GlyphFills,
+        root: &GlyphFill,
     ) -> Cow<'_, [DecoratedStretch<Drawn>]> {
         if self.decorations.is_empty() {
             return Cow::Borrowed(&[]);
@@ -174,9 +175,11 @@ impl SpanDecor {
         let stretches = || {
             layout.decorated_stretches(&|site| {
                 let decoration = self.decorations.get(site.span).copied().flatten()?;
-                Drawn::of(decoration, colors.at(site.span), root)
+                Drawn::of(decoration, site.span, fills, root)
             })
         };
+        // A stretch names the paragraph's gradient and holds none of it.
+        let root = root.color();
         let cache = self.cache.get_or_init(Box::default);
         let (cached_root, cached_stretches) = cache
             .decorations

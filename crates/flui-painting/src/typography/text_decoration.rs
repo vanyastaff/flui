@@ -166,7 +166,7 @@ pub struct TextDecoration {
     pub lines: TextDecorationLines,
     /// Their shape.
     pub style: TextDecorationStyle,
-    /// Their colour; `None` draws them in the colour of the glyphs they run
+    /// Their colour; `None` draws them in the fill of the glyphs they run
     /// along.
     pub color: Option<Color>,
     /// Their thickness, as a multiple of the font's.
@@ -177,14 +177,14 @@ impl TextDecoration {
     /// No decoration: a span styled with it draws none, whatever it
     /// inherits.
     pub const NONE: Self = Self::new(TextDecorationLines::NONE);
-    /// A solid underline in the glyphs' colour.
+    /// A solid underline in the glyphs' fill.
     pub const UNDERLINE: Self = Self::new(TextDecorationLines::UNDERLINE);
-    /// A solid overline in the glyphs' colour.
+    /// A solid overline in the glyphs' fill.
     pub const OVERLINE: Self = Self::new(TextDecorationLines::OVERLINE);
-    /// A solid line-through in the glyphs' colour.
+    /// A solid line-through in the glyphs' fill.
     pub const LINE_THROUGH: Self = Self::new(TextDecorationLines::LINE_THROUGH);
 
-    /// `lines`, solid, in the glyphs' colour, at the font's thickness.
+    /// `lines`, solid, in the glyphs' fill, at the font's thickness.
     #[must_use]
     pub const fn new(lines: TextDecorationLines) -> Self {
         Self {

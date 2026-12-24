@@ -371,12 +371,12 @@ impl MenuStyle {
         self
     }
 
-    /// The labels' style. A style without a colour keeps the menu's black,
+    /// The labels' style. A style without a fill keeps the menu's black,
     /// so an app's text colour, chosen for its own background, cannot make
     /// a label vanish on the menu's.
     #[must_use]
     pub fn label(mut self, style: TextStyle) -> Self {
-        self.label = if style.color.is_some() {
+        self.label = if style.fill.is_some() {
             style
         } else {
             style.with_color(MENU_LABEL)

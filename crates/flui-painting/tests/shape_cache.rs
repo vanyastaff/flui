@@ -806,7 +806,10 @@ pub(crate) fn a_kept_paragraph_in_another_colour_is_painted_apart() {
         .with_style(TextStyle::default().with_color(root))
     };
     let colors = |painter: &TextPainter| -> Vec<_> {
-        painted(painter).runs().map(|run| run.color()).collect()
+        painted(painter)
+            .runs()
+            .map(|run| run.fill().and_then(flui_painting::GlyphFill::color))
+            .collect()
     };
     laid_out(&mut context, of(red, blue));
     let kept = laid_out(&mut context, of(red, blue));

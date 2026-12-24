@@ -225,8 +225,8 @@ pub(crate) struct RadialGradientInstance {
     pub center: [f32; 2],
     /// Normalized second circle radius.
     pub radius: f32,
-    /// Tile mode: Clamp=0, Repeat=1, Mirror=2, Decal=3.
-    pub tile_mode: f32,
+    /// GPU alignment padding, always zero.
+    pub(crate) padding: f32,
     /// Horizontal corner radii `[top-left, top-right, bottom-right, bottom-left]`.
     pub corner_radii: [f32; 4],
     /// Number of validated gradient stops.
@@ -263,7 +263,7 @@ impl RadialGradientInstance {
             bounds,
             center: [center.x, center.y],
             radius,
-            tile_mode: 0.0,
+            padding: 0.0,
             corner_radii,
             stop_count,
             stop_offset: 0,
@@ -284,9 +284,10 @@ impl RadialGradientInstance {
         self
     }
 
-    pub(crate) fn with_circles(mut self, focal: [f32; 4], tile: f32) -> Self {
+    /// Set the normalized focal centre, initial radius and inverse coordinate scale.
+    #[must_use]
+    pub(crate) const fn with_focal(mut self, focal: [f32; 4]) -> Self {
         self.focal = focal;
-        self.tile_mode = tile;
         self
     }
 

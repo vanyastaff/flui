@@ -1,9 +1,12 @@
 //! Text styling types.
 
 use std::num::NonZeroU16;
+use std::sync::Arc;
 
-use crate::styling::{Color, Shadow};
-use crate::typography::{FontFamilyName, FontFeature, FontVariation, SharedSlice, TextDecoration};
+use crate::styling::{Color, Gradient, Shadow};
+use crate::typography::{
+    FontFamilyName, FontFeature, FontVariation, SharedSlice, TextDecoration, TextFill,
+};
 
 /// The thickness of glyphs, on the CSS Fonts 4 scale of 1 to 1000.
 ///
@@ -208,8 +211,10 @@ impl StrutStyle {
 /// influence glyph shaping and layout.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TextStyle {
-    /// The colour the glyphs paint in.
-    pub color: Option<Color>,
+    /// What the glyphs are painted with, and a decoration that names no colour. A gradient is
+    /// laid over the box of the text the style is set for, its descendants included
+    /// (ADR-0509 §2). `None` inherits; a fill replaces an inherited one whole.
+    pub fill: Option<TextFill>,
     /// The colour filled behind the span: one rectangle per line box of its
     /// text, painted under its shadows and glyphs (ADR-0309).
     pub background_color: Option<Color>,
@@ -244,13 +249,18 @@ pub struct TextStyle {
     /// glyphs: each is the glyphs' silhouette in the shadow's colour, moved
     /// by its offset and blurred by its blur radius (ADR-0309). `None`
     /// inherits the enclosing style's; an empty list casts none.
-    pub shadows: Option<SharedSlice<Shadow>>,
+    /// A bare `Arc` and not a [`SharedSlice`], which an `Option` makes a word longer.
+    pub shadows: Option<Arc<[Shadow]>>,
     /// The lines drawn along the span's text, where its font puts them
     /// (ADR-0310). `None` inherits the enclosing style's;
     /// [`TextDecoration::NONE`] draws none.
     #[cfg_attr(feature = "serde", serde(default))]
     pub decoration: Option<TextDecoration>,
 }
+
+// A style is copied wherever it is inherited, merged or resolved, and a page holds tens of
+// thousands of them: a field that grows it costs memory in every text that has no use for it.
+const _: () = assert!(size_of::<TextStyle>() <= 224);
 
 impl TextStyle {
     /// Creates a new text style.
@@ -281,8 +291,8 @@ impl TextStyle {
             font_family_fallback,
             font_features,
             font_variations,
-            // Paint only: `GlyphColors` holds it beside the kept layout.
-            color: _,
+            // Paint only: `GlyphFills` holds it beside the kept layout.
+            fill: _,
             // Paint only: `SpanPaint::of` reads them over the kept layout.
             background_color: _,
             shadows: _,
@@ -301,11 +311,18 @@ impl TextStyle {
             && *font_variations == other.font_variations
     }
 
-    /// Sets the text color.
+    /// Fills the text with one colour.
     #[inline]
     #[must_use]
     pub fn with_color(mut self, color: Color) -> Self {
-        self.color = Some(color);
+        self.fill = Some(TextFill::Color(color));
+        self
+    }
+
+    /// Fills the text with a gradient, laid over the box of the text this style is set for.
+    #[must_use]
+    pub fn with_gradient(mut self, gradient: impl Into<Gradient>) -> Self {
+        self.fill = Some(TextFill::Gradient(Arc::new(gradient.into())));
         self
     }
 
@@ -392,7 +409,8 @@ impl TextStyle {
     #[inline]
     #[must_use]
     pub fn with_shadow(mut self, shadow: Shadow) -> Self {
-        self.shadows = Some(self.shadows.take().unwrap_or_default().with(shadow));
+        let cast = self.shadows.take().unwrap_or_default();
+        self.shadows = Some(cast.iter().copied().chain([shadow]).collect());
         self
     }
 
@@ -410,7 +428,7 @@ impl TextStyle {
     #[must_use]
     pub fn merge(&self, other: &TextStyle) -> Self {
         Self {
-            color: other.color.or(self.color),
+            fill: other.fill.clone().or_else(|| self.fill.clone()),
             background_color: other.background_color.or(self.background_color),
             font_size: other.font_size.or(self.font_size),
             sizing: other.sizing.or(self.sizing),

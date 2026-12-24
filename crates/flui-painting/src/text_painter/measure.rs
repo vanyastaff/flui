@@ -14,8 +14,8 @@ use super::decor::SpanDecor;
 use super::{
     Dropped, LayoutMetrics, LayoutSlot, TextBaseline, TextConstraints, TextLayoutCache, TextPainter,
 };
-use crate::parley_text::GlyphColors;
-use crate::text_layout::{FontsKey, TextContext, TextLayoutError, TextLayoutResult, drawn_color};
+use crate::parley_text::GlyphFills;
+use crate::text_layout::{FontsKey, TextContext, TextLayoutError, TextLayoutResult};
 
 impl TextPainter {
     /// What a cached layout was taken against: `text_ctx`'s collection and
@@ -65,10 +65,7 @@ impl TextPainter {
         let spec = self.paragraph_spec(&resolved, shaped);
         let layout = text_ctx.relayout(&spec, before)?;
         let metrics = Self::metrics_from(&layout.metrics(), constraints.min_width);
-        let colors = GlyphColors::of(
-            resolved.spans.iter().map(|(_, style)| style.as_ref()),
-            drawn_color(resolved.default_style.as_ref()),
-        );
+        let fills = self.text.as_ref().map_or_default(GlyphFills::of);
         let decor = SpanDecor::of(
             resolved.spans.iter().map(|(_, style)| style.as_ref()),
             self.ellipsis_style(resolved.default_style.as_ref()),
@@ -82,7 +79,7 @@ impl TextPainter {
             size: metrics.size,
             paragraph: OnceLock::new(),
             layout,
-            colors,
+            fills,
             decor,
         });
         text_ctx.keep_spans(resolved.spans);
@@ -362,13 +359,8 @@ impl TextPainter {
     }
 }
 
-/// Each shaped span's text and merged style, in shaping order; one span,
-/// the common paragraph, sits inline.
+/// Each shaped span's text and merged style, in shaping order.
 pub(super) use crate::text_layout::AuthoredSpans;
-
-/// The spans [`AuthoredSpans`] takes room for when it leaves its inline
-/// span, the room a `Vec`'s first push takes.
-const FIRST_SPILL: usize = 4;
 
 /// Owned typography shared by a measurement's committed and transient shapes.
 /// It never replaces the painter's authored span tree or crosses measurements.
@@ -409,11 +401,6 @@ pub(super) fn collect_authored_spans(span: &InlineSpan, spare: AuthoredSpans) ->
             kept_text.push_str(text);
             kept_style.clone_from(style);
         } else {
-            // Leaving the inline span, take room for `FIRST_SPILL` spans, so
-            // past it the spans grow to 4, 8, 16 and on as a `Vec`'s do.
-            if out.len() == out.inline_size() {
-                out.reserve_exact(FIRST_SPILL - out.len());
-            }
             out.push((text.to_owned(), style.clone()));
         }
         collected += 1;
@@ -489,24 +476,6 @@ mod tests {
         spans.iter().map(|(text, _)| text.as_str()).collect()
     }
 
-    /// One span sits inline; leaving it takes room for four, as a `Vec`'s
-    /// first push does, and past four the room doubles.
-    #[test]
-    fn authored_spans_keep_one_inline_and_then_grow_as_a_vec_does() {
-        for (spans, room) in [(1, 1), (2, 4), (4, 4), (5, 8)] {
-            let mut root = TextSpan::new("a");
-            for _ in 1..spans {
-                root = root.with_child(TextSpan::new(" b"));
-            }
-            let collected = collect_authored_spans(&InlineSpan::from(root), AuthoredSpans::new());
-            assert_eq!(
-                (collected.len(), collected.spilled(), collected.capacity()),
-                (spans, spans > 1, room),
-                "{spans} spans"
-            );
-        }
-    }
-
     /// Spans collected into spare ones are the spans a fresh collection gives,
     /// however many spare spans there were, and a text that fits the room of
     /// the spare text in its place is written there.
@@ -563,10 +532,15 @@ mod tests {
         );
         let long: InlineSpan = TextSpan::new("a".repeat(limit + 1)).into();
         ctx.keep_spans(collect_authored_spans(&long, AuthoredSpans::new()));
-        assert!(
-            ctx.spare_spans().is_empty(),
-            "a long text's room is not kept"
-        );
+        let kept = ctx.spare_spans();
+        assert!(kept.is_empty(), "a long text's room is not kept");
+        assert_eq!(kept.capacity(), 4, "the room of its spans is");
+        let mut many = TextSpan::new("a".repeat(limit));
+        for _ in 0..8 {
+            many = many.with_child(TextSpan::new("b"));
+        }
+        ctx.keep_spans(collect_authored_spans(&many.into(), AuthoredSpans::new()));
+        assert_eq!(ctx.spare_spans().capacity(), 4, "of a few, not of many");
     }
 
     /// A reclaim drops the spare spans with the rest of the scratch buffers.
@@ -575,7 +549,7 @@ mod tests {
         let mut ctx = TextContext::new(&FontCollection::new());
         ctx.keep_spans(collect_authored_spans(&three_spans(), AuthoredSpans::new()));
         ctx.reclaim(flui_foundation::memory::MemoryPressureLevel::Moderate);
-        assert!(ctx.spare_spans().is_empty());
+        assert!(ctx.spare_spans().is_empty(), "a reclaim keeps none");
     }
 
     /// A dry size is at least the minimum width it is asked at, as a layout's.

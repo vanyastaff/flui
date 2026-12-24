@@ -26,7 +26,9 @@
   [ADR-0503](ADR-0503-a-text-that-does-not-fit-hides-a-range-of-its-line-and-an-ellipsis-stands-in-its-place.md)
   for §1's clause that the ellipsis is shaped into the last kept line;
   [ADR-0505](ADR-0505-a-glyph-is-looked-for-in-every-family-its-style-lists.md)
-  for §7's "One family rule": every held family a style lists is walked, not one
+  for §7's "One family rule": every held family a style lists is walked, not one;
+  [ADR-0509](ADR-0509-a-text-is-filled-with-a-colour-or-a-gradient-and-the-glyph-pipeline-draws-both.md)
+  for §4's clause that a run carries a colour and no other paint attribute: it carries a fill
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md)
   (painting owns shaping; painted as measured), [ADR-0066](ADR-0066-display-list-command-representation.md)
   (the closed `DrawOp` vocabulary), [ADR-0067](ADR-0067-engine-owned-glyph-atlas.md) (the engine's

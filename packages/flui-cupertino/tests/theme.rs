@@ -20,7 +20,7 @@ use flui_cupertino::{
     ResolvedCupertinoTextTheme, ResolvedCupertinoTheme,
 };
 use flui_sdk::painting::styling::Color;
-use flui_sdk::painting::typography::TextStyle;
+use flui_sdk::painting::typography::{TextFill, TextStyle};
 use flui_sdk::platform::Brightness;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
@@ -412,7 +412,7 @@ pub fn every_text_role_set_on_the_theme_reaches_a_reader() {
     for (index, (name, slot, _)) in TEXT_ROLES.iter().enumerate() {
         let authored = TextStyle {
             font_size: Some(100.0 + f64::from(u8::try_from(index).unwrap())),
-            color: Some(Color::rgb(1, 2, 3)),
+            fill: Some(TextFill::Color(Color::rgb(1, 2, 3))),
             ..TextStyle::default()
         };
         let mut theme = CupertinoThemeData::default();
@@ -431,14 +431,14 @@ pub fn every_text_role_set_on_the_theme_reaches_a_reader() {
     let mut theme = CupertinoThemeData::default();
     theme.text_theme.primary_color = Some(CupertinoColors::SYSTEM_RED.into());
     let resolved = resolved(theme);
-    let red = Some(Color::rgb(255, 59, 48));
+    let red = Some(TextFill::Color(Color::rgb(255, 59, 48)));
     for (name, _, read) in &TEXT_ROLES {
         let expected = if name.contains("action") {
-            red
+            &red
         } else {
-            read(&defaults).color
+            &read(&defaults).fill
         };
-        assert_eq!(read(&resolved.text_theme).color, expected, "{name}");
+        assert_eq!(&read(&resolved.text_theme).fill, expected, "{name}");
     }
     assert_eq!(
         resolved.primary_color,

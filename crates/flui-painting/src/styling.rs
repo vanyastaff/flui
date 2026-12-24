@@ -31,6 +31,7 @@ pub use border::{BorderPosition, BorderSide, BorderStyle};
 pub use border_radius::{BorderRadius, BorderRadiusDirectional, BorderRadiusExt};
 pub use box_border::{Border, BorderDirectional, BoxBorder};
 pub use box_decoration_paint::DecorationPaintOptions;
+pub(crate) use box_decoration_paint::resolve_gradient;
 pub use color::{
     Color, LinearRgba, Oklab, ParseColorError, PremultipliedOklab, linear_to_srgb, srgb_to_linear,
 };

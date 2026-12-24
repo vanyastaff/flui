@@ -1,7 +1,8 @@
-// Gradient stops, shared by the linear, radial and sweep gradients.
+// Gradient stops, shared by the boxes and the glyphs a gradient fills.
 //
-// Stops live in one `rgba32float` texture, two texels per stop: the encoded
-// stop colour (sRGB straight, premultiplied Linear sRGB, or premultiplied
+// Stops live in one `rgba32float` texture, `gradient_stops`, which `gradient_lookup!`
+// (`shaders.rs`) binds where the including shader has room, two texels per stop: the
+// encoded stop colour (sRGB straight, premultiplied Linear sRGB, or premultiplied
 // Oklab), followed by the normalized stop position in `.x`.
 const GRADIENT_STOP_ROW_TEXELS: u32 = 1024u;
 
@@ -9,9 +10,6 @@ struct GradientStop {
     color: vec4<f32>,
     position: f32,
 }
-
-@group(1) @binding(0)
-var gradient_stops: texture_2d<f32>;
 
 fn gradientStopTexel(texel: u32) -> vec4<f32> {
     let at = vec2<u32>(texel % GRADIENT_STOP_ROW_TEXELS, texel / GRADIENT_STOP_ROW_TEXELS);

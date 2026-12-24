@@ -1150,13 +1150,19 @@ impl fmt::Debug for FontCollection {
 const TRIM_MAX_AGE: u64 = 4;
 
 /// A measurement's resolved spans: each one's text and its style merged
-/// over its ancestors', in order. Most paragraphs are one span.
-pub(crate) type AuthoredSpans =
-    smallvec::SmallVec<[(String, Option<crate::typography::TextStyle>); 1]>;
+/// over its ancestors', in order. They stay on the heap, one span too: a span is
+/// a few hundred bytes, a measurement hands its spans on several times, and the
+/// context keeps their room for the next one ([`TextContext::keep_spans`]).
+pub(crate) type AuthoredSpans = Vec<(String, Option<crate::typography::TextStyle>)>;
 
 /// The room of span text [`TextContext::keep_spans`] keeps between
 /// measurements: a paragraph of a few lines fits.
 pub(crate) const SPARE_SPAN_TEXT: usize = 4096;
+
+/// The spans [`TextContext::keep_spans`] keeps room for after a longer text: what a
+/// `Vec` takes for its first, so that a long paragraph of a few spans asks the heap for
+/// their texts alone.
+pub(crate) const SPARE_SPANS: usize = 4;
 
 /// One UI runtime's text service: Parley's font and layout contexts over a clone
 /// of the app's [`FontCollection`].
@@ -1236,10 +1242,12 @@ impl TextContext {
     /// Keep `spans`, a measurement's resolved spans, for the next measurement
     /// to copy its spans' texts into. Their styles are dropped now; their texts
     /// are kept while they hold no more than [`SPARE_SPAN_TEXT`] bytes of room
-    /// between them, so one long paragraph's text does not stay held.
+    /// between them, so one long paragraph's text does not stay held. Past that
+    /// the room of [`SPARE_SPANS`] spans is kept.
     pub(crate) fn keep_spans(&mut self, mut spans: AuthoredSpans) {
         if spans.iter().map(|(text, _)| text.capacity()).sum::<usize>() > SPARE_SPAN_TEXT {
-            return;
+            spans.clear();
+            spans.shrink_to(SPARE_SPANS);
         }
         for (text, style) in &mut spans {
             text.clear();

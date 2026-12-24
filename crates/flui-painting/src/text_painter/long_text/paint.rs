@@ -9,11 +9,11 @@ use smallvec::SmallVec;
 use super::blocks::LaidBlock;
 use super::{Block, Laid, LongTextPainter};
 use crate::canvas::Canvas;
-use crate::display_list::ShapedParagraph;
-use crate::parley_text::{DecoratedStretch, GlyphColors};
-use crate::text_layout::{SpanPaint, drawn_color};
+use crate::display_list::{PlacedFills, ShapedParagraph};
+use crate::parley_text::{DecoratedStretch, GlyphFills};
+use crate::text_layout::{SpanPaint, drawn_fill};
 use crate::text_painter::decor::{SpanDecor, paint_shadow, shadow_reach};
-use crate::text_painter::decoration::{self, Drawn, Pass};
+use crate::text_painter::decoration::{self, Drawn, Fills, Pass};
 use crate::text_painter::footprint::Footprint;
 use crate::typography::TextDecoration;
 
@@ -132,7 +132,8 @@ impl LongTextPainter {
             }
         }
 
-        let color = drawn_color(Some(&self.style));
+        // One gradient over the whole text, whichever blocks are in view.
+        let fill = drawn_fill(Some(&self.style), || self.blocks.box_of_text());
         let decorated: SmallVec<[_; INLINE_BLOCKS]> = blocks
             .iter()
             .map(|shown| {
@@ -140,7 +141,7 @@ impl LongTextPainter {
                 let mut stretches: std::borrow::Cow<'_, [DecoratedStretch<Drawn>]> = shown
                     .decor
                     .map_or(std::borrow::Cow::Borrowed(&[]), |decor| {
-                        decor.decorated(layout, &GlyphColors::default(), color)
+                        decor.decorated(layout, &GlyphFills::default(), &fill)
                     });
                 for (range, decoration) in ranges {
                     let range = within(shown.block, range);
@@ -150,24 +151,36 @@ impl LongTextPainter {
                     stretches
                         .to_mut()
                         .extend(layout.decorated_stretches(&|site| {
-                            let drawn = Drawn::of(*decoration, None, color);
+                            let drawn =
+                                Drawn::of(*decoration, site.span, &GlyphFills::default(), &fill);
                             drawn.filter(|_| site.is_in(&range))
                         }));
                 }
                 stretches
             })
             .collect();
+        let fills = Fills {
+            root: &fill,
+            spans: PlacedFills::default(),
+            at: offset,
+        };
         for (stretches, shown) in decorated.iter().zip(&blocks) {
-            decoration::draw(canvas, stretches, shown.at, Pass::UnderGlyphs);
+            decoration::draw(canvas, stretches, &fills, shown.at, Pass::UnderGlyphs);
         }
+        // Glyphs are drawn from their place down the text, and what they are filled with
+        // stands above it by as much.
+        let mut from = (offset, fill.clone());
         for shown in &blocks {
+            if from.0 != shown.place {
+                from = (shown.place, fill.raised(shown.place.dy - offset.dy));
+            }
             canvas.draw_or_measure(
                 || shown.footprint().glyphs_at(shown.place),
-                |canvas| canvas.draw_paragraph(&shown.glyphs(), shown.place, color),
+                |canvas| canvas.draw_paragraph(&shown.glyphs(), shown.place, from.1.clone()),
             );
         }
         for (stretches, shown) in decorated.iter().zip(&blocks) {
-            decoration::draw(canvas, stretches, shown.at, Pass::OverGlyphs);
+            decoration::draw(canvas, stretches, &fills, shown.at, Pass::OverGlyphs);
         }
     }
 }

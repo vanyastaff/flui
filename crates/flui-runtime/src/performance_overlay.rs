@@ -230,8 +230,12 @@ mod tests {
                 DrawOp::Paragraph {
                     paragraph,
                     offset,
-                    color,
-                } => (paragraph.text().to_owned(), *offset, *color),
+                    fill,
+                } => (
+                    paragraph.text().to_owned(),
+                    *offset,
+                    fill.color().expect("the readout is of one colour"),
+                ),
                 other => {
                     panic!("the readout records only paragraphs after the background: {other:?}")
                 }

@@ -202,18 +202,18 @@ impl LayerDispatcher<'_> {
         });
     }
 
-    /// Record a shaped paragraph with its top-left at `offset`; `color`
-    /// paints every glyph that carries no span colour of its own.
+    /// Record a shaped paragraph with its top-left at `offset`; `fill`
+    /// paints every glyph that carries no fill of its own.
     pub(crate) fn render_paragraph(
         &mut self,
         paragraph: &Arc<flui_painting::ShapedParagraph>,
         offset: Offset<f64>,
-        color: Color,
+        fill: &flui_painting::GlyphFill,
         transform: &Matrix4,
     ) {
         let position = Point::new(offset.dx, offset.dy);
         self.with_transform(transform, |painter| {
-            painter.draw_paragraph(paragraph, position, color);
+            painter.draw_paragraph(paragraph, position, fill.clone());
         });
     }
 

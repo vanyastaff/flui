@@ -20,7 +20,7 @@ use flui_painting::BoxShadowSide;
 use flui_painting::paint::{
     BlendMode, Clip, ClipOp, Image, ImageFilter, Paint, Path, PointMode, Shader,
 };
-use flui_painting::styling::{Color, linear_to_srgb};
+use flui_painting::styling::{Color, LinearGradient, linear_to_srgb};
 use flui_painting::typography::{FontWeight, TextSpan, TextStyle};
 use flui_painting::{TextConstraints, TextPainter};
 use flui_rendering::audit::{ContrastOutcome, ContrastReading, ContrastUnknown, TextContrast};
@@ -127,6 +127,11 @@ fn write(ctx: &mut CustomPaintContext<'_>, color: Color, size: f64, weight: Font
 /// Paints [`TEXT`] in black at 16 px.
 fn write_black(ctx: &mut CustomPaintContext<'_>) {
     write(ctx, Color::BLACK, 16.0, FontWeight::NORMAL);
+}
+
+/// A gradient of a text both ends of which stand out on white.
+fn dark_to_darker() -> LinearGradient {
+    LinearGradient::horizontal(vec![Color::rgb(40, 40, 40), Color::BLACK])
 }
 
 /// Fills the whole box with `color`.
@@ -357,6 +362,27 @@ fn a_text_is_judged_only_against_a_colour_the_scene_proves_is_behind_it() {
                 write_black(ctx);
             }),
             Expect::NotChecked(ContrastUnknown::UnresolvedBackdrop),
+        ),
+        (
+            "a text in a gradient of two colours that each stand out",
+            leaf(|ctx| {
+                fill(ctx, Color::WHITE);
+                let filled = TextStyle::default().with_gradient(dark_to_darker());
+                write_span(ctx, TextSpan::styled(TEXT, filled));
+            }),
+            Expect::NotChecked(ContrastUnknown::GradientFill),
+        ),
+        (
+            "a black text whose last letters are in a gradient",
+            leaf(|ctx| {
+                fill(ctx, Color::WHITE);
+                let (black, filled) = TEXT.split_at(3);
+                let filled =
+                    TextSpan::styled(filled, TextStyle::default().with_gradient(dark_to_darker()));
+                let style = TextStyle::default().with_color(Color::BLACK);
+                write_span(ctx, TextSpan::styled(black, style).with_child(filled));
+            }),
+            Expect::NotChecked(ContrastUnknown::GradientFill),
         ),
         (
             "nothing behind the text",

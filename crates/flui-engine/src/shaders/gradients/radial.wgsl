@@ -30,8 +30,7 @@ struct VertexOutput {
     @location(7) world_pos: vec2<f32>,
     @location(8) @interpolate(flat) clip_and_flags: vec2<u32>,
     @location(9) @interpolate(flat) focal: vec4<f32>,
-    @location(10) @interpolate(flat) tile: f32,
-    @location(11) @interpolate(flat) corner_radii_y: vec4<f32>,
+    @location(10) @interpolate(flat) corner_radii_y: vec4<f32>,
 }
 
 // Uniforms
@@ -76,7 +75,6 @@ fn vertexStage(
     out.center = instance.geometry.xy;
     out.radius = instance.geometry.z;
     out.focal = instance.focal;
-    out.tile = instance.geometry.w;
     out.rect_size = instance.bounds.zw;
     out.corner_radii = instance.corner_radii;
     out.corner_radii_y = instance.corner_radii_y;
@@ -95,47 +93,6 @@ fn vertexStage(
 // `include/coverage.wgsl` owns `ShadedFragment` and `premultipliedSource`, and
 // `include/fragment_folded.wgsl` / `include/fragment_second_source.wgsl` own the
 // two entry points. All this module owes them is `shadeFragment`.
-
-// A finite solution must also describe a circle with nonnegative radius.
-fn admissibleRoot(t: f32, r0: f32, dr: f32) -> bool {
-    let radius = r0 + t * dr;
-    return abs(t) <= 3.402823e38 && radius >= 0.0 && radius <= 3.402823e38;
-}
-
-// The second component is coverage: points outside the cone have no solution.
-fn radialParameter(p: vec2<f32>, center: vec2<f32>, radius: f32, focal: vec4<f32>) -> vec2<f32> {
-    let d = center - focal.xy;
-    let dr = radius - focal.z;
-    let q = p * focal.w - focal.xy;
-    if (all(d == vec2<f32>(0.0)) && radius == 0.0 && focal.z == 0.0) {
-        return vec2<f32>(0.0, 1.0);
-    }
-    let a = dot(d, d) - dr * dr;
-    let b = -2.0 * (dot(q, d) + focal.z * dr);
-    let c = dot(q, q) - focal.z * focal.z;
-    if (a == 0.0) {
-        if (b == 0.0) { return vec2<f32>(0.0); }
-        let t = -c / b;
-        return vec2<f32>(t, select(0.0, 1.0, admissibleRoot(t, focal.z, dr)));
-    }
-    let discriminant = b * b - 4.0 * a * c;
-    if (discriminant < 0.0) { return vec2<f32>(0.0); }
-    if (discriminant == 0.0) {
-        let t = -b / (2.0 * a);
-        return vec2<f32>(t, select(0.0, 1.0, admissibleRoot(t, focal.z, dr)));
-    }
-    // Avoid cancellation in one root; the other follows from their product.
-    let root = sqrt(discriminant);
-    let stable = -0.5 * (b + select(-root, root, b >= 0.0));
-    let t0 = stable / a;
-    let t1 = c / stable;
-    let valid0 = admissibleRoot(t0, focal.z, dr);
-    let valid1 = admissibleRoot(t1, focal.z, dr);
-    if (valid0 && valid1) { return vec2<f32>(max(t0, t1), 1.0); }
-    if (valid0) { return vec2<f32>(t0, 1.0); }
-    if (valid1) { return vec2<f32>(t1, 1.0); }
-    return vec2<f32>(0.0);
-}
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     // Check if inside rounded corners
@@ -164,30 +121,20 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
         in.corner_radii_y,
     );
 
-    let parameter = radialParameter(in.local_pos, in.center, in.radius, in.focal);
-    var t = parameter.x;
-    var valid = parameter.y;
-    if (in.tile == 1.0) {
-        t = t - floor(t);
-    } else if (in.tile == 2.0) {
-        let repeated = t - 2.0 * floor(t * 0.5);
-        t = 1.0 - abs(repeated - 1.0);
-    } else if (in.tile == 3.0 && (t < 0.0 || t > 1.0)) {
-        valid = 0.0;
-    }
-    let color_space = (in.clip_and_flags.y >> 2u) & 3u;
-    // Invalid roots must not reach stop interpolation with a NaN parameter.
+    let along = radialParameter(in.local_pos, in.center, in.radius, in.focal);
+    let flags = in.clip_and_flags.y;
+    let parameter = tiledParameter(along.x, along.y, flags & 3u);
     let color = interpolateGradientInSpace(
-        select(0.0, t, valid != 0.0),
+        parameter.x,
         gradientStopCount(in.stop_count),
         in.stop_offset,
-        color_space,
+        (flags >> 2u) & 3u,
         in.clip_position.xy,
     );
 
     var shaded: ShadedFragment;
     shaded.color = color;
-    shaded.coverage = edge_alpha * clip_alpha * valid;
+    shaded.coverage = edge_alpha * clip_alpha * parameter.y;
     return shaded;
 }
 
