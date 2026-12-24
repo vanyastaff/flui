@@ -339,7 +339,7 @@ macro_rules! coverage_correct_shader {
 }
 
 coverage_shaders! {
-    /// Tessellated shape shader — folded, weighted and isolation assemblies.
+    /// Tessellated shape shader: folded, weighted and isolation assemblies.
     ///
     /// Tessellated geometry has no instances to hang a clip slot on, so its clip
     /// arrives in a per-batch uniform rather than per instance; the clip block is
@@ -373,19 +373,19 @@ coverage_shaders! {
         [wgsl_source!("path_tiles_gradient.wgsl"), PATH_FILL_GRADIENT] "path_tiles.wgsl"
     );
 
-    /// Instanced linear gradient shader — folded, weighted and isolation assemblies.
+    /// Instanced linear gradient shader: folded, weighted and isolation assemblies.
     LINEAR_GRADIENT = coverage_correct_shader!(
         gradient "gradients/linear.wgsl",
         "@vertex fn vs_isolation(input: VertexInput, instance: InstanceInput) -> VertexOutput { return isolateVertex(vertexStage(input, instance)); }\n"
     );
 
-    /// Instanced radial gradient shader — folded, weighted and isolation assemblies.
+    /// Instanced radial gradient shader: folded, weighted and isolation assemblies.
     RADIAL_GRADIENT = coverage_correct_shader!(
         gradient "gradients/radial.wgsl",
         "@vertex fn vs_isolation(input: VertexInput, instance: InstanceInput) -> VertexOutput { return isolateVertex(vertexStage(input, instance)); }\n"
     );
 
-    /// Instanced sweep gradient shader — folded, weighted and isolation assemblies.
+    /// Instanced sweep gradient shader: folded, weighted and isolation assemblies.
     SWEEP_GRADIENT = coverage_correct_shader!(
         gradient "gradients/sweep.wgsl",
         "@vertex fn vs_isolation(input: VertexInput, instance: InstanceInput) -> VertexOutput { return isolateVertex(vertexStage(input, instance)); }\n"
