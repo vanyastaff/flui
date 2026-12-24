@@ -354,9 +354,11 @@ pub(crate) struct WindowContext {
     /// What occludes a shown window in its snapshot: a cloak or a locked
     /// session.
     pub(crate) visibility: Visibility,
-    /// Set between `WM_ENTERSIZEMOVE` and `WM_EXITSIZEMOVE`: a live resize,
-    /// whose `WM_SIZE` renders at once.
+    /// Set between `WM_ENTERSIZEMOVE` and `WM_EXITSIZEMOVE`: each `WM_SIZING` and
+    /// `WM_SIZE` is a step of the user's, whose frame is drawn in it.
     pub in_size_move: std::cell::Cell<bool>,
+    /// The size a drag is about to give the window, whose frame is drawn first.
+    pub(super) next_size: std::cell::Cell<super::resize_step::NextSize>,
     /// Set while the default procedure carries out a placement system command
     /// (`SC_MAXIMIZE`, `SC_MINIMIZE`, `SC_RESTORE`) the user worked: a caption
     /// button, the system menu or a double click on the title bar. A system
@@ -512,6 +514,7 @@ impl WindowContext {
             },
             cursor_grab: self.cursor_grab(),
             kept_below: self.kept_below.get(),
+            next_size: self.next_size.get(),
         }
     }
 
@@ -958,6 +961,7 @@ impl WindowProc {
                     if let Some(ctx) = ctx {
                         ctx.step(hwnd, WindowStep::SizeMoveStarted);
                         ctx.in_size_move.set(true);
+                        ctx.starts_drag();
                         ctx.enter_modal_loop(hwnd);
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -968,6 +972,7 @@ impl WindowProc {
                         ctx.exit_modal_loop();
                         ctx.in_size_move.set(false);
                         ctx.live_resize.set(false);
+                        ctx.ends_drag(hwnd);
                         ctx.step(hwnd, WindowStep::SizeMoveEnded);
                         // The snapshot ends the user's placement here: the next
                         // report that changes the placement is not the user's
@@ -982,20 +987,21 @@ impl WindowProc {
                 // proportion the application asked for.
                 windows::Win32::UI::WindowsAndMessaging::WM_SIZING => {
                     if let Some(ctx) = ctx {
-                        if ctx.in_size_move.get() {
-                            if !ctx.live_resize.replace(true) {
-                                ctx.publish_window_state(hwnd);
-                            }
-                            ctx.awaits_step(hwnd);
+                        if ctx.in_size_move.get() && !ctx.live_resize.replace(true) {
+                            ctx.publish_window_state(hwnd);
                         }
                         // SAFETY: for this message `lParam` is the address of
                         // the dragged `RECT`, which the system owns for the call
                         // and reads back; the null check guards a sender that
                         // breaks that contract.
-                        if let Some(proposed) = (lparam.0 as *mut RECT).as_mut()
-                            && ctx.hold_sizing(hwnd, wparam.0, proposed)
-                        {
-                            return Some(LRESULT(1));
+                        if let Some(proposed) = (lparam.0 as *mut RECT).as_mut() {
+                            let held = ctx.hold_sizing(hwnd, wparam.0, proposed);
+                            if ctx.in_size_move.get() {
+                                ctx.draws_ahead(hwnd, edges(*proposed));
+                            }
+                            if held {
+                                return Some(LRESULT(1));
+                            }
                         }
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1077,21 +1083,14 @@ impl WindowProc {
 
                     if let Some(ctx) = ctx {
                         let size = Size::new(width, height);
+                        // Before anyone reads the window: from here on it has its own size.
+                        let drawn_ahead = ctx.takes_size(size);
                         let prev_mode = ctx.mode.get();
                         if size_type != SIZE_MINIMIZED {
                             // The pointer the window holds follows its client area.
                             ctx.hold_again(hwnd);
                             ctx.step(hwnd, WindowStep::Resized((width, height)));
-                            ctx.update_window_state(|record| WindowRecord {
-                                bounds: Bounds {
-                                    size: Size::new(
-                                        ctx.scale.ratio().to_logical(width as f64),
-                                        ctx.scale.ratio().to_logical(height as f64),
-                                    ),
-                                    ..record.bounds
-                                },
-                                ..record
-                            });
+                            ctx.record_client_size(size);
                         }
 
                         // Handle the state transition
@@ -1193,18 +1192,17 @@ impl WindowProc {
                             ctx.report_resize(size);
                         }
 
-                        // During a live resize, render synchronously at the new size,
-                        // in the same WM_SIZE that reconfigured the surface: Win32 does
-                        // not post a WM_PAINT for every drag step of the modal loop, so
-                        // the next frame would lag behind the window and the compositor
-                        // would stretch the stale one. Any other resize (a command, a
+                        // A step of a live resize ends here with its frame on the screen,
+                        // drawn before the window took the size or now: Win32 does not
+                        // post a WM_PAINT for every drag step of the modal loop, so the
+                        // next frame would lag behind the window. Any other resize (a command, a
                         // mode change, a DPI change) asks for one frame instead, which
                         // the owner draws after whatever else this turn changes: a
                         // frame per step of a multi-step change would show its
                         // intermediate sizes. So does a step whose swap chain gives no
                         // room in time. A minimized window has nothing to present.
                         if size_type != SIZE_MINIMIZED {
-                            let drawn = ctx.in_size_move.get() && ctx.draws_step(hwnd);
+                            let drawn = ctx.in_size_move.get() && ctx.ends_step(hwnd, drawn_ahead);
                             if !drawn {
                                 ctx.redraw_if_still_owned(hwnd);
                             }
@@ -1696,6 +1694,8 @@ pub(crate) struct OwnerTracking {
     /// Whether the window is kept below the others; whether it is kept above
     /// them is its `WS_EX_TOPMOST` style, which another program may change.
     pub(crate) kept_below: bool,
+    /// The rectangle a drag is about to give the window, which it reads as its own.
+    pub(super) next_size: super::resize_step::NextSize,
 }
 
 /// Whether a `WM_SYSCOMMAND` is one that places the window: maximize, minimize
@@ -1778,6 +1778,7 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
         interaction,
         cursor_grab,
         kept_below,
+        next_size,
     } = tracking;
     // SAFETY: a plain style query; a stale handle reads as no style.
     let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 };
@@ -1812,6 +1813,20 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
             },
         )
     };
+    if let super::resize_step::NextSize::Coming(next) = next_size {
+        window = RECT {
+            left: next.window.left,
+            top: next.window.top,
+            right: next.window.right,
+            bottom: next.window.bottom,
+        };
+        client = RECT {
+            left: 0,
+            top: 0,
+            right: next.client.width,
+            bottom: next.client.height,
+        };
+    }
     // The rectangle the window returns to: Win32's own for a maximized or
     // minimized window (`rcNormalPosition`), and for a fullscreen one the
     // rectangle it was given on entering, taken from the same source.

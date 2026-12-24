@@ -32,7 +32,7 @@ use crate::owner::windows::room::{HeldPaint, SwapChainRoom};
 /// How long a window's procedure waits for room at a time: a few refreshes, so
 /// that a swap chain which gives none for its whole grace holds the input of a
 /// loop that is not the main one no longer than this.
-const ROOM_SLICE: Duration = Duration::from_millis(50);
+pub(super) const ROOM_SLICE: Duration = Duration::from_millis(50);
 
 /// A window's frame requests, from any thread.
 ///
@@ -108,6 +108,11 @@ impl FrameRoom {
         }
     }
 
+    /// The room of the window's chain.
+    pub(super) fn chain(&self) -> &SwapChainRoom {
+        &self.chain
+    }
+
     /// When a refresh of the display the window is on began, the newest its chain told.
     #[cfg(test)]
     pub(super) fn refreshed(&self) -> Option<Instant> {
@@ -159,7 +164,7 @@ fn frame_request(begun: Option<Begun>) -> FrameRequest {
 /// The compositor's last and next refresh around now, from the desktop window manager's timing
 /// report and the performance counter it is measured on (ADR-0347). `None` when the window manager
 /// is not compositing (it has no timing to report) or the report cannot be placed.
-fn compositor_refresh() -> Option<RefreshTiming> {
+pub(super) fn compositor_refresh() -> Option<RefreshTiming> {
     use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
     use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
@@ -205,8 +210,8 @@ impl WindowContext {
     }
 
     /// [`Self::request_frame`] for a step of a live resize, which returns with
-    /// the frame presented: the window has its new size already, and Win32
-    /// waits for no content before it shows it.
+    /// the frame presented: Win32 waits for no content before it shows a window
+    /// at another size.
     pub(super) fn request_resize_step(&self) {
         self.dispatch_frame(frame_request(self.frame_room.started.take()).resize_step());
     }
@@ -264,55 +269,5 @@ impl WindowContext {
             room.chain.wait(wait);
         }
         false
-    }
-
-    /// Draws the frame of the size `hwnd`, this context's window, took inside a
-    /// move or a resize, in the message that says so, and ends with the frame on
-    /// the screen (ADR-0500 §5): the loop then asks for the pointer's newest place
-    /// right after a refresh, and the frame of the next size has the whole of the
-    /// next one to be drawn in. Waits [`ROOM_SLICE`] at most, for room and for the
-    /// screen together. `false` where the frame did not start.
-    pub(super) fn draws_step(&self, hwnd: HWND) -> bool {
-        let began = Instant::now();
-        if !self.starts_frame(hwnd) {
-            return false;
-        }
-        let waited = began.elapsed();
-        self.request_resize_step();
-        if !self.waits_until_shown(hwnd, ROOM_SLICE.saturating_sub(waited)) {
-            self.frame_room.chain.step_skips_display();
-        }
-        true
-    }
-
-    /// The user is about to give `hwnd`, this context's window, another size: what
-    /// it drew since the last one, or before the first, is on the screen before
-    /// the window takes it, or the frame of the new size would queue behind it.
-    pub(super) fn awaits_step(&self, hwnd: HWND) {
-        self.waits_until_shown(hwnd, ROOM_SLICE);
-    }
-
-    /// Waits until the display shows the last frame of `hwnd`, for `most` at the
-    /// longest. `false` without a wait, where the display did not answer the waits
-    /// before ([`SwapChainRoom::awaits_display`]). As in [`Self::starts_frame`],
-    /// the application's code may run meanwhile and close the window.
-    fn waits_until_shown(&self, hwnd: HWND, most: Duration) -> bool {
-        let (chain, end) = (&self.frame_room.chain, Instant::now() + most);
-        let mut now = Instant::now();
-        while self.still_owns(hwnd) && self.snapshot.presents_frames() && !chain.is_empty(now) {
-            let due = chain.awaits_display();
-            let left = end.saturating_duration_since(now);
-            if due && !left.is_zero() {
-                chain.wait(left);
-                now = Instant::now();
-                continue;
-            }
-            chain.window_rests();
-            if due {
-                chain.display_is_silent();
-            }
-            return due;
-        }
-        true
     }
 }

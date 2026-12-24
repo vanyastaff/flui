@@ -4,6 +4,9 @@
 - **Date:** 2026-12-23
 - **Supersedes:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   §2's "The executor makes no surface either" only: a slot makes the surfaces on its window's layers.
+- **Superseded-by:** [ADR-0523](ADR-0523-a-live-resize-on-windows-draws-a-size-before-the-window-takes-it.md)
+  for §5 only: a step of a drag is drawn before the window takes its size, and still ends with its frame
+  on the screen.
 - **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   §2 and §5 (the owner makes a window's surface, the slot configures it),
   [ADR-0063](ADR-0063-the-renderer-owns-its-surface-target.md)

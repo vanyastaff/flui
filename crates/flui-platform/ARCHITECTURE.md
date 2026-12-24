@@ -406,9 +406,12 @@ this one path (ADR-0151 §9).
   the exposed part showing what lay there before. A host whose compositor
   keeps the window's last frame never sets it.
 - **A frame request says when the user's drag waits for it.**
-  `FrameRequest::resize_step` is set by the Win32 host, whose window has its
-  new size before anything is drawn for it and takes the next one once the
-  request returns (ADR-0504).
+  `FrameRequest::resize_step` is set by the Win32 host, whose window takes its
+  size once the request returns, whatever is drawn by then (ADR-0523).
+- **A host may hold a frame until its size can follow.**
+  `SurfaceTarget::before_shown` is called on the thread that presents, right
+  before a frame can be seen. The Win32 host waits there in a drag, so the
+  desktop finds the frame and the window's size at one refresh (ADR-0523 §2).
 - **A surface target hears of a frame twice.** `frame_sent_notify` on the
   window's thread as a frame goes to a raster thread, then `pre_present_notify`
   as it presents or `frames_settled_notify` where it does not, each with the
