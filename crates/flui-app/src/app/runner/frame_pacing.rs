@@ -22,10 +22,11 @@ pub(super) enum WakeAction {
     /// Run the full frame pipeline — the pre-existing path, unchanged:
     /// frames are enabled and there is real work or a requested frame.
     Render,
-    /// Frames are disabled (`AppLifecycleState::Hidden`/`Paused`/
-    /// `Detached`): drain owner commands, poll ready async tasks, and service
+    /// No frame runs: they are disabled (`AppLifecycleState::Hidden`/`Paused`/
+    /// `Detached`), or the window system does not give the ones asked for
+    /// (ADR-0507 §1). Drain owner commands, poll ready async tasks, and service
     /// input deadlines through `UiRuntime::pump_background`. Visual work stays
-    /// pending until frames re-enable; animation, build, layout, paint, and
+    /// pending until a frame is given; animation, build, layout, paint, and
     /// presentation do not run.
     PumpBackground,
     /// A spurious wake while frames are enabled: nothing dirty, no
@@ -35,7 +36,7 @@ pub(super) enum WakeAction {
 
 /// Decides what a platform wake should do, given whether the runtime runs
 /// frames ([`UiRuntime::runs_frames`](flui_runtime::ui_runtime::UiRuntime::runs_frames):
-/// the scheduler's frames are enabled, ADR-0035, or a frame of a covered
+/// the scheduler's frames are enabled, ADR-0035, and come, ADR-0507, or a frame of a covered
 /// window's own window serves the frame it owes its surface, ADR-0389)
 /// alongside the dirty/frame-requested signals.
 ///
@@ -262,7 +263,7 @@ pub(super) fn after_pump(presented: bool, holding: bool, keeps_gate_open: bool) 
 /// ([`BackgroundPace`]): about one refresh of a 60 Hz display.
 const BACKGROUND_TURN_PACE: std::time::Duration = std::time::Duration::from_millis(16);
 
-/// The bound on the turns of the runtimes no window of which is seen
+/// The bound on the turns of the runtimes no frame serves
 /// (ADR-0507), as a deadline rather than a sleep on the loop's thread.
 ///
 /// No present and no display bounds such a turn, so a task that asks for its

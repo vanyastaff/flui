@@ -79,6 +79,35 @@ fn runner_unseen() {
                 runner_unseen::a_timer_goes_on_in_a_window_nobody_sees as fn(),
             ),
             (
+                "runner_unseen::a_timer_goes_on_in_a_window_whose_frames_do_not_come",
+                runner_unseen::a_timer_goes_on_in_a_window_whose_frames_do_not_come as fn(),
+            ),
+            (
+                "runner_unseen::a_woken_task_runs_in_a_window_whose_frames_do_not_come",
+                runner_unseen::a_woken_task_runs_in_a_window_whose_frames_do_not_come as fn(),
+            ),
+            (
+                "runner_unseen::work_queued_behind_a_frame_that_does_not_come_is_done",
+                runner_unseen::work_queued_behind_a_frame_that_does_not_come_is_done as fn(),
+            ),
+            (
+                "runner_unseen::a_late_frame_serves_its_own_work",
+                runner_unseen::a_late_frame_serves_its_own_work as fn(),
+            ),
+            (
+                "runner_unseen::a_window_seen_again_waits_for_its_first_frame",
+                runner_unseen::a_window_seen_again_waits_for_its_first_frame as fn(),
+            ),
+            (
+                "runner_unseen::a_change_made_without_frames_is_drawn_once_they_come",
+                runner_unseen::a_change_made_without_frames_is_drawn_once_they_come as fn(),
+            ),
+            (
+                "runner_unseen::a_turn_inside_a_runtime_without_word_of_its_frames_is_given_again",
+                runner_unseen::a_turn_inside_a_runtime_without_word_of_its_frames_is_given_again
+                    as fn(),
+            ),
+            (
                 "runner_unseen::a_task_woken_from_a_thread_runs_in_a_covered_window",
                 runner_unseen::a_task_woken_from_a_thread_runs_in_a_covered_window as fn(),
             ),

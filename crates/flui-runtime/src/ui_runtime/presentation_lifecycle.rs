@@ -730,8 +730,10 @@ impl UiRuntime {
     ///
     /// A frame asked for before they went off may never come, so a turn of the
     /// owner is asked for; it also moves the runtime's deadlines when they come
-    /// back. The frame that then takes over is the scheduler's own to ask for.
+    /// back. The frame that then takes over is the scheduler's own to ask for,
+    /// and what waited before begins its wait for it here.
     fn hand_over_work(&self) {
+        self.frame_wait.start_over();
         if let Some(owner_turn) = &self.owner_turn {
             owner_turn();
         }

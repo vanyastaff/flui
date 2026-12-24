@@ -511,22 +511,21 @@ impl RasterHost {
     }
 
     /// The loop's next wake for raster work: the earliest
-    /// [`window_deadline`](Self::window_deadline) of the windows whose frames
-    /// run (`frames_run`). A window whose frames are off is left out: only
-    /// its own frame serves its surface, so its deadline would wake the loop
-    /// for a past instant no wake moves; the device's next rebuild is still
-    /// counted through every window whose frames run.
+    /// [`window_deadline`](Self::window_deadline) of the windows, at which
+    /// `frame_due` has each one asked for its frame. A window whose frames are
+    /// off is left out by it: only its own frame serves its surface, so its
+    /// deadline would wake the loop for a past instant no wake moves; the
+    /// device's next rebuild is still counted through every other window.
     pub(crate) fn wake_deadline(
         &self,
-        frames_run: impl Fn(PresentationAddress) -> bool,
+        frame_due: impl Fn(PresentationAddress, Instant) -> Option<Instant>,
     ) -> Option<Instant> {
         let placed = self.placed.as_ref()?;
         placed
             .slots
             .keys()
             .copied()
-            .filter(|&address| frames_run(address))
-            .filter_map(|address| self.window_deadline(address))
+            .filter_map(|address| frame_due(address, self.window_deadline(address)?))
             .min()
     }
 

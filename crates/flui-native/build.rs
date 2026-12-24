@@ -29,6 +29,9 @@ fn main() {
                 ))
             )
         },
+        // A host whose event loop is the system's, so it wakes for the
+        // application's turn deadline by a timer of the system's.
+        turn_timer: { any(apple_host, target_arch = "wasm32") },
         // A native host with an event loop of its own, which turns at the
         // application's turn deadline: every host but the headless one.
         native_loop: {

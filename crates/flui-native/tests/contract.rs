@@ -1986,9 +1986,8 @@ mod native_windows {
         delivered
     }
 
-    // `Key::Dead` with its accent, not as its unshifted character, so a shortcut bound
-    // `NamedKey::Dead`, not as its unshifted character, so a shortcut bound
-    // to that character does not fire mid-composition.
+    // `Key::Dead` with its accent, not its unshifted character, so a shortcut bound to that
+    // character does not fire mid-composition.
     fn dead_key_is_reported_as_dead() {
         dead_key_reports_dead(DeadKeyCase::UsInternationalAcute);
     }

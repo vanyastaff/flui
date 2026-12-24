@@ -453,3 +453,30 @@ fn completion_demand_waits_out_failure_backoff_without_spinning() {
         "standing completion callback runs on the presented retry"
     );
 }
+
+/// A frame to try again in a window that is given none is asked for once: the window keeps the
+/// request, and a loop told of the deadline again would ask at each frame of another window.
+///
+/// Red-check: name the deadline at each question, or not once it has passed.
+#[test]
+fn a_frame_to_try_again_is_asked_for_once_while_none_comes() {
+    let clock = ManualClock::new();
+    let mut runtime = crate::owner_publication::runtime_on_manual_clock(&clock);
+    runtime
+        .attach_root_widget(&flui_widgets::Text::new("refused"))
+        .expect("mount text");
+    let mut sink = Failing::new(SubmitVerdict::Failed, 1);
+    assert!(!host_turn(&mut runtime, &mut sink, &clock));
+    let retry = runtime
+        .failure_retry_deadline()
+        .expect("a failed frame waits out the dropped-frame backoff");
+
+    runtime.scheduler().withhold_frames();
+    assert_eq!(runtime.frame_due(), Some(retry), "to come");
+    clock.advance(retry.saturating_duration_since(clock.now()));
+    assert_eq!(runtime.frame_due(), Some(retry), "due");
+    assert_eq!(runtime.frame_due(), None, "the window was asked");
+
+    runtime.scheduler().frame_given();
+    assert_eq!(runtime.frame_due(), Some(retry), "a frame can serve it");
+}

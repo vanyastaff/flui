@@ -5,6 +5,8 @@ use std::num::NonZeroUsize;
 
 use web_time::Instant;
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::super::frame_pacing::WakeAction;
 use super::BeforeFrame;
 
 use super::shared_host::SharedRasterHost;
@@ -397,6 +399,24 @@ impl RasterSlot {
         self.host
             .try_read(|host| host.window_deadline(address))
             .flatten()
+    }
+
+    /// Show or hide the window's slot for a wake that comes to `action`, before
+    /// the wake runs; one that does nothing leaves the slot as it is.
+    ///
+    /// A window whose frames are off cannot be seen, and hides, unless its own
+    /// frame serves the one it owes its surface (ADR-0389). One whose frames
+    /// only do not come may be seen, and keeps what it shows (ADR-0507 §1).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app::runner) fn show_for(
+        &self,
+        ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
+        action: WakeAction,
+    ) {
+        if action != WakeAction::Skip {
+            let shown = action == WakeAction::Render || ui_runtime.scheduler().frames_enabled();
+            self.show(ui_runtime, shown);
+        }
     }
 
     /// Show the window's slot, or hide it when the window cannot be seen: a slot

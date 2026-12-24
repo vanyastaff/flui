@@ -48,15 +48,6 @@ impl TurnDeadline {
         self.armed
     }
 
-    /// The instant armed, if any. A host that schedules a timer for it reads
-    /// it before [`arm`](Self::arm) and keeps the timer it has when the
-    /// instant did not change: AppKit and the web, which time the deadline
-    /// with a timer per answer.
-    #[cfg(any(target_os = "macos", target_arch = "wasm32", test))]
-    pub(crate) fn armed(&self) -> Option<web_time::Instant> {
-        self.armed
-    }
-
     /// Whether the armed instant is due at `now`. When it is, the caller
     /// gives the owner one turn, which serves every deadline not later than
     /// `now`.
@@ -66,6 +57,89 @@ impl TurnDeadline {
         }
         self.served = Some(self.served.map_or(now, |served| served.max(now)));
         true
+    }
+}
+
+/// The turn deadline of a loop that does not wait itself (AppKit, UIKit, the web): one timer of
+/// the system's runs for it, and asks the application again as it fires.
+///
+/// The deadline moves on with every frame the application waits for (ADR-0507 §1), so a later
+/// answer schedules no timer: the one that runs finds it as it fires. An earlier one supersedes
+/// that timer, which then does nothing.
+#[cfg(any(turn_timer, test))]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct TurnTimer {
+    deadline: TurnDeadline,
+    runs: Option<ScheduledTurn>,
+    /// The number of the timer scheduled last.
+    last: u64,
+}
+
+/// A timer the host schedules, to fire at `at`.
+#[cfg(any(turn_timer, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScheduledTurn {
+    pub(crate) at: web_time::Instant,
+    number: u64,
+}
+
+/// What a timer that fired and asked the application comes to.
+#[cfg(any(turn_timer, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TimedTurn {
+    /// The owner takes its turn.
+    Due,
+    /// It does later: the host schedules this timer.
+    Later(ScheduledTurn),
+    /// The application waits for no turn, or one served it.
+    Unasked,
+}
+
+#[cfg(any(turn_timer, test))]
+impl TurnTimer {
+    /// The application answered `answer`: the timer the host schedules for it. `None` where the
+    /// one that runs fires no later, or where nothing is waited for.
+    pub(crate) fn arm(&mut self, answer: Option<web_time::Instant>) -> Option<ScheduledTurn> {
+        let at = self.deadline.arm(answer)?;
+        if self.runs.is_some_and(|runs| runs.at <= at) {
+            return None;
+        }
+        self.last = self
+            .last
+            .checked_add(1)
+            .expect("BUG: a timer for each turn of the owner fits in u64");
+        let timer = ScheduledTurn {
+            at,
+            number: self.last,
+        };
+        self.runs = Some(timer);
+        Some(timer)
+    }
+
+    /// `timer` fired: whether it is the one that runs, whose host asks the application now and
+    /// tells [`asked`](Self::asked) what it answered.
+    pub(crate) fn fired(&mut self, timer: ScheduledTurn) -> bool {
+        self.runs.take_if(|runs| *runs == timer).is_some()
+    }
+
+    /// The application, asked at `now` by the timer that fired, answered `answer`.
+    pub(crate) fn asked(
+        &mut self,
+        answer: Option<web_time::Instant>,
+        now: web_time::Instant,
+    ) -> TimedTurn {
+        let _ = self.deadline.arm(answer);
+        if self.deadline.take_due(now) {
+            return TimedTurn::Due;
+        }
+        self.arm(answer)
+            .map_or(TimedTurn::Unasked, TimedTurn::Later)
+    }
+
+    /// No timer runs: the system refused the one scheduled last, or the loop ended.
+    #[cfg(any(target_os = "ios", target_arch = "wasm32"))]
+    pub(crate) fn cancel(&mut self) {
+        self.runs = None;
     }
 }
 
@@ -252,7 +326,7 @@ mod tests {
 
     use web_time::Instant;
 
-    use super::{TurnDeadline, WakeDeadline, WakeTurn};
+    use super::{TimedTurn, TurnDeadline, TurnTimer, WakeDeadline, WakeTurn};
 
     /// A turn delivered for the deadline serves every answer not later than
     /// its time: a past instant answered again is not armed again, a later
@@ -281,8 +355,43 @@ mod tests {
         ];
         for (case, answer, armed) in table {
             assert_eq!(deadline.arm(*answer), *armed, "{case}");
-            assert_eq!(deadline.armed(), *armed, "{case}: what a timer reads");
         }
+    }
+
+    /// The timer a host that does not wait itself keeps for the turn deadline. Frames that move
+    /// the deadline on schedule none, an earlier instant supersedes the one that runs, and the
+    /// one that fires gives the turn by what the application answers then: a frame may have
+    /// served what it was scheduled for.
+    ///
+    /// Red-check: schedule a timer for each answer; or give the turn by the last answer alone.
+    #[test]
+    fn a_timer_asks_again_as_it_fires() {
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        let mut timer = TurnTimer::default();
+        let scheduled = timer.arm(Some(at(100))).expect("the first is scheduled");
+        assert_eq!(scheduled.at, at(100));
+        for later in [116, 133, 150] {
+            assert_eq!(timer.arm(Some(at(later))), None, "one that runs asks again");
+        }
+        assert_eq!(timer.arm(None), None);
+
+        assert!(timer.fired(scheduled));
+        assert!(!timer.fired(scheduled), "once");
+        let TimedTurn::Later(rest) = timer.asked(Some(at(150)), at(100)) else {
+            panic!("the frames went on");
+        };
+        assert_eq!(rest.at, at(150));
+
+        let sooner = timer.arm(Some(at(120))).expect("an earlier instant");
+        assert!(!timer.fired(rest), "superseded");
+        assert!(timer.fired(sooner));
+        assert_eq!(timer.asked(Some(at(120)), at(120)), TimedTurn::Due);
+        assert_eq!(timer.arm(Some(at(120))), None, "that turn served it");
+
+        let last = timer.arm(Some(at(300))).expect("a new instant");
+        assert!(timer.fired(last));
+        assert_eq!(timer.asked(None, at(300)), TimedTurn::Unasked);
     }
 
     /// A deadline is armed when asked for, delivered once when due, and armed

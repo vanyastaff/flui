@@ -18,6 +18,7 @@ use flui_view::{LifecycleContext, RebuildHandle, RebuildReason};
 use flui_widgets::{AnimatedSlide, MotionBuilder, SizedBox};
 use web_time::Instant;
 
+use super::super::frame_pacing::WakeAction;
 use super::RasterSlot;
 use super::tests::{window_placed, window_showing};
 use crate::app::ui_runtime::UiRuntime;
@@ -196,6 +197,33 @@ fn a_slide_in_a_window_that_hid_goes_on_once_it_is_seen() {
     let seen = start + REFRESH * 3;
     assert!(slot.pump(&mut ui_runtime, seen, None));
     assert_eq!(shown(&slots, drawn), [track_time(seen)]);
+}
+
+/// A window whose frames do not come may still be seen, so its slot stays shown in the wakes that
+/// draw no frame, and its slide goes on; one nobody sees hides in the same wake.
+///
+/// Red-check: hide the slot in each wake without a frame, or in none.
+#[test]
+fn a_window_whose_frames_do_not_come_keeps_its_slot_shown() {
+    let (mut ui_runtime, slot, _slots) = window_sliding();
+    let shown = |slot: &RasterSlot| {
+        let read = |host: &super::RasterHost| {
+            let placed = host.placed.as_ref().expect("the window has a slot");
+            placed.slots[&slot.address].visibility.is_shown()
+        };
+        slot.host.try_read(read).expect("the host is at rest")
+    };
+    ui_runtime.scheduler().withhold_frames();
+    slot.show_for(&mut ui_runtime, WakeAction::PumpBackground);
+    assert!(shown(&slot), "it may be seen");
+
+    ui_runtime.update_window_visibility(slot.address.presentation_id, false);
+    slot.show_for(&mut ui_runtime, WakeAction::Skip);
+    assert!(shown(&slot), "a wake that does nothing");
+    slot.show_for(&mut ui_runtime, WakeAction::PumpBackground);
+    assert!(!shown(&slot), "nobody sees it");
+    slot.show_for(&mut ui_runtime, WakeAction::Render);
+    assert!(shown(&slot), "it draws the frame it owes its surface");
 }
 
 /// A raster thread draws the tracks with no frame of the window's, and a tick of its own that

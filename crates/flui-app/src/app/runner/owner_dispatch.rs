@@ -1002,13 +1002,14 @@ pub(super) fn with_owner_callback<R>(run: impl FnOnce(bool) -> R) -> R {
     run(callback.resumes_carried_work())
 }
 
-/// The owner's turn of the runtimes no window of which is seen (ADR-0507).
+/// The owner's turn of the runtimes no frame serves (ADR-0507).
 ///
-/// A window system gives such a window no frame: a compositor holds back its
+/// A window system gives a window nobody sees no frame: a compositor holds back its
 /// frame callback, a browser its animation frame, AppKit its display pass, and
-/// a stopped Android activity has no surface. The timers, tasks and commands of
-/// those runtimes run here instead, on every host's wake, at most once per pace
-/// (`BackgroundPace`). A runtime of a window that is seen is left to its frames.
+/// a stopped Android activity has no surface. It tells of that late or never, so
+/// a runtime whose frame has not come for a while counts too. The timers, tasks and
+/// commands of those runtimes run here instead, on every host's wake, at most once
+/// per pace (`BackgroundPace`). A runtime that is given frames is left to them.
 pub(super) fn serve_unseen_runtimes() {
     // A turn that continues carried work spends itself on it: the runtimes'
     // turns would grow the queue it is there to shorten. The next turn has them.
@@ -1017,14 +1018,14 @@ pub(super) fn serve_unseen_runtimes() {
             let state = slot.borrow();
             (state.installed_host.clone(), state.owner_turn_wake.clone())
         });
-        let unseen = host
+        let frameless = host
             .logical()
             .runtimes_without_frames()
             .expect("BUG: an owner's turn runs outside pure publication");
         // The code of a runtime on the stack may run the loop itself, in a
         // modal loop of the system. That runtime's turn comes after it.
-        let on_the_stack = a_runtime_is_checked_out(|status| !status.frames_enabled);
-        if unseen.is_empty() && !on_the_stack {
+        let on_the_stack = a_runtime_is_checked_out(|status| !status.frames_run);
+        if frameless.is_empty() && !on_the_stack {
             APP_RUNTIME.with(|slot| slot.borrow().background_pace.clear());
             return None;
         }
@@ -1034,7 +1035,7 @@ pub(super) fn serve_unseen_runtimes() {
         let now = crate::app::runner::run_now();
         let admitted = APP_RUNTIME.with(|slot| {
             let pace = &slot.borrow().background_pace;
-            let admitted = !unseen.is_empty() && pace.admit(now);
+            let admitted = !frameless.is_empty() && pace.admit(now);
             if on_the_stack {
                 pace.owe(now);
             }
@@ -1045,7 +1046,7 @@ pub(super) fn serve_unseen_runtimes() {
         }
         let owner_thread = std::thread::current().id();
         let mut first = flui_foundation::panic::FirstPanic::new();
-        for id in unseen {
+        for id in frameless {
             // A runtime retired by the turn of one before it is refused.
             let _served = first.contain(|| RuntimeDispatcher { owner_thread, id }.background());
         }

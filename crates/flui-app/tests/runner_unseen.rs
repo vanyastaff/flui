@@ -2,7 +2,8 @@
 //! timers, tasks and posted work run without the frames the window system no
 //! longer gives the window, and it asks for no more turns than its pace. Each
 //! row runs a whole application on the headless platform, whose windows get no
-//! frame while they are covered, minimized or suspended.
+//! frame while they are covered, minimized or suspended, or while it is told to
+//! hold their frames and say nothing.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -23,6 +24,9 @@ use flui_widgets::ColoredBox;
 
 /// The time between two turns of a runtime without frames.
 const PACE: Duration = Duration::from_millis(16);
+
+/// The longest a window's work waits for its frame.
+const FRAME_WAIT: Duration = Duration::from_millis(100);
 
 /// Longer than the renderer keeps its transient pools after a frame, for whose
 /// release it asks the owner for a turn.
@@ -181,6 +185,12 @@ impl Started {
         }
     }
 
+    /// A frame of the window, which it asks for as at a deadline.
+    fn frame(&self) {
+        flui_platform::PlatformWindow::request_redraw(&self.window);
+        self.turn();
+    }
+
     /// The turns the loop gives for `time` of the run's clock, as a native loop
     /// does: it sleeps until the owner's turn deadline or the end of the time,
     /// and asks no window for a frame. Answers how many it gave.
@@ -199,6 +209,49 @@ impl Started {
         self.clock
             .advance(end.saturating_duration_since(self.clock.now()));
         turns
+    }
+}
+
+impl Started {
+    /// The window system gives the window no frame and says nothing of it, and
+    /// the runtime has waited long enough to know.
+    fn stop_the_frames(&self) {
+        self.window.simulate_frames_held(true);
+        self.redden(100);
+        self.pass(FRAME_WAIT);
+    }
+
+    /// Change what the window shows.
+    fn redden(&self, shade: u8) {
+        self.reached.shade.set(shade);
+        self.reached
+            .rebuild
+            .borrow()
+            .as_ref()
+            .expect("the root mounted")
+            .schedule(RebuildReason::StateChange);
+    }
+
+    /// A task of the window's runtime runs the loop itself, and `mail` wakes
+    /// another in there, which gets it once the first has let go.
+    fn run_the_loop_inside_a_task(&self, mail: Arc<Mail>, got: &Rc<Cell<Option<u32>>>) {
+        let (run, answer) = (Rc::clone(&self.run), Rc::clone(got));
+        let ran = Rc::new(Cell::new(false));
+        let running = Rc::clone(&ran);
+        self.reached.spawn(move |timer| {
+            Box::pin(async move {
+                timer.sleep(PACE * 4).await;
+                send(&mail);
+                for _ in 0..8 {
+                    run.run_owner_turn();
+                }
+                assert_eq!(answer.get(), None, "the task's own runtime waits");
+                running.set(true);
+            })
+        });
+        self.pass(PACE * 6);
+        assert!(ran.get(), "the task ran the loop");
+        assert_eq!(got.get(), Some(7));
     }
 }
 
@@ -251,12 +304,167 @@ pub(crate) fn a_timer_goes_on_in_a_window_nobody_sees() {
         app.turn();
         // Past the turn that gives the renderer's idle pools back.
         app.pass(IDLE);
+        app.frame();
+        let due = app.run.wake_deadline().expect("the timer wakes the loop");
         assert_eq!(
             app.run.turn_deadline(),
-            None,
-            "{how}: seen again, its frames serve the timer"
+            Some(due + FRAME_WAIT),
+            "{how}: seen again, its frames serve the timer, and a turn only where none comes"
         );
-        assert!(app.run.wake_deadline().is_some(), "{how}: and wake for it");
+    }
+}
+
+/// A window system that gives a window no frame, and does not say that nobody
+/// sees it, holds up its first tick alone, and by a tenth of a second.
+///
+/// Red-check: serve the runtimes without frames alone, and the count stands
+/// still; or wait for a frame at each tick, and every one is late.
+pub(crate) fn a_timer_goes_on_in_a_window_whose_frames_do_not_come() {
+    let app = Started::new();
+    let ticks = app.reached.tick(Duration::from_secs(1));
+    app.turn();
+    app.window.simulate_frames_held(true);
+    let drawn = app.renderer.frames_presented();
+
+    app.pass(Duration::from_secs(1));
+    assert_eq!(ticks.get(), 0, "the frame may still come");
+    app.pass(FRAME_WAIT);
+    assert_eq!(ticks.get(), 1);
+    app.pass(Duration::from_secs(1));
+    assert_eq!(ticks.get(), 2, "the next is on time");
+    let turns = app.pass(Duration::from_secs(5));
+    assert_eq!(ticks.get(), 7);
+    assert!(turns <= 10, "{turns} turns for five ticks");
+    assert_eq!(app.renderer.frames_presented(), drawn, "no frame");
+
+    // A frame gives the work back to the frames, after the one turn that was
+    // owed to the pace when it came.
+    app.window.simulate_frames_held(false);
+    app.frame();
+    assert_eq!(app.pass(PACE), 1);
+    let due = app.run.wake_deadline().expect("the timer wakes the loop");
+    assert_eq!(app.run.turn_deadline(), Some(due + FRAME_WAIT));
+}
+
+/// What another thread finished waits a tenth of a second for the frame it
+/// asked for, and nothing after it does until a frame comes.
+///
+/// Red-check: count deadlines alone, or ask for a turn only while the frames
+/// are off.
+pub(crate) fn a_woken_task_runs_in_a_window_whose_frames_do_not_come() {
+    let app = Started::new();
+    let (first, got_first) = app.wait_for_mail();
+    let (second, got_second) = app.wait_for_mail();
+    app.turn();
+    app.window.simulate_frames_held(true);
+
+    send(&first);
+    app.turn();
+    assert_eq!(got_first.get(), None, "the frame may still come");
+    app.pass(FRAME_WAIT);
+    assert_eq!(got_first.get(), Some(7));
+
+    // Past the pace of that turn.
+    app.clock.advance(PACE);
+    send(&second);
+    app.turn();
+    assert_eq!(got_second.get(), Some(7), "at once");
+}
+
+/// A frame is asked for once, so what is queued behind one that does not come
+/// asks for nothing more: the wait for the frame itself has to end.
+///
+/// Red-check: wait on deadlines and on ready work alone.
+pub(crate) fn work_queued_behind_a_frame_that_does_not_come_is_done() {
+    let app = Started::new();
+    let (mail, got) = app.wait_for_mail();
+    app.turn();
+    app.window.simulate_frames_held(true);
+    app.redden(100);
+    app.turn();
+    let bound = app.clock.now() + FRAME_WAIT;
+    assert_eq!(
+        app.run.turn_deadline(),
+        Some(bound),
+        "the loop sleeps so long"
+    );
+
+    app.clock.advance(FRAME_WAIT / 2);
+    send(&mail);
+    app.pass(FRAME_WAIT / 2);
+    assert_eq!(got.get(), Some(7));
+}
+
+/// A frame that is only late serves its work itself, and the owner's turn that
+/// was to stand in for it is given up.
+///
+/// Red-check: leave the frame out of the wait, and the deadline stays.
+pub(crate) fn a_late_frame_serves_its_own_work() {
+    let app = Started::new();
+    let (mail, got) = app.wait_for_mail();
+    app.turn();
+    app.window.simulate_frames_held(true);
+    send(&mail);
+    app.pass(FRAME_WAIT / 2);
+    assert_eq!(got.get(), None);
+    assert!(app.run.turn_deadline().is_some());
+    app.window.simulate_frames_held(false);
+    app.turn();
+    assert_eq!(got.get(), Some(7));
+    app.pass(IDLE);
+    assert_eq!(app.run.turn_deadline(), None);
+}
+
+/// What changed while the frames did not come is on the window in the first
+/// one that does, though the frame asked for the change was asked for before.
+///
+/// Red-check: go on without frames once a window is given one.
+pub(crate) fn a_change_made_without_frames_is_drawn_once_they_come() {
+    let app = Started::new();
+    app.stop_the_frames();
+    let drawn = app.renderer.frames_presented();
+    app.redden(200);
+    app.pass(FRAME_WAIT * 4);
+    assert_eq!(app.renderer.frames_presented(), drawn, "no frame");
+
+    app.window.simulate_frames_held(false);
+    app.turn();
+    assert!(app.renderer.frames_presented() > drawn);
+}
+
+/// A window seen again waits for its first frame, however long work waited for
+/// one before it was covered, and whether the owner's turns served it by then:
+/// AppKit tells that a window is covered up to a second after its last frame.
+///
+/// Red-check: keep the wait, or that the frames were withheld, as they go off
+/// and come back.
+pub(crate) fn a_window_seen_again_waits_for_its_first_frame() {
+    for told_late in [false, true] {
+        let app = Started::new();
+        let (first, got_first) = app.wait_for_mail();
+        let (second, got_second) = app.wait_for_mail();
+        app.turn();
+        app.window.simulate_frames_held(true);
+        send(&first);
+        app.turn();
+        if told_late {
+            app.pass(FRAME_WAIT * 4);
+            assert_eq!(got_first.get(), Some(7), "no frame came");
+        }
+        app.window.simulate_occlusion(true);
+        app.pass(FRAME_WAIT * 4);
+        assert_eq!(got_first.get(), Some(7), "nobody sees the window");
+
+        send(&second);
+        app.window.simulate_occlusion(false);
+        app.turn();
+        assert_eq!(
+            got_second.get(),
+            None,
+            "{told_late}: the frame may still come"
+        );
+        app.pass(FRAME_WAIT);
+        assert_eq!(got_second.get(), Some(7), "{told_late}");
     }
 }
 
@@ -306,23 +514,18 @@ pub(crate) fn a_turn_inside_the_runtimes_own_code_is_given_again_after_it() {
     app.turn();
     app.window.simulate_occlusion(true);
     app.pass(PACE);
-    let (run, answer) = (Rc::clone(&app.run), Rc::clone(&got));
-    let ran = Rc::new(Cell::new(false));
-    let running = Rc::clone(&ran);
-    app.reached.spawn(move |timer| {
-        Box::pin(async move {
-            timer.sleep(PACE * 4).await;
-            send(&mail);
-            for _ in 0..8 {
-                run.run_owner_turn();
-            }
-            assert_eq!(answer.get(), None, "the task's own runtime waits");
-            running.set(true);
-        })
-    });
-    app.pass(PACE * 6);
-    assert!(ran.get(), "the task ran the loop");
-    assert_eq!(got.get(), Some(7));
+    app.run_the_loop_inside_a_task(mail, &got);
+}
+
+/// The same in a window whose frames do not come.
+///
+/// Red-check: owe the turn only to a runtime whose frames are off.
+pub(crate) fn a_turn_inside_a_runtime_without_word_of_its_frames_is_given_again() {
+    let app = Started::new();
+    let (mail, got) = app.wait_for_mail();
+    app.turn();
+    app.stop_the_frames();
+    app.run_the_loop_inside_a_task(mail, &got);
 }
 
 /// A task that asks for its next poll at once takes one turn a pace and not
@@ -368,13 +571,7 @@ pub(crate) fn a_change_made_unseen_is_drawn_when_the_window_is_seen() {
     app.window.simulate_occlusion(true);
     app.turn();
     let drawn = app.renderer.frames_presented();
-    app.reached.shade.set(200);
-    app.reached
-        .rebuild
-        .borrow()
-        .as_ref()
-        .expect("the root mounted")
-        .schedule(RebuildReason::StateChange);
+    app.redden(200);
     app.pass(PACE * 4);
     assert_eq!(app.renderer.frames_presented(), drawn, "nobody sees it");
 
