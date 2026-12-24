@@ -534,6 +534,7 @@ mod tests {
         overrun: false,
         start: None,
         pace: None,
+        paced: true,
     };
 
     /// One that went ahead without.
@@ -541,6 +542,7 @@ mod tests {
         overrun: true,
         start: None,
         pace: None,
+        paced: true,
     };
 
     /// One that is to be seen at the refresh `due`.
@@ -557,6 +559,7 @@ mod tests {
                 follows: None,
             }),
             pace: None,
+            paced: true,
         }
     }
 

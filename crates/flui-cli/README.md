@@ -576,7 +576,10 @@ as `flui mcp` does and connects as an observer, so it measures beside a
 the app has one). The window's `perf.stop` report is appended to `<file>` as
 one line of JSON with the scenario, `--run`, `--platform` and `--commit`. A
 frame time there is the work of the thread that builds, lays out and paints the
-frame; raster and present are not in it.
+frame; raster and present are not in it. A window whose animations move only its
+motion tracks shows its scene again with no such work: the line the command
+prints and the report's `track_ticks` count those draws apart, with the ones
+that were due and did not come.
 
 `flui perf trend <file> --history <dir>` judges each of `<file>`'s records
 against the records of the same scenario and platform from earlier runs: every

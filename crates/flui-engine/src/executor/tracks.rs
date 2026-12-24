@@ -4,7 +4,8 @@
 //! of the window's that has no scene ([`Ticks`]).
 //!
 //! A track is a function of time the owner stated in the scene, so a tick reads nothing the
-//! owner writes: it takes the slot's record only to write the settle report or a failure.
+//! owner writes: it takes the slot's record only to count itself there and to write the settle
+//! report or a failure.
 //! Dropping a tracked scene is always sound, since the owner's next frame draws the same
 //! tracks at its own time: the owner is told of it, unless that frame is why.
 
@@ -138,6 +139,17 @@ impl Sampling {
     }
 }
 
+/// The draw of a moving scene that a slot's window shows. It outlives the [`TrackedScene`] of a
+/// draw that failed: the tracks stand still on the screen until one succeeds.
+#[derive(Clone, Copy)]
+pub(super) struct TracksSeen {
+    cadence: TrackCadence,
+    /// The tick the tracks are shown at.
+    at: TrackTime,
+    /// When the last of them settles.
+    settles: TrackTime,
+}
+
 /// The clock's reading on the track timeline, read under containment: the clock is the owner's
 /// code.
 fn track_now(clock: &dyn MonotonicClock, first: &mut FirstPanic) -> Option<TrackTime> {
@@ -160,6 +172,32 @@ impl ExecutorSlot {
     /// Stop drawing the tracked scene, and hand its frame back for `retire`.
     pub(super) fn forget_tracks(&mut self) -> Option<SceneSnapshot> {
         self.tracked.take().map(|tracked| tracked.frame)
+    }
+
+    /// The window shows a draw, at `at`, of a scene that is drawn on `cadence` and rests from
+    /// `settles` on. Answers the ticks nobody saw since the draw of a moving scene it showed
+    /// before. Where the rate changed between the two the slower one counts: the first draw at
+    /// the new rate comes as late as the old one or the new one has it.
+    pub(super) fn shows_tracks(
+        &mut self,
+        cadence: TrackCadence,
+        at: TrackTime,
+        settles: TrackTime,
+    ) -> u64 {
+        let seen = (at < settles).then_some(TracksSeen {
+            cadence,
+            at,
+            settles,
+        });
+        let Some(before) = std::mem::replace(&mut self.tracks_seen, seen) else {
+            return 0;
+        };
+        let slower = if before.cadence.interval() < cadence.interval() {
+            cadence
+        } else {
+            before.cadence
+        };
+        slower.passed_over(before.at, at, before.settles)
     }
 
     /// The slot shows `frame` at `at`, when the last of its tracks, which settles at `settles`,
@@ -299,6 +337,8 @@ impl<B: RasterBackend> RasterExecutor<B> {
             Drawn::Shown { outcome, .. } => {
                 if outcome == PresentOutcome::Presented {
                     slot.full_redraw = None;
+                    let passed_over = slot.shows_tracks(tracked.cadence, at, tracked.settles);
+                    slot.inbox.lock().count_ticks(1, passed_over);
                 }
                 let rests = at >= tracked.settles;
                 if rests {

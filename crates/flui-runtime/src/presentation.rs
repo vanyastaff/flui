@@ -476,6 +476,8 @@ pub struct PresentationState {
     /// Where the raster side shows the tracks of this presentation's scene, which a pointer
     /// event's time is mapped through (ADR-0439 §4).
     tracks_shown: Cell<tracks::TracksShown>,
+    /// What the scene submitted last stated of its tracks; `None` for one with none.
+    tracks_stated: Cell<Option<tracks::TracksStated>>,
     pub(super) window_execution: Cell<flui_platform::WindowExecutionState>,
     pub(super) closing_requested: Cell<bool>,
     /// Tells the providers that answer this window later (a dialog modal to

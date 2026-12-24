@@ -10,8 +10,9 @@ use super::shared_host::resume_unless_unwinding;
 #[cfg(not(target_arch = "wasm32"))]
 use super::thread_link::{DetachWait, ThreadLink};
 use super::{
-    DeviceReports, Executor, HostPrograms, HostSlot, Placed, RasterFactory, RasterHost, Redraws,
-    RestorePace, WindowHandles, damage_mode, in_flight_limit, refused, send_refusal,
+    CarriedSlot, DeviceReports, Executor, HostPrograms, HostSlot, Placed, RasterFactory,
+    RasterHost, Redraws, RestorePace, WindowHandles, damage_mode, in_flight_limit, refused,
+    send_refusal,
 };
 
 use flui_engine::{
@@ -304,7 +305,10 @@ impl RasterHost {
             caught.resume();
             return Err(error);
         }
-        let carried = self.carried.remove(&address).unwrap_or_default();
+        let CarriedSlot {
+            textures: carried,
+            ticks: ticks_before,
+        } = self.carried.remove(&address).unwrap_or_default();
         let mut base = RasterBase::default();
         base.set_mode(damage_mode());
         #[cfg(not(target_arch = "wasm32"))]
@@ -317,6 +321,7 @@ impl RasterHost {
                 base,
                 textures,
                 carried,
+                ticks_before,
                 display,
                 debug_overlays: initial_debug_overlays,
                 swap_mode,
@@ -542,7 +547,11 @@ impl RasterHost {
                         executor.backend().kept_textures(slot.slot)
                     });
                 kept.merge(std::mem::take(&mut slot.carried));
-                self.carried.insert(*address, kept);
+                let carried = CarriedSlot {
+                    textures: kept,
+                    ticks: slot.track_ticks(&placed.sender),
+                };
+                self.carried.insert(*address, carried);
             }
         }
         for address in addresses {
@@ -687,12 +696,17 @@ impl RasterHost {
 
     /// Release `address`'s slot and its GPU target.
     pub(crate) fn detach(&mut self, address: PresentationAddress) {
-        // A window that closes before its next slot is attached draws nothing.
-        drop(self.carried.remove(&address));
         let mut caught = FirstPanic::new();
-        self.detach_held(address, &mut caught);
+        self.detach_closed(address, &mut caught);
         // Reached from a window's `Drop`, which may run during an unwind.
         resume_unless_unwinding(caught);
+    }
+
+    /// Release the slot of the closed window at `address`, and what an earlier
+    /// one left for a next that will not come.
+    pub(super) fn detach_closed(&mut self, address: PresentationAddress, caught: &mut FirstPanic) {
+        drop(self.carried.remove(&address));
+        self.detach_held(address, caught);
     }
 }
 

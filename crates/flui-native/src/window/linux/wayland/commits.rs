@@ -235,6 +235,7 @@ impl Commits {
             overrun,
             start,
             pace,
+            paced: true,
         }
     }
 
@@ -788,7 +789,10 @@ mod tests {
             let seen = window.seen;
             window.hears(seen);
             let begun = window.commits.frame_starts(saves, seen);
-            assert_eq!(begun.pace, Some(FramePace::of(period, saves)));
+            assert_eq!(
+                (begun.pace, begun.paced),
+                (Some(FramePace::of(period, saves)), true)
+            );
         }
     }
 

@@ -3,23 +3,25 @@
 //! whose tracks it settled (ADR-0439 §6).
 
 use flui_foundation::{MonotonicClock, PresentationAddress};
-use flui_layer::{TrackCadence, TrackTime};
+use flui_layer::{SceneVersion, TrackCadence, TrackTime};
 
-use super::UiRuntime;
+use super::{UiRuntime, display::track_interval_of};
 use crate::presentation::PresentationState;
 use crate::sink::{FrameSink, Settled, TracksDrawn};
 
 impl UiRuntime {
-    /// State the cadence of `presentation`'s tracks for a frame at `frame_time`
+    /// State the cadence of the tracks of `scene`, `presentation`'s frame at `frame_time`
     /// ([`PresentationState::state_track_cadence`]).
     pub(super) fn state_track_cadence(
         &self,
         presentation: &PresentationState,
+        scene: &SceneVersion,
         frame_time: web_time::Instant,
     ) -> Option<TrackCadence> {
         presentation.state_track_cadence(
+            scene,
             self.track_time(frame_time),
-            self.frame_interval(presentation.id()),
+            track_interval_of(presentation),
         )
     }
 

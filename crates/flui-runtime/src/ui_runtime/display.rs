@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use flui_foundation::PresentationId;
 use flui_interaction::pointer::SamplingClock;
-use flui_platform::{RefreshPeriod, WindowDisplay};
+use flui_platform::{FrameRequest, RefreshPeriod, WindowDisplay};
 
 use super::UiRuntime;
 use crate::presentation::PresentationState;
@@ -41,6 +41,18 @@ pub const DEFAULT_REFRESH_PERIOD: Duration = Duration::from_micros(16_667);
 /// The time from one frame of `presentation` to its next, as it paces by.
 pub(super) fn interval_of(presentation: &PresentationState) -> Duration {
     (presentation.pace.interval()).unwrap_or(DEFAULT_REFRESH_PERIOD)
+}
+
+/// The time from one draw of `presentation`'s motion tracks to the next, which each of its scenes
+/// states (ADR-0439 §3).
+pub(super) fn track_interval_of(presentation: &PresentationState) -> Duration {
+    (presentation.pace.track_interval()).unwrap_or(DEFAULT_REFRESH_PERIOD)
+}
+
+/// Whether tracks drawn every `stated` and due every `now` are drawn at another rate than the
+/// window's, and not by another measure of the same one: a host may tell what it measured.
+fn is_another_rate(stated: Duration, now: Duration) -> bool {
+    stated.abs_diff(now) > stated / 16
 }
 
 impl UiRuntime {
@@ -110,15 +122,25 @@ impl UiRuntime {
         self.reread_gesture_geometry_for(id);
         self.request_redraw_for(presentation);
         presentation.pace.moves_to(display);
+        Self::restate_track_interval(presentation);
     }
 
-    /// The host told the `interval` of `presentation`'s frames with a request.
-    pub(super) fn note_frame_interval(
-        presentation: &PresentationState,
-        interval: Option<RefreshPeriod>,
-    ) {
-        if presentation.pace.tells(interval) {
+    /// The host told the intervals of `presentation`'s frames and tracks with the `request` of
+    /// the frame that follows.
+    pub(super) fn note_frame_interval(presentation: &PresentationState, request: &FrameRequest) {
+        if presentation.pace.tells(request) {
             Self::sample_pointers_each(presentation, interval_of(presentation));
+        }
+        Self::restate_track_interval(presentation);
+    }
+
+    /// Have `presentation`'s next frame submit its scene, though nothing in it may have changed,
+    /// where a track of the one submitted last still moves and is drawn at another rate than it
+    /// is due at now: a scene states the interval, and nothing else tells the raster side.
+    fn restate_track_interval(presentation: &PresentationState) {
+        let stated = presentation.tracks_move_each();
+        if stated.is_some_and(|stated| is_another_rate(stated, track_interval_of(presentation))) {
+            Self::mark_root_needs_paint(presentation);
         }
     }
 
