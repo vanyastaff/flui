@@ -290,7 +290,10 @@ const CASES: [Case; 13] = [
         path.line_to(Point::new(180.0, 380.0));
         path.line_to(Point::new(180.0, 300.0));
         path.line_to(Point::new(100.0, 380.0));
-        painter.draw_path(&path, &Paint::stroke(Color::rgba(0, 0, 0, 120), 9.0));
+        painter.draw_path(
+            &path,
+            &Paint::stroke(Color::rgba(0, 0, 0, 120), 9.0).with_shared_edges(true),
+        );
     }),
     ("clipped runs", 1, |painter| {
         page(painter);

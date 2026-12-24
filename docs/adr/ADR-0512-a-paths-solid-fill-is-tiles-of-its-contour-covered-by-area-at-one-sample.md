@@ -10,6 +10,8 @@
 - **Superseded-by:** [ADR-0515](ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)
   for §4 only, and only for two of its rules: the refusal of a crowded fill, and that a fill the
   tiles take is drawn as tiles whatever else its frame draws
+- **Superseded-by:** [ADR-0520](ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)
+  for §4 only, and only for the stroke among what it lists as drawn as before
 - **Related:** [ADR-0466](ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md)
   (the batch, the instance and the cache entry a fill's tiles reuse),
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
@@ -155,7 +157,7 @@ The tiles refuse:
   bounded by it;
 - a fill with no area.
 
-What is refused, a stroke, a gradient or an image over a path, a masked or aliased fill and a fill
+What is refused, a stroke (tiles of its outline by ADR-0520), a gradient or an image over a path, a masked or aliased fill and a fill
 in another mode are drawn as before.
 
 A fill's batch is a `ResidentMeshBatch` whose `geometry` is `PathGeometry::Tiles`, in a run of its
@@ -203,9 +205,8 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
   54 for the mesh.
 - Bad, because a format has 15 more deferred pipelines with two blend sources and 18 with one.
 - Bad, because fills of different shapes are a draw each, where triangles of several paths were
-  one, and a frame that mixes such fills with strokes draws the fills at one sample over the
-  target and the strokes at four over their rects: the heavy scene of `perf.rs`
-  (`path_heavy_frame`) takes 85 draws for 80, 8 passes for 7 and 3 copies for 2.
+  one, and a frame that mixes such fills with paths drawn from triangles draws the fills at one
+  sample over the target and the others at four over their rects.
 - Bad, because the edge of a fill depends on its transform: exact where the path's axes lie along
   the device's, within 6 % under a turn, within an eighth under a lean, and drawn by another
   route, with five levels, past it. In a pass that is at four samples for another draw, a pixel
@@ -223,7 +224,7 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
   entries, the draws and the uploaded bytes; `a_shape_has_one_set_of_tiles_wherever_it_starts`
   and `fills_a_stretch_tells_apart_have_tiles_of_their_own` (`record/path_cache.rs`) hold the key.
 - `a_fill_is_tiles_under_the_modes_its_coverage_folds_into`,
-  `a_stroke_and_a_fill_past_a_sheet_are_drawn_from_triangles` and
+  `a_path_the_tiles_refuse_is_drawn_from_triangles` and
   `a_shape_that_shares_its_edges_is_drawn_from_triangles` hold §4's route, and
   `every_blend_mode_covers_a_path_edge` (`src/tests/path_coverage_readback.rs`) the pixels of each
   mode. `a_path_no_tile_can_hold_is_refused` (`record/path_tiles.rs`) and
@@ -295,7 +296,7 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
 
 - Good, because fills that share an edge would need no triangles, and the choice of §5 would go.
 - Bad, because it draws in a four-sample pass again, with its attachment, and a device or a format
-  without four samples has none. It is the way to drop `lyon` for fills, when strokes are tiles too.
+  without four samples has none. It is the way to drop `lyon` for fills, now that strokes are tiles too (ADR-0520).
 
 ### 8. Signed area added up into a mask on the GPU
 
@@ -317,8 +318,8 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
 
 The measurements are of one run on each adapter, of a bench that drew the tiles without the
 engine's clip and blend assemblies; it is not in the repository. The engine's own frames are
-counted by `tests/perf.rs`, and [gaps](../gaps.md#a-paths-fill-as-tiles-what-is-left) lists what
-the route does not do yet: strokes, gradients and shadows of a path, the modes outside §4, small
+counted by `tests/perf.rs`, and [gaps](../gaps.md#a-path-as-tiles-what-is-left) lists what
+the route does not do yet: gradients and shadows of a path, the modes outside §4, small
 crowded shapes, one draw for fills of different shapes, the pixel's own box under a turn and a
-lean, the memory of covered cells, and the runs owed on other backends. The decision is read again
-when strokes are tiles: option 7 then decides whether `lyon` goes.
+lean, the memory of covered cells, and the runs owed on other backends. Option 7 decides whether
+`lyon` goes once shaded paths and shadows are tiles.

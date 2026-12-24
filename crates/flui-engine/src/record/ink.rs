@@ -516,7 +516,8 @@ impl DrawSegment {
         visit: &mut impl FnMut(PixelBox, f64),
     ) {
         let area = |held: PixelBox| {
-            f64::from(held.right - held.left).max(0.0) * f64::from(held.bottom - held.top).max(0.0)
+            (f64::from(held.right) - f64::from(held.left)).max(0.0)
+                * (f64::from(held.bottom) - f64::from(held.top)).max(0.0)
         };
         let _finite = self.visit_resident_mesh_boxes(batch, &mut |copy, scissor| {
             let copy = PixelBox::from(copy);

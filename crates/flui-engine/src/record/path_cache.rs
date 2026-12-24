@@ -35,13 +35,14 @@ use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 
 use flui_foundation::{MemoryHolderKind, geometry::Matrix4};
 use flui_painting::paint::{
-    DashPattern, Paint, PaintStyle, Path, PathCommand, StrokeCap, StrokeJoin,
+    DashPattern, Paint, PaintStyle, Path, PathCommand, PathFillType, StrokeCap, StrokeJoin,
 };
 use hashbrown::HashTable;
 
 use crate::record::path_tiles::{
-    FillTiler, TileScale, contours,
+    PathTiler, TileScale, contours,
     pages::{PlacedTiles, TilePages, TilePlacement},
+    stroke::Stroke,
 };
 use crate::record::tessellator::Tessellator;
 use crate::resources::generation::{Generation, GenerationMint};
@@ -154,6 +155,21 @@ enum CutFor {
     Tiles(TileScale),
 }
 
+/// The path of `commands`, filled by the non-zero rule.
+fn path_of(commands: &[PathCommand]) -> Path {
+    let mut path = Path::with_fill_type(PathFillType::NonZero);
+    for &command in commands {
+        match command {
+            PathCommand::MoveTo(to) => path.move_to(to),
+            PathCommand::LineTo(to) => path.line_to(to),
+            PathCommand::QuadraticTo(control, to) => path.quadratic_bezier_to(control, to),
+            PathCommand::CubicTo(from, into, to) => path.cubic_to(from, into, to),
+            PathCommand::Close => path.close(),
+        }
+    }
+    path
+}
+
 /// The box of `positions`, `[left, top, right, bottom]`.
 fn position_bounds(positions: &[[f32; 2]]) -> [f32; 4] {
     positions.iter().fold(
@@ -221,7 +237,10 @@ pub struct PathCache<S = RandomState> {
     /// retired until in-flight submissions complete (ADR-0461 §1).
     dropped: DroppedBytes,
     /// Cuts a fill into tiles on a miss of [`Self::tiles`].
-    tiler: FillTiler,
+    tiler: PathTiler,
+    /// Dashed strokes cut into tiles without their dashes since
+    /// [`Self::take_dashed_strokes_drawn_solid`].
+    dashed_strokes_drawn_solid: u64,
     /// Where the tiles of the entries of tile keys live (ADR-0512).
     tile_pages: TilePages,
 }
@@ -283,6 +302,19 @@ struct GeometryParams {
     /// bucket, and the pattern itself is compared on a hit.
     dash: Option<u64>,
     cut_for: CutFor,
+}
+
+impl GeometryParams {
+    /// The stroke these parameters and `dash` draw, or `None` for a fill.
+    fn stroke<'a>(&self, dash: Option<&'a DashPattern>) -> Option<Stroke<'a>> {
+        (self.style != PaintStyle::Fill).then(|| Stroke {
+            width: f32::from_bits(self.stroke_width_bits).into(),
+            cap: self.stroke_cap,
+            join: self.stroke_join,
+            miter_limit: f32::from_bits(self.stroke_miter_limit_bits).into(),
+            dash,
+        })
+    }
 }
 
 /// The geometry buffers an entry keeps: positions and indices.
@@ -401,7 +433,8 @@ impl<S: BuildHasher> PathCache<S> {
             generations: GenerationMint::default(),
             pending_resident: Vec::new(),
             dropped: DroppedBytes::default(),
-            tiler: FillTiler::default(),
+            tiler: PathTiler::default(),
+            dashed_strokes_drawn_solid: 0,
             tile_pages: TilePages::default(),
         }
     }
@@ -450,6 +483,45 @@ impl<S: BuildHasher> PathCache<S> {
     )]
     pub fn key<'a>(&self, path: &'a Path, paint: &'a Paint, max_scale: f32) -> TessellationKey<'a> {
         let scale = crate::record::tessellator::clamp_tessellation_scale(max_scale);
+        let (params, dash) = self.params(paint, scale, CutFor::Mesh(quantize_scale(scale)));
+        self.hashed(path, params, dash)
+    }
+
+    /// The key of the tiles of `path` drawn with `paint` in the tile space of
+    /// `scale`. A stroke of no width is a hairline, one pixel wide at the world
+    /// scale `max_scale`, and has a key for each such scale.
+    fn tile_key<'a>(
+        &self,
+        path: &'a Path,
+        paint: &'a Paint,
+        scale: TileScale,
+        max_scale: f32,
+    ) -> TessellationKey<'a> {
+        if paint.style == PaintStyle::Fill {
+            let params = GeometryParams {
+                style: PaintStyle::Fill,
+                stroke_width_bits: 0,
+                stroke_cap: StrokeCap::default(),
+                stroke_join: StrokeJoin::default(),
+                stroke_miter_limit_bits: 0,
+                dash: None,
+                cut_for: CutFor::Tiles(scale),
+            };
+            return self.hashed(path, params, None);
+        }
+        let (params, dash) = self.params(paint, max_scale, CutFor::Tiles(scale));
+        self.hashed(path, params, dash)
+    }
+
+    /// What `paint` makes of a path's geometry cut for `cut_for` at world scale
+    /// `max_scale`, with the dash pattern to compare.
+    fn params<'a>(
+        &self,
+        paint: &'a Paint,
+        max_scale: f32,
+        cut_for: CutFor,
+    ) -> (GeometryParams, Option<&'a DashPattern>) {
+        let scale = crate::record::tessellator::clamp_tessellation_scale(max_scale);
         let stroke = paint.style != PaintStyle::Fill;
         let dash = paint.dash_pattern.as_ref().filter(|_| stroke);
         let params = GeometryParams {
@@ -467,23 +539,9 @@ impl<S: BuildHasher> PathCache<S> {
                 hash_dash(pattern, &mut hasher);
                 hasher.finish()
             }),
-            cut_for: CutFor::Mesh(quantize_scale(scale)),
+            cut_for,
         };
-        self.hashed(path, params, dash)
-    }
-
-    /// The key of the tiles of `path`'s fill in the tile space of `scale`.
-    fn tile_key<'a>(&self, path: &'a Path, scale: TileScale) -> TessellationKey<'a> {
-        let params = GeometryParams {
-            style: PaintStyle::Fill,
-            stroke_width_bits: 0,
-            stroke_cap: StrokeCap::default(),
-            stroke_join: StrokeJoin::default(),
-            stroke_miter_limit_bits: 0,
-            dash: None,
-            cut_for: CutFor::Tiles(scale),
-        };
-        self.hashed(path, params, None)
+        (params, dash)
     }
 
     /// The key of `path` cut by `params` and `dash`, hashed: at once for a
@@ -603,18 +661,29 @@ impl<S: BuildHasher> PathCache<S> {
         Some(SolidPathHit::Baked(&entry.vertices, &entry.indices))
     }
 
-    /// The tiles of `path`'s fill in the tile space of `scale`, cut and
-    /// placed on a miss (ADR-0512). `None` where the fill is not drawn as
-    /// tiles, which the entry remembers, or the cache has no room for one
-    /// more entry: the triangles of [`Self::key`] draw the path then.
-    pub(crate) fn tiles(&mut self, path: &Path, scale: TileScale) -> Option<TileHit> {
-        let key = self.tile_key(path, scale);
+    /// The tiles of `path` drawn with `paint`, a fill or a stroke, in the tile
+    /// space of `scale` at world scale `max_scale`, cut and placed on a miss
+    /// (ADR-0512, ADR-0520). `None` where the path is not drawn as tiles, which
+    /// the entry remembers, or the cache has no room for one more entry: the
+    /// triangles of [`Self::key`] draw the path then.
+    pub(crate) fn tiles(
+        &mut self,
+        path: &Path,
+        paint: &Paint,
+        scale: TileScale,
+        max_scale: f32,
+    ) -> Option<TileHit> {
+        let key = self.tile_key(path, paint, scale, max_scale);
         let anchor = contours::anchor(path);
         let place = if let Some(place) = self.find(&key) {
             place
         } else {
             self.room_for(&key)?;
-            let fill = match self.tiler.tiles(path, scale, anchor) {
+            let cut = match key.params.stroke(key.dash) {
+                Some(stroke) => self.tiler.stroke_tiles(path, stroke, scale, anchor),
+                None => self.tiler.tiles(path, scale, anchor),
+            };
+            let fill = match cut {
                 Ok(tiles) => {
                     let bounds = tiles.bounds;
                     self.tile_pages.place(tiles, &mut self.dropped).map_or(
@@ -628,6 +697,13 @@ impl<S: BuildHasher> PathCache<S> {
                 }
                 Err(_) => TileFill::Refused,
             };
+            // One the tiles refuse is counted by the tessellator that draws it.
+            if key.params.stroke(key.dash).is_some()
+                && matches!(fill, TileFill::Placed { .. })
+                && self.tiler.strokes().lost_its_dashes()
+            {
+                self.dashed_strokes_drawn_solid = self.dashed_strokes_drawn_solid.saturating_add(1);
+            }
             self.keep(&key, GeometryBuffers::default(), Some(fill))
         };
         let entry = self.touch(place);
@@ -640,6 +716,11 @@ impl<S: BuildHasher> PathCache<S> {
             }),
             _ => None,
         }
+    }
+
+    /// The dashed strokes cut into tiles without their dashes since the last call.
+    pub(crate) fn take_dashed_strokes_drawn_solid(&mut self) -> u64 {
+        std::mem::take(&mut self.dashed_strokes_drawn_solid)
     }
 
     /// The pieces the tiles at `(slot, generation)` list; none when the entry
@@ -657,7 +738,8 @@ impl<S: BuildHasher> PathCache<S> {
     /// Cuts the fill whose tiles are at `(slot, generation)` into triangles in
     /// the space of its tiles, once, and answers how many vertices they have:
     /// none for an entry that is gone, which draws nothing either way. `None`
-    /// when the path cannot be tessellated.
+    /// when the path cannot be tessellated, or is a stroke that may be thinner
+    /// than half a pixel (ADR-0520 §5).
     ///
     /// The curves are flattened for the largest transform the tiles serve, so
     /// one mesh serves them all too.
@@ -683,12 +765,30 @@ impl<S: BuildHasher> PathCache<S> {
             TileMesh::Failed => return None,
             TileMesh::NotCut => {}
         }
-        let units = scale.units();
-        let anchor = contours::anchor(&entry.path) * units;
-        let to_tiles =
-            Matrix4::translation(-anchor.x, -anchor.y, 0.0) * Matrix4::scaling(units, units, 1.0);
+        // Four samples lose a line that passes between them, which the tiles
+        // draw as faint as it is: its frame keeps to the tiles.
+        let stroke = entry.params.stroke(entry.dash.as_ref());
+        if stroke.is_some_and(|stroke| 2.0 * stroke.width * scale.units() <= 1.0) {
+            *mesh = TileMesh::Failed;
+            return None;
+        }
+        let anchor = contours::anchor(&entry.path);
         tessellator.set_max_scale((2.0 * scale.stretched()) as f32);
-        let cut = entry.path.transform(&to_tiles).and_then(|path| {
+        let in_tiles = if let Some(stroke) = stroke {
+            self.tiler
+                .strokes()
+                .outline(&entry.path, stroke, scale, anchor)
+                .ok()
+                .map(path_of)
+        } else {
+            let units = scale.units();
+            let from = anchor * units;
+            entry.path.transform(
+                &(Matrix4::translation(-from.x, -from.y, 0.0)
+                    * Matrix4::scaling(units, units, 1.0)),
+            )
+        };
+        let cut = in_tiles.and_then(|path: Path| {
             tessellator
                 .tessellate_flui_path_fill(&path, &Paint::default())
                 .inspect_err(|error| tracing::warn!(%error, "failed to tessellate a path"))
@@ -1060,7 +1160,7 @@ impl<S: BuildHasher> PathCache<S> {
         self.recency.release();
         self.pending_resident = Vec::new();
         self.ptr_index = rustc_hash::FxHashMap::default();
-        self.tiler = FillTiler::default();
+        self.tiler = PathTiler::default();
     }
 }
 
@@ -1340,10 +1440,12 @@ mod tests {
             path.close();
             path
         };
-        let first = cache.tiles(&wedge(3.0, 4.0, 40.0), scale).expect("tiles");
+        let first = cache
+            .tiles(&wedge(3.0, 4.0, 40.0), &Paint::default(), scale, 1.0)
+            .expect("tiles");
         assert_eq!(first.anchor, [3.0, 4.0]);
         let moved = cache
-            .tiles(&wedge(1000.37, -52.9, 40.0), scale)
+            .tiles(&wedge(1000.37, -52.9, 40.0), &Paint::default(), scale, 1.0)
             .expect("tiles");
         assert!(
             moved.slot == first.slot && moved.generation == first.generation,
@@ -1351,11 +1453,15 @@ mod tests {
         );
         assert_eq!(moved.anchor, [1000.37, -52.9]);
 
-        let taller = cache.tiles(&wedge(3.0, 4.0, 41.0), scale).expect("tiles");
+        let taller = cache
+            .tiles(&wedge(3.0, 4.0, 41.0), &Paint::default(), scale, 1.0)
+            .expect("tiles");
         assert!(taller.slot != first.slot, "another shape");
         let mut ruled = wedge(3.0, 4.0, 40.0);
         ruled.set_fill_type(PathFillType::EvenOdd);
-        let ruled = cache.tiles(&ruled, scale).expect("tiles");
+        let ruled = cache
+            .tiles(&ruled, &Paint::default(), scale, 1.0)
+            .expect("tiles");
         assert!(ruled.slot != first.slot, "another fill rule");
 
         let from_origin = |x: f64, y: f64| {
@@ -1365,8 +1471,12 @@ mod tests {
             path.close();
             path
         };
-        let near = cache.tiles(&from_origin(30.0, 4.0), scale).expect("tiles");
-        let far = cache.tiles(&from_origin(60.0, 8.0), scale).expect("tiles");
+        let near = cache
+            .tiles(&from_origin(30.0, 4.0), &Paint::default(), scale, 1.0)
+            .expect("tiles");
+        let far = cache
+            .tiles(&from_origin(60.0, 8.0), &Paint::default(), scale, 1.0)
+            .expect("tiles");
         assert!(near.slot != far.slot, "each starts at the origin");
         assert_eq!(far.anchor, [0.0, 0.0]);
         assert_eq!(cache.len(), 5);
@@ -1388,8 +1498,12 @@ mod tests {
         // A unit of the path is a thousand device pixels along x: the two
         // apexes lie a tenth of a pixel apart.
         let stretched = TileScale::of([1000.0, 0.0, 0.0, 1.0]).expect("a stretch within bounds");
-        let first = cache.tiles(&wedge(8.0), stretched).expect("tiles");
-        let other = cache.tiles(&wedge(8.0001), stretched).expect("tiles");
+        let first = cache
+            .tiles(&wedge(8.0), &Paint::default(), stretched, 1.0)
+            .expect("tiles");
+        let other = cache
+            .tiles(&wedge(8.0001), &Paint::default(), stretched, 1.0)
+            .expect("tiles");
         assert!(
             other.slot != first.slot,
             "a tenth of a pixel is another shape"
@@ -1397,8 +1511,12 @@ mod tests {
 
         // At rest they lie a 10000th of a pixel apart, which no draw shows.
         let rest = TileScale::of([1.0, 0.0, 0.0, 1.0]).expect("the scale of no transform");
-        let first = cache.tiles(&wedge(8.0), rest).expect("tiles");
-        let other = cache.tiles(&wedge(8.0001), rest).expect("tiles");
+        let first = cache
+            .tiles(&wedge(8.0), &Paint::default(), rest, 1.0)
+            .expect("tiles");
+        let other = cache
+            .tiles(&wedge(8.0001), &Paint::default(), rest, 1.0)
+            .expect("tiles");
         assert!(other.slot == first.slot, "one shape at rest");
         assert_eq!(cache.len(), 3);
     }

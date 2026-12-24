@@ -849,7 +849,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - **ADR-0098 §3.** Containment is inclusive: `Rect::contains`, `Rect<f64>::contains_offset`, `Size::contains` and `Bounds::contains` (`crates/flui-foundation/src/geometry/`), and hit testing reaches the first through the clip render objects (`crates/flui-objects/src/proxy/clip.rs`) and the sliver clips (`crates/flui-objects/src/sliver/sliver_clip.rs`, whose row `harness_sliver_clip_rejects_a_hit_outside_the_clip` holds a hit on a clip's main-axis end), `HitShape::contains` (`crates/flui-objects/src/interaction/content_shape.rs`) and `RawBoxHitTestContext::is_hit` (`crates/flui-rendering/src/protocol/box_protocol.rs`). The change makes a point on a clip's far edge stop reaching the clipped child.
 - **ADR-0098 §5.** `DeviceCoord`, `cover_device` and the sealed `CoordinateSpace` trait exist (`crates/flui-foundation/src/geometry/`), while `snap_edges` and `cover` still remain alongside them for logical `Rect` callers (`crates/flui-foundation/src/geometry/snap.rs`). The title bar a Wayland window draws itself sizes its buffer by the `f64` ratio (`paint_header` in `crates/flui-native/src/window/linux/wayland/client_frame.rs`), not in integers from the n/120 numerator as the content buffer is.
 - **ADR-0098 §6 and ADR-0425.** ADR-0425 states the snapping rule. Built: §2's statement (each transform states whether it is moving), and of §1, §3 and §4 the engine's `Ctm`, the `Fitted` seam for rectangle, rounded rectangle and superellipse fills, gradient and image-shader fills, images, image regions, textures, repeated images and nine-slices, rings and strokes of a rectangle (`fit_ring`), lines and hairlines parallel to an axis and rectangle and rounded clips, whole-pixel carriage of a moving translation and the link's motion in the scene (`crates/flui-engine/src/record/ctm.rs`, `record/state_stack/fit.rs`, `record/batches/`, `crates/flui-layer/src/scene/geometry.rs`), and §5's widths: `StrokeWidth`, `Border::resolve` and `ResolvedBorder`, a decoration's border and a table's lines painted at the widths resolved at the ratio, the box layout, dry layout and intrinsics contexts' `device_pixel_ratio()`, whose reads `PipelineOwner::set_device_pixel_ratio` lays out again, `Container`'s inset by its resolved border and `Divider` as a border side (`crates/flui-painting/src/styling/resolved_border.rs`, `crates/flui-rendering/src/pipeline/text_context.rs`, `stroke_width_readback.rs` in `crates/flui-engine/src/tests/`). The parts left land in this order, each as its own change:
-  - **ADR-0425 §4, the remaining pipelines.** Inset shadows, a blurred shadow's bounds, a layer's bounds clip, a fragment program's fill (its `uv` spans its box, so fitting the box would move the shader), and a paragraph's top with its one-pixel kernel in the scene still draw at their fractional device positions, and of the tessellator's entries only `tessellate_drrect` and `tessellate_rect_stroke` take a placement or a `NotSnapped`; until then such a draw beside a fitted fill can leave a seam or an overlap of one device pixel at a fractional offset.
+  - **ADR-0425 §4, the remaining pipelines.** Inset shadows, a blurred shadow's bounds, a layer's bounds clip, a fragment program's fill (its `uv` spans its box, so fitting the box would move the shader), and a paragraph's top with its one-pixel kernel in the scene still draw at their fractional device positions, a dashed or bevelled stroke of a rectangle is drawn between pixels, and of the shapes drawn as paths only a ring takes a placement; until then such a draw beside a fitted fill can leave a seam or an overlap of one device pixel at a fractional offset.
   - **ADR-0425 §2, held gestures.** The drawer's drag and the back swipe write their controller through `set_value`, so each frame of the drag is at rest.
   - **ADR-0425 §6, scroll.** A viewport lays out at a whole device pixel of its scroll offset, reading the ratio through the sliver layout context, which carries none yet (`DriverSliverLayoutContext` holds no `TextSource`). `RenderSingleChildViewport` holds one box, and its box layout context carries the ratio already; it waits so that every viewport changes at once. Until then a row can differ by one device pixel between frames of a fling at a fractional ratio.
   - **ADR-0425 §3, `Carried`.** A moving scale or rotation is drawn unsnapped (`Grid::Off` in `crates/flui-engine/src/record/ctm.rs`): the rest frame that would fit its edges while the full transform carries them is not built. Its text needs no grid: ADR-0430 §1 draws it as canonical distance fields.
@@ -1222,25 +1222,26 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `android-activity` 0.6.1 (`native_activity/mod.rs:225`) logs "Spurious ALOOPER_POLL_CALLBACK" about sixty times a second on a Galaxy S21 (Android 15, 2026-11-16), enough to wrap the logcat buffer; nothing else was seen to go wrong.
 - The entry closes when the loop no longer leaves a callback the looper reports as spurious, or the crate no longer logs it at that rate, checked in logcat on a device.
 
-### A path's fill as tiles: what is left
+### A path as tiles: what is left
 
 > **Environments:** all · **Who it hurts:** An application that draws many paths: icons, charts, illustrations · **Parity:** [Displays and metrics](platform-parity.md#displays-and-metrics)
 
 A solid anti-aliased fill of a path is drawn as tiles of its contour at one sample
-([ADR-0512](adr/ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)).
+([ADR-0512](adr/ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)),
+and a stroke as the tiles of its outline ([ADR-0520](adr/ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)).
 What still draws from `lyon`'s triangles in a four-sample pass, and what the tiles cost:
 
-- a stroke and a dashed stroke, a path filled with a gradient, an image or a fragment program, a
-  path's shadow, a masked fill and an aliased one. `lyon` leaves the engine when these are tiles;
-- a fill in a mode outside `PipelineKey::for_tiles` (`Plus`, the `Replacing` and `Masking` modes,
-  the advanced modes): the coverage of a tile is in its colour, and those modes need it apart;
+- a path filled or stroked with a gradient, an image or a fragment program, a path's shadow, a
+  masked path and an aliased one. `lyon` leaves the engine when these are tiles;
+- a fill or a stroke in a mode outside `PipelineKey::for_tiles` (`Plus`, the `Replacing` and
+  `Masking` modes, the advanced modes): the coverage of a tile is in its colour, and those modes need it apart;
 - every fill of a frame whose tiles list more than a piece for each twenty pixels of the
   four-sample pass they would open (`DrawBatcher::settle_fills`, [ADR-0515](adr/ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)):
   letters drawn as paths in their hundreds. The bound is set for an integrated GPU, so a fast one
-  draws such a frame up to 0.3 ms slower than it could, and the pass a frame has for its strokes is
-  not counted. A mask cut on the CPU into an atlas (ADR-0512, option 9) would draw these at one
-  sample;
-- a fill whose paint sets `Paint::shares_edges`. Tiles drawn into a four-sample pass with a mask of
+  draws such a frame up to 0.3 ms slower than it could. The pass a
+  frame has for a shaded path is not counted. A mask cut on the CPU into an atlas (ADR-0512,
+  option 9) would draw these at one sample;
+- a path whose paint sets `Paint::shares_edges`. Tiles drawn into a four-sample pass with a mask of
   samples (ADR-0512, option 7) would fill a shared edge without triangles;
 - a fill whose transform leans the path's axes more than 30 degrees from a right angle, a shear
   past 0.58 or a turn under an uneven scale: the box a pixel is given lies along the path's axes.
@@ -1253,17 +1254,27 @@ What still draws from `lyon`'s triangles in a four-sample pass, and what the til
   variant of the tile pipeline whose quads are a reach wider, and which draws a pixel only from
   the tile that holds its centre, would give every sample the pixel's box;
 - fills of different shapes in one run are a draw each, where triangles of several paths were one:
-  an illustration of 500 shapes is 500 draws. A vertex-rate twin of the tile pipeline, fed the
-  small fills of a run in one buffer, would draw them once;
+  an illustration of 500 shapes is 500 draws, and
+  so are 500 lines of a chart that differ in slope or width. A vertex-rate twin of the tile
+  pipeline, fed the small fills of a run in one buffer, would draw them once;
 - a pixel in which a contour crosses itself or another is given the fill rule of its mean winding,
-  not the mean of the rule;
+  not the mean of the rule: a stroke of half a pixel that crosses itself in one pixel inks the
+  whole of it, where it covers three quarters. Worst is an even-odd ring thinner than a pixel whose
+  two contours run the same way: a tenth of a pixel wide it inks four times its area. Contours that
+  do not cross could be turned to run against the one around them and filled by the non-zero rule,
+  which is exact, as `ring_path` does for the engine's own rings;
+- a stroke whose width or sweep changes in each frame is outlined and cut in each frame, and leaves
+  an entry behind that ages out after 120 draws;
+- a frame that holds a stroke that may be thinner than half a pixel is drawn as tiles past the bound
+  of ADR-0515;
 - the tiles of a large fill hold about fifty times its mesh (157 kB at 900 px), most of it the quads
   of covered cells, which a row of cells could share. Pages are not compacted: a page with one
   fill left in it stays. The room a fill is cut in, up to some 30 MB after a fill at its bounds,
   is CPU scratch the ledger does not count;
 - a placement the pages have no room for is remembered as a refusal until the entry ages out;
 - the tiles have been drawn on lavapipe alone. Owed: the engine's readback tests of
-  `path_tiles_readback.rs` on Direct3D 12, Metal, a mobile Vulkan driver and WebGL2, where the
+  `path_tiles_readback.rs` and `stroke_tiles_readback.rs` on Direct3D 12, Metal, a mobile Vulkan
+  driver and WebGL2, where the
   sheet is a float texture read with `texelFetch`; the times of a frame past the bound on the two
   desktop adapters, whose triangles are drawn by instance and whose pass is bounded to rects
   (ADR-0482), neither of which the bench of ADR-0515 had; and the times of the route on Metal and

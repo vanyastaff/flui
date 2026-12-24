@@ -1,6 +1,6 @@
 //! Concentric bands: a ring between a rounded box and the same box deflated
 //! by one width, drawn as one `RectInstance` with `stroke_width` set instead
-//! of a tessellated ring (ADR-0427 §1).
+//! of the ring's path (ADR-0427 §1).
 //!
 //! The band covers `-w <= d <= 0` of the outer box's exact distance `d`.
 //! Inside a rounded box the level set `d = -w` is the box deflated by `w`,
@@ -41,7 +41,7 @@ fn corners(rrect: &RRect) -> [Radius<f64>; 4] {
 /// The width of the band `outer` minus `inner` covers, when `inner` is
 /// `outer` deflated by one positive width on every side with each radius
 /// `max(r - w, 0)` and every outer corner circular; `None` for any other
-/// ring, which keeps its tessellated route.
+/// ring, which is drawn another way.
 pub(super) fn concentric_band_width(outer: &RRect, inner: &RRect) -> Option<f64> {
     let outer = outer.normalized();
     let inner = inner.normalized();
@@ -175,9 +175,9 @@ impl DrawBatcher {
     /// corners are circular. On the grid both edges go through
     /// [`GpuStateStack::fit_ring`] (ADR-0425 §4) and the band is recorded
     /// only when the four fitted insets are one width; `false` when it is
-    /// not, so the caller keeps its tessellated route. Off the grid, a band
+    /// not, so the caller draws the ring's path. Off the grid, a band
     /// thinner than a pixel in a box too small for its two sides to stay
-    /// apart keeps the tessellated route too ([`band_sides_stay_apart`]).
+    /// apart is the ring's path too ([`band_sides_stay_apart`]).
     pub(super) fn try_record_concentric_band(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,

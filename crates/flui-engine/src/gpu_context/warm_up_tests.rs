@@ -335,7 +335,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
     // Each kind again beside a stroke, so its pass draws at four samples
     // (ADR-0454 §1): the four-sample twins of every mode's shape, composite
     // and gradients, and of the Y'CbCr texture.
-    let edge = Paint::stroke(Color::BLUE, 4.0);
+    let edge = Paint::stroke(Color::BLUE, 4.0).with_shared_edges(true);
     for mode in PORTER_DUFF_MODES {
         let fill = Paint::fill(Color::rgba(255, 0, 0, 128)).with_blend_mode(mode);
         let at = Rect::from_xywh(0.25, 0.25, 12.5, 12.5);
@@ -360,18 +360,26 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
     // Each kind again inside a four-sample `StrokeDepth::Present` pass
     // (ADR-0481 §4), plus stroked ImageShader, FragmentProgram and isolated
     // stroke routes.
-    let translucent_stroke = Paint::stroke(Color::rgba(255, 0, 0, 128), 4.0);
+    let translucent_stroke =
+        Paint::stroke(Color::rgba(255, 0, 0, 128), 4.0).with_shared_edges(true);
     // Opaque stroke under an anti-aliased clip hits `Shape(Opaque, Four, SingleCoverage)`,
     // `Plus` hits `ShapeIsolation(Present)`, and `Dst` solid + gradients hit their
     // four-sample `SingleCoverage` pipelines on a one-source device (ADR-0481 §1 & §4).
     canvas.save();
     clips[1](&mut canvas);
-    canvas.draw_path(&path, &Paint::stroke(Color::RED, 4.0));
     canvas.draw_path(
         &path,
-        &Paint::stroke(Color::rgba(255, 0, 0, 128), 4.0).with_blend_mode(BlendMode::Plus),
+        &Paint::stroke(Color::RED, 4.0).with_shared_edges(true),
     );
-    let dst_stroke = Paint::stroke(Color::RED, 4.0).with_blend_mode(BlendMode::Dst);
+    canvas.draw_path(
+        &path,
+        &Paint::stroke(Color::rgba(255, 0, 0, 128), 4.0)
+            .with_shared_edges(true)
+            .with_blend_mode(BlendMode::Plus),
+    );
+    let dst_stroke = Paint::stroke(Color::RED, 4.0)
+        .with_shared_edges(true)
+        .with_blend_mode(BlendMode::Dst);
     canvas.draw_path(&path, &dst_stroke);
     for gradient in gradients() {
         canvas.draw_path(&path, &dst_stroke.clone().with_shader(gradient));
@@ -379,7 +387,9 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
     canvas.restore();
     for mode in PORTER_DUFF_MODES {
         let fill = Paint::fill(Color::rgba(255, 0, 0, 128)).with_blend_mode(mode);
-        let stroke = Paint::stroke(Color::rgba(255, 0, 0, 128), 4.0).with_blend_mode(mode);
+        let stroke = Paint::stroke(Color::rgba(255, 0, 0, 128), 4.0)
+            .with_shared_edges(true)
+            .with_blend_mode(mode);
         let at = Rect::from_xywh(0.25, 0.25, 12.5, 12.5);
         // `translucent_stroke` opens a `StrokeDepth::Present` pass; `edge` hits
         // `Shape(Opaque, Four, Passthrough)`.
@@ -502,8 +512,8 @@ pub(super) fn everyday_scenes() -> [Scene; 4] {
     path.line_to(Point::new(14.0, 3.0));
     path.line_to(Point::new(7.0, 14.0));
     path.close();
-    let edge = Paint::stroke(Color::BLUE, 4.0);
-    let stroke = Paint::stroke(Color::rgba(255, 0, 0, 128), 4.0);
+    let edge = Paint::stroke(Color::BLUE, 4.0).with_shared_edges(true);
+    let stroke = Paint::stroke(Color::rgba(255, 0, 0, 128), 4.0).with_shared_edges(true);
     [
         picture(|canvas| draw_everyday_kinds(canvas, false)),
         picture(|canvas| {
