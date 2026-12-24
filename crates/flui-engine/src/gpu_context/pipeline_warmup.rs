@@ -118,7 +118,7 @@ impl ThreadLimits {
     const MOST_FOR_THE_REST: usize = 4;
 
     /// None, where the context takes the entries itself.
-    #[cfg(any(test, feature = "testing", target_arch = "wasm32"))]
+    #[cfg(any(feature = "testing", target_arch = "wasm32"))]
     const NONE: Self = Self {
         #[cfg(not(target_arch = "wasm32"))]
         likely: 0,
@@ -714,7 +714,7 @@ impl Drop for PipelineWarmup {
     }
 }
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(feature = "testing")]
 impl PipelineWarmup {
     /// The warm-up with no thread, as where the system refuses every one.
     pub(crate) fn without_threads(mut self) -> Self {
