@@ -75,12 +75,13 @@ Chosen: option 3.
 
 ### §1. A stage is found by the text the compiler is given
 
-The engine writes a stage's HLSL as wgpu would (§2), and the SHA-256 of that text, the entry point's name and the
-profile is the stage's key. What bytecode is made from is that text and the compiler, and the stored value as a whole
-is named by the compiler: its flags, and the size and the time of its file, which an update of Windows changes. So no
-version has to be raised by hand: a changed shader, a new release of naga or of wgpu, another binding layout or
-another constant writes another text, and one that writes the same text needs the same bytecode. No adapter and no
-driver has a part in it, and one value serves every adapter of the machine.
+The engine writes a stage's HLSL as wgpu would (§2), and a hash of that text, the entry point's name and the profile
+is the stage's key: 128 bits of SipHash-2-4, which the graph has already, where SHA-256 would add seven packages to
+guard a value whose writer could write the bytecode itself. What bytecode is made from is that text and the compiler,
+and the stored value as a whole is named by the compiler: its flags, and the size and the time of its file, which an
+update of Windows changes. So no version has to be raised by hand: a changed shader, a new release of naga or of
+wgpu, another binding layout or another constant writes another text, and one that writes the same text needs the same
+bytecode. No adapter and no driver has a part in it, and one value serves every adapter of the machine.
 
 The text is written at every launch: 0.55 s of processor time for the 408 pipelines of a window, on the warm-up's
 threads, where FXC takes ten. A key that names less than the text (the WGSL and the versions) would spare that too; it

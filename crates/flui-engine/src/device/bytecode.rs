@@ -16,6 +16,7 @@ pub(crate) mod hlsl;
 
 use std::{
     borrow::Cow,
+    hash::Hasher as _,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -24,7 +25,7 @@ use std::{
 
 use flui_foundation::sync::CrossThreadMutex;
 use rustc_hash::FxHashMap;
-use sha2::{Digest as _, Sha256};
+use siphasher::sip128::{Hasher128 as _, SipHasher24};
 
 use self::hlsl::{Group, Hlsl, NotWritten, ParsedStage};
 use crate::device::{
@@ -42,7 +43,7 @@ const MAX_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
 const MAX_IDLE_RUNS: u8 = 16;
 
 /// The bytes of an entry of a payload beside its code: its key, its idle runs and its length.
-const ENTRY_HEADER_BYTES: usize = 32 + 1 + 4;
+const ENTRY_HEADER_BYTES: usize = Key::BYTES + 1 + 4;
 
 /// A compiler of stages. A clone names the same.
 #[derive(Clone)]
@@ -108,25 +109,29 @@ pub(crate) enum LeftToWgpu {
     Refused(Arc<str>),
 }
 
-/// The SHA-256 of everything the compiler is given.
+/// A hash of everything the compiler is given: 128 bits, so that no two stages of any number an
+/// application has share one. It does not hold against texts made to collide, and need not: who
+/// writes the texts writes what they draw, and who writes the storage writes the bytecode itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-struct Key([u8; 32]);
+struct Key([u8; Self::BYTES]);
 
 impl Key {
+    const BYTES: usize = 16;
+
     fn of(hlsl: &Hlsl) -> Self {
         let Hlsl {
             source,
             entry_point,
             profile,
         } = hlsl;
-        let mut hasher = Sha256::new();
+        let mut hasher = SipHasher24::new();
         // The last text needs no length: nothing follows it.
         for text in [profile, entry_point] {
-            hasher.update((text.len() as u64).to_le_bytes());
-            hasher.update(text);
+            hasher.write(&(text.len() as u64).to_le_bytes());
+            hasher.write(text.as_bytes());
         }
-        hasher.update(source);
-        Self(hasher.finalize().into())
+        hasher.write(source.as_bytes());
+        Self(hasher.finish128().as_bytes())
     }
 }
 
@@ -243,7 +248,9 @@ impl Bytecode {
         let mut left = FxHashMap::default();
         let mut rest = payload;
         while !rest.is_empty() {
-            let (key, after) = rest.split_first_chunk::<32>().ok_or(Malformed)?;
+            let (key, after) = rest
+                .split_first_chunk::<{ Key::BYTES }>()
+                .ok_or(Malformed)?;
             let ([idle_runs], after) = after.split_first_chunk::<1>().ok_or(Malformed)?;
             let (len, after) = after.split_first_chunk::<4>().ok_or(Malformed)?;
             let len = usize::try_from(u32::from_le_bytes(*len)).map_err(|_| Malformed)?;

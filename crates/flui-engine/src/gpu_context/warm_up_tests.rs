@@ -830,6 +830,7 @@ pub(super) fn warm_every_pipeline(context: &mut GpuContext) {
         .register_fragment_program(draws)
         .expect("the program compiles");
     context.order([
+        Order::Programs(FORMAT, context.programs.version()),
         Order::Frames(FORMAT),
         Order::Presentation(FORMAT),
         Order::Overlays(FORMAT),
@@ -861,6 +862,11 @@ fn every_stage_is_written_as_hlsl_and_refused_bytecode_is_left_to_wgpu() {
         std::sync::Arc::new(flui_platform::testing::MemoryStorage::new()),
     );
     warm_every_pipeline(&mut context);
+    assert_eq!(
+        context.programs.built(FORMAT).len(),
+        5,
+        "a use or a geometry each"
+    );
 
     let table = context.domain.pipeline_table();
     assert_eq!(table.watch.without_hlsl(), Vec::<String>::new());

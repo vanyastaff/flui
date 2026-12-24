@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::{
-    Bytecode, Compiler, ENTRY_HEADER_BYTES, MAX_IDLE_RUNS, Malformed, Stages,
+    Bytecode, Compiler, ENTRY_HEADER_BYTES, Key, MAX_IDLE_RUNS, Malformed, Stages,
     hlsl::{self, Group, Hlsl, Parsed, ParsedStage},
 };
 use crate::device::{pipeline_descriptor::Stage, shader::Shader};
@@ -251,7 +251,7 @@ fn a_payload_cut_short_is_refused() {
     assert!(Bytecode::from_payload(compiler(), &payload).is_ok());
     assert!(Bytecode::from_payload(compiler(), &[]).is_ok());
     // Direct3D would take a stage of no bytes for no stage.
-    let empty = &[&payload[..32], &[0; 5]].concat();
+    let empty = &[&payload[..Key::BYTES], &[0; 5]].concat();
     assert_eq!(
         Bytecode::from_payload(compiler(), empty).err(),
         Some(Malformed)

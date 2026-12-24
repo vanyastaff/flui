@@ -129,8 +129,8 @@ static_assertions = { workspace = true }
 # `dx12`, `webgpu`, `gles`) remain available to enable additional backends.
 [target.'cfg(target_os = "windows")'.dependencies]
 wgpu = { workspace = true, default-features = false, features = ["dx12"] }
-# The key bytecode is kept under: the SHA-256 of its HLSL (ADR-0519).
-sha2 = { workspace = true }
+# The key bytecode is kept under: a hash of its HLSL (ADR-0519). `svgtypes` has it in the graph.
+siphasher = { workspace = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 wgpu = { workspace = true, default-features = false, features = ["metal"] }
@@ -181,7 +181,7 @@ wesl = { workspace = true }
 [dev-dependencies]
 # HLSL and its keys are tested on every system; naga is the one wgpu re-exports.
 naga = { workspace = true, features = ["hlsl-out"] }
-sha2 = { workspace = true }
+siphasher = { workspace = true }
 flui-objects = { workspace = true }
 # `testing::heap::CountingAllocator`, the global allocator of the allocation tests.
 flui-foundation = { workspace = true, features = ["testing"] }

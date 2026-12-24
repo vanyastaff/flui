@@ -2153,7 +2153,7 @@ dependencies = [
  "raw-window-handle",
  "regex",
  "rustc-hash 2.1.3",
- "sha2",
+ "siphasher",
  "smallvec",
  "static_assertions",
  "syn 3.0.10",
