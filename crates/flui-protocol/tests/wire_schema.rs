@@ -320,6 +320,7 @@ fn union_name(path: &str) -> Option<&str> {
 const OPEN_UNIONS: &[(&str, &str, &str)] = &[
     ("Role", "src/wire.rs", "serde(other)"),
     ("ErrorCode", "src/error.rs", "serde(other)"),
+    ("ArgumentKind", "src/arguments.rs", "serde(other)"),
     ("TreeDiagnostic", "src/tree.rs", "serde(other)"),
     ("ActionName", "src/tree.rs", "fn known_actions"),
     ("ReloadReason", "src/reload.rs", "serde(other)"),

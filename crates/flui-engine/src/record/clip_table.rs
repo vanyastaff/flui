@@ -1,17 +1,17 @@
 //! The distinct shapes the draws of a segment are cut by.
 //!
 //! An instance names its clip by an index into its segment's table instead of
-//! carrying the 80 bytes of a [`ClipSlot`]. Entry 0 is always
+//! carrying the 96 bytes of a [`ClipSlot`]. Entry 0 is always
 //! [`ClipSlot::NONE`], so a segment without a clip binds one shared uniform
 //! buffer, with no upload and no bind group of its own.
 
 use crate::record::clip_slot::ClipSlot;
 
-/// How many entries a segment's table holds, the first for no clip: 5120
+/// How many entries a segment's table holds, the first for no clip: 15360
 /// bytes, under the 16 KiB every WebGPU and WebGL2 device binds a uniform of.
-pub(crate) const MAX_SEGMENT_CLIPS: usize = 64;
+pub(crate) const MAX_SEGMENT_CLIPS: usize = 160;
 
-/// The bytes of `array<ClipShape, 64>`, which the shaders declare. A binding is
+/// The bytes of `array<ClipShape, 160>`, which the shaders declare. A binding is
 /// that long, and holds as many entries as the segment names.
 pub(crate) const CLIP_TABLE_UNIFORM_BYTES: u64 =
     (MAX_SEGMENT_CLIPS * std::mem::size_of::<ClipSlot>()) as u64;
@@ -58,6 +58,14 @@ impl ClipTable {
         self.entries
             .iter()
             .rposition(|held| held.first_sides() == clip.first_sides() && held == clip)
+    }
+
+    /// The entry `id`; `None` for no clip.
+    pub(crate) fn get(&self, id: u32) -> Option<ClipSlot> {
+        self.entries
+            .get(id as usize)
+            .copied()
+            .filter(|clip| !clip.is_none())
     }
 
     /// Whether `clip` is already interned or can be inserted without sealing the segment.
@@ -120,8 +128,10 @@ mod tests {
 
     #[test]
     fn a_table_is_as_long_as_its_shaders_read() {
-        assert_eq!(std::mem::size_of::<ClipSlot>(), 80);
-        assert_eq!(CLIP_TABLE_UNIFORM_BYTES, 5120);
+        assert_eq!(std::mem::size_of::<ClipSlot>(), 96);
+        assert_eq!(CLIP_TABLE_UNIFORM_BYTES, 15_360);
+        let entries = format!("const CLIP_ENTRIES: u32 = {MAX_SEGMENT_CLIPS}u;");
+        assert!(crate::shaders::RECT_INSTANCED.wgsl().contains(&entries));
         assert_eq!(
             std::mem::size_of::<crate::record::instancing::RectInstance>(),
             84

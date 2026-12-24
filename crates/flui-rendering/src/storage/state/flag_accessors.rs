@@ -159,11 +159,18 @@ impl<P: Protocol> RenderState<P> {
         self.flags.geometry_degraded()
     }
 
-    /// Records whether the pass that just committed this node's geometry read
-    /// a stand-in (see [`RenderFlags::GEOMETRY_DEGRADED`]).
+    /// Records a committed layout, and whether its pass read a stand-in
+    /// (see [`RenderFlags::GEOMETRY_DEGRADED`]).
     #[inline]
-    pub(crate) fn set_geometry_degraded(&self, degraded: bool) {
-        self.flags.set_geometry_degraded(degraded);
+    pub(crate) fn record_committed_layout(&self, degraded: bool) {
+        self.flags.record_committed_layout(degraded);
+    }
+
+    /// Whether the last layout this node started did not commit
+    /// (see [`RenderFlags::LAYOUT_UNCOMMITTED`]).
+    #[inline]
+    pub(crate) fn layout_uncommitted(&self) -> bool {
+        self.flags.layout_uncommitted()
     }
 
     /// Sets whether this render object is a relayout boundary.

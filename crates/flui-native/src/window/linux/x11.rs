@@ -10,8 +10,8 @@
 //!   supports (`_NET_SUPPORTING_WM_CHECK`, `_NET_SUPPORTED`): with no window
 //!   manager, nothing minimizes, maximizes or enters fullscreen;
 //! - [`hints`]: the size limits a window asks in `WM_NORMAL_HINTS`, and the
-//!   decorations in `_MOTIF_WM_HINTS`, and the input focus it takes in
-//!   `WM_HINTS`;
+//!   decorations in `_MOTIF_WM_HINTS`, and the input focus it takes and the
+//!   attention it asks for in `WM_HINTS`;
 //! - [`client_process`]: the machine and process a window names for a window
 //!   manager that ends one that hangs (`WM_CLIENT_MACHINE`, `_NET_WM_PID`);
 //! - [`placement`]: the window's outer rectangle from its content and the
@@ -688,6 +688,9 @@ pub(crate) mod support {
         capabilities.keeps_on_bottom = from_the_window_manager(support.below);
         capabilities.sets_resize_increments = from_the_window_manager(support.managed());
         capabilities.sets_aspect_ratio = from_the_window_manager(support.managed());
+        // `UrgencyHint` is of the ICCCM, which any window manager speaks. The
+        // protocol keeps no window out of what a client reads of the root.
+        capabilities.requests_attention = from_the_window_manager(support.managed());
         // A Render picture made into a cursor.
         capabilities.cursor_image = Availability::Native;
         capabilities.into_capabilities()
@@ -985,6 +988,8 @@ pub(crate) mod support {
                     sets_resize_increments: Native,
                     sets_aspect_ratio: Native,
                     sets_icon: Native,
+                    requests_attention: Native,
+                    excludes_from_capture: WindowCapability::NOT_ON_THIS_PLATFORM,
                     reports_presentation: WindowCapability::Absent(
                         CapabilityAbsence::NOT_ON_THIS_DEVICE
                     ),
@@ -1314,7 +1319,8 @@ pub(crate) mod hints {
     //! content sizes it is held between, in `WM_NORMAL_HINTS` (ICCCM), and
     //! whether it is decorated, in `_MOTIF_WM_HINTS`, the property window
     //! managers read for it, its icon, in `_NET_WM_ICON` (EWMH), and that it
-    //! takes the input focus, in `WM_HINTS` (ICCCM).
+    //! takes the input focus and whether it asks for its user, in `WM_HINTS`
+    //! (ICCCM).
 
     #![forbid(unsafe_code)]
 
@@ -1449,12 +1455,16 @@ pub(crate) mod hints {
     /// `WM_HINTS` (ICCCM §4.1.2.4) saying the window takes the input focus
     /// when the window manager gives it (`InputHint`, input `True`): a
     /// window manager that reads a missing hint as "never focus this window"
-    /// still focuses it. No other field is set.
+    /// still focuses it. An `urgent` window asks for its user as well
+    /// (`UrgencyHint`), which every window manager that marks windows reads.
+    /// No other field is set.
     #[cfg(x11_host)]
-    pub(crate) const WM_HINTS: [u32; 9] = {
-        const INPUT_HINT: u32 = 1;
-        [INPUT_HINT, 1, 0, 0, 0, 0, 0, 0, 0]
-    };
+    pub(crate) const fn wm_hints(urgent: bool) -> [u32; 9] {
+        const INPUT: u32 = 1;
+        const URGENCY: u32 = 1 << 8;
+        let flags = if urgent { INPUT | URGENCY } else { INPUT };
+        [flags, 1, 0, 0, 0, 0, 0, 0, 0]
+    }
 
     #[cfg(test)]
     mod tests {

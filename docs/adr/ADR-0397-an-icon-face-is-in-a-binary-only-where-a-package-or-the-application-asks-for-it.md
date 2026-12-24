@@ -30,9 +30,9 @@
 | Fact | Evidence |
 |---|---|
 | The faces are Roboto Regular (305,608 bytes), Material Icons (356,840) and Cupertino Icons (257,628). The two icon faces are 614,468 bytes of every application, 2.9% of the generated counter's Linux release binary | `crates/flui-painting/assets/fonts/`; `counter_release_bytes` in `perf/size.toml` |
-| Roboto is what makes text measure alike on every host: every generic family is bound to it (flui-painting `ARCHITECTURE.md`, mapping decision 16). An icon face takes no part in that rule | `register_embedded_faces` in `crates/flui-painting/src/text_layout/context.rs` |
+| Roboto is what makes text measure alike on every host: every generic family is bound to it (flui-painting `ARCHITECTURE.md`, mapping decision 16). An icon face takes no part in that rule | `register_embedded_faces` in `crates/flui-painting/src/text_layout/collection/embedded.rs` |
 | No spine crate draws with either icon family. `flui-material` draws three glyphs of Material Icons (`BackButton`, the delete icons of `Chip` and `FilterChip`); `flui-cupertino` draws no glyph of CupertinoIcons | `packages/flui-material/src/back_button.rs`, `chip.rs`; `packages/flui-cupertino/src/` |
-| A host feed adds the host's faces to a collection once it is built; a family the collection already holds is skipped, and one it lacks is filled from whatever copy the host has | `feed_host_faces` in `crates/flui-painting/src/text_layout/context.rs` |
+| A host feed adds the host's faces to a collection once it is built; a family the collection already holds is skipped, and one it lacks is filled from whatever copy the host has | `feed_host_faces` in `crates/flui-painting/src/text_layout/collection/host_faces.rs` |
 | A package builds on `flui-sdk` alone and the process holds no global registry, so a package cannot add a face to collections it never sees from a static | ADR-0088, ADR-0097 |
 | `flui::app::register_font` adds a face to a running application: the collection's generation moves and laid-out text measures again on the next frame | `crates/flui-app/src/app/runner/fonts.rs` |
 | Flutter bundles its Material face only where the application's manifest sets `uses-material-design: true`, takes the Cupertino face from the `cupertino_icons` package the application depends on (the Cupertino library does not), and subsets both to the glyphs a release build names | Sources |
@@ -136,7 +136,7 @@ package with its own icon face ships the bytes and documents the `register_font`
   `material-icons` turn on the Material one alone; `cupertino` turns on neither, and
   `cupertino-icons` the Cupertino one alone. A workspace build cannot show this, since its
   members' features are unified. It holds §3.
-- `a_host_never_supplies_an_icon_family_flui_embeds` (`flui-painting`, `text_layout::context`): a
+- `a_host_never_supplies_an_icon_family_flui_embeds` (`flui-painting`, `text_layout::collection`): a
   host feed that offers a face of "Material Icons", of "CupertinoIcons" and of a text family adds
   the text face, and each icon family then holds one face where its feature is on and none where
   it is off. The families are spelled in the test, so the feed's list cannot drift from them. It

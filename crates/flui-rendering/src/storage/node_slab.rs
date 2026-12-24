@@ -49,7 +49,7 @@ use std::ptr::NonNull;
 use flui_foundation::RenderId;
 use flui_foundation::generation::GenSlots;
 
-use super::node::RenderNode;
+use super::node::{RemovedNode, RenderNode};
 
 /// What a slot holds. The node passes clippy's 200-byte variant gap only on some targets and
 /// profiles: it is smaller where pointers are 32 bits, and in a Windows release build.
@@ -216,17 +216,17 @@ impl NodeSlab {
         id_at(index, &self.generations)
     }
 
-    /// Empties the slot `id`'s node occupies and returns the node, which the caller drops after
-    /// its own bookkeeping. `None` for a stale id.
-    pub(super) fn remove(&mut self, id: RenderId) -> Option<RenderNode> {
+    /// Empties the slot `id`'s node occupies and returns what is left of it, which the caller
+    /// drops after its own bookkeeping. `None` for a stale id.
+    pub(super) fn remove(&mut self, id: RenderId) -> Option<RemovedNode> {
         self.resolve(id)?;
         self.vacate(id.index() as usize)
     }
 
     /// Takes every node out, leaving each slot vacant under its next generation or retired, and
-    /// returns the nodes for the caller to drop after its own bookkeeping.
+    /// returns what is left of the nodes for the caller to drop after its own bookkeeping.
     #[cfg(any(test, feature = "testing"))]
-    pub(super) fn take_all(&mut self) -> Vec<RenderNode> {
+    pub(super) fn take_all(&mut self) -> Vec<RemovedNode> {
         let mut nodes = Vec::with_capacity(self.len);
         for index in 0..self.slots.len() {
             nodes.extend(self.vacate(index));
@@ -237,11 +237,11 @@ impl NodeSlab {
     /// Empties an occupied slot and commits the ledger's step, or retires the slot when the
     /// ledger has no step past its generation. The step is peeked before the first write and its
     /// commit cannot fail, so the slot, the ledger and the free list are consistent on every exit.
-    fn vacate(&mut self, index: usize) -> Option<RenderNode> {
+    fn vacate(&mut self, index: usize) -> Option<RemovedNode> {
         let slot = self.slots.get_mut(index)?;
-        if !matches!(slot.state.get_mut(), SlotState::Occupied(_)) {
+        let SlotState::Occupied(node) = slot.state.get_mut() else {
             return None;
-        }
+        };
         debug_assert!(
             slot.occupied,
             "BUG: an occupied state has its occupancy bit set"
@@ -255,9 +255,9 @@ impl NodeSlab {
             },
             None => SlotState::Retired,
         };
-        let SlotState::Occupied(node) = std::mem::replace(slot.state.get_mut(), emptied) else {
-            unreachable!("BUG: checked occupied just above");
-        };
+        let removed = node.take_remains();
+        // The node drops in its slot, with nothing of the user's left in it.
+        *slot.state.get_mut() = emptied;
         slot.occupied = false;
         slot.parent.set(None);
         slot.in_flight.set(false);
@@ -266,7 +266,7 @@ impl NodeSlab {
             self.free_head = Some(link);
         }
         self.len -= 1;
-        Some(node)
+        Some(removed)
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = (RenderId, &RenderNode)> + '_ {
@@ -382,12 +382,6 @@ impl<'tree> TreeLease<'tree> {
         unsafe { &(*slot).in_flight }
     }
 
-    /// `true` when `child` is a current id and its header names `parent`. Reads headers only, so
-    /// it is sound while `parent`'s node is entered.
-    pub(crate) fn is_child_of(&self, child: RenderId, parent: RenderId) -> bool {
-        self.parent(child) == Some(parent)
-    }
-
     /// The parent of a current id, from its header. Reads no node, so it is sound while the node
     /// (or any other) is entered.
     pub(crate) fn parent(&self, id: RenderId) -> Option<RenderId> {
@@ -451,6 +445,14 @@ impl EnteredNode<'_, '_> {
     #[inline]
     pub(crate) fn id(&self) -> RenderId {
         self.id
+    }
+
+    /// The entered node's parent link, read from the slot this entry holds.
+    #[inline]
+    pub(crate) fn parent(&self) -> Option<RenderId> {
+        // SAFETY: the slot pointer stays valid while the lease lives (invariant 1), and this
+        // reads a header field through its own projection (invariant 4), apart from the node.
+        unsafe { (*self.slot).parent.get() }
     }
 
     /// The entered node, shared for as long as this borrow of the entry.
@@ -581,7 +583,6 @@ mod tests {
         let mut held = lease.enter(a).expect("BUG: a is live");
         let _live: &mut RenderNode = held.node_mut();
         assert_eq!(lease.parent(b), Some(a));
-        assert!(lease.is_child_of(b, a));
         assert_eq!(lease.enter(a).err(), Some(EnterRefusal::InFlight));
         drop(held);
     }
@@ -622,7 +623,6 @@ mod tests {
             let lease = slab.lease();
             assert_eq!(lease.enter(last).err(), Some(EnterRefusal::Missing));
             assert_eq!(lease.parent(last), None);
-            assert!(!lease.is_child_of(last, parent));
         }
         slab.slots[last.index() as usize].parent.set(None);
 

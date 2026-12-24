@@ -111,6 +111,7 @@ struct VertexOutput {
     @location(3) sweep_angle: f32,
     @location(4) world_pos: vec2<f32>,
     @location(5) @interpolate(flat) clip_id: u32,
+    @location(6) clip_place: vec2<f32>,
 }
 
 struct Viewport {
@@ -177,6 +178,7 @@ fn vs_main(
     out.start_angle = instance.angles.x;
     out.sweep_angle = instance.angles.y;
     out.world_pos   = device_pos;
+    out.clip_place = placeInClip(instance.clip_id, device_pos);
     out.clip_id     = instance.clip_id;
 
     return out;
@@ -272,7 +274,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         abs_sweep >= tau,
     );
     // With a coverage mask bound this returns the mask.
-    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
+    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id, in.clip_place);
 
     // Discard pixels fully outside the circle (fringe expansion safety) or
     // fully outside the angular sector. `discard` demotes the invocation to

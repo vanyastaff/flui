@@ -254,7 +254,7 @@ fn validate_rect(rect: Rect<f64>) -> Result<(), GeometryError> {
 fn validate_radii(radii: [Radius<f64>; 4]) -> Result<(), GeometryError> {
     if radii
         .iter()
-        .all(|r| r.x.is_finite() && r.y.is_finite() && r.x >= 0.0 && r.y >= 0.0)
+        .all(|r| r.is_finite() && r.x >= 0.0 && r.y >= 0.0)
     {
         Ok(())
     } else {

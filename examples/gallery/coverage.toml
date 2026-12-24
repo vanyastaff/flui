@@ -388,6 +388,7 @@ support = [
     "WrapSplitState",
     "ZoomIntent",
     "app_root",
+    "arguments",
     "basic_locale_list_resolution",
 ]
 

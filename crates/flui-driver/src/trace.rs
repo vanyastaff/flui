@@ -47,7 +47,7 @@ pub use reader::{
     MAX_NATIVE_INDEX_BYTES, MAX_NATIVE_STREAMS, MAX_NATIVE_TOTAL_BYTES, MAX_TRACE_BYTES,
     MAX_TRACE_LINE, MAX_TRACE_ROWS, Trace,
 };
-pub use redact::{KEY_FIELDS, NAMED_KEYS, TEXT_FIELDS};
+pub use redact::{ARGUMENT_FIELDS, KEY_FIELDS, NAMED_KEYS, TEXT_FIELDS};
 pub use replay::{Divergence, ReplayReport, Skipped, replay};
 pub use step::Step;
 pub(crate) use writer::TraceWriter;

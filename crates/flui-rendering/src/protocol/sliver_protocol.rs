@@ -1044,11 +1044,8 @@ pub struct ErasedSliverChildState {
     pub laid_out_this_pass: bool,
     /// Parent data, created on demand by the typed bridge.
     pub parent_data: Option<Box<dyn ParentData>>,
-    /// The constraints this child last committed layout under, seeded before
-    /// the parent lays it out so a served stand-in can report them.
-    pub(crate) last_constraints: Option<SliverConstraints>,
-    /// Set when `layout_child` served this child's last committed geometry
-    /// instead of laying it out: holds `last_constraints` for that pass.
+    /// The constraints of the last committed layout, set when `layout_child`
+    /// served that layout's geometry instead of laying the child out.
     pub(crate) served_constraints: Option<SliverConstraints>,
 }
 
@@ -1062,24 +1059,25 @@ impl ErasedSliverChildState {
             offset: Offset::ZERO,
             laid_out_this_pass: false,
             parent_data: None,
-            last_constraints: None,
             served_constraints: None,
         }
     }
 }
 
-/// Walk-side callback for laying out a sliver child, returning both the
-/// geometry and whether the walk served the child's last committed geometry
-/// instead of laying it out.
+/// Walk-side callback for laying out a sliver child: its geometry, and, when
+/// the walk served the geometry of the child's last committed layout instead
+/// of laying it out, the constraints of that layout.
 pub(crate) type DriverSliverChildLayoutCallback<'a> =
-    &'a dyn Fn(RenderId, SliverConstraints) -> crate::error::RenderResult<(SliverGeometry, bool)>;
+    &'a dyn Fn(
+        RenderId,
+        SliverConstraints,
+    ) -> crate::error::RenderResult<(SliverGeometry, Option<SliverConstraints>)>;
 
 /// Driver-native, parent-data-erased implementation of
 /// [`ErasedSliverLayoutContext`] used by the sliver subtree walk.
 pub struct DriverSliverLayoutContext<'ctx> {
     constraints: SliverConstraints,
     children: &'ctx mut Vec<ErasedSliverChildState>,
-    child_ids: &'ctx [RenderId],
     layout_child_callback: DriverSliverChildLayoutCallback<'ctx>,
     layout_box_child_callback: ErasedBoxChildLayoutCallback<'ctx>,
     box_child_intrinsic_callback: BoxChildIntrinsicCallback<'ctx>,
@@ -1119,7 +1117,6 @@ impl std::fmt::Debug for DriverSliverLayoutContext<'_> {
         f.debug_struct("DriverSliverLayoutContext")
             .field("constraints", &self.constraints)
             .field("children", &self.children)
-            .field("child_ids", &self.child_ids)
             .field("node_id", &self.node_id)
             .finish_non_exhaustive()
     }
@@ -1140,7 +1137,6 @@ impl<'ctx> DriverSliverLayoutContext<'ctx> {
     pub(crate) fn new(
         constraints: SliverConstraints,
         children: &'ctx mut Vec<ErasedSliverChildState>,
-        child_ids: &'ctx [RenderId],
         layout_child_callback: DriverSliverChildLayoutCallback<'ctx>,
         layout_box_child_callback: ErasedBoxChildLayoutCallback<'ctx>,
         box_child_intrinsic_callback: BoxChildIntrinsicCallback<'ctx>,
@@ -1152,7 +1148,6 @@ impl<'ctx> DriverSliverLayoutContext<'ctx> {
         Self {
             constraints,
             children,
-            child_ids,
             layout_child_callback,
             layout_box_child_callback,
             box_child_intrinsic_callback,
@@ -1195,7 +1190,7 @@ impl ErasedSliverLayoutContext for DriverSliverLayoutContext<'_> {
     }
 
     fn child_count(&self) -> usize {
-        self.child_ids.len()
+        self.children.len()
     }
 
     fn layout_child(
@@ -1203,14 +1198,14 @@ impl ErasedSliverLayoutContext for DriverSliverLayoutContext<'_> {
         index: usize,
         constraints: SliverConstraints,
     ) -> crate::error::RenderResult<SliverGeometry> {
-        let Some(&child_id) = self.child_ids.get(index) else {
+        let Some(child_id) = self.children.get(index).map(|slot| slot.id) else {
             return Ok(SliverGeometry::ZERO);
         };
-        let (geometry, served) = (self.layout_child_callback)(child_id, constraints)?;
+        let (geometry, served_constraints) = (self.layout_child_callback)(child_id, constraints)?;
         if let Some(slot) = self.children.get_mut(index) {
             slot.laid_out_this_pass = true;
             slot.geometry = Some(geometry);
-            slot.served_constraints = if served { slot.last_constraints } else { None };
+            slot.served_constraints = served_constraints;
         }
         Ok(geometry)
     }
@@ -1228,7 +1223,7 @@ impl ErasedSliverLayoutContext for DriverSliverLayoutContext<'_> {
         index: usize,
         constraints: BoxConstraints,
     ) -> crate::error::RenderResult<BoxChildSize> {
-        let Some(&child_id) = self.child_ids.get(index) else {
+        let Some(child_id) = self.children.get(index).map(|slot| slot.id) else {
             return Ok(BoxChildSize::StandIn(Size::ZERO));
         };
         // A box child of a sliver — `RenderSliverToBoxAdapter`'s child, a
@@ -1249,7 +1244,7 @@ impl ErasedSliverLayoutContext for DriverSliverLayoutContext<'_> {
         dimension: IntrinsicDimension,
         extent: f64,
     ) -> crate::error::RenderResult<f64> {
-        let Some(&child_id) = self.child_ids.get(index) else {
+        let Some(child_id) = self.children.get(index).map(|slot| slot.id) else {
             return Ok(0.0);
         };
         (self.box_child_intrinsic_callback)(child_id, dimension, extent)

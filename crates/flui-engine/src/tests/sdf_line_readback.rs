@@ -323,7 +323,7 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
 
     // 2. Rollback under the SAME `ClipRRect` as a preceding `draw_image` (extending an
     //    existing `DrawRun::CachedImage` range) AND under a fresh `ClipRRect` (interning a new
-    //    `ClipTable` entry), plus overflow when `ClipTable` is full (`MAX_SEGMENT_CLIPS = 64`).
+    //    `ClipTable` entry), plus overflow when `ClipTable` is full (`MAX_SEGMENT_CLIPS`).
     let ulp_boundary = (2.0_f64).powi(57) - 16.0;
     {
         let domain = std::sync::Arc::clone(renderer.context().domain());
@@ -405,15 +405,15 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
         );
     }
 
-    // Full clip table (`63` distinct rounded clips + slot 0 = `64 == MAX_SEGMENT_CLIPS`) followed
-    // by a 64th clip and a stalling repeat: must seal before checkpointing and never panic in `visit_scissors`!
+    // Full clip table (a distinct rounded clip in every entry but that of no clip) followed
+    // by one clip more and a stalling repeat: must seal before checkpointing and never panic in `visit_scissors`!
     let mut full_clip_canvas = Canvas::new();
     full_clip_canvas.draw_image(icon_img, Rect::from_xywh(8.0, 8.0, 16.0, 16.0), None);
-    for i in 1..=63_u32 {
+    for i in 1..crate::record::clip_table::MAX_SEGMENT_CLIPS as u32 {
         full_clip_canvas.save();
         full_clip_canvas.clip_rrect(RRect::from_rect_circular(
             Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
-            f64::from(i) * 0.25,
+            f64::from(i) * 0.15,
         ));
         full_clip_canvas.draw_rect(
             Rect::from_xywh(40.0, 40.0, 4.0, 4.0),

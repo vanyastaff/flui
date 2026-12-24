@@ -979,7 +979,9 @@ paragraph, on its glyph boxes alone when it wraps, and nowhere for a run with no
 `SemanticsRegion::hit_rects`), else its own node, whose id is the render object's id. The regions of
 the path's render objects are read from the tree the published read is translated from, by the
 host each region node names.
-`SemanticsOwner::revision` grows with each publication that delivered something, and matches and
+`SemanticsOwner::revision` counts what an agent may read differently: it grows with each publication
+that delivered something, and with one that delivered nothing where a command takes other arguments
+than before, which AccessKit has no word for (ADR-0526). Matches and
 facts carry it.
 
 **Why.** The hit-test is render-tree code and user code (a render object's hit test), so it must

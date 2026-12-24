@@ -6,7 +6,7 @@
 use super::node_slab::{NodeSlab, TreeLease};
 use flui_foundation::{RenderId, SlotSet};
 
-use super::node::RenderNode;
+use super::node::{RemovedNode, RenderNode};
 #[cfg(any(test, feature = "testing"))]
 use crate::protocol::{BoxProtocol, RenderObject, SliverProtocol};
 
@@ -441,17 +441,17 @@ impl RenderTree {
     ///
     /// Removes a node WITHOUT cascading to descendants.
     ///
-    /// Returns the removed node, or None if it didn't exist. Descendants
+    /// Returns what is left of the node, or None if it didn't exist. Descendants
     /// are orphaned in the slab; use [`Self::remove_recursive`] for full
     /// cascade.
     #[cfg(any(test, feature = "testing"))]
-    pub(crate) fn remove_shallow(&mut self, id: RenderId) -> Option<RenderNode> {
+    pub(crate) fn remove_shallow(&mut self, id: RenderId) -> Option<RemovedNode> {
         self.take_node(id, ParentEdge::Detach)
     }
 
     /// Takes one node out of the slab; `edge` says whether its parent's child
     /// list loses the id now or the caller compacts that list afterwards.
-    fn take_node(&mut self, id: RenderId, edge: ParentEdge) -> Option<RenderNode> {
+    fn take_node(&mut self, id: RenderId, edge: ParentEdge) -> Option<RemovedNode> {
         if edge == ParentEdge::Detach
             && let Some(parent_id) = self.parent(id)
             && let Some(parent) = self.get_mut(parent_id)
@@ -482,7 +482,7 @@ impl RenderTree {
     }
 
     /// Takes the nodes of `subtree` out of the tree, children before their parent, and appends
-    /// them to `nodes` for the caller to drop after its own bookkeeping. Every id of the subtree
+    /// what is left of them to `nodes` for the caller to drop after its own bookkeeping. Every id of the subtree
     /// is stale when this returns, and no render object's destructor has run. Returns the
     /// subtree's buffers, emptied, for the next [`Self::collect_subtree`].
     ///
@@ -497,7 +497,7 @@ impl RenderTree {
         &mut self,
         subtree: SubtreeIds,
         root_edge: ParentEdge,
-        nodes: &mut Vec<RenderNode>,
+        nodes: &mut Vec<RemovedNode>,
     ) -> SubtreeBuffers {
         let SubtreeIds { mut members, stack } = subtree;
         // Iterative: the subtree comes collected up front (explicit-stack
@@ -812,14 +812,16 @@ mod tests {
         let stranger = tree.insert_box(make_leaf());
 
         let lease = tree.lease();
-        assert!(lease.is_child_of(child, root));
-        assert!(
-            !lease.is_child_of(grandchild, root),
+        assert_eq!(lease.parent(child), Some(root));
+        assert_ne!(
+            lease.parent(grandchild),
+            Some(root),
             "a grandchild is not a child"
         );
-        assert!(!lease.is_child_of(stranger, root));
-        assert!(
-            !lease.is_child_of(root, child),
+        assert_ne!(lease.parent(stranger), Some(root));
+        assert_ne!(
+            lease.parent(root),
+            Some(child),
             "a parent is not its child's child"
         );
 
@@ -829,8 +831,9 @@ mod tests {
             Some(EnterRefusal::InFlight),
             "a second enter is refused"
         );
-        assert!(
-            lease.is_child_of(grandchild, child),
+        assert_eq!(
+            lease.parent(grandchild),
+            Some(child),
             "headers read while the node is entered"
         );
         drop(entered);
@@ -886,8 +889,8 @@ mod tests {
         let _ = tree.set_children(b, &[moved]);
 
         let lease = tree.lease();
-        assert!(lease.is_child_of(moved, b));
-        assert!(!lease.is_child_of(moved, a));
+        assert_eq!(lease.parent(moved), Some(b));
+        assert_ne!(lease.parent(moved), Some(a));
     }
 
     #[test]
@@ -895,7 +898,7 @@ mod tests {
         let mut tree = RenderTree::new();
         let root = tree.insert_box(make_leaf());
         let child = tree.insert_box_child(root, make_leaf()).expect("child");
-        tree.remove_shallow(child).expect("removed");
+        drop(tree.remove_shallow(child).expect("removed"));
         let reused = tree
             .insert_box_child(root, make_leaf())
             .expect("reused slot");
@@ -906,9 +909,9 @@ mod tests {
             Some(EnterRefusal::Missing),
             "the old id fails resolution"
         );
-        assert!(!lease.is_child_of(child, root));
+        assert_ne!(lease.parent(child), Some(root));
         assert!(lease.enter(reused).is_ok());
-        assert!(lease.is_child_of(reused, root));
+        assert_eq!(lease.parent(reused), Some(root));
     }
 
     #[test]
@@ -930,7 +933,7 @@ mod tests {
             Some(EnterRefusal::Missing),
             "the last id names no node and claims nothing"
         );
-        assert!(!lease.is_child_of(last, parent));
+        assert_ne!(lease.parent(last), Some(parent));
         assert_eq!(
             lease.enter(last).err(),
             Some(EnterRefusal::Missing),

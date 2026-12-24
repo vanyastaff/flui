@@ -7123,7 +7123,8 @@ fn harness_custom_paint_repaint_refreshes_region_geometry_identity_and_actions()
             .unwrap()
             .resolve_action(SemanticsActionRequest::new(id, ActionCall::Click))
             .unwrap()
-            .invoke();
+            .invoke()
+            .expect("a click gives no arguments");
         assert_eq!(
             (
                 old_calls.load(Ordering::Relaxed),
@@ -7624,7 +7625,8 @@ fn harness_custom_paint_semantic_regions_keep_order_geometry_identity_and_action
         .unwrap()
         .resolve_action(SemanticsActionRequest::new(target, ActionCall::Click))
         .unwrap()
-        .invoke();
+        .invoke()
+        .expect("a click gives no arguments");
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 
     authored.borrow_mut().swap(0, 1);

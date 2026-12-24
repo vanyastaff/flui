@@ -1064,7 +1064,7 @@ fn a_large_unclipped_fill_beside_a_clipped_one_takes_the_pipeline_without_a_clip
         rendered.work.pipeline_binds
     };
     for tests_depth in [false, true] {
-        for (side, own) in [(40.0, 0), (280.0, 1)] {
+        for (side, own) in [(40.0, 0), (280.0, 0), (520.0, 1)] {
             assert_eq!(
                 binds(tests_depth, side, false),
                 binds(tests_depth, side, true) + own,

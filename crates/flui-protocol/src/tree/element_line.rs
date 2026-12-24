@@ -7,8 +7,9 @@
 use std::fmt::{self, Write as _};
 
 use super::{ElementId, Node, WindowId};
+use crate::arguments::ActionForm;
 use crate::session::{Qualified, RunMark};
-use crate::wire::Role;
+use crate::wire::{ActionName, Role};
 
 /// The most bytes a line gives to each text of its element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,17 +151,32 @@ pub fn element_line(node: &Node, run: Option<RunMark>, limit: TextLimit) -> Stri
     if node.gone {
         out.push_str(" [gone]");
     }
+    let signature = |action, command: Option<&String>| {
+        let form = node
+            .forms
+            .iter()
+            .find(|form| form.action == action && form.command.as_ref() == command);
+        form.map_or_else(String::new, |form| form.signature(limit))
+    };
     if !node.actions.is_empty() {
-        let names: Vec<&str> = node.actions.iter().map(|a| a.name()).collect();
-        let _ = write!(out, " [actions={}]", names.join(","));
+        let actions = node.actions.iter();
+        let actions: Vec<String> = actions
+            .map(|&action| format!("{action}{}", signature(action, None)))
+            .collect();
+        let _ = write!(out, " [actions={}]", actions.join(","));
     }
     if !node.commands.is_empty() {
-        let labels: Vec<String> = node
-            .commands
-            .iter()
-            .map(|label| quoted(label).to_string())
+        let commands = node.commands.iter();
+        let commands: Vec<String> = commands
+            .map(|label| {
+                format!(
+                    "{}{}",
+                    quoted(label),
+                    signature(ActionName::Command, Some(label))
+                )
+            })
             .collect();
-        let _ = write!(out, " [commands={}]", labels.join(","));
+        let _ = write!(out, " [commands={}]", commands.join(","));
     }
     out.push('\n');
     out
@@ -235,6 +251,7 @@ pub(super) fn texts_of(node: &Node) -> impl Iterator<Item = &str> {
     .flatten()
     .chain(&node.commands)
     .map(String::as_str)
+    .chain(node.forms.iter().flat_map(ActionForm::texts))
 }
 
 /// The bytes `text` takes written whole.
@@ -254,9 +271,16 @@ pub(super) fn written_len(text: &str) -> usize {
 
 /// A text in quotes with its control characters escaped, so it stays on its line, in at most as
 /// many bytes as the limit.
-struct Quoted<'a> {
+pub(crate) struct Quoted<'a> {
     text: &'a str,
     limit: TextLimit,
+}
+
+impl<'a> Quoted<'a> {
+    /// `text`, in at most as many bytes as `limit`.
+    pub(crate) const fn new(text: &'a str, limit: TextLimit) -> Self {
+        Self { text, limit }
+    }
 }
 
 impl fmt::Display for Quoted<'_> {

@@ -82,14 +82,14 @@ SemiBold and heavier, and synthetic bold fires only where no host face joined.
 ### Confirmation
 
 - `a_host_face_joins_a_bundled_family_with_a_weight_it_lacks`
-  (`crates/flui-painting/src/text_layout/context.rs`) feeds a host "Roboto" at 300, 400, 500, 700
+  (`crates/flui-painting/src/text_layout/collection/tests.rs`) feeds a host "Roboto" at 300, 400, 500, 700
   from two files and as a variable face, under both registrations, and fails when 300, 400 or 500
   measures in a host face, when 700 is not shaped on the first host Bold without emboldening, or
   when the second Bold joins too.
 - `only_a_family_this_build_embeds_takes_a_host_face` (same file) fails when a "Roboto" the
   application registered takes a host face.
 - `a_family_held_before_the_feed_is_not_fed_again` (`crates/flui-painting/tests/font_registration.rs`)
-  and `a_host_never_supplies_an_icon_family_flui_embeds` (`context.rs`) keep a registered family
+  and `a_host_never_supplies_an_icon_family_flui_embeds` (`src/text_layout/collection/tests.rs`) keep a registered family
   and the icon families closed.
 
 ## Pros and cons of the options

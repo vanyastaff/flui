@@ -35,9 +35,9 @@ use flui_foundation::geometry::{Size, WindowMetrics};
 
 use crate::window::capabilities::Publication;
 use crate::{
-    CapabilityParts, CursorGrab, DisplayId, InvalidGeometry, NormalGeometry, Unsupported,
-    WindowCapabilities, WindowCapability, WindowExecutionState, WindowExtent, WindowFrame,
-    WindowGeometry, WindowIcon, WindowInsets, WindowPosition,
+    Attention, CapabilityParts, CursorGrab, DisplayId, InvalidGeometry, NormalGeometry,
+    Unsupported, WindowCapabilities, WindowCapability, WindowExecutionState, WindowExtent,
+    WindowFrame, WindowGeometry, WindowIcon, WindowInsets, WindowPosition,
 };
 
 /// The monotone version of a [`WindowState`]. Never wraps.
@@ -817,6 +817,33 @@ pub enum WindowCommand {
     /// the `.desktop` file's on Linux). Not a fact of the snapshot, as
     /// [`SetMaterial`](Self::SetMaterial) is not.
     SetIcon(Option<WindowIcon>),
+    /// Ask for the user's attention without taking the focus ([`Attention`]),
+    /// or take back whatever the window asks (`None`), an [`Activate`](Self::Activate)
+    /// the window system refused included, which is admitted on every window.
+    ///
+    /// The request ends as the user comes to the window and as the window is
+    /// hidden; one of a window the user is in is dropped. A Wayland compositor
+    /// that has marked the window keeps the mark until the user comes. The
+    /// Dock icon of macOS is the application's, so nothing marks a window
+    /// there while another of the application's is in front. Not a fact of the
+    /// snapshot.
+    RequestAttention(Option<Attention>),
+    /// Keep the window's content out of what other programs see of the
+    /// screen: screenshots, recordings and shared screens show what is behind
+    /// the window or nothing in its place. `false` is admitted on every
+    /// window. It counts for the frames drawn once the system took it: what the
+    /// window showed until then may be in a capture, so one that is to be in
+    /// none at all is opened so
+    /// ([`WindowOptions::excluded_from_capture`](crate::WindowOptions::excluded_from_capture)).
+    /// On Android the window is the Activity's, on the screen before the
+    /// application's code runs, so its first frame may be in a capture of that
+    /// moment even so: an Activity that is to be in none sets `FLAG_SECURE` in
+    /// its own `onCreate`.
+    /// A system that refuses is heard of by
+    /// [`WindowCapabilities::excludes_from_capture`](crate::WindowCapabilities::excludes_from_capture).
+    /// It guards against a careless capture, not against a program with rights
+    /// of its own or a camera. Not a fact of the snapshot.
+    ExcludeFromCapture(bool),
 }
 
 impl WindowCommand {
@@ -850,7 +877,9 @@ impl WindowCommand {
             | Self::SetCursorGrab(_)
             | Self::SetLevel(_)
             | Self::SetAspectRatio(_)
-            | Self::SetIcon(_) => Ok(()),
+            | Self::SetIcon(_)
+            | Self::RequestAttention(_)
+            | Self::ExcludeFromCapture(_) => Ok(()),
         }
         .map_err(AdmissionError::InvalidGeometry)
     }

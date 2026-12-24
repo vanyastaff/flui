@@ -367,9 +367,9 @@ pub struct PipelineOwner {
     /// The buffers a subtree removal walks and empties, kept between removals
     /// so a scrolled-off item allocates no id lists once they have grown.
     subtree_buffers: crate::storage::SubtreeBuffers,
-    /// The nodes a removal took out of the tree, empty between removals:
+    /// What the nodes a removal took out left to destroy, empty between removals:
     /// kept for its capacity, and drained when their destructors run.
-    removed_nodes: Vec<crate::storage::RenderNode>,
+    removed_nodes: Vec<crate::storage::RemovedNode>,
     /// The removal batch open on this owner (`PipelineCell::with_batched_removals`).
     removal_batch: tree_edit::RemovalBatch,
     /// The teardown open on this owner (`PipelineCell::with_teardown`).

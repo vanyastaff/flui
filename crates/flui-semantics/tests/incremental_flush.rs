@@ -478,7 +478,8 @@ fn an_exact_value_inside_the_current_range_reaches_the_handler() {
     control
         .set(4.375)
         .expect("the current range admits an exact value off the step")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
     assert_eq!(*control.received.borrow(), [4.375]);
 }
 
@@ -488,7 +489,8 @@ fn a_value_outside_the_current_range_is_refused() {
     control
         .set(9.0)
         .expect("the published range admits 9")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
     control.narrow_and_publish();
     assert_eq!(
         control.set(9.0).err(),
@@ -709,12 +711,12 @@ fn reveal_stale_snapshot_is_refused_and_fresh_replacement_recovers() {
                 tree.set_root(root);
             }
         }
-        held.invoke();
+        let _ = held.invoke();
         assert!(
             fixture.calls.borrow().is_empty(),
             "{edit}: the changed membership is stale"
         );
-        fixture.resolve().invoke();
+        let _ = fixture.resolve().invoke();
         assert_eq!(*fixture.calls.borrow(), ["inner", "outer"]);
     }
 }
@@ -728,10 +730,10 @@ fn reveal_removed_and_reparented_paths_do_not_deliver_old_geometry() {
         } else {
             fixture.owner.add_child(fixture.outer, fixture.target);
         }
-        held.invoke();
+        let _ = held.invoke();
         assert!(fixture.calls.borrow().is_empty());
         if !remove {
-            fixture.resolve().invoke();
+            let _ = fixture.resolve().invoke();
             assert_eq!(*fixture.calls.borrow(), ["outer"]);
         }
     }
@@ -749,13 +751,13 @@ fn a_reveal_is_performed_where_every_scrollable_on_the_way_shows_the_element() {
     ] {
         let fixture = RevealFixture::new(false);
         fixture.answers.set(answers);
-        assert_eq!(fixture.resolve().invoke(), expected, "{answers:?}");
+        assert_eq!(fixture.resolve().invoke(), Ok(expected), "{answers:?}");
         assert_eq!(*fixture.calls.borrow(), ["inner", "outer"]);
     }
     let mut fixture = RevealFixture::new(false);
     let held = fixture.resolve();
     fixture.owner.remove(fixture.target);
-    assert_eq!(held.invoke(), NotPerformed, "it is gone");
+    assert_eq!(held.invoke(), Ok(NotPerformed), "it is gone");
 }
 
 fn reveal_first_body_failure_keeps_live_outer_progress_and_recovery() {
@@ -772,7 +774,7 @@ fn reveal_first_body_failure_keeps_live_outer_progress_and_recovery() {
         assert_eq!(*fixture.calls.borrow(), ["inner", "outer"]);
         fixture.failures[0].store(false, Ordering::SeqCst);
         fixture.failures[1].store(false, Ordering::SeqCst);
-        fixture.resolve().invoke();
+        let _ = fixture.resolve().invoke();
         assert_eq!(
             *fixture.calls.borrow(),
             ["inner", "outer", "inner", "outer"]
@@ -789,7 +791,7 @@ fn reveal_first_body_failure_keeps_live_outer_progress_and_recovery() {
 
 fn reveal_healthy_capture_retirement_and_failed_retirement_keep_authority() {
     let fixture = RevealFixture::new(false);
-    fixture.resolve().invoke();
+    let _ = fixture.resolve().invoke();
     let retired = Arc::clone(&fixture.retired);
     drop(fixture);
     assert_eq!(retired.load(Ordering::SeqCst), 2);
@@ -889,7 +891,7 @@ fn unused_reveal_snapshot_retirement_worker(competing: bool) {
         "intentionally dropped snapshot never delivers callbacks"
     );
     let healthy = RevealFixture::new(false);
-    healthy.resolve().invoke();
+    let _ = healthy.resolve().invoke();
     assert_eq!(*healthy.calls.borrow(), ["inner", "outer"]);
     let retired = Arc::clone(&healthy.retired);
     drop(healthy);
@@ -974,7 +976,8 @@ fn a_reveal_measures_a_node_by_its_rect_until_a_reveal_rect_is_set() {
                 ActionCall::ScrollIntoView(None),
             ))
             .expect("a rooted row with a scrollable above it is revealed")
-            .invoke();
+            .invoke()
+            .expect("the call gives no arguments");
 
         let received = received.borrow();
         let [reveal] = received.as_slice() else {
@@ -1461,7 +1464,8 @@ fn an_action_under_an_unaddressable_node_is_not_found() {
     owner
         .resolve_action(request())
         .expect("the published button is actionable")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
 
     let unaddressable = owner.insert(SemanticsNode::new());
     owner.remove_child(root, button);
@@ -1648,10 +1652,11 @@ fn an_unattached_alias_does_not_replace_published_custom_actions() {
     owner
         .resolve_action(SemanticsActionRequest::new(
             target,
-            ActionCall::CustomAction(archive),
+            ActionCall::custom_action(archive),
         ))
         .expect("the published node's action resolves")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
     assert_eq!(*calls.borrow(), ["item"]);
 }
 
@@ -1918,7 +1923,8 @@ fn a_disclosure_admits_the_transition_both_states_allow() {
     adapter
         .resolve(target, ActionCall::Collapse)
         .expect("the delivered expanded node offers Collapse")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
     assert_eq!(clicks.load(Ordering::SeqCst), 1);
 }
 
@@ -1962,13 +1968,15 @@ fn a_role_change_admits_only_the_actions_both_nodes_offer() {
     adapter
         .resolve(target, ActionCall::Click)
         .expect("both nodes offer Click")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
 
     adapter.deliver();
     adapter
         .resolve(target, ActionCall::ShowContextMenu)
         .expect("the delivered paragraph offers a context menu")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
 }
 
 /// A range delivered as 0..=10, then moved to 5..=20 in an update the
@@ -2021,13 +2029,15 @@ fn a_numeric_write_is_admitted_inside_both_ranges() {
     adapter
         .resolve(target, ActionCall::SetNumericValue(7.0))
         .expect("both ranges admit 7")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
 
     adapter.deliver();
     adapter
         .resolve(target, ActionCall::SetNumericValue(15.0))
         .expect("the delivered range admits 15")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
     assert_eq!(*received.borrow(), [7.0, 15.0]);
 }
 
@@ -2077,7 +2087,8 @@ fn a_text_write_is_read_as_a_number_only_where_a_range_was_delivered() {
     adapter
         .resolve(target, ActionCall::SetValue("5".into()))
         .expect("the delivered range reads the text as a number")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
     assert_eq!(*received.borrow(), [5.0]);
 }
 
@@ -2106,7 +2117,8 @@ fn a_node_the_adapter_was_not_given_is_not_found() {
     adapter
         .resolve(target, ActionCall::Click)
         .expect("the delivered child offers Click")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
 }
 
 /// A reveal target whose visibility changed in an update the adapter
@@ -2201,13 +2213,15 @@ fn a_removal_the_adapter_rejected_leaves_the_child_it_holds() {
     adapter
         .resolve(target, ActionCall::Click)
         .expect("the adapter and the tree both hold the child")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
 
     adapter.owner.flush();
     adapter
         .resolve(target, ActionCall::Click)
         .expect("still held after the next flush")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
 }
 
 /// A range showing text whose only value handler changed kind in an update
@@ -2263,7 +2277,8 @@ fn a_text_write_follows_the_delivered_value_handler() {
         adapter
             .resolve(target, ActionCall::SetValue("5".into()))
             .expect("the delivered handler serves the text")
-            .invoke();
+            .invoke()
+            .expect("the call gives no arguments");
         let expected = if delivered_numeric {
             ActionCall::SetValue("5".into())
         } else {
@@ -2316,7 +2331,8 @@ fn a_rejected_callback_replacement_keeps_the_delivered_tree() {
     adapter
         .resolve(target, ActionCall::ShowContextMenu)
         .expect("the installed adapter now offers a context menu")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
 }
 
 /// After an update the adapter rejected, a request is admitted only when the
@@ -2416,7 +2432,8 @@ fn a_disabled_node_takes_no_user_action_from_the_platform() {
     owner
         .resolve_action(SemanticsActionRequest::new(target, ActionCall::Focus))
         .expect("a disabled node still takes focus")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
     assert_eq!((*clicks.borrow(), *focuses.borrow()), (0, 1));
 
     owner
@@ -2428,7 +2445,8 @@ fn a_disabled_node_takes_no_user_action_from_the_platform() {
     owner
         .resolve_action(SemanticsActionRequest::new(target, ActionCall::Click))
         .expect("an enabled node is actionable")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
     assert_eq!(*clicks.borrow(), 1);
 }
 
@@ -2457,5 +2475,6 @@ fn a_child_listed_without_a_parent_link_still_resolves() {
     owner
         .resolve_action(SemanticsActionRequest::new(target, ActionCall::Click))
         .expect("a listed child is published and actionable")
-        .invoke();
+        .invoke()
+        .expect("the call gives no arguments");
 }

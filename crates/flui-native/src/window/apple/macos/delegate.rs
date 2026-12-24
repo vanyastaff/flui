@@ -12,7 +12,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{NSScreen, NSWindow, NSWindowDelegate, NSWindowStyleMask};
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSRect};
 
-use super::MacOSWindow;
+use super::{MacOSWindow, attention};
 use crate::owner::apple::macos::HostDisplays;
 use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
 use crate::window::apple::geometry::mode::{ANIMATION_LIMIT, HeldCommand};
@@ -90,7 +90,7 @@ define_class!(
             Self::notice(self, "windowWillMiniaturize:", |window| {
                 window.record_normal();
                 // A window in the Dock owes no attention.
-                window.attention.borrow_mut().put_away(window.id);
+                attention::put_away(&window.attention, window.main, window.id);
                 window.handle_transition_started();
                 // A window in the Dock holds no pointer, and its snapshot
                 // says so.
@@ -513,7 +513,8 @@ impl MacOSWindow {
         // delegate holds the window meanwhile.
         drop(self.registry.remove(self.id));
         // A closed window owes no attention.
-        self.attention.borrow_mut().put_away(self.id);
+        attention::put_away(&self.attention, self.main, self.id);
+        self.dock.ask(self.main, None);
         failure.contain(|| {
             self.delivery.dispatch_close();
             tracing::debug!("Window closed");

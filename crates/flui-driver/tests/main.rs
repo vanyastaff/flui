@@ -15,6 +15,7 @@ mod asked_to_end;
 mod chrome_browser;
 mod chrome_host;
 mod chrome_lane;
+mod command_arguments;
 mod commands;
 mod connection;
 mod coordinates;

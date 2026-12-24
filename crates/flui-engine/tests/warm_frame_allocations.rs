@@ -698,7 +698,7 @@ fn a_track_tick_allocates_nothing() {
 }
 
 /// A frame that draws under more distinct rounded clips than one segment's clip
-/// table holds (`MAX_SEGMENT_CLIPS`, 64) seals its open segment mid-frame. Once
+/// table holds (`MAX_SEGMENT_CLIPS`, 160) seals its open segment mid-frame. Once
 /// warm, that seal takes its successor from the segment pool, so the frame's
 /// recording asks the heap for nothing.
 ///
@@ -720,7 +720,7 @@ fn a_warm_frame_that_overflows_the_clip_table_records_without_allocating() {
     };
 
     /// More clips than one segment's table holds, so the frame seals mid-frame.
-    const CLIPS: u32 = 70;
+    const CLIPS: u32 = 170;
 
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
@@ -772,13 +772,13 @@ fn a_warm_frame_that_overflows_the_clip_table_records_without_allocating() {
     let record_once = |painter: &mut FramePainter| {
         for i in 0..CLIPS {
             let cell = Rect::from_xywh(
-                f64::from(i % 10) * 24.0,
-                f64::from(i / 10) * 24.0,
+                f64::from(i % 20) * 12.0,
+                f64::from(i / 20) * 24.0,
                 20.0,
                 20.0,
             );
-            // A radius of its own per cell: every clip is a new entry of the table.
-            let radius = Radius::circular(1.0 + f64::from(i) * 0.125);
+            // A place of its own per cell: every clip is a new entry of the table.
+            let radius = Radius::circular(1.0 + f64::from(i % 72) * 0.125);
             painter.save();
             painter.clip_rrect(RRect::from_rect_and_radius(cell, radius), Clip::AntiAlias);
             painter.draw_rect(cell, &fill);

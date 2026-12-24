@@ -21,6 +21,14 @@
 - **`flui-objects`**: a button, a label, a text field or an image in a long row, column, list body,
   table, wrap or grid no longer makes a hit test try its children one by one.
 
+- **`flui-rendering`**: a parent asks `BoxLayoutContext::settled_sliver_child` once for the last
+  layout of a sliver child, in place of `cached_sliver_child_layout`, `sliver_child_needs_layout` and
+  `sliver_child_geometry_degraded`: it answers only a layout the parent may use as it stands.
+- **`flui-rendering`**: laying out a parent of thousands of children frame after frame, as a resize
+  does, reuses one list instead of asking for it each time, of 72 bytes a box child in place of 250. A
+  page of thousands of nodes that leaves no longer keeps the buffer it was taken out through.
+- **`flui-material`**: painting a linear progress indicator allocates no list of its track's pieces.
+
 ### Fixed
 
 - **`flui-objects`**: a floating header whose layout is refused below it, as while its text is still
@@ -56,3 +64,5 @@
 - **`flui-rendering`**: a viewport is not laid out a second time by the extents it has just reported.
 - **`flui-rendering`**: the place of a widget below a render object whose paint panicked is not
   asked of that object again: `PipelineOwner::transform_to` answers `None` through it.
+- **`flui-rendering`**: a child whose layout failed under new constraints is laid out again when the
+  former ones come back, not served the layout from before the failure.

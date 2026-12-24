@@ -11,6 +11,8 @@ mod actionability;
 mod agent_tree;
 #[path = "announce.rs"]
 mod announce;
+#[path = "arguments.rs"]
+mod arguments;
 #[path = "assistive_focus.rs"]
 mod assistive_focus;
 #[path = "audit.rs"]

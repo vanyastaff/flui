@@ -644,7 +644,7 @@ pub(crate) fn decode_request(
                 .ok_or(ActionDecodeError::InvalidTextPosition { node_id })?
         }
         (SemanticsAction::CustomAction, Some(ActionData::CustomAction(id))) => {
-            ActionCall::CustomAction(CustomActionId::from_published(*id).ok_or(mismatched)?)
+            ActionCall::custom_action(CustomActionId::from_published(*id).ok_or(mismatched)?)
         }
         (
             SemanticsAction::ScrollUp
@@ -1715,7 +1715,7 @@ mod tests {
             (
                 Ak::CustomAction,
                 Some(Data::CustomAction(9)),
-                Ok(ActionCall::CustomAction(CustomActionId::at(8))),
+                Ok(ActionCall::custom_action(CustomActionId::at(8))),
             ),
             (
                 Ak::SetValue,

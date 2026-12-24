@@ -20,13 +20,14 @@ use flui_foundation::geometry::{DevicePixelRatio, Size};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::input::regions::{InputRegion, InputRegionKind};
 use flui_platform::{
-    AdmittedCommand, ApplyError, Brightness, FrameRateHint, Unsupported, UnsupportedReason,
-    WindowCapabilities, WindowGeometry, WindowOptions, WindowState,
+    AdmittedCommand, ApplyError, Brightness, CapabilityAbsence, FrameRateHint, Unsupported,
+    UnsupportedReason, WindowCapabilities, WindowGeometry, WindowOptions, WindowState,
 };
 
 use crate::display::scale::{RefusedScale, ScaleStreak};
 use crate::host::{self, WindowFacets, WindowPositions};
 use crate::input::regions::ProjectedInputRegions;
+use crate::owner::android::captures::CaptureExclusion;
 use crate::owner::android::java_view::CaptureCommand;
 use crate::owner::android::java_view::{ActivityDragSource, JavaView, KeyboardReport};
 use crate::owner::android::{
@@ -107,6 +108,9 @@ pub struct AndroidWindow {
     /// Whether the system last said the window has the mouse
     /// (`onPointerCaptureChange`), which the snapshot publishes as the lock.
     pointer_capture: Rc<CaptureMirror>,
+    /// What the Activity's windows asked of the flag that keeps them out of
+    /// captures.
+    captures: Arc<CaptureExclusion>,
     /// Registers an API 33+ `OnBackInvokedCallback` only while `handles_back`
     /// holds, and routes invoked Back events to the owner thread.
     system_navigation: Rc<back_invoked::AndroidSystemNavigation>,
@@ -143,6 +147,7 @@ impl AndroidWindow {
             owner,
             signal: owner_signal,
             turn,
+            captures,
         } = window.clone();
         // What a read queues for the window waits for a looper turn.
         if let Some(signal) = owner_signal.upgrade() {
@@ -160,6 +165,7 @@ impl AndroidWindow {
                 insets: WindowInsets::ZERO,
                 hovered: false,
                 pointer_grab: flui_platform::CursorGrab::None,
+                captures: captures.absence(),
             },
         )));
         let system_navigation =
@@ -187,6 +193,7 @@ impl AndroidWindow {
             api,
             last_cursor: Cell::new(None),
             pointer_capture: Rc::default(),
+            captures,
             system_navigation,
         }
     }
@@ -311,6 +318,7 @@ impl AndroidWindow {
                 insets: self.insets.lock().accepted,
                 hovered: self.delivery.hovered(),
                 pointer_grab: self.pointer_capture.grab(),
+                captures: self.captures.absence(),
             },
         )
     }
@@ -390,6 +398,19 @@ impl ActivityWindow for AndroidWindow {
             // Asked directly, without arming the stale retry again, so this
             // asks once more and no more.
             self.query_insets();
+        }
+    }
+
+    fn settle_captures(&self, now: web_time::Instant) {
+        if self.captures.overdue(now) {
+            tracing::warn!(
+                target: "flui_native::android",
+                "Android's main thread did not keep the window out of captures in time: it is \
+                 drawn, and captures see it"
+            );
+        }
+        if self.captures.take_change() {
+            ActivityWindow::publish_state(self);
         }
     }
 
@@ -497,14 +518,14 @@ impl ActivityWindow for AndroidWindow {
     /// uses this only to choose its poll timeout; native lifecycle events may
     /// still suspend execution before delivery becomes possible.
     fn has_redraw_request(&self) -> bool {
-        self.redraw_requested.pending()
+        self.redraw_requested.pending() && self.captures.lets_frames_through()
     }
 
     /// Consume a redraw only when the same loop turn can deliver its frame.
     fn take_deliverable_redraw_request(&self) -> bool {
         take_deliverable_redraw_request(
             &self.redraw_requested,
-            self.activity.standing().gate().frames,
+            self.activity.standing().gate().frames && self.captures.lets_frames_through(),
         )
     }
 
@@ -565,6 +586,8 @@ struct Kept {
     insets: WindowInsets,
     hovered: bool,
     pointer_grab: flui_platform::CursorGrab,
+    /// Why captures see the window however it asks.
+    captures: Option<CapabilityAbsence>,
 }
 
 /// The activity surface as the system reports it now, with what the window
@@ -618,7 +641,7 @@ fn sample_state(
             occluded: !standing.visible,
             hovered: kept.hovered,
             focus: standing.focus(),
-            capabilities: activity_capabilities(activity_facts(api, displays)),
+            capabilities: activity_capabilities(activity_facts(api, displays, kept.captures)),
             // The user can resize a freeform or split-screen window, which
             // this host does not read: it cannot tell.
             interaction: flui_platform::WindowInteraction::Unknown,
@@ -634,14 +657,16 @@ fn sample_state(
     })
 }
 
-/// What the system said at `api` and at the displays' last sample that an
-/// Activity's window capabilities rest on.
+/// What the system said at `api`, at the displays' last sample and of the
+/// Activity's `captures` that its window's capabilities rest on.
 fn activity_facts(
     api: AndroidApi,
     displays: &dyn crate::owner::android::HostDisplays,
+    captures: Option<CapabilityAbsence>,
 ) -> ActivityFacts {
     ActivityFacts {
         api,
+        captures,
         frame_rate_hint: displays.frame_rate_hint(),
         cross_window_blur: displays.cross_window_blur(),
     }
@@ -784,7 +809,17 @@ impl host::Window<AndroidLoop> for AndroidWindow {
             owner: std::thread::current().id(),
             signal: Arc::downgrade(&owner.owner_signal),
             turn: Rc::clone(&owner.turn),
+            captures: Arc::clone(&owner.captures),
         };
+        // Before the window can be asked for its first frame, which then waits
+        // for the flag; and a window that asks for nothing takes back what the
+        // one before it asked.
+        capture::exclude(
+            &reference.app,
+            &reference.captures,
+            &reference.signal,
+            options.excluded_from_capture,
+        );
         let drag_source = owner
             .java_view
             .transfer()
@@ -829,7 +864,11 @@ impl host::Window<AndroidLoop> for AndroidWindow {
     }
 
     fn capabilities(owner: &AndroidLoop, _: &WindowPositions<ActivityRef>) -> WindowCapabilities {
-        activity_capabilities(activity_facts(owner.api, owner.displays.as_ref()))
+        activity_capabilities(activity_facts(
+            owner.api,
+            owner.displays.as_ref(),
+            owner.captures.absence(),
+        ))
     }
 
     fn frame_inset(
@@ -959,8 +998,9 @@ impl PlatformWindow for AndroidWindow {
 
     fn apply(&self, command: AdmittedCommand) -> Result<(), ApplyError> {
         // The system owns the surface and the Activity's lifetime: admission
-        // refuses every command but a pointer lock from API 26 and what the
-        // window always is: the normal mode and level. An Activity cannot
+        // refuses every command but what captures see, a pointer lock from
+        // API 26 and what the window always is: the normal mode and level. An
+        // Activity cannot
         // bring its task to the front itself: the user and the system decide
         // which task is shown.
         match command.against(&self.snapshot.published_capabilities())? {
@@ -997,8 +1037,13 @@ impl PlatformWindow for AndroidWindow {
                 ActivityWindow::publish_state(self);
                 Ok(())
             }
+            flui_platform::WindowCommand::ExcludeFromCapture(excluded) => {
+                capture::exclude(&self.app, &self.captures, &self.owner_signal, excluded);
+                Ok(())
+            }
             flui_platform::WindowCommand::SetMode(flui_platform::WindowMode::Normal)
-            | flui_platform::WindowCommand::SetLevel(flui_platform::WindowLevel::Normal) => Ok(()),
+            | flui_platform::WindowCommand::SetLevel(flui_platform::WindowLevel::Normal)
+            | flui_platform::WindowCommand::RequestAttention(None) => Ok(()),
             other => Err(crate::window::state::not_carried_out(&other)),
         }
     }
@@ -1406,6 +1451,83 @@ mod insets {
             insets.bottom(env)?,
             insets.left(env)?,
         ])
+    }
+}
+
+mod capture {
+    //! Keep what the Activity's window shows out of screenshots, recordings,
+    //! shared screens and the list of recent applications
+    //! (`WindowManager.LayoutParams.FLAG_SECURE`).
+
+    use std::sync::{Arc, Weak};
+
+    use android_activity::AndroidApp;
+
+    use crate::android_sdk::android::app::Activity;
+    use crate::android_sdk::android::view::Window;
+    use crate::owner::android::captures::CaptureExclusion;
+    use crate::owner::android::main_thread::{self, PostFailure};
+    use crate::owner::signal::OwnerSignal;
+
+    /// `WindowManager.LayoutParams.FLAG_SECURE`.
+    const FLAG_SECURE: i32 = 0x2000;
+
+    /// Keep the window out of captures, or let them have it again: in the
+    /// order asked, on Android's Java main thread, which owns the window's
+    /// attributes. `AndroidApp::set_window_flags` would lock the loop's own
+    /// thread out: a frame runs inside `poll_events`, which holds the lock it
+    /// takes.
+    ///
+    /// The loop, woken through `signal`, draws the window again once `captures`
+    /// has the answer.
+    pub(super) fn exclude(
+        app: &AndroidApp,
+        captures: &Arc<CaptureExclusion>,
+        signal: &Weak<OwnerSignal>,
+        excluded: bool,
+    ) {
+        let Some(write) = captures.ask(excluded, web_time::Instant::now()) else {
+            return;
+        };
+        let answer = |written: bool| {
+            let (captures, signal) = (Arc::clone(captures), signal.clone());
+            move || {
+                captures.answered(write, written);
+                if let Some(signal) = signal.upgrade() {
+                    let _ = signal.wake();
+                }
+            }
+        };
+        let (written, not_written) = (answer(true), answer(false));
+        let window_of = app.clone();
+        main_thread::post(
+            app,
+            "the window's captures",
+            move || {
+                apply(&window_of, excluded).map_err(|error| error.to_string())?;
+                written();
+                Ok(())
+            },
+            move |failure: PostFailure| {
+                tracing::warn!(
+                    target: "flui_native::android",
+                    ?failure,
+                    excluded,
+                    "what captures see of the window was not set"
+                );
+                not_written();
+            },
+        );
+    }
+
+    fn apply(app: &AndroidApp, excluded: bool) -> Result<(), flui_platform::PreferenceQueryError> {
+        crate::owner::android::activity::with_activity(app, |env, activity| {
+            let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
+            let flags = if excluded { FLAG_SECURE } else { 0 };
+            env.as_cast::<Window<'_>>(&window)?
+                .set_flags(env, flags, FLAG_SECURE)?;
+            Ok(())
+        })
     }
 }
 

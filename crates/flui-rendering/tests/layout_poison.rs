@@ -1455,3 +1455,104 @@ pub(crate) fn constraints_no_size_satisfies_are_refused_in_the_parents_name() {
         }
     }
 }
+
+// ============================================================================
+// A layout that did not commit leaves nothing to serve
+// ============================================================================
+
+/// Lays its child out at the width its handle holds.
+#[derive(Debug)]
+struct Offers(Arc<AtomicUsize>);
+
+impl flui_foundation::inspect::Inspect for Offers {
+    fn kind(&self) -> &'static str {
+        "Offers"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for Offers {
+    type Arity = Single;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
+    ) -> RenderResult<Size> {
+        let width = self.0.load(Ordering::Relaxed) as f64;
+        ctx.layout_child(0, BoxConstraints::tight(Size::new(width, 10.0)))?;
+        Ok(ctx.constraints().biggest())
+    }
+}
+
+/// Lays its child out under its own constraints, then fails while its handle holds an error.
+#[derive(Debug)]
+struct FailsAfterItsChild(Arc<Mutex<Option<FailMode>>>);
+
+impl flui_foundation::inspect::Inspect for FailsAfterItsChild {
+    fn kind(&self) -> &'static str {
+        "FailsAfterItsChild"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for FailsAfterItsChild {
+    type Arity = Single;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
+    ) -> RenderResult<Size> {
+        let size = ctx.layout_child(0, *ctx.constraints())?;
+        let mode = *self.0.lock();
+        match mode {
+            None => Ok(size),
+            Some(FailMode::Structural) => Err(RenderError::contract_violation(
+                "FailsAfterItsChild",
+                "is broken",
+            )),
+            Some(FailMode::Retriable) => Err(RenderError::invalid_constraints(
+                "FailsAfterItsChild",
+                "are refused",
+            )),
+        }
+    }
+}
+
+/// A clean node that failed under changed constraints lays out again when the former ones come
+/// back: its child has the size of the failed layout, so the geometry it still holds from the
+/// older one describes nothing.
+///
+/// Fails if a node whose last layout did not commit is served from its cache.
+pub(crate) fn a_failed_layout_is_not_served_from_the_one_before_it() {
+    for mode in [FailMode::Retriable, FailMode::Structural] {
+        let width = Arc::new(AtomicUsize::new(30));
+        let failing = Arc::new(Mutex::new(None));
+        let mut run = RenderTester::mount(
+            box_node(Offers(Arc::clone(&width))).label("root").child(
+                box_node(FailsAfterItsChild(Arc::clone(&failing)))
+                    .child(box_node(RenderPadding::all(1.0)).label("leaf")),
+            ),
+        )
+        .with_constraints(BoxConstraints::tight(Size::new(200.0, 200.0)))
+        .run_frame();
+        let (root, leaf) = (run.id("root"), run.id("leaf"));
+        assert_eq!(run.box_geometry(leaf), Size::new(30.0, 10.0));
+
+        *failing.lock() = Some(mode);
+        width.store(20, Ordering::Relaxed);
+        run.owner_mut().mark_needs_layout(root);
+        run.pump();
+        assert_eq!(run.box_geometry(leaf), Size::new(20.0, 10.0), "{mode:?}");
+
+        *failing.lock() = None;
+        width.store(30, Ordering::Relaxed);
+        run.owner_mut().mark_needs_layout(root);
+        run.pump();
+        assert_eq!(run.box_geometry(leaf), Size::new(30.0, 10.0), "{mode:?}");
+        run.pump_idle_frames(2);
+    }
+}

@@ -90,7 +90,7 @@ impl PixelBox {
     }
 
     /// The whole pixels the box touches.
-    fn rounded_out(self) -> Self {
+    pub(crate) fn rounded_out(self) -> Self {
         Self {
             left: self.left.floor(),
             top: self.top.floor(),
@@ -134,6 +134,16 @@ impl PixelBox {
             && other.left < self.right
             && self.top < other.bottom
             && other.top < self.bottom
+    }
+}
+
+/// `a.hypot(b)`, which is a call into the mathematics library, with no call where a part is
+/// zero: in every row and column of an upright transform.
+fn length(a: f32, b: f32) -> f32 {
+    if a == 0.0 || b == 0.0 {
+        a.abs() + b.abs()
+    } else {
+        a.hypot(b)
     }
 }
 
@@ -199,8 +209,8 @@ pub(crate) fn transformed_circle_aabb(
     }
     let r = radius.abs();
     let [m00, m10, m01, m11] = transform;
-    let rx = m00.hypot(m01) * r;
-    let ry = m10.hypot(m11) * r;
+    let rx = length(m00, m01) * r;
+    let ry = length(m10, m11) * r;
     let [cx, cy] = center;
     let out = [cx - rx, cy - ry, cx + rx, cy + ry];
     out.iter().all(|v| v.is_finite()).then_some(out)
@@ -233,8 +243,8 @@ pub(crate) fn sdf_box_bounds(
     }
     let raw = transform_quad_aabb(bounds, transform, translate)?;
     let [m00, m10, m01, m11] = transform;
-    let col0_len = m00.hypot(m10);
-    let col1_len = m01.hypot(m11);
+    let col0_len = length(m00, m10);
+    let col1_len = length(m01, m11);
     let axis_aligned = (m10 == 0.0 && m01 == 0.0) || (m00 == 0.0 && m11 == 0.0);
     let exact_integer_grid = axis_aligned
         && col0_len > 0.0
@@ -273,8 +283,8 @@ pub(crate) fn circle_bounds(
     let raw = transformed_circle_aabb(center, transform, radius)?;
     let r_safe = radius.abs().max(1e-6);
     let [m00, m10, m01, m11] = transform;
-    let col0_len = m00.hypot(m10);
-    let col1_len = m01.hypot(m11);
+    let col0_len = length(m00, m10);
+    let col1_len = length(m01, m11);
     let col0_safe = col0_len.max(1e-6);
     let col1_safe = col1_len.max(1e-6);
     let qx = 1.5 * (m00.abs() / col0_safe + m01.abs() / col1_safe) + 0.01;
@@ -486,6 +496,20 @@ impl DrawSegment {
     pub(crate) fn ink_of(&self, run: &DrawRun) -> PixelBox {
         self.reached(run, Reach::Ink, PixelBox::within)
             .rounded_out()
+    }
+
+    /// [`Self::ink_of`] a run of one box a draw, with the pixels each draw may change in `each`:
+    /// in the order of the draws, or nothing where a box is not finite.
+    pub(crate) fn ink_of_each(&self, run: &DrawRun, each: &mut Vec<PixelBox>) -> PixelBox {
+        each.clear();
+        let known = self.visit_boxes(run, Reach::Ink, &mut |drawn, scissor| {
+            each.push(PixelBox::from(drawn).within(scissor).rounded_out());
+        });
+        if known.is_none() {
+            each.clear();
+            return PixelBox::EVERYWHERE;
+        }
+        each.iter().copied().fold(PixelBox::EMPTY, PixelBox::union)
     }
 
     /// The pixels `run` may change under no scissor, which a recording keeps:

@@ -122,13 +122,11 @@ fn warm_frame_cost(scene: &Scene) -> Option<(u64, u64)> {
 /// draw in at most four calls on a warm frame: the opaque page, one batch of
 /// shadows, one batch of rounded fills and their borders, one batch of
 /// glyphs. The borders are analytic bands, so nothing reaches lyon. Titles
-/// clipped to their cards name one clip-table entry each, so the cards span
-/// as many segments as the table needs, each drawn in at most four calls.
+/// clipped to their cards take one clip-table entry each, and a table has room
+/// for all of them.
 #[test]
 fn hundred_material_cards_draw_in_four_calls_without_tessellation() {
-    let cards = (COLUMNS * ROWS) as usize;
-    let clip_segments = cards.div_ceil(crate::record::clip_table::MAX_SEGMENT_CLIPS - 1) as u64;
-    for (clip_titles, segments) in [(false, 1), (true, clip_segments)] {
+    for clip_titles in [false, true] {
         let Some((draws, tessellations)) = warm_frame_cost(&card_grid(clip_titles)) else {
             return;
         };
@@ -137,8 +135,8 @@ fn hundred_material_cards_draw_in_four_calls_without_tessellation() {
             "100 cards (titles clipped: {clip_titles}) reached lyon"
         );
         assert!(
-            draws <= 4 * segments,
-            "100 cards (titles clipped: {clip_titles}) took {draws} draw calls in {segments} segments"
+            draws <= 4,
+            "100 cards (titles clipped: {clip_titles}) took {draws} draw calls"
         );
     }
 }
