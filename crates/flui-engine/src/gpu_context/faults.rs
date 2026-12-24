@@ -17,8 +17,8 @@ pub(crate) struct ContextBuilds {
     pub(crate) devices: usize,
     /// Glyph atlases built: one per painter the context built.
     pub(crate) glyph_atlases: usize,
-    /// Pipeline sets built: one per painter and per further target format.
-    pub(crate) pipeline_sets: usize,
+    /// Render pipelines created on the device in use, by whichever thread.
+    pub(crate) pipelines: usize,
 }
 
 /// Consolidated test-only counters and fault-injection flags for [`GpuContext`].
@@ -35,7 +35,7 @@ pub(super) struct ContextFaults {
     panic_in_warmup: bool,
     panic_in_slot_warmup: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) worker_thread_refused: bool,
+    pub(super) warmup_threads_refused: bool,
     panic_in_next_cleanup: bool,
     panic_in_next_detach: bool,
     rebuilds_failing: u32,
@@ -63,7 +63,7 @@ impl ContextFaults {
             builds: ContextBuilds {
                 devices: 1,
                 glyph_atlases: 0,
-                pipeline_sets: 0,
+                pipelines: 0,
             },
             texture_flushes: Cell::new(0),
             texture_writes: 0,
@@ -77,7 +77,7 @@ impl ContextFaults {
             panic_in_warmup: false,
             panic_in_slot_warmup: false,
             #[cfg(not(target_arch = "wasm32"))]
-            worker_thread_refused: false,
+            warmup_threads_refused: false,
             panic_in_next_cleanup: false,
             panic_in_next_detach: false,
             rebuilds_failing: 0,
@@ -165,7 +165,11 @@ impl GpuContext {
 
     /// What this context has built over its life.
     pub(crate) fn builds(&self) -> ContextBuilds {
-        self.faults.builds
+        ContextBuilds {
+            #[cfg(feature = "testing")]
+            pipelines: self.domain.pipeline_table().watch.begun().len(),
+            ..self.faults.builds
+        }
     }
 
     pub(crate) fn texture_flushes(&self) -> usize {
@@ -186,16 +190,15 @@ impl GpuContext {
             .map(crate::pipelines::store::PipelineStore::is_seeded)
     }
 
-    /// Whether the pipeline worker owes a library or a format's first set
-    /// that no frame has taken.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Whether the warm-up has something to build or is building it.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
     pub(crate) fn is_warming_up(&self) -> bool {
         self.warmup
             .as_ref()
-            .is_some_and(crate::replay::pipeline_warmup::PipelineWarmup::owes_a_first_set)
+            .is_some_and(crate::gpu_context::pipeline_warmup::PipelineWarmup::is_busy)
     }
 
-    /// Wait until the pipeline worker has built everything ordered so far.
+    /// Wait until the pipeline warm-up has built everything ordered so far.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn finish_warmup(&mut self) {
         if let Some(warmup) = self.warmup.as_mut() {
@@ -203,7 +206,7 @@ impl GpuContext {
         }
     }
 
-    /// Wait for the pipeline worker to build everything ordered so far, its
+    /// Wait for the pipeline warm-up to build everything ordered so far, its
     /// saves included, and end it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn join_warmup(&mut self) {
@@ -211,11 +214,11 @@ impl GpuContext {
         self.warmup = None;
     }
 
-    /// Orders every pipeline `format`'s set leaves to first use and waits for
-    /// the worker to build them.
+    /// Orders what a window drawing in `format` would, and waits until the
+    /// warm-up has built it.
     #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
     pub(crate) fn warm_every_key(&mut self, format: wgpu::TextureFormat) {
-        self.warm_pipelines(format, crate::pipelines::WarmupScope::EveryKey);
+        self.order([crate::gpu_context::pipeline_warmup::Order::Frames(format)]);
         self.finish_warmup();
     }
 
@@ -259,7 +262,7 @@ impl GpuContext {
         self.faults.panic_in_next_draw_setup = true;
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
     pub(crate) fn panic_in_next_warmup(&mut self) {
         self.faults.panic_in_warmup = true;
     }
@@ -270,8 +273,8 @@ impl GpuContext {
     }
 
     #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
-    pub(crate) fn refuse_worker_thread(&mut self) {
-        self.faults.worker_thread_refused = true;
+    pub(crate) fn refuse_warmup_threads(&mut self) {
+        self.faults.warmup_threads_refused = true;
     }
 
     pub(crate) fn panic_in_next_cleanup(&mut self) {
@@ -334,15 +337,6 @@ impl GpuContext {
         self.faults.refuse_in_next_setup = true;
     }
 
-    /// Whether the presentation blitter holds a pipeline, which a `Critical`
-    /// reclaim lets go.
-    #[cfg(feature = "testing")]
-    pub(crate) fn blit_holds_pipelines(&self) -> bool {
-        self.blit
-            .as_ref()
-            .is_some_and(crate::blit::SurfaceBlitter::holds_any)
-    }
-
     pub(crate) fn fail_next_rebuilds(&mut self, rebuilds: u32) {
         self.faults.rebuilds_failing = rebuilds;
     }
@@ -374,26 +368,6 @@ impl GpuContext {
             .map(crate::painter::FramePainter::font_source)
     }
 
-    /// How many pipelines of registered programs the sets this context
-    /// holds keep, in every format.
-    #[cfg(feature = "testing")]
-    pub(crate) fn registered_program_pipelines(&mut self) -> usize {
-        let library = match self.painter.as_mut() {
-            Some(painter) => Some(painter.pipelines_mut()),
-            None => self.pipelines.as_mut(),
-        };
-        library.map_or(0, |library| {
-            library
-                .sets_mut()
-                .map(|set| {
-                    set.fragment_programs
-                        .as_ref()
-                        .map_or(0, |cache| cache.registered_pipelines().len())
-                })
-                .sum::<usize>()
-        })
-    }
-
     pub(crate) fn kept_recordings(&mut self) -> Option<usize> {
         self.painter
             .as_mut()
@@ -413,26 +387,6 @@ impl GpuContext {
     }
 }
 
-/// Asks `device` for a texture of no texels, which wgpu refuses as a
-/// `Validation` error handed to the device's handler.
-pub(super) fn refused_allocation(device: &wgpu::Device) {
-    let _refused = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("refused allocation"),
-        size: wgpu::Extent3d {
-            width: 0,
-            height: 0,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-}
-
 #[test]
 fn context_faults_counts_off_panics_errors_and_rebuilds() {
     let mut faults = ContextFaults::new();
@@ -441,7 +395,7 @@ fn context_faults_counts_off_panics_errors_and_rebuilds() {
         ContextBuilds {
             devices: 1,
             glyph_atlases: 0,
-            pipeline_sets: 0,
+            pipelines: 0,
         }
     );
     assert_eq!(faults.submits.take(), None);

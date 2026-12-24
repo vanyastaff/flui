@@ -1,13 +1,12 @@
 //! One GPU context serves every presentation as a slot (ADR-0305 §1, §2).
 //!
 //! [`GpuContext`] owns the instance, the adapter, the device and its queue,
-//! and one painter, whose pipeline library (one set per target format), glyph
-//! atlas, image and path caches every slot shares, and the presentation blit
-//! pipelines (one per surface format). What is keyed by the presentation is
-//! the slot's: an offscreen slot's target texture and frame protocol
-//! ([`offscreen`]), or a window slot's surface, configuration and frame
-//! protocol (`surface::slot`). Every frame of either kind runs one sequence,
-//! [`GpuContext::draw_slot`].
+//! the painter, whose glyph atlas, image and path caches every slot shares,
+//! the presentation blitter, and the warm-up that builds pipelines ahead of
+//! the frames. What is keyed by the presentation is the slot's: an offscreen
+//! slot's target texture and frame protocol ([`offscreen`]), or a window
+//! slot's surface, configuration and frame protocol (`surface::slot`). Every
+//! frame of either kind runs one sequence, [`GpuContext::draw_slot`].
 //!
 //! Slots render one at a time on the context's one mutator, so sharing the
 //! caches takes no lock: the context is `Send`, so a raster thread can own it,
@@ -21,7 +20,7 @@
 //! - [`slots`]: slot table and device-rebuild refusal tracking
 //! - [`offscreen`]: an offscreen slot and the steps of its frame
 //! - [`rebuild`]: [`DeviceRecipe`], loss diagnostics, and ADR-0305 §8 rebuild/adoption
-//! - [`warmup`]: pipeline cache persistence, worker warm-up, and shared [`FramePainter`] checkout
+//! - [`warmup`]: pipeline cache persistence, orders to the warm-up, and shared [`FramePainter`] checkout
 //! - [`textures`]: per-slot external texture staging, flush containment, and painter lending
 
 use std::{cell::Cell, marker::PhantomData, sync::Arc};
@@ -44,9 +43,9 @@ use crate::{
     executor::{DeviceRequestId, DeviceWaker, RasterBackend, SlotConfig, SlotId, SlotTarget},
     frame::painter_reports::{PainterReports, SlotFrame, SlotReport},
     frame::protocol::FrameMeasure,
+    gpu_context::pipeline_warmup::PipelineWarmup,
     painter::FramePainter,
-    pipelines::WarmupScope,
-    replay::pipeline_library::PipelineLibrary,
+    pipelines::registered::ProgramTable,
     resources::external_textures::KeptTextures,
     resources::memory::MemoryLedger,
     surface::factory::{PendingSurface, SurfaceFactory},
@@ -67,6 +66,7 @@ thread_local! {
 #[cfg(test)]
 mod faults;
 mod offscreen;
+mod pipeline_warmup;
 pub(crate) mod probe;
 mod rebuild;
 mod refusal;
@@ -103,17 +103,17 @@ pub struct GpuContext {
     // pointer rather than the full batch/cache state; `None` while checked out
     // or torn down during a device rebuild.
     painter: Option<Box<FramePainter>>,
-    pipelines: Option<PipelineLibrary>,
-    // Kept `Some` even after the worker finishes or panics so nothing
-    // re-orders pipelines on the same device; reset to `None` only on rebuild.
-    #[cfg(not(target_arch = "wasm32"))]
-    warmup: Option<crate::replay::pipeline_warmup::PipelineWarmup>,
+    /// Builds pipelines ahead of the frames: made by the first order, and let
+    /// go with the device.
+    warmup: Option<PipelineWarmup>,
+    /// The format a renderer with no slot yet has said its captures take.
+    capture_format: Option<wgpu::TextureFormat>,
     #[cfg(not(target_arch = "wasm32"))]
     pipeline_store: Option<PipelineStore>,
-    /// The programs the application registered: kept through a memory trim
-    /// and a device rebuild, and given to every set and every warm-up order
-    /// (ADR-0456 §1).
-    programs: crate::pipelines::registered::Programs,
+    /// The programs the application registered, shared with the painter and
+    /// the warm-up: kept through a memory trim and a device rebuild
+    /// (ADR-0513 §5).
+    programs: ProgramTable,
     blit: Option<SurfaceBlitter>,
     slots: SlotTable,
     lineages: crate::record::cache::DrawnLineages<SlotId>,
@@ -280,12 +280,11 @@ impl GpuContext {
             requested: None,
             refusals: RebuildRefusals::default(),
             painter: None,
-            pipelines: None,
-            #[cfg(not(target_arch = "wasm32"))]
             warmup: None,
+            capture_format: None,
             #[cfg(not(target_arch = "wasm32"))]
             pipeline_store: None,
-            programs: crate::pipelines::registered::Programs::default(),
+            programs: ProgramTable::default(),
             blit: None,
             slots: SlotTable::default(),
             lineages: crate::record::cache::DrawnLineages::new(),
@@ -365,7 +364,7 @@ impl GpuContext {
             slot,
             ContextSlot::Offscreen(Box::new(OffscreenSlot::new(Some(texture), format, size))),
         )?;
-        self.warm_pipelines(format, WarmupScope::FirstFrame);
+        self.warm_slot(slot);
         Ok(())
     }
 
@@ -448,6 +447,7 @@ impl GpuContext {
             unread_counters,
             scene_images,
             scope_answers,
+            formats: _,
         } = record;
         scope_answers.close();
         // The scene images retire through the ledger, the painter's or the one
@@ -488,6 +488,7 @@ impl GpuContext {
         if let Some(blit) = self.blit.as_mut() {
             first.contain(|| blit.clear_bind_group_cache());
         }
+        first.contain(|| self.forget_undrawn_formats());
         first.contain(|| self.reclaim_if_all_windows_hidden());
         first.contain(|| {
             let _ = self.domain.poll();
@@ -593,10 +594,10 @@ impl GpuContext {
     ///    anything commits, and its cleanup finishes the painter's frame on
     ///    every exit. A frame that returned reports what it did.
     /// 5. The slot's external textures come back from the painter on every
-    ///    exit. A frame that unwound lets the painter go and keeps its
-    ///    pipelines; one the device refused also lets the slot's textures go
-    ///    (ADR-0460 §2); any other puts the painter back. Texture writes no
-    ///    presented frame carried are flushed.
+    ///    exit. A frame that unwound lets the painter go; one the device
+    ///    refused also lets the slot's textures go (ADR-0460 §2); any other
+    ///    puts the painter back. Texture writes no presented frame carried
+    ///    are flushed.
     ///
     /// # Errors
     /// [`Error::DeviceLost`] on a lost device; [`Error::InvalidRenderTarget`]
@@ -606,23 +607,21 @@ impl GpuContext {
     /// frame's setup or work; the frame's own errors.
     ///
     /// # Panics
-    /// A panic of the frame is resumed once its cleanup ran and the
-    /// painter's pipelines are kept for the next frame (ADR-0305 §7).
+    /// A panic of the frame is resumed once its cleanup ran (ADR-0305 §7).
     ///
     /// [`FrameProtocol::run`]: crate::frame::protocol::FrameProtocol::run
     fn draw_slot(&mut self, slot: SlotId, scene: &Scene, draw: SlotDraw) -> Result<PresentOutcome> {
         if self.rebuilding || self.domain.is_lost() {
             return Err(Error::DeviceLost);
         }
+        let mut window_formats = None;
         let target = match (self.slots.get(slot).map(|record| &record.target), draw) {
             (Some(ContextSlot::Window(window)), SlotDraw::Frame { .. } | SlotDraw::Lent { .. }) => {
-                window
-                    .target_format()
-                    .map(|(format, size)| (format, size, WarmupScope::EveryKey))
+                window_formats = window.formats();
+                window.target_format()
             }
             (Some(ContextSlot::Offscreen(entry)), SlotDraw::Frame { .. } | SlotDraw::Capture) => {
-                let (format, size) = entry.target_format()?;
-                Some((format, size, WarmupScope::FirstFrame))
+                Some(entry.target_format()?)
             }
             (Some(ContextSlot::Window(_)), SlotDraw::Capture) => {
                 return Err(Error::InvalidRenderTarget {
@@ -633,9 +632,14 @@ impl GpuContext {
                 return Err(not_attached());
             }
         };
-        let Some((format, size, warmup)) = target else {
+        let Some((format, size)) = target else {
             return Ok(PresentOutcome::NotShown);
         };
+        // Ordered before the frame asks: what it does not get to itself, a
+        // thread builds beside it.
+        if let Some(formats) = window_formats {
+            self.warm_frame(slot, formats);
+        }
         // Check admission ahead of `prepare_textures` only when texture writes
         // are pending: under a saturated ledger an unsubmitted `write_texture`
         // would accumulate unflushable staging bytes, whereas with no pending
@@ -660,7 +664,7 @@ impl GpuContext {
             }
             _ => None,
         };
-        let prepared = self.prepare_frame(slot, format, size, warmup, scope_collector.as_mut());
+        let prepared = self.prepare_frame(slot, format, size, scope_collector.as_mut());
         let refusal::PreparedFrame {
             wrote,
             mut painter,
@@ -680,7 +684,7 @@ impl GpuContext {
             }
         };
         // From here the painter is out of `self`: a panic before its frame
-        // returns it through `keep_pipelines`, which keeps its ledger.
+        // returns it through `drop_torn_painter`, which keeps its ledger.
         let mut caught = FirstPanic::new();
         let lent = caught.contain(|| {
             // Lent before the draw begins, so the draw's tick stamps them.
@@ -711,7 +715,7 @@ impl GpuContext {
                 let _ = &mut collector;
             }
             self.blit = Some(blit);
-            self.keep_pipelines(painter, &mut caught);
+            self.drop_torn_painter(painter, &mut caught);
             self.after_unwound_fault(slot, &mut caught);
             if wrote {
                 let _flushed = caught.contain(|| self.flush_texture_writes());
@@ -859,7 +863,7 @@ impl GpuContext {
         self.take_back_textures(slot, &mut painter, own_textures);
         scene_images::take_back(&mut self.slots, &mut painter);
         let Some(rendered) = rendered else {
-            self.keep_pipelines(painter, &mut caught);
+            self.drop_torn_painter(painter, &mut caught);
             self.after_unwound_fault(slot, &mut caught);
             if wrote {
                 let _flushed = caught.contain(|| self.flush_texture_writes());
@@ -1003,7 +1007,7 @@ impl GpuContext {
 
     /// Gives back the memory `level` takes: the painter's holders and the
     /// slots' scene images through the ledger's order (`FramePainter::reclaim`),
-    /// the scene images and unregistered fragment-program pipelines while no
+    /// the scene images while no
     /// painter exists, the blitter's, and the charges whose submissions
     /// completed once the device is polled.
     pub(super) fn give_back_memory(&mut self, level: MemoryPressureLevel) {
@@ -1018,11 +1022,6 @@ impl GpuContext {
             self.settle_windows();
         }
         let _reclaimed = self.with_scene_images(|painter| painter.reclaim(level));
-        if level == MemoryPressureLevel::Critical
-            && let Some(pipelines) = self.pipelines.as_mut()
-        {
-            pipelines.reclaim_fragment_programs();
-        }
         self.reclaim_unlent_scene_images(level);
         if let Some(blit) = self.blit.as_mut() {
             blit.reclaim(level);
@@ -1313,7 +1312,7 @@ impl RasterBackend for GpuContext {
                     }
                 }
                 if !config.debug_overlays.is_empty() {
-                    self.warm_overlay_pipeline(format);
+                    self.warm_slot(slot);
                 }
                 self.refresh_slot_memory();
                 Ok(())
@@ -1396,10 +1395,9 @@ impl RasterBackend for GpuContext {
                 Ok(())
             }
             Some(ContextSlot::Offscreen(entry)) => {
-                let format = entry.format;
                 entry.set_debug_overlays(overlays);
                 if !overlays.is_empty() {
-                    self.warm_overlay_pipeline(format);
+                    self.warm_slot(slot);
                 }
                 Ok(())
             }
@@ -1502,7 +1500,7 @@ impl RasterBackend for GpuContext {
             let _passed = self.with_scene_images(FramePainter::memory_pass);
         }
         // The web has no thread to warm pipelines on: each turn that drew
-        // builds a slice of what the sets left to first use (ADR-0456 §4).
+        // builds a slice of what the slots ordered (ADR-0513 §6).
         #[cfg(target_arch = "wasm32")]
         if drew {
             let _left = self.step_warmup(warmup::STEP_AFTER_A_FRAME);

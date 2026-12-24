@@ -42,6 +42,10 @@
   [ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md)
   for §1's clause that a new glyph atlas advances the recording cache's `ResourceEpoch` only: the
   atlas outlives a change of the font source, and each source has an epoch of its own.
+  [ADR-0513](ADR-0513-a-pipeline-is-built-once-a-device-by-whoever-needs-it-first-and-found-in-one-table.md)
+  for §1's `GpuContext::pipelines` field, §7's clause that the pipeline library of a painter a panic took
+  is kept for the next painter, and §9's clause that a frame waits for the warm-up worker only: the
+  pipelines are the device's, in one table, and a frame waits for the build of one it draws with.
   [ADR-0500](ADR-0500-a-window-shows-a-swap-chain-once-it-holds-a-frame.md)
   for §2's "The executor makes no surface either" only, on a window its host composes of layers: the
   slot makes a surface on each layer, and asks for a replacement where the window shows neither them
@@ -802,12 +806,8 @@ the facade. Every production use of `with_backend` becomes:
   - `a_panic_in_one_slot_rebuilds_the_shared_caches_and_keeps_the_pipelines`: the panicking frame
     settles `Retry` and keeps its committed image, no pipeline is built again;
   - `a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full`;
-  - `a_warm_up_that_panics_fails_the_frame_that_joins_it_and_the_next_builds_inline` and
-    `a_device_rebuild_drops_the_warm_up_under_way_and_orders_the_new_devices`,
-    `the_first_slots_attach_builds_its_pipelines_on_a_worker_once` on wgpu's no-op backend, which
-    answers what was ordered and built, and, in `headless.rs`,
-    `a_new_renderer_warms_its_capture_pipelines_and_the_first_capture_takes_them` (the warm-up of
-    §1), with the cold first frame timed by `crates/flui-engine/benches/first_frame.rs`;
+  - `a_device_rebuild_ends_the_warm_up_and_orders_the_new_devices_pipelines` and the warm-up's own tests
+    (ADR-0513), with the cold first frame timed by `crates/flui-engine/benches/first_frame.rs`;
   - the persisted cache of §1: `pipelines::store::tests::bytes_the_envelope_does_not_prove_are_refused_with_their_reason`,
     `a_corrupt_stored_pipeline_cache_is_emptied_and_the_context_starts_cold`,
     `a_finished_warm_up_saves_the_pipeline_cache_for_this_adapter`,

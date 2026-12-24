@@ -6,10 +6,9 @@
 //! own; Android's Vulkan drivers do not, and there every launch would compile
 //! every pipeline again. [`PipelineStore::load`] seeds a context's cache with
 //! what the last run saved, and [`PipelineStore::save`] writes it back from
-//! the pipeline worker, off the frame path: after each format's first set,
-//! after each hand-over of a set it grew,
-//! and when it runs out of work with something unsaved (ADR-0456 §6). A pipeline a
-//! frame builds after that is not saved before the worker's next order: the
+//! the pipeline warm-up, off the frame path: after the likely pipelines,
+//! after each 64 and when nothing is left (ADR-0513 §4). A pipeline a
+//! frame builds after that is not saved before the warm-up's next order: the
 //! platform stops admitting storage writes before the context retires, so a
 //! save there would be refused.
 //!
@@ -179,7 +178,7 @@ struct VerifiedPayload {
 
 /// A context's pipeline cache and the storage its data is saved in.
 ///
-/// Cloned into the warm-up worker, which saves what it has built;
+/// Cloned into the warm-up, whose threads save what they have built;
 /// every clone names the same cache and shares the latest verified payload so
 /// a device rebuild reseeds the replacement device's cache without losing
 /// pipelines built earlier.

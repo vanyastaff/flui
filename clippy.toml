@@ -52,14 +52,17 @@ disallowed-methods = [
     # begins and a texture copy is encoded through `FrameEncoder`, so neither escapes the count.
     { path = "wgpu::CommandEncoder::begin_render_pass", reason = "begin it through flui-engine's FrameEncoder, which tallies the frame's GPU work" },
     { path = "wgpu::CommandEncoder::copy_texture_to_texture", reason = "encode it through flui-engine's FrameEncoder, which tallies the frame's GPU work" },
-    # flui-engine creates a render pipeline through `PipelineDevice::create_render_pipeline`
-    # (ADR-0456 §5), which creates it through the driver's pipeline cache and counts a build a
-    # frame asked for, so no site escapes the cache or `RasterCounters::pipeline_builds`.
-    { path = "wgpu::Device::create_render_pipeline", reason = "ADR-0456 §5:create it through flui-engine's PipelineDevice::create_render_pipeline, which uses the driver's pipeline cache and counts a frame's builds" },
-    { path = "wgpu::Device::create_compute_pipeline", reason = "ADR-0456 §5:the engine creates no compute pipeline; the first one comes with a method of flui-engine's PipelineDevice that creates it through the driver's pipeline cache and counts a frame's builds" },
-    { path = "wgpu::Device::create_mesh_pipeline", reason = "ADR-0456 §5:the engine creates no mesh-shader pipeline; one is a render pipeline too, and its first comes with a method of flui-engine's PipelineDevice that creates it through the driver's pipeline cache and counts a frame's builds" },
-    # It compiles a shader of its own once a device (ADR-0456 §5), whichever pipelines ask for it.
-    { path = "wgpu::Device::create_shader_module", reason = "ADR-0456 §5: ask flui-engine's PipelineDevice::shader_module, which compiles each of the engine's shaders once a device" },
+    # flui-engine creates a render pipeline through `PipelineDevice` (ADR-0513 §1), which finds it
+    # in the device's table or creates it once through the driver's pipeline cache, and counts one
+    # a frame waited for, so no site escapes the table or `RasterCounters::pipeline_builds`.
+    { path = "wgpu::Device::create_render_pipeline", reason = "ADR-0513 §1: ask flui-engine's PipelineDevice::render_pipeline, which builds a pipeline once a device through the driver's pipeline cache and counts a frame's builds" },
+    { path = "wgpu::Device::create_compute_pipeline", reason = "ADR-0513 §1: the engine creates no compute pipeline; the first one comes with a method of flui-engine's PipelineDevice that finds it in the device's table" },
+    { path = "wgpu::Device::create_mesh_pipeline", reason = "ADR-0513 §1: the engine creates no mesh-shader pipeline; the first one comes with a method of flui-engine's PipelineDevice that finds it in the device's table" },
+    # Equal layouts are one object, so that equal pipelines are one key of the table; a shader is
+    # compiled once a device, whichever pipelines ask for it.
+    { path = "wgpu::Device::create_pipeline_layout", reason = "ADR-0513 §1: ask flui-engine's PipelineDevice::pipeline_layout, which makes equal layouts one" },
+    { path = "wgpu::Device::create_bind_group_layout", reason = "ADR-0513 §1: ask flui-engine's PipelineDevice::bind_group_layout, which makes equal layouts one" },
+    { path = "wgpu::Device::create_shader_module", reason = "ADR-0513 §1: ask flui-engine's PipelineDevice::shader_module, which compiles each of the engine's shaders once a device" },
     { path = "wgpu::RenderPass::set_scissor_rect", reason = "a pass takes its scissor as flui-engine's TexelRect through CountedPass::set_scissor: the texels of its own attachment, which RootRect::in_attachment alone derives from a recorded scissor" },
 ]
 

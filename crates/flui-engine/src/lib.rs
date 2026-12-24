@@ -178,10 +178,6 @@ pub mod surface;
 #[cfg(target_arch = "wasm32")]
 mod pulse {
     pub(crate) fn beat() {}
-
-    pub(crate) fn beating_as_this_thread<R>(work: impl FnOnce() -> R) -> impl FnOnce() -> R {
-        work
-    }
 }
 
 mod gpu_context;

@@ -107,9 +107,7 @@ impl HeadlessRenderer {
     }
 
     fn over(mut context: GpuContext) -> Self {
-        // Every capture draws in one format, so its pipelines can be built
-        // while the caller prepares the first tree.
-        context.warm_pipelines(CAPTURE_FORMAT, crate::pipelines::WarmupScope::FirstFrame);
+        context.expect_captures(CAPTURE_FORMAT);
         #[cfg(feature = "testing")]
         let adapter = context.adapter_info();
         Self {
@@ -1510,41 +1508,6 @@ mod target_size_tests {
 
 /// Serialized with the other GPU readbacks: its module name matches the
 /// `gpu-readback` test group in `.config/nextest.toml`.
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
-mod warmup_readback_tests {
-    use super::HeadlessRenderer;
-    use flui_layer::LayerTree;
-
-    /// A headless renderer starts its capture format's pipelines on a worker
-    /// when it is made, and its first capture takes them (ADR-0456 §6).
-    ///
-    /// Red-check: drop the `warm_pipelines` call from `HeadlessRenderer::over`
-    /// and no warm-up is under way before the first capture.
-    #[test]
-    fn a_new_renderer_warms_its_capture_pipelines_and_the_first_capture_takes_them() {
-        let renderer = match pollster::block_on(HeadlessRenderer::try_new()) {
-            Ok(renderer) => renderer,
-            Err(error) => {
-                crate::tests::support::resolve_unavailable_gpu(
-                    &error.to_string(),
-                    crate::tests::support::is_gpu_required(),
-                );
-                return;
-            }
-        };
-        assert!(renderer.context().is_warming_up(), "made, it is warming up");
-        renderer
-            .render_layer_tree(&LayerTree::default(), (8, 8))
-            .expect("the capture draws");
-        let context = renderer.context();
-        assert!(!context.is_warming_up(), "the capture took the warm-up");
-        assert_eq!(context.builds().pipeline_sets, 1);
-    }
-}
-
-/// Serialized with the other GPU readbacks: its module name matches the
-/// `gpu-readback` test group in `.config/nextest.toml`.
 #[cfg(all(test, feature = "testing"))]
 mod map_failure_readback_tests {
     use crate::device::readback::map_for_read;
@@ -1774,8 +1737,8 @@ mod twin_readback_tests {
             "the unwound frame's painter is discarded and the next frame builds one"
         );
         assert_eq!(
-            renderer.context().builds().pipeline_sets,
-            built.pipeline_sets,
+            renderer.context().builds().pipelines,
+            built.pipelines,
             "the unwound frame's pipelines are kept for the next painter"
         );
     }

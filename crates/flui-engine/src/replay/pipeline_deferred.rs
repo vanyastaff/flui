@@ -1,75 +1,43 @@
-//! Deferred pipeline enumeration, background warm-up building, and set
-//! absorption for [`PipelineSet`] (ADR-0456 §6).
+//! The pipelines a window's frames can ask a format's [`PipelineSet`] for, in the order a
+//! warm-up asks for them ahead of the frames (ADR-0513 §4).
 
 use flui_painting::paint::BlendMode;
 
 use crate::{
     device::samples::{PassDepth, Samples, StrokeDepth},
+    filters::pass_set::FilterKind,
     pipelines::{
         effects::GradientKind,
+        runs::{EarlyZPipeline, RunPipeline},
         textures::TextureCompositeKey,
-        variants::{BlendKey, folds_porter_duff},
+        variants::{BlendKey, ShapeGeometry, folds_porter_duff},
     },
-    replay::pipeline_set::PipelineSet,
+    record::image_source::ImageSourceFilter,
+    replay::{pipeline_set::PipelineSet, portable_coverage::PortableCoveragePipeline},
     resources::texture_cache::TexelRoute,
     shaders::keys::{PORTER_DUFF_MODES, PipelineKey, ShaderGeometryKind},
 };
 
-/// A pipeline, or the few one builder makes together, that
-/// [`PipelineSet::new`] leaves to first use: a warm-up builds each ahead of
-/// the frames ([`PipelineSet::deferred`], ADR-0456 §6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A pipeline, or the few of one route: what a thread of a warm-up asks for at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum DeferredPipeline {
-    /// Every pipeline the programs the context registered ask for
-    /// (ADR-0456 §1).
-    Programs,
-    /// The pipeline of the clip mask.
-    ClipMasks,
-    /// The filter and advanced blend pipelines (ADR-0456 §3).
-    Filters,
-    /// The mask, blur and tile pipelines of a path shadow.
-    PathShadow,
-    /// The clear a partial frame opens with: first, since every partial
-    /// frame draws it.
-    BackgroundClear,
-    /// The composite of an isolated source and its coverage.
-    PortableCoverage,
-    /// The tessellated shape drawn into the isolation targets, with or without
-    /// single-coverage `Depth16Unorm` (ADR-0481 §4).
-    ShapeIsolation(StrokeDepth),
-    /// A decoded image drawn into the isolation targets.
-    ImageIsolation {
-        /// How its texels are read.
-        route: TexelRoute,
-        /// Through the image-source filter.
-        filtered: bool,
-    },
-    /// A gradient of this kind drawn into the isolation targets, with or
-    /// without single-coverage `Depth16Unorm` (ADR-0481 §4).
-    GradientIsolation(GradientKind, StrokeDepth),
-    /// The image-shader and fragment-program layouts, with the image-shader
-    /// pipelines their constructor builds.
-    ImageShaders,
-    /// The run pipelines, the seeding draw and the empty draw of a four-sample
-    /// pass, with the four-sample twins of the shape and gradient pipelines
-    /// the set builds at one sample (ADR-0454 §1).
-    FourSample,
-    /// The `Depth16Unorm` passthrough run/seed/empty-draw pipelines and
-    /// `SrcOver`/opaque shape & gradient pipelines of a four-sample
-    /// `StrokeDepth::Present` pass (ADR-0481 §4).
-    FourSampleStrokeDepth,
-    /// The tessellated shape under this blend mode, sample count and depth mode.
-    Shape(BlendMode, Samples, PassDepth),
-    /// The tiles of a path's fill under this blend mode, sample count and
-    /// depth mode (ADR-0512).
-    PathTiles(BlendMode, Samples, PassDepth),
+    /// What the early-Z pass draws with.
+    EarlyZ(EarlyZPipeline),
+    /// What a pass at this count and stroke depth draws a run with.
+    Run(RunPipeline, Samples, StrokeDepth),
+    /// The draws a four-sample pass opens and closes with.
+    SampleSeed(StrokeDepth),
+    /// The shapes of this geometry under this key, sample count and depth mode.
+    Shape(ShapeGeometry, PipelineKey, Samples, PassDepth),
+    /// A gradient of this kind under this blend mode, sample count and depth mode.
+    Gradient(GradientKind, BlendMode, Samples, PassDepth),
     /// A texture with no colour filter under this blend mode, in this pass.
     TextureComposite(TextureCompositeKey),
-    /// A gradient of this kind under this blend mode, sample count and depth
-    /// mode.
-    Gradient(GradientKind, BlendMode, Samples, PassDepth),
     /// A filtered decoded image under this blend mode, its texels read this way.
     FilteredComposite(BlendMode, TexelRoute),
+    /// The two-plane Y'CbCr pipeline of an external texture, in a pass at this count and stroke
+    /// depth.
+    ExternalYuv(Samples, StrokeDepth),
     /// An image shader under this blend mode, geometry and stroke depth.
     ImageShader {
         /// The blend mode of the draw.
@@ -79,12 +47,29 @@ pub(crate) enum DeferredPipeline {
         /// Whether this draw uses single-coverage `Depth16Unorm`.
         stroke_depth: StrokeDepth,
     },
-    /// The pipeline of glyphs drawn in gradients (ADR-0509), in a pass at this
-    /// count and stroke depth.
-    GlyphGradient(Samples, StrokeDepth),
-    /// The two-plane Y'CbCr pipeline of an external texture, in a pass at
-    /// this count and stroke depth.
-    ExternalYuv(Samples, StrokeDepth),
+    /// The clear a partial frame opens with.
+    BackgroundClear,
+    /// The clip mask.
+    ClipMasks,
+    /// A layer's filter, or the advanced blend composite.
+    Filter(FilterKind),
+    /// The mask, blur and tile pipelines of a path shadow.
+    PathShadow,
+    /// The composite of an isolated source and its coverage.
+    PortableCoverage,
+    /// The shapes of this geometry drawn into the isolation targets, with or without
+    /// single-coverage `Depth16Unorm` (ADR-0481 §4).
+    ShapeIsolation(ShapeGeometry, StrokeDepth),
+    /// A decoded image drawn into the isolation targets.
+    ImageIsolation {
+        /// How its texels are read.
+        route: TexelRoute,
+        /// Through the image-source filter.
+        filtered: bool,
+    },
+    /// A gradient of this kind drawn into the isolation targets, with or without
+    /// single-coverage `Depth16Unorm` (ADR-0481 §4).
+    GradientIsolation(GradientKind, StrokeDepth),
     /// Every pipeline of a 3D scene.
     Scene3d,
 }
@@ -92,157 +77,167 @@ pub(crate) enum DeferredPipeline {
 /// The passes a frame opens.
 const PASSES: [(Samples, StrokeDepth); 3] = [
     (Samples::One, StrokeDepth::Absent),
-    (Samples::Four, StrokeDepth::Absent),
+    FOUR_SAMPLES,
     (Samples::Four, StrokeDepth::Present),
 ];
 
-/// Takes into `mine`, indexed by sample count and stroke depth, what `theirs`
-/// holds and it does not.
-#[cfg(not(target_arch = "wasm32"))]
-fn absorb_passes<T>(mine: &mut [[Option<T>; 2]; 2], theirs: [[Option<T>; 2]; 2]) {
-    let theirs = theirs.into_iter().flatten();
-    for (mine, theirs) in mine.as_flattened_mut().iter_mut().zip(theirs) {
-        if mine.is_none() {
-            *mine = theirs;
-        }
-    }
-}
+/// The pass a frame that draws a path opens (ADR-0454 §1).
+const FOUR_SAMPLES: (Samples, StrokeDepth) = (Samples::Four, StrokeDepth::Absent);
 
 impl DeferredPipeline {
-    /// The entry that stands for every one that draws with this one's shaders: two entries
-    /// with the same answer differ in the state of their pipelines alone.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// What a plain first frame draws with, the cheapest to compile first: rectangles, rounded
+    /// boxes, text and circles without a clip, the same under one, an icon, then what takes a
+    /// driver a quarter of a second.
+    pub(crate) const LIKELY: [Self; 22] = {
+        use EarlyZPipeline as Z;
+        use RunPipeline as R;
+
+        const fn run(kind: RunPipeline) -> DeferredPipeline {
+            DeferredPipeline::Run(kind, Samples::One, StrokeDepth::Absent)
+        }
+        const fn gradient(kind: GradientKind) -> DeferredPipeline {
+            DeferredPipeline::Gradient(kind, BlendMode::SrcOver, Samples::One, PassDepth::None)
+        }
+        [
+            Self::EarlyZ(Z::OpaqueRect),
+            Self::EarlyZ(Z::RoundedRect),
+            Self::EarlyZ(Z::Glyph),
+            run(R::RectUnclipped),
+            run(R::GlyphUnclipped),
+            Self::EarlyZ(Z::Circle),
+            run(R::CircleUnclipped),
+            Self::EarlyZ(Z::GlyphClipped),
+            run(R::Glyph),
+            run(R::Rect),
+            Self::EarlyZ(Z::RoundedRectClipped),
+            run(R::Circle),
+            Self::Shape(
+                ShapeGeometry::Tiles,
+                PipelineKey::alpha_blend(),
+                Samples::One,
+                PassDepth::None,
+            ),
+            Self::composite(BlendMode::SrcOver, TexelRoute::Sampled, PASSES[0]),
+            run(R::Shadow),
+            Self::EarlyZ(Z::Shadow),
+            Self::EarlyZ(Z::LinearGradient),
+            gradient(GradientKind::Linear),
+            run(R::EllipticalRect),
+            run(R::Arc),
+            gradient(GradientKind::Radial),
+            gradient(GradientKind::Sweep),
+        ]
+    };
+
+    const fn composite(
+        mode: BlendMode,
+        route: TexelRoute,
+        (samples, stroke_depth): (Samples, StrokeDepth),
+    ) -> Self {
+        Self::TextureComposite(TextureCompositeKey {
+            mode,
+            route,
+            samples,
+            stroke_depth,
+        })
+    }
+
+    /// The entry that stands for every one that draws with this one's shaders: two entries with
+    /// the same answer differ in the state of their pipelines alone.
     pub(crate) fn shaders(self) -> Self {
         match self {
-            Self::FourSampleStrokeDepth | Self::Shape(..) | Self::PathTiles(..) => Self::FourSample,
-            Self::ShapeIsolation(_) => Self::ShapeIsolation(StrokeDepth::Absent),
+            Self::EarlyZ(EarlyZPipeline::Shadow) => {
+                Self::Run(RunPipeline::Shadow, Samples::One, StrokeDepth::Absent)
+            }
+            Self::Run(kind, ..) => Self::Run(kind, Samples::One, StrokeDepth::Absent),
+            Self::SampleSeed(_) => Self::SampleSeed(StrokeDepth::Absent),
+            Self::Shape(geometry, ..) => Self::Shape(
+                geometry,
+                PipelineKey::alpha_blend(),
+                Samples::One,
+                PassDepth::None,
+            ),
             Self::Gradient(kind, ..) => {
                 Self::Gradient(kind, BlendMode::SrcOver, Samples::One, PassDepth::None)
             }
-            Self::GradientIsolation(kind, _) => Self::GradientIsolation(kind, StrokeDepth::Absent),
-            Self::TextureComposite(key) => Self::TextureComposite(TextureCompositeKey {
-                mode: BlendMode::SrcOver,
-                route: key.route,
-                samples: Samples::One,
-                stroke_depth: StrokeDepth::Absent,
-            }),
+            Self::TextureComposite(key) => {
+                Self::composite(BlendMode::SrcOver, key.route, PASSES[0])
+            }
             Self::FilteredComposite(_, route) => Self::FilteredComposite(BlendMode::SrcOver, route),
-            Self::Programs | Self::ImageShader { .. } => Self::ImageShaders,
-            Self::GlyphGradient(..) => Self::GlyphGradient(Samples::One, StrokeDepth::Absent),
             Self::ExternalYuv(..) => Self::ExternalYuv(Samples::One, StrokeDepth::Absent),
-            Self::ClipMasks
-            | Self::Filters
-            | Self::PathShadow
+            Self::ImageShader { .. } => Self::ImageShader {
+                mode: BlendMode::SrcOver,
+                geometry: ShaderGeometryKind::Quad,
+                stroke_depth: StrokeDepth::Absent,
+            },
+            Self::ShapeIsolation(geometry, _) => {
+                Self::ShapeIsolation(geometry, StrokeDepth::Absent)
+            }
+            Self::GradientIsolation(kind, _) => Self::GradientIsolation(kind, StrokeDepth::Absent),
+            Self::EarlyZ(_)
             | Self::BackgroundClear
+            | Self::ClipMasks
+            | Self::Filter(_)
+            | Self::PathShadow
             | Self::PortableCoverage
             | Self::ImageIsolation { .. }
-            | Self::ImageShaders
-            | Self::FourSample
             | Self::Scene3d => self,
         }
     }
 
-    /// Whether the warm-up hands its set over as soon as this entry is
-    /// built: the head of the list, which the set a first frame waits for
-    /// leaves to it and which a first frame is likeliest to draw
-    /// (ADR-0456 §3). The rest are handed over in batches.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "wasm32 has no worker to hand a set over")
-    )]
-    pub(crate) fn hands_over_at_once(self) -> bool {
-        matches!(
-            self,
-            Self::Programs
-                | Self::FourSample
-                | Self::BackgroundClear
-                | Self::ClipMasks
-                | Self::Filters
-                | Self::FilteredComposite(BlendMode::SrcOver, TexelRoute::Sampled)
-                | Self::TextureComposite(TextureCompositeKey {
-                    mode: BlendMode::SrcOver,
-                    route: TexelRoute::Walked,
-                    ..
-                })
-                | Self::PathShadow
-        )
-    }
-}
-
-impl PipelineSet {
-    /// Every pipeline a frame can ask this set for that [`Self::new`] left
-    /// to first use, the likeliest to be drawn first (ADR-0456 §6): the
-    /// closed key space of the set, narrowed to what `device` can build.
-    pub(crate) fn deferred(&self, device: &wgpu::Device) -> Vec<DeferredPipeline> {
-        let can_isolate =
-            crate::replay::portable_coverage::PortableCoveragePipeline::validate_device_limits(
-                device,
-                self.surface_format(),
-            )
-            .is_ok();
-        let can_filter_image = self.textures.can_filter_image();
+    /// Every pipeline a frame in `format` can ask for beside [`Self::LIKELY`], the likeliest to
+    /// be drawn first: the closed key space of the set (ADR-0456 §2), narrowed to what `device`
+    /// can build.
+    pub(crate) fn unlikely(device: &wgpu::Device, format: wgpu::TextureFormat) -> Vec<Self> {
+        let can_isolate = PortableCoveragePipeline::validate_device_limits(device, format).is_ok();
+        let can_filter_image = ImageSourceFilter::can_build_pipelines(device);
         let folds = folds_porter_duff(device);
         // An unfiltered texture under a mode, in each pass a frame opens.
-        let composites = |mode, route| {
-            PASSES.map(|(samples, stroke_depth)| {
-                DeferredPipeline::TextureComposite(TextureCompositeKey {
-                    mode,
-                    route,
-                    samples,
-                    stroke_depth,
-                })
-            })
-        };
-        // The four-sample twins of the first set come first: a frame that
-        // draws a path opens a four-sample pass (ADR-0454 §1).
-        // Then the background clear every partial frame draws, and the
-        // pipelines the first set leaves to this list (ADR-0456 §3).
-        // The programs the application registered come before them all: it
-        // named them as the ones its frames draw.
-        let mut deferred = Vec::new();
-        if !self.programs.is_empty() {
-            deferred.push(DeferredPipeline::Programs);
-        }
-        deferred.extend([
-            DeferredPipeline::FourSample,
-            DeferredPipeline::BackgroundClear,
-            DeferredPipeline::ClipMasks,
-            DeferredPipeline::Filters,
-        ]);
+        let composites = |mode, route| PASSES.map(|pass| Self::composite(mode, route, pass));
+
+        let mut list = Vec::new();
+        // The four-sample twins of the likely ones: a frame that draws a path opens a
+        // four-sample pass. Then the background clear every partial frame draws.
+        list.extend(four_sample_twins(StrokeDepth::Absent));
+        list.extend([Self::BackgroundClear, Self::ClipMasks]);
+        list.extend(FilterKind::ALL.map(Self::Filter));
         if can_filter_image {
-            deferred.push(DeferredPipeline::FilteredComposite(
+            list.push(Self::FilteredComposite(
                 BlendMode::SrcOver,
                 TexelRoute::Sampled,
             ));
         }
         // A live texture with straight alpha and a compressed one with an alpha channel draw
         // through the walk.
-        deferred.extend(composites(BlendMode::SrcOver, TexelRoute::Walked));
-        deferred.push(DeferredPipeline::PathShadow);
-        deferred.extend(
-            PASSES.map(|(samples, stroke_depth)| {
-                DeferredPipeline::GlyphGradient(samples, stroke_depth)
-            }),
-        );
-        deferred.push(DeferredPipeline::FourSampleStrokeDepth);
+        list.extend(composites(BlendMode::SrcOver, TexelRoute::Walked));
+        list.push(Self::PathShadow);
+        list.extend(PASSES.map(|(samples, stroke_depth)| {
+            Self::Run(RunPipeline::GlyphGradient, samples, stroke_depth)
+        }));
+        list.extend(four_sample_twins(StrokeDepth::Present));
         if can_isolate {
-            deferred.push(DeferredPipeline::PortableCoverage);
-            deferred.push(DeferredPipeline::ShapeIsolation(StrokeDepth::Absent));
-            deferred.push(DeferredPipeline::ShapeIsolation(StrokeDepth::Present));
-            deferred.push(DeferredPipeline::ImageIsolation {
-                route: TexelRoute::Sampled,
-                filtered: false,
-            });
-            deferred.extend(
-                GradientKind::ALL
-                    .map(|kind| DeferredPipeline::GradientIsolation(kind, StrokeDepth::Absent)),
-            );
-            deferred.extend(
-                GradientKind::ALL
-                    .map(|kind| DeferredPipeline::GradientIsolation(kind, StrokeDepth::Present)),
+            list.extend([
+                Self::PortableCoverage,
+                Self::ImageIsolation {
+                    route: TexelRoute::Sampled,
+                    filtered: false,
+                },
+            ]);
+            for stroke_depth in [StrokeDepth::Absent, StrokeDepth::Present] {
+                list.extend(MESHES.map(|geometry| Self::ShapeIsolation(geometry, stroke_depth)));
+                list.extend(
+                    GradientKind::ALL.map(|kind| Self::GradientIsolation(kind, stroke_depth)),
+                );
+            }
+        }
+        // A mesh draws at four samples: at one only in a pass downgraded for lack of a
+        // four-sample target (ADR-0454 §3).
+        for geometry in MESHES {
+            list.extend(
+                [PipelineKey::alpha_blend(), PipelineKey::opaque()]
+                    .map(|key| Self::Shape(geometry, key, Samples::One, PassDepth::None)),
             );
         }
-        deferred.push(DeferredPipeline::ImageShaders);
         // `Plus` first: it is the mode an additive glow or a cross-fade draws.
         let modes = || {
             std::iter::once(BlendMode::Plus).chain(
@@ -251,9 +246,9 @@ impl PipelineSet {
                     .filter(|mode| !matches!(mode, BlendMode::SrcOver | BlendMode::Plus)),
             )
         };
-        // The shape and the gradients build one pipeline for every mode that
-        // folds into the dual-source state (ADR-0456 §2): the first such
-        // mode names it, and the rest have no entry.
+        // The shape and the gradients build one pipeline for every mode that folds into the
+        // dual-source state (ADR-0456 §2): the first such mode names it, and the rest have no
+        // entry.
         let mut shapes: Vec<BlendKey> = Vec::new();
         let mut gradients: Vec<BlendKey> = Vec::new();
         let mut tiles: Vec<BlendKey> = Vec::new();
@@ -261,269 +256,184 @@ impl PipelineSet {
             let blend = BlendKey::of_mode(mode, folds);
             if !shapes.contains(&blend) {
                 shapes.push(blend);
-                deferred.push(DeferredPipeline::Shape(mode, Samples::One, PassDepth::None));
-                deferred.push(DeferredPipeline::Shape(
-                    mode,
-                    Samples::Four,
-                    PassDepth::None,
-                ));
-                deferred.push(DeferredPipeline::Shape(
-                    mode,
-                    Samples::Four,
-                    PassDepth::Passthrough,
-                ));
-                // Unclipped `Clear` and `Src` are idempotent (`SingleCoverage::NotNeeded`),
-                // and under an antialiased clip on a one-source device they divert to
-                // `isolation_pass` (`ShapeIsolation`), so a four-sample `SingleCoverage`
-                // pipeline for them is only reachable when folded on a two-source device.
-                if folds || !matches!(mode, BlendMode::Clear | BlendMode::Src) {
-                    deferred.push(DeferredPipeline::Shape(
-                        mode,
-                        Samples::Four,
-                        PassDepth::SingleCoverage,
-                    ));
+                for geometry in MESHES {
+                    let shape = |samples, depth| {
+                        Self::Shape(geometry, PipelineKey::with_blend(mode), samples, depth)
+                    };
+                    list.extend([
+                        shape(Samples::One, PassDepth::None),
+                        shape(Samples::Four, PassDepth::None),
+                        shape(Samples::Four, PassDepth::Passthrough),
+                    ]);
+                    // Unclipped `Clear` and `Src` are idempotent (`SingleCoverage::NotNeeded`),
+                    // and under an antialiased clip on a one-source device they divert to
+                    // `isolation_pass` (`ShapeIsolation`), so a four-sample `SingleCoverage`
+                    // pipeline for them is only reachable when folded on a two-source device.
+                    if folds || !matches!(mode, BlendMode::Clear | BlendMode::Src) {
+                        list.push(shape(Samples::Four, PassDepth::SingleCoverage));
+                    }
                 }
             }
-            // A fill is drawn as tiles under the modes its coverage folds
-            // into, and its batches ask no single-coverage step.
-            if PipelineKey::for_tiles(mode).is_some() && !tiles.contains(&blend) {
+            // A fill is drawn as tiles under the modes its coverage folds into, and asks no
+            // single-coverage step.
+            if let Some(key) = PipelineKey::for_tiles(mode).filter(|_| !tiles.contains(&blend)) {
                 tiles.push(blend);
-                deferred.extend(
+                list.extend(
                     [
                         (Samples::One, PassDepth::None),
                         (Samples::Four, PassDepth::None),
                         (Samples::Four, PassDepth::Passthrough),
                     ]
-                    .map(|(samples, depth)| DeferredPipeline::PathTiles(mode, samples, depth)),
+                    .map(|(samples, depth)| Self::Shape(ShapeGeometry::Tiles, key, samples, depth)),
                 );
             }
-            deferred.extend(composites(mode, TexelRoute::Sampled));
+            list.extend(composites(mode, TexelRoute::Sampled));
             if !crate::pipelines::variants::needs_portable(device, mode)
                 && !gradients.contains(&blend)
             {
                 gradients.push(blend);
-                deferred.extend(GradientKind::ALL.into_iter().flat_map(|kind| {
+                list.extend(GradientKind::ALL.into_iter().flat_map(|kind| {
                     [
-                        DeferredPipeline::Gradient(kind, mode, Samples::One, PassDepth::None),
-                        DeferredPipeline::Gradient(kind, mode, Samples::Four, PassDepth::None),
-                        DeferredPipeline::Gradient(
-                            kind,
-                            mode,
-                            Samples::Four,
-                            PassDepth::Passthrough,
-                        ),
-                        DeferredPipeline::Gradient(
-                            kind,
-                            mode,
-                            Samples::Four,
-                            PassDepth::SingleCoverage,
-                        ),
+                        (Samples::One, PassDepth::None),
+                        (Samples::Four, PassDepth::None),
+                        (Samples::Four, PassDepth::Passthrough),
+                        (Samples::Four, PassDepth::SingleCoverage),
                     ]
+                    .map(|(samples, depth)| Self::Gradient(kind, mode, samples, depth))
                 }));
             }
             if can_filter_image && mode == BlendMode::Plus {
-                deferred.push(DeferredPipeline::FilteredComposite(
-                    mode,
-                    TexelRoute::Sampled,
-                ));
+                list.push(Self::FilteredComposite(mode, TexelRoute::Sampled));
             }
         }
-        for mode in PORTER_DUFF_MODES {
-            if !crate::pipelines::variants::coverage_must_not_fold(mode) {
-                for geometry in [
-                    ShaderGeometryKind::Quad,
-                    ShaderGeometryKind::Mesh,
-                    ShaderGeometryKind::TexturedMesh,
-                ] {
-                    deferred.push(DeferredPipeline::ImageShader {
+        if crate::replay::pipeline_set::draws_fragment_programs(device) {
+            for mode in PORTER_DUFF_MODES {
+                if crate::pipelines::variants::coverage_must_not_fold(mode) {
+                    continue;
+                }
+                list.extend(
+                    [
+                        (ShaderGeometryKind::Quad, StrokeDepth::Absent),
+                        (ShaderGeometryKind::Mesh, StrokeDepth::Absent),
+                        (ShaderGeometryKind::TexturedMesh, StrokeDepth::Absent),
+                        (ShaderGeometryKind::Mesh, StrokeDepth::Present),
+                    ]
+                    .map(|(geometry, stroke_depth)| Self::ImageShader {
                         mode,
                         geometry,
-                        stroke_depth: StrokeDepth::Absent,
-                    });
-                }
-                deferred.push(DeferredPipeline::ImageShader {
-                    mode,
-                    geometry: ShaderGeometryKind::Mesh,
-                    stroke_depth: StrokeDepth::Present,
-                });
+                        stroke_depth,
+                    }),
+                );
             }
         }
-        deferred.extend(
-            PASSES.map(|(samples, stroke_depth)| {
-                DeferredPipeline::ExternalYuv(samples, stroke_depth)
-            }),
-        );
-        deferred.push(DeferredPipeline::Scene3d);
+        list.extend(PASSES.map(|(samples, stroke_depth)| Self::ExternalYuv(samples, stroke_depth)));
+        list.push(Self::Scene3d);
         if can_isolate && can_filter_image {
-            deferred.push(DeferredPipeline::ImageIsolation {
+            list.push(Self::ImageIsolation {
                 route: TexelRoute::Sampled,
                 filtered: true,
             });
         }
         if can_filter_image {
-            deferred.extend(
+            list.extend(
                 modes()
                     .filter(|mode| *mode != BlendMode::Plus)
-                    .map(|mode| DeferredPipeline::FilteredComposite(mode, TexelRoute::Sampled)),
+                    .map(|mode| Self::FilteredComposite(mode, TexelRoute::Sampled)),
             );
         }
         // Last, what else the shader reads texel by texel.
         if can_isolate {
-            deferred.extend(
+            list.extend(
                 [false, true]
                     .into_iter()
                     .filter(|filtered| can_filter_image || !filtered)
-                    .map(|filtered| DeferredPipeline::ImageIsolation {
+                    .map(|filtered| Self::ImageIsolation {
                         route: TexelRoute::Walked,
                         filtered,
                     }),
             );
         }
-        deferred.extend(modes().flat_map(|mode| composites(mode, TexelRoute::Walked)));
+        list.extend(modes().flat_map(|mode| composites(mode, TexelRoute::Walked)));
         if can_filter_image {
-            deferred.extend(
+            list.extend(
                 std::iter::once(BlendMode::SrcOver)
                     .chain(modes())
-                    .map(|mode| DeferredPipeline::FilteredComposite(mode, TexelRoute::Walked)),
+                    .map(|mode| Self::FilteredComposite(mode, TexelRoute::Walked)),
             );
         }
-        deferred
+        list
     }
+}
 
-    /// Builds `which` unless this set holds it, through the same builder a
-    /// frame that draws with it first would use, and answers how many
-    /// pipelines that created without leaving the build counted on this set,
-    /// an unwind included.
-    pub(crate) fn build_deferred(&mut self, device: &wgpu::Device, which: DeferredPipeline) -> u32 {
-        let counted = self.mid_frame_builds.get();
-        let restore = crate::replay::pipeline_library::RestoreBuilds(self, counted);
-        restore.0.build_counted(device, which);
-        let after = restore.0.mid_frame_builds.get();
-        drop(restore);
-        after.saturating_sub(counted)
-    }
+/// The geometries whose coverage the samples of a pass or an isolated target hold.
+const MESHES: [ShapeGeometry; 2] = [ShapeGeometry::Baked, ShapeGeometry::Resident];
 
-    /// A copy of this set for a warm-up to build further. It holds none of
-    /// the pipelines of the programs nobody registered, which stay with the
-    /// frame's set so that a memory trim of them lets them go, and no build
-    /// counted; the registered ones it holds (ADR-0456 §1).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn to_grow(&self) -> Self {
-        let mut copy = self.clone();
-        if let Some(programs) = copy.fragment_programs.as_mut() {
-            programs.reclaim();
-        }
-        copy.mid_frame_builds.set(0);
-        copy
-    }
+/// What a four-sample pass with `stroke_depth` draws under `SrcOver` that a one-sample pass has
+/// among [`DeferredPipeline::LIKELY`], and the draws it opens and closes with.
+fn four_sample_twins(stroke_depth: StrokeDepth) -> impl Iterator<Item = DeferredPipeline> {
+    let (depths, tiles_depth): (&'static [PassDepth], _) = match stroke_depth {
+        StrokeDepth::Absent => (&[PassDepth::None], PassDepth::None),
+        StrokeDepth::Present => (
+            &[PassDepth::Passthrough, PassDepth::SingleCoverage],
+            PassDepth::Passthrough,
+        ),
+    };
+    let shape = |geometry, key, depth| DeferredPipeline::Shape(geometry, key, Samples::Four, depth);
+    let tiles = shape(
+        ShapeGeometry::Tiles,
+        PipelineKey::alpha_blend(),
+        tiles_depth,
+    );
+    let shapes = MESHES.into_iter().flat_map(move |geometry| {
+        depths.iter().flat_map(move |depth| {
+            [PipelineKey::opaque(), PipelineKey::alpha_blend()]
+                .map(|key| shape(geometry, key, *depth))
+        })
+    });
+    let runs = RunPipeline::ALL
+        .into_iter()
+        .filter(|kind| *kind != RunPipeline::GlyphGradient)
+        .map(move |kind| DeferredPipeline::Run(kind, Samples::Four, stroke_depth));
+    let gradients = GradientKind::ALL.into_iter().flat_map(move |kind| {
+        depths.iter().map(move |depth| {
+            DeferredPipeline::Gradient(kind, BlendMode::SrcOver, Samples::Four, *depth)
+        })
+    });
+    std::iter::once(DeferredPipeline::SampleSeed(stroke_depth))
+        .chain([tiles])
+        .chain(shapes)
+        .chain(runs)
+        .chain(std::iter::once(DeferredPipeline::composite(
+            BlendMode::SrcOver,
+            TexelRoute::Sampled,
+            (Samples::Four, stroke_depth),
+        )))
+        .chain(gradients)
+}
 
-    fn build_counted(&mut self, device: &wgpu::Device, which: DeferredPipeline) {
+impl PipelineSet {
+    /// Asks for `which` as the frame that draws with it first would.
+    pub(crate) fn find(&mut self, device: &wgpu::Device, which: DeferredPipeline) {
         match which {
-            DeferredPipeline::Programs => {
-                // Registration validated every program: a build that fails
-                // here leaves the draw to report it.
-                let _ = self.build_programs(device);
+            DeferredPipeline::EarlyZ(kind) => _ = self.early_z(device, kind),
+            DeferredPipeline::Run(kind, samples, stroke_depth) => {
+                _ = self.run_pipeline(device, kind, samples, stroke_depth);
             }
-            DeferredPipeline::ClipMasks => {
-                self.clip_mask.build(self.frame_device(device));
+            DeferredPipeline::SampleSeed(stroke_depth) => {
+                _ = self.sample_seed(device, stroke_depth);
             }
-            DeferredPipeline::Filters => self.ensure_filters(device),
-            DeferredPipeline::PathShadow => {
-                let _ = self.path_shadow(device);
-            }
-            DeferredPipeline::BackgroundClear => {
-                let _ = self.background_clear(device);
-            }
-            DeferredPipeline::PortableCoverage => {
-                let _ = self.portable_coverage(device);
-            }
-            DeferredPipeline::ShapeIsolation(stroke_depth) => {
-                self.ensure_shape_isolation(device, stroke_depth);
-                self.ensure_resident_shape_isolation(device, stroke_depth);
-            }
-            DeferredPipeline::ImageIsolation { route, filtered } => {
-                let _ = self.image_isolation(device, route, filtered);
-            }
-            DeferredPipeline::GradientIsolation(kind, stroke_depth) => {
-                self.ensure_gradient_isolation(device, kind, stroke_depth);
-            }
-            DeferredPipeline::ImageShaders => {
-                let _ = self.ensure_fragment_programs(device);
-            }
-            DeferredPipeline::FourSample => {
-                self.ensure_four_sample_for(device, StrokeDepth::Absent);
-                for key in [
-                    PipelineKey::opaque(),
-                    PipelineKey::with_blend(BlendMode::SrcOver),
-                ] {
-                    let _ = self.shape_pipeline(device, key, Samples::Four, PassDepth::None);
-                    let _ =
-                        self.resident_shape_pipeline(device, key, Samples::Four, PassDepth::None);
-                    let _ =
-                        self.resident_shape_pipeline(device, key, Samples::One, PassDepth::None);
-                }
-                // A fill drawn as tiles carries its coverage in its colour,
-                // so it blends whatever its paint (ADR-0512).
-                let tiles = PipelineKey::with_blend(BlendMode::SrcOver);
-                for samples in [Samples::One, Samples::Four] {
-                    let _ = self.path_tile_pipeline(device, tiles, samples, PassDepth::None);
-                }
-                for kind in GradientKind::ALL {
-                    self.ensure_gradient(
-                        device,
-                        kind,
-                        BlendMode::SrcOver,
-                        Samples::Four,
-                        PassDepth::None,
-                    );
-                }
-            }
-            DeferredPipeline::FourSampleStrokeDepth => {
-                self.ensure_four_sample_for(device, StrokeDepth::Present);
-                for key in [
-                    PipelineKey::opaque(),
-                    PipelineKey::with_blend(BlendMode::SrcOver),
-                ] {
-                    for depth in [PassDepth::Passthrough, PassDepth::SingleCoverage] {
-                        let _ = self.shape_pipeline(device, key, Samples::Four, depth);
-                        let _ = self.resident_shape_pipeline(device, key, Samples::Four, depth);
-                    }
-                }
-                let _ = self.path_tile_pipeline(
-                    device,
-                    PipelineKey::with_blend(BlendMode::SrcOver),
-                    Samples::Four,
-                    PassDepth::Passthrough,
-                );
-                for kind in GradientKind::ALL {
-                    for depth in [PassDepth::Passthrough, PassDepth::SingleCoverage] {
-                        self.ensure_gradient(
-                            device,
-                            kind,
-                            BlendMode::SrcOver,
-                            Samples::Four,
-                            depth,
-                        );
-                    }
-                }
-            }
-            DeferredPipeline::Shape(mode, samples, depth) => {
-                let key = PipelineKey::with_blend(mode);
-                let _ = self.shape_pipeline(device, key, samples, depth);
-                let _ = self.resident_shape_pipeline(device, key, samples, depth);
-            }
-            DeferredPipeline::PathTiles(mode, samples, depth) => {
-                let key = PipelineKey::with_blend(mode);
-                let _ = self.path_tile_pipeline(device, key, samples, depth);
-            }
-            DeferredPipeline::TextureComposite(key) => {
-                self.ensure_texture_composite(device, key);
+            DeferredPipeline::Shape(geometry, key, samples, depth) => {
+                _ = self.shape_pipeline(device, geometry, key, samples, depth);
             }
             DeferredPipeline::Gradient(kind, mode, samples, depth) => {
-                self.ensure_gradient(device, kind, mode, samples, depth);
+                _ = self.gradient(device, kind, mode, samples, depth);
             }
+            DeferredPipeline::TextureComposite(key) => _ = self.texture_composite(device, key),
             DeferredPipeline::FilteredComposite(mode, route) => {
-                let _ = self.filtered_texture_composite(device, mode, route);
+                _ = self.filtered_texture_composite(device, mode, route);
+            }
+            DeferredPipeline::ExternalYuv(samples, stroke_depth) => {
+                _ = self.external_yuv(device, samples, stroke_depth);
             }
             DeferredPipeline::ImageShader {
                 mode,
@@ -531,134 +441,80 @@ impl PipelineSet {
                 stroke_depth,
             } => {
                 if let Some((gpu, programs)) = self.fragment_programs_on(device) {
-                    let _ = programs.get_or_build_image_shader(gpu, mode, geometry, stroke_depth);
+                    _ = programs.image_shader(gpu, mode, geometry, stroke_depth);
                 }
             }
-            DeferredPipeline::GlyphGradient(samples, stroke_depth) => {
-                let _ = self.glyph_gradient(device, samples, stroke_depth);
+            DeferredPipeline::BackgroundClear => _ = self.background_clear(device),
+            DeferredPipeline::ClipMasks => _ = self.clip_mask().find(self.frame_device(device)),
+            DeferredPipeline::Filter(kind) => self.filters(device).find(kind),
+            DeferredPipeline::PathShadow => _ = self.path_shadow(device),
+            DeferredPipeline::PortableCoverage => _ = self.portable_coverage(device),
+            DeferredPipeline::ShapeIsolation(geometry, stroke_depth) => {
+                _ = self.shape_isolation(device, geometry, stroke_depth);
             }
-            DeferredPipeline::ExternalYuv(samples, stroke_depth) => {
-                let _ = self.external_yuv(device, samples, stroke_depth);
+            DeferredPipeline::ImageIsolation { route, filtered } => {
+                _ = self.image_isolation(device, route, filtered);
             }
-            DeferredPipeline::Scene3d => {
-                let _ = self.ensure_scene3d(device);
+            DeferredPipeline::GradientIsolation(kind, stroke_depth) => {
+                _ = self.gradient_isolation(device, kind, stroke_depth);
             }
+            DeferredPipeline::Scene3d => _ = self.ensure_scene3d(device),
         }
-    }
-
-    /// Takes every pipeline `other` holds that this set does not, `other`
-    /// being a clone of this set a warm-up built further (ADR-0456 §6).
-    ///
-    /// The destructuring names every field, so a cache added to the set is
-    /// absorbed here or does not compile.
-    ///
-    /// The registered programs stay this set's own list: of the registered
-    /// pipelines `other` built, it takes those this list asks for.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn absorb(&mut self, other: Self) {
-        let Self {
-            shape_cache,
-            resident_shape_cache,
-            path_tile_cache,
-            gradients,
-            textures,
-            fragment_programs,
-            programs: other_programs,
-            scene3d,
-            portable_coverage,
-            external_yuv,
-            glyph_gradient,
-            path_shadow,
-            background_clear,
-            clip_mask,
-            filters,
-            // The warm-up's builds are no frame's: its count is not taken.
-            mid_frame_builds: _,
-            deferred_complete,
-            // What `new` built, the same objects in both.
-            four_sample,
-            runs_stroke_depth,
-            runs: _,
-            run_layouts: _,
-            instanced_rect_opaque_z: _,
-            instanced_rrect_unclipped_z: _,
-            instanced_rrect_clipped_z: _,
-            instanced_circle_unclipped_z: _,
-            instanced_glyph_unclipped_z: _,
-            instanced_glyph_clipped_z: _,
-            linear_gradient_unclipped_z: _,
-            shadow_z: _,
-            texture_bind_group_layout: _,
-            glyph_atlas_bind_group_layout: _,
-            gradient_bind_group_layout: _,
-            glyph_gradient_bind_group_layout: _,
-            surface_format: _,
-            clip_table_bind_group_layout: _,
-            shape_group_one: _,
-            image_filter_layout: _,
-            source: _,
-        } = other;
-        self.shape_cache.absorb(shape_cache);
-        self.resident_shape_cache.absorb(resident_shape_cache);
-        self.path_tile_cache.absorb(path_tile_cache);
-        self.gradients.absorb(gradients);
-        self.textures.absorb(textures);
-        match (self.fragment_programs.as_mut(), fragment_programs) {
-            (Some(mine), Some(theirs)) => mine.absorb(theirs),
-            (None, Some(mut theirs)) => {
-                theirs.reclaim();
-                theirs.keep_registered(self.programs.pipeline_keys());
-                self.fragment_programs = Some(theirs);
-            }
-            (_, None) => {}
-        }
-        self.clip_mask.absorb(clip_mask);
-        if self.scene3d.is_none() {
-            self.scene3d = scene3d;
-        }
-        if self.filters.is_none() {
-            self.filters = filters;
-        }
-        if self.path_shadow.is_none() {
-            self.path_shadow = path_shadow;
-        }
-        if self.background_clear.is_none() {
-            self.background_clear = background_clear;
-        }
-        if self.portable_coverage.is_none() {
-            self.portable_coverage = portable_coverage;
-        }
-        if self.runs_stroke_depth.is_none() {
-            self.runs_stroke_depth = runs_stroke_depth;
-        }
-        for (mine, theirs) in self.four_sample.iter_mut().zip(four_sample) {
-            if mine.is_none() {
-                *mine = theirs;
-            }
-        }
-        absorb_passes(&mut self.glyph_gradient, glyph_gradient);
-        absorb_passes(&mut self.external_yuv, external_yuv);
-        self.deferred_complete |= deferred_complete && self.programs.is(&other_programs);
     }
 }
 
 #[cfg(all(test, feature = "testing"))]
 mod tests {
-    use std::sync::atomic::AtomicBool;
-
     use flui_painting::paint::BlendMode;
+    use rustc_hash::FxHashSet;
 
-    use super::DeferredPipeline;
-    use crate::device::{
-        pipeline_device::{BuildCount, PipelineSource},
-        samples::{PassDepth, Samples, StrokeDepth},
+    use super::{DeferredPipeline, MESHES, PASSES};
+    use crate::{
+        device::{
+            pipeline_device::PipelineSource,
+            samples::{PassDepth, Samples},
+        },
+        filters::pass_set::FilterKind,
+        pipelines::{
+            effects::GradientKind, registered::ProgramTable, textures::TextureCompositeKey,
+            variants::ShapeGeometry,
+        },
+        replay::pipeline_set::PipelineSet,
+        resources::texture_cache::TexelRoute,
+        shaders::keys::{PORTER_DUFF_MODES, PipelineKey},
+        tests::support,
     };
-    use crate::pipelines::{
-        build_pool::Builders, effects::GradientKind, textures::TextureCompositeKey,
-    };
-    use crate::replay::{pipeline_library::PipelineLibrary, pipeline_set::PipelineSet};
-    use crate::resources::texture_cache::TexelRoute;
-    use crate::shaders::keys::{PORTER_DUFF_MODES, PipelineKey};
+
+    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+    /// A device that blends from two sources, and one that does not.
+    const DEVICES: [wgpu::Features; 2] = [
+        wgpu::Features::DUAL_SOURCE_BLENDING,
+        wgpu::Features::empty(),
+    ];
+
+    fn set_of(source: &PipelineSource, device: &wgpu::Device) -> PipelineSet {
+        PipelineSet::new(source.ahead(device), FORMAT, &ProgramTable::default())
+    }
+
+    fn every_entry(device: &wgpu::Device) -> Vec<DeferredPipeline> {
+        DeferredPipeline::LIKELY
+            .into_iter()
+            .chain(DeferredPipeline::unlikely(device, FORMAT))
+            .collect()
+    }
+
+    /// How many pipelines were not ready as `entries` were asked for.
+    fn find_all(
+        set: &mut PipelineSet,
+        device: &wgpu::Device,
+        entries: impl IntoIterator<Item = DeferredPipeline>,
+    ) -> u32 {
+        for which in entries {
+            set.find(device, which);
+        }
+        set.take_pipeline_builds()
+    }
 
     /// A device that blends from two sources draws the fourteen Porter-Duff
     /// modes of the shape and of each gradient kind with eight pipelines at
@@ -670,262 +526,108 @@ mod tests {
     /// for every mode and the two-source device builds fourteen as well.
     #[test]
     fn a_two_source_device_draws_fourteen_modes_with_eight_pipelines() {
-        for (features, per_family) in [
-            (wgpu::Features::DUAL_SOURCE_BLENDING, 8),
-            (wgpu::Features::empty(), 14),
-        ] {
-            let (device, _queue) = crate::tests::support::noop_device_and_queue_with(features);
-            let mut set = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
-            let _ = set.resident_shape_pipeline(
-                &device,
-                PipelineKey::opaque(),
-                Samples::One,
-                PassDepth::None,
-            );
-            for mode in PORTER_DUFF_MODES {
-                let _ = set.shape_pipeline(
-                    &device,
-                    PipelineKey::with_blend(mode),
-                    Samples::One,
-                    PassDepth::None,
-                );
-                let _ = set.resident_shape_pipeline(
-                    &device,
-                    PipelineKey::with_blend(mode),
-                    Samples::One,
-                    PassDepth::None,
-                );
-                for kind in GradientKind::ALL {
-                    set.ensure_gradient(&device, kind, mode, Samples::One, PassDepth::None);
+        for (features, per_family) in DEVICES.into_iter().zip([8, 14]) {
+            let (device, _queue) = support::noop_device_and_queue_with(features);
+            let mut set = support::pipeline_set(&device, FORMAT);
+            let modes = PORTER_DUFF_MODES.map(PipelineKey::with_blend);
+            for key in std::iter::once(PipelineKey::opaque()).chain(modes) {
+                for geometry in MESHES {
+                    let _ =
+                        set.shape_pipeline(&device, geometry, key, Samples::One, PassDepth::None);
                 }
             }
-            assert_eq!(
-                set.shape_cache.built(),
-                per_family + 1,
-                "the shape's modes and its opaque pipeline"
-            );
-            assert_eq!(
-                set.resident_shape_cache.built(),
-                per_family + 1,
-                "the instanced resident shape's modes and its opaque pipeline"
-            );
+            for mode in PORTER_DUFF_MODES {
+                for kind in GradientKind::ALL {
+                    let _ = set.gradient(&device, kind, mode, Samples::One, PassDepth::None);
+                }
+            }
+            for geometry in MESHES {
+                assert_eq!(
+                    set.shapes[geometry as usize].built(),
+                    per_family + 1,
+                    "{geometry:?}: the modes and the opaque pipeline"
+                );
+            }
             for kind in GradientKind::ALL {
                 assert_eq!(set.gradients.built(kind), per_family, "{kind:?}");
             }
         }
     }
 
-    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-
-    /// The set a first frame draws with (ADR-0456 §3).
-    const FIRST_SET_PIPELINES: u32 = 23;
-    /// The shaders those are created from.
-    const FIRST_SET_SHADERS: usize = 21;
-    /// The list a one-source device that isolates and filters builds
-    /// (ADR-0456 §2, ADR-0466, ADR-0481 §4, ADR-0512 §4). A two-source device
-    /// has an entry and twenty-three pipelines less: unclipped `Clear` and `Src`
-    /// are idempotent and clipped ones divert to `isolation_pass` on a
-    /// one-source device, so their four-sample `SingleCoverage` shape pipelines
-    /// are omitted there, while its folded modes share one pipeline, a fill's
-    /// tiles among them.
-    const DEFERRED_ENTRIES: usize = 285;
-    const DEFERRED_PIPELINES: u32 = 410;
-
-    fn build_every_deferred(set: &mut PipelineSet, device: &wgpu::Device) -> u32 {
-        set.deferred(device)
-            .into_iter()
-            .map(|which| set.build_deferred(device, which))
-            .sum()
-    }
-
-    /// A fill's tiles are deferred under each mode its coverage folds into
-    /// other than `SrcOver`, at the three pairs of sample count and depth a
-    /// pass asks them at, and `SrcOver`'s are built with the four-sample
-    /// pipelines (ADR-0512 §4). The modes a two-source device folds share a
-    /// pipeline.
+    /// The tiles of a fill are listed under each mode their coverage folds into, at the three
+    /// pairs of sample count and depth a pass asks them at (ADR-0512 §4). The modes a two-source
+    /// device folds share a pipeline.
+    ///
+    /// Red-check: list them where the meshes of a mode are and a device that folds lists none
+    /// for the modes that fold after `Clear`.
     #[test]
-    fn a_fills_tiles_are_deferred_under_each_mode_its_coverage_folds_into() {
-        for (features, modes) in [
-            (wgpu::Features::DUAL_SOURCE_BLENDING, 4),
-            (wgpu::Features::empty(), 5),
-        ] {
-            let (device, _queue) = crate::tests::support::noop_device_and_queue_with(features);
-            let mut set = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
-            let deferred = set.deferred(&device);
-            let tiles = deferred
-                .iter()
-                .filter(|which| matches!(which, DeferredPipeline::PathTiles(..)))
-                .count();
-            assert_eq!(tiles, modes * 3, "{features:?}");
-            let _ = build_every_deferred(&mut set, &device);
+    fn a_fills_tiles_are_listed_under_each_mode_their_coverage_folds_into() {
+        for (features, modes) in DEVICES.into_iter().zip([5, 6]) {
+            let (device, _queue) = support::noop_device_and_queue_with(features);
+            let of_tiles = |which: &DeferredPipeline| {
+                matches!(which, DeferredPipeline::Shape(ShapeGeometry::Tiles, ..))
+            };
+            let tiles: Vec<_> = every_entry(&device).into_iter().filter(of_tiles).collect();
+            assert_eq!(tiles.len(), modes * 3, "{features:?}");
+            let mut set = support::pipeline_set(&device, FORMAT);
             assert_eq!(
-                set.path_tile_cache.built(),
-                (modes + 1) * 3,
-                "{features:?}: the deferred modes and `SrcOver`"
+                find_all(&mut set, &device, tiles.clone()) as usize,
+                tiles.len()
             );
         }
     }
 
-    /// A set built on several threads is the set one thread builds: as many pipelines, those of
-    /// the caches where a draw looks for them, so a frame that asks for one builds none; and
-    /// every source is compiled once, though two pipelines of one are asked for.
-    ///
-    /// Red-check: with `GradientPipelines::hold_first` or `PipelineVariants::hold_first` holding
-    /// nothing, the frame builds its own.
-    #[test]
-    fn a_set_built_on_threads_is_the_one_a_thread_builds() {
-        let device = crate::tests::support::noop_device();
-        for helpers in [0, 1, 7] {
-            let source = PipelineSource::default();
-            let counted = BuildCount::default();
-            let mut set = PipelineSet::on_threads(
-                source.on_frame(&device, &counted),
-                FORMAT,
-                Builders::with_helpers(helpers),
-            )
-            .expect("nothing stops it");
-            assert_eq!(counted.get(), FIRST_SET_PIPELINES, "{helpers} helpers");
-            assert_eq!(source.modules().created(), FIRST_SET_SHADERS);
-            for key in [
-                PipelineKey::opaque(),
-                PipelineKey::with_blend(BlendMode::SrcOver),
-            ] {
-                let _ = set.shape_pipeline(&device, key, Samples::One, PassDepth::None);
-            }
-            for kind in GradientKind::ALL {
-                set.ensure_gradient(
-                    &device,
-                    kind,
-                    BlendMode::SrcOver,
-                    Samples::One,
-                    PassDepth::None,
-                );
-            }
-            assert_eq!(set.take_pipeline_builds(), 0, "{helpers} helpers");
-        }
-    }
+    /// The list a one-source device that isolates and filters builds beside the likely ones
+    /// (ADR-0456 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, its folded modes
+    /// sharing one: its only ones more are the shape's four-sample `SingleCoverage` pipelines of
+    /// `Clear` and `Src`, which a device with one source isolates.
+    const UNLIKELY_ENTRIES: usize = 391;
+    const UNLIKELY_PIPELINES: u32 = 409;
 
-    /// A set whose builders are stopped is none, and no pipeline of it is built after that.
+    /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
+    /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial
+    /// frame clears its damage, a rounded clip is the likeliest of the rest. An image read texel
+    /// by texel is the rarest.
     ///
-    /// Red-check: leave the flag out of `Shared::take` and the set is built to its end.
-    #[test]
-    fn a_stopped_set_builds_nothing_more() {
-        let device = crate::tests::support::noop_device();
-        let counted = BuildCount::default();
-        let stop = AtomicBool::new(true);
-        let set = PipelineSet::on_threads(
-            PipelineSource::default().on_frame(&device, &counted),
-            FORMAT,
-            Builders::with_the_caller(2, &stop),
-        );
-        assert!(set.is_none());
-        assert_eq!(counted.get(), 0);
-    }
-
-    /// Two entries of the list that say they draw with different shaders compile none in common
-    /// but the first set's, which are compiled by then. The worker builds such two side by side,
-    /// and Direct3D 12 compiles a shader once for each of two pipelines that ask at the same
-    /// time (`wgpu-hal`).
-    ///
-    /// Red-check: with `DeferredPipeline::shaders` answering an entry by itself, every mode of
-    /// the shape shares its source with the next.
-    #[test]
-    fn entries_built_side_by_side_compile_no_shader_twice() {
-        for features in [
-            wgpu::Features::DUAL_SOURCE_BLENDING,
-            wgpu::Features::empty(),
-        ] {
-            let (device, _queue) = crate::tests::support::noop_device_and_queue_with(features);
-            let source = PipelineSource::default();
-            let set = PipelineSet::new(source.ahead(&device), FORMAT);
-            let first = source.modules().texts();
-            let mut compiled: Vec<(DeferredPipeline, _)> = Vec::new();
-            for which in set.deferred(&device) {
-                source.modules().forget();
-                set.clone().build_deferred(&device, which);
-                let texts = source.modules().texts();
-                for (other, others) in &compiled {
-                    let common = texts
-                        .intersection(others)
-                        .filter(|text| !first.contains(*text))
-                        .count();
-                    assert!(
-                        common == 0 || which.shaders() == other.shaders(),
-                        "{which:?} and {other:?} share {common} sources"
-                    );
-                }
-                compiled.push((which, texts));
-            }
-        }
-    }
-
+    /// Red-check: list an entry twice, or a mode a device folds into another's pipeline, and
+    /// the count of pipelines falls behind the entries'.
     #[test]
     fn building_every_deferred_pipeline_leaves_none_to_build() {
-        let device = crate::tests::support::noop_device();
-        let counted = BuildCount::default();
-        let mut set = PipelineSet::new(
-            PipelineSource::default().on_frame(&device, &counted),
-            FORMAT,
-        );
-        assert_eq!(
-            counted.get(),
-            FIRST_SET_PIPELINES,
-            "the set a first frame draws with"
-        );
-        let deferred = set.deferred(&device);
-        for (index, which) in deferred.iter().enumerate() {
-            assert!(
-                !deferred[..index].contains(which),
-                "{which:?} is deferred twice"
-            );
+        let device = support::noop_device();
+        let mut set = support::pipeline_set(&device, FORMAT);
+        let likely = DeferredPipeline::LIKELY;
+        assert_eq!(find_all(&mut set, &device, likely) as usize, likely.len());
+
+        let unlikely = DeferredPipeline::unlikely(&device, FORMAT);
+        let every: Vec<_> = likely.iter().chain(&unlikely).collect();
+        for (index, which) in every.iter().enumerate() {
+            assert!(!every[..index].contains(which), "{which:?} is listed twice");
         }
-        let (entries, pipelines) = (DEFERRED_ENTRIES, DEFERRED_PIPELINES);
-        assert_eq!(deferred.len(), entries);
-        let walked = |samples, stroke_depth| {
-            DeferredPipeline::TextureComposite(TextureCompositeKey {
-                mode: BlendMode::SrcOver,
-                route: TexelRoute::Walked,
-                samples,
-                stroke_depth,
-            })
+        assert_eq!(unlikely.len(), UNLIKELY_ENTRIES);
+        assert_eq!(
+            find_all(&mut set, &device, unlikely.iter().copied()),
+            UNLIKELY_PIPELINES
+        );
+        assert_eq!(find_all(&mut set, &device, every_entry(&device)), 0);
+
+        let place = |which: DeferredPipeline| {
+            unlikely
+                .iter()
+                .position(|listed| *listed == which)
+                .unwrap_or_else(|| panic!("{which:?} is listed"))
         };
-        let head = [
-            DeferredPipeline::FourSample,
+        let composite = |mode, route, pass| DeferredPipeline::composite(mode, route, pass);
+        let in_order = [
+            composite(BlendMode::SrcOver, TexelRoute::Sampled, PASSES[1]),
             DeferredPipeline::BackgroundClear,
             DeferredPipeline::ClipMasks,
-            DeferredPipeline::Filters,
-            DeferredPipeline::FilteredComposite(BlendMode::SrcOver, TexelRoute::Sampled),
-            walked(Samples::One, StrokeDepth::Absent),
-            walked(Samples::Four, StrokeDepth::Absent),
-            walked(Samples::Four, StrokeDepth::Present),
+            DeferredPipeline::Filter(FilterKind::ALL[0]),
+            composite(BlendMode::SrcOver, TexelRoute::Walked, PASSES[0]),
             DeferredPipeline::PathShadow,
+            composite(BlendMode::Plus, TexelRoute::Sampled, PASSES[0]),
+            composite(BlendMode::Modulate, TexelRoute::Sampled, PASSES[0]),
         ];
-        assert_eq!(
-            deferred[..head.len()],
-            head,
-            "a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial \
-             frame clears its damage, a rounded clip is the likeliest of the rest, and the \
-             filters, the filtered image and the walked one the first set leaves to the list \
-             follow (ADR-0456 §3)"
-        );
-        assert!(
-            deferred
-                .iter()
-                .all(|which| which.hands_over_at_once() == head.contains(which)),
-            "the head of the list is handed over entry by entry, the rest in batches"
-        );
-        let first_mode = deferred
-            .iter()
-            .find_map(|which| match which {
-                DeferredPipeline::Shape(mode, _, _) => Some(mode),
-                _ => None,
-            })
-            .expect("a shape under a blend mode is deferred");
-        assert_eq!(
-            *first_mode,
-            BlendMode::Plus,
-            "the likeliest mode comes first"
-        );
+        assert!(in_order.map(place).is_sorted());
         let is_walked = |which: &DeferredPipeline| {
             matches!(
                 which,
@@ -939,66 +641,76 @@ mod tests {
                     }
             )
         };
-        let common = deferred[head.len()..]
+        let shadow = place(DeferredPipeline::PathShadow);
+        let rarest = unlikely[shadow..]
             .iter()
             .position(is_walked)
-            .expect("the rarer images read texel by texel are deferred")
-            + head.len();
-        assert!(
-            deferred[common..].iter().all(is_walked),
-            "the rarer images read texel by texel come last"
-        );
-        assert!(
-            deferred[common - 12..common]
-                .iter()
-                .all(|which| matches!(which, DeferredPipeline::FilteredComposite(..))),
-            "after the rarest modes of a filtered image"
-        );
+            .expect("the rarer images read texel by texel are listed");
+        assert!(unlikely[shadow + rarest..].iter().all(is_walked));
+    }
 
-        assert_eq!(build_every_deferred(&mut set, &device), pipelines);
-        assert_eq!(
-            set.take_pipeline_builds(),
-            0,
-            "a build ahead of the frames is no frame's"
-        );
-        assert_eq!(build_every_deferred(&mut set, &device), 0);
+    /// Two entries that say they draw with different shaders compile none in common. A warm-up
+    /// builds such two side by side, and Direct3D 12 compiles a shader once for each of two
+    /// pipelines that ask at the same time (`wgpu-hal`).
+    ///
+    /// Red-check: with `DeferredPipeline::shaders` answering an entry by itself, every mode of
+    /// the shape shares its source with the next.
+    #[test]
+    fn entries_built_side_by_side_compile_no_shader_twice() {
+        for features in DEVICES {
+            let (device, _queue) = support::noop_device_and_queue_with(features);
+            let source = PipelineSource::default();
+            let mut compiled: Vec<(DeferredPipeline, FxHashSet<_>)> = Vec::new();
+            for which in every_entry(&device) {
+                source.table().forget();
+                set_of(&source, &device).find(&device, which);
+                let texts = source.modules().texts();
+                for (other, others) in &compiled {
+                    let common = texts.intersection(others).count();
+                    assert!(
+                        common == 0 || which.shaders() == other.shaders(),
+                        "{which:?} and {other:?} share {common} sources"
+                    );
+                }
+                compiled.push((which, texts));
+            }
+        }
     }
 
     /// Every pipeline of a format on the adapter the tests run on, whose driver compiles each:
     /// the other tests of the list count builds on wgpu's no-op backend, which compiles none.
     /// A pipeline the driver refuses is an uncaptured error, which panics. A device with two
-    /// blend sources has its list built by the worker in `gpu_context::warm_up_tests`'s
-    /// `the_adapter_draws_through_every_cache_with_what_the_worker_built`.
+    /// blend sources has its list built by the warm-up in `gpu_context::warm_up_tests`'s
+    /// `the_adapter_draws_through_every_cache_with_what_the_threads_built`.
     #[test]
     fn the_adapter_builds_every_pipeline_of_a_one_source_device() {
-        let Some((device, _queue)) =
-            crate::tests::support::try_test_device_and_queue("one blend source")
-        else {
+        let Some((device, _queue)) = support::try_test_device_and_queue("one blend source") else {
             return;
         };
-        let mut set = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
-        assert!(build_every_deferred(&mut set, &device) > 0);
+        let mut set = support::pipeline_set(&device, FORMAT);
+        assert!(find_all(&mut set, &device, every_entry(&device)) > 0);
     }
 
-    /// The first set's 23 pipelines are drawn with 21 shaders: the shadow's
-    /// serves its early-Z twin and the ordered one, and the shape's both of its
-    /// blends. A context waits for
-    /// them before its first frame, so the shaders only a deferred pipeline
-    /// uses are left to the list, on a device with one blend source or two.
+    /// The shaders [`DeferredPipeline::LIKELY`] draws with.
+    const LIKELY_SHADERS: usize = 21;
+
+    /// The likely pipelines are drawn with a shader each but for the shadow's, which serves its
+    /// early-Z twin, and the shape's, which serves both of its blends, as its instanced twin's
+    /// does; a frame of plain content may wait for any of them, so those only another pipeline
+    /// uses are left to the rest.
     ///
-    /// Red-check: ask for a gradient's isolation shader in
-    /// `GradientPipelines::new` and the first set holds it.
+    /// Red-check: ask for a gradient's isolation shader in `GradientPipelines::get` and the
+    /// gradients bring it.
     #[test]
-    fn the_first_set_compiles_only_the_shaders_it_draws_with() {
-        for features in [
-            wgpu::Features::empty(),
-            wgpu::Features::DUAL_SOURCE_BLENDING,
-        ] {
-            let (device, _queue) = crate::tests::support::noop_device_and_queue_with(features);
+    fn the_likely_pipelines_compile_only_the_shaders_they_draw_with() {
+        for features in DEVICES {
+            let (device, _queue) = support::noop_device_and_queue_with(features);
             let source = PipelineSource::default();
-            let _set = PipelineSet::new(source.ahead(&device), FORMAT);
+            let mut set = set_of(&source, &device);
+            assert_eq!(source.modules().created(), 0, "a set alone compiles none");
+            find_all(&mut set, &device, DeferredPipeline::LIKELY);
             let modules = source.modules();
-            assert_eq!(modules.created(), FIRST_SET_SHADERS, "{features:?}");
+            assert_eq!(modules.created(), LIKELY_SHADERS, "{features:?}");
             for sources in [
                 crate::shaders::SHAPE,
                 crate::shaders::SHAPE_INSTANCED,
@@ -1019,283 +731,23 @@ mod tests {
     /// format's pipelines from the same ones.
     ///
     /// Red-check: compile in `PipelineDevice::shader_module` without asking
-    /// the store and the set creates a module a pipeline.
+    /// the table and the set creates a module a pipeline.
     #[test]
     fn a_shader_is_compiled_once_for_every_pipeline_of_every_format() {
-        for features in [
-            wgpu::Features::empty(),
-            wgpu::Features::DUAL_SOURCE_BLENDING,
-        ] {
-            let (device, _queue) = crate::tests::support::noop_device_and_queue_with(features);
+        for features in DEVICES {
+            let (device, _queue) = support::noop_device_and_queue_with(features);
             let source = PipelineSource::default();
-            let mut set = PipelineSet::new(source.ahead(&device), FORMAT);
-            assert!(build_every_deferred(&mut set, &device) > 0);
+            assert!(find_all(&mut set_of(&source, &device), &device, every_entry(&device)) > 0);
             let created = source.modules().created();
             assert_eq!(created, source.modules().sources(), "{features:?}");
 
-            let mut second =
-                PipelineSet::new(source.ahead(&device), wgpu::TextureFormat::Bgra8Unorm);
-            assert!(build_every_deferred(&mut second, &device) > 0);
+            let mut second = PipelineSet::new(
+                source.ahead(&device),
+                wgpu::TextureFormat::Bgra8Unorm,
+                &ProgramTable::default(),
+            );
+            assert!(find_all(&mut second, &device, every_entry(&device)) > 0);
             assert_eq!(source.modules().created(), created, "{features:?}");
         }
-    }
-
-    /// The painters of one test start from one set of pipelines and build the rest each for
-    /// itself, through a source of its own: a painter compiles no shader to start, finds nothing
-    /// an earlier one built later, and leaves nothing in an earlier one's source.
-    ///
-    /// Red-check: build a library on every call of `KeptLibraries::library`, or keep in
-    /// `PipelineLibrary::copied_through` the source the set was built through.
-    #[test]
-    fn a_library_copied_for_a_second_painter_holds_the_first_set_and_nothing_built_later() {
-        let device = crate::tests::support::noop_device();
-        // The test's own, so no painter of a test beside this one replaces what is kept.
-        let kept = crate::tests::support::KeptLibraries::new();
-        let started = |source: &PipelineSource| {
-            let mut library = kept.library(&device, FORMAT, source);
-            let compiled = source.modules().created();
-            assert!(
-                library.mipmaps().warm_next(&device, false),
-                "the painter finds a downsampler of the warm-up built"
-            );
-            assert_eq!(
-                build_every_deferred(library.current_mut(), &device),
-                DEFERRED_PIPELINES,
-                "the painter finds deferred pipelines built"
-            );
-            compiled
-        };
-        let first = PipelineSource::default();
-        assert!(
-            started(&first) > 0,
-            "the first painter of a device builds the set"
-        );
-        let through_the_first = first.modules().created();
-        for _ in 0..2 {
-            let own = PipelineSource::default();
-            assert_eq!(started(&own), 0, "a later painter copies the set");
-            assert!(own.modules().created() > 1, "and compiles the rest itself");
-        }
-        assert_eq!(first.modules().created(), through_the_first);
-    }
-
-    #[test]
-    fn a_set_absorbs_what_a_copy_of_it_built() {
-        let device = crate::tests::support::noop_device();
-        let mut set = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
-        let mut grown = set.to_grow();
-        assert_eq!(
-            build_every_deferred(&mut grown, &device),
-            DEFERRED_PIPELINES
-        );
-        set.absorb(grown);
-        assert_eq!(build_every_deferred(&mut set, &device), 0);
-    }
-
-    #[test]
-    fn a_library_adopts_a_grown_set_of_a_new_format_with_no_build_counted() {
-        const SECOND: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
-        let device = crate::tests::support::noop_device();
-        let source = PipelineSource::default();
-        let gpu = source.ahead(&device);
-        let mut library = PipelineLibrary::new(gpu, FORMAT);
-        let mut grown = PipelineSet::new(gpu, SECOND);
-        assert!(build_every_deferred(&mut grown, &device) > 0);
-        library.adopt(SECOND, grown);
-        assert!(library.has(SECOND));
-        assert_eq!(library.take_pipeline_builds(), 0);
-    }
-
-    #[test]
-    fn a_library_a_frame_builds_reports_its_set_and_its_downsampler() {
-        let device = crate::tests::support::noop_device();
-        let built = PipelineLibrary::on_frame(&device, &PipelineSource::default(), FORMAT);
-        assert_eq!(
-            built.take_pipeline_builds(),
-            FIRST_SET_PIPELINES + crate::resources::mipmap::GpuMipmapGenerator::PIPELINES,
-            "a library a frame builds whole reports the set and the RGBA8 downsampler"
-        );
-        // The downsamplers of straight and of float texels wait for a warm-up, or for the
-        // first image that needs one.
-        assert!(!built.mipmaps().is_warm(false));
-    }
-
-    #[test]
-    fn the_copy_a_warm_up_grows_carries_no_program_and_no_count() {
-        let device = crate::tests::support::noop_device();
-        let mut set = PipelineSet::on_frame(&device, &PipelineSource::default(), FORMAT);
-        let program = flui_painting::paint::FragmentProgram::try_new(
-            "kept_by_the_frame",
-            "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
-                return vec4<f32>(0.0, 0.5, 0.0, 1.0);
-            }",
-            0,
-        )
-        .expect("a constant colour is a valid fragment program");
-        let (gpu, cache) = set
-            .fragment_programs_on(&device)
-            .expect("the test device draws fragment programs");
-        cache
-            .ensure_fragment_program(
-                gpu,
-                &program,
-                BlendMode::SrcOver,
-                crate::pipelines::fragment_program::ProgramGeometry::Quad,
-                crate::pipelines::fragment_program::ProgramUse::Paint,
-            )
-            .expect("the program compiles");
-        let copy = set.to_grow();
-        assert_eq!(copy.take_pipeline_builds(), 0);
-        assert_eq!(
-            copy.fragment_programs.as_ref().map(
-                crate::pipelines::fragment_program::FragmentProgramPipelines::program_pipelines
-            ),
-            Some(0),
-            "the program's pipeline stays with the frame's set"
-        );
-        assert_eq!(
-            set.fragment_programs.as_ref().map(
-                crate::pipelines::fragment_program::FragmentProgramPipelines::program_pipelines
-            ),
-            Some(1)
-        );
-    }
-
-    fn constant_program(label: &str) -> flui_painting::paint::FragmentProgram {
-        flui_painting::paint::FragmentProgram::try_new(
-            label,
-            "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
-                return vec4<f32>(0.0, 0.5, 0.0, 1.0);
-            }",
-            0,
-        )
-        .expect("a constant colour is a valid fragment program")
-    }
-
-    fn registered_keys(
-        set: &PipelineSet,
-    ) -> Vec<crate::pipelines::fragment_program::ProgramPipelineKey> {
-        set.fragment_programs
-            .as_ref()
-            .map_or_else(Vec::new, |cache| {
-                cache
-                    .registered_pipelines()
-                    .keys()
-                    .copied()
-                    .collect::<Vec<_>>()
-            })
-    }
-
-    /// A set that absorbs a warm-up's copy takes the registered pipelines
-    /// its own list asks for, as the copy built them, and none of a program
-    /// its list does not name, whether it holds a program cache yet or not
-    /// (ADR-0456 §1).
-    ///
-    /// Red-check: skip `registered` in `FragmentProgramPipelines::absorb` and
-    /// the listing set lacks the pipeline; take every key there, or drop the
-    /// `keep_registered` of the set that held no cache, and a set whose list
-    /// is empty keeps it.
-    #[test]
-    fn absorbing_a_copy_takes_the_registered_pipelines_its_own_list_asks_for() {
-        let device = crate::tests::support::noop_device();
-        let program = constant_program("absorbed");
-        let listed = crate::pipelines::registered::Programs::default()
-            .with(crate::ProgramDraws::new(program.clone()))
-            .expect("an empty list takes a program");
-        let key = (
-            program.id().get(),
-            BlendMode::SrcOver,
-            crate::pipelines::fragment_program::ProgramGeometry::Quad,
-            crate::pipelines::fragment_program::ProgramUse::Paint,
-        );
-        let mut built = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
-        built.adopt_programs(&listed);
-        built.build_programs(&device).expect("the program compiles");
-        let pipeline = built
-            .fragment_programs
-            .as_ref()
-            .and_then(|cache| cache.registered_pipelines().get(&key).cloned())
-            .expect("the registration built the pipeline");
-
-        let mut listing = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
-        listing.adopt_programs(&listed);
-        let _cache = listing.ensure_fragment_programs(&device);
-        listing.absorb(built.clone());
-        assert!(
-            listing
-                .fragment_programs
-                .as_ref()
-                .and_then(|cache| cache.registered_pipelines().get(&key))
-                == Some(&pipeline),
-            "the listing set takes the pipeline the copy built"
-        );
-
-        let mut unlisted = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
-        let _cache = unlisted.ensure_fragment_programs(&device);
-        unlisted.absorb(built.clone());
-        assert_eq!(registered_keys(&unlisted), [], "a set with a cache");
-
-        let mut without_cache = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
-        without_cache.absorb(built);
-        assert!(without_cache.fragment_programs.is_some());
-        assert_eq!(registered_keys(&without_cache), [], "a set without one");
-    }
-
-    /// A set with registered programs builds them first of all it leaves to
-    /// first use, and a warm-up hands the set over as soon as they are
-    /// built: the application named them as what its frames draw
-    /// (ADR-0456 §1). A set with none lists no entry for them.
-    ///
-    /// Red-check: push `Programs` after the other head entries, or take it
-    /// out of `DeferredPipeline::hands_over_at_once`, and the list's head
-    /// differs.
-    #[test]
-    fn registered_programs_head_the_list_and_are_handed_over_at_once() {
-        let device = crate::tests::support::noop_device();
-        let mut set = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
-        assert!(
-            !set.deferred(&device).contains(&DeferredPipeline::Programs),
-            "no program is registered"
-        );
-        let listed = crate::pipelines::registered::Programs::default()
-            .with(crate::ProgramDraws::new(constant_program("first")))
-            .expect("an empty list takes a program");
-        set.adopt_programs(&listed);
-        let head: Vec<(DeferredPipeline, bool)> = set.deferred(&device)[..8]
-            .iter()
-            .map(|which| (*which, which.hands_over_at_once()))
-            .collect();
-        assert_eq!(
-            head,
-            [
-                (DeferredPipeline::Programs, true),
-                (DeferredPipeline::FourSample, true),
-                (DeferredPipeline::BackgroundClear, true),
-                (DeferredPipeline::ClipMasks, true),
-                (DeferredPipeline::Filters, true),
-                (
-                    DeferredPipeline::FilteredComposite(BlendMode::SrcOver, TexelRoute::Sampled),
-                    true
-                ),
-                (
-                    DeferredPipeline::TextureComposite(TextureCompositeKey {
-                        mode: BlendMode::SrcOver,
-                        route: TexelRoute::Walked,
-                        samples: Samples::One,
-                        stroke_depth: StrokeDepth::Absent,
-                    }),
-                    true
-                ),
-                (
-                    DeferredPipeline::TextureComposite(TextureCompositeKey {
-                        mode: BlendMode::SrcOver,
-                        route: TexelRoute::Walked,
-                        samples: Samples::Four,
-                        stroke_depth: StrokeDepth::Absent,
-                    }),
-                    true
-                ),
-            ]
-        );
     }
 }

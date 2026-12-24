@@ -22,6 +22,7 @@ use super::{
 use flui_foundation::MemoryHolderKind;
 
 use crate::{
+    pipelines::runs::EarlyZPipeline,
     pixel_space::{AttachmentOrigin, TexelRect},
     record::{
         clip_chain::ClipForm,
@@ -708,9 +709,10 @@ impl GpuReplay {
             wgpu::IndexFormat::Uint16,
         );
 
+        let (device, pipelines) = (ctx.device, &*ctx.pipelines);
         // Pass 1: the opaque rectangles, front to back, which write depth.
         if let Some(opaque) = &opaque {
-            pass.set_pipeline(&ctx.pipelines.instanced_rect_opaque_z);
+            pass.set_pipeline(pipelines.early_z(device, EarlyZPipeline::OpaqueRect));
             pass.set_vertex_buffer(1, opaque.slice(..));
             pass.draw_indexed(0..6, 0, 0..state.opaque_rects.len() as u32);
         }
@@ -724,16 +726,20 @@ impl GpuReplay {
                 let instances = match draw.batch {
                     Batch::Rounded => {
                         if let Some(table) = table {
-                            pass.set_pipeline(&ctx.pipelines.instanced_rrect_clipped_z);
+                            pass.set_pipeline(
+                                pipelines.early_z(device, EarlyZPipeline::RoundedRectClipped),
+                            );
                             pass.set_bind_group(1, &ctx.pipelines.shape_group_one, &[]);
                             table.bind(2, &mut pass);
                         } else {
-                            pass.set_pipeline(&ctx.pipelines.instanced_rrect_unclipped_z);
+                            pass.set_pipeline(
+                                pipelines.early_z(device, EarlyZPipeline::RoundedRect),
+                            );
                         }
                         &rounded
                     }
                     Batch::Circle => {
-                        pass.set_pipeline(&ctx.pipelines.instanced_circle_unclipped_z);
+                        pass.set_pipeline(pipelines.early_z(device, EarlyZPipeline::Circle));
                         &circles
                     }
                     Batch::Glyph => {
@@ -742,10 +748,12 @@ impl GpuReplay {
                             continue;
                         };
                         if let Some(table) = table {
-                            pass.set_pipeline(&ctx.pipelines.instanced_glyph_clipped_z);
+                            pass.set_pipeline(
+                                pipelines.early_z(device, EarlyZPipeline::GlyphClipped),
+                            );
                             table.bind(2, &mut pass);
                         } else {
-                            pass.set_pipeline(&ctx.pipelines.instanced_glyph_unclipped_z);
+                            pass.set_pipeline(pipelines.early_z(device, EarlyZPipeline::Glyph));
                         }
                         pass.set_bind_group(1, atlas, &[]);
                         &glyphs
@@ -754,12 +762,14 @@ impl GpuReplay {
                         let Some(stops) = &stop_binding else {
                             continue;
                         };
-                        pass.set_pipeline(&ctx.pipelines.linear_gradient_unclipped_z);
+                        pass.set_pipeline(
+                            pipelines.early_z(device, EarlyZPipeline::LinearGradient),
+                        );
                         pass.set_bind_group(1, stops, &[]);
                         &gradients
                     }
                     Batch::Shadow => {
-                        pass.set_pipeline(&ctx.pipelines.shadow_z);
+                        pass.set_pipeline(pipelines.early_z(device, EarlyZPipeline::Shadow));
                         &shadows
                     }
                 };

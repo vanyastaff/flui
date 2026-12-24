@@ -302,6 +302,19 @@ pub(crate) struct PlacedTiles<'a> {
     pub(crate) pages: [u16; 3],
 }
 
+/// The one entry of the group that binds a sheet of pieces: a texture read texel by texel in the
+/// fragment stage.
+pub(crate) const SHEET_ENTRY: wgpu::BindGroupLayoutEntry = wgpu::BindGroupLayoutEntry {
+    binding: 0,
+    visibility: wgpu::ShaderStages::FRAGMENT,
+    ty: wgpu::BindingType::Texture {
+        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+        view_dimension: wgpu::TextureViewDimension::D2,
+        multisampled: false,
+    },
+    count: None,
+};
+
 /// The pages of every path drawn as tiles.
 #[derive(Debug)]
 pub(crate) struct TilePages {
@@ -310,10 +323,6 @@ pub(crate) struct TilePages {
     indices: Shelf,
     /// The bytes of the pages that are on the GPU.
     bytes: u64,
-    /// The layout of the group that binds a sheet, made with the first page.
-    /// A pipeline binds the group under a layout of its own with the same
-    /// entry ([`Self::sheet_layout`]).
-    sheet_layout: Option<wgpu::BindGroupLayout>,
 }
 
 impl Default for TilePages {
@@ -323,30 +332,11 @@ impl Default for TilePages {
             vertices: Shelf::new(Held::Vertices),
             indices: Shelf::new(Held::Indices),
             bytes: 0,
-            sheet_layout: None,
         }
     }
 }
 
 impl TilePages {
-    /// The layout of the group that binds a sheet of pieces: one texture
-    /// read texel by texel in the fragment stage.
-    pub(crate) fn sheet_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Path Tile Sheet Layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            }],
-        })
-    }
-
     /// The bytes of the pages on the GPU.
     pub(crate) const fn bytes(&self) -> u64 {
         self.bytes
@@ -401,7 +391,8 @@ impl TilePages {
     }
 
     /// Makes the pages placed in since the last call and uploads what was
-    /// placed, returning the bytes written.
+    /// placed, returning the bytes written. A sheet is bound under `sheet_layout`,
+    /// the layout of [`SHEET_ENTRY`] the pipelines take.
     ///
     /// # Errors
     ///
@@ -411,10 +402,10 @@ impl TilePages {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        sheet_layout: &wgpu::BindGroupLayout,
         ledger: &mut MemoryLedger,
     ) -> crate::error::Result<u64> {
         let mut uploaded = 0_u64;
-        let layout = &mut self.sheet_layout;
         for shelf in [&mut self.pieces, &mut self.vertices, &mut self.indices] {
             let held = shelf.held;
             for page in shelf.pages.iter_mut().flatten() {
@@ -424,7 +415,6 @@ impl TilePages {
                 if page.gpu.is_none() {
                     let bytes = page.bytes(held);
                     ledger.admit("path tile page bytes", bytes)?;
-                    let sheet_layout = layout.get_or_insert_with(|| Self::sheet_layout(device));
                     page.gpu = Some(make(device, sheet_layout, held, page.spans.capacity));
                     self.bytes += bytes;
                 }

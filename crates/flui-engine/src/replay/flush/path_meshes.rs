@@ -9,6 +9,7 @@ use super::{OpenPass, batch_clips::BatchClips, set_clamped_scissor};
 use crate::{
     device::samples::PassDepth,
     error::Result,
+    pipelines::variants::ShapeGeometry,
     record::{
         command_ir::{DrawSegment, PathGeometry, ResidentMeshBatch, TessellatedBatch},
         path_cache::{PathCache, ResidentMesh},
@@ -105,27 +106,19 @@ impl PreparedResidentMeshes<'_> {
 /// What the path batches drawn so far in a run left bound.
 #[derive(Default)]
 struct BoundPath {
-    pipeline: Option<(PathPipeline, PipelineKey, PassDepth)>,
+    pipeline: Option<(ShapeGeometry, PipelineKey, PassDepth)>,
     clip: Option<u32>,
-}
-
-/// The vertex layouts a path batch draws with.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PathPipeline {
-    Baked,
-    Resident,
-    Tiles,
 }
 
 impl BoundPath {
     fn pipeline(
         &mut self,
-        which: PathPipeline,
+        geometry: ShapeGeometry,
         key: PipelineKey,
         depth: PassDepth,
         open: &mut OpenPass<'_, '_>,
     ) {
-        let wanted = Some((which, key, depth));
+        let wanted = Some((geometry, key, depth));
         if std::mem::replace(&mut self.pipeline, wanted) == wanted {
             return;
         }
@@ -136,13 +129,7 @@ impl BoundPath {
             ..
         } = open;
         let samples = pass.samples();
-        pass.set_pipeline(match which {
-            PathPipeline::Baked => pipelines.shape_pipeline(device, key, samples, depth),
-            PathPipeline::Resident => {
-                pipelines.resident_shape_pipeline(device, key, samples, depth)
-            }
-            PathPipeline::Tiles => pipelines.path_tile_pipeline(device, key, samples, depth),
-        });
+        pass.set_pipeline(pipelines.shape_pipeline(device, geometry, key, samples, depth));
     }
 }
 
@@ -162,7 +149,7 @@ impl GpuReplay {
                 .map(|batch| (batch.clip, batch.pipeline_key)),
             &mut self.unclipped_path_bind_group,
             ctx.device,
-            ctx.pipelines.shape_cache_mut().clip_bind_group_layout(),
+            ctx.pipelines.shape_clip_bind_group_layout(),
             ctx.resources,
             ctx.encoder,
         )?;
@@ -205,7 +192,7 @@ impl GpuReplay {
                 .map(|batch| (batch.clip, batch.pipeline_key)),
             &mut self.unclipped_path_bind_group,
             ctx.device,
-            ctx.pipelines.shape_cache_mut().clip_bind_group_layout(),
+            ctx.pipelines.shape_clip_bind_group_layout(),
             ctx.resources,
             ctx.encoder,
         )?;
@@ -273,7 +260,7 @@ impl GpuReplay {
                 continue;
             }
             let depth = PassDepth::for_draw(open.pass.stroke_depth(), batch.single_coverage);
-            bound.pipeline(PathPipeline::Baked, batch.pipeline_key, depth, open);
+            bound.pipeline(ShapeGeometry::Baked, batch.pipeline_key, depth, open);
             prepared
                 .clips
                 .bind_after(&mut bound.clip, index, &mut open.pass);
@@ -333,9 +320,9 @@ impl GpuReplay {
             }
             let depth = PassDepth::for_draw(open.pass.stroke_depth(), batch.single_coverage);
             let pipeline = match geometry {
-                DrawnPath::Mesh(ResidentGeometry::Mesh { .. }) => PathPipeline::Resident,
-                DrawnPath::Mesh(ResidentGeometry::Baked { .. }) => PathPipeline::Baked,
-                DrawnPath::Tiles { .. } => PathPipeline::Tiles,
+                DrawnPath::Mesh(ResidentGeometry::Mesh { .. }) => ShapeGeometry::Resident,
+                DrawnPath::Mesh(ResidentGeometry::Baked { .. }) => ShapeGeometry::Baked,
+                DrawnPath::Tiles { .. } => ShapeGeometry::Tiles,
             };
             bound.pipeline(pipeline, batch.pipeline_key, depth, open);
             prepared
