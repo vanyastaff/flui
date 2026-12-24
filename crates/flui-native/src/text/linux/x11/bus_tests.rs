@@ -600,6 +600,14 @@ impl Rig {
         }
     }
 
+    /// Leaves the owner's requests no room until what it answers drops.
+    fn falls_behind(&self) -> impl Sized + '_ {
+        self.settle("the task takes what it was sent", || {
+            self.ime.bus.all_room().is_some()
+        });
+        (self.ime.bus.all_room()).expect("nobody else asks for room")
+    }
+
     /// How many things the stand-in heard start with `prefix`.
     fn heard_count(&self, prefix: &str) -> usize {
         self.heard
@@ -1034,18 +1042,7 @@ fn a_window_closed_while_the_bus_is_behind_still_destroys_its_context() {
     let Some(rig) = Rig::start() else {
         return;
     };
-    let context = rig
-        .ime
-        .ime(|ime| ime.by_id(rig.window.id).map(|held| held.wire.context.get()))
-        .expect("the window's context");
-    let mut full = false;
-    for _ in 0..1_000_000 {
-        if !rig.ime.bus.send(context, super::bus::Request::FocusOut) {
-            full = true;
-            break;
-        }
-    }
-    assert!(full, "the bus task fell behind");
+    let _room = rig.falls_behind();
     rig.ime.window_closed(rig.window);
     rig.settle("the context is destroyed", || rig.heard_any("destroy"));
 }
@@ -1063,16 +1060,11 @@ fn a_field_that_changes_while_the_bus_is_behind_is_told_of_later() {
         .ime
         .ime(|ime| ime.by_id(rig.window.id).map(|held| Rc::clone(&held.wire)))
         .expect("the window's wire");
-    let waits = (0..100).any(|_| {
-        // The task takes what it is sent meanwhile.
-        let full = (0..1_000_000)
-            .any(|_| !(rig.ime.bus).send(wire.context.get(), super::bus::Request::Reset));
-        assert!(full, "the bus task fell behind");
-        rig.store
-            .app_replace(Utf16Range::collapsed(Utf16Offset::new(0)), "a");
-        wire.owes()
-    });
-    assert!(waits, "a state with no room for it");
+    let room = rig.falls_behind();
+    rig.store
+        .app_replace(Utf16Range::collapsed(Utf16Offset::new(0)), "a");
+    assert!(wire.owes(), "a state with no room for it");
+    drop(room);
     let told = format!("surrounding \"{}\"", rig.store.text());
     rig.settle("the field told as it stands", || rig.heard_any(&told));
 }
@@ -1405,18 +1397,7 @@ fn an_edit_for_the_field_before_an_unsent_focus_reaches_no_field() {
         std::thread::sleep(Duration::from_millis(5));
     }
     std::thread::sleep(Duration::from_millis(100));
-    let context = rig
-        .ime
-        .ime(|ime| ime.by_id(rig.window.id).map(|held| held.wire.context.get()))
-        .expect("the window's context");
-    let mut full = false;
-    for _ in 0..1_000_000 {
-        if !rig.ime.bus.send(context, super::bus::Request::FocusOut) {
-            full = true;
-            break;
-        }
-    }
-    assert!(full, "the bus task fell behind");
+    let room = rig.falls_behind();
     let resets = rig.heard_count("reset");
     let next = InMemoryTextStore::new("");
     next.set_protected(true);
@@ -1431,6 +1412,7 @@ fn an_edit_for_the_field_before_an_unsent_focus_reaches_no_field() {
         "",
         "the earlier field's commit reaches no field"
     );
+    drop(room);
     rig.settle("the next field's focus sent again", || {
         rig.heard_count("focus in") == 2
     });

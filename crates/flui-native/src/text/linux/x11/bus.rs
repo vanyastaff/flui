@@ -369,6 +369,15 @@ impl Bus {
             .is_ok()
     }
 
+    /// All the room for requests, held until it drops, once the task took what it was sent:
+    /// it is behind for as long.
+    #[cfg(test)]
+    pub(super) fn all_room(&self) -> Option<mpsc::PermitIterator<'_, Command>> {
+        (self.commands)
+            .try_reserve_many(self.commands.max_capacity())
+            .ok()
+    }
+
     /// Ask `requests` of `context` in order, as far as there is room: the rest stays in
     /// them. One behind it, taken without it, could be of a field the daemon was not
     /// told of.
