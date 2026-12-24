@@ -611,7 +611,7 @@ fn an_event_names_a_path_of_any_name() {
             "--json",
         ])
         .arg("--path")
-        .arg(std::ffi::OsStr::from_bytes(b"caf\xe9"))
+        .arg(std::ffi::OsStr::from_bytes(b"apps\xe9"))
         .assert()
         .success();
     let told = String::from_utf8(told.get_output().stdout.clone()).expect("events are text");
@@ -621,7 +621,7 @@ fn an_event_names_a_path_of_any_name() {
         .filter(|event| event["event"] != "create.file")
         .filter_map(|event| event["path"].as_str().map(str::to_owned))
         .collect();
-    assert_eq!(paths, ["caf\u{fffd}/app"; 2], "{told}");
+    assert_eq!(paths, ["apps\u{fffd}/app"; 2], "{told}");
 }
 
 #[test]
