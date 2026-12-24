@@ -10,7 +10,7 @@
 //! events or read the platform clipboard; the scenario tester gives none of these, as
 //! ADR-0400 in `docs/gaps.md` lists.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -21,9 +21,7 @@ use flui_objects::RenderEditable;
 use flui_painting::Alignment;
 use flui_painting::typography::TextStyle;
 use flui_platform::TargetPlatform;
-use flui_platform::text::store::{
-    EditCommand, LockGrant, LockTiming, PressTarget, SelectionUi, TextStore, TextStoreRead,
-};
+use flui_platform::text::store::{EditCommand, PressTarget, SelectionUi, TextStore, TextStoreRead};
 use flui_testing::replay::PointerScript;
 use flui_view::ViewExt;
 use flui_widgets::{
@@ -191,15 +189,9 @@ fn read_store<R: 'static>(
     store: &Rc<dyn TextStore>,
     read: impl FnOnce(&dyn TextStoreRead) -> R + 'static,
 ) -> R {
-    let answer = Rc::new(RefCell::new(None));
-    let out = Rc::clone(&answer);
-    let _granted = store
-        .request_lock(
-            LockGrant::read(move |session| *out.borrow_mut() = Some(read(session))),
-            LockTiming::Sync,
-        )
-        .expect("a synchronous read outside a frame is granted");
-    answer.take().expect("the read ran")
+    store
+        .read_now(read)
+        .expect("a synchronous read outside a frame is granted")
 }
 
 fn press_target_at(store: &Rc<dyn TextStore>, point: Point<f64>) -> PressTarget {

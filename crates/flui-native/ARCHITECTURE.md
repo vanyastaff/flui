@@ -2477,6 +2477,37 @@ drag drops onto the canvas, whose target reads it after the drop. The drag
 source's press listener precedes the dispatching one, since the runtime's
 quiescent point is still inside that dispatch.
 
+### One module moves the input method between fields
+
+Android's view, the browser's surface, AppKit's and UIKit's client and Linux's text-input object each
+hold a copy of the focused field for the platform's input method. `text::mirror_host` owns what they
+share, and a host implements `MirrorHost`: how its platform is told that a field is left, that one is
+served, and that a composition ends.
+
+- **A request made inside a store call waits.** The host counts its calls into a store
+  (`text::host_queue::HostQueue`). A focus change or a completion asked for meanwhile is queued and
+  runs once the outermost call returns, in the order it was made. Each step of a move counts as a call
+  too, so a newer request never lands in the middle of an older one.
+- **A field that loses the input method keeps no composing range**, whether another field takes the focus
+  or the window closes. The platform forgets the field, its observer goes, and what it still composes is
+  committed in place, in that order: nothing is written back to the platform for a field it no longer
+  shows. A listener of that commit may close the window, and then no field is served after it.
+- **A refused completion leaves both sides composing.** The store may refuse the commit in place its caller
+  makes then too, and the input method goes on with the word. On Linux, where the input method writes the
+  whole word again, the client resets it once it finds the field without the composition
+  (`a_word_committed_past_a_refused_completion_stands_once`,
+  `a_word_no_completion_ended_is_composed_on`).
+- **A field speaks for itself only while it is served.** Its store may hold a grant back until another
+  field has the focus, whose text the platform shows by then. `commit_and_tell` commits all the same and
+  tells the platform nothing; a host's other grants ask `ServedField` first.
+- **An accepted request is answered.** A panic in one step ends neither the move nor what waits
+  behind it, and reaches the caller after both. A completion accepted before the window closed commits in
+  place.
+
+Windows keeps an algorithm of its own (`text::windows::tsf`, ADR-0142): one text service there serves
+several documents. The rules are pinned in `text::mirror_host::tests`, over a host that only records what
+it was told, so every host's rule runs on Linux.
+
 ### The web window serves the focused field's store to the browser's input method
 
 `text::web::WebTextInput` is the web window's
@@ -2490,9 +2521,7 @@ edits its copy and reports each edit (`textupdate`, or the textarea's
 `text::ime::diff`, the mirror's one edit); the host applies it to the store under an
 asynchronous lock, the text a composition inserted marked composing until
 `compositionend`. The application's changes reach the copy through the store's
-observer. Offsets are UTF-16 code units throughout. A request the presentation
-makes from inside a store call the host started (focus, completion) waits and
-runs, in order, when that call returns. The browser has no call that commits a
+observer. Offsets are UTF-16 code units throughout. The browser has no call that commits a
 composition, so `complete_composition` re-attaches the surface, which makes
 the input method let go, and answers `Abandoned` for the caller to commit in
 place; a completion that waited commits in place itself.

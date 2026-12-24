@@ -17,6 +17,8 @@ use flui_testing::text_store_kit::InMemoryTextStore;
 
 use super::super::secure_input::SecureHold;
 use super::super::selection_rects::SelectionRect;
+use crate::text::mirror_host::MirrorHost;
+
 use super::{DocumentChange, InputContext, MarkedText, TextClient, Typed};
 
 /// The input method's context as the client reaches it: the calls it got,
@@ -604,6 +606,7 @@ fn a_retired_client_reaches_neither_appkit_nor_the_field() {
     let (client, context) = serving(&store);
     client.set_marked_text("か".into(), span(1, 1), None);
     client.retire();
+    assert_eq!(store.composition(), None, "committed where it stands");
 
     assert!(matches!(
         client.complete_composition(&as_store(&store)),
@@ -688,7 +691,10 @@ fn a_field_refusing_the_commit_on_blur_is_reported_once() {
     let (client, _context) = serving(&field);
     let reports = crate::text::refusal::reports_in(|| client.focus_store(None));
     assert_eq!(reports, 1, "the refusal is reported once");
-    assert!(client.focused().is_none(), "focus moved anyway");
+    assert!(
+        MirrorHost::focused(&*client).is_none(),
+        "focus moved anyway"
+    );
 }
 
 /// A field focused before the view exists is held once the view binds, and

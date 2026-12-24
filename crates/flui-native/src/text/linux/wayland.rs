@@ -34,7 +34,7 @@ use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
     self, ContentHint, ContentPurpose, ZwpTextInputV3,
 };
 
-use super::text_input::{ChangeCause, ContentType, TextInputClient, TextInputWire};
+use super::text_input::{ChangeCause, ContentType, LastWord, TextInputClient, TextInputWire};
 use crate::host::Text;
 use crate::owner::linux::wayland::{
     SeatText, SeatWindowText, TextEvent, TextRecorder, TextWire, WaylandState,
@@ -129,11 +129,18 @@ fn offset(bytes: usize) -> i32 {
 struct SeatWire {
     object: ZwpTextInputV3,
     commits: Cell<u32>,
+    last_word: RefCell<LastWord>,
 }
 
 impl TextInputWire for SeatWire {
     fn enable(&self) {
         self.object.enable();
+    }
+
+    /// Mutter and KWin answer an `enable` of an enabled text input with the preedit
+    /// they have, though the protocol calls it a reset.
+    fn enable_resets(&self) -> bool {
+        false
     }
 
     fn disable(&self) {
@@ -181,6 +188,10 @@ impl TextInputWire for SeatWire {
     /// the same way.
     fn commits(&self) -> u32 {
         self.commits.get()
+    }
+
+    fn last_word(&self) -> &RefCell<LastWord> {
+        &self.last_word
     }
 }
 
@@ -562,6 +573,7 @@ fn make_input(
         wire: Rc::new(SeatWire {
             object,
             commits: Cell::new(0),
+            last_word: RefCell::default(),
         }),
         window: None,
         recorder: recorder.clone(),

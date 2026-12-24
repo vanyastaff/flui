@@ -32,6 +32,7 @@ use crate::owner::android::java_view::{ActivityDragSource, JavaView, KeyboardRep
 use crate::owner::android::{
     ActivityFlags, ActivityPreferences, ActivityRef, ActivityWindow, ActivityWindowId, AndroidLoop,
 };
+use crate::owner::panic_boundary::contain_owner_callback;
 use crate::window::activity::{activity_color_mode, unbuffered_input_sources};
 use crate::window::capabilities::{ActivityFacts, activity_capabilities};
 use crate::window::keyboard_motion::KeyboardMotion;
@@ -467,7 +468,9 @@ impl ActivityWindow for AndroidWindow {
     /// reach the loop's window only, which this one is no longer, so the
     /// window's own copy is let go and published here.
     fn retire_java_view(&self) {
-        self.facets.text.detach();
+        // The field commits what it composes, which its listeners hear: a
+        // panic of theirs leaves the rest of the window to be taken down.
+        contain_owner_callback(|| self.facets.text.detach());
         self.facets.accessibility.detach();
         self.system_navigation.retire();
         self.drag_source.retire();

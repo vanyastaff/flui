@@ -86,6 +86,17 @@ impl Utf16Range {
     pub const fn is_empty(self) -> bool {
         self.start.0 == self.end.0
     }
+
+    /// The part of the span inside a text of `len` code units; the empty span
+    /// at the text's end when it starts past it. A platform's input method
+    /// counts from a copy of the text that may be longer than the field's.
+    #[must_use]
+    pub fn clamped_to(self, len: Utf16Offset) -> Self {
+        Self {
+            start: self.start.min(len),
+            end: self.end.min(len),
+        }
+    }
 }
 
 /// Why an offset does not name a position in a text.
@@ -255,6 +266,15 @@ mod tests {
             Err(OffsetError::SplitsSurrogatePair(2))
         );
         every_char_boundary_round_trips();
+        a_range_past_the_text_is_cut_at_its_end();
+    }
+
+    fn a_range_past_the_text_is_cut_at_its_end() {
+        for ((start, end), cut) in [((1, 3), (1, 3)), ((1, 9), (1, 4)), ((7, 9), (4, 4))] {
+            let range = Utf16Range::try_new(at(start), at(end)).expect("ordered");
+            let cut = Utf16Range::try_new(at(cut.0), at(cut.1)).expect("ordered");
+            assert_eq!(range.clamped_to(at(4)), cut, "{start}..{end} of 4 units");
+        }
     }
 
     fn every_char_boundary_round_trips() {
