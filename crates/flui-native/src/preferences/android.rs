@@ -19,7 +19,7 @@ mod configuration {
     //! Activity-context observations through public Android configuration APIs.
     //!
     //! The host reads them again on `ConfigChanged`, after `Start` and when
-    //! `FluiView` reports a changed setting or contrast level, even without a
+    //! `FluiView` reports a changed setting, contrast level or Battery Saver, even without a
     //! user surface (ADR-0378).
 
     use std::sync::Arc;
@@ -39,6 +39,7 @@ mod configuration {
     use crate::android_sdk::android::content::res::{
         Configuration, ConfigurationApi24, ConfigurationApi31, Resources,
     };
+    use crate::android_sdk::android::os::PowerManager;
     use crate::android_sdk::android::provider::{SettingsGlobal, SettingsSecure, SettingsSystem};
     use crate::android_sdk::android::text::format::DateFormat;
     use crate::android_sdk::android::view::ViewConfiguration;
@@ -143,6 +144,7 @@ mod configuration {
         locales: Option<Vec<Locale>>,
         high_contrast: Option<bool>,
         regional: Option<RegionalFormats>,
+        energy_saver: Option<bool>,
     }
 
     enum ReadScope {
@@ -204,6 +206,10 @@ mod configuration {
                 ReadScope::Geometry => None,
                 ReadScope::Preferences(_) => Some(regional_formats(env, activity)?),
             };
+            let energy_saver = match scope {
+                ReadScope::Geometry => None,
+                ReadScope::Preferences(_) => battery_saver(env, activity)?,
+            };
             Ok((
                 density,
                 touch_slop,
@@ -216,6 +222,7 @@ mod configuration {
                 duration_scale_and_haptics,
                 languages_and_contrast,
                 regional,
+                energy_saver,
             ))
         })
         .and_then(
@@ -231,6 +238,7 @@ mod configuration {
                 duration_scale_and_haptics,
                 languages_and_contrast,
                 regional,
+                energy_saver,
             )| {
                 let ratio = DevicePixelRatio::try_new(density)
                     .ok_or(flui_platform::InvalidPreference::PixelRatio)?;
@@ -252,6 +260,7 @@ mod configuration {
                     locales: tags.and_then(|tags| locales::from_language_tags(tags.split(','))),
                     high_contrast: high_contrast.flatten(),
                     regional,
+                    energy_saver,
                 })
             },
         )
@@ -283,6 +292,21 @@ mod configuration {
             return Ok(String::new());
         }
         tags.try_to_string(env)
+    }
+
+    /// Whether the system's Battery Saver is on; `None` where the context has no power manager.
+    fn battery_saver(
+        env: &mut jni::Env<'_>,
+        activity: &JObject<'_>,
+    ) -> jni::errors::Result<Option<bool>> {
+        let context = env.as_cast::<Context<'_>>(activity)?;
+        let service = env.new_string("power")?;
+        let power = context.get_system_service(env, &service)?;
+        if power.is_null() {
+            return Ok(None);
+        }
+        let power = env.as_cast::<PowerManager<'_>>(&power)?;
+        power.is_power_save_mode(env).map(Some)
     }
 
     /// High contrast from the system contrast level (API 34) and the
@@ -464,7 +488,9 @@ mod configuration {
             .with_double_tap_interval(duration(reading.double_tap)?)
             .with_long_press_timeout(duration(reading.long_press)?)
             .with_native_touch_geometry(native_geometry(&reading)?);
-        let mut preferences = SystemPreferences::default().with_gestures(gestures);
+        let mut preferences = SystemPreferences::default()
+            .with_gestures(gestures)
+            .with_energy_saver(reading.energy_saver);
         if let Some(motion) = reading.motion {
             preferences = preferences.with_motion(motion);
         }

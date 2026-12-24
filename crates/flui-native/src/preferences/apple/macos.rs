@@ -1,10 +1,11 @@
 //! Public AppKit observations sampled on the application owner lane.
 //!
-//! Six notifications only wake the owner, which samples every value again:
+//! Seven notifications only wake the owner, which samples every value again:
 //! the workspace's accessibility display options (reduce motion, increase
 //! contrast), the current locale (preferred languages and regional formats),
 //! the system colours and a switch between light and dark (the accent), the
-//! preferred scroller style, and the application becoming active. AppKit posts
+//! preferred scroller style, Low Power Mode (macOS 12), and the application
+//! becoming active. AppKit posts
 //! nothing when the double-click interval or "Click in the scroll bar to"
 //! changes. The user changes them in System Settings, another application, so
 //! they are read again when this one is active again; a change written while it
@@ -40,7 +41,7 @@ use objc2_foundation::{
     NSNotificationCenter, NSUserDefaults, ns_string,
 };
 
-use crate::owner::apple::macos::observation::Observation;
+use crate::owner::apple::{low_power::LowPowerMode, macos::observation::Observation};
 use crate::{
     PlatformError,
     owner::{panic_boundary::AfterPanic, signal::OwnerSignal, sources::SystemPreferenceSource},
@@ -57,8 +58,13 @@ pub(crate) fn appkit_preferences(signal: &Arc<OwnerSignal>) -> impl SystemPrefer
     // Registration precedes the first getter, so a change during the cold
     // read still wakes the owner.
     let source = NoticedPreferences::try_observing(signal, |notices| {
+        let low_power = LowPowerMode::of_this_system();
+        let notices_of_power = notices.clone();
         Ok::<_, std::convert::Infallible>(AppKitReads {
             _observations: observe(notices),
+            _power_state: low_power
+                .and_then(|mode| mode.observe(move || notices_of_power.notice_and_wake())),
+            low_power,
         })
     });
     match source {
@@ -73,11 +79,15 @@ struct AppKitReads {
     /// The notifications that say something changed. Owned on the main thread
     /// and removed when dropped.
     _observations: [Observation; 6],
+    /// `None` before macOS 12, which posts no change of Low Power Mode.
+    _power_state: Option<Observation>,
+    low_power: Option<LowPowerMode>,
 }
 
 impl SystemReads for AppKitReads {
     fn read(&self, _: Option<&SystemPreferences>) -> Result<Sample, PlatformError> {
-        sample().map(Sample::from)
+        let saves = self.low_power.map(LowPowerMode::is_on);
+        sample().map(|read| Sample::from(read.with_energy_saver(saves)))
     }
 
     fn now(&self) -> web_time::Instant {

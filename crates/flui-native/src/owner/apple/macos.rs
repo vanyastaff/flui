@@ -28,7 +28,8 @@ mod wake_pump;
 
 pub(crate) use loop_control::LoopControl;
 pub(crate) use owner_lane::{
-    exec_after_on_owner, exec_async_on_owner, on_owner_thread, owner_queue, run_cleanup_guarded,
+    LaneTimer, exec_after_on_owner, exec_async_on_owner, on_owner_thread, owner_queue,
+    run_cleanup_guarded,
 };
 pub(crate) use wake_pump::WeakWakePump;
 

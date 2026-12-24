@@ -52,6 +52,7 @@ Landroid/os/CancellationSignal;-><init>()V
 Landroid/os/CancellationSignal;->cancel()V
 Landroid/os/LocaleList;->toLanguageTags()Ljava/lang/String;
 Landroid/os/PersistableBundle;-><init>()V
+Landroid/os/PowerManager;->isPowerSaveMode()Z
 Landroid/os/VibrationAttributes;->createForUsage(I)Landroid/os/VibrationAttributes;
 Landroid/os/VibrationEffect$BasicEnvelopeBuilder;-><init>()V
 Landroid/os/VibrationEffect$BasicEnvelopeBuilder;->addControlPoint(FFJ)Landroid/os/VibrationEffect$BasicEnvelopeBuilder;

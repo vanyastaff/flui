@@ -12,6 +12,11 @@ fn main() {
         // sources (the Settings portal, logind, memory pressure), the launch
         // and the desktop's conventions.
         linux_host: { any(wayland_host, x11_host) },
+        // A host whose window starts its frames as late before their refresh as they allow
+        // (ADR-0514).
+        lead_host: { any(windows, linux_host, target_os = "macos") },
+        // One whose frame waits for a swap chain by a count of its presents.
+        room_host: { any(windows, x11_host, target_os = "macos") },
         // The AppKit host or the UIKit one, which share Foundation, Core
         // Text and the CFRunLoop.
         apple_host: { any(target_os = "macos", target_os = "ios") },

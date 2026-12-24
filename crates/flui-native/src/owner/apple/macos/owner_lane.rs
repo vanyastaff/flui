@@ -30,6 +30,10 @@
 //! `#[cfg(test)]`) is created once and kept in a static. A queue created per
 //! call would break the identity comparison.
 
+use block2::RcBlock;
+use dispatch2::{
+    DispatchObject, DispatchRetained, DispatchSource, DispatchTime, dispatch_source_timer_flags_t,
+};
 use flui_foundation::panic::{CaughtPanic, catch};
 
 use crate::owner::panic_boundary::{AfterPanic, os_entry};
@@ -241,6 +245,66 @@ pub(crate) fn exec_after_on_owner(
     });
 }
 
+/// A timer of the owner lane: it fires once at the time it was last set to, and the system
+/// neither puts that off nor joins it with others. A task of [`exec_after_on_owner`] may run a
+/// millisecond late or more, which is much of the time a frame has before its refresh.
+pub(crate) struct LaneTimer(DispatchRetained<DispatchSource>);
+
+impl LaneTimer {
+    /// A timer that runs `fires` on `owner`, under the same boundary and on-lane guard as
+    /// [`exec_async_on_owner`]; not set.
+    pub(crate) fn new(
+        owner: &'static dispatch2::DispatchQueue,
+        fires: impl Fn() + Send + 'static,
+    ) -> Self {
+        // SAFETY: the type is the system's own timer source, which reads no handle, and the
+        // mask is that type's one flag.
+        let source = unsafe {
+            DispatchSource::new(
+                (&raw const dispatch2::_dispatch_source_type_timer).cast_mut(),
+                0,
+                usize::try_from(dispatch_source_timer_flags_t::DISPATCH_TIMER_STRICT.0)
+                    .expect("BUG: a flag of one bit fits"),
+                Some(owner),
+            )
+        };
+        let handler = RcBlock::new(move || {
+            os_entry(
+                "an owner-lane timer",
+                (),
+                AfterPanic::Answer(|()| ()),
+                || {
+                    let _guard = OnOwnerQueueGuard::new(owner);
+                    fires();
+                },
+            );
+        });
+        // SAFETY: Dispatch copies the block, which takes and answers nothing, and what it
+        // captures may go to the lane's thread.
+        unsafe { source.set_event_handler_with_block(RcBlock::as_ptr(&handler)) };
+        let timer = Self(source);
+        timer.set_at(DispatchTime::FOREVER);
+        timer.0.activate();
+        timer
+    }
+
+    /// Fire once after `delay`, in place of the time set before. A delay past what a dispatch
+    /// time counts never comes.
+    pub(crate) fn set(&self, delay: std::time::Duration) {
+        self.set_at(DispatchTime::try_from(delay).unwrap_or(DispatchTime::FOREVER));
+    }
+
+    fn set_at(&self, at: DispatchTime) {
+        self.0.set_timer(at, DispatchTime::FOREVER.0, 0);
+    }
+}
+
+impl Drop for LaneTimer {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 /// Cleanup is best effort if a user destructor panics. Isolate each resource
 /// group so remaining windows and the quit notification still get their turn.
 /// A step's panic payload is discarded under containment (ADR-0281), so a
@@ -271,6 +335,31 @@ pub(super) fn report_contained_panic(failure: CaughtPanic) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A timer fires on the lane, once, at the time it was set to last.
+    /// Red-check: leave the time set before in place, and it fires at once.
+    #[test]
+    fn a_lane_timer_fires_once_at_the_time_set_last() {
+        use std::time::{Duration, Instant};
+
+        let owner = test_owner_queue();
+        let (fired, fires) = std::sync::mpsc::channel();
+        let timer = LaneTimer::new(owner, move || {
+            let _ = fired.send((on_owner_queue(owner), Instant::now()));
+        });
+        let began = Instant::now();
+        timer.set(Duration::from_millis(5));
+        timer.set(Duration::from_millis(40));
+        let (on_lane, at) = fires
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the timer fires");
+        assert!(on_lane);
+        assert!(at - began >= Duration::from_millis(40));
+        assert!(
+            fires.recv_timeout(Duration::from_millis(60)).is_err(),
+            "once"
+        );
+    }
 
     #[test]
     fn exec_on_owner_routes_off_lane_calls_onto_the_lane() {
