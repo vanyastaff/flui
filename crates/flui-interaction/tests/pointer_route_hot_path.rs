@@ -7,8 +7,11 @@ use std::sync::{Arc, Barrier};
 use flui_foundation::geometry::Offset;
 use flui_foundation::geometry::Point;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+use flui_interaction::binding::GestureBinding;
 use flui_interaction::events::{PointerEventExt, PointerKind, make_move_event};
-use flui_interaction::pointer::{HitTestEntry, InteractionLane, PointerTarget, RenderId};
+use flui_interaction::pointer::{
+    HitTestEntry, HitTestResult, InteractionLane, PointerTarget, RenderId,
+};
 use flui_platform::input::pointer::{
     DeviceId, PointerEvent, PointerMove, PointerPosition, PointerRole, PointerSample, Pressure,
 };
@@ -852,4 +855,57 @@ fn directional_focus_step_avoids_cloning_candidates_outside_stopped_scope() {
         "directional_step inside a 2-node stopped scope must not collect 500 outside nodes: {counts:?}"
     );
     assert_eq!(outside.len(), 500);
+}
+
+/// Walks a path of 48 nested nodes, as deep as a dashboard's row, into `result`.
+fn descend(result: &mut HitTestResult, left: usize) {
+    if left == 0 {
+        return;
+    }
+    result
+        .with_paint_offset(Offset::new(1.0, 2.0), |result| {
+            descend(result, left - 1);
+            result.add(HitTestEntry::new(RenderId::new(left)));
+        })
+        .expect("a finite offset is entered");
+}
+
+#[test]
+fn a_dropped_hit_path_lends_its_storage_to_the_next_two() {
+    let binding = GestureBinding::new();
+    let walk_twice = || {
+        // A queued hover move and the refresh of the frame that delivers it.
+        let mut queued = binding.hit_paths().path();
+        descend(&mut queued, 48);
+        let mut refresh = queued.sibling();
+        descend(&mut refresh, 48);
+        (queued, refresh)
+    };
+    drop(walk_twice());
+
+    reset_allocations();
+    let (queued, refresh) = walk_twice();
+    assert_eq!(allocations(), 0, "both walks fill kept storage");
+    assert_eq!((queued.len(), refresh.len()), (48, 48));
+    let deepest = queued.path()[0].transform.expect("add sets the transform");
+    assert_eq!(
+        deepest.transform_point(48.0, 96.0),
+        (0.0, 0.0),
+        "nothing of the former walk's transforms is left"
+    );
+}
+
+#[test]
+fn a_hit_path_of_unusual_depth_does_not_keep_its_memory() {
+    let binding = GestureBinding::new();
+    let mut deep = binding.hit_paths().path();
+    for index in 0..1_000 {
+        deep.add(HitTestEntry::new(RenderId::new(index + 1)));
+    }
+    let held = HeapCounts::now().live_bytes;
+    drop(deep);
+    assert!(
+        held - HeapCounts::now().live_bytes > 200_000,
+        "the storage of a thousand entries is freed"
+    );
 }

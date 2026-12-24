@@ -1670,7 +1670,7 @@ Material in place of its `RawButton`.
 | Step | What it does | API |
 |------|--------------|-----|
 | 1. Mount | Mount the tree as `run_app` does | `scenario::Tester::mount` |
-| 2. Inspect structure | Read the render tree, check a known node is there | `Tester::frame` and `Frame::render_all::<RenderPhysicalShape>`, the agent's `inspect.render_tree` |
+| 2. Inspect structure | Read the render tree, check a known node is there | `Tester::frame` and `Frame::render_all::<RenderPhysicalModel>`, the agent's `inspect.render_tree` |
 | 3. Inspect semantics | Find the button by role and label | `Tester::read(&find::button("Increment"))` |
 | 4. Drive | Tap it through the window's input path, after the actionability checks | `Tester::tap` |
 | 5. Assert | The shown count advanced | `Tester::expect(&find::text("1"), exists())`, and the text each `RenderParagraph` lays out through `Frame::read` |

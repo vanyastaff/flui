@@ -2,20 +2,16 @@
 //! clips and paints its surface to.
 
 use flui_sdk::{
-    geometry::{Point, RRect, Radius, Rect, Size},
+    geometry::{RRect, Radius, Size},
     painting::styling::BorderRadius,
+    rendering::objects::SurfaceOutline,
 };
 
 /// The shape a [`crate::material::Material`] surface clips and paints to.
 ///
-/// Both variants resolve to an [`RRect`] via [`to_rrect`](Self::to_rrect) —
-/// [`Stadium`](Self::Stadium)'s corner radius is `shortest_side / 2.0`, which
-/// depends on the laid-out [`Size`] and so can only be computed at paint
-/// time (`Radius.circular(rect.shortestSide / 2.0)`). [`RoundedRect`](Self::RoundedRect)'s radius is a
-/// fixed value independent of size, but is resolved through the same
-/// size-dependent path so [`crate::material::Material`] can register one
-/// owner-lane path clipper regardless of which variant it holds — see
-/// `material.rs`'s use of `RenderPhysicalShape`.
+/// Each variant is a rounded rectangle once the [`Size`] is known
+/// ([`to_rrect`](Self::to_rrect)): the corners of a [`Stadium`](Self::Stadium) follow the
+/// shorter side.
 ///
 /// # Scope
 ///
@@ -55,34 +51,18 @@ impl MaterialShape {
         Self::RoundedRect(BorderRadius::all(Radius::ZERO))
     }
 
-    /// Resolves this shape to a rounded rectangle covering `size` (placed at
-    /// the local origin — the same convention `RenderPhysicalShape`'s path
-    /// clipper closures use).
-    #[must_use]
-    pub fn to_rrect(self, size: Size) -> RRect {
-        let bounds = Rect::from_origin_size(Point::ZERO, size);
+    /// The outline [`crate::material::Material`] gives its surface.
+    pub(crate) const fn outline(self) -> SurfaceOutline {
         match self {
-            Self::RoundedRect(radius) => RRect::from_rect_and_corners(
-                bounds,
-                radius.top_left,
-                radius.top_right,
-                radius.bottom_right,
-                radius.bottom_left,
-            ),
-            Self::Stadium => {
-                let shortest_side = size.width.min(size.height);
-                let radius = Radius::circular(shortest_side / 2.0);
-                RRect::from_rect_and_radius(bounds, radius)
-            }
+            Self::RoundedRect(radius) => SurfaceOutline::Rounded(radius),
+            Self::Stadium => SurfaceOutline::Stadium,
         }
     }
 
-    /// [`to_rrect`](Self::to_rrect), converted to a [`flui_sdk::painting::paint::Path`]
-    /// — what [`crate::material::Material`] registers as its owner-lane path
-    /// clipper.
+    /// This shape for a box of `size` whose corner is the origin.
     #[must_use]
-    pub fn to_path(self, size: Size) -> flui_sdk::painting::paint::Path {
-        flui_sdk::painting::paint::Path::from_rrect(self.to_rrect(size))
+    pub fn to_rrect(self, size: Size) -> RRect {
+        self.outline().resolve(size)
     }
 }
 

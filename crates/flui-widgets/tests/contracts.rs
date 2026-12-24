@@ -641,6 +641,7 @@ fn pointer_and_gesture_recognition() {
             ("gesture_detector_advanced::double_tap_combined_with_tap_fires_double_tap_once_and_tap_never", crate::gesture_detector_advanced::double_tap_combined_with_tap_fires_double_tap_once_and_tap_never),
             ("gesture_detector_advanced::long_press_fires_when_held_past_the_deadline", crate::gesture_detector_advanced::long_press_fires_when_held_past_the_deadline),
             ("absorb_pointer::absorbing_true_blocks_the_tap_from_reaching_a_child_gesture_detector", crate::absorb_pointer::absorbing_true_blocks_the_tap_from_reaching_a_child_gesture_detector),
+            ("hit_slop::a_reused_clip_token_is_hit_by_the_new_function", crate::hit_slop::a_reused_clip_token_is_hit_by_the_new_function),
             ("hit_slop::overlapping_slops_go_to_the_nearest_edge_then_the_topmost", crate::hit_slop::overlapping_slops_go_to_the_nearest_edge_then_the_topmost),
             ("hit_slop::a_visual_hit_beats_a_neighbours_slop", crate::hit_slop::a_visual_hit_beats_a_neighbours_slop),
             ("hit_slop::slop_does_not_leave_its_composited_layer", crate::hit_slop::slop_does_not_leave_its_composited_layer),

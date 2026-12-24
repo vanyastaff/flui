@@ -3,6 +3,24 @@
 - **`flui-foundation`**: `Matrix4::quarter_turns`, a rotation by quarter turns whose entries are
   exactly zero and one.
 
+### Changed
+
+- **`flui-objects`**: `RenderPhysicalModel` takes its outline as one value, a `SurfaceOutline` (a
+  rectangle with corner radii, a stadium or an oval), with `with_outline` and `set_outline` in place
+  of a shape and a radius set apart; its inspected field `shape` is `outline`. `PathClipConfiguration`
+  and `RectangleClip` are gone.
+- **`flui-material`**: a `Material` draws and clips by its shape as a rounded rectangle and registers
+  no path function, so moving the pointer over it computes no path. Its render object is a
+  `RenderPhysicalModel`, and `MaterialShape::to_path` is gone: `to_rrect` gives the shape.
+- **`flui-sdk`**: `flui_sdk::rendering::objects` holds `RenderPhysicalModel` and `SurfaceOutline`, what
+  a `Material` is made of now, in place of `RenderPhysicalShape` and `PathClipConfiguration`.
+- **`flui-objects`**: the path of a `ClipPath` or a `PhysicalShape` is asked for at each paint and at
+  most once between two paints, not at every pointer event over it.
+- **`flui-interaction`**: a `HitTestResult` made through `GestureBinding::hit_paths` returns its
+  memory for the next hit test when it is dropped.
+- **`flui-objects`**: a button, a label, a text field or an image in a long row, column, list body,
+  table, wrap or grid no longer makes a hit test try its children one by one.
+
 ### Fixed
 
 - **`flui-objects`**: a floating header whose layout is refused below it, as while its text is still

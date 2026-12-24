@@ -23,9 +23,12 @@ use flui_rendering::context::{BoxLayoutContext, PaintContext};
 use flui_rendering::parent_data::{BoxParentData, TableCellVerticalAlignment};
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::protocol::BoxProtocol;
+use flui_rendering::storage::RenderNode;
 use flui_rendering::testing::{LayoutRun, PipelineProbes, Probe, RenderTester, TreeNode, box_node};
 use flui_rendering::traits::RenderBox;
 use flui_rendering::{RenderObject, RenderResult};
+
+use super::configuration::{ROWS, constraints};
 
 /// A fixed-size leaf that is hit inside its size, like `RenderColoredBox`, but does not declare
 /// `HIT_TEST_STAYS_IN_SIZE`, so a flex holding one tests its children one by one.
@@ -1386,4 +1389,64 @@ fn harness_grid_hit_search_matches_the_linear_scan() {
         "Column -> RenderGrid -> child should visit <= 3 nodes, got {}",
         counts.hit_test_nodes_visited
     );
+}
+
+/// The boxes that can be hit outside their own size, or that test a child before their size: a
+/// parent holding one tests its children one by one.
+const HIT_OUTSIDE_THEIR_SIZE: [&str; 10] = [
+    // A paint transform that hits follow.
+    "RenderAnimatedTransform",
+    "RenderContainer",
+    "RenderFractionalTranslation",
+    "RenderRotatedBox",
+    "RenderTransform",
+    // The leader's place, resolved by the last composite.
+    "RenderFollowerLayer",
+    // An area wider than the box.
+    "RenderHitSlop",
+    // The child is tested first, wherever it lies.
+    "RenderFirstThatFits",
+    "RenderSubtreeAnchor",
+    "RenderTapRegion",
+];
+
+/// The name of a node's type, without its parameters.
+fn kind_of(node: &RenderNode) -> &'static str {
+    let kind = match (node.as_box(), node.as_sliver()) {
+        (Some(entry), _) => entry.render_object().kind(),
+        (None, Some(entry)) => entry.render_object().kind(),
+        (None, None) => unreachable!("a node is a box or a sliver"),
+    };
+    kind.split('<').next().unwrap_or(kind)
+}
+
+/// Every other box declares `HIT_TEST_STAYS_IN_SIZE`: one that does not costs each parent it
+/// stands in the search of its children's rects, and nothing else reports it.
+///
+/// Fails if a box that misses outside its size does not declare it, or one of the list does.
+#[test]
+fn each_box_says_whether_it_is_hit_outside_its_size() {
+    let [constraints, _] = constraints();
+    let mut undeclared = Vec::new();
+    for (name, tree) in ROWS {
+        let run = RenderTester::mount(tree())
+            .with_constraints(constraints)
+            .run_layout();
+        let node = run
+            .owner()
+            .render_tree()
+            .nodes()
+            .find(|node| kind_of(node) == *name)
+            .unwrap_or_else(|| panic!("the row of {name} holds a node of that type"));
+        if node
+            .as_box()
+            .is_some_and(|entry| !entry.render_object().hit_test_stays_in_size())
+        {
+            undeclared.push(*name);
+        }
+    }
+    undeclared.sort_unstable();
+    let mut expected = HIT_OUTSIDE_THEIR_SIZE.to_vec();
+    expected.sort_unstable();
+    assert_eq!(undeclared, expected);
 }

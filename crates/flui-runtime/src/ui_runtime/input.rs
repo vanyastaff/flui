@@ -848,7 +848,7 @@ impl UiRuntime {
         kind: flui_interaction::events::PointerKind,
         hit_panic: &mut FirstPanic,
     ) -> Option<Vec<flui_interaction::pointer::HitTestEntry>> {
-        let mut result = flui_interaction::pointer::HitTestResult::new();
+        let mut result = presentation.gestures().hit_paths().path();
         // An OS drag event names no time: the tracks are read at the tick of now.
         let query = presentation.pointer_hit_query(kind, None);
         match presentation.hit_test_surface(InputSurface::Window, &mut result, position, query) {
@@ -998,7 +998,7 @@ impl UiRuntime {
                 presentation
                     .gestures()
                     .dispatch_pointer_on(surface, pointer_event, |position| {
-                        let mut result = flui_interaction::pointer::HitTestResult::new();
+                        let mut result = presentation.gestures().hit_paths().path();
                         let offset =
                             flui_foundation::geometry::Offset::new(position.dx, position.dy);
                         // An embedded surface's positions are local to the subtree it

@@ -1170,7 +1170,7 @@ pub(super) fn actionability(
 
     let mut hit = Vec::new();
     if let Some(point) = point {
-        let mut result = flui_interaction::pointer::HitTestResult::new();
+        let mut result = state.gestures().hit_paths().path();
         // No physical contact: the check asks about the element, not
         // about the reach of a finger or a stylus.
         match state.renderer().hit_test(
