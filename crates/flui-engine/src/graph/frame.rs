@@ -42,6 +42,7 @@ use crate::{
             AdvancedShapeOp, BackdropOp, ChainStep, DrawItem, FilterOp, ImageFilterPass,
             LayerFilter, LayerFilterChain, PathShadowOp, PendingOpacityLayer,
         },
+        morph_plan::MorphPlan,
         spatial::IsolatedSurface,
         stage_geometry::{ShadowTile, fused_pass_count, tight_attachment_bounds},
     },
@@ -803,7 +804,7 @@ impl FrameGraphBuilder<'_> {
 }
 
 /// The size of each texture `pass` writes over `step`, in order: a blur's
-/// passes, a morphology's two, a colour step's one, a resample's one over
+/// passes and a morphology's, a colour step's one, a resample's one over
 /// the frame it writes, none for an identity. The lowering declares these
 /// and replay binds them in the same order; the match has no `_` arm, so a
 /// new pass kind declares its targets here.
@@ -822,7 +823,11 @@ pub(crate) fn pass_target_sizes(
             .iter()
             .map(|pass| pass.target.size())
             .collect(),
-        ImageFilterPass::Morph { .. } => smallvec![step.input.dim, step.input.dim],
+        ImageFilterPass::Morph { radius, .. } => MorphPlan::new(*radius)
+            .passes()
+            .iter()
+            .map(|_| step.input.dim)
+            .collect(),
         ImageFilterPass::Lut(_) | ImageFilterPass::ColorMatrix(_) | ImageFilterPass::Program(_) => {
             smallvec![step.input.dim]
         }
@@ -860,7 +865,8 @@ pub(crate) fn chain_cost<'a>(
     for (pass, step) in steps {
         let read = area(step.input.dim)?;
         let written = area(step.output.dim)?;
-        let (rx, ry) = pass.support_radius()?;
+        // Refuses a length no shader arithmetic holds.
+        pass.support_radius()?;
         let (work, subpasses) = match pass {
             ImageFilterPass::Blur {
                 sigma_x,
@@ -870,13 +876,12 @@ pub(crate) fn chain_cost<'a>(
                 let plan = BlurPlan::new([*sigma_x, *sigma_y], *tile_mode, step, max_extent);
                 (plan.fetches().ok_or_else(overflow)?, plan.passes().len())
             }
-            ImageFilterPass::Morph { .. } => {
-                let taps = (rx as usize)
-                    .checked_add(ry as usize)
-                    .and_then(|radii| radii.checked_mul(2))
-                    .and_then(|taps| taps.checked_add(2))
-                    .ok_or_else(overflow)?;
-                (read.checked_mul(taps).ok_or_else(overflow)?, 2)
+            ImageFilterPass::Morph { radius, .. } => {
+                let plan = MorphPlan::new(*radius);
+                (
+                    read.checked_mul(plan.samples()).ok_or_else(overflow)?,
+                    plan.passes().len(),
+                )
             }
             ImageFilterPass::ColorMatrix(_)
             | ImageFilterPass::Lut(_)

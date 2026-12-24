@@ -17,6 +17,7 @@ use crate::{
     record::{
         blur_plan::{BlurPlan, Texels},
         command_ir::{ChainStep, ImageFilterPass},
+        morph_plan::MorphPlan,
     },
     replay::ReplayContext,
 };
@@ -95,14 +96,13 @@ pub(crate) fn apply(pass: Pass<'_>, gpu: Gpu<'_>) -> Option<Texels> {
     match filter {
         ImageFilterPass::Morph { radius, op } => {
             apply_morphology(
-                *radius,
+                &MorphPlan::new(*radius),
                 *op,
                 source,
                 support,
-                input.origin,
-                input.dim,
+                input,
                 pipelines.filters(device).morphology(),
-                [&targets[0], &targets[1]],
+                targets,
                 resources.uniform_pool_mut(),
                 device,
                 encoder,

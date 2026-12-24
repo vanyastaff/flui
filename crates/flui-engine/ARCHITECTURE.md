@@ -1392,7 +1392,7 @@ and a glyph run is a primitive family of the segment.
   offscreen bounded by its own scissor, and coverage applies once to the finished group. A filter
   keeps every ordered item; each blur axis reads `BlurAxis::reach` pixels of support
   and morphology `ceil(radius)` up to `MAX_MORPHOLOGY_RADIUS` (512), the one limit
-  `apply_morphology`, `support_radius` and the damage closure read, and the input domain is the
+  `MorphPlan`, `support_radius` and the damage closure read, and the input domain is the
   desired output plus the accumulated support of enclosing filters, so distant geometry cannot
   enlarge it. A `Repeat` or `Mirror` blur tiles its whole input, whichever pass of a chain it
   is: where its demand leaves that input along an axis, the frame holds the part a wrapped
@@ -1410,6 +1410,16 @@ and a glyph run is a primitive family of the segment.
   `foreground_filter_invalid_parameters_refuse_and_recover`,
   `foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable`,
   `a_morphology_of_radius_600_draws_what_the_plan_says`.
+- **A morphology costs the logarithm of its radius** (`record::morph_plan`). The extreme of a window is the
+  extreme of the windows that cover it, so each pass takes at most eleven samples a window of the pass before
+  it apart: one pass an axis up to a radius of 5, two up to 60 and three up to the greatest, where 62 samples
+  a texel stand for the 2050 of one pass over each axis' window (`a_plan_costs_the_logarithm_of_its_radius`,
+  `a_morphology_is_the_extreme_of_its_window`).
+- **A filter's content ends at the clips inside it.** The pixels a draw, a group or a nested filter may change
+  are cut by the clips it is under before they join the bounds a filter is drawn over, so a program, which
+  writes all of them, writes none past such a clip (`a_program_filter_draws_inside_the_clips_under_it`). A
+  backdrop's box holds what it reads and is not cut. A program's `uv` spans the shapes whole
+  (`unclipped_geometric_bounds`), as a tiled blur's period does.
 - **One route draws every blur** (ADR-0506). `flui_painting::paint::BlurAxis` halves an axis while
   that leaves a sigma of 1.5 texels or more, so the Gaussian between the halvings and the
   doublings reads at most `BlurAxis::MAX_RADIUS` (10) texels each side of a pixel, for every tile

@@ -239,9 +239,9 @@ impl ImageFilterSpec {
 /// `_` arm.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ImageFilterPass {
-    /// Morphological filter: separable H then V pass with the given radii and op.
+    /// Morphological filter: the extreme of a window of the given radii.
     ///
-    /// The H and V sub-passes are internal to `apply_morphology`; callers see a
+    /// `record::morph_plan` splits it into device passes across, then down; a chain sees a
     /// single `Morph` pass. `radius` is in physical pixels, across then down;
     /// `op` selects dilate/erode. Grows `FilterOp::output_support` by
     /// `ceil(radius)` pixels along each axis, at most `MAX_MORPHOLOGY_RADIUS`,
