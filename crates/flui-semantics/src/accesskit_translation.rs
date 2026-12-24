@@ -740,6 +740,8 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
         scroll_axis_direction: _,
         scroll_extent_max: _,
         scroll_extent_min: _,
+        // Published by `to_published_node`, once the relations are known.
+        fallback_label: _,
         // Resolved against the anchor index by `to_published_node`.
         anchors: _,
         relations: _,
@@ -1047,6 +1049,15 @@ pub(crate) fn to_published_node(
     let is_nothing_else = matches!(node.role(), Role::GenericContainer | Role::Group);
     if is_root && data.attrs.role == SemanticsRole::None && is_nothing_else {
         node.set_role(Role::Window);
+    }
+    // A group is not named by what is in it (ARIA 1.2, "name from: author"),
+    // so one that holds presses or commands and has no name says nothing.
+    if node.role() == Role::Group
+        && node.label().is_none()
+        && node.labelled_by().is_empty()
+        && let Some(label) = &data.attrs.rare().fallback_label
+    {
+        node.set_label(label.as_str());
     }
     // The window clips the root anyway, and AccessKit would count the owner's
     // announcer nodes, which have no area, as outside it.

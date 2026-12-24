@@ -536,10 +536,13 @@ fn cancelled_card(direction: DismissDirection, end: f64) {
     let child = GestureDetector::new()
         .on_tap(move |_| on_tap.set(on_tap.get() + 1))
         .child(ColoredBox::new(CARD));
-    let card = Dismissible::new(crate::common::dismiss_alternatives(), child)
-        .direction(direction)
-        .resize_duration(None)
-        .on_dismissed(move |_, _| on_dismiss.set(on_dismiss.get() + 1));
+    let card = Dismissible::new(
+        crate::common::dismiss_alternatives().target("the card"),
+        child,
+    )
+    .direction(direction)
+    .resize_duration(None)
+    .on_dismissed(move |_, _| on_dismiss.set(on_dismiss.get() + 1));
     let mut t = show(card, 200, 200);
     let vertical = direction == DismissDirection::Vertical;
     let along = |value: f64| {

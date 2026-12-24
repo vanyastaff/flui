@@ -310,7 +310,6 @@ fn mounted_with(
             .target("Alice")
             .child(
                 Semantics::new()
-                    .container(true)
                     .label("Alice")
                     .child(SizedBox::new(300.0, 50.0)),
             );

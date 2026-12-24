@@ -434,7 +434,10 @@ says no takes the label out of the list, and a label that is not in it is refuse
 before any handler runs. Two commands of one label are listed twice and refused as `ambiguous`, since whoever
 reads them cannot tell which is which. No id is on the wire: it says something to one run alone. A node that
 is nothing else, with no role and no label, is a `Group` while it offers one (`resolve_role`): the filter
-leaves a `GenericContainer` out, and nobody would be offered what it has. With its last command it is looked
+leaves a `GenericContainer` out, and nobody would be offered what it has. A group is not named by what is in
+it, so whoever makes one of content it did not write gives it a `fallback_label`, published when neither the
+content merged into the node nor a relation names it; a `GestureAlternatives` gives its `target`
+(`a_row_is_named_by_its_target_unless_its_content_names_it` in the widget contracts). With its last command it is looked
 through again, and a request for it then is refused as one of an element that is gone
 (`a_command_is_read_and_done_by_its_label` in `src/agent/tests.rs`; `commands.rs` in the driver's tests).
 
