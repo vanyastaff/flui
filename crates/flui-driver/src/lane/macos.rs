@@ -1,8 +1,12 @@
 //! The macOS lane: real input into an app on the user's desktop, what the accessibility API shows
 //! of it, and the window server's capture of its window.
 //!
-//! - **Input.** Quartz events posted to the app's process (`CGEventPostToPid`), each from a
-//!   private event source carrying the lane's tag ([`activity::LANE_TAG`]): the mouse and its
+//! - **Input.** Quartz events, each from a private event source carrying the lane's tag
+//!   ([`activity::LANE_TAG`]). The mouse and its wheel go into the session (`CGEventPost`), where
+//!   the window server gives them to the window under the point and moves the pointer. Keys go to
+//!   the app's process (`CGEventPostToPid`), but for the repeats of a held key and the release
+//!   after them, which go into the session too ([`held::Keystroke::ReleaseRepeated`]): macOS 27
+//!   gives an app no repeat posted to its process. The lane sends the mouse and its
 //!   wheel ([`mod@pointer`], a scroll counted in points), keys with the character they type, and
 //!   text as Unicode runs ([`keys::text_strokes`]). Touch has no Quartz event, and FLUI's AppKit
 //!   host reads a pen's tablet events as the mouse, so neither is sent. Positions are global
@@ -113,7 +117,7 @@ mod lane {
 
     use super::front::{self, Front};
     use super::guard::MacosGuard;
-    use super::held::{HeldKeys, KeyInput};
+    use super::held::{HeldKeys, KeyInput, Keystroke};
     use super::keys::{self, KeyName};
     use super::pointer::{Point, Pointer, Step, Wheel};
     use super::safety::{self, Desk, Landing, Permission, Refusal};
@@ -127,6 +131,13 @@ mod lane {
         PositionFidelity, undisturbed, uninterrupted,
     };
     use crate::steps::OsEvent;
+
+    /// Between two looks at a desktop the lane waits on.
+    const MOMENT: Duration = Duration::from_millis(20);
+
+    /// How long a repeat of a held key goes before the next keystroke. The system drops a repeat
+    /// that another event stands behind when the app comes to read it; an idle app needed 10 ms.
+    const REPEAT_APART: Duration = Duration::from_millis(30);
 
     /// The window the lane sends to: its number, its frame and the content and scale the app
     /// reports.
@@ -158,6 +169,13 @@ mod lane {
         at: Point,
     }
 
+    /// Waits until the app has had [`REPEAT_APART`] to read the repeat that went out at `posted`.
+    fn repeat_read(posted: Option<Instant>) {
+        if let Some(posted) = posted {
+            std::thread::sleep(REPEAT_APART.saturating_sub(posted.elapsed()));
+        }
+    }
+
     /// The macOS lane for the app whose process is `pid`: see the [module docs](super).
     #[derive(Debug)]
     pub struct MacosLane {
@@ -167,6 +185,8 @@ mod lane {
         keys: HeldKeys,
         pointer: Pointer,
         wheel: Wheel,
+        /// When the last repeat of a key went out.
+        repeated: Option<Instant>,
     }
 
     impl MacosLane {
@@ -188,11 +208,12 @@ mod lane {
                 keys: HeldKeys::new(),
                 pointer: Pointer::new(),
                 wheel: Wheel::new(),
+                repeated: None,
             })
         }
 
         /// The app's window `placement` describes, among the process's ordinary windows.
-        fn find(&mut self, placement: &Placement) -> Result<Target> {
+        fn find(&self, placement: &Placement) -> Result<Target> {
             let windows = quartz::windows(false)?;
             let found: Vec<&WindowInfo> = windows
                 .iter()
@@ -203,16 +224,12 @@ mod lane {
                 })
                 .collect();
             match found.as_slice() {
-                [window] => {
-                    let target = Target {
-                        number: window.number,
-                        frame: window.bounds,
-                        size: placement.size,
-                        scale: placement.scale,
-                    };
-                    self.target = Some(target);
-                    Ok(target)
-                }
+                [window] => Ok(Target {
+                    number: window.number,
+                    frame: window.bounds,
+                    size: placement.size,
+                    scale: placement.scale,
+                }),
                 [] => Err(Error::not_found(format!(
                     "process {} shows no window of {} x {}",
                     self.pid, placement.size.width, placement.size.height
@@ -226,6 +243,49 @@ mod lane {
                     placement.window
                 ))),
             }
+        }
+
+        /// The app's window `placement` describes, where it stands, which is the lane's target from now on. A
+        /// window where the lane left it is taken to stand; one found elsewhere may be on its way
+        /// ([`front::standing`]).
+        fn locate(&mut self, placement: &Placement) -> Result<Target> {
+            let mut target = self.find(placement)?;
+            if self.target != Some(target) {
+                let began = Instant::now();
+                let rest = || {
+                    std::thread::sleep(MOMENT);
+                    Ok(began.elapsed())
+                };
+                target = front::standing(|| self.find(placement), rest)?;
+                self.target = Some(target);
+            }
+            Ok(target)
+        }
+
+        /// The windows on the screen once the lane's window stands still, for an event with a point: one brought
+        /// to the front from another space arrives there with it. `on_screen` lists them as they were.
+        fn arrived(
+            &mut self,
+            target: Target,
+            on_screen: Vec<WindowInfo>,
+        ) -> Result<Vec<WindowInfo>> {
+            let frame = |windows: &[WindowInfo]| {
+                let window = windows.iter().find(|window| window.number == target.number);
+                window.map(|window| window.bounds)
+            };
+            if frame(&on_screen) == Some(target.frame) {
+                return Ok(on_screen);
+            }
+            let began = Instant::now();
+            let _stands = front::standing(
+                || Ok(frame(&quartz::windows(true)?)),
+                || {
+                    undisturbed(safety::LANE, Some(&mut self.guard))?;
+                    std::thread::sleep(MOMENT);
+                    Ok(began.elapsed())
+                },
+            )?;
+            quartz::windows(true)
         }
 
         fn target(&self) -> Result<Target> {
@@ -250,7 +310,11 @@ mod lane {
                 began: Instant::now(),
             };
             let front = front::come(&mut way)?;
-            let on_screen = way.on_screen;
+            let mut on_screen = way.on_screen;
+            // A drag may move the window itself: it is not waited for with the button down.
+            if aim.is_some() && front == Front::Ours && self.pointer.buttons() == 0 {
+                on_screen = self.arrived(target, on_screen)?;
+            }
             let (buttons, modifiers, other_key) = quartz::physical();
             let mut desk = Desk::quiet();
             desk.front = front;
@@ -266,9 +330,9 @@ mod lane {
             uninterrupted(safety::LANE, &mut self.guard)
         }
 
-        /// The checks of a press or a turn of the wheel that lands at `aim`: those of every event,
-        /// and the window where the lane located it. They may bring it to the front, so where it
-        /// stands is read after them.
+        /// The checks of a press, a turn of the wheel or a move with no button held that lands at
+        /// `aim`: those of every event, and the window where the lane located it. They may bring it
+        /// to the front, so where it stands is read after them.
         fn admits(&mut self, target: Target, aim: Aim) -> Result<()> {
             self.checked(target, Some(aim))?;
             let on_screen = quartz::windows(true)?;
@@ -334,10 +398,14 @@ mod lane {
         ) -> Result<()> {
             let pid = self.pid;
             for stroke in self.keys.plan(input) {
+                repeat_read(self.repeated.take());
                 self.checked(target, None)?;
                 self.keys.deliver(stroke, delivered, |stroke, flags| {
                     quartz::keystroke(pid, stroke, flags)
                 })?;
+                if matches!(stroke, Keystroke::Repeat(..)) {
+                    self.repeated = Some(Instant::now());
+                }
             }
             Ok(())
         }
@@ -410,9 +478,9 @@ mod lane {
                 let mut wheel = self.wheel;
                 let (vertical, horizontal) = wheel.turn(*delta_x, *delta_y, target.scale)?;
                 if vertical != 0 || horizontal != 0 {
-                    let (pid, flags) = (self.pid, self.keys.flags());
+                    let flags = self.keys.flags();
                     delivered.send(&ActingInput, || {
-                        quartz::scroll(pid, point, vertical, horizontal, flags)
+                        quartz::scroll(point, vertical, horizontal, flags)
                     })?;
                 }
                 self.wheel = wheel;
@@ -427,11 +495,12 @@ mod lane {
                 // Held back by the desktop's checks, a release would leave the app with the button
                 // down; one posted without the permission is dropped with no word.
                 Step::Up { .. } => Self::permitted(Permission::Accessibility)?,
+                Step::Move { .. } if self.pointer.buttons() == 0 => self.admits(target, aim)?,
                 Step::Move { .. } => self.checked(target, Some(aim))?,
             }
-            let (pid, flags) = (self.pid, self.keys.flags());
+            let flags = self.keys.flags();
             self.pointer
-                .deliver(&events, delivered, |event| quartz::mouse(pid, event, flags))
+                .deliver(&events, delivered, |event| quartz::mouse(event, flags))
         }
 
         /// Refuse a call that needs `permission` when the system has not granted it.
@@ -475,7 +544,7 @@ mod lane {
         }
 
         fn rest(&mut self) {
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(MOMENT);
         }
 
         fn waited(&self) -> Duration {
@@ -505,7 +574,7 @@ mod lane {
         }
 
         fn locate_window(&mut self, placement: &Placement) -> Result<WindowGeometry> {
-            let target = self.find(placement)?;
+            let target = self.locate(placement)?;
             Ok(screen::window_geometry(
                 screen::content_origin(target.frame, target.size),
                 target.size,
@@ -569,6 +638,8 @@ mod lane {
                 return Ok(());
             }
             let target = self.target()?;
+            // Whatever comes next, a mouse event too, would drop a repeat still unread.
+            repeat_read(self.repeated.take());
             if let Some(input) = Self::key_input(event)? {
                 return self.type_keys(target, &input, delivered);
             }
@@ -579,6 +650,7 @@ mod lane {
             // A release without Accessibility would be dropped with no word: it is refused, and
             // what it would have released stays held and is named (`Error::ReleaseFailed`).
             let pid = self.pid;
+            repeat_read(self.repeated.take());
             super::release_held(
                 &mut self.keys,
                 &mut self.pointer,
@@ -588,14 +660,14 @@ mod lane {
                 },
                 |event, flags| {
                     Self::permitted(Permission::Accessibility)?;
-                    quartz::mouse(pid, event, flags)
+                    quartz::mouse(event, flags)
                 },
             )
         }
 
         fn read_tree(&mut self, placement: &Placement, _app: &Tree) -> Result<Tree> {
             Self::permitted(Permission::Accessibility)?;
-            let target = self.find(placement)?;
+            let target = self.locate(placement)?;
             let mut tree = ax::read(self.pid, target.frame, target.scale)?;
             if let Some(root) = tree.nodes.iter_mut().next() {
                 root.window = Some(placement.window);
@@ -605,12 +677,12 @@ mod lane {
 
         fn invoke(&mut self, placement: &Placement, identifier: &str, _app: &Tree) -> Result<()> {
             Self::permitted(Permission::Accessibility)?;
-            let target = self.find(placement)?;
+            let target = self.locate(placement)?;
             ax::press(self.pid, target.frame, target.scale, identifier)
         }
 
         fn capture_window(&mut self, placement: &Placement) -> Result<crate::pixels::Image> {
-            let target = self.find(placement)?;
+            let target = self.locate(placement)?;
             capture::capture(target.number, target.frame, target.size, target.scale)
         }
     }

@@ -1,6 +1,6 @@
-//! The Quartz calls the macOS lane makes: events posted to the app's process from a private,
-//! tagged source, the window list, what the hardware holds, and the privacy permissions the
-//! system grants the driver's process.
+//! The Quartz calls the macOS lane makes: events from a private, tagged source, posted to the
+//! app's process or into the session, the window list, what the hardware holds, and the privacy
+//! permissions the system grants the driver's process.
 #![expect(
     unsafe_code,
     reason = "Quartz's C calls; each takes plain values or an object the call keeps alive"
@@ -12,8 +12,8 @@ use objc2_core_foundation::{
     CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize,
 };
 use objc2_core_graphics::{
-    CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventType,
-    CGMouseButton, CGPreflightListenEventAccess, CGPreflightPostEventAccess,
+    CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
+    CGEventType, CGMouseButton, CGPreflightListenEventAccess, CGPreflightPostEventAccess,
     CGPreflightScreenCaptureAccess, CGRectMakeWithDictionaryRepresentation, CGScrollEventUnit,
     CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowAlpha,
     kCGWindowBounds, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
@@ -76,11 +76,14 @@ pub(super) fn granted(permission: Permission) -> bool {
     }
 }
 
-/// A private event source carrying the lane's tag: what every event the lane posts comes from.
+/// A private event source carrying the lane's tag: what every event the lane posts comes from. It
+/// holds back no hardware event after one of its own, which the system does by default for a
+/// quarter of a second: the guard is to see the person's hand at once.
 fn source() -> Result<CFRetained<CGEventSource>> {
     let source = CGEventSource::new(CGEventSourceStateID::Private)
         .ok_or_else(|| lane_error("Quartz made no private event source"))?;
     CGEventSource::set_user_data(Some(&*source), LANE_TAG);
+    CGEventSource::set_local_events_suppression_interval(Some(&*source), 0.0);
     Ok(source)
 }
 
@@ -88,9 +91,16 @@ fn made(event: Option<CFRetained<CGEvent>>, what: &str) -> Result<CFRetained<CGE
     event.ok_or_else(|| lane_error(format!("Quartz made no event for {what}")))
 }
 
-/// Post `event` to the process `pid`.
+/// Post the key `event` to the process `pid`.
 fn post(pid: libc::pid_t, event: &CGEvent) {
     CGEvent::post_to_pid(pid, Some(event));
+}
+
+/// Post `event` into the session. The window server gives a mouse event to the window under its
+/// point, as for a hand on the mouse, and moves the pointer there; AppKit gives a press, a drag or
+/// a turn of the wheel posted to a process no window, and drops it (macOS 27).
+fn post_to_session(event: &CGEvent) {
+    CGEvent::post(CGEventTapLocation::SessionEventTap, Some(event));
 }
 
 /// What a keyboard event says of its key.
@@ -102,9 +112,21 @@ enum KeyMotion {
     Up,
 }
 
+/// Where a keyboard event is posted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// To the app's process.
+    Process(libc::pid_t),
+    /// Into the session, which hands it to whatever takes the keys: the lane read that as the app
+    /// just before. The repeats of a held key go this way, since macOS 27 gives an app none posted
+    /// to its process, and the key's release after them: the session counts the key held from a
+    /// repeat on, until it sees that key's release.
+    Session,
+}
+
 /// Post one keyboard event of `key` with `flags`, carrying `text`.
 fn key_event(
-    pid: libc::pid_t,
+    way: Way,
     key: KeyCode,
     motion: KeyMotion,
     flags: u64,
@@ -129,7 +151,10 @@ fn key_event(
         // SAFETY: `units` holds `length` UTF-16 units and outlives the call, which copies them.
         unsafe { CGEvent::keyboard_set_unicode_string(Some(&*event), length, units.as_ptr()) };
     }
-    post(pid, &event);
+    match way {
+        Way::Process(pid) => post(pid, &event),
+        Way::Session => post_to_session(&event),
+    }
     Ok(())
 }
 
@@ -140,21 +165,23 @@ pub(super) fn keystroke(
     stroke: Keystroke,
     flags: u64,
 ) -> std::result::Result<(), SendFailure> {
-    let (key, motion, character) = match stroke {
-        Keystroke::Press(key, character) => (key, KeyMotion::Down, character),
-        Keystroke::Repeat(key, character) => (key, KeyMotion::Repeat, character),
-        Keystroke::Release(key, character) => (key, KeyMotion::Up, character),
-        Keystroke::ShiftFor(_) => (SHIFT, KeyMotion::Down, None),
-        Keystroke::UnshiftFor(_) => (SHIFT, KeyMotion::Up, None),
+    let app = Way::Process(pid);
+    let (way, key, motion, character) = match stroke {
+        Keystroke::Press(key, character) => (app, key, KeyMotion::Down, character),
+        Keystroke::Repeat(key, character) => (Way::Session, key, KeyMotion::Repeat, character),
+        Keystroke::Release(key, character) => (app, key, KeyMotion::Up, character),
+        Keystroke::ReleaseRepeated(key, character) => (Way::Session, key, KeyMotion::Up, character),
+        Keystroke::ShiftFor(_) => (app, SHIFT, KeyMotion::Down, None),
+        Keystroke::UnshiftFor(_) => (app, SHIFT, KeyMotion::Up, None),
         Keystroke::Text(chunk) => {
-            key_event(pid, TEXT_KEY, KeyMotion::Down, flags, Some(chunk.units()))?;
-            return key_event(pid, TEXT_KEY, KeyMotion::Up, flags, Some(chunk.units()))
+            key_event(app, TEXT_KEY, KeyMotion::Down, flags, Some(chunk.units()))?;
+            return key_event(app, TEXT_KEY, KeyMotion::Up, flags, Some(chunk.units()))
                 .map_err(SendFailure::partly_sent);
         }
     };
     let mut units = [0_u16; 2];
     let text = character.map(|c| &*c.encode_utf16(&mut units));
-    key_event(pid, key, motion, flags, text).map_err(SendFailure::from)
+    key_event(way, key, motion, flags, text).map_err(SendFailure::from)
 }
 
 /// The event type and button of a mouse event of `kind`.
@@ -190,8 +217,8 @@ fn mouse_type(kind: MouseKind) -> (CGEventType, CGMouseButton) {
     }
 }
 
-/// Post `event` to the process `pid`, carrying `flags`.
-pub(super) fn mouse(pid: libc::pid_t, event: &MouseEvent, flags: u64) -> Result<()> {
+/// Post `event` into the session, carrying `flags`.
+pub(super) fn mouse(event: &MouseEvent, flags: u64) -> Result<()> {
     let source = source()?;
     let at = CGPoint::new(event.at.x, event.at.y);
     let (event_type, button) = mouse_type(event.kind);
@@ -208,19 +235,13 @@ pub(super) fn mouse(pid: libc::pid_t, event: &MouseEvent, flags: u64) -> Result<
         i64::from(button.0),
     );
     CGEvent::set_flags(Some(&*cg), CGEventFlags(flags));
-    post(pid, &cg);
+    post_to_session(&cg);
     Ok(())
 }
 
-/// Post a turn of the wheels `vertical` and `horizontal` points at `at` to the process `pid`:
+/// Post a turn of the wheels `vertical` and `horizontal` points at `at` into the session:
 /// Quartz counts a pixel-unit scroll in points (`pointer::Wheel`).
-pub(super) fn scroll(
-    pid: libc::pid_t,
-    at: Point,
-    vertical: i32,
-    horizontal: i32,
-    flags: u64,
-) -> Result<()> {
+pub(super) fn scroll(at: Point, vertical: i32, horizontal: i32, flags: u64) -> Result<()> {
     let source = source()?;
     let event = made(
         CGEvent::new_scroll_wheel_event2(
@@ -235,7 +256,7 @@ pub(super) fn scroll(
     )?;
     CGEvent::set_location(Some(&*event), CGPoint::new(at.x, at.y));
     CGEvent::set_flags(Some(&*event), CGEventFlags(flags));
-    post(pid, &event);
+    post_to_session(&event);
     Ok(())
 }
 

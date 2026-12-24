@@ -440,13 +440,30 @@ app's trees, frames and input, and this crate composes that with what only the O
   session of its own (`adb`'s server) is outside it. A tool that ended by itself leaves what it
   started; one that is ended takes it along, a stream of `adb` too. A parent-death signal (`PR_SET_PDEATHSIG`) reaches one
   process, on Linux only, and fires at the end of a thread, so it is not used.
-- **The macOS lane posts to the app's process from a private, tagged source.** Every event goes
-  out through `CGEventPostToPid` from a `kCGEventSourceStatePrivate` source whose user data is the
-  lane's tag, and carries the modifiers the lane holds as its flags (a modifier is a flags-changed
-  event with the flags it leaves). Its events never reach the hardware state, so anything that
-  state shows held is someone else's and refuses the event; its guard, a listen-only session
-  tap, takes an event for the lane's only with the private state, the tag and the driver's
-  process id together, and a tap the system turned off ends the run.
+- **The macOS lane posts the mouse into the session and keys to the app's process.** Every event comes
+  from a `kCGEventSourceStatePrivate` source whose user data is the lane's tag, and carries the
+  modifiers the lane holds as its flags (a modifier is a flags-changed event with the flags it
+  leaves). The mouse and the wheel go out through `CGEventPost` at the session tap: the window server
+  gives them to the window under the point and moves the pointer, as for a hand. `CGEventPostToPid`
+  is for keys: AppKit gives a press, a drag or a turn of the wheel posted that way no window
+  (macOS 27). Posted at the HID tap events would show in the hardware state; posted into the session
+  they do not, so anything that state shows held is someone else's and refuses the event. The guard,
+  a listen-only session tap, takes an event for the lane's only with a state of the source's own, the
+  tag and the driver's process id together, and a tap the system turned off ends the run.
+- **The repeats of a held key go into the session, and so does its release after them.** An app gets
+  no key event marked as a repeat that is posted to its process (macOS 27). In the session a repeat
+  goes to whatever takes the keys, which the lane read as the app just before. The session counts the
+  key held from then on until it sees the release, whichever stroke lets the key up
+  (`Keystroke::ReleaseRepeated`). An interrupted run's release is posted whatever is in front: if the
+  person took another app, that app gets a key-up it does not know, and the driven one, which drops
+  its held keys as it loses the focus, gets none. The system drops a repeat that another event stands
+  behind, so the lane gives the app a moment to read one before it sends any other event.
+- **A point is computed from a window that stands.** An app that comes to the front from another space
+  slides in with it, its window listed all the way. The macOS lane locates a window it has not seen
+  at its place before only after it was at one place for a while (`front::standing`). An event that
+  finds the window elsewhere waits likewise, and then a press, a turn of the wheel or a move is
+  refused, since its point is one of the old place. A drag goes on without either: it may be what
+  moves the window.
 - **A privacy permission is asked, never awaited.** Before every event, release and read that
   needs Accessibility, Input Monitoring or Screen Recording, the macOS lane preflights it (from
   macOS 10.15, the release that brought them) and refuses with `not_supported` naming
