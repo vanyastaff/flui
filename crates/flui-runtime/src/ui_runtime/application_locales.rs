@@ -104,7 +104,7 @@ mod tests {
         assert!(!ui_runtime.needs_redraw(), "every frame is drawn");
         let told = |ui_runtime: &UiRuntime, id| {
             let media_query = ui_runtime.media_query_for(id).expect("a presentation");
-            media_query.snapshot().application_locales.clone()
+            media_query.snapshot().application_locales
         };
 
         let languages: Option<Arc<[Locale]>> = Some(Arc::from([Locale::en_us()]));

@@ -67,9 +67,16 @@ fn the_declared_languages_are_the_supported_ones() {
     use flui_view::environment::{MediaQuery, MediaQueryData};
     use flui_widgets::{Directionality, Localizations};
 
+    /// Declared by the package, the application's own, and the one in use.
+    type Case = (
+        Option<&'static [&'static str]>,
+        Option<&'static str>,
+        &'static str,
+    );
+
     let locale = |tag: &str| tag.parse::<Locale>().expect("a tag");
     let (probe, captured) = capture(|ctx| (Localizations::locale_of(ctx), Directionality::of(ctx)));
-    let cases: [(Option<&[&str]>, Option<&str>, &str); 5] = [
+    let cases: [Case; 5] = [
         (None, None, "en-US"),
         (Some(&[]), None, "en-US"),
         (Some(&["fr", "ar"]), None, "ar"),
