@@ -174,4 +174,11 @@ fn background_change_publishes_and_damages_whole_frame() {
         )),
         "the colour's frame carries the new fallback"
     );
+    assert_eq!(
+        runtime.scene_background(runtime.presentation_id()),
+        Some(SceneBackground::Transparent {
+            fallback: OpaqueColor::WHITE
+        }),
+        "a host reads what the window's frames clear to"
+    );
 }

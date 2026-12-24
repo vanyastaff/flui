@@ -110,6 +110,26 @@ impl NativeTextSizing {
             .flatten()
     }
 
+    /// Takes the system's sizes anew ahead of a frame when what they were taken from has changed, as
+    /// the traits of a turning iOS window do just before it is laid out: the frame then asks a current
+    /// capture, and does not wait for the one the turn's end takes.
+    pub(super) fn refresh_stale(
+        &self,
+        dispatcher: &PresentationDispatcher,
+        effects: &dyn OwnerEffects,
+        current: impl Fn() -> bool,
+    ) {
+        let stale = self
+            .state
+            .borrow()
+            .capsule
+            .as_ref()
+            .is_some_and(|capsule| !capsule.is_current());
+        if stale {
+            self.refresh(dispatcher, effects, false, current);
+        }
+    }
+
     pub(super) fn refresh(
         &self,
         dispatcher: &PresentationDispatcher,

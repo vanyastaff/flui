@@ -404,11 +404,57 @@ fn acquisition_without_progress_releases_document_edits(
     });
 }
 
+/// The system changes what its text sizes come from right before a frame, as it does while it turns an
+/// iOS window: the turn of a frame takes the sizes anew ahead of it, where any other turn takes them
+/// at its end alone.
+fn a_capture_withdrawn_before_a_frame_is_taken_anew_for_it() {
+    use super::super::owner_dispatch::{
+        PresentationDispatcher, RuntimeTask, dispatch_platform_ui_runtime,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    installed_capture(|record, calls, _, binding| {
+        // One capture stands until it is withdrawn, as UIKit's host keeps it.
+        let authority = || Arc::new(AtomicBool::new(true));
+        let valid = RefCell::new(authority());
+        let capture = |valid| flui_native::testing::unscaled_capture(valid);
+        let held = Rc::new(RefCell::new(capture(Arc::clone(&valid.borrow()))));
+        let (observed, sampled) = (Rc::clone(&calls), Rc::clone(&held));
+        *record.capture_sampler.borrow_mut() = Some(Box::new(move || {
+            observed.set(observed.get() + 1);
+            Ok(TextSizingCaptureState::Ready(sampled.borrow().clone()))
+        }));
+        record.state.borrow_mut().deadline = Some(web_time::Instant::now());
+        refresh_installed();
+        let captures_after_a_withdrawal = |task| {
+            let next = authority();
+            held.replace(capture(Arc::clone(&next)));
+            valid.replace(next).store(false, Ordering::Release);
+            let before = calls.get();
+            let dispatcher = PresentationDispatcher {
+                owner_thread: std::thread::current().id(),
+                address: record.address(),
+            };
+            dispatch_platform_ui_runtime(dispatcher, task).expect("an installed owner");
+            calls.get() - before
+        };
+        let any = captures_after_a_withdrawal(RuntimeTask::TestCallback(Box::new(|_| {})));
+        let frame = captures_after_a_withdrawal(RuntimeTask::Frame(
+            binding,
+            flui_native::frame_request_now(),
+        ));
+        assert_eq!(frame, any + 1, "one ahead of the frame");
+    });
+}
+
 #[test]
 fn installed_native_text_sizing_delivery() {
     crate::table_test::run_table(
         "installed_native_text_sizing_delivery",
         &[
+            (
+                "a_capture_withdrawn_before_a_frame_is_taken_anew_for_it",
+                a_capture_withdrawn_before_a_frame_is_taken_anew_for_it as fn(),
+            ),
             (
                 "no_flight_retry_releases_waiting_document_edits_without_layout",
                 no_flight_retry_releases_waiting_document_edits_without_layout as fn(),
