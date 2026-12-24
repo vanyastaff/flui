@@ -584,7 +584,7 @@ pub(crate) struct DrawSegment {
     pub(crate) sweep_gradient_runs: crate::record::budget::BudgetVec<GradientRun>,
     /// Cached image draws queued for this segment.
     ///
-    /// Advanced groups record SrcOver internally and apply their operator once
+    /// A group whose mode takes a copy of the target records `SrcOver` and applies the mode once
     /// at the group boundary. An image's filter reads its interpolated sample, before the
     /// tint.
     pub(crate) cached_images: crate::record::budget::BudgetVec<CachedImageDraw>,

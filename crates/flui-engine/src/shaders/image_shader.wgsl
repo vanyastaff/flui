@@ -6,9 +6,9 @@
 // or clamps the texels it interpolates at every level (ADR-0501 §6).
 //
 // Prepended with `include/clip.wgsl` and what it reads, `blend_math.wgsl`, `cubic.wgsl`,
-// `include/cubic_fetch.wgsl` and `include/image_sample.wgsl`, whose range is bound at group 1,
-// bindings 3 and 4, and followed by the entry points of `include/fragment_folded.wgsl` and
-// `include/fragment_isolated.wgsl`.
+// `include/cubic_fetch.wgsl`, `include/image_sample.wgsl`, whose range is bound at group 1,
+// bindings 3 and 4, and `include/coverage_premultiplied.wgsl`, and followed by the entry points
+// of `include/fragment_folded.wgsl` and `include/fragment_isolated.wgsl`.
 struct Viewport {
     size: vec2<f32>,
     root_origin: vec2<f32>,
@@ -317,18 +317,7 @@ fn rangedImage(color: vec4<f32>, read: Footprint, headroom: f32) -> vec4<f32> {
     return image_shown(range, color, map, weight, headroom);
 }
 
-// What a pixel of the fill is, as the entry points below this module read it. The colour is
-// PREMULTIPLIED, as the texels and the vertex colours are, and at the fill's opacity.
-struct ShadedFragment {
-    color: vec4<f32>,
-    // The share of the pixel the clip and the shape leave.
-    coverage: f32,
-}
-
-fn premultipliedSource(shaded: ShadedFragment) -> vec4<f32> {
-    return shaded.color * shaded.coverage;
-}
-
+// What a pixel of the fill is, at the fill's opacity.
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let centered_pos = in.local_pos - img_u.bounds.zw * 0.5;
     let canvas_pt = in.shader_pos + img_u.bounds.xy;

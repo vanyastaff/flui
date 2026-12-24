@@ -14,21 +14,9 @@
 //
 // The module this is appended to supplies `VertexOutput`, `shadeFragment`
 // and `weightedBlendMode`, which reads the draw's mode: a path's from its
-// batch's clip uniform, a gradient's from its instance flags. Each number is
-// `blend_mode_number` of its mode (`shaders/blend_mode.rs`).
-
-const BLEND_CLEAR: u32 = 0u;
-const BLEND_SRC: u32 = 1u;
-const BLEND_DST: u32 = 2u;
-const BLEND_DST_OVER: u32 = 4u;
-const BLEND_SRC_IN: u32 = 5u;
-const BLEND_DST_IN: u32 = 6u;
-const BLEND_SRC_OUT: u32 = 7u;
-const BLEND_DST_OUT: u32 = 8u;
-const BLEND_DST_ATOP: u32 = 10u;
-const BLEND_XOR: u32 = 11u;
-const BLEND_MODULATE: u32 = 13u;
-const BLEND_MULTIPLY: u32 = 24u;
+// batch's clip uniform, a gradient's from its instance flags, an image's from its
+// instance's read. The numbers of the modes are those of `weighted_modes.wgsl`, or of
+// `blend_math.wgsl` where the module has it.
 
 struct WeightedSources {
     /// The source term, scaled by coverage.
@@ -37,11 +25,16 @@ struct WeightedSources {
     @location(0) @blend_src(1) destination_weight: vec4<f32>,
 }
 
+/// The source as it is where nothing cuts it.
+fn wholeSource(shaded: ShadedFragment) -> vec4<f32> {
+    return premultipliedSource(ShadedFragment(shaded.color, 1.0));
+}
+
 @fragment
 fn fs_main(input: VertexOutput) -> WeightedSources {
     let shaded = shadeFragment(input);
     let coverage = shaded.coverage;
-    let source = vec4<f32>(shaded.color.rgb * shaded.color.a, shaded.color.a);
+    let source = wholeSource(shaded);
 
     var term = source;
     var weight = vec4<f32>(0.0);

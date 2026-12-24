@@ -504,11 +504,6 @@ impl super::FramePainter {
     }
 
     /// Draw an image with an explicit blend mode.
-    ///
-    /// Pass `BlendMode::SrcOver` for the default compositing behaviour (byte-identical
-    /// to the path before advanced-blend support).  When `blend_mode.is_advanced()`
-    /// the draw is isolated into a
-    /// `DrawItem::AdvancedShape` so `flush_advanced_layer` can dst-read the backdrop.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn draw_image(
         &mut self,
@@ -626,10 +621,6 @@ impl super::FramePainter {
     }
 
     /// Draw a tiled image with an explicit blend mode.
-    ///
-    /// Pass `BlendMode::SrcOver` for the default tiling behaviour.  When
-    /// `blend_mode.is_advanced()` ALL tiles are collected into ONE
-    /// `DrawItem::AdvancedShape` so every tile reads the original backdrop.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn draw_image_repeat(
         &mut self,
