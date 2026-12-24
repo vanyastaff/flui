@@ -446,6 +446,7 @@ impl ScriptStep {
             Self::Frame { at } => HostInput::Frame {
                 vsync: base + at,
                 target_present: None,
+                interval: None,
                 presented: None,
             },
         }

@@ -305,10 +305,12 @@ impl TryConvert<&HostInput> for rec::HostInput {
             HostInput::Frame {
                 vsync,
                 target_present,
+                interval,
                 presented,
             } => Self::Frame {
                 vsync: vsync.as_nanos(),
                 target_present: target_present.map(EventTime::as_nanos),
+                interval_ns: interval.map(|interval| nanos(interval.get())),
                 presented: presented.map(|presented| rec::FramePresented {
                     at: presented.at.as_nanos(),
                     refresh: presented.refresh.map(|refresh| nanos(refresh.get())),
@@ -332,12 +334,14 @@ impl TryConvert<rec::HostInput> for HostInput {
             rec::HostInput::Frame {
                 vsync,
                 target_present,
+                interval_ns,
                 presented,
             } => Self::Frame {
                 vsync: EventTime::from_nanos(vsync),
                 target_present: target_present.map(EventTime::from_nanos),
-                // A report recorded without its frame names none, and is no report; a recorded
-                // refresh outside a cadence is none.
+                // A recorded interval or refresh outside a cadence is none.
+                interval: interval_ns.and_then(cadence),
+                // A report recorded without its frame names none, and is no report.
                 presented: presented.and_then(|presented| {
                     let frame = presented.frame?;
                     let shown = ShownFrame::new(
@@ -345,14 +349,10 @@ impl TryConvert<rec::HostInput> for HostInput {
                         SurfaceGeneration::from_raw(frame.surface),
                         EventTime::from_nanos(presented.at),
                     );
-                    Some(
-                        match presented.refresh.and_then(|refresh| {
-                            RefreshPeriod::try_from(std::time::Duration::from_nanos(refresh)).ok()
-                        }) {
-                            Some(refresh) => shown.refresh(refresh),
-                            None => shown,
-                        },
-                    )
+                    Some(match presented.refresh.and_then(cadence) {
+                        Some(refresh) => shown.refresh(refresh),
+                        None => shown,
+                    })
                 }),
             },
             rec::HostInput::Accessibility(request) => {
@@ -1733,6 +1733,11 @@ fn nanos(duration: std::time::Duration) -> u64 {
     u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
 }
 
+/// A recorded period of so many `nanos`, where it is that of a cadence.
+fn cadence(nanos: u64) -> Option<RefreshPeriod> {
+    RefreshPeriod::try_from(std::time::Duration::from_nanos(nanos)).ok()
+}
+
 /// `values` in the shared schema, through [`PreferenceParts`]: a field added
 /// there fails to compile here until it is mirrored.
 pub(crate) fn preferences_wire(values: SystemPreferences) -> Result<wire::Preferences> {
@@ -1741,6 +1746,7 @@ pub(crate) fn preferences_wire(values: SystemPreferences) -> Result<wire::Prefer
         motion,
         high_contrast,
         haptics,
+        energy_saver,
         text_weight,
         locales,
         regional,
@@ -1795,6 +1801,7 @@ pub(crate) fn preferences_wire(values: SystemPreferences) -> Result<wire::Prefer
             .transpose()?,
         high_contrast,
         haptics,
+        energy_saver,
         text_weight: text_weight
             .map(|weight| {
                 Ok(match weight {
@@ -1918,6 +1925,7 @@ fn preferences_from_wire(wire: wire::Preferences) -> Result<SystemPreferences> {
         motion,
         high_contrast,
         haptics,
+        energy_saver,
         text_weight,
         locales,
         regional,
@@ -1978,6 +1986,7 @@ fn preferences_from_wire(wire: wire::Preferences) -> Result<SystemPreferences> {
             .transpose()?,
         high_contrast,
         haptics,
+        energy_saver,
         text_weight: text_weight
             .map(|weight| {
                 Ok(match weight {

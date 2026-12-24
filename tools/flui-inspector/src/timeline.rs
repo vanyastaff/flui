@@ -93,7 +93,7 @@ enum GestureRecording {
     #[default]
     Awaited,
     /// The recording that tells them, and the number its rows have for the window.
-    Runs(RecordingNumber, u64),
+    Runs(RecordingNumber, Option<u64>),
     /// Why the app records none.
     Refused(Arc<str>),
 }
@@ -155,7 +155,7 @@ impl Timeline {
             Row::Deadline(row) => (row.window, row.t, &row.member_type, Turn::TimeCame),
             _ => return None,
         };
-        (told.recording == recording && window == recorded_as).then(|| GestureTurn {
+        (told.recording == recording && Some(window) == recorded_as).then(|| GestureTurn {
             recognizer: recognizer.clone(),
             turn,
             time_us: t / 1_000,

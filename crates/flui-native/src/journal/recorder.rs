@@ -284,7 +284,7 @@ pub(super) fn fold(
             }
         },
         Captured::Preferences(read) => Row::Preferences(match read {
-            Ok(values) => PreferenceRead::Observed(values.clone()),
+            Ok(values) => PreferenceRead::Observed(Box::new(values.clone())),
             Err(error) => PreferenceRead::Failed(ReadFailure::of(error)),
         }),
         Captured::Displays(read) => {

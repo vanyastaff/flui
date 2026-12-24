@@ -57,6 +57,7 @@ mod lost_content;
 mod motion;
 mod segment;
 mod tracks;
+pub(crate) mod window_pace;
 
 fn format_millis(duration: Duration) -> String {
     format!("{:.1}ms", duration.as_secs_f64() * 1_000.0)
@@ -467,10 +468,9 @@ pub struct PresentationState {
     pub(crate) frame_rate: Cell<crate::frame_rate_demand::DemandGovernor>,
     pub(super) window_visible: Cell<bool>,
     pub(super) window_focused: Cell<bool>,
-    /// The display this presentation's window is on, as the host last derived it
-    /// from the platform's snapshot (ADR-0236). `None` is an unknown display.
-    /// Shared with the haptics host, whose frame deadline reads its period.
-    pub(super) window_display: Rc<Cell<Option<flui_platform::WindowDisplay>>>,
+    /// The display this presentation's window is on, and how often its frames
+    /// follow one another.
+    pub(super) pace: Rc<window_pace::WindowPace>,
     /// Where the raster side shows the tracks of this presentation's scene, which a pointer
     /// event's time is mapped through (ADR-0439 §4).
     tracks_shown: Cell<tracks::TracksShown>,

@@ -157,7 +157,8 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
 
     /// Fills each child's state from its node before the parent lays it out: `read` copies what
     /// the protocol carries over from the last pass (a parent that does not position a child
-    /// again keeps its prior offset), then the child's parent data is lent.
+    /// again keeps the offset it gave it before, and a child another parent placed starts at
+    /// the origin), then the child's parent data is lent.
     fn seed(&mut self, mut read: impl FnMut(&mut T, &RenderNode)) {
         for state in self.states.iter_mut() {
             let child = state.child();
@@ -1159,7 +1160,7 @@ fn layout_subtree_borrowed_impl(
             .map(|&cid| crate::protocol::ErasedChildState::new(cid)),
     );
     child_states.seed(|cs, child| {
-        cs.offset = child.offset();
+        cs.offset = child.offset_placed_by(id);
         cs.needs_layout = child.needs_layout();
         cs.geometry_degraded = child.geometry_degraded();
         if let Some(sliver_entry) = child.as_sliver() {
@@ -1619,7 +1620,7 @@ fn layout_sliver_subtree_borrowed_impl(
             .map(|&cid| crate::protocol::ErasedSliverChildState::new(cid)),
     );
     child_states.seed(|cs, child| {
-        cs.offset = child.offset();
+        cs.offset = child.offset_placed_by(id);
         cs.last_constraints = child
             .as_sliver()
             .and_then(|sliver_entry| sliver_entry.state().constraints().copied());

@@ -427,6 +427,7 @@ pub struct SystemPreferences {
     motion: Option<MotionPreference>,
     high_contrast: Option<bool>,
     haptics: Option<bool>,
+    energy_saver: Option<bool>,
     text_weight: Option<TextWeightPreference>,
     locales: Option<Arc<[Locale]>>,
     regional: RegionalFormats,
@@ -501,6 +502,26 @@ impl SystemPreferences {
     #[must_use]
     pub const fn with_haptics(mut self, enabled: bool) -> Self {
         self.haptics = Some(enabled);
+        self
+    }
+
+    /// Whether the machine was observed to save energy: the energy saver of
+    /// Windows, the power-saver profile of Linux.
+    ///
+    /// Host-wide, and `None` where the host does not tell: a browser, and the
+    /// hosts of Apple's systems and Android, whose systems slow the frames
+    /// down themselves. The other two ask for fewer frames a second then
+    /// (ADR-0518); an application may put off work that nobody waits for.
+    #[must_use]
+    pub const fn energy_saver(&self) -> Option<bool> {
+        self.energy_saver
+    }
+
+    /// Record whether the machine saves energy; `None` records that the host
+    /// cannot tell, so a source withdraws what it accepted before.
+    #[must_use]
+    pub const fn with_energy_saver(mut self, saves: Option<bool>) -> Self {
+        self.energy_saver = saves;
         self
     }
 
@@ -625,6 +646,8 @@ pub struct PreferenceParts {
     pub high_contrast: Option<bool>,
     /// [`SystemPreferences::haptics`].
     pub haptics: Option<bool>,
+    /// [`SystemPreferences::energy_saver`].
+    pub energy_saver: Option<bool>,
     /// [`SystemPreferences::text_weight`].
     pub text_weight: Option<TextWeightPreference>,
     /// [`SystemPreferences::locales`].
@@ -686,6 +709,7 @@ impl SystemPreferences {
             motion,
             high_contrast,
             haptics,
+            energy_saver,
             text_weight,
             locales,
             regional,
@@ -699,6 +723,7 @@ impl SystemPreferences {
             motion,
             high_contrast,
             haptics,
+            energy_saver,
             text_weight,
             locales,
             regional: regional.into_parts(),
@@ -722,6 +747,7 @@ impl PreferenceParts {
             motion,
             high_contrast,
             haptics,
+            energy_saver,
             text_weight,
             locales,
             regional,
@@ -735,6 +761,7 @@ impl PreferenceParts {
             motion,
             high_contrast,
             haptics,
+            energy_saver,
             text_weight,
             locales,
             regional: regional.into_formats(),

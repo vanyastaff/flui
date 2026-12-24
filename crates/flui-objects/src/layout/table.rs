@@ -293,7 +293,7 @@ impl RenderTable {
         flui_rendering::RenderUpdateImpact::LAYOUT
     }
 
-    /// Updates the table border and reports layout when changed.
+    /// Updates the table border. A border takes no room, so a change repaints and lays nothing out.
     pub fn set_border(
         &mut self,
         border: Option<TableBorder>,
@@ -302,10 +302,10 @@ impl RenderTable {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
         self.border = border;
-        flui_rendering::RenderUpdateImpact::LAYOUT
+        flui_rendering::RenderUpdateImpact::PAINT
     }
 
-    /// Updates the per-row background decorations; returns `true` if changed.
+    /// Updates the per-row background decorations. A change repaints and lays nothing out.
     pub fn set_row_decorations(
         &mut self,
         row_decorations: Vec<Option<BoxDecoration>>,
@@ -314,7 +314,7 @@ impl RenderTable {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
         self.row_decorations = row_decorations;
-        flui_rendering::RenderUpdateImpact::LAYOUT
+        flui_rendering::RenderUpdateImpact::PAINT
     }
 
     /// The `TrackSize` in effect for column `x` (an explicit override,

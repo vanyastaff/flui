@@ -785,6 +785,10 @@ fn path_geometry_contract() {
                 path_geometry::a_path_holds_the_corners_it_is_drawn_with,
             ),
             (
+                "a_corner_square_on_one_axis_takes_no_room_from_the_others",
+                path_geometry::a_corner_square_on_one_axis_takes_no_room_from_the_others,
+            ),
+            (
                 "a_moved_pill_keeps_radii_that_fit_its_sides",
                 path_geometry::a_moved_pill_keeps_radii_that_fit_its_sides,
             ),
@@ -2001,6 +2005,14 @@ fn image_decode_contract() {
                 image_decode::each_format_decodes_to_its_pixels,
             ),
             (
+                "a_jpeg_decodes_to_its_pixels_at_any_width",
+                image_decode::a_jpeg_decodes_to_its_pixels_at_any_width,
+            ),
+            (
+                "a_jpeg_cut_short_stays_opaque",
+                image_decode::a_jpeg_cut_short_stays_opaque,
+            ),
+            (
                 "each_png_form_decodes_to_its_pixels",
                 image_decode::each_png_form_decodes_to_its_pixels,
             ),
@@ -2074,6 +2086,14 @@ fn image_profile_contract() {
             (
                 "an_icc_tagged_png_converts_at_decode",
                 image_profile::an_icc_tagged_png_converts_at_decode,
+            ),
+            (
+                "a_large_tagged_image_converts_as_a_small_one",
+                image_profile::a_large_tagged_image_converts_as_a_small_one,
+            ),
+            (
+                "a_lone_wide_colour_keeps_an_image_wide",
+                image_profile::a_lone_wide_colour_keeps_an_image_wide,
             ),
             (
                 "a_refused_profile_decodes_as_srgb",

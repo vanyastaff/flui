@@ -5,23 +5,13 @@
 use std::io::Cursor;
 
 use super::ImageDecodeError;
+use super::image_decode::Decoded;
 use super::image_hdr::Cicp;
 use super::image_orientation::Turn;
 use super::image_profile::inflate_profile;
 
 /// The eight bytes every PNG opens with.
 const PNG_SIGNATURE: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
-
-/// A PNG decoded at its own size and depth, with what names its colour.
-pub(super) struct DecodedPng {
-    pub(super) image: image::DynamicImage,
-    /// The `iCCP` profile, inflated.
-    pub(super) profile: Option<Vec<u8>>,
-    /// The `cICP` code points.
-    pub(super) cicp: Option<Cicp>,
-    /// The turn the `eXIf` chunk before the pixels asks for.
-    pub(super) turn: Turn,
-}
 
 /// Whether `bytes` open as a PNG.
 pub(super) fn is_png(bytes: &[u8]) -> bool {
@@ -31,7 +21,7 @@ pub(super) fn is_png(bytes: &[u8]) -> bool {
 /// The PNG `bytes` hold, at its own size and depth (palettes and depths below eight
 /// bits expanded, a transparent colour made alpha), bounded by `limit` before any
 /// pixel is decoded: the larger of the buffer at its own depth and its RGBA8 copy.
-pub(super) fn decode(bytes: &[u8], limit: u64) -> Result<DecodedPng, ImageDecodeError> {
+pub(super) fn decode(bytes: &[u8], limit: u64) -> Result<Decoded, ImageDecodeError> {
     let malformed = |error: png::DecodingError| match error {
         png::DecodingError::LimitsExceeded => ImageDecodeError::TooLarge {
             requested: u64::MAX,
@@ -98,7 +88,8 @@ pub(super) fn decode(bytes: &[u8], limit: u64) -> Result<DecodedPng, ImageDecode
         eight_bit(color, width, height, samples)
     }
     .ok_or_else(|| ImageDecodeError::Malformed(format!("a PNG of colour type {color:?}")))?;
-    Ok(DecodedPng {
+    Ok(Decoded {
+        translucent: image.color().has_alpha(),
         image,
         profile,
         cicp,

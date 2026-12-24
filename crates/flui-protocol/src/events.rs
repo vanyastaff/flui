@@ -226,8 +226,9 @@ pub struct FrameWork {
     pub layout_us: u64,
     /// Its paint.
     pub paint_us: u64,
-    /// How long the display shows a frame: one that took longer came late. Absent while the
-    /// display's rate is unknown.
+    /// The time to the window's next frame, which one that took longer missed: the display's
+    /// refresh period, or several of them where the host saves energy. Absent while the display's
+    /// rate is unknown.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
@@ -249,7 +250,7 @@ impl FrameWork {
         }
     }
 
-    /// Whether the frame took longer than the display shows one; `None` while its rate is unknown.
+    /// Whether the frame took longer than `period_us`; `None` while that is unknown.
     #[must_use]
     pub fn is_late(&self) -> Option<bool> {
         self.period_us.map(|period| self.took_us > period)

@@ -95,7 +95,12 @@ pub struct Recording {
     /// The recording's number in its window.
     pub recording: RecordingNumber,
     /// The number its header and its rows have for that window: the one the platform knows it by.
-    pub recorded_as: u64,
+    /// Absent from an app that speaks protocol 0.71 or an earlier one.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub recorded_as: Option<u64>,
     /// What the recording starts from: its windows, their scales and gesture values, and the
     /// preferences in effect.
     pub header: Header,
@@ -114,7 +119,7 @@ impl Recording {
         Self {
             window,
             recording,
-            recorded_as,
+            recorded_as: Some(recorded_as),
             header,
         }
     }

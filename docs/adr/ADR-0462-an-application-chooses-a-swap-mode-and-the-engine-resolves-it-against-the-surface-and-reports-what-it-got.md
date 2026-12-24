@@ -131,8 +131,8 @@ A display-paced desktop window whose last frame presented in `Mailbox` or `Immed
 a refresh deadline: after that present, while the window still wants a frame (its frame gate
 stays open: a redraw asked, a frame scheduled or work pending), the host arms the deadline
 ADR-0353's fallback arms after a frame that showed nothing, `FALLBACK_PERIOD_FRACTION` of the
-window's refresh interval after the present (`UiRuntime::refresh_interval`: the display's period,
-else 60 Hz), and until it passes the window's own animation echo, its input work and a requested
+window's frame interval after the present (`UiRuntime::frame_interval`: what the host told with
+its last frame, else the display's period, else 60 Hz), and until it passes the window's own animation echo, its input work and a requested
 frame wait, while new tree work and due work run at once, as after a frame that showed nothing. A
 still window arms nothing, so no pump runs at a deadline it does not need. The deadline is armed
 before the window's first-frame reveal runs platform code, so a reveal that panics leaves it

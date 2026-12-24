@@ -279,7 +279,7 @@ impl PersistentHeaderCore {
     /// the module docs); conflating them is an easy bug.
     fn stretch_offset_for_geometry(&self, constraints: &SliverConstraints) -> f64 {
         if self.stretch_configuration.is_some() {
-            constraints.overlap.abs()
+            over_scroll(constraints)
         } else {
             0.0
         }
@@ -368,7 +368,7 @@ impl PersistentHeaderCore {
         // same formula `update_geometry` uses.
         let stretch_offset =
             if self.stretch_configuration.is_some() && constraints.scroll_offset == 0.0 {
-                constraints.overlap.abs()
+                over_scroll(constraints)
             } else {
                 0.0
             };
@@ -402,6 +402,12 @@ impl PersistentHeaderCore {
 
         Ok(child_extent)
     }
+}
+
+/// How far the viewport is scrolled past its start, which reaches a header as a negative overlap.
+/// A positive one is a pinned sliver before it, which stretches nothing.
+fn over_scroll(constraints: &SliverConstraints) -> f64 {
+    (-constraints.overlap).max(0.0)
 }
 
 fn layout_impact(changed: bool) -> flui_rendering::RenderUpdateImpact {
@@ -1041,18 +1047,16 @@ impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingExtentHeader<M>
         }
     }
 
-    /// Advances the floating state (traps #3 and #4, see the module docs),
-    /// then lays the child out at the shrink that state leaves and computes
-    /// this mode's geometry (trap #2).
+    /// Computes the floating step (traps #3 and #4, see the module docs),
+    /// lays the child out at the shrink that step leaves, commits it once the child is laid out,
+    /// and computes this mode's geometry (trap #2).
     fn perform_layout(
         &mut self,
         ctx: &mut SliverLayoutContext<'_, Single, Self::ParentData>,
     ) -> flui_rendering::RenderResult<SliverGeometry> {
         let constraints = *ctx.constraints();
-        let effective_scroll_offset = self.floating.advance(&constraints, self.core.max_extent);
-        if let Some(direction) = self.floating.take_owed_settle() {
-            self.maybe_start_snap_animation(direction);
-        }
+        let step = self.floating.step(&constraints, self.core.max_extent);
+        let effective_scroll_offset = step.effective;
         let overlaps_content = effective_scroll_offset < constraints.scroll_offset;
 
         let child_extent = self.core.layout_child(
@@ -1070,7 +1074,10 @@ impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingExtentHeader<M>
             child_extent,
         );
         self.child_position = Some(child_position);
-        self.floating.finish_layout(constraints.scroll_offset);
+        self.floating.commit(step);
+        if let Some(direction) = self.floating.take_owed_settle() {
+            self.maybe_start_snap_animation(direction);
+        }
 
         position_persistent_header_child(
             ctx,

@@ -36,8 +36,8 @@ pub(crate) fn time(work: FrameWork) -> Vec<Property> {
         Property::new("whole frame", ms(work.took_us)),
     ];
     parts.push(match work.period_us {
-        Some(period) => Property::new("the display's", format!("{} a frame", ms(period))),
-        None => Property::new("the display's", "rate is not known"),
+        Some(period) => Property::new("time for it", ms(period)),
+        None => Property::new("time for it", "not known: the display tells no rate"),
     });
     parts
 }
@@ -49,7 +49,7 @@ pub(crate) fn rest_us(work: FrameWork) -> u64 {
         .fold(work.took_us, u64::saturating_sub)
 }
 
-/// By how much `work` took longer than the display shows a frame.
+/// By how much `work` took longer than there was time for it.
 fn late_by(work: FrameWork) -> Option<u64> {
     let over = work.took_us.checked_sub(work.period_us?)?;
     (over > 0).then_some(over)

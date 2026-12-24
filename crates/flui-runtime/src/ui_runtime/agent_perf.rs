@@ -18,14 +18,16 @@
 //! on the owner thread inside the submit or on a raster thread after the hand-off, is not
 //! counted; the `submit` phase of a worst frame reports the submit's span, vsync wait included.
 //!
-//! Each frame is judged against the refresh period of the display the window is on when the
-//! frame is taken, right after it is presented. A frame whose work exceeds one period missed
+//! Each frame is judged against the time to the window's next one as the frame is taken, right
+//! after it is presented: the refresh period of the display the window is on, or several of them
+//! where the host shows a frame for more than one (ADR-0518). A frame whose work exceeds one period missed
 //! its present deadline and is dropped; a dropped frame whose work also exceeds
 //! `jank_multiplier` periods is janky too, so `janky` counts the hitches among the dropped
 //! frames and a budget on `dropped` holds them. A frame taken while the period was unknown
 //! leaves both counts unjudged (`None`) for the span. The report's `refresh_period_ms` is the
 //! period every frame was judged against, or `None` once frames were judged against different
-//! ones (the window moved to another display) or one had none; a span with no frame reports
+//! ones (the window moved to another display, the machine began to save energy) or one had none; a
+//! span with no frame reports
 //! the period at its stop.
 //!
 //! A span keeps the frame times of its last [`MAX_SAMPLES`] frames, the slowest
@@ -208,15 +210,6 @@ fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
-/// The refresh period of the display `presentation` is on, when known.
-pub(super) fn refresh_period(presentation: &PresentationState) -> Option<Duration> {
-    presentation
-        .window_display
-        .get()
-        .and_then(|display| display.refresh_period)
-        .map(flui_platform::RefreshPeriod::get)
-}
-
 impl PerfSpan {
     /// A span keeping `worst_kept` slowest frames, judging jank at `jank_multiplier`
     /// periods, taking the frames recorded after `cursor`.
@@ -238,15 +231,15 @@ impl PerfSpan {
         }
     }
 
-    /// Takes the frames `presentation` presented since the cursor, judged against its
-    /// display's period now.
+    /// Takes the frames `presentation` presented since the cursor, judged against the interval of
+    /// its frames now.
     pub(super) fn pull(&mut self, presentation: &PresentationState) {
         let snapshots = presentation.clock().frames_since(self.cursor);
         let Some(last) = snapshots.last() else {
             return;
         };
         self.cursor = Some(last.frame_id);
-        let period = refresh_period(presentation);
+        let period = presentation.pace.interval();
         for snapshot in snapshots
             .iter()
             .filter(|snapshot| snapshot.present_outcome == PresentOutcome::Presented)
@@ -312,7 +305,7 @@ impl PerfSpan {
         }
     }
 
-    /// The report over the span, with `period_now` the display's period at the stop.
+    /// The report over the span, with `period_now` the interval of the window's frames at the stop.
     pub(super) fn report(&self, period_now: Option<Duration>) -> PerfReport {
         let mut sorted: Vec<f64> = self.times.iter().copied().collect();
         sorted.sort_by(f64::total_cmp);
@@ -507,6 +500,6 @@ impl Serve for method::PerfStop {
             None => return Answer::Now(Err(AgentError::PresentationGone)),
         };
         span.pull(ctx.state);
-        Answer::Now(Ok(span.report(refresh_period(ctx.state))))
+        Answer::Now(Ok(span.report(ctx.state.pace.interval())))
     }
 }

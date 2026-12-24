@@ -1,7 +1,9 @@
 # ADR-0425: Content snaps to the device grid in its rest frame, and a transform states whether it is moving
 
 - **Status:** Accepted (2026-12-09)
-- **Superseded-by:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the supersampled tile it names as a target of another density and as a rectangle fill's route: the tile is deleted, and a non-`SrcOver` rectangle fill tessellates into its target's pass, at that pass's sample count (ADR-0454 §3)
+- **Superseded-by:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the supersampled tile it names as a target of another density and as a rectangle fill's route: the tile is deleted, and a non-`SrcOver` rectangle fill tessellates into its target's pass, at that pass's sample count (ADR-0454 §3);
+  [ADR-0517](ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)
+  for §8's stored bounds only: a node keeps one bound, right under any upright scale
 - **Date:** 2026-12-08
 - **Supersedes:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) §6 for the tie of a
   content edge, where to snap, the animated layer, text, what layout snaps and the inner edge of a
@@ -70,7 +72,7 @@ ADR-0098 §6 is accepted and not built. Paths and lines are at `8803f09`.
 | A chunk's recording is keyed by the fraction of its device translation, whose bits change when a fraction that is not dyadic crosses a power of two | `crates/flui-engine/src/record/cache/key.rs:44-60`; ADR-0304 §9 |
 | `snap_device` is the extent rule of every host; `resolve_stroke_width` has no caller, and layout has no access to the ratio | `crates/flui-foundation/src/geometry/snap.rs:205-228`, `:237`; `rg -n device_pixel_ratio crates/flui-rendering/src/context` finds only `paint.rs` |
 | No layout reads a border's width: `Container` does not fold it into its padding, and a border is painted as a ring or as four rectangles from the authored widths | `crates/flui-widgets/src/container.rs:61-66`; `crates/flui-painting/src/styling/box_decoration_paint.rs:736-795` |
-| A node's stored bound and a boundary's paint take a scale above them as 1 or more | `an_ancestor_scale_below_1_still_loses_the_pixel_a_content_clip_shares`, `crates/flui-layer/tests/scene_damage.rs:2582`; `crates/flui-rendering/src/pipeline/owner/paint/reach.rs:25-47` |
+| A node's stored bound and a boundary's paint take a scale above them as 1 or more | `Scope::out_of` measured a stored bound by the content's own maps, before ADR-0517; `crates/flui-rendering/src/pipeline/owner/paint/reach.rs:25-47` |
 
 Content that moves by a fraction of a pixel each frame and is snapped edge by edge changes size
 by a device pixel from frame to frame. Content that is never snapped is blurred and leaves the
@@ -180,7 +182,7 @@ each change builds"). *new* marks a test that does not exist at `8803f09`. The h
 | Recording cost per command | the first-frame and update rows of the `raster_share` bench (`crates/flui-app`) within 2% of `main` | a run by hand on a machine with an adapter and a display server, on the branch and on `main`, dated in the change; no job holds it | grid |
 | A list scrolled at a fractional speed at a ratio of 1.25 | each row keeps its device height over 16 frames, and the last row meets the viewport's end | `scrolled_rows_keep_their_device_heights`, facade readback in `sliver_clip_readbacks`, *new* | scroll |
 | A border of one logical pixel | each side covers one device row or column at ratios 1.25 and 1.5, at three fractional origins, and a child inset by `ResolvedBorder::insets` meets it | `a_one_logical_pixel_border_is_one_device_pixel`, batcher over `paint_border`, *new* | widths |
-| A clip's shared pixel under an ancestor scale of 0.5 | the cull keeps the node, a placement damages the pixel, and a boundary's paint keeps the child | `an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares`, scene (replaces the test that pins the miss), and `harness_a_boundary_under_a_scaled_ancestor_keeps_the_child_its_clip_edge_shares`, harness row, *new* | §8 |
+| A clip's shared pixel under an ancestor scale of 0.5 | the cull keeps the node, a placement damages the pixel, and a boundary's paint keeps the child | `an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares`, scene, and `harness_a_boundary_under_a_scaled_ancestor_keeps_the_child_its_clip_edge_shares`, harness row, *new* | §8 |
 
 ### §1 The rounding rule, and a reach at the tie for content
 
@@ -858,7 +860,7 @@ land before it; one that does never shows its "Until then".
 | **ADR-0425 §6, scroll**: §6 with the layout contexts' `device_pixel_ratio()` and its flag (§5) | It touches layout alone and the seam closes without it | At a fractional ratio a row whose device height is not whole can differ by one device pixel between two frames of a fling or an animated scroll; at a whole ratio no size changes |
 | **ADR-0425 §3, `Carried`**: `Grid::Carried` with its kernel, its key and `NotSnapped::Carried` | It needs glyph quads carried by an affine from their rest placement, and changes only the first and last frame of a scale or rotation | A moving scale or rotation is drawn unsnapped, its text through the affine placement; §7 says how far an edge and a row move at its ends |
 | **ADR-0425 §5, widths**: `StrokeWidth`, `ResolvedBorder` in painting and the first layout readers of a width | No layout reads a width today, and a width made whole in the engine alone opens a strip against an authored inset (§5) | A border's sides can differ by one device pixel at a fractional ratio: a logical pixel is one device pixel on one side and two on the opposite one at 1.5, where `main` draws 1.5 blurred on each. Every edge is sharp and meets a child inset by the authored width |
-| **ADR-0425 §8, a scale below 1**: §8; it closes `docs/gaps.md:793-800` and rewrites ADR-0304 §4 and ADR-0490 as "Changed" lists | It touches stored bounds and the paint walk only, and no pixel of the grid change depends on it | The miss `an_ancestor_scale_below_1_still_loses_the_pixel_a_content_clip_shares` pins |
+| **ADR-0425 §8, a scale below 1**: §8; it closes `docs/gaps.md:793-800` and rewrites ADR-0304 §4 and ADR-0490 as "Changed" lists | It touches stored bounds and the paint walk only, and no pixel of the grid change depends on it | The pixel a clip's edge shares lacks the child that a boundary's paint left out |
 | **ADR-0425, layout-driven moves**: `AnimatedPositioned`, `AnimatedAlign` and a hero's flight place their child on the device grid, as §6 does for scrolling; a `RenderFlow` delegate states the motion of a child's matrix | Each is a change of one widget | A box they move can differ by a pixel between frames at a fractional ratio |
 | **ADR-0425, followers**: a follower composed from the carried offsets of its leader's chain | The resolver works below the common ancestor and does not know the device scale above it (`follower.rs:93-178`) | Under a moving leader a follower sits within one device pixel of it and re-snaps each frame |
 | **ADR-0425, texture scopes**: a moving scope that is already a texture (a group opacity, a filter) composited at its fractional offset with linear sampling | It restores sub-pixel motion where it costs no pass; it needs the offscreen path to accept a fractional origin and a readback that tells the two apart | It moves in whole pixels like any other scope |

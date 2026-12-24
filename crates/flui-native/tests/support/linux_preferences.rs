@@ -150,6 +150,8 @@ pub mod linux {
         "accent-color",
         "overlay-scrolling",
         "accent-withdrawn",
+        "power-saver",
+        "power-profile-unanswered",
     ];
 
     /// The X11 platform on the harness's X server, shared as `run_shared` takes it.
@@ -227,6 +229,24 @@ pub mod linux {
         }
     }
 
+    /// The portal's power profile, which it tells through another interface
+    /// than its settings.
+    struct PowerProfile {
+        /// `None` is a portal that never answers for it.
+        saves: Option<bool>,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.portal.PowerProfileMonitor")]
+    impl PowerProfile {
+        #[zbus(property, name = "power-saver-enabled")]
+        async fn power_saver_enabled(&self) -> bool {
+            match self.saves {
+                Some(saves) => saves,
+                None => std::future::pending().await,
+            }
+        }
+    }
+
     /// The value a case changes live, before and after.
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Value {
@@ -236,6 +256,7 @@ pub mod linux {
         /// `None` is no accent.
         Accent(Option<flui_platform::SrgbColor>),
         ScrollBars(flui_platform::ScrollBarVisibility),
+        EnergySaver(bool),
     }
 
     impl Value {
@@ -245,6 +266,7 @@ pub mod linux {
                 Self::TextScale(value) => preferences.text_scale() == value,
                 Self::Accent(value) => preferences.accent_color() == value,
                 Self::ScrollBars(value) => preferences.scroll_bars().visibility() == Some(value),
+                Self::EnergySaver(value) => preferences.energy_saver() == Some(value),
             }
         }
     }
@@ -260,6 +282,8 @@ pub mod linux {
         /// Another portal takes the bus name, one whose backend has no
         /// `accent-color`; no setting signal is sent.
         PortalWithoutAccent,
+        /// The power profile alone changes, which no setting signal tells of.
+        EnergySaver(bool),
     }
 
     impl Change {
@@ -275,6 +299,7 @@ pub mod linux {
                 Self::OverlayScrolling(false) => {
                     Value::ScrollBars(flui_platform::ScrollBarVisibility::Always)
                 }
+                Self::EnergySaver(saves) => Value::EnergySaver(saves),
             }
         }
     }
@@ -341,6 +366,12 @@ pub mod linux {
                 Value::ScrollBars(flui_platform::ScrollBarVisibility::WhenScrolling),
                 Change::OverlayScrolling(false),
             ),
+            "power-saver" => (
+                1.25,
+                None,
+                Value::EnergySaver(true),
+                Change::EnergySaver(false),
+            ),
             _ => (1.25, None, Value::Contrast(true), Change::Contrast(false)),
         };
         let scale_read = Arc::new(tokio::sync::Notify::new());
@@ -366,6 +397,15 @@ pub mod linux {
                     .await
             })
             .expect("isolated portal service");
+        let unanswered = case == "power-profile-unanswered";
+        if unanswered || matches!(after, Change::EnergySaver(_)) {
+            let profile = PowerProfile {
+                saves: (!unanswered).then_some(true),
+            };
+            let served = runtime
+                .block_on((service.object_server()).at("/org/freedesktop/portal/desktop", profile));
+            assert!(matches!(served, Ok(None)), "a portal with a power profile");
+        }
         let (start, begin) = tokio::sync::oneshot::channel::<PlatformProxy>();
         // One message per owner turn that saw `before`.
         let (turned, mut turns) = tokio::sync::mpsc::unbounded_channel::<()>();
@@ -408,6 +448,10 @@ pub mod linux {
                 owner.wake().expect("owner turn after the refusal");
                 turns.recv().await.expect("the owner ran its turn");
             }
+            if matches!(after, Change::EnergySaver(_)) {
+                // It is not in the first seed, which waits for the settings alone.
+                turns.recv().await.expect("the owner saw the profile");
+            }
             let (namespace, key, value) = match after {
                 Change::Contrast(high) => {
                     server
@@ -441,6 +485,19 @@ pub mod linux {
                         .overlay_scrolling
                         .store(overlay, Ordering::SeqCst);
                     (GNOME, "overlay-scrolling", zbus::Variant::from(overlay))
+                }
+                Change::EnergySaver(saves) => {
+                    let profile = connection
+                        .object_server()
+                        .interface::<_, PowerProfile>("/org/freedesktop/portal/desktop")
+                        .await
+                        .expect("the served power profile");
+                    let mut told = profile.get_mut().await;
+                    told.saves = Some(saves);
+                    told.power_saver_enabled_changed(profile.signal_emitter())
+                        .await
+                        .expect("the power profile's change");
+                    return;
                 }
                 Change::PortalWithoutAccent => {
                     // The same values but no accent, behind another
@@ -483,20 +540,32 @@ pub mod linux {
         platform
             .run_shared(crate::app::on_ready(move |owner| {
                 let initial = owner.preferences().expect("initial owner observation");
-                assert!(
-                    before.observed(&initial),
-                    "the first runtime seed must observe {before:?}, got {initial:?}"
-                );
+                let unknown = move |preferences: &flui_platform::SystemPreferences| {
+                    matches!(before, Value::EnergySaver(_)) && preferences.energy_saver().is_none()
+                };
+                if before.observed(&initial) {
+                    let _ = turned.send(());
+                } else {
+                    assert!(
+                        unknown(&initial),
+                        "the first runtime seed must observe {before:?}, got {initial:?}"
+                    );
+                }
                 assert_environment_languages(&initial);
                 let proxy = owner.proxy();
+                let started = std::time::Instant::now();
                 owner.on_wake(Box::new(move || {
                     let current = owner_preferences(&reader);
                     if after.observed(&current) {
-                        witness.store(true, Ordering::SeqCst);
+                        // The portal is given 5 s to answer for the power profile: the change of
+                        // another setting does not wait for that.
+                        if !unanswered || started.elapsed() < std::time::Duration::from_secs(3) {
+                            witness.store(true, Ordering::SeqCst);
+                        }
                         proxy.request_quit().expect("value owner quit");
                     } else if before.observed(&current) {
                         let _ = turned.send(());
-                    } else {
+                    } else if !unknown(&current) {
                         eprintln!("owner observed neither {before:?} nor {after:?}: {current:?}");
                         proxy.request_quit().expect("stop failed observation");
                     }
@@ -928,6 +997,8 @@ pub mod linux {
                 | "accent-color"
                 | "overlay-scrolling"
                 | "accent-withdrawn"
+                | "power-saver"
+                | "power-profile-unanswered"
         ) {
             return run_value_case(case);
         }

@@ -38,7 +38,6 @@ use web_time::{Duration, Instant};
 use super::UiRuntime;
 use super::agent::AgentError;
 use super::agent_lease::MAX_LEASE_SUBSCRIPTIONS;
-use super::agent_perf::refresh_period;
 use super::agent_serve::{Answer, Serve, ServeContext};
 use crate::presentation::PresentationState;
 use crate::semantics_host::SemanticsHandle;
@@ -156,7 +155,7 @@ impl SettledFrame {
         work.build_us = us(phases.build);
         work.layout_us = us(phases.layout);
         work.paint_us = us(phases.paint);
-        work.period_us = refresh_period(presentation).map(us);
+        work.period_us = presentation.pace.interval().map(us);
         Some(work)
     }
 }

@@ -174,13 +174,18 @@ impl Rig {
     /// The display period the scheduler labelled a frame with, after one
     /// frame ran.
     fn period_after_a_frame(&self) -> Duration {
+        self.period_after(flui_platform::FrameRequest::new(crate::VSYNC))
+    }
+
+    /// The same of the frame that the host asks for with `request`.
+    fn period_after(&self, request: flui_platform::FrameRequest) -> Duration {
         self.effects.frame_at.set(Some(web_time::Instant::now()));
         self.owner
             .frame_dispatcher(self.address)
             .expect("frame authority")
-            .deliver(crate::VSYNC, &self.effects)
+            .deliver(request, &self.effects)
             .expect("frame");
-        self.read(|runtime, _| runtime.scheduler().display_period())
+        self.read(|runtime, _| runtime.scheduler().frame_interval())
     }
 }
 
@@ -278,10 +283,40 @@ fn frame_aligned_resampling_window_follows_the_display_period() {
     );
 }
 
+/// A host that shows each frame for several refreshes says so with the request: the runtime
+/// goes by that until a request says nothing, or the window is on another display.
+fn an_interval_the_host_told_stands_before_the_display_period() {
+    let rig = rig();
+    let request = flui_platform::FrameRequest::new(crate::VSYNC);
+    let (saving, told) = (period(2 * FAST_US), Duration::from_micros(2 * FAST_US));
+    let paces = |rig: &Rig| {
+        rig.read(|runtime, address| {
+            let interval = runtime.frame_interval(address.presentation_id);
+            (interval, runtime.gestures().sampling_clock().period())
+        })
+    };
+    rig.deliver(Some(rig.display(1, Some(FAST_US))));
+    assert_eq!(rig.period_after(request.interval(saving)), told);
+    assert_eq!(paces(&rig), (told, told));
+
+    let each_refresh = Duration::from_micros(FAST_US);
+    assert_eq!(rig.period_after(request), each_refresh);
+    assert_eq!(paces(&rig), (each_refresh, each_refresh));
+
+    let _ = rig.period_after(request.interval(saving));
+    let slower = Duration::from_millis(20);
+    rig.deliver(Some(rig.display(2, Some(20_000))));
+    assert_eq!(
+        paces(&rig),
+        (slower, slower),
+        "what the host told was of the display before"
+    );
+}
+
 fn unknown_refresh_period_uses_the_60_hz_fallback() {
     let rig = rig();
     let interval =
-        |rig: &Rig| rig.read(|runtime, address| runtime.refresh_interval(address.presentation_id));
+        |rig: &Rig| rig.read(|runtime, address| runtime.frame_interval(address.presentation_id));
     assert_eq!(
         interval(&rig),
         DEFAULT_REFRESH_PERIOD,
@@ -422,6 +457,10 @@ fn display_timing_contract() {
             (
                 "frame_aligned_resampling_window_follows_the_display_period",
                 frame_aligned_resampling_window_follows_the_display_period as fn(),
+            ),
+            (
+                "an_interval_the_host_told_stands_before_the_display_period",
+                an_interval_the_host_told_stands_before_the_display_period as fn(),
             ),
             (
                 "unknown_refresh_period_uses_the_60_hz_fallback",

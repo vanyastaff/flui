@@ -636,12 +636,13 @@ impl RenderParagraph {
         flui_rendering::RenderUpdateImpact::LAYOUT | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
-    /// Updates the maximum line count.
+    /// Updates the maximum line count. `Some(0)` is no limit, as `None` is.
     pub fn set_max_lines(&mut self, max_lines: Option<u32>) -> flui_rendering::RenderUpdateImpact {
-        if self.painter.max_lines() == max_lines {
+        let previous = self.painter.max_lines();
+        self.painter.set_max_lines(max_lines);
+        if self.painter.max_lines() == previous {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        self.painter.set_max_lines(max_lines);
         flui_rendering::RenderUpdateImpact::LAYOUT | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 

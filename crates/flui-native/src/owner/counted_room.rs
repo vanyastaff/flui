@@ -208,6 +208,7 @@ mod tests {
 
     use super::super::frame_hold::{FrameHold, RoomWait};
     use super::super::frame_lead::{Asked, Start, Ticket};
+    use super::super::frame_pace::FramePace;
     use super::*;
 
     /// A chain told to hold one present fewer has one in it at a time from the next
@@ -532,12 +533,14 @@ mod tests {
     const BEGUN: Begun = Begun {
         overrun: false,
         start: None,
+        pace: None,
     };
 
     /// One that went ahead without.
     const BEGUN_WITHOUT_ROOM: Begun = Begun {
         overrun: true,
         start: None,
+        pace: None,
     };
 
     /// One that is to be seen at the refresh `due`.
@@ -553,6 +556,7 @@ mod tests {
                 planned: due,
                 follows: None,
             }),
+            pace: None,
         }
     }
 
@@ -808,7 +812,8 @@ mod tests {
                         None
                     }
                     FrameHold::Free => {
-                        Some(wait.starts(Some(Duration::from_millis(Self::REFRESH))))
+                        let refresh = Duration::from_millis(Self::REFRESH);
+                        Some(wait.starts(Some(FramePace::of(refresh, false)), now))
                     }
                     _ => None,
                 },

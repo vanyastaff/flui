@@ -9,12 +9,15 @@ use std::rc::Rc;
 
 use flui_interaction::focus::FocusNode;
 use flui_painting::text_boundaries::{WordSegment, is_line_break, word_segments_from};
-use flui_platform::text::store::EditCommand;
+use flui_platform::text::store::{EditCommand, OwnerCalls};
 use flui_view::EventContext;
 
 use super::clipboard::ClipboardTextAction;
+use super::edit_observer::EditObserver;
+use super::input_requests::CompositionCommit;
 use crate::interaction::actions::{
     Action, ActionOutcome, CopySelectionTextIntent, PasteTextIntent, SelectAllTextIntent,
+    TextHistoryIntent,
 };
 use crate::text::controller::TextEditingController;
 
@@ -40,6 +43,57 @@ impl Action<SelectAllTextIntent> for SelectAllTextAction {
 
     fn invoke(&self, _ctx: &mut EventContext<'_>, _intent: &SelectAllTextIntent) -> ActionOutcome {
         self.select_all()
+    }
+}
+
+/// The field's undo and redo.
+pub(super) struct HistoryAction {
+    pub(super) controller: Rc<RefCell<TextEditingController>>,
+    pub(super) focus_node: Rc<RefCell<Rc<FocusNode>>>,
+    /// Both are user edits.
+    pub(super) edits: EditObserver,
+    /// An undo commits the composition first.
+    pub(super) commit: CompositionCommit,
+}
+
+impl Action<TextHistoryIntent> for HistoryAction {
+    fn is_enabled(&self, intent: &TextHistoryIntent) -> bool {
+        let controller = self.controller.borrow();
+        self.focus_node.borrow().can_request_focus()
+            && match intent {
+                TextHistoryIntent::Undo => controller.is_composing() || controller.can_undo(),
+                TextHistoryIntent::Redo => controller.can_redo(),
+            }
+    }
+
+    fn invoke(&self, _ctx: &mut EventContext<'_>, intent: &TextHistoryIntent) -> ActionOutcome {
+        let mut calls = OwnerCalls::new();
+        // The commit alone is an answer: the key goes no further though the
+        // owner's code left nothing to undo.
+        let commits = *intent == TextHistoryIntent::Undo && self.controller.borrow().is_composing();
+        if commits {
+            // What the input method composes is committed, its text kept, and
+            // is then the step the undo takes back (ADR-0142 item 4). The
+            // undo runs though the commit's owner code failed.
+            self.commit.run(&mut calls);
+        }
+        // Owner code of the commit may have disabled the field.
+        let moved = self.is_enabled(intent) && {
+            let controller = self.controller.borrow().clone();
+            let moved = calls.run(|| {
+                self.edits.around(|| match intent {
+                    TextHistoryIntent::Undo => controller.undo(),
+                    TextHistoryIntent::Redo => controller.redo(),
+                })
+            });
+            moved == Some(true)
+        };
+        calls.resume();
+        if moved || commits {
+            ActionOutcome::Performed
+        } else {
+            ActionOutcome::NotPerformed
+        }
     }
 }
 

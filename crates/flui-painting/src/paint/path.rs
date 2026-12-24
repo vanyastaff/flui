@@ -77,27 +77,19 @@ impl ShapeHint {
         }
     }
 
-    /// The shape with the corners it is drawn with, a rectangle when none is curved.
+    /// The shape with the corners it is drawn with ([`RRect::normalized`]), a rectangle when none
+    /// is curved.
     ///
-    /// A corner zero or negative on either axis is square, and radii longer than their sides
-    /// are scaled to fit them ([`RRect::normalized`]), again after a move, which may round a
-    /// side an ulp shorter than its radii. The curves are built from these corners and every
-    /// analytic route reads them, so no reader fits them for itself. A shape with a value
-    /// that is not finite has no outline and stays as given.
+    /// Fitted again after a move, which may round a side an ulp shorter than its radii. The
+    /// curves are built from these corners and every analytic route reads them, so no reader
+    /// fits them for itself. A shape with a value that is not finite has no outline and stays as
+    /// given.
     fn fitted(self) -> Self {
-        let square_or_curved = |corner: Radius<f64>| {
-            if corner.x > 0.0 && corner.y > 0.0 {
-                corner
-            } else {
-                Radius::ZERO
-            }
-        };
         match self {
             Self::RRect(rrect) if rrect.is_rect() => Self::Rect(rrect.rect),
             Self::RSuperellipse(rse) if rse.is_rect() => Self::Rect(rse.outer_rect()),
             Self::RRect(rrect) if has_outline(rrect.rect, rrect_corners(&rrect)) => {
-                let [tl, tr, br, bl] = rrect_corners(&rrect).map(square_or_curved);
-                let rrect = RRect::from_rect_and_corners(rrect.rect, tl, tr, br, bl).normalized();
+                let rrect = rrect.normalized();
                 if rrect.is_rect() {
                     Self::Rect(rrect.rect)
                 } else {
@@ -107,11 +99,9 @@ impl ShapeHint {
             Self::RSuperellipse(rse)
                 if has_outline(rse.outer_rect(), rsuperellipse_corners(&rse)) =>
             {
-                let rect = rse.outer_rect();
-                let [tl, tr, br, bl] = rsuperellipse_corners(&rse).map(square_or_curved);
-                let rse = RSuperellipse::from_rect_and_corners(rect, tl, tr, br, bl).normalized();
+                let rse = rse.normalized();
                 if rse.is_rect() {
-                    Self::Rect(rect)
+                    Self::Rect(rse.outer_rect())
                 } else {
                     Self::RSuperellipse(rse)
                 }

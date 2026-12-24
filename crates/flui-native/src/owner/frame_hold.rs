@@ -24,8 +24,10 @@ use std::time::Duration;
 
 use web_time::Instant;
 
+use super::frame_lead::Start;
 #[cfg(any(windows, x11_host, test))]
-use super::frame_lead::{Asked, FrameLead, Start};
+use super::frame_lead::{Asked, ChainState, FrameLead};
+use super::frame_pace::FramePace;
 #[cfg(any(windows, x11_host, test))]
 use super::frame_times::Took;
 
@@ -94,6 +96,9 @@ pub(crate) struct RoomWait {
     unanswered: u32,
     /// How long before its refresh a frame with room starts.
     lead: FrameLead,
+    /// From when on the last frame asked for keeps to its window's pace; `None` where it waits
+    /// for no chain, and nothing keeps it to a refresh.
+    paced_from: Option<Instant>,
 }
 
 #[cfg(any(windows, x11_host, test))]
@@ -111,6 +116,7 @@ impl RoomWait {
         for (ticket, needed) in took {
             self.lead.took(ticket, needed);
         }
+        let paced = asked.chain != ChainState::Unawaited;
         let until = if let Some(starts) = self.lead.asked(asked, now) {
             self.until = None;
             self.unanswered = 0;
@@ -119,6 +125,7 @@ impl RoomWait {
             let unanswered = self.unanswered;
             *self.until.get_or_insert_with(|| now + grace(unanswered))
         };
+        self.paced_from = paced.then_some(until);
         if until <= now {
             FrameHold::Free
         } else {
@@ -147,26 +154,40 @@ impl RoomWait {
         self.lead.starts_early()
     }
 
-    /// The frame starts, on a display that refreshes every `period`, where that is known.
-    pub(crate) fn starts(&mut self, period: Option<Duration>) -> Begun {
+    /// The frame starts at `now`, in a window of that `pace`, where its display's period is
+    /// known. One that waits for no chain, or that starts before its time as those under a menu
+    /// do, says nothing of when the next one follows: they come at each refresh.
+    pub(crate) fn starts(&mut self, pace: Option<FramePace>, now: Instant) -> Begun {
+        let paced = self.paced_from.is_some_and(|from| from <= now);
         let overrun = self.until.take().is_some();
         self.unanswered = self.unanswered.saturating_add(u32::from(overrun));
-        let start = self.lead.starts(overrun, period);
-        Begun { overrun, start }
+        let start = self.lead.starts(overrun, pace);
+        let kept = |pace: FramePace| if paced { pace } else { pace.at_each_refresh() };
+        Begun {
+            overrun,
+            start,
+            pace: pace.map(kept),
+        }
     }
 }
 
 /// How a window's frame started.
-#[cfg(any(windows, x11_host, test))]
+#[cfg(any(windows, linux_host, test))]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Begun {
     /// It went ahead without room, having waited its grace out unanswered.
     #[cfg_attr(
         not(any(windows, test)),
-        expect(dead_code, reason = "the X11 server counts the presents itself")
+        expect(
+            dead_code,
+            reason = "a Linux display server counts the presents itself"
+        )
     )]
     pub(crate) overrun: bool,
     pub(crate) start: Option<Start>,
+    /// How often the window's frames follow one another; `None` where its display's period is
+    /// unknown.
+    pub(crate) pace: Option<FramePace>,
 }
 
 /// Which steps of a live resize wait until the display shows what a swap chain
@@ -205,7 +226,6 @@ impl ShownWait {
 
 #[cfg(test)]
 mod tests {
-    use super::super::frame_lead::ChainState;
     use super::*;
 
     /// A wake deadline wakes the loop no sooner than a window lets a
@@ -292,7 +312,7 @@ mod tests {
         let mut wait = RoomWait::default();
         let hold = |wait: &mut RoomWait, room, now| wait.hold(chain(room), [], now);
         assert_eq!(hold(&mut wait, true, start), FrameHold::Free, "room");
-        assert!(!wait.starts(None).overrun);
+        assert!(!wait.starts(None, start).overrun);
 
         let mut now = start;
         for expected in [1, 2, 4, 8, 8].map(Duration::from_secs) {
@@ -309,10 +329,10 @@ mod tests {
                 FrameHold::Free,
                 "it goes ahead"
             );
-            assert!(wait.starts(None).overrun, "without room");
+            assert!(wait.starts(None, now).overrun, "without room");
         }
         assert_eq!(hold(&mut wait, true, now), FrameHold::Free);
-        assert!(!wait.starts(None).overrun);
+        assert!(!wait.starts(None, now).overrun);
         assert_eq!(
             hold(&mut wait, false, now),
             FrameHold::Until(now + HOLD_GRACE),
@@ -345,18 +365,78 @@ mod tests {
             drawn_between: false,
         };
         assert_eq!(wait.hold(asked(0, start), [], start), FrameHold::Free);
-        assert!(!wait.starts(Some(refresh)).overrun);
+        assert!(
+            !wait
+                .starts(Some(FramePace::of(refresh, false)), start)
+                .overrun
+        );
         let next = start + refresh;
         let FrameHold::Until(late) = wait.hold(asked(1, next), [], next) else {
             panic!("it starts late in the refresh");
         };
         assert!((next..=next + refresh).contains(&late));
         assert_eq!(wait.hold(asked(0, late), [], late), FrameHold::Free);
-        assert!(!wait.starts(Some(refresh)).overrun);
+        assert!(
+            !wait
+                .starts(Some(FramePace::of(refresh, false)), late)
+                .overrun
+        );
         assert_eq!(
             wait.hold(chain(false), [], late),
             FrameHold::Until(late + HOLD_GRACE)
         );
+    }
+
+    /// On a machine that saves energy, only a frame that waits for its chain and starts at its
+    /// time says that the next one is several refreshes away. One that does not leaves what the
+    /// window's frames taught as it is.
+    /// Red-check: tell the pace as it is, and one that waits for nothing, or starts under a menu
+    /// before its time, says that its next frame is two refreshes away; weigh the lead by the
+    /// pace that is told, and the frame after such a one starts as if none before was known.
+    #[test]
+    fn a_frame_that_keeps_to_no_refresh_tells_no_pace_and_teaches_nothing() {
+        let refresh = Duration::from_millis(7);
+        let (saving, first) = (FramePace::of(refresh, true), Instant::now());
+        let mut wait = RoomWait::default();
+        let mut taught = None;
+        // The window's frames, one for each two refreshes and of a millisecond each: how long
+        // after a refresh one is to start, and the pace it tells where it starts then or at once.
+        let mut frame = |number: u32, state, at_once: bool| {
+            let refreshed = first + refresh * 2 * number;
+            let asked = Asked {
+                chain: state,
+                refreshed: Some(refreshed),
+                wanted: Some(refreshed),
+                ..chain(true)
+            };
+            let hold = wait.hold(asked, taught.take(), refreshed);
+            let time = if let FrameHold::Until(until) = hold {
+                until
+            } else {
+                refreshed
+            };
+            let begun = wait.starts(Some(saving), if at_once { refreshed } else { time });
+            taught = (begun.start).map(|start| (start.ticket, Duration::from_millis(1)));
+            let pace = begun.pace.expect("a display whose period is known");
+            (time - refreshed, pace.shown_for().get())
+        };
+        let empty = ChainState::Holds {
+            presents: 0,
+            room: true,
+        };
+        for number in 0..100 {
+            frame(number, empty, false);
+        }
+        let (waits, shown_for) = frame(100, empty, false);
+        assert!(waits > refresh && shown_for == 2, "{waits:?}, {shown_for}");
+        let unawaited = frame(101, ChainState::Unawaited, false);
+        assert_eq!(unawaited, (Duration::ZERO, 1));
+        frame(102, empty, false); // As after a rest: nothing tells what is on the screen.
+        for (number, at_once, tells) in [(103, true, 1), (104, false, 2)] {
+            let (waits, shown_for) = frame(number, empty, at_once);
+            assert!(waits > refresh / 2, "{number}: {waits:?}");
+            assert_eq!(shown_for, tells, "{number}");
+        }
     }
 
     /// While the display does not answer, fewer and fewer steps of a drag wait for

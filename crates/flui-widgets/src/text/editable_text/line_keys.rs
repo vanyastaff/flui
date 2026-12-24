@@ -1,6 +1,6 @@
-//! The keys of a field of many lines (ADR-0485): which line breaks it takes,
-//! and the ones that move the caret by line, by page and to the ends of a
-//! line or of the text, each by what the last layout shows.
+//! The keys that act by the lines of a field (ADR-0485): which line breaks it
+//! takes, and the ones that move the caret by line, by page, by paragraph and
+//! to the ends of a line or of the text, each by what the last layout shows.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -9,7 +9,9 @@ use std::rc::Rc;
 use flui_foundation::TextDirection;
 use flui_interaction::focus::KeyEventResult;
 use flui_objects::{FieldLines, LineStep, RenderEditable, SubtreeAnchor};
-use flui_painting::text_boundaries::graphemes;
+use flui_painting::text_boundaries::{
+    graphemes, next_grapheme_boundary, previous_grapheme_boundary,
+};
 use flui_painting::typography::TextPosition;
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{Modifiers, NamedKey};
@@ -51,7 +53,7 @@ pub(super) fn enter_breaks_line(
         && (action == EnterAction::Default || modifiers.contains(Modifiers::SHIFT))
 }
 
-/// What a key asks of a field of many lines, before its layout is asked
+/// What a key asks of a field's lines, before its layout is asked
 /// where that is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LineIntent {
@@ -61,14 +63,25 @@ enum LineIntent {
     LineEnd { forward: bool },
     /// Move the caret to an end of the text.
     TextEnd { forward: bool },
+    /// Move the caret to an end of its paragraph, or of the next one that way
+    /// when it stands at that end.
+    Paragraph { forward: bool },
     /// Scroll by a page and leave the caret.
     ScrollPage { forward: bool },
     /// Scroll to an end of the text and leave the caret.
     ScrollEnd { forward: bool },
 }
 
-const fn is_apple(platform: TargetPlatform) -> bool {
+pub(super) const fn is_apple(platform: TargetPlatform) -> bool {
     matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS)
+}
+
+/// The command modifiers among `modifiers`, Shift aside.
+pub(super) fn commands(modifiers: Modifiers) -> Modifiers {
+    [Modifiers::CONTROL, Modifiers::ALT, Modifiers::META]
+        .into_iter()
+        .filter(|&command| modifiers.contains(command))
+        .fold(Modifiers::NONE, Modifiers::union)
 }
 
 /// What `key` asks on `platform`, held with the command modifiers
@@ -77,11 +90,12 @@ const fn is_apple(platform: TargetPlatform) -> bool {
 ///
 /// | Key | macOS, iOS | elsewhere |
 /// |---|---|---|
-/// | Up, Down | a line | a line |
+/// | Up, Down | a line; the text's end in a field of one line | a line |
 /// | Page Up, Page Down | scroll a page; with Shift, select by a page | a page |
 /// | Home, End | scroll to the text's end; with Shift, select to it | the line's end |
 /// | Cmd+Left, Cmd+Right | the line's end | |
 /// | Cmd+Up, Cmd+Down | the text's end | |
+/// | Option+Up, Option+Down | the paragraph's end | |
 /// | Ctrl+Home, Ctrl+End | | the text's end |
 fn line_intent(
     key: NamedKey,
@@ -90,10 +104,7 @@ fn line_intent(
     direction: TextDirection,
 ) -> Option<LineIntent> {
     let shift = modifiers.contains(Modifiers::SHIFT);
-    let commands = [Modifiers::CONTROL, Modifiers::ALT, Modifiers::META]
-        .into_iter()
-        .filter(|&command| modifiers.contains(command))
-        .fold(Modifiers::NONE, Modifiers::union);
+    let commands = commands(modifiers);
     let plain = commands.is_empty();
     let apple = is_apple(platform);
     let command = apple && commands == Modifiers::META;
@@ -106,6 +117,8 @@ fn line_intent(
                 step(LineStep::LineUp, LineStep::LineDown, forward)
             } else if command {
                 LineIntent::TextEnd { forward }
+            } else if apple && commands == Modifiers::ALT {
+                LineIntent::Paragraph { forward }
             } else {
                 return None;
             }
@@ -173,8 +186,8 @@ impl LineKeys {
         }
     }
 
-    /// Answers `key` when the field has many lines and the key acts by them;
-    /// `None` leaves it to the keys a field of one line has too.
+    /// Answers `key` when it acts by the field's lines; `None` leaves it to
+    /// the keys that act by characters and words.
     pub(super) fn answer(
         &self,
         controller: &TextEditingController,
@@ -183,12 +196,30 @@ impl LineKeys {
         platform: TargetPlatform,
         direction: TextDirection,
     ) -> Option<KeyEventResult> {
-        if self.lines.get().is_one() {
-            return None;
-        }
         let extend = modifiers.contains(Modifiers::SHIFT);
         let apple = is_apple(platform);
-        match line_intent(key, modifiers, platform, direction)? {
+        let intent = line_intent(key, modifiers, platform, direction)?;
+        if self.lines.get().is_one() {
+            match intent {
+                // No line that way: an Apple field goes on to the end of the
+                // text, and leaves the key to what encloses it once it is there. The
+                // field answers before a scroll view around it, as in a form.
+                LineIntent::Step(step) if apple => {
+                    let before = controller.revision();
+                    let forward = is_forward(step);
+                    let to = text_end(controller, forward);
+                    move_to_end(controller, to, forward, extend, apple);
+                    return (controller.revision() != before).then_some(KeyEventResult::Handled);
+                }
+                LineIntent::Step(_)
+                | LineIntent::ScrollPage { .. }
+                | LineIntent::ScrollEnd { .. } => return None,
+                LineIntent::LineEnd { .. }
+                | LineIntent::TextEnd { .. }
+                | LineIntent::Paragraph { .. } => {}
+            }
+        }
+        match intent {
             LineIntent::Step(step) => self.step(controller, step, extend, platform),
             LineIntent::LineEnd { forward } => {
                 let to = self.line_end(controller, forward);
@@ -196,6 +227,10 @@ impl LineKeys {
             }
             LineIntent::TextEnd { forward } => {
                 let to = text_end(controller, forward);
+                move_to_end(controller, to, forward, extend, apple);
+            }
+            LineIntent::Paragraph { forward } => {
+                let to = next_paragraph_end(controller, forward, extend);
                 move_to_end(controller, to, forward, extend, apple);
             }
             LineIntent::ScrollPage { forward } => {
@@ -236,7 +271,7 @@ impl LineKeys {
         extend: bool,
         platform: TargetPlatform,
     ) {
-        let forward = matches!(step, LineStep::LineDown | LineStep::PageDown);
+        let forward = is_forward(step);
         let selection = controller.selection();
         // Without Shift a selection collapses: an Apple field steps from its
         // near end, any other from its caret.
@@ -252,24 +287,25 @@ impl LineKeys {
         let before = controller.revision();
         let aim = self.aim.get().filter(|aim| aim.revision == before);
         let x = aim.map(|aim| aim.x);
-        let (to, x) =
-            match self.with_layout(controller, |editable| editable.step_by_line(from, step, x)) {
-                Some(Some(moved)) => (moved.position, Some(moved.x)),
-                // No line that way: an Apple or an Android field goes on to the
-                // end of the text, any other stays.
-                Some(None) if is_apple(platform) || platform == TargetPlatform::Android => {
-                    (text_end(controller, forward), x)
-                }
-                Some(None) => (from, x),
-                None => (
-                    TextPosition::downstream(step_in_text(
-                        &controller.shared_text(),
-                        from.offset,
-                        forward,
-                    )),
-                    None,
-                ),
-            };
+        let (to, x) = match self
+            .with_layout(controller, |editable| editable.step_by_line(from, step, x))
+        {
+            Some(Some(moved)) => (moved.position, Some(moved.x)),
+            // No line that way: an Apple or an Android field goes on to the
+            // end of the text, any other stays. The column of an Apple
+            // field is where it stands then.
+            Some(None) if is_apple(platform) => (text_end(controller, forward), None),
+            Some(None) if platform == TargetPlatform::Android => (text_end(controller, forward), x),
+            Some(None) => (from, x),
+            None => (
+                TextPosition::downstream(step_in_text(
+                    &controller.shared_text(),
+                    from.offset,
+                    forward,
+                )),
+                None,
+            ),
+        };
         controller.move_caret_to(to, extend);
         // A listener that edited in reply ends the run.
         let revision = controller.revision();
@@ -279,8 +315,19 @@ impl LineKeys {
         );
     }
 
+    /// Deletes back to the start of the line the caret is painted on:
+    /// Cmd+Backspace. A caret there deletes nothing, as in the system's own
+    /// text view.
+    pub(super) fn delete_to_line_start(&self, controller: &TextEditingController) {
+        let start = self.line_end(controller, false).offset;
+        controller.delete(|_, caret| start.min(caret)..caret);
+    }
+
     /// The end of the line the caret is painted on.
     fn line_end(&self, controller: &TextEditingController, forward: bool) -> TextPosition {
+        if self.lines.get().is_one() {
+            return text_end(controller, forward);
+        }
         let caret = controller.caret_position();
         let line = self
             .with_layout(controller, |editable| editable.line_range_at(caret))
@@ -314,6 +361,39 @@ impl LineKeys {
             },
         )
     }
+}
+
+const fn is_forward(step: LineStep) -> bool {
+    matches!(step, LineStep::LineDown | LineStep::PageDown)
+}
+
+/// The end of the paragraph that holds `offset`, the text between two line
+/// breaks however many lines it wraps into.
+pub(super) fn paragraph_end(text: &str, offset: usize, forward: bool) -> usize {
+    if forward {
+        line_break_after(text, offset)
+    } else {
+        line_start(text, offset)
+    }
+}
+
+/// Where Option+Up and Option+Down go: a character on, over the break at a
+/// paragraph's end, then to the end of the paragraph there. A selection the
+/// key does not extend collapses to its near end in place of that character.
+fn next_paragraph_end(
+    controller: &TextEditingController,
+    forward: bool,
+    extend: bool,
+) -> TextPosition {
+    let text = controller.shared_text();
+    let selection = controller.selection();
+    let from = match (extend || selection.is_empty(), forward) {
+        (true, true) => next_grapheme_boundary(&text, controller.caret_byte_offset()),
+        (true, false) => previous_grapheme_boundary(&text, controller.caret_byte_offset()),
+        (false, true) => selection.end,
+        (false, false) => selection.start,
+    };
+    TextPosition::downstream(paragraph_end(&text, from, forward))
 }
 
 fn text_end(controller: &TextEditingController, forward: bool) -> TextPosition {
@@ -433,7 +513,13 @@ mod tests {
             ([Linux, Windows], NamedKey::ArrowDown, control, None),
             ([Linux, Windows], NamedKey::ArrowDown, meta, None),
             ([Linux, Windows], NamedKey::ArrowRight, meta, None),
-            ([iOS, MacOS], NamedKey::ArrowDown, Modifiers::ALT, None),
+            (
+                [iOS, MacOS],
+                NamedKey::ArrowDown,
+                Modifiers::ALT,
+                Some(LineIntent::Paragraph { forward }),
+            ),
+            ([Linux, Windows], NamedKey::ArrowDown, Modifiers::ALT, None),
             (
                 [iOS, MacOS],
                 NamedKey::ArrowRight,
