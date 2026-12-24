@@ -1,5 +1,5 @@
 //! The devices the lane plays, as the page has them: which keys and buttons are down, where each
-//! pointer is, how many clicks a press is and whether a composition is open (ADR-0530 §3).
+//! pointer is, how many clicks a press is and whether a composition is open (ADR-0531 §3).
 //!
 //! The DevTools protocol takes each event with the state around it, so [`Devices`] turns an event
 //! into its commands by what it holds, and sends nothing: the lane records an event once Chrome

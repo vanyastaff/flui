@@ -49,7 +49,7 @@ that with a binding every test app gets.
    - Android: an abstract Unix socket, `adb`-forwarded to loopback by the driver, credentials
      through `am start` intent extras read by the Java view.
    - Web: a function the web runner exports, called over the browser's DevTools pipes, with the app's
-     lines through a binding ([ADR-0530](ADR-0530-the-driver-speaks-to-chrome-over-its-own-pipes.md) §6). The token is installed by the driver's preload script and
+     lines through a binding ([ADR-0531](ADR-0531-the-driver-speaks-to-chrome-over-its-own-pipes.md) §6). The token is installed by the driver's preload script and
      is never in a URL.
    - Headless: in-process calls, no transport.
 4. **The agent's operations** are ADR-0238's `Agent` methods, each an owner-inbox job at a frame
@@ -87,7 +87,7 @@ that with a binding every test app gets.
 - **App code installs it (status quo).** Rejected: no example and no third-party app would be
   drivable without editing it, which is exactly what the tool must avoid.
 - **A TCP endpoint for devices.** Rejected: an `adb`-forwarded abstract socket reaches the device
-  without opening a network port, and Chrome's own pipes reach the browser (ADR-0530).
+  without opening a network port, and Chrome's own pipes reach the browser (ADR-0531).
 
 ## Verification
 

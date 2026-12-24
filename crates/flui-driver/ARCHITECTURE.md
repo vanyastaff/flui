@@ -535,7 +535,7 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **A launched Windows app runs in a kill-on-close job.** The app starts suspended and joins the
   job before its first instruction, and the job's handle closes with the session or with the
   driver's process, however that ends.
-- **The Chrome lane's browser is one session's, headless, behind two pipes the driver alone holds** (ADR-0530).
+- **The Chrome lane's browser is one session's, headless, behind two pipes the driver alone holds** (ADR-0531).
   `browser` starts it with `--remote-debugging-pipe`, so it listens on no port, and
   `lane::chrome::devtools::Session` is the only owner of the pipes: one thread blocks writing, one reading,
   and what they share is one record (the commands awaited by number, the app's document, the first reason the

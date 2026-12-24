@@ -30,7 +30,7 @@ testing = []
 wayland = ["dep:reis"]
 # The Chrome lane: a web build of the app served on the loopback, driven in headless Chrome over two pipes
 # of its DevTools protocol (trusted input, an input method, the
-# canvas's screenshot), with the agent reached through the page's export (ADR-0238 §5, ADR-0239, ADR-0530).
+# canvas's screenshot), with the agent reached through the page's export (ADR-0238 §5, ADR-0239, ADR-0531).
 chrome = ["dep:base64", "flui-protocol/page", "dep:icu_segmenter"]
 # The MCP server of `flui mcp`: the protocol's methods as tools, a screenshot in base64
 # (ADR-0421 §10).

@@ -30,7 +30,7 @@
   [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
   for §5 and §9 only: a lease in the window's runtime holds what a client's call leaves, and
   resending and tool hints follow each method's `leaves` (ADR-0421 §12); and
-  [ADR-0530](ADR-0530-the-driver-speaks-to-chrome-over-its-own-pipes.md)
+  [ADR-0531](ADR-0531-the-driver-speaks-to-chrome-over-its-own-pipes.md)
   for §12 only: Chrome alone is needed, no ChromeDriver, and the driver has no network client
 - **Settles:** the still-Proposed items of [ADR-0095](ADR-0095-agent-protocol-schema-crate.md)
   §1 (finder criteria, handle kinds, `effect` as a schema type, event shapes), §3 (`flui mcp` and

@@ -1,5 +1,5 @@
 //! The Chrome lane: a web build of the app in headless Chrome, driven through the DevTools protocol over two
-//! pipes that the driver alone holds (ADR-0238 §5, ADR-0530).
+//! pipes that the driver alone holds (ADR-0238 §5, ADR-0531).
 //!
 //! - **Input.** The DevTools input domain, which Chrome delivers as trusted input through its own input
 //!   pipeline (the page sees the events a person's devices make, with user activation): the mouse, touch

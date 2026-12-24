@@ -1,4 +1,4 @@
-//! A browser driven over two pipes that this process alone holds (ADR-0530 §1).
+//! A browser driven over two pipes that this process alone holds (ADR-0531 §1).
 //!
 //! A Chromium started with `--remote-debugging-pipe` listens on no port: it reads its commands from one pipe
 //! and writes its messages to another, each ended by a NUL, so no other process of the machine can
@@ -309,7 +309,7 @@ mod start {
     impl Piped {
         /// Starts it. On Windows a child inherits every handle that may be inherited, so the two ends may
         /// for the time of this call alone; a process another thread starts meanwhile takes them too, which
-        /// the session outlasts (ADR-0530 §2).
+        /// the session outlasts (ADR-0531 §2).
         #[cfg_attr(
             windows,
             expect(unsafe_code, reason = "marks two owned handles inheritable")

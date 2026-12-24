@@ -1,5 +1,5 @@
 //! One DevTools session with one tab of a browser, over the two pipes the driver alone holds
-//! (ADR-0530 §2, §5, §6), which the lane and the page's connection both ask through a [`Session`].
+//! (ADR-0531 §2, §5, §6), which the lane and the page's connection both ask through a [`Session`].
 //!
 //! - **Two threads that block.** One writes what the callers hand over, one reads. What they share
 //!   is one `State`: the commands awaited by number, which are never reused, the page's document,

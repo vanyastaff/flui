@@ -436,7 +436,7 @@ follows ADR-0215 §5: text, and the keys that spell it, are redacted unless `kee
 | macOS, Linux | Unix socket in a `0700` directory (existing) | env |
 | iOS Simulator | Unix socket on the host filesystem (the simulator shares it) | `SIMCTL_CHILD_FLUI_AGENT_*` env on `simctl launch` |
 | Android | abstract Unix socket `@flui-agent-<random>` (`interprocess` namespaced name); host side `adb forward tcp:0 localabstract:…` bound to 127.0.0.1 | intent extras `flui.agent.endpoint`, `flui.agent.token` on `am start`, read by the Android runner through the Java view (ADR-0237) |
-| Chrome | the driver adds a script that installs the launch object (the export's name as the endpoint, and the token) in each new document of the app's origin before the wasm starts. The web runner exports `__flui_agent` as `{ version, connect(onLine) }`; the driver connects with a function that reports each line through a DevTools binding, and sends each line with `send` on the connection `connect` answered (`Runtime.callFunctionOn`), over two pipes nobody else holds (ADR-0530) | the preload script; no URL parameter carries the token |
+| Chrome | the driver adds a script that installs the launch object (the export's name as the endpoint, and the token) in each new document of the app's origin before the wasm starts. The web runner exports `__flui_agent` as `{ version, connect(onLine) }`; the driver connects with a function that reports each line through a DevTools binding, and sends each line with `send` on the connection `connect` answered (`Runtime.callFunctionOn`), over two pipes nobody else holds (ADR-0531) | the preload script; no URL parameter carries the token |
 | Headless | none: `flui_testing::Headless` calls the runtime's agent in-process; `flui-driver` has no headless lane (ADR-0400 §1) | — |
 
 `FLUI_AGENT_EXIT_ON_DISCONNECT=1` (env or extra) makes a launched app exit when its driver's
@@ -1022,7 +1022,7 @@ Everything a user needs ships in `flui-driver`, `flui-cli` and the inspector. Th
 enforced, not just intended.
 
 - **No network beyond the target.** The driver's dependencies carry no HTTP client, which `deny.toml` holds
-  (ADR-0530 §7), and it fetches nothing. Sockets are opened only to loopback and to the `adb`-forwarded port.
+  (ADR-0531 §7), and it fetches nothing. Sockets are opened only to loopback and to the `adb`-forwarded port.
 - **No model in a check.** No method in `METHODS` calls out to a model. The `vision` group serves
   images to an agent; it never sends them anywhere. R44's advisory rule keeps an agent's opinion
   out of verdicts.

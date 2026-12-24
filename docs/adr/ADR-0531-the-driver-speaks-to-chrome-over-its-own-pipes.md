@@ -1,4 +1,4 @@
-# ADR-0530: The driver speaks the DevTools protocol to Chrome over two pipes it alone holds
+# ADR-0531: The driver speaks the DevTools protocol to Chrome over two pipes it alone holds
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
