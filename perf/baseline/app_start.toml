@@ -4,7 +4,7 @@
 
 [app_start]
 allocated_bytes = 1159553
-allocations = 4956
+allocations = 4958
 elements = 503
 instructions = 8928307
 reallocations = 200
