@@ -5,6 +5,8 @@ use bytemuck::{Pod, Zeroable};
 use flui_foundation::geometry::{RRect, RSuperellipse, Radius, Rect};
 use glam::{DMat4, DVec2, Vec2Swizzles, dvec2};
 
+use crate::record::clip_contour::on_grid;
+
 /// One rounded box, or [`ClipSlot::NONE`]: an entry of a segment's clip table,
 /// and the uniform of a path batch.
 ///
@@ -160,13 +162,6 @@ impl ClipSlot {
         const LONGEST: f64 = (1_u64 << 62) as f64;
         /// The product of two sides is within eleven levels of their corner.
         const LEAN: f64 = 0.2;
-        /// How far a hard shape is moved left and up, in pixels. A pixel whose
-        /// centre lies on one of its sides is then held by the shape right of
-        /// that side or below it, and by no other, as the rasterizer and a
-        /// mask have it. It is over what an `f32` rounds off within 8192 pixels
-        /// of the origin. No side runs along it through two centres: the two
-        /// parts are in no ratio of whole numbers.
-        const TIE: DVec2 = dvec2(1.0 / 512.0, 0.618_033_988_749_895 / 512.0);
 
         let (a, b) = (transform.x_axis.x, transform.x_axis.y);
         let (c, d) = (transform.y_axis.x, transform.y_axis.y);
@@ -240,17 +235,22 @@ impl ClipSlot {
             return None;
         }
         let half = 0.5 * size * (1.0 - left_out / size.element_product()).sqrt();
-        let tie = if hard {
-            dvec2(axes[0].dot(TIE), axes[1].dot(TIE))
-        } else {
-            DVec2::ZERO
-        };
-        let (first, last) = (centre - half - tie, centre + half - tie);
+        let (first, last) = (centre - half, centre + half);
         let [top_left, top_right, bottom_right, bottom_left] = radii;
         let turn = |from: f64, to: f64| from.midpoint(to) as f32;
+        let sides = if hard {
+            let [along_first, along_second] =
+                [0, 1].map(|at| hard_sides(first[at], last[at], axes[at]));
+            [
+                [along_first[0], along_second[0]],
+                [along_first[1], along_second[1]],
+            ]
+        } else {
+            [first.as_vec2().to_array(), last.as_vec2().to_array()]
+        };
         let slot = Self {
-            first: first.as_vec2().to_array(),
-            last: last.as_vec2().to_array(),
+            first: sides[0],
+            last: sides[1],
             radii_x: radii.map(|corner| corner.x as f32),
             radii_y: radii.map(|corner| corner.y as f32),
             axes: [
@@ -318,6 +318,50 @@ impl ClipSlot {
     }
 }
 
+/// The coordinates a hard shape's sides at `first` and `last` along `axis` are
+/// held at, for a shader that counts a centre on a side as inside.
+///
+/// The centre of a pixel on a side belongs to the shape right of the side, and
+/// on a level one to the shape below it, as a scissor and a mask have it
+/// ([`held_pixels`](crate::record::clip_chain::held_pixels)). Of the two sides
+/// the one that leaves its centres out moves to the next `f32` inward. Both
+/// shapes beside a line, under one transform, round it to one `f32` and ask one
+/// coordinate of a centre, so exactly one of them holds it, at any angle and as
+/// far out as a pixel has one. Along the screen's own axes that coordinate is exact,
+/// and rounding the side towards the centres that lie past it keeps the answer
+/// of the `f64`, which is a scissor's. Along others it is an `f32` product, and
+/// a mask beside the shape may tell a centre within that rounding the other way.
+fn hard_sides(first: f64, last: f64, axis: DVec2) -> [f32; 2] {
+    /// A slope that leaves the grid of [`on_grid`] by less than a step over a
+    /// thousand pixels: a level side.
+    const LEVEL: f64 = 1e-9;
+
+    let sides = on_grid(dvec2(first, last));
+    let ahead = if axis.x.abs() > LEVEL { axis.x } else { axis.y };
+    if ahead > 0.0 {
+        // `first <= at` and `at < last`.
+        [up(sides.x), up(sides.y).next_down()]
+    } else {
+        // `first < at` and `at <= last`.
+        [down(sides.x).next_up(), down(sides.y)]
+    }
+}
+
+/// The least `f32` that is not less than `at`.
+fn up(at: f64) -> f32 {
+    let near = at as f32;
+    if f64::from(near) < at {
+        near.next_up()
+    } else {
+        near
+    }
+}
+
+/// The greatest `f32` that is not more than `at`.
+fn down(at: f64) -> f32 {
+    -up(-at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,6 +371,20 @@ mod tests {
     ///
     /// Red-check: with the bound left out, the boxes of 10^19 and of 10^39
     /// have a slot, the second of infinite sides.
+    /// A side that leans by what a sine rounds off faces where a level one does.
+    ///
+    /// Red-check: with the slope told by its sign alone, the leaning side opens
+    /// the other end.
+    #[test]
+    fn a_side_that_leans_by_a_rounding_is_level() {
+        let level = hard_sides(2.5, 6.5, dvec2(0.0, 1.0));
+        assert_eq!(level, [2.5, 6.5_f32.next_down()]);
+        let sine = std::f64::consts::PI.sin();
+        assert_eq!(hard_sides(2.5, 6.5, dvec2(-sine, 1.0)), level);
+        let turned = hard_sides(2.5, 6.5, dvec2(sine, -1.0));
+        assert_eq!(turned, [2.5_f32.next_up(), 6.5]);
+    }
+
     #[test]
     fn a_slot_holds_no_box_its_shader_cannot_measure() {
         for (side, held) in [

@@ -710,12 +710,18 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   negative extents or radii and unsupported transforms return typed errors, never a clamped shape
   (`clip_failures_and_singular_membership_recover`).
 - **The form of a chain says what cuts by it** (`ClipForm`,
-  [ADR-0489](../../docs/adr/ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)):
-  a scissor where every link is an upright rectangle that leaves whole pixels, a slot of the clip
-  table for one other shape among them, and a mask for the rest. A run of draws (`run_clip`) and
-  the composite of a group (`GpuReplay::composite_group_texture`) ask the same chain
+  [ADR-0489](../../docs/adr/ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)),
+  told link by link as it is recorded: a scissor where every link is an upright rectangle that
+  leaves whole pixels, a slot of the clip table for one other shape among them, and a mask for the
+  rest. A run of draws in either pass (`replay/flush/run_clip.rs`) and the composite of a group
+  (`GpuReplay::composite_group_texture`) ask the same chain, and a run that cannot read its form
+  reads the mask: a shadow, which has no slot, and a run that isolates its coverage
   (`a_chain_is_cut_by_what_its_draws_carry`,
   `a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip`).
+- **Hard clips of one transform that share a side share no pixel and leave none out,** at any angle, wherever
+  they stand, and where a scissor holds one of them and a slot the other (`held_pixels`,
+  `hard_sides`, `hard_clips_side_by_side_draw_each_pixel_once`,
+  `a_hard_rounded_clip_beside_a_hard_rectangle_draws_each_pixel_once`).
 - **A chain is bounded, and so is what its masks cost.** A chain holds `MAX_CLIP_DEPTH` links and a
   path `MAX_PATH_COMMANDS` commands. The masks of a frame may take 2²⁶ units of work, one for an
   edge looked at (`GpuResources::clip_work_left`), and the mask that would pass that is refused on
@@ -760,17 +766,9 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   footprint no draw reaches fails closed to the empty mask, and a cached mask answers only crops
   it contains (`a_partial_frame_resolves_clip_coverage_only_inside_its_damage`). Preparation keeps
   bindings within one submission encoder.
-- **A chain says what cuts its draws** (`ClipForm`,
-  [ADR-0489](../../docs/adr/ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)),
-  told link by link as it is recorded: the scissor for hard upright rectangles on whole root
-  pixels, the slot for one rounded shape among them, a mask for every other chain. Both passes ask
-  `replay/flush/run_clip.rs` what cuts a run: a shadow, which has no slot, and a run that isolates
-  its coverage read a mask where the form is not theirs to read
-  (`a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip`,
-  `a_chain_is_cut_by_what_its_draws_carry`). A slot gives a pixel the area its shape covers of it
-  (`clipShapeCoverage`), what a mask counts by samples: one comparison for a pixel level with no
-  corner, the nearest side's exact part of one on a side, and in a corner the part the nearest
-  tangent leaves less the sliver up to the curve
+- **A slot gives a pixel the area its shape covers of it** (`clipShapeCoverage`), what a mask counts
+  by samples: one comparison for a pixel level with no corner, the nearest side's exact part of one
+  on a side, and in a corner the part the nearest tangent leaves less the sliver up to the curve
   (`a_slot_gives_a_pixel_the_area_a_side_leaves_of_it`,
   `a_slot_is_near_the_area_of_its_shape_at_a_corner`,
   `a_rounded_clip_thinner_than_a_pixel_leaves_its_area`). It holds each side by its own coordinate

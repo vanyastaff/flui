@@ -139,6 +139,14 @@ impl GpuStateStack {
         std::mem::take(&mut self.clip_opened)
     }
 
+    /// The transform in force as a link of the chain holds it: a slot made from
+    /// it is the one [`ClipForm::slot_of`](crate::record::clip_chain::ClipForm::slot_of)
+    /// answers for that link.
+    fn clip_mapping(&self) -> glam::DMat4 {
+        let in_force = *self.ctm.draw();
+        ValidatedAffine::try_new(in_force).map_or(in_force, ValidatedAffine::matrix)
+    }
+
     /// Links `shape` under the transform in force, which it answers.
     pub(crate) fn append_clip(
         &mut self,
@@ -660,7 +668,8 @@ impl GpuStateStack {
     /// draw carries one slot, so the slot of a clip above is replaced.
     pub(crate) fn clip_rrect(&mut self, rrect: RRect, surface_size: (u32, u32), hard: bool) {
         self.clip_opened = true;
-        self.sdf_clip = ClipSlot::rrect(rrect, self.ctm.draw(), hard).unwrap_or(ClipSlot::NONE);
+        self.sdf_clip =
+            ClipSlot::rrect(rrect, &self.clip_mapping(), hard).unwrap_or(ClipSlot::NONE);
 
         // The scissor is the clip's bounding box, covering every pixel the
         // clip touches (ADR-0098 §6): the slot, or the chain's mask where a
@@ -681,7 +690,7 @@ impl GpuStateStack {
     ) {
         self.clip_opened = true;
         self.sdf_clip =
-            ClipSlot::rsuperellipse(rse, self.ctm.draw(), hard).unwrap_or(ClipSlot::NONE);
+            ClipSlot::rsuperellipse(rse, &self.clip_mapping(), hard).unwrap_or(ClipSlot::NONE);
 
         // Covering, for the reason spelled out in `clip_rrect`.
         self.clip_rect_enclosing(rse.outer_rect(), surface_size);
@@ -808,6 +817,13 @@ mod tests {
                 Rect::from_ltrb(2.0, 3.25, 6.0, 9.75),
                 RootRect::new(-10, 2, 7, 4),
             ),
+            (
+                "half round",
+                Matrix4::rotation_z(std::f64::consts::PI),
+                AtRest,
+                Rect::from_ltrb(2.0, 3.25, 6.0, 9.75),
+                RootRect::new(-6, -10, 4, 7),
+            ),
         ];
         for (what, transform, motion, rect, kept) in rows {
             let mut stack = identity_stack();
@@ -839,6 +855,80 @@ mod tests {
                 .clip_content_rect(rect, ClipOp::Intersect, true, &mut budget, (64, 64))
                 .expect("a finite rectangle records");
             assert_eq!(outside.current_scissor(), Some(kept));
+        }
+    }
+
+    /// The box of a `RotatedBox`, turned about the middle of its place, lies on
+    /// the pixels its place does, though the sine of a half turn and the way
+    /// there and back leave its edges at a value like -8.9e-16. So an
+    /// antialiased clip to it is a scissor with no edge to blend, and a rounded
+    /// one leaves nothing outside those pixels.
+    ///
+    /// Red-check: with the edges told in `f64` and not on a mask's grid, the
+    /// boxes whose edge comes back beside 0 take a slot, and a rounded clip to
+    /// one holds a column or a row more.
+    #[test]
+    fn a_box_turned_onto_whole_pixels_is_a_scissor() {
+        use std::f64::consts::FRAC_PI_2;
+
+        use crate::record::clip_geometry::ValidatedClip;
+        use flui_foundation::geometry::Matrix4;
+
+        for turns in 0..4_u32 {
+            for (width, height) in (10_u32..400)
+                .step_by(7)
+                .zip((10_u32..400).rev().step_by(11))
+            {
+                let place = if turns.is_multiple_of(2) {
+                    (width, height)
+                } else {
+                    (height, width)
+                };
+                let middle =
+                    |(across, down): (u32, u32)| (f64::from(across) / 2.0, f64::from(down) / 2.0);
+                let (to, from) = (middle(place), middle((width, height)));
+                let mut stack = identity_stack();
+                let mut budget = crate::record::budget::RecordingBudget::new(1 << 20, 1 << 20);
+                stack.concat(
+                    &(Matrix4::translation(to.0, to.1, 0.0)
+                        * Matrix4::rotation_z(FRAC_PI_2 * f64::from(turns))
+                        * Matrix4::translation(-from.0, -from.1, 0.0)),
+                    flui_layer::Motion::AtRest,
+                );
+                let child = Rect::from_ltrb(0.0, 0.0, f64::from(width), f64::from(height));
+                stack.save();
+                stack
+                    .clip_content_rect(child, ClipOp::Intersect, false, &mut budget, (400, 400))
+                    .expect("a finite rectangle records");
+                let what = format!("{width} by {height}, {turns} turns");
+                assert_eq!(
+                    stack.current_scissor(),
+                    Some(RootRect::new(0, 0, place.0, place.1)),
+                    "{what}"
+                );
+                let chain = stack.clip_chain_ref();
+                assert_eq!(chain.form(), ClipForm::Scissor, "{what}");
+                assert!(!chain.has_antialias(), "{what}");
+
+                stack.restore();
+                stack
+                    .append_clip(
+                        ValidatedClip::rrect(RRect::from_rect_circular(child, 4.0))
+                            .expect("a finite shape"),
+                        ClipOp::Intersect,
+                        false,
+                        &mut budget,
+                    )
+                    .expect("the link records");
+                assert_eq!(
+                    stack
+                        .clip_chain_ref()
+                        .root_pixels()
+                        .expect("the clip is finite"),
+                    Some(RootRect::new(0, 0, place.0, place.1).bounds()),
+                    "{what}, rounded"
+                );
+            }
         }
     }
 
@@ -1096,8 +1186,9 @@ mod tests {
     /// taken from the first link that has a box, "a hard rectangle in an
     /// antialiased one" names the hard one; with the slot taken wherever there
     /// is one, the rows squeezed to a pixel and skewed by two are `Slot`; with
-    /// an antialiased rectangle on whole pixels recorded as it came, its row has
-    /// an edge to blend.
+    /// a draw's slot made from the transform as it came, "a rounded one a
+    /// quarter turned" has two slots; with an antialiased rectangle on whole
+    /// pixels recorded as it came, its row has an edge to blend.
     #[test]
     fn a_chain_is_cut_by_what_its_draws_carry() {
         use crate::record::{
@@ -1118,12 +1209,14 @@ mod tests {
             Squircle,
             Scale(f32, f32),
             Turn(f32),
+            /// A quarter turn, whose cosine rounds to 6.1e-17.
+            Quarter,
             /// A horizontal skew by this many pixels a pixel.
             Skew(f64),
         }
-        use Link::{Moving, Rounded, Scale, Skew, SoftRect, Squircle, Turn, Upright};
+        use Link::{Moving, Quarter, Rounded, Scale, Skew, SoftRect, Squircle, Turn, Upright};
         const SURFACE: (u32, u32) = (96, 96);
-        let rows: [(&str, &[Link], ClipForm); 34] = [
+        let rows: [(&str, &[Link], ClipForm); 35] = [
             ("nothing", &[], Unclipped),
             ("a rectangle", &[Upright(4.0)], Scissor),
             ("two rectangles", &[Upright(4.0), Upright(8.0)], Scissor),
@@ -1200,6 +1293,7 @@ mod tests {
                 Mask,
             ),
             ("a turned rounded one", &[Turn(0.3), Rounded], Slot),
+            ("a rounded one a quarter turned", &[Quarter, Rounded], Slot),
             (
                 "a rounded one within a pixel",
                 &[Scale(0.001, 0.001), Rounded],
@@ -1287,6 +1381,15 @@ mod tests {
                     Skew(by) => {
                         stack.concat(
                             &flui_foundation::geometry::Matrix4::skew_2d(by.atan(), 0.0),
+                            flui_layer::Motion::AtRest,
+                        );
+                        continue;
+                    }
+                    Quarter => {
+                        stack.concat(
+                            &flui_foundation::geometry::Matrix4::rotation_z(
+                                std::f64::consts::FRAC_PI_2,
+                            ),
                             flui_layer::Motion::AtRest,
                         );
                         continue;

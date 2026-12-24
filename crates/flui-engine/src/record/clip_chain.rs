@@ -93,9 +93,10 @@ impl ClipForm {
 /// has every edge between two pixels. `None` for every other.
 ///
 /// A centre on the left or the top edge is held and one on the right or the
-/// bottom is not, as in a mask, and told on a mask's grid ([`on_grid`]): an edge
-/// at 25 scaled by 1.1 stands at 27.500000000000004. An antialiased edge is told
-/// in the `f32` its geometry is drawn by.
+/// bottom is not, as in a mask. The edges are told on a mask's grid ([`on_grid`]),
+/// which takes out what an `f64` rounds off: an edge at 25 scaled by 1.1 stands
+/// at 27.500000000000004, and one of a turned box at -8.9e-16. An antialiased
+/// edge is told in the `f32` its geometry is drawn by besides.
 pub(crate) fn held_pixels(
     rect: Rect<f64>,
     affine: ValidatedAffine,
@@ -109,14 +110,14 @@ pub(crate) fn held_pixels(
     }
     let bounds = affine.map_bounds(rect).ok()??;
     let corners = [
-        dvec2(bounds.left(), bounds.top()),
-        dvec2(bounds.right(), bounds.bottom()),
+        on_grid(dvec2(bounds.left(), bounds.top())),
+        on_grid(dvec2(bounds.right(), bounds.bottom())),
     ];
     let whole = |corner: &DVec2| corner.as_vec2().fract() == Vec2::ZERO;
     if !hard && !corners.iter().all(whole) {
         return None;
     }
-    let [first, last] = corners.map(|corner| (on_grid(corner) - 0.5).ceil());
+    let [first, last] = corners.map(|corner| (corner - 0.5).ceil());
     Some(Rect::from_ltrb(first.x, first.y, last.x, last.y))
 }
 
@@ -173,14 +174,18 @@ impl ClipLink {
             return Ok(held);
         }
         let bounds = self.root_bounds()?;
-        // In the `f32` [`held_pixels`] tells an antialiased edge in.
-        let [left, top] = [bounds.left(), bounds.top()].map(|low| (low as f32).floor());
-        let [right, bottom] = [bounds.right(), bounds.bottom()].map(|high| (high as f32).ceil());
+        // Told as [`held_pixels`] tells an antialiased edge.
+        let low = on_grid(dvec2(bounds.left(), bounds.top()))
+            .as_vec2()
+            .floor();
+        let high = on_grid(dvec2(bounds.right(), bounds.bottom()))
+            .as_vec2()
+            .ceil();
         Ok(Rect::from_ltrb(
-            left.into(),
-            top.into(),
-            right.into(),
-            bottom.into(),
+            low.x.into(),
+            low.y.into(),
+            high.x.into(),
+            high.y.into(),
         ))
     }
 }

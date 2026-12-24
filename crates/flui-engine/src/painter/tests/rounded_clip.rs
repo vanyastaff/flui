@@ -1386,26 +1386,19 @@ fn a_group_is_cut_by_the_clip_it_owns() {
 }
 
 /// Hard clips that share a side share no pixel and leave none out, whatever
-/// turns them: a pixel whose centre lies on the side is held by one of the two.
-/// Each turn here is scaled so that the sides pass through the centres of
-/// pixels, and each strip is drawn with half its colour, so a pixel drawn twice
-/// is brighter than one drawn once.
+/// turns them and however far they lie from the origin: a pixel whose centre is
+/// on the side is held by one of the two. Each turn here is scaled so that the
+/// sides pass through the centres of pixels, and each strip is drawn with half
+/// its colour, so a pixel drawn twice is brighter than one drawn once.
 ///
-/// Red-check: with a hard slot's sides left where they stand, the strips of
-/// every turn but the quarter one draw the pixels of their common sides twice.
+/// Red-check: with both sides of a hard slot closed, the strips of every turn
+/// that takes a slot draw the pixels of their common sides twice.
 #[test]
 fn hard_clips_side_by_side_draw_each_pixel_once() {
-    const SIZE: (u32, u32) = (96, 96);
     // The strips lie from 0 to 12 across and from -20 to 20 down.
     const SIDES: [f64; 4] = [0.0, 3.0, 5.0, 12.0];
-    let half = Color::rgba(255, 255, 255, 128);
-    let mut stage = Stage::new(SIZE);
-    let once = stage
-        .frame(|painter| painter.draw_rect(Rect::from_ltrb(0.0, 0.0, 9.0, 9.0), &Paint::fill(half)))
-        .expect("the frame of one square renders")
-        .pixels[0];
     // Where the strips' first axis points on the screen, in whole pixels.
-    for (what, across) in [
+    const TURNS: [(&str, (f64, f64)); 9] = [
         ("upright, from the middle of a pixel", (1.0, 0.0)),
         ("a quarter turned", (0.0, 1.0)),
         ("a quarter turned back", (0.0, -1.0)),
@@ -1413,59 +1406,158 @@ fn hard_clips_side_by_side_draw_each_pixel_once() {
         ("three eighths turned", (-1.0, 1.0)),
         ("one in two", (2.0, 1.0)),
         ("two in one, back", (1.0, -2.0)),
+        ("three in four", (4.0, 3.0)),
         ("one in three, half round", (-3.0, -1.0)),
-    ] {
-        let (across_x, across_y): (f64, f64) = across;
-        let length = across_x.hypot(across_y);
-        // A step of one whole line of centres, and at least two pixels wide.
-        let scale = (2.0 * length).ceil() / length;
-        let turn = Matrix4::translation(48.5, 48.5, 0.0)
-            * Matrix4::rotation_z(across_y.atan2(across_x))
-            * Matrix4::scaling(scale, scale, 1.0);
-        let strips = stage
-            .frame(|painter| {
-                painter.state.concat(&turn, flui_layer::Motion::Moving);
-                for sides in SIDES.windows(2) {
-                    painter.save();
-                    let strip = Rect::from_ltrb(sides[0], -20.0, sides[1], 20.0);
-                    painter.clip_rect(strip, Clip::HardEdge);
-                    painter.draw_rect(
-                        Rect::from_ltrb(-60.0, -60.0, 60.0, 60.0),
-                        &Paint::fill(half).with_anti_alias(false),
-                    );
-                    painter.restore();
+    ];
+    const SEEN: usize = 96;
+    let half = Color::rgba(255, 255, 255, 128);
+    for width in [SEEN, 4096] {
+        let mut stage = Stage::new((width as u32, SEEN as u32));
+        let left = width - SEEN;
+        let once = drawn_once(&mut stage, half);
+        for (what, (across_x, across_y)) in TURNS {
+            let length = across_x.hypot(across_y);
+            // A step of one whole line of centres, and at least two pixels wide.
+            let scale = (2.0 * length).ceil() / length;
+            let turn = Matrix4::translation(left as f64 + 48.5, 48.5, 0.0)
+                * Matrix4::rotation_z(across_y.atan2(across_x))
+                * Matrix4::scaling(scale, scale, 1.0);
+            let strips = stage
+                .frame(|painter| {
+                    painter.state.concat(&turn, flui_layer::Motion::Moving);
+                    for sides in SIDES.windows(2) {
+                        painter.save();
+                        let strip = Rect::from_ltrb(sides[0], -20.0, sides[1], 20.0);
+                        painter.clip_rect(strip, Clip::HardEdge);
+                        painter.draw_rect(
+                            Rect::from_ltrb(-60.0, -60.0, 60.0, 60.0),
+                            &Paint::fill(half).with_anti_alias(false),
+                        );
+                        painter.restore();
+                    }
+                })
+                .expect("the frame of the strips renders");
+            assert_eq!(strips.work.clip_masks, 0, "{what}");
+            let back = turn.try_inverse().expect("a turn has an inverse");
+            let (mut held, mut on_a_side) = (0, 0);
+            for (at, drawn) in strips.pixels.as_chunks::<4>().0.iter().enumerate() {
+                let (x, y) = (at % width, at / width);
+                if x < left {
+                    continue;
                 }
-            })
-            .expect("the frame of the strips renders");
-        assert_eq!(strips.work.clip_masks, 0, "{what}");
-        let back = turn.try_inverse().expect("a turn has an inverse");
-        let (mut held, mut on_a_side) = (0, 0);
-        for (at, drawn) in strips.pixels.as_chunks::<4>().0.iter().enumerate() {
-            let (x, y) = (at % SIZE.0 as usize, at / SIZE.0 as usize);
-            let (across, down) = back.transform_point(x as f64 + 0.5, y as f64 + 0.5);
-            let from_a_side = |sides: &[f64], at: f64| {
-                sides
-                    .iter()
-                    .map(|side| (side - at).abs())
-                    .fold(f64::INFINITY, f64::min)
-            };
-            // One of the two shapes beside an outer side is not drawn here.
-            let outer = from_a_side(&[0.0, 12.0], across).min(from_a_side(&[-20.0, 20.0], down));
-            if outer < 1e-3 {
-                continue;
+                let (across, down) = back.transform_point(x as f64 + 0.5, y as f64 + 0.5);
+                let from_a_side = |sides: &[f64], at: f64| {
+                    sides
+                        .iter()
+                        .map(|side| (side - at).abs())
+                        .fold(f64::INFINITY, f64::min)
+                };
+                // One of the two shapes beside an outer side is not drawn here.
+                let outer =
+                    from_a_side(&[0.0, 12.0], across).min(from_a_side(&[-20.0, 20.0], down));
+                if outer < 1e-3 {
+                    continue;
+                }
+                let inside = (0.0..12.0).contains(&across) && (-20.0..20.0).contains(&down);
+                held += usize::from(inside);
+                on_a_side += usize::from(inside && from_a_side(&[3.0, 5.0], across) < 1e-9);
+                assert_eq!(
+                    drawn[0],
+                    if inside { once } else { 0 },
+                    "{what} on {width} pixels, ({x}, {y}): {across} across and {down} down"
+                );
             }
-            let inside = (0.0..12.0).contains(&across) && (-20.0..20.0).contains(&down);
-            held += usize::from(inside);
-            on_a_side += usize::from(inside && from_a_side(&[3.0, 5.0], across) < 1e-9);
-            assert_eq!(
-                drawn[0],
-                if inside { once } else { 0 },
-                "{what}, pixel ({x}, {y}), {across} across and {down} down"
+            assert!(
+                held > 300 && on_a_side > 20,
+                "{what} on {width} pixels: {held} in the strips, {on_a_side} on their sides"
             );
         }
-        assert!(
-            held > 300 && on_a_side > 20,
-            "{what}: {held} pixels in the strips, {on_a_side} on their sides"
-        );
+    }
+}
+
+/// What a pixel drawn once in `color` holds of red.
+fn drawn_once(stage: &mut Stage, color: Color) -> u8 {
+    stage
+        .frame(|painter| {
+            painter.draw_rect(Rect::from_ltrb(0.0, 0.0, 9.0, 9.0), &Paint::fill(color));
+        })
+        .expect("the frame of one square renders")
+        .pixels[0]
+}
+
+/// The straight side of a hard rounded shape is told as the scissor of a hard
+/// rectangle is: the two side by side draw each pixel once, wherever in a pixel
+/// the side between them stands and whichever way it faces.
+///
+/// Red-check: with both sides of the slot closed, a side through the centres of
+/// pixels draws them twice; with a side rounded to the nearest `f32`, one a
+/// little past a centre far from the origin draws that pixel twice or not at all.
+#[test]
+fn a_hard_rounded_clip_beside_a_hard_rectangle_draws_each_pixel_once() {
+    const SEEN: usize = 96;
+    /// Under half of what parts two `f32` past 2048.
+    const NEAR: f64 = 1.0 / 16384.0;
+    let half = Color::rgba(255, 255, 255, 128);
+    for width in [SEEN, 4096] {
+        let mut stage = Stage::new((width as u32, SEEN as u32));
+        let left = width - SEEN;
+        let once = drawn_once(&mut stage, half);
+        for turns in 0..4 {
+            let turn = Matrix4::translation(left as f64 + 48.0, 48.0, 0.0)
+                * Matrix4::rotation_z(std::f64::consts::FRAC_PI_2 * f64::from(turns));
+            for (side, superellipse, rectangle_first) in [0.5 - NEAR, 0.5, 0.5 + NEAR]
+                .into_iter()
+                .flat_map(|side| [(side, false), (side, true)])
+                .flat_map(|(side, curve)| [(side, curve, false), (side, curve, true)])
+            {
+                let before = Rect::from_ltrb(-20.0, -20.0, side, 20.0);
+                let after = Rect::from_ltrb(side, -20.0, 20.0, 20.0);
+                let (rectangle, rounded) = if rectangle_first {
+                    (before, after)
+                } else {
+                    (after, before)
+                };
+                let pair = stage
+                    .frame(|painter| {
+                        painter.state.concat(&turn, flui_layer::Motion::Moving);
+                        for round in [false, true] {
+                            painter.save();
+                            match (round, superellipse) {
+                                (false, _) => painter.clip_rect(rectangle, Clip::HardEdge),
+                                (true, false) => painter.clip_rrect(
+                                    RRect::from_rect_circular(rounded, 6.0),
+                                    Clip::HardEdge,
+                                ),
+                                (true, true) => painter.clip_rsuperellipse(
+                                    RSuperellipse::from_rect_circular(rounded, 6.0),
+                                    Clip::HardEdge,
+                                ),
+                            }
+                            painter.draw_rect(
+                                Rect::from_ltrb(-60.0, -60.0, 60.0, 60.0),
+                                &Paint::fill(half).with_anti_alias(false),
+                            );
+                            painter.restore();
+                        }
+                    })
+                    .expect("the frame of the pair renders");
+                let what = format!(
+                    "{turns} quarter turns on {width} pixels, a side at {side}, superellipse: \
+                     {superellipse}, the rectangle first: {rectangle_first}"
+                );
+                assert_eq!(pair.work.clip_masks, 0, "{what}");
+                for at in 0..SEEN {
+                    // A line through the middle, across the side the two share
+                    // and away from the corners.
+                    let (x, y) = if turns % 2 == 0 { (at, 46) } else { (46, at) };
+                    let expected = if (28..68).contains(&at) { once } else { 0 };
+                    assert_eq!(
+                        pair.pixels[(y * width + left + x) * 4],
+                        expected,
+                        "{what}: pixel {at} of the line"
+                    );
+                }
+            }
+        }
     }
 }

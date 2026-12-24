@@ -33,8 +33,14 @@ fn cutByLine(distance: f32, run: vec2<f32>) -> LineCut {
 /// away from its tangent at `x` from where they touch, `k c^3 / 24` in all
 /// over a chord `c`. It holds while no corner bends to much less than a pixel
 /// (`ClipSlot::placed` draws a smaller one square).
+///
+/// `position` is the centre of the pixel up to what its interpolation rounds
+/// off, which by the right edge of a wide screen is more than parts two `f32`.
+/// A pass begins on a whole pixel, so the centre itself is known, and two hard
+/// shapes that share a side ask about one point whatever their draws are.
 fn clipShapeCoverage(shape: ClipShape, position: vec2<f32>) -> f32 {
-    let at = shape.axes.xy * position.x + shape.axes.zw * position.y;
+    let centre = floor(position) + vec2<f32>(0.5);
+    let at = shape.axes.xy * centre.x + shape.axes.zw * centre.y;
     let within_first = at - shape.first;
     let within_last = shape.last - at;
     let is_last = at.x > shape.turn_across;

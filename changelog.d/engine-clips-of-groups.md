@@ -13,3 +13,5 @@
 - **`flui-engine`**: a `Clear`, `Src` or `DstIn` under an antialiased rectangle clip that stands on
   whole pixels draws on every device and target, as under a hard one. It was refused where the
   device blends from one source and the target cannot be read.
+- **`flui-engine`**: two hard clips that share a side never draw a pixel of that side twice and never
+  leave one out, at any angle and far across a wide window.
