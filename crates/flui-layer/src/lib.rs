@@ -111,6 +111,8 @@ pub use layer::{
     OpacityLayer, PictureLayer, SemanticLabel, ShaderMaskLayer, TransformLayer,
 };
 pub use link::LayerLink;
+#[cfg(feature = "testing")]
+pub use scene::SubtreeBounds;
 pub use scene::{
     AnnotationScratch, Applied, BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark,
     ContentVersion, Entry, EntryAddress, EntryIndex, LeaderPlacement, Lineage, Placement,

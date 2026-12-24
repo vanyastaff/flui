@@ -785,6 +785,10 @@ fn path_geometry_contract() {
                 path_geometry::a_path_holds_the_corners_it_is_drawn_with,
             ),
             (
+                "a_corner_square_on_one_axis_takes_no_room_from_the_others",
+                path_geometry::a_corner_square_on_one_axis_takes_no_room_from_the_others,
+            ),
+            (
                 "a_moved_pill_keeps_radii_that_fit_its_sides",
                 path_geometry::a_moved_pill_keeps_radii_that_fit_its_sides,
             ),

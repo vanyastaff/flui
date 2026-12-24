@@ -113,17 +113,21 @@ impl BoundsRefit {
                 *reads += geometry.structural_len(node) as u64;
                 geometry.subtree_scope(node)
             });
-            let (bounds, kernel) = (scope.local.bounds(), scope.kernel);
-            let stands = next.record(node).is_some_and(|record| {
-                record.subtree() == bounds && record.kernel().to_bits() == kernel.to_bits()
-            });
-            if stands {
+            // What is not finite has no bound to store.
+            let drawn = Scope {
+                local: Reach::of(scope.local.bounds()),
+                ..scope
+            };
+            if next
+                .record(node)
+                .is_some_and(|record| record.scope() == drawn)
+            {
                 continue;
             }
             next.nodes
                 .get_mut(node.table_key(), table)
                 .expect("BUG: a node whose bounds are refitted is in the table")
-                .set_subtree(bounds, kernel);
+                .set_scope(drawn);
             self.push_parent(next, node);
         }
     }
@@ -185,14 +189,18 @@ fn grown(
         let mut links = Links::new();
         new.content_links(node, slot, &mut links, 0);
         let (before, after) = (old.slot_scope(child), new.slot_scope(child));
-        if before.kernel.to_bits() != after.kernel.to_bits() {
+        if before.kernel != after.kernel || before.spread != after.spread {
             return None;
         }
-        let before = before.through_by_side(&links)?.local;
-        let after = after.through_by_side(&links)?;
-        if !held.local.can_replace(before, after.local)
+        let before = before.through_by_side(&links, held.spread)?;
+        let after = after.through_by_side(&links, held.spread)?;
+        if before.spread != after.spread {
+            return None;
+        }
+        if !held.local.can_replace(before.local, after.local)
             && !held_beside(new, node, slot, &links, reads, |beside| {
-                held.local.can_replace(before, after.local.union(beside))
+                held.local
+                    .can_replace(before.local, after.local.union(beside))
             })
         {
             return None;
@@ -217,7 +225,8 @@ fn held_beside<'v>(
     reads: &mut u64,
     enough: impl Fn(Reach) -> bool,
 ) -> bool {
-    let content = next.record(node).content();
+    let record = next.record(node);
+    let (content, widest_blur) = (record.content(), record.scope().spread);
     let (entries, structural) = (content.entries(), content.structural());
     let at = structural.partition_point(|&index| index < slot);
     let parent = entries[slot.get()].parent();
@@ -243,7 +252,10 @@ fn held_beside<'v>(
                 next.content_links(node, index, &mut own, 0);
                 &own
             };
-            let Some(scope) = next.slot_scope(child.key()).through_by_side(links) else {
+            let Some(scope) = next
+                .slot_scope(child.key())
+                .through_by_side(links, widest_blur)
+            else {
                 return false;
             };
             beside = beside.union(scope.local);

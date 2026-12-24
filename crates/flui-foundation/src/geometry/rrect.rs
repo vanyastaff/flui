@@ -467,16 +467,18 @@ impl RRect {
         )
     }
 
-    /// Returns a copy whose corner radii fit the rectangle, as it is drawn.
+    /// Returns a copy with the corner radii it is drawn with.
     ///
-    /// Where two radii along one edge add up to more than that edge, every
-    /// radius shrinks by the same factor, keeping each corner's x/y ratio —
-    /// the CSS and Skia rule, so a `BorderRadius::circular(100)` on a 200x20
-    /// box is the 10-radius pill it paints as. Radii that already fit are
-    /// returned unchanged.
+    /// A corner without a positive radius on both axes is square, and takes no
+    /// room from its neighbours. Where two radii along one edge then add up to
+    /// more than that edge, every radius shrinks by the same factor, keeping
+    /// each corner's x/y ratio, the CSS and Skia rule, so a
+    /// `BorderRadius::circular(100)` on a 200x20 box is the 10-radius pill it
+    /// paints as. Each corner of the copy is positive on both axes or zero on
+    /// both, and radii that already fit are returned unchanged.
     #[must_use]
     pub fn normalized(&self) -> Self {
-        let factor = radii_fit_factor(
+        let [top_left, top_right, bottom_right, bottom_left] = drawn_radii(
             [
                 self.top_left,
                 self.top_right,
@@ -486,13 +488,7 @@ impl RRect {
             self.width(),
             self.height(),
         );
-        Self::new(
-            self.rect,
-            sanitize_scaled_radius(self.top_left, factor),
-            sanitize_scaled_radius(self.top_right, factor),
-            sanitize_scaled_radius(self.bottom_right, factor),
-            sanitize_scaled_radius(self.bottom_left, factor),
-        )
+        Self::new(self.rect, top_left, top_right, bottom_right, bottom_left)
     }
 
     /// Whether `point` lies inside the rounded rectangle as it is drawn:
@@ -599,6 +595,32 @@ impl RRect {
     }
 }
 
+/// The radii a rounded shape with `radii` is drawn with in a `width` x `height` box, both
+/// `[top_left, top_right, bottom_right, bottom_left]`: a corner without a positive radius on both
+/// axes is square, and the others are scaled by the one factor that fits them
+/// ([`radii_fit_factor`]). Each is positive on both axes or [`Radius::ZERO`].
+pub(super) fn drawn_radii(radii: [Radius<f64>; 4], width: f64, height: f64) -> [Radius<f64>; 4] {
+    // Squared before the rest are fitted: a corner that is not drawn takes no room. A radius that is
+    // not a number, beside one that is not zero or less, is left to the factor, which is zero for it.
+    let curved = radii.map(|radius| {
+        if radius.x <= 0.0 || radius.y <= 0.0 {
+            Radius::ZERO
+        } else {
+            radius
+        }
+    });
+    let factor = radii_fit_factor(curved, width, height);
+    curved.map(|radius| {
+        let scaled = Radius::new(radius.x * factor, radius.y * factor);
+        // An infinite radius scaled by zero is not a number, and a tiny one may scale to nothing.
+        if scaled.x > 0.0 && scaled.y > 0.0 {
+            scaled
+        } else {
+            Radius::ZERO
+        }
+    })
+}
+
 /// The one factor every rounded shape scales its radii by to fit a
 /// `width` x `height` box: the largest `k <= 1` for which each edge's two
 /// radii, scaled by it, sum to at most that edge.
@@ -608,7 +630,7 @@ impl RRect {
 /// computed without the sum of radii that do not fit, so finite radii whose
 /// sum would overflow still fit. A non-positive pair leaves its edge
 /// unconstrained.
-pub(crate) fn radii_fit_factor(
+fn radii_fit_factor(
     [top_left, top_right, bottom_right, bottom_left]: [Radius<f64>; 4],
     width: f64,
     height: f64,
@@ -645,20 +667,6 @@ pub(crate) fn radii_fit_factor(
         factor = factor.next_down();
     }
     factor
-}
-
-/// Scales a corner radius by `factor`, clamping non-finite or non-positive
-/// components to zero so `Inf * 0.0` never produces `NaN`.
-#[inline]
-pub(super) fn sanitize_scaled_radius(radius: Radius<f64>, factor: f64) -> Radius<f64> {
-    let scale = |value: f64| {
-        if value.is_finite() && value > 0.0 && factor.is_finite() && factor > 0.0 {
-            value * factor
-        } else {
-            0.0
-        }
-    };
-    Radius::new(scale(radius.x), scale(radius.y))
 }
 
 // ============================================================================

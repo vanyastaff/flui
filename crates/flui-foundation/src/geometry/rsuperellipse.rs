@@ -368,27 +368,28 @@ impl RSuperellipse {
     // Hit testing
     // ========================================================================
 
-    /// Returns a copy whose corner radii fit the rectangle, as it is drawn.
-    ///
-    /// Where two radii along one edge add up to more than that edge, every
-    /// radius shrinks by the same factor, keeping each corner's x/y ratio.
-    /// The factor is computed without summing the radii first, so finite
-    /// radii whose sum would overflow still fit.
+    /// Returns a copy with the corner radii it is drawn with, as
+    /// [`RRect::normalized`](super::RRect::normalized) does: a corner without a
+    /// positive radius on both axes is square, and radii that do not fit their
+    /// edges shrink by one factor.
     #[must_use]
     pub fn normalized(&self) -> Self {
-        let (tl, tr, br, bl) = (
-            self.tl_radius,
-            self.tr_radius,
-            self.br_radius,
-            self.bl_radius,
+        let [tl_radius, tr_radius, br_radius, bl_radius] = super::rrect::drawn_radii(
+            [
+                self.tl_radius,
+                self.tr_radius,
+                self.br_radius,
+                self.bl_radius,
+            ],
+            self.width(),
+            self.height(),
         );
-        let factor = super::rrect::radii_fit_factor([tl, tr, br, bl], self.width(), self.height());
         Self {
             rect: self.rect,
-            tl_radius: super::rrect::sanitize_scaled_radius(tl, factor),
-            tr_radius: super::rrect::sanitize_scaled_radius(tr, factor),
-            br_radius: super::rrect::sanitize_scaled_radius(br, factor),
-            bl_radius: super::rrect::sanitize_scaled_radius(bl, factor),
+            tl_radius,
+            tr_radius,
+            br_radius,
+            bl_radius,
         }
     }
 

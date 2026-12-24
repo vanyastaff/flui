@@ -564,8 +564,12 @@ fn scene_patch_damage() {
                 d::a_repaint_in_a_scrolled_viewport_damages_only_what_it_shows,
             ),
             (
-                "an_ancestor_scale_below_1_still_loses_the_pixel_a_content_clip_shares",
-                d::an_ancestor_scale_below_1_still_loses_the_pixel_a_content_clip_shares,
+                "an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares",
+                d::an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares,
+            ),
+            (
+                "a_blur_under_a_scale_of_the_axes_apart_reaches_as_far_along_both",
+                d::a_blur_under_a_scale_of_the_axes_apart_reaches_as_far_along_both,
             ),
             (
                 "a_filter_under_a_shrinking_ancestor_damages_its_device_kernel",
@@ -659,12 +663,16 @@ fn scene_bounds_follow_the_scene() {
                 b::rows_under_effects_of_their_own_keep_the_lists_bound,
             ),
             (
+                "a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel",
+                b::a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel,
+            ),
+            (
                 "a_patch_over_a_list_reads_only_what_it_has_to",
                 b::a_patch_over_a_list_reads_only_what_it_has_to,
             ),
             (
-                "a_clip_keeps_no_more_than_the_pixel_it_shares",
-                b::a_clip_keeps_no_more_than_the_pixel_it_shares,
+                "a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts",
+                b::a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts,
             ),
             (
                 "an_effect_update_still_holds_its_children",

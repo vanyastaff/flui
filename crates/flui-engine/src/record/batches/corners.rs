@@ -27,18 +27,11 @@ pub(crate) enum BoxCorners {
 }
 
 impl BoxCorners {
-    /// The corners of the box `bounds` whose `radii` already fit it, as
-    /// `RRect::normalized` leaves them. A corner zero on either axis is
-    /// square, as `RRect::contains` reads it and `Path` draws it.
+    /// The corners of the box `bounds` whose `radii` are the ones it is drawn with, as
+    /// `RRect::normalized` leaves them: each positive on both axes, or zero on both for a square
+    /// corner.
     #[must_use]
     pub(crate) fn of_normalized(bounds: Rect<f64>, radii: [Radius<f64>; 4]) -> Self {
-        let radii = radii.map(|radius| {
-            if radius.x > 0.0 && radius.y > 0.0 {
-                radius
-            } else {
-                Radius::ZERO
-            }
-        });
         let widest = widest_circular_corner(bounds);
         let circular = radii
             .into_iter()

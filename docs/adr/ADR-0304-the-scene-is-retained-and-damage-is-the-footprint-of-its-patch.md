@@ -47,6 +47,8 @@
   scene); [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (a replaced value
   is released after the owner's state commits); [ADR-0098](ADR-0098-owned-f64-geometry-values.md)
   §4 and §6 (float cache keys by canonical bits; covering bounds round outward);
+  [ADR-0517](ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)
+  (what §4's stored bound keeps for the chain above its node);
   [ADR-0097](ADR-0097-no-process-global-state-gate.md) (the lineage mint is a granted `counter`)
 - **Revised:** 2026-12-07: §2 keeps the chunk of a paint that is not clean when its run draws as
   the previous chunk (`DisplayList::draws_as`), since by flags alone every ancestor a mark walked
@@ -58,7 +60,9 @@
   its sides keeps the pixels beside the corner of what it shows, as does a box a display list cut by
   its own clips, whose extent took no account of them. §9's walk steps over effects with
   what they hold and over blocks of siblings of every kind; it stepped over blocks of chunks alone.
-  2026-12-24: §7 reads the watched leaders the patch may have moved, and no longer each of them.
+  2026-12-24: §7 reads the watched leaders the patch may have moved, and no longer each of them; §4
+  has a stored bound hold under any upright scale above its node, where it took one below 1 as 1,
+  and a blur reach as far along the axis a map stretches less as along the other.
 
 ## Context and problem statement
 
@@ -335,8 +339,12 @@ past those bounds once mapped: the renderer takes a blur or morphology kernel in
 whatever the transform, so a bound in the boundary's space, which a shrinking ancestor shrinks,
 cannot hold it; a magnifier scales the kernel it takes, with the source pixel its input covers in
 part, which it reads whole, and a transform filter that is not a uniform scale has no kernel bound
-inside its boundary. A filter adds its own kernel to the maximum of its
-children's, so kernels sum along a chain and take the maximum across siblings; inside a boundary a
+inside its boundary. A blur a draw carries, a shadow's or a mask's, is measured in the units of its
+space and is in the bound, and how far it reaches is kept beside the bound as well: the renderer
+blurs as wide on both axes as the chain stretches the longer one, so a map that scales the axes
+apart grows what it takes along the other axis by the rest of that reach. A filter adds its own
+kernel to the maximum of its children's, so kernels sum along a chain and take the maximum across
+siblings; inside a boundary a
 filter moves what it takes and leaves its spread to the kernel, and a clip over a scope with a kernel
 bounds it by the clip, its kernel spent. Both follow from the version alone, whatever patches led to
 it: a boundary that drew far away once, or held a motion track its producer has taken out, weighs on
@@ -347,7 +355,8 @@ over its effects and slots, O(entries). Where the content stands, the change of 
 its own, O(depth), as long as another part of the parent reaches as far as the child did on each side
 the child gave up: the parent's bound lies further out there, or one of the few entries next to its
 slot holds that side too, as the rows of a list do. Otherwise the parent is folded, and so it is when
-the child's kernel changed, when a map that mixes the four sides, a filter or a clip that cuts the
+the child's kernel or how far it blurs changed, when a map that mixes the four sides, one that scales the
+axes apart where anything blurs, a filter or a clip that cuts the
 child away stands above its slot, and when half of the parent's effects and slots changed at once
 (`bounds_reads` counts the effects and slots read). A fold on each change would be exact and simple,
 and reads a list of 10,000 rows for a row that repaints inside it; bounds that only grow, as this
@@ -365,17 +374,24 @@ space of the clip, and keeps there what a pixel of the surface can show of the t
 along each axis of that space is read from the map to the surface that the footprint knows. Where
 the map keeps the sides of a rect upright, a pixel that touches the clip and the content touches
 what they share, and the cut is exact. Where it turns, a pixel can touch both beside a corner of
-that, so what is kept grows by that reach, within the clip. Where they share nothing, the strip of
-the clip within that reach of the content is kept, since a pixel can touch the two; a perspective
+that, so what is kept grows by that reach, within the clip. Where they share nothing, an upright
+pixel that touches the two touches the edge or the corner of the clip nearest to the content, however
+large it is, and a strip of the clip there is kept; where the map turns, it is the strip within the
+pixel's reach of the content; a perspective
 bounds no reach and keeps the whole clip. A display list is cut the same way by the clips it
 records, in its own space and with no map to read: its extent holds the box a draw and its clips
 share, or a strip of the clip where they share nothing. An upright pixel that touches the two
 touches that box or that strip whatever its size, since the three meet on each axis. One that is
 turned there touches the two beside it, within the pixel's reach. So a map that turns what it takes
 first grows each box by that reach, a box a node stores as one read from a list. A footprint of an
-entry of the content knows the whole chain. A node's stored bound, which the cull and the footprint
-of a placed or slotted node read, knows the content's own maps and takes a pixel for no wider than
-a unit of the node's space, where one under a scale below 1 or a turn is wider
+entry of the content knows the whole chain, but for what an effect a patch only composites again
+holds, which is folded once for both versions. A node's stored bound, which the cull and the footprint
+of a placed or slotted node read, knows the content's own maps, and what it keeps of a clip holds
+under any upright scale above the node (ADR-0517); a turn above it grows it where it is read. A clip
+that cuts a blur, and a clip layer that cuts what it holds under a turn inside the content, it keeps
+whole. A box that a display list or a child node cut under such a turn, or an effect read alone, it
+cannot measure for the chain above: that grows by what a pixel no wider than a unit of the node's
+space reaches, where one under a scale below 1 is wider
 ([gap](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)). A
 follower's map counts as it resolves. A chain takes
 each transform as the renderer does, by what it makes of the plane: two turns out of the plane, one

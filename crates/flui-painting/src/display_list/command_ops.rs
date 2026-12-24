@@ -148,11 +148,12 @@ fn is_projective(matrix: &Matrix4) -> bool {
 /// transform and then a layer's still covers the blur the renderer draws
 /// under their product.
 fn stretch(matrix: &Matrix4) -> f64 {
-    let [x_x, x_y, _, _, y_x, y_y, ..] = matrix.m;
-    let sum = x_x * x_x + x_y * x_y + y_x * y_x + y_y * y_y;
-    let det = x_x * y_y - x_y * y_x;
-    let discriminant = (sum * sum - 4.0 * det * det).max(0.0);
-    f64::midpoint(sum, discriminant.sqrt()).sqrt()
+    let [xx, xy, _, _, yx, yy, ..] = matrix.m;
+    // The part of the map that turns and scales, and the part that mirrors as well: a length grows
+    // the most where the two point one way. No difference of squares here cancels.
+    let turns = (xx + yy).hypot(xy - yx);
+    let mirrors = (xx - yy).hypot(xy + yx);
+    f64::midpoint(turns, mirrors)
 }
 
 impl DrawCommand<'_> {

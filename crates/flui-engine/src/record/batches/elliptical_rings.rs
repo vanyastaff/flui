@@ -18,7 +18,7 @@ use super::{
         command_ir::{DrawRun, DrawSegment},
         instancing::{EllipticalRectInstance, FittedPlacement, RectInstance},
         state_stack::{Fitted, GpuStateStack, NotSnapped},
-        tessellator::{clean_and_normalize_rrect, rrect_strictly_nests},
+        tessellator::{fitted_rrect, rrect_strictly_nests},
     },
     DrawBatcher, RecordTarget,
     bands::{band_sides_stay_apart, fitted_local_insets, grid_scale, uniform_inset},
@@ -165,11 +165,11 @@ impl DrawBatcher {
             Ok((fitted_outer, fitted_inner)) => (fitted_outer.local(), fitted_inner.local()),
             Err(_) => (outer.rect, inner.rect),
         };
-        let outer = clean_and_normalize_rrect(&RRect {
+        let outer = fitted_rrect(&RRect {
             rect: outer_rect,
             ..outer
         });
-        let inner = clean_and_normalize_rrect(&RRect {
+        let inner = fitted_rrect(&RRect {
             rect: inner_rect,
             ..inner
         });
