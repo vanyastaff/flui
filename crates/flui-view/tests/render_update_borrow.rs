@@ -2,24 +2,28 @@
 //! borrow, so application code inside `update_render_object`,
 //! `did_unmount_render_object`, a sliver delegate's methods, or a replaced
 //! delegate's `Drop` can read the pipeline cleanly.
+//! What a configured view replaced drops once its update is applied.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::num::NonZeroU64;
 use std::rc::Rc;
 
-use flui_foundation::RebuildReason;
 use flui_foundation::geometry::AxisDirection;
-use flui_foundation::inspect::SnapshotQuery;
+use flui_foundation::inspect::{Fields, Inspect, SnapshotQuery};
+use flui_foundation::{RebuildReason, RenderId};
 use flui_objects::{
     ItemExtentDelegate, ItemExtentDimensions, RenderSizedBox, RenderViewport, RosterEdit, RosterId,
     RosterRevision, TreeIndentation, TreeRowDelegate,
 };
 use flui_rendering::RenderUpdateImpact;
+use flui_rendering::layout::{Mounted, Render, RenderConfig, Through};
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::__runtime::{BuildOwner, ElementTree};
+use flui_rendering::storage::RenderNode;
+use flui_rendering::testing::raw_tree::clear_dirty_flags;
+use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
 use flui_view::element::{SliverTree, SliverTreeConfig, SliverVariedExtentList};
-use flui_view::{BoxedView, RenderView, View, ViewExt};
+use flui_view::{BoxedView, ConfiguredView, RenderView, View, ViewExt};
 
 /// A single-sliver viewport for testing sliver updates.
 #[derive(Clone)]
@@ -358,4 +362,177 @@ fn tree_row_delegate_can_read_pipeline_during_update_and_drop() {
 
     drop(updated_3);
     let _removed = tree.remove(root, &mut build_owner.element_owner_mut());
+}
+
+/// What a dropped [`WatchedLabel`] found in the render tree.
+#[derive(Debug, PartialEq)]
+struct SeenByDrop {
+    /// The label of the box as the tree holds it, `None` while it is taken out of the tree.
+    shown: Option<&'static str>,
+    /// Whether the change was marked by then.
+    needs_paint: bool,
+}
+
+/// A label that looks at the render tree when it is dropped, and may panic then.
+struct WatchedLabel {
+    text: &'static str,
+    pipeline: PipelineCell,
+    at: Rc<Cell<Option<RenderId>>>,
+    seen: Rc<RefCell<Vec<SeenByDrop>>>,
+    panics: bool,
+}
+
+impl PartialEq for WatchedLabel {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
+}
+
+impl Drop for WatchedLabel {
+    fn drop(&mut self) {
+        let Some(at) = self.at.get() else { return };
+        let seen = self
+            .pipeline
+            .try_with(|owner| SeenByDrop {
+                shown: owner
+                    .render_object::<Mounted<RenderLabelled>>(at)
+                    .map(|mounted| mounted.configuration().label.text),
+                needs_paint: owner
+                    .render_tree()
+                    .get(at)
+                    .is_some_and(RenderNode::needs_paint),
+            })
+            .expect("nothing borrows the render tree while a replaced value drops");
+        self.seen.borrow_mut().push(seen);
+        assert!(!self.panics, "deliberate test panic in a replaced value");
+    }
+}
+
+/// A box that names its child and owns the name.
+#[derive(RenderConfig)]
+struct RenderLabelled {
+    #[affects(paint)]
+    label: WatchedLabel,
+}
+
+impl Inspect for RenderLabelled {
+    fn kind(&self) -> &'static str {
+        "RenderLabelled"
+    }
+
+    fn inspect(&self, out: &mut Fields<'_>) {
+        out.field("label", &self.label.text);
+    }
+}
+
+impl Render for RenderLabelled {
+    type Children = Through;
+}
+
+#[derive(Clone)]
+struct Labelled {
+    text: &'static str,
+    pipeline: PipelineCell,
+    at: Rc<Cell<Option<RenderId>>>,
+    seen: Rc<RefCell<Vec<SeenByDrop>>>,
+    panics: bool,
+}
+
+impl ConfiguredView for Labelled {
+    type Protocol = BoxProtocol;
+    type Render = RenderLabelled;
+
+    fn configure(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        shown: Option<&RenderLabelled>,
+    ) -> RenderLabelled {
+        assert_eq!(
+            shown.is_some(),
+            self.at.get().is_some(),
+            "an update reads the configuration it replaces, the first build none"
+        );
+        RenderLabelled {
+            label: WatchedLabel {
+                text: self.text,
+                pipeline: self.pipeline.clone(),
+                at: Rc::clone(&self.at),
+                seen: Rc::clone(&self.seen),
+                panics: self.panics,
+            },
+        }
+    }
+}
+
+impl View for Labelled {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::render_variable(self)
+    }
+}
+
+/// The value an update replaced drops with the render object back in the tree, showing the next
+/// configuration, and the change marked. A panic in that `Drop` is recorded, and the element and
+/// its render object stay.
+#[test]
+fn a_replaced_configuration_drops_after_the_update_is_applied() {
+    for panics in [false, true] {
+        let pipeline = new_pipeline();
+        let mut tree = ElementTree::new();
+        let mut build_owner = BuildOwner::new();
+        let at = Rc::new(Cell::new(None));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let labelled = |text, panics| Labelled {
+            text,
+            pipeline: pipeline.clone(),
+            at: Rc::clone(&at),
+            seen: Rc::clone(&seen),
+            panics,
+        };
+
+        let root = tree.mount_root_with_pipeline_owner(
+            &labelled("first", panics).boxed(),
+            Some(pipeline.clone()),
+            &mut build_owner.element_owner_mut(),
+        );
+        build_owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+        build_owner.build_scope(&mut tree);
+        let render_id = tree
+            .get(root)
+            .and_then(|node| node.element().render_id())
+            .expect("a mounted view owns its render object");
+        pipeline.with_mut(|owner| {
+            owner.set_root_id(Some(render_id));
+            clear_dirty_flags(owner, render_id);
+        });
+        at.set(Some(render_id));
+
+        tree.update(
+            root,
+            &labelled("second", false),
+            &mut build_owner.element_owner_mut(),
+        );
+        build_owner.schedule_build_for(root, 0, RebuildReason::ParentUpdate);
+        build_owner.build_scope(&mut tree);
+
+        assert_eq!(
+            *seen.borrow(),
+            [SeenByDrop {
+                shown: Some("second"),
+                needs_paint: true,
+            }],
+            "panics={panics}"
+        );
+        let records = build_owner.take_recovered_panics();
+        assert_eq!(records.len(), usize::from(panics));
+        for record in &records {
+            assert_eq!(record.hook, LifecycleHook::Update);
+        }
+        assert_eq!(
+            tree.get(root).and_then(|node| node.element().render_id()),
+            Some(render_id),
+            "panics={panics}: the element keeps its render object"
+        );
+        assert_eq!(build_owner.dirty_count(), 0, "panics={panics}");
+        at.set(None);
+    }
 }

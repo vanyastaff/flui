@@ -21,6 +21,7 @@
 //! `painting`), as the facade places them.
 //! The typed inspection model the flui-driver spec places in the SDK (ADR-0242 §4) follows:
 //! the trait with its derive, the snapshot a package's tests read, the diff and the renderer.
+//! `rendering::layout` is where a render object written as its configuration lives (ADR-0521).
 //! `rendering::Motion` and `rendering::PaintTransform` let a package state a transform's
 //! motion (ADR-0425 §2).
 //! `custom_recognizer` proves the extension surface with a recognizer written
@@ -181,6 +182,10 @@ mod measured {
         SystemPreferences as _, TargetPlatform as _, TextWeightPreference as _,
         WheelPreferences as _, WheelStep as _, WindowMode as _, WindowState as _,
     };
+    use flui_sdk::rendering::layout::{
+        Children as _, Hooks as _, Mounted as _, Render as _, RenderConfig as _, Shown as _,
+        Through as _,
+    };
     use flui_sdk::rendering::objects::{
         CarouselLayout as _, CrossAxisAlignment as _, FloatingHeaderSnapConfiguration as _,
         FocusRingStyle as _, HitShape as _, MainAxisAlignment as _, MainAxisSize as _,
@@ -217,12 +222,12 @@ mod measured {
     use flui_sdk::view::prelude::{BuildContext as _, InheritedData as _, StatelessView as _};
     use flui_sdk::view::{
         AnimatedView as _, BoxedView as _, BuildContext as _, BuildContextExt as _, Child as _,
-        FieldMask as _, GlobalKey as _, HostNoticeSubscription as _, InheritedData as _,
-        InheritedView as _, IntoView as _, LifecycleHandle as _, RebuildHandle as _,
-        RebuildReason as _, RenderObjectContext as _, RenderView as _, StatefulView as _,
-        View as _, ViewExt as _, ViewState as _, WindowClosed as _, WindowHandle as _,
-        WindowSubscription as _, impl_animated_view as _, impl_inherited_view as _,
-        impl_render_view as _, single_child_view_children as _,
+        ConfiguredView as _, FieldMask as _, GlobalKey as _, HostNoticeSubscription as _,
+        InheritedData as _, InheritedView as _, IntoView as _, LifecycleHandle as _,
+        RebuildHandle as _, RebuildReason as _, RenderObjectContext as _, RenderView as _,
+        StatefulView as _, View as _, ViewExt as _, ViewState as _, WindowClosed as _,
+        WindowHandle as _, WindowSubscription as _, impl_animated_view as _,
+        impl_inherited_view as _, impl_render_view as _, single_child_view_children as _,
     };
     use flui_sdk::widgets::__private::{
         AnchoredBox as _, FlightSeat as _, SeatClaim as _, SeatHold as _, TextFormFieldConfig as _,
@@ -798,6 +803,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_rendering::delegates::MultiChildLayoutContext;",
         "pub use flui_rendering::delegates::MultiChildLayoutDelegate;",
         "pub use flui_rendering::delegates::SingleChildLayoutDelegate;",
+        "pub use flui_rendering::layout;",
         "pub use flui_rendering::parent_data::TableCellVerticalAlignment;",
         "pub use flui_rendering::pipeline::PAINT_PANIC_REPORT_BOUND;",
         "pub use flui_rendering::pipeline::PaintPanic;",

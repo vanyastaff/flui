@@ -20,6 +20,7 @@ use flui_objects::{
     RenderRepaintBoundary, RenderTransform,
 };
 use flui_painting::styling::{BorderRadius, BorderRadiusExt};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints,
     pipeline::PipelineOwner,
@@ -44,7 +45,7 @@ fn mount(opacity: f64) -> (PipelineOwner, flui_foundation::RenderId) {
         box_node(RenderFlex::row())
             .child(
                 box_node(RenderRepaintBoundary::new()).child(
-                    box_node(RenderOpacity::new(opacity))
+                    box_node(Mounted::new(RenderOpacity::new(opacity)))
                         .label("opacity")
                         .child(content),
                 ),
@@ -64,8 +65,9 @@ fn mount(opacity: f64) -> (PipelineOwner, flui_foundation::RenderId) {
 }
 
 fn set_opacity(owner: &mut PipelineOwner, id: flui_foundation::RenderId, value: f64) {
-    let updated =
-        owner.update_render_object::<RenderOpacity>(id, |opacity| opacity.set_opacity(value));
+    let updated = owner.update_render_object::<Mounted<RenderOpacity>>(id, |opacity| {
+        opacity.update(&mut RenderOpacity::new(value))
+    });
     assert!(updated.is_some(), "opacity node is a RenderOpacity");
 }
 
@@ -678,9 +680,11 @@ fn group_opacity_retains_fractional_alpha_until_composition() {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, _) = tree::mount(
             &mut owner,
-            box_node(RenderFlex::row()).child(box_node(RenderOpacity::new(alpha)).child(box_node(
-                RenderColoredBox::new([0.0, 0.0, 0.0, 1.0], Size::new(16.0, 16.0)),
-            ))),
+            box_node(RenderFlex::row()).child(
+                box_node(Mounted::new(RenderOpacity::new(alpha))).child(box_node(
+                    RenderColoredBox::new([0.0, 0.0, 0.0, 1.0], Size::new(16.0, 16.0)),
+                )),
+            ),
         );
         owner.set_root_id(Some(root));
         owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(16.0, 16.0))));

@@ -214,7 +214,7 @@ impl RenderTransform {
         // both before and after) lands only on that layer, so the frame can
         // rebuild it and replay the enclosing repaint boundary's retained
         // output instead of repainting the subtree — the same
-        // `markNeedsCompositedLayerUpdate` shape `RenderOpacity::set_opacity`
+        // `markNeedsCompositedLayerUpdate` shape a change of `RenderOpacity`
         // already uses. Crossing INTO or OUT OF the range (a translation at
         // rest ↔ anything else, or singular ↔ non-singular) is structural: the
         // layer itself appears or disappears, which a patch cannot express,

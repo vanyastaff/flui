@@ -20,6 +20,7 @@ residency; offsets expose no unused implicit-scrolling policy flag
 | Box protocol | [`src/protocol/box_protocol.rs`](src/protocol/box_protocol.rs), [`src/parent_data/box_parent_data.rs`](src/parent_data/box_parent_data.rs) | `BoxConstraints`, `BoxParentData`, `Size`-based geometry. |
 | Sliver protocol | [`src/protocol/sliver_protocol.rs`](src/protocol/sliver_protocol.rs), [`src/parent_data/sliver_parent_data.rs`](src/parent_data/sliver_parent_data.rs) | Sliver protocol for scrollable layout. |
 | Child storage | [`src/storage/links.rs`](src/storage/links.rs) | Single-child + variable-children storage; the parent stores `Vec<RenderId>`. |
+| Render objects written as a configuration | [`src/layout.rs`](src/layout.rs), [`src/layout/`](src/layout/) | `Render`, the derived `RenderConfig`, `Hooks` and `Mounted`, the node the tree holds. One kind of children is built, `Through` ([ADR-0521](../../docs/adr/ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)). |
 | Concrete render objects | [`flui-objects`](../flui-objects/src/) crate | `Padding`, `Center`, `ColoredBox`, `Flex`, `Opacity`, `SizedBox`, `Transform`, …; this crate keeps only the protocol/pipeline machinery. |
 | Compositing layers | `flui-layer` crate | A sibling crate per the layered DAG ([`docs/architecture.md`](../../docs/architecture.md)). |
 
@@ -99,6 +100,20 @@ obsolete sorted order. Non-finite keys reject the draft before identity
 reservation or publication. The widget consumer
 `semantics_sort_keys_reorder_published_siblings_after_local_updates` and rendering
 row `nonfinite_reading_order_is_refused_before_publication` pin these contracts.
+
+### A wrapper of one passed-through child is its configuration
+
+A type whose child is laid out in its own constraints at its origin is a struct of configuration
+with `Children = Through` (`src/layout/`, ADR-0521 §1, §3, §6), not a `RenderBox` or a `RenderSliver`
+of its own. `Mounted<T>` implements `RenderObject` for both protocols, so it serves a box tree and a
+sliver tree from one declaration and has no forwarding to leave out. `T::HOOKS` adds what the type
+does beyond that.
+
+The configuration is reached for writing by `Mounted::update` alone. It answers the impact from the
+fields that differ and leaves what they replaced in its argument; the element of a
+`flui_view::ConfiguredView` drops that after the object is back in the tree and the impact applied,
+since a `Drop` is user code. `tests/configured_objects.rs` holds the update and the node of both
+trees, `a_replaced_configuration_drops_after_the_update_is_applied` in `flui-view` the order.
 
 ### Single-child baseline forwarding uses committed layout edges
 
@@ -681,18 +696,18 @@ outside a failed pass: **Unasserted:** no test pins this.
 **The static sliver opacity.** An alpha change is served as a layer update
 on every opacity node: `RenderOpacity`, the animated opacity nodes on BOTH
 protocols (`animated_opacity.rs` and `sliver_animated_opacity.rs` already mark
-layer updates) and the static `RenderSliverOpacity`. The static sliver node is
-never a repaint boundary, so a setter
+layer updates), the static one in a sliver tree included. The static sliver node is
+never a repaint boundary, so an update
 that only marks paint would cost a full subtree repaint on every alpha tick.
 
-`RenderSliverOpacity::set_opacity` reports `COMPOSITED_LAYER_UPDATE` instead.
+A change of `RenderOpacity` reports `COMPOSITED_LAYER_UPDATE` instead.
 Promoting the node to a boundary is unnecessary: a flat content makes any node's effect layers
 addressable inside the ENCLOSING
 boundary, so the sliver needs no boundary of its own to be served.
 
 A step to or from an alpha of 0 (the subtree is not painted) or 1 (it is painted
 without a layer) still repaints, since one side of it has no layer to patch.
-Pinned by `harness_static_opacity_setters_report_their_exact_impact`.
+Pinned by `harness_static_opacity_changes_report_their_exact_impact`.
 
 A test over the Sliver protocol would be the first coverage of the update-only
 path there at all. What that buys is narrower than "the machinery is
@@ -707,8 +722,8 @@ by the layer-update walk — without it the walk reaches the viewport paint root
 and degrades to a plain repaint, which is how it fails when the setter is
 reverted. The one place the protocols genuinely diverge is the
 `size` argument `paint_effects` is called with (`geometry()` for a box,
-`absolute_paint_size()` for a sliver); `RenderSliverOpacity`'s `paint_effects`
-never sets `transform`, so the transform arm of `own_effect_layers` stays
+`absolute_paint_size()` for a sliver); the `effects` of `RenderOpacity`
+never set `transform`, so the transform arm of `own_effect_layers` stays
 unexercised for slivers.
 
 Every opacity object, static or animated, box or sliver, visits its child's

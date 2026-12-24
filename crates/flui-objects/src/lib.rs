@@ -152,7 +152,7 @@ pub use sliver::{
     RenderSliverFillViewport, RenderSliverFixedExtentList, RenderSliverFloatingPersistentHeader,
     RenderSliverFloatingPinnedPersistentHeader, RenderSliverFractionalPadding, RenderSliverGrid,
     RenderSliverIgnorePointer, RenderSliverLayoutBuilder, RenderSliverList,
-    RenderSliverMainAxisGroup, RenderSliverOffstage, RenderSliverOpacity, RenderSliverPadding,
+    RenderSliverMainAxisGroup, RenderSliverOffstage, RenderSliverPadding,
     RenderSliverPinnedPersistentHeader, RenderSliverScrollingPersistentHeader,
     RenderSliverSemanticsAnnotations, RenderSliverToBoxAdapter, RenderViewport,
     SliverCrossAxisExtentError, SliverPaddingFractionError, SnapAction, SnapCommand,

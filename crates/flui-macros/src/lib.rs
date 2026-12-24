@@ -14,6 +14,7 @@
 //! | [`macro@Intent`] | `impl Intent`, with the fields marked `#[argument]` open to a caller | `flui_widgets::Intent` |
 //! | [`macro@Argument`] | `impl Argument` for an enum of variants without fields | `flui_widgets::arguments::Argument` |
 //! | [`macro@Routable`] | `impl Routable` from `#[route("…")]` patterns and `#[nest("…")]` prefixes | `flui_widgets::Routable` |
+//! | [`macro@RenderConfig`] | `impl RenderConfig`, the update of a render object from what each field's `#[affects(..)]` says | `flui_rendering::layout::RenderConfig` |
 //! | [`macro@main`] | the entry every platform starts an application from | `flui::main` |
 //!
 //! ## Paths in generated code
@@ -407,6 +408,42 @@ pub fn derive_intent(input: TokenStream) -> TokenStream {
 pub fn derive_argument(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     derive::argument::expand(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Emit `impl RenderConfig` for the struct a render object is configured with (ADR-0521 §6).
+///
+/// Each field states what a change of it marks, by one entry of `#[affects(..)]`: `none`,
+/// `layout`, `paint`, `layer` or `semantics`, or `by = path` for a
+/// `fn(&Old, &New) -> RenderUpdateImpact` that both values decide. The trait documents them.
+///
+/// ```rust,ignore
+/// use flui_rendering::layout::RenderConfig;
+///
+/// #[derive(RenderConfig)]
+/// struct RenderBadge {
+///     #[affects(paint)]
+///     color: Color,
+///     #[affects(semantics)]
+///     label: String,
+///     #[affects(by = Outline::change)]
+///     outline: Outline,
+/// }
+/// ```
+///
+/// A field is compared by its `PartialEq`, except by `by`. A field whose type names a type
+/// parameter bounds the impl by `FieldType: PartialEq`.
+///
+/// Rejected at compile time, all in one build: a field without the attribute, with an unknown,
+/// empty or second entry; a field whose type names a cell or a lock (`Cell`, `RefCell`, `Mutex`,
+/// an atomic), whose writes would mark nothing; the attribute anywhere but on a field; an enum or
+/// a union. The derive reads the written type: a cell inside another type, or behind an alias, is
+/// not seen.
+#[proc_macro_derive(RenderConfig, attributes(affects))]
+pub fn derive_render_config(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    derive::render_config::expand(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

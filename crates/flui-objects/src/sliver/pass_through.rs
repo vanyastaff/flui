@@ -5,12 +5,13 @@
 //! so what it adds (a paint effect, a hit gate, semantics, a narrower cross
 //! axis, a published identity) stays in its own file beside one copy of the
 //! childless rule. `RenderSliverSemanticsAnnotations`,
-//! `RenderSliverIgnorePointer`, `RenderSliverOpacity`,
+//! `RenderSliverIgnorePointer`,
 //! `RenderSliverAnimatedOpacity`, `RenderSliverConstrainedCrossAxis`, `RenderSliverClip`,
 //! `RenderDecoratedSliver`,
 //! `RenderSliverLayoutBuilder` and
 //! `RenderSliverSubtreeAnchor` (in `proxy/`, so the rules are crate-visible)
-//! call both from their `perform_layout` and `hit_test`.
+//! call both from their `perform_layout` and `hit_test`. A pass-through sliver written as its
+//! configuration takes them from `flui_rendering::layout::Through` instead (`RenderOpacity`).
 //!
 //! `RenderSliverOffstage` calls the layout rule only. Its hit test forwards the
 //! position it was given to the child instead of calling [`hit_test_child`]:

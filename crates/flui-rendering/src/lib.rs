@@ -78,6 +78,7 @@ pub mod delegates;
 pub mod error;
 pub mod input_regions;
 pub mod inspect;
+pub mod layout;
 pub mod parent_data;
 pub mod pipeline;
 pub mod protocol;

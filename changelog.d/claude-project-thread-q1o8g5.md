@@ -2,6 +2,13 @@
 
 - **`flui-foundation`**: `Matrix4::quarter_turns`, a rotation by quarter turns whose entries are
   exactly zero and one.
+- **`flui-rendering`**: `flui_rendering::layout`, a render object written as the struct it is
+  configured with (ADR-0521). `#[derive(RenderConfig)]` makes each field say with `#[affects(..)]`
+  what a change of it marks, so no setter forgets one; `Render` names the kind of children, `Through`
+  for a wrapper of one child, and the `Hooks` it adds; `Mounted` is the node, in a box tree and in a
+  sliver tree alike. `flui::rendering::layout` and `flui_sdk::rendering::layout` lead to it.
+- **`flui-view`**: `ConfiguredView`, a render view that answers what its render object is configured
+  with, in place of a function that creates it and one that updates it.
 
 ### Changed
 
@@ -28,6 +35,10 @@
   does, reuses one list instead of asking for it each time, of 72 bytes a box child in place of 250. A
   page of thousands of nodes that leaves no longer keeps the buffer it was taken out through.
 - **`flui-material`**: painting a linear progress indicator allocates no list of its track's pieces.
+- **`flui-objects`**: `RenderOpacity` is a configuration, built with `new` and
+  `with_always_include_semantics`, and serves a sliver tree too. It is mounted as
+  `Mounted::new(RenderOpacity::new(0.5))` and changes by `Mounted::update`. The opacity of a sliver
+  tree is inspected as a `RenderOpacity`.
 
 ### Fixed
 
@@ -69,13 +80,17 @@
 
 ### Removed
 
+- **`flui-objects`**: `RenderSliverOpacity`, in place of which `RenderOpacity` serves both trees; the
+  setters `set_opacity` and `set_always_include_semantics` of `RenderOpacity`, and its `Clone`.
+- **`flui-testing`**: `sliver_opacity_paint_alpha` and `sliver_opacity_skip_paint` of a widget test,
+  which `opacity_paint_alpha` and `opacity_skip_paint` answer for both trees.
 - **`flui-rendering`**: the compositing phase of a frame (ADR-0529): `FramePass::into_compositing`,
   `run_compositing` and the `Compositing` marker, so `into_paint` follows layout;
   `RenderUpdateImpact::COMPOSITING_BITS`, in place of which a setter returns `PAINT`; the hook
   `always_needs_compositing` of a render object, which is deleted from an implementation with nothing
   in its place; `mark_needs_compositing_bits_update` and `DirtyKind::Compositing`.
 - **`flui-objects`**: the switches that forced a layer: `set_always_needs_compositing` of
-  `RenderOpacity` and `RenderSliverOpacity`, `needs_compositing` of both, and
+  `RenderOpacity`, its `needs_compositing` and
   `RenderTransform::set_needs_compositing`. No widget set them.
 - **`flui-devtools`**: `Phase::Compositing`, which no span reports now.
 - **`flui-rendering`**: the layer of contexts below `LayoutContext` and `HitTestContext`:
