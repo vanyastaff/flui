@@ -69,7 +69,7 @@ pub trait RasterBackend {
     fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> Result<()>;
 
     /// The stripes of window slot `slot`'s pixels stand in `order` from now on, for its text to
-    /// take; `None` for grayscale text (ADR-0526 §4). A change owes the slot a full frame.
+    /// take; `None` for grayscale text (ADR-0528 §4). A change owes the slot a full frame.
     fn set_subpixels(&mut self, slot: SlotId, order: Option<SubpixelOrder>);
 
     /// Window slot `slot`'s swapchain holds `latency` frames from now on.

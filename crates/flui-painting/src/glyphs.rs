@@ -60,7 +60,7 @@ pub enum GlyphContent {
     /// Four bytes per texel: the coverage of the left, middle and right third
     /// of the pixel in red, green and blue, each of a box a pixel wide about
     /// it, for an LCD panel of vertical stripes; alpha is zero. Green is the
-    /// [`Self::Mask`] of the same glyph (ADR-0526 §1).
+    /// [`Self::Mask`] of the same glyph (ADR-0528 §1).
     Subpixel,
     /// Four bytes per texel: straight-alpha RGBA in the paragraph's colour
     /// space (an emoji, a colour bitmap face, a `COLRv0`/`COLRv1` glyph or an

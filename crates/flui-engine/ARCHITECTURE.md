@@ -583,7 +583,7 @@ chunk replays it instead of recording again.
   no draw item, layer or clip of its own, every glyph placed, recorded under a finite affine
   transform whose translation is below `TRANSLATION_LIMIT` (2²³).
 - **The key.** `RecordingKey` holds the chunk's `ContentVersion`, `RasterKey` (the linear part
-  and the fraction of the translation), `AmbientKey` (the target size) and the painter's
+  and the fraction of the translation), `AmbientKey` (the target size, and whether text is recorded with stripes) and the painter's
   `ResourceEpoch`. The scissor, SDF clip, clip chain and opacity the chunk enters under are not
   in it (ADR-0306 §2). The whole pixels of the translation are the recording's `PixelOrigin`: a
   chunk moved by whole device pixels hits, and the splice shifts every device position it holds
@@ -1226,6 +1226,15 @@ and a glyph run is a primitive family of the segment.
   In the order of the runs it is a glyph run like a plain one, and the two join, so a list with prices in
   gradients among its labels is one draw. A segment with such a run takes no early depth pass, as one with
   a radial gradient takes none.
+- **Stripes**
+  ([ADR-0528](../../docs/adr/ADR-0528-text-takes-the-stripes-of-its-display-where-its-place-is-opaque.md),
+  `record/frame_text.rs`, `record/opaque_place.rs`). For a window whose display has stripes a glyph on the
+  grid is a mask of three coverages with the grayscale one in the middle. Once the frame is recorded and
+  before `join_runs`, `StripedText::settle` walks each target in painting order and gives stripes to a glyph
+  whose place is opaque and shown pixel for pixel; any other draws the middle coverage. A segment with
+  stripes draws all its glyphs by the striped twins of their pipelines, which blend by two sources, so a run
+  stays one draw. A device without them draws grays (`text_takes_stripes_where_its_place_is_opaque`,
+  `each_glyph_shader_draws_the_stripes`).
 - **Two routes**
   ([ADR-0430](../../docs/adr/ADR-0430-a-glyph-is-a-hinted-mask-on-the-resting-device-grid-and-a-canonical-distance-field-under-motion.md),
   `record/batches/text/route.rs`). Under a `Direct` grid with equal scales, a run of at most

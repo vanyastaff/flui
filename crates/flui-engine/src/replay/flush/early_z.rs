@@ -830,6 +830,7 @@ impl MemoryHolder for EarlyZState {
 mod tests {
     use super::*;
     use crate::record::instancing::GlyphPage;
+    use flui_platform::SubpixelOrder;
 
     /// An axis-aligned glyph is drawn compact on every page, a silhouette
     /// included, except a distance field with an edge bias, whose bias lane
@@ -895,7 +896,9 @@ mod tests {
             );
         }
         // The values the glyph shaders decode: kind in bits 0 and 1, bit 2
-        // for coverage drawn uncorrected.
+        // for coverage drawn uncorrected, bit 3 for a mask of three
+        // coverages, bits 4 and 5 for the order it is drawn in, bit 6 for a
+        // glyph filled with a gradient.
         let lanes = [
             GlyphPage::new(GlyphPageKind::Mask).lane(),
             GlyphPage::new(GlyphPageKind::Color).lane(),
@@ -903,9 +906,27 @@ mod tests {
             GlyphPage::new(GlyphPageKind::Msdf).lane(),
             GlyphPage::new(GlyphPageKind::Mask).silhouette().lane(),
             GlyphPage::new(GlyphPageKind::Msdf).silhouette().lane(),
+            GlyphPage::new(GlyphPageKind::Stripes).lane(),
+            GlyphPage::new(GlyphPageKind::Stripes).silhouette().lane(),
         ];
-        assert_eq!(lanes, [0.0, 1.0, 2.0, 3.0, 4.0, 7.0]);
-        assert_eq!(GlyphPage::from_lane(5.0), None);
+        assert_eq!(lanes, [0.0, 1.0, 2.0, 3.0, 4.0, 7.0, 8.0, 12.0]);
+        for (order, lane) in [(SubpixelOrder::Rgb, 24.0), (SubpixelOrder::Bgr, 40.0)] {
+            let page = GlyphPage::new(GlyphPageKind::Stripes).in_stripes(Some(order));
+            assert_eq!(page.map(GlyphPage::lane), Some(lane), "{order:?}");
+            for lane in [lane, lane + 64.0] {
+                let page = GlyphPage::from_lane(lane).expect("a page in stripes");
+                assert_eq!(page.lane(), lane);
+                assert_eq!(page.in_stripes(Some(order)), Some(page), "{order:?}");
+            }
+        }
+        for lane in [64.0, 67.0, 72.0] {
+            assert_eq!(GlyphPage::from_lane(lane).map(GlyphPage::lane), Some(lane));
+        }
+        // Stripes of a mask with one coverage, of both orders at once, and
+        // of a shadow; a colour image drawn uncorrected; a gradient shadow.
+        for lane in [5.0, 16.0, 28.0, 48.0, 56.0, 68.0] {
+            assert_eq!(GlyphPage::from_lane(lane), None, "{lane}");
+        }
     }
 }
 

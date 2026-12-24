@@ -856,7 +856,7 @@ impl WindowSlot {
         self.configure(gpu)
     }
 
-    /// The stripes of the window's pixels stand in `order` from now on (ADR-0526 §4).
+    /// The stripes of the window's pixels stand in `order` from now on (ADR-0528 §4).
     pub(crate) fn set_subpixels(&mut self, order: Option<SubpixelOrder>) {
         if std::mem::replace(&mut self.subpixels, order) != order {
             self.frame.mark_full_repaint();

@@ -846,7 +846,7 @@ pub(crate) enum GlyphPageKind {
     /// A 3-channel distance field, drawn as a mask is.
     Msdf,
     /// The coverage of a pixel's three stripes, whose middle one is the mask: drawn as a mask
-    /// is unless the glyph takes stripes (ADR-0526 §1).
+    /// is unless the glyph takes stripes (ADR-0528 §1).
     Stripes,
 }
 

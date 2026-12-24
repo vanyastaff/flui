@@ -761,7 +761,7 @@ impl Headroom {
 impl Eq for Headroom {}
 
 /// How the red, green and blue stripes of a display's pixel stand, from left to right as the user
-/// sees the screen (ADR-0526 §4). Text of a window that has an order is drawn with a coverage of
+/// sees the screen (ADR-0528 §4). Text of a window that has an order is drawn with a coverage of
 /// its own for each stripe.
 #[expect(
     clippy::exhaustive_enums,

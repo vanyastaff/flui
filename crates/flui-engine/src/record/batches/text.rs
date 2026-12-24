@@ -69,7 +69,7 @@ impl DrawBatcher {
     /// face at the run's index) is not drawn; the rest of the paragraph is.
     ///
     /// With [`GlyphDraw::stripes`], a grid glyph's mask holds a coverage for each stripe of a
-    /// pixel, which the frame takes or leaves (ADR-0526).
+    /// pixel, which the frame takes or leaves (ADR-0528).
     ///
     /// Under [`GlyphCull::Scissor`], a paragraph whose
     /// [`ShapedParagraph::ink_bounds`] lies wholly outside the active scissor

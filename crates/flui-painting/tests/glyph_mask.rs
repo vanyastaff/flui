@@ -1,6 +1,6 @@
 //! Every non-colour glyph mask `FontRasterizer` draws has one coverage channel
 //! (`GlyphContent::Mask`, one byte per texel), while hinting stays on the
-//! horizontal grid (ADR-0526).
+//! horizontal grid (ADR-0528).
 
 use std::sync::Arc;
 
@@ -433,7 +433,7 @@ fn check_one_channel_mask(
 }
 
 /// Whether green of `key`'s glyph with stripes is `mask`, its glyph without, and
-/// nothing outside its box (ADR-0526 §1).
+/// nothing outside its box (ADR-0528 §1).
 fn green_is(raster: &mut FontRasterizer, key: GlyphKey, mask: &GlyphImage) -> Result<(), String> {
     let striped = raster
         .rasterize(key.with_subpixels(true))
@@ -475,7 +475,7 @@ fn green_is(raster: &mut FontRasterizer, key: GlyphKey, mask: &GlyphImage) -> Re
 /// resting hinted sizes, large outline sizes above 64 px, all four horizontal
 /// subpixel phases, synthetic bold and oblique styles, variable font weight and
 /// width axes, and outline fallbacks on colour-table faces, for a key that asks
-/// for no stripes; the same key with stripes holds it in green (ADR-0526 §1).
+/// for no stripes; the same key with stripes holds it in green (ADR-0528 §1).
 pub(crate) fn glyph_masks_are_one_channel() {
     assert_eq!(
         SUBPIXEL_PHASES.map(SubpixelBin::offset),

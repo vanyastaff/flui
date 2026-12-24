@@ -124,7 +124,7 @@ pub(crate) enum GlyphSlotKind {
     /// 4-byte 3-channel MSDF distance field on the colour page (`Rgba8Unorm`).
     Msdf,
     /// 4-byte coverage of a pixel's three stripes on the colour page (`Rgba8Unorm`), the
-    /// mask's in green (ADR-0526 §1).
+    /// mask's in green (ADR-0528 §1).
     Stripes,
 }
 

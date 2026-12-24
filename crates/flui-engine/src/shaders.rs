@@ -163,7 +163,7 @@ const DUAL_SOURCE: ShaderText = ShaderText::Piece("enable dual_source_blending;\
 /// The entry point of glyphs in one coverage.
 const FRAGMENT_GLYPH: ShaderText = wgsl_source!("include/fragment_glyph.wgsl");
 
-/// The entry point of glyphs some of which take the stripes of the display (ADR-0526 §3).
+/// The entry point of glyphs some of which take the stripes of the display (ADR-0528 §3).
 const FRAGMENT_STRIPES: ShaderText = wgsl_source!("include/fragment_stripes.wgsl");
 
 /// Shared `Image` range bindings (`binding(3)` gain map and `binding(4)` 6x1

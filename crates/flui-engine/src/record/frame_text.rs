@@ -1,4 +1,4 @@
-//! Which glyphs of a frame take the stripes of its display (ADR-0526 §2).
+//! Which glyphs of a frame take the stripes of its display (ADR-0528 §2).
 //!
 //! A glyph recorded for a striped display holds a coverage for each stripe of a pixel, and the
 //! grayscale mask in the middle one. Three coverages are right only where the place under the
@@ -8,18 +8,22 @@
 //! asks for nothing, or in vain, is drawn from its middle coverage.
 
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::{BlendMode, CoverageClass, TileMode};
+use flui_painting::paint::{BlendMode, CoverageClass};
 use flui_platform::SubpixelOrder;
 use smallvec::SmallVec;
 
-use crate::record::{
-    clip_chain::ClipForm,
-    command_ir::{
-        BackdropOp, DrawItem, DrawRun, DrawSegment, ImageFilterPass, SealedSegment, spans_within,
+use crate::{
+    pixel_space::RootRect,
+    record::{
+        clip_chain::ClipForm,
+        command_ir::{
+            BackdropOp, DrawItem, DrawRun, DrawSegment, ImageFilterPass, SealedSegment,
+            spans_within,
+        },
+        ink::{PixelBox, transform_quad_aabb},
+        instancing::{GlyphInstance, RectInstance},
+        opaque_place::OpaquePlace,
     },
-    ink::{PixelBox, transform_quad_aabb},
-    instancing::{GlyphInstance, RectInstance},
-    opaque_place::OpaquePlace,
 };
 
 /// A part of a frame drawn anew on a cleared ground: the whole of it, or one damaged rectangle.
@@ -82,7 +86,7 @@ impl StripedText {
             }
             match item {
                 DrawItem::Segment(segment) => {
-                    segment.settle_text(self.order, &mut place, &self.mixed);
+                    segment.settle_text(self.order, target, &mut place, &self.mixed);
                 }
                 DrawItem::OpacityLayer(layer) => {
                     let bounds = whole_pixels(layer.bounds);
@@ -107,9 +111,9 @@ impl StripedText {
                     }
                 }
                 DrawItem::Backdrop(op) => {
-                    let keeps = !lowers_alpha(op.blend) && op.chain.iter().all(keeps_opaque);
-                    if !(keeps && place.holds(target)) {
-                        place.cut(written_by(op));
+                    // What it filtered is a copy, composited over the target it was taken from.
+                    if let Some(written) = written_by(op).filter(|_| lowers_alpha(op.blend)) {
+                        place.cut(whole_pixels(written));
                     }
                 }
                 // What a filter reads is not shown pixel for pixel, nor is a surface of a 3D
@@ -118,14 +122,14 @@ impl StripedText {
             }
         }
         if let Some(last) = last {
-            last.settle_text(self.order, &mut place, &self.mixed);
+            last.settle_text(self.order, target, &mut place, &self.mixed);
         }
     }
 }
 
-/// The pixels under `item` whose channels it makes one from another of, as a colour matrix over
-/// a backdrop does: stripes under it would come out as colours. `None` for one that reads none
-/// or, like a plain blur, keeps each channel apart.
+/// The pixels under `item` that it shows elsewhere or whose channels it makes one from another
+/// of, as a colour matrix over a backdrop does: stripes under it would come out as colours.
+/// `None` for one that reads none or, like a plain blur, keeps each channel apart.
 fn reach_of_mixed_channels(item: &DrawItem) -> Option<PixelBox> {
     let of_mode = |mode, reached| mixes_channels(mode).then_some(reached);
     match item {
@@ -133,20 +137,25 @@ fn reach_of_mixed_channels(item: &DrawItem) -> Option<PixelBox> {
         DrawItem::AdvancedShape(shape) => of_mode(shape.mode, whole_pixels(shape.device_bounds)),
         DrawItem::PathShadow(shadow) => of_mode(shadow.blend_mode, PixelBox::EVERYWHERE),
         DrawItem::Backdrop(op) => {
-            let mut reached = of_mode(op.blend, written_by(op));
-            for pass in &op.chain {
-                match pass {
-                    ImageFilterPass::Identity | ImageFilterPass::Blur { .. } => {}
-                    ImageFilterPass::Morph { .. }
-                    | ImageFilterPass::Lut(_)
-                    | ImageFilterPass::ColorMatrix(_) => reached = Some(written_by(op)),
-                    // These read pixels from elsewhere.
-                    ImageFilterPass::Resample { .. }
-                    | ImageFilterPass::Projective(_)
-                    | ImageFilterPass::Program(_) => return Some(PixelBox::EVERYWHERE),
-                }
+            let keeps_apart = |pass: &ImageFilterPass| match pass {
+                ImageFilterPass::Identity | ImageFilterPass::Blur { .. } => true,
+                ImageFilterPass::Morph { .. }
+                | ImageFilterPass::Lut(_)
+                | ImageFilterPass::ColorMatrix(_)
+                | ImageFilterPass::Resample { .. }
+                | ImageFilterPass::Projective(_)
+                | ImageFilterPass::Program(_) => false,
+            };
+            if !mixes_channels(op.blend) && op.chain.iter().all(keeps_apart) {
+                return None;
             }
-            reached
+            let written = written_by(op)?;
+            let read = (op.chain.iter().rev())
+                .try_fold(written, |output, pass| pass.required_input(output));
+            // A chain that reads what no number holds is refused when it is drawn.
+            Some(read.map_or(PixelBox::EVERYWHERE, |read| {
+                whole_pixels(read).union(whole_pixels(written))
+            }))
         }
         DrawItem::Segment(_) | DrawItem::Filter(_) | DrawItem::Spatial(_) => None,
     }
@@ -157,26 +166,12 @@ fn whole_pixels(bounds: Rect<f64>) -> PixelBox {
     PixelBox::from(bounds.to_array().map(|edge| edge as f32)).rounded_out()
 }
 
-/// The pixels a backdrop filter writes.
-fn written_by(op: &BackdropOp) -> PixelBox {
-    let written = whole_pixels(op.output_bounds).within(op.scissor);
-    op.layer_clip_bounds
-        .map_or(written, |shown| written.cut_to(whole_pixels(shown)))
-}
-
-/// Whether an opaque input leaves the pass opaque.
-fn keeps_opaque(pass: &ImageFilterPass) -> bool {
-    match pass {
-        ImageFilterPass::Identity => true,
-        ImageFilterPass::Blur { tile_mode, .. } => *tile_mode != TileMode::Decal,
-        // An erosion may read past the target.
-        ImageFilterPass::Morph { .. }
-        | ImageFilterPass::Lut(_)
-        | ImageFilterPass::ColorMatrix(_)
-        | ImageFilterPass::Resample { .. }
-        | ImageFilterPass::Projective(_)
-        | ImageFilterPass::Program(_) => false,
-    }
+/// The pixels a backdrop filter writes; `None` where its clips leave none.
+fn written_by(op: &BackdropOp) -> Option<Rect<f64>> {
+    [op.scissor.map(RootRect::bounds), op.layer_clip_bounds]
+        .into_iter()
+        .flatten()
+        .try_fold(op.output_bounds, |written, shown| written.intersect(&shown))
 }
 
 /// Whether what is drawn in `mode` can leave an opaque destination translucent.
@@ -238,11 +233,13 @@ fn on_the_grid(glyph: &GlyphInstance) -> Option<PixelBox> {
 }
 
 impl DrawSegment {
-    /// Has each glyph of the segment that lies in `place` and under nothing of `mixed` take
-    /// stripes of `order`, and leaves in `place` what the segment's draws make of it.
+    /// Has each glyph of the segment whose part on `target` lies in `place` and under nothing of
+    /// `mixed` take stripes of `order`, and leaves in `place` what the segment's draws make of
+    /// it.
     pub(crate) fn settle_text(
         &mut self,
         order: SubpixelOrder,
+        target: PixelBox,
         place: &mut OpaquePlace,
         mixed: &[PixelBox],
     ) {
@@ -279,10 +276,13 @@ impl DrawSegment {
                             else {
                                 continue;
                             };
-                            let drawn = on_the_grid(glyph).map(|on| on.within(region.scissor));
-                            if drawn.is_some_and(|drawn| {
-                                place.holds(drawn) && !mixed.iter().any(|under| under.meets(drawn))
-                            }) {
+                            let Some(drawn) = on_the_grid(glyph)
+                                .map(|on| on.within(region.scissor).cut_to(target))
+                                .filter(|drawn| !drawn.is_empty())
+                            else {
+                                continue;
+                            };
+                            if place.holds(drawn) && !mixed.iter().any(|under| under.meets(drawn)) {
                                 glyph.set_page(striped);
                                 self.takes_stripes = true;
                             }

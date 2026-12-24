@@ -558,7 +558,7 @@ pub(crate) struct DrawSegment {
     pub(crate) textured_mesh_indices: crate::record::budget::BudgetVec<u32>,
 
     /// Whether a glyph takes the stripes of the display, so that all of the segment are drawn by
-    /// the pipelines that know them: told once the frame is recorded (ADR-0526 §3).
+    /// the pipelines that know them: told once the frame is recorded (ADR-0528 §3).
     pub(crate) takes_stripes: bool,
     /// Actual attachment samples map back to immutable root/device clip coordinates.
     pub(crate) attachment_to_root: [f64; 6],
@@ -623,10 +623,11 @@ impl SealedSegment {
     pub(crate) fn settle_text(
         &mut self,
         order: flui_platform::SubpixelOrder,
+        target: PixelBox,
         place: &mut crate::record::opaque_place::OpaquePlace,
         mixed: &[PixelBox],
     ) {
-        self.0.settle_text(order, place, mixed);
+        self.0.settle_text(order, target, place, mixed);
     }
 
     /// Has the segment's tiles drawn from the triangles of the same fills,

@@ -1,13 +1,15 @@
 // Fragment entry point of a glyph shader in a window whose display has stripes: a glyph that
 // takes them has a coverage of its own for each channel, and any other writes one coverage
-// three times, which blends as `include/fragment_glyph.wgsl` does (ADR-0526 §3).
+// three times, which blends as `include/fragment_glyph.wgsl` does (ADR-0528 §3).
 //
 // Requires `wgpu::Features::DUAL_SOURCE_BLENDING` and the `enable dual_source_blending;`
-// that each assembly prepends; its pipelines blend `One, OneMinusSrc1`. The module this is
-// appended to supplies `VertexOutput` and `glyphFragment`.
+// that each assembly prepends; its pipelines blend `Src1, OneMinusSrc1`. The blend stage
+// multiplies the colour by its alpha, as it does without stripes, so a target of whole numbers
+// cuts a colour outside of its gamut before the coverage is taken and not after. The module
+// this is appended to supplies `VertexOutput` and `glyphFragment`.
 
 struct StripedInk {
-    // The colour times the alpha of each channel.
+    // The colour, and the glyph's part of the target's alpha.
     @location(0) @blend_src(0) color: vec4<f32>,
     // The part of the destination each channel replaces.
     @location(0) @blend_src(1) replaced: vec4<f32>,
@@ -33,5 +35,5 @@ fn fs_main(in: VertexOutput) -> StripedInk {
         color = ink.rgb;
         alpha = vec4<f32>(ink.a);
     }
-    return StripedInk(vec4<f32>(color, 1.0) * alpha, alpha);
+    return StripedInk(vec4<f32>(color, alpha.a), alpha);
 }

@@ -1,4 +1,4 @@
-//! Text in the stripes of its display (ADR-0526): a glyph on an opaque place takes a coverage
+//! Text in the stripes of its display (ADR-0528): a glyph on an opaque place takes a coverage
 //! for each channel, and one on any other place is the grayscale one, whatever stands between
 //! the glyph and the window.
 //!
@@ -18,7 +18,10 @@ use flui_layer::{
 use flui_painting::{
     BlurSigma, Canvas, FontCollection, ShapedParagraph,
     glyphs::{FontRasterizer, GlyphRasterizer},
-    paint::{BlendMode, ColorMatrix, ImageFilter, Paint, Path},
+    paint::{
+        BlendMode, BlurStyle, ColorMatrix, Image, ImageFilter, MaskFilter, Paint, Path, Shader,
+        TileMode,
+    },
     styling::{Color, LinearGradient, OpaqueColor},
     testing::colrv1_gradient_font,
     typography::{TextSpan, TextStyle},
@@ -89,14 +92,15 @@ impl Text {
         self
     }
 
-    /// Draws the text over `ground`, seen through `opacity`, as a display of `order` shows it:
-    /// what an opaque place inside a group of that opacity holds once the group is composited.
-    /// `None` draws grays, and `striped` says by glyph which one takes the stripes.
+    /// Draws the text over `ground`, seen through the `veil` of each pixel, as a display of
+    /// `order` shows it: what an opaque place inside a group of that opacity holds once the
+    /// group is composited, or what a clip leaves. `striped` says by glyph which one takes the
+    /// stripes.
     fn over(
         &self,
         under: &[[u8; 4]],
         ground: Option<[u8; 3]>,
-        opacity: f64,
+        veil: &dyn Fn(usize) -> f64,
         order: SubpixelOrder,
         striped: &[bool],
     ) -> Pixels {
@@ -131,7 +135,12 @@ impl Text {
                 for texel in 0..mask.width() * mask.height() {
                     let x = glyph.x + mask.left() + (texel % mask.width()) as i32;
                     let y = glyph.y - mask.top() + (texel / mask.width()) as i32;
-                    let pixel = &mut shown[y as usize * SIZE as usize + x as usize];
+                    let sides = 0..SIZE as i32;
+                    if !(sides.contains(&x) && sides.contains(&y)) {
+                        continue;
+                    }
+                    let index = y as usize * SIZE as usize + x as usize;
+                    let (pixel, seen) = (&mut shown[index], veil(index));
                     let covered = if is_striped {
                         let of = texel as usize * 4;
                         let [left, middle, right, _] =
@@ -152,10 +161,9 @@ impl Text {
                     let alpha = covered.map(|c| c * f64::from(opaque) / 255.0);
                     for channel in 0..3 {
                         let from = ground.map_or(pixel[channel], |g| f64::from(g[channel]));
-                        pixel[channel] +=
-                            opacity * alpha[channel] * (f64::from(ink[channel]) - from);
+                        pixel[channel] += seen * alpha[channel] * (f64::from(ink[channel]) - from);
                     }
-                    pixel[3] += alpha[3] * opacity * (255.0 - pixel[3]);
+                    pixel[3] += alpha[3] * seen * (255.0 - pixel[3]);
                 }
             }
         }
@@ -214,6 +222,11 @@ impl Page<'_> {
 
 type Paints = fn(&mut Page<'_>);
 
+/// Nothing between the text and the eye.
+fn unveiled(_: usize) -> f64 {
+    1.0
+}
+
 /// A window whose frames are read back.
 struct Window {
     capture: RetainedCapture,
@@ -258,6 +271,13 @@ impl Window {
         self.capture.mark_full_repaint();
         self.capture.render_scene(scene).expect("the frame renders");
         self.pixels()
+    }
+
+    /// How much a clip leaves of each pixel, from what `paint` shows of black under it.
+    fn cut_by(&mut self, paint: Paints) -> Vec<f64> {
+        let black = self.frame(transparent(), None, paint, None);
+        let left = black.iter().map(|&[.., alpha]| f64::from(alpha) / 255.0);
+        left.collect()
     }
 
     fn pixels(&self) -> Pixels {
@@ -345,6 +365,10 @@ enum Shown {
     Stripes,
     /// That of an opaque place of [`PAPER`] in a group of this opacity.
     StripesIn(f64),
+    /// That under the clip which cuts what this paints in black on nothing.
+    StripesUnder(Paints),
+    /// Colours of their own, which the oracle does not tell: a later draw spreads them.
+    Spread,
     /// By glyph, one that takes the stripes or one that does not.
     Mixed(&'static [bool]),
     /// Each pixel of the frame a display without stripes gets.
@@ -369,9 +393,57 @@ fn case(name: &'static str, background: SceneBackground, shown: Shown, paint: Pa
     }
 }
 
+fn blurred(tile_mode: TileMode) -> ImageFilter {
+    ImageFilter::blur_with_tile_mode(1.0, 1.0, tile_mode)
+}
+
+/// Filters what lies in `bounds` and composites it there in `mode`.
+fn frost(page: &mut Page<'_>, filter: ImageFilter, mode: BlendMode, bounds: Rect<f64>) {
+    page.open(BackdropFilterLayer::new(filter, mode, bounds));
+    page.close();
+}
+
+/// A clip whose upper left curve runs through [`Text::new`].
+fn curve() -> RRect {
+    RRect::from_rect_circular(Rect::from_ltrb(28.0, 28.0, 80.0, 80.0), 24.0)
+}
+
+fn black_under_the_curve(page: &mut Page<'_>) {
+    page.picture(|canvas, _| {
+        canvas.clip_rrect(curve());
+        canvas.draw_rect(window_bounds(), &Paint::fill(Color::BLACK));
+    });
+}
+
+fn window_bounds() -> Rect<f64> {
+    Rect::from_ltrb(0.0, 0.0, 96.0, 96.0)
+}
+
+fn across_the_card(colors: [Color; 2]) -> Shader {
+    let (from, to) = (Offset::new(16.0, 0.0), Offset::new(80.0, 0.0));
+    Shader::linear_gradient(from, to, colors, TileMode::Clamp)
+}
+
+fn triangle(left: f64, top: f64, right: f64, bottom: f64) -> Path {
+    let mut path = Path::new();
+    path.move_to(Point::new(left, top));
+    path.line_to(Point::new(right, top));
+    path.line_to(Point::new(left, bottom));
+    path.close();
+    path
+}
+
+/// Punches a hole over the text's place, then paints the text.
+fn punched(page: &mut Page<'_>, punch: impl FnOnce(&mut Canvas)) {
+    page.picture(|canvas, text| {
+        punch(canvas);
+        text(canvas);
+    });
+}
+
 /// Where a glyph's place is opaque and shown pixel for pixel.
 fn opaque_places() -> Vec<Case> {
-    use Shown::{Mixed, Stripes, StripesIn};
+    use Shown::{Mixed, Spread, Stripes, StripesIn, StripesUnder};
     let mut cases = vec![
         case("an opaque window", opaque(), Stripes, |page| {
             page.picture(|canvas, text| text(canvas));
@@ -453,14 +525,72 @@ fn opaque_places() -> Vec<Case> {
             |page| {
                 page.picture(|canvas, text| text(canvas));
                 let beside = Rect::from_ltrb(60.0, 0.0, 96.0, 96.0);
-                page.open(BackdropFilterLayer::new(
-                    shifted_hues(),
-                    BlendMode::SrcOver,
-                    beside,
-                ));
-                page.close();
+                frost(page, shifted_hues(), BlendMode::SrcOver, beside);
             },
         ),
+        case("a magnifier beside the text", opaque(), Stripes, |page| {
+            page.picture(|canvas, text| text(canvas));
+            let glass = Rect::from_ltrb(60.0, 0.0, 96.0, 96.0);
+            let grown = ImageFilter::try_magnify(Point::new(78.0, 48.0), 2.0);
+            let grown = grown.expect("a finite scale");
+            frost(page, grown, BlendMode::SrcOver, glass);
+        }),
+        case("text on frosted glass", transparent(), Stripes, |page| {
+            page.picture(|canvas, _| {
+                canvas.draw_rect(card(), &paper());
+            });
+            let glass = Rect::from_ltrb(24.0, 28.0, 60.0, 60.0);
+            frost(page, blurred(TileMode::Decal), BlendMode::SrcOver, glass);
+            page.picture(|canvas, text| text(canvas));
+        }),
+        case("text under a plain blur", opaque(), Spread, |page| {
+            page.picture(|canvas, text| text(canvas));
+            frost(page, blurred(TileMode::Clamp), BlendMode::SrcOver, card());
+        }),
+        case(
+            "text under a clip's curve",
+            opaque(),
+            StripesUnder(black_under_the_curve),
+            |page| {
+                page.picture(|canvas, text| {
+                    canvas.clip_rrect(curve());
+                    text(canvas);
+                });
+            },
+        ),
+        case(
+            "beside a path drawn at four samples",
+            opaque(),
+            Stripes,
+            |page| {
+                page.picture(|canvas, text| {
+                    let shared = paper().with_shared_edges(true);
+                    canvas.draw_path(&triangle(2.0, 2.0, 20.0, 20.0), &shared);
+                    text(canvas);
+                });
+            },
+        ),
+        case("a wash that keeps the alpha", opaque(), Stripes, |page| {
+            page.picture(|canvas, text| {
+                canvas.draw_rect(card(), &paper().with_shader(across_the_card([PAPER, INK])));
+                text(canvas);
+            });
+        }),
+        Case {
+            text: Text::new("R", Color::display_p3(1.0, 0.0, 0.0, 1.0)),
+            ..case("a colour outside of sRGB", transparent(), Stripes, |page| {
+                page.picture(|canvas, text| {
+                    canvas.draw_rect(card(), &Paint::fill(Color::rgb(20, 20, 20)));
+                    text(canvas);
+                });
+            })
+        },
+        Case {
+            text: Text::new("R", INK).at(-5.75, 30.0),
+            ..case("across the window's edge", opaque(), Stripes, |page| {
+                page.picture(|canvas, text| text(canvas));
+            })
+        },
     ];
     // The second glyph stands across the card's edge.
     cases.push(Case {
@@ -531,13 +661,8 @@ fn other_places() -> Vec<Case> {
         ),
         case("a card under a path clip", transparent(), Grays, |page| {
             page.picture(|canvas, text| {
-                let mut half = Path::new();
-                half.move_to(Point::new(16.0, 20.0));
-                half.line_to(Point::new(80.0, 20.0));
-                half.line_to(Point::new(16.0, 72.0));
-                half.close();
                 canvas.save();
-                canvas.clip_path(&half);
+                canvas.clip_path(&triangle(16.0, 20.0, 80.0, 72.0));
                 canvas.draw_rect(card(), &paper());
                 canvas.restore();
                 text(canvas);
@@ -549,6 +674,71 @@ fn other_places() -> Vec<Case> {
                 text(canvas);
             });
         }),
+        case("a hole cut by a gradient", opaque(), Grays, |page| {
+            punched(page, |canvas| {
+                let fading = across_the_card([PAPER, PAPER.with_alpha(128)]);
+                canvas.draw_rect(card(), &in_mode(BlendMode::DstOut).with_shader(fading));
+            });
+        }),
+        case("a hole cut by an image", opaque(), Grays, |page| {
+            punched(page, |canvas| {
+                let image = Image::from_rgba8(1, 1, vec![90, 120, 60, 128]);
+                canvas.draw_image(image, card(), Some(&in_mode(BlendMode::DstIn)));
+            });
+        }),
+        case("a hole cut by a path", opaque(), Grays, |page| {
+            punched(page, |canvas| {
+                let path = triangle(16.0, 20.0, 96.0, 96.0);
+                canvas.draw_path(&path, &in_mode(BlendMode::DstOut));
+            });
+        }),
+        case("a hole cut by a mesh", opaque(), Grays, |page| {
+            punched(page, |canvas| {
+                let path = triangle(16.0, 20.0, 96.0, 96.0);
+                let paint = in_mode(BlendMode::DstOut).with_shared_edges(true);
+                canvas.draw_path(&path, &paint);
+            });
+        }),
+        case("a hole cut by a blurred path", opaque(), Grays, |page| {
+            punched(page, |canvas| {
+                let path = triangle(16.0, 20.0, 96.0, 96.0);
+                let soft = MaskFilter::blur(BlurStyle::Normal, 2.0).expect("a finite sigma");
+                canvas.draw_path(&path, &in_mode(BlendMode::DstOut).with_mask_filter(soft));
+            });
+        }),
+        case("a hole cut by a backdrop", opaque(), Grays, |page| {
+            page.picture(|_, _| {});
+            frost(page, blurred(TileMode::Clamp), BlendMode::DstOut, card());
+            page.picture(|canvas, text| text(canvas));
+        }),
+        case("text a dilation reads", opaque(), Grays, |page| {
+            page.picture(|canvas, text| text(canvas));
+            let beside = Rect::from_ltrb(50.0, 0.0, 96.0, 96.0);
+            frost(page, ImageFilter::dilate(8.0), BlendMode::SrcOver, beside);
+        }),
+        case("text blurred and shifted in hue", opaque(), Grays, |page| {
+            page.picture(|canvas, text| text(canvas));
+            let beside = Rect::from_ltrb(50.0, 0.0, 96.0, 96.0);
+            let filter = ImageFilter::Compose(vec![ImageFilter::blur(4.0), shifted_hues()]);
+            frost(page, filter, BlendMode::SrcOver, beside);
+        }),
+        case("text a magnifier reads", opaque(), Grays, |page| {
+            page.picture(|canvas, text| text(canvas));
+            // It shows at its left edge what lies thirty pixels further left.
+            let glass = Rect::from_ltrb(60.0, 0.0, 96.0, 96.0);
+            let shrunk = ImageFilter::try_magnify(Point::new(90.0, 48.0), 0.5);
+            let shrunk = shrunk.expect("a finite scale");
+            frost(page, shrunk, BlendMode::SrcOver, glass);
+        }),
+        case(
+            "text under a blurred backdrop in Hue",
+            opaque(),
+            Grays,
+            |page| {
+                page.picture(|canvas, text| text(canvas));
+                frost(page, blurred(TileMode::Clamp), BlendMode::Hue, card());
+            },
+        ),
         case("a hole cut by a group", opaque(), Grays, |page| {
             page.picture(|canvas, text| {
                 canvas.save_layer_blend(Some(card()), BlendMode::DstOut);
@@ -596,12 +786,7 @@ fn other_places() -> Vec<Case> {
         }),
         case("text under a filtered backdrop", opaque(), Grays, |page| {
             page.picture(|canvas, text| text(canvas));
-            page.open(BackdropFilterLayer::new(
-                shifted_hues(),
-                BlendMode::SrcOver,
-                card(),
-            ));
-            page.close();
+            frost(page, shifted_hues(), BlendMode::SrcOver, card());
         }),
         case("text under a shape in Hue", opaque(), Grays, |page| {
             page.picture(|canvas, text| {
@@ -637,13 +822,21 @@ fn text_takes_stripes_where_its_place_is_opaque() {
             let under = window.frame(background, None, paint, Some(order));
             assert_ne!(grays, under, "{name}: the text is seen");
             let expected = match shown {
-                Shown::Stripes => text.over(&under, None, 1.0, order, &[true]),
+                Shown::Stripes => text.over(&under, None, &unveiled, order, &[true]),
                 Shown::StripesIn(opacity) => {
                     let [red, green, blue, _] = PAPER.to_rgba8();
                     let ground = Some([red, green, blue]);
-                    text.over(&under, ground, opacity, order, &[true])
+                    text.over(&under, ground, &|_| opacity, order, &[true])
                 }
-                Shown::Mixed(glyphs) => text.over(&under, None, 1.0, order, glyphs),
+                Shown::StripesUnder(clip) => {
+                    let veil = window.cut_by(clip);
+                    text.over(&under, None, &|pixel| veil[pixel], order, &[true])
+                }
+                Shown::Mixed(glyphs) => text.over(&under, None, &unveiled, order, glyphs),
+                Shown::Spread => {
+                    assert_ne!(drawn, grays, "{name}: the text is in stripes");
+                    continue;
+                }
                 Shown::Grays => grays,
             };
             assert_alike(name, &drawn, &expected, STEPS);
@@ -651,41 +844,89 @@ fn text_takes_stripes_where_its_place_is_opaque() {
     }
 }
 
-/// The compact shaders of the early-Z pass, with a clip and without one, and the gradients'
-/// shader draw the stripes the instanced shader does.
+/// Each pipeline of a glyph draws the stripes: the instanced ones and the compact ones of the
+/// early-Z pass, with a clip that cuts the glyph and without one, and the gradients'.
 #[test]
 fn each_glyph_shader_draws_the_stripes() {
     let sheet: Paints = |page| {
         page.picture(|canvas, text| {
-            canvas.draw_rect(Rect::from_ltrb(0.0, 0.0, 96.0, 96.0), &paper());
+            canvas.draw_rect(window_bounds(), &paper());
             text(canvas);
         });
     };
     let clipped: Paints = |page| {
         page.picture(|canvas, text| {
-            canvas.draw_rect(Rect::from_ltrb(0.0, 0.0, 96.0, 96.0), &paper());
-            canvas.clip_rrect(RRect::from_rect_circular(card(), 10.0));
+            canvas.draw_rect(window_bounds(), &paper());
+            canvas.clip_rrect(curve());
+            text(canvas);
+        });
+    };
+    let alone: Paints = |page| page.picture(|canvas, text| text(canvas));
+    let alone_clipped: Paints = |page| {
+        page.picture(|canvas, text| {
+            canvas.clip_rrect(curve());
             text(canvas);
         });
     };
     let plain = Text::new("R", INK);
     let gradient = Text::in_gradient("R", INK);
-    for (name, text, paint, is_compact) in [
-        ("over a sheet", &plain, sheet, true),
-        ("over a sheet, clipped", &plain, clipped, true),
-        ("in a gradient", &gradient, sheet, false),
+    for (pipeline, text, background, paint, is_cut) in [
+        (
+            "Instanced Glyph Unclipped Stripes Pipeline",
+            &plain,
+            opaque(),
+            alone,
+            false,
+        ),
+        (
+            "Instanced Glyph Stripes Pipeline",
+            &plain,
+            opaque(),
+            alone_clipped,
+            true,
+        ),
+        (
+            "Instanced Glyph Compact Early-Z Stripes Pipeline",
+            &plain,
+            transparent(),
+            sheet,
+            false,
+        ),
+        (
+            "Instanced Glyph Compact Clipped Early-Z Stripes Pipeline",
+            &plain,
+            transparent(),
+            clipped,
+            true,
+        ),
+        (
+            "Instanced Glyph Gradient Stripes Pipeline",
+            &gradient,
+            transparent(),
+            sheet,
+            false,
+        ),
     ] {
-        // Each on a painter of its own, which remembers a compact glyph.
+        // Each on a device of its own, which remembers the pipelines it built.
         let Some(mut window) = window() else {
             return;
         };
         let order = SubpixelOrder::Rgb;
-        let under = window.frame(transparent(), None, paint, Some(order));
-        let drawn = window.frame(transparent(), Some(text), paint, Some(order));
-        let compact = window.capture.painter_mut().compact_glyphs_drawn();
-        assert_eq!(compact, is_compact, "{name}: the shader");
-        let expected = text.over(&under, None, 1.0, order, &[true]);
-        assert_alike(name, &drawn, &expected, STEPS + i32::from(!is_compact));
+        let under = window.frame(background, None, paint, Some(order));
+        let drawn = window.frame(background, Some(text), paint, Some(order));
+        let domain = window.capture.painter_mut().domain();
+        let mut built = domain.pipeline_table().watch.begun();
+        built.retain(|label| label.contains("Stripes"));
+        assert_eq!(built, [pipeline]);
+        let veil = if is_cut {
+            window.cut_by(black_under_the_curve)
+        } else {
+            vec![1.0; drawn.len()]
+        };
+        let expected = text.over(&under, None, &|pixel| veil[pixel], order, &[true]);
+        // A gradient's colour is rounded once more.
+        let steps = STEPS + i32::from(pipeline.contains("Gradient"));
+        assert_alike(pipeline, &drawn, &expected, steps);
     }
 }
 
@@ -769,6 +1010,12 @@ fn the_grays_of_a_striped_window_are_those_of_any() {
                 .with_font_size(20.0);
             let image = shaped_paragraph(&fonts, TextSpan::styled("A", style));
             canvas.draw_paragraph(&image, Offset::new(4.5, 60.0), INK);
+            let wide = Text::new("g", Color::display_p3(1.0, 0.0, 0.0, 1.0));
+            canvas.save();
+            canvas.translate(4.0, 4.0);
+            canvas.rotate(0.3);
+            canvas.draw_paragraph(&wide.paragraph, Offset::ZERO, wide.color);
+            canvas.restore();
         });
     };
     let text = Text::new("R", INK);
@@ -810,7 +1057,7 @@ fn a_kept_recording_takes_stripes_by_the_place_it_is_replayed_in() {
     }
     assert_eq!(window.capture.recording_cache_work().0, 1, "it is kept");
     let paper = vec![[250, 246, 235, 255]; striped.len()];
-    let expected = text.over(&paper, None, 1.0, order, &[true]);
+    let expected = text.over(&paper, None, &unveiled, order, &[true]);
     assert_alike("over an opaque window", &striped, &expected, STEPS);
 
     let misses = window.capture.glyph_churn().misses;
@@ -827,7 +1074,7 @@ fn a_kept_recording_takes_stripes_by_the_place_it_is_replayed_in() {
     };
     let (clear, again) = (over(transparent()), over(opaque()));
     let gray = window.draw(&clear, Some(order));
-    let expected = text.over(&vec![[0; 4]; gray.len()], None, 1.0, order, &[false]);
+    let expected = text.over(&vec![[0; 4]; gray.len()], None, &unveiled, order, &[false]);
     // The oracle blends straight colours over nothing: it is told the premultiplied one.
     let premultiplied: Pixels = expected
         .iter()
@@ -849,6 +1096,6 @@ fn a_kept_recording_takes_stripes_by_the_place_it_is_replayed_in() {
 
     // A display without stripes asks for a recording of its own.
     let grays = window.draw(&again, None);
-    let expected = text.over(&paper, None, 1.0, order, &[false]);
+    let expected = text.over(&paper, None, &unveiled, order, &[false]);
     assert_alike("without stripes", &grays, &expected, STEPS);
 }

@@ -86,13 +86,14 @@ impl RunLayouts {
 /// the part of the destination each channel replaces (`include/fragment_stripes.wgsl`).
 const STRIPES_BLENDING: wgpu::BlendState = {
     const OVER: wgpu::BlendComponent = wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::One,
+        src_factor: wgpu::BlendFactor::Src1,
         dst_factor: wgpu::BlendFactor::OneMinusSrc1,
         operation: wgpu::BlendOperation::Add,
     };
     wgpu::BlendState {
         color: OVER,
         alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
             dst_factor: wgpu::BlendFactor::OneMinusSrc1Alpha,
             ..OVER
         },
@@ -117,7 +118,7 @@ pub(crate) enum RunPipeline {
     /// draws through [`Self::Glyph`].
     GlyphGradient,
     /// The three above in a segment where a glyph takes the stripes of the display
-    /// (ADR-0526 §3).
+    /// (ADR-0528 §3).
     GlyphStripes,
     GlyphUnclippedStripes,
     GlyphGradientStripes,
@@ -295,7 +296,7 @@ pub(crate) enum EarlyZPipeline {
     LinearGradient,
     Shadow,
     /// [`Self::Glyph`] and [`Self::GlyphClipped`] in a segment where a glyph takes the stripes
-    /// of the display (ADR-0526 §3).
+    /// of the display (ADR-0528 §3).
     GlyphStripes,
     GlyphClippedStripes,
 }

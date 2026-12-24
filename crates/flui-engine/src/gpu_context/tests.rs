@@ -1711,7 +1711,7 @@ fn a_window_is_ordered_its_working_formats_key_space_and_its_presentation_pipeli
 
 /// A window is ordered the glyph pipelines of stripes once it is given an order of them, not
 /// before, and draws none where its frames are brought to the display's primaries by a blit,
-/// which makes each channel from all three (ADR-0526 §3, §4). Its next frame after a change is
+/// which makes each channel from all three (ADR-0528 §3, §4). Its next frame after a change is
 /// drawn whole; an order given twice changes nothing.
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 #[test]

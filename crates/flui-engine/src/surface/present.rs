@@ -217,7 +217,7 @@ pub(crate) struct SwapchainFrame<'a> {
     pub(crate) offscreen: &'a mut crate::blit::SurfaceBlitter,
     /// How the retained target reaches the swapchain.
     pub(crate) output: OutputEncoding,
-    /// The order of the display's stripes, for a frame that reaches it unmixed (ADR-0526 §4).
+    /// The order of the display's stripes, for a frame that reaches it unmixed (ADR-0528 §4).
     pub(crate) stripes: Option<flui_platform::SubpixelOrder>,
     pub(crate) scene: &'a flui_layer::Scene,
     /// What every clear of the frame writes: the full clear, a partial

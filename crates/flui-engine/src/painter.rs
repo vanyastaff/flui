@@ -143,7 +143,7 @@ pub struct FramePainter {
     /// track at rest, until the frame names one.
     track_time: flui_layer::TrackTime,
 
-    /// The order of the stripes the frame's display has, for its text to take (ADR-0526);
+    /// The order of the stripes the frame's display has, for its text to take (ADR-0528);
     /// `None` for one without, and for every frame no display shows.
     stripes: Option<flui_platform::SubpixelOrder>,
 
@@ -331,18 +331,12 @@ impl FramePainter {
     }
 
     /// Records the text of what is drawn from here on for a display whose stripes stand in
-    /// `order` (ADR-0526 §4); in grays where the device cannot blend a channel by a coverage of
+    /// `order` (ADR-0528 §4); in grays where the device cannot blend a channel by a coverage of
     /// its own. Every frame that takes the painter starts with none and a window frame sets its
     /// window's.
     pub(crate) fn draw_text_for(&mut self, order: Option<flui_platform::SubpixelOrder>) {
         self.stripes =
             order.filter(|_| crate::pipelines::variants::folds_porter_duff(&self.device));
-    }
-
-    /// Whether an early-Z pass drew a glyph through the compact glyph shader.
-    #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn compact_glyphs_drawn(&self) -> bool {
-        self.replay.compact_glyphs_drawn()
     }
 
     /// The headroom the frame's images are sampled for.

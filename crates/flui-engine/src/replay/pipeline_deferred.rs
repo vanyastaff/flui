@@ -136,7 +136,7 @@ impl DeferredPipeline {
     pub(crate) const STRIPES_LIKELY: usize = 4;
 
     /// What draws the glyphs of a window whose display has stripes, those of a page of text
-    /// first; none where `device` has no second blend source (ADR-0526 §3).
+    /// first; none where `device` has no second blend source (ADR-0528 §3).
     pub(crate) fn stripes(device: &wgpu::Device) -> Vec<Self> {
         if !folds_porter_duff(device) {
             return Vec::new();
@@ -694,7 +694,7 @@ mod tests {
         assert!(unlikely[shadow + rarest..].iter().all(is_walked));
     }
 
-    /// The glyph pipelines of a window whose display has stripes (ADR-0526 §3): one for each
+    /// The glyph pipelines of a window whose display has stripes (ADR-0528 §3): one for each
     /// glyph pipeline of each pass, the ones a page of text draws with first. None of them is
     /// among what any other window is built, and a device with one source has none.
     #[test]

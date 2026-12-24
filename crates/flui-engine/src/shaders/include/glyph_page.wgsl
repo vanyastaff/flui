@@ -4,7 +4,7 @@
 // alpha `2`, a distance field `3`. GLYPH_STRIPES beside a `0` says that the mask is the
 // green of the colour page, between the coverages of a pixel's left and right stripe, and
 // GLYPH_RGB or GLYPH_BGR above it that the glyph is drawn in the three of them, on a display
-// whose stripes stand in that order (`include/fragment_stripes.wgsl`, ADR-0526).
+// whose stripes stand in that order (`include/fragment_stripes.wgsl`, ADR-0528).
 //
 // The colour the coverage is drawn in is told by two more: GLYPH_SHADOW for a text shadow's,
 // whose coverage is not corrected, since its blur and its colour come later than the blend

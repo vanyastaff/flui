@@ -2,7 +2,7 @@
 
 - **Status:** Superseded (2026-12-24)
 - **Date:** 2026-12-17
-- **Superseded-by:** [ADR-0526](ADR-0526-text-takes-the-stripes-of-its-display-where-its-place-is-opaque.md)
+- **Superseded-by:** [ADR-0528](ADR-0528-text-takes-the-stripes-of-its-display-where-its-place-is-opaque.md)
   in full: a mask holds the grayscale coverage and that of each stripe, and the frame, which knows the
   place under a glyph, picks one
 - **Related:** [ADR-0430](ADR-0430-a-glyph-is-a-hinted-mask-on-the-resting-device-grid-and-a-canonical-distance-field-under-motion.md)

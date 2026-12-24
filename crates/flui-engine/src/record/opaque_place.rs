@@ -1,5 +1,5 @@
 //! Where a target is opaque while its draws are walked in painting order: what decides whether a
-//! glyph may take the stripes of the display (ADR-0526 §2).
+//! glyph may take the stripes of the display (ADR-0528 §2).
 
 use smallvec::SmallVec;
 

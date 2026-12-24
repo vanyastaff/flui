@@ -299,7 +299,7 @@ pub enum SlotChange {
     DisplayColor(DisplayColor),
     /// How the stripes of the window's pixels stand from now on, for its text to take where the
     /// place under it is opaque; `None` for a window whose text is grayscale: its display has
-    /// none, the user wants none, or its pixels are not the display's one to one (ADR-0526 §4).
+    /// none, the user wants none, or its pixels are not the display's one to one (ADR-0528 §4).
     /// An offscreen slot ignores it.
     Subpixels(Option<SubpixelOrder>),
     /// How many frames the window's swapchain holds ahead of the display. An
