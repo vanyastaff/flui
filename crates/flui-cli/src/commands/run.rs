@@ -1247,7 +1247,8 @@ fn drive(
                 let is_cut_off = matches!(reloaded.outcome, Reloaded::Failed(_))
                     && crate::interrupt::is_ending();
                 let report = report_reload(reloaded, &Cause::Requested, started);
-                // A build the end of the run cut off did not fail: the call let go, its client is told that.
+                // A build the end of the run cut off says nothing of the sources: the call is let go, and its
+                // client is told that the run ended.
                 if !is_cut_off {
                     request.answer(&report);
                 }

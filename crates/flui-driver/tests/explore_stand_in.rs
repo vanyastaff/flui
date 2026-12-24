@@ -272,6 +272,7 @@ fn explore_and(
         drag: 0,
         type_text: 0,
         press: 0,
+        command: 0,
     };
     let agents = RefCell::new(Vec::new());
     let explored = Explore::new(|| {

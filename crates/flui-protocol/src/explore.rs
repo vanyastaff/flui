@@ -77,7 +77,7 @@ impl ExploreParams {
     }
 
     /// How long the answer takes once the application is built: the search and the shortening of what it
-    /// found, but for the step under way at the end of either.
+    /// found, but for the step, or the start of the application, under way at the end of either.
     #[must_use]
     pub fn holds_for(&self) -> Duration {
         self.looks_for() + Duration::from_secs(SHORTENING_SECONDS.into())

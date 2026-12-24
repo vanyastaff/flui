@@ -1431,7 +1431,7 @@ wire form mirrors it.
 
 ### A run nobody wrote
 
-`flui_driver::Explore` taps, types, swipes and presses keys on what it finds in an application until
+`flui_driver::Explore` taps, types, swipes, presses keys and does the commands it finds in an application until
 something goes wrong: a panic the application contained, a process that ended or stopped answering, input
 left held, a control that offers a press and takes none, or a condition the test names. It answers the
 fewest steps it found that make it go wrong again, taken from a fresh start:

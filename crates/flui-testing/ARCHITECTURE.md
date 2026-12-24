@@ -499,7 +499,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   `flick`), its points a frame apart
   (`a_held_pointer_keeps_its_press_between_steps_and_reports_a_sweep_a_frame_apart`).
 - **An action by name and an audit are the protocol's.**
-  `Tester::semantics_action` and `set_value` are `element.perform_action`, which the
+  `Tester::semantics_action`, `set_value` and `command` are `element.perform_action`, which the
   window answers from the actions the element's semantics published
   (`a_semantics_action_reaches_the_handler_an_element_published`), and
   `Tester::audit` and `Settled::audit` are `audit.accessibility` with the rules the

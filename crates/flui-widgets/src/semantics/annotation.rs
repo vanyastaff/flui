@@ -167,6 +167,16 @@ impl Semantics {
         self
     }
 
+    /// Name this node when it is published as a group that nothing else
+    /// names: no label of its own, none merged into it from its content, and
+    /// no node labelling it. For a widget that groups content it did not
+    /// write and knows what that content is called, as a list row does.
+    #[must_use]
+    pub fn fallback_label(mut self, label: impl AsRef<str>) -> Self {
+        self.configuration.set_fallback_label(label);
+        self
+    }
+
     /// Set the stable identifier tests and automation select this node by
     /// (ADR-0240), exported as UI Automation's `AutomationId`, macOS
     /// `AXIdentifier` and AT-SPI's accessible id. It is never announced, and
