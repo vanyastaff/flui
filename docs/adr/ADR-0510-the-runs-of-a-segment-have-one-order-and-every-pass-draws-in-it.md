@@ -6,7 +6,7 @@
   §3 only (the order the early-Z pass batches its families in, and which of its draws take the pipeline
   that reads clips),
   [ADR-0488](ADR-0488-a-sealed-segment-draws-each-run-with-the-last-of-its-kind-when-it-meets-no-draw-between-them.md)
-  "The step" for the clip of a joined run and "Early-Z first" only
+  "The step" for the clip of a joined run and for which of two runs moves, and "Early-Z first" only
 - **Related:** [ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)
   (what cuts a draw is a scissor or a slot it carries, so draws under different clips fit one run),
   [ADR-0481](ADR-0481-a-stroke-whose-blend-is-not-idempotent-tests-and-writes-a-monotonic-per-draw-depth-step-in-its-pass.md)
@@ -72,7 +72,9 @@ two others, and costs a sort of every instance each frame.
 `RunOrder::join` (`record/run_order.rs`) joins the runs of each segment when the frame is recorded.
 A run goes back to the last run of its kind when it meets nothing drawn after that one. When it
 does, and that last run meets nothing drawn after itself, the last run goes on to it instead: a kind
-that is painted over another draws after it, once. WebRender's `AlphaBatchList` looks back only.
+that is painted over another draws after it, once. The boxes of the two stay apart, so a draw that
+lies between the title of a page and the first title below it still joins. WebRender's
+`AlphaBatchList` looks back only.
 
 ### §2 A joined run holds draws under different clips
 
@@ -119,8 +121,12 @@ more than their pixels then. The opaque rectangles of the early-Z pass are in ne
 - `rows_under_a_viewport_clip_draw_each_kind_once` (the same file) counts the draws of rows in no
   clip, in a viewport and each in a clip of its own.
 - `a_family_batches_after_the_family_it_is_painted_over` (`src/tests/card_batching.rs`) holds the run
-  that goes on, and `a_run_joins_one_whose_clip_is_in_its_draws_and_of_its_blend`
-  (`record/run_order.rs`) which clips join.
+  that goes on, `a_run_that_goes_on_meets_nothing_between_its_draws` that its boxes stay apart, and
+  `a_run_joins_one_whose_clip_is_in_its_draws_and_of_its_blend` which clips join (both in
+  `record/run_order.rs`).
+- `a_rounded_clip_cuts_each_kind_of_draw_over_an_opaque_page` and
+  `a_rounded_clip_cuts_letters_alike_in_both_passes` (`src/painter/tests/rounded_clip.rs`) read back
+  draws under a slot in the pass that tests depth, and check that it is the one that drew them.
 - `draws_without_a_slot_are_split_off_where_they_are_large` (`replay/flush/clip_stretch.rs`) checks
   every sequence of up to seven draws, and
   `a_large_unclipped_fill_beside_a_clipped_one_takes_the_pipeline_without_a_clip`

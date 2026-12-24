@@ -125,6 +125,9 @@ impl RunOrder {
                     segment.runs.swap(last.place, index);
                     segment.runs[last.place].kind = segment.runs[last.place].kind.with_range(0..0);
                     moved = true;
+                    // Its boxes stay two: what lies between them in neither
+                    // may still join.
+                    let before = last.ink;
                     *last = Latest {
                         place: kept,
                         since: self.placed.len(),
@@ -132,10 +135,9 @@ impl RunOrder {
                         ink: joined,
                     };
                     segment.runs.swap(kept, index);
-                    self.place(Placed {
-                        ink: joined,
-                        place: kept,
-                    });
+                    for ink in [before, ink] {
+                        self.place(Placed { ink, place: kept });
+                    }
                     kept += 1;
                     continue;
                 }
@@ -507,6 +509,26 @@ mod tests {
             let moves = order[0] == 1;
             assert_eq!(segment.runs.len(), if moves { 2 } else { 3 }, "{glyph:?}");
         }
+    }
+
+    /// A run that goes on to a later one keeps its own box apart from that one's:
+    /// what lies between the title of a page and the first title below it, in
+    /// neither, still joins.
+    ///
+    /// Red-check: with one box around both, the cards and the titles after the
+    /// first are runs of their own, four in place of two.
+    #[test]
+    fn a_run_that_goes_on_meets_nothing_between_its_draws() {
+        let draws = [
+            Draw::Glyph([0, 0, 200, 10]),
+            Draw::Circle([4, 20, 40, 40]),
+            Draw::Glyph([8, 34, 20, 8]),
+            Draw::Circle([104, 20, 40, 40]),
+            Draw::Glyph([108, 34, 20, 8]),
+        ];
+        let segment = joined(&draws, |_| None);
+        assert_eq!(drawn(&segment, &draws), [1, 3, 0, 2, 4]);
+        assert_eq!(segment.runs.len(), 2);
     }
 
     /// The part of a draw its scissor cuts away meets nothing.

@@ -1,5 +1,5 @@
 //! Ordered replay of one sealed segment: `flush_segment` walks the segment's
-//! typed runs in recorded order and replays each over the immutable arena
+//! typed runs in their order and replays each over the immutable arena
 //! slices, keeping contiguous geometry runs in one render pass and starting a
 //! fresh pass state (`QuadReplayState`) at every barrier.
 
@@ -997,7 +997,7 @@ impl GpuReplay {
         })
     }
 
-    /// Draws every run of `inputs.segment` in recorded order: those one pass
+    /// Draws every run of `inputs.segment` in the order they lie in: those one pass
     /// can hold in it, and each that reads its target or isolates its coverage
     /// in passes of its own.
     fn flush_prepared_runs(

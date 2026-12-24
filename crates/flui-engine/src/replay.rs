@@ -361,6 +361,13 @@ impl GpuReplay {
         self.gradient_stops.dirty_for_test();
     }
 
+    /// The early-Z passes drawn so far
+    /// ([`flush::early_z::EarlyZState::passes_drawn`]).
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn early_z_passes(&self) -> usize {
+        self.early_z.passes_drawn()
+    }
+
     /// Whether an early-Z pass drew a compact rounded box and a compact
     /// circle ([`flush::early_z::EarlyZState::compact_shapes_drawn`]).
     #[cfg(all(test, feature = "testing"))]

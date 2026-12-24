@@ -72,6 +72,9 @@ pub(crate) struct EarlyZState {
     linear_gradients: Vec<LinearGradientInstance>,
     shadows: Vec<ShadowInstance>,
     draws: Vec<BatchDraw>,
+    /// The passes drawn so far, by which a test names the route of its frame.
+    #[cfg(all(test, feature = "testing"))]
+    passes: usize,
 }
 
 impl EarlyZState {
@@ -87,6 +90,8 @@ impl EarlyZState {
             linear_gradients: Vec::new(),
             shadows: Vec::new(),
             draws: Vec::new(),
+            #[cfg(all(test, feature = "testing"))]
+            passes: 0,
         }
     }
 
@@ -197,6 +202,12 @@ impl EarlyZState {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn reserve_scratch_for_test(&mut self) {
         self.opaque_rects.reserve(64);
+    }
+
+    /// The passes drawn since this state was made.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn passes_drawn(&self) -> usize {
+        self.passes
     }
 
     /// Whether an early-Z pass since this state was made, or since a critical
@@ -622,6 +633,10 @@ impl GpuReplay {
             self.attachment_origin,
             base_stop,
         );
+        #[cfg(all(test, feature = "testing"))]
+        {
+            self.early_z.passes += 1;
+        }
         let clip_table = self.early_z.draws.iter().any(|draw| draw.slots).then(|| {
             ctx.resources.uniform_pool_mut().alloc_block(
                 RingBlock::ClipTable,

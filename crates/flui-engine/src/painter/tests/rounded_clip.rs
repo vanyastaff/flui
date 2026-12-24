@@ -12,11 +12,11 @@ use flui_painting::{
 
 /// Three cards in one frame, each under its own rounded clip, are cut at the
 /// corners their contours have, at a ratio of 1 and of 2, antialiased and
-/// hard. Their runs do not overlap, so the frame takes the early-Z path
-/// (ADR-0427 §3), where a run under one rounded link is clipped by the slot
-/// its instances name and reads no mask. The slot holds circular and
-/// elliptical corners alike; corners that bend to less than half a pixel are
-/// nearer a mask.
+/// hard. With a fourth rectangle beside them the frame takes the early-Z path
+/// (ADR-0427 §3), where a draw under one rounded link is clipped by the slot
+/// it names and reads no mask. The slot holds circular and elliptical corners
+/// alike; corners that bend to less than half a pixel are nearer a mask, which
+/// sends the frame to the ordered path.
 ///
 /// Red-check: with an elliptical corner laid out as a circle of its longer
 /// radius, the elliptical rows are cut as that circle.
@@ -88,6 +88,7 @@ fn several_rounded_clips_in_a_frame_cut_at_their_own_corners() {
                 stage
                     .frame(|painter| {
                         painter.scale(ratio, ratio);
+                        painter.draw_rect(Rect::from_ltrb(195.0, 140.0, 199.0, 144.0), &fill);
                         for card in CARDS {
                             painter.save();
                             clip(painter, card);
@@ -135,11 +136,12 @@ fn several_rounded_clips_in_a_frame_cut_at_their_own_corners() {
                 "{what}: the cards cover a part of the target and leave a part: \
                  {covered} covered, {left} left"
             );
-            // The route each took: the slot alone where it holds the shape.
+            // The route each took: the slot alone where it holds the shape,
+            // through the shaders that test depth.
             for (frame, kind) in [(&soft, "antialiased"), (&hard, "hard")] {
                 assert_eq!(
-                    frame.work.clip_masks == 0,
-                    held,
+                    (frame.work.clip_masks == 0, frame.early_z_passes),
+                    (held, usize::from(held)),
                     "{what}, {kind}: {:?}",
                     frame.work
                 );
@@ -862,13 +864,14 @@ fn a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it() {
 }
 
 /// A rounded clip cuts a draw of each kind the pass that tests depth has a
-/// pipeline for, over the opaque page that lets the segment take that pass: the
-/// page shows in the corner of the card, and the card beside it. A gradient, a
-/// circle and a shadow have no pipeline there that reads a slot, so they keep the
-/// segment out of it.
+/// pipeline for, over a page of four opaque quarters that lets the segment take
+/// that pass: the page shows in the corner of the card, and the card beside it. A
+/// gradient, a circle and a shadow have no pipeline there that reads a slot, so
+/// they keep the segment out of it.
 ///
 /// Red-check: with a gradient admitted under a slot (`is_compact_run`) or a
-/// circle that names one (`is_compact_circle`), its card keeps its corners.
+/// circle that names one (`is_compact_circle`), its card keeps its corners, and
+/// so do the first two with the slot left unread in `rect_rounded_z.wgsl`.
 #[test]
 fn a_rounded_clip_cuts_each_kind_of_draw_over_an_opaque_page() {
     use flui_foundation::geometry::Point;
@@ -877,20 +880,21 @@ fn a_rounded_clip_cuts_each_kind_of_draw_over_an_opaque_page() {
         paint::{Shader, TileMode},
     };
 
-    type Kind = (&'static str, fn(&mut FramePainter, Rect<f64>, Paint));
+    /// Its name, whether the pass that tests depth draws it, and how it is drawn.
+    type Kind = (&'static str, bool, fn(&mut FramePainter, Rect<f64>, Paint));
 
     const SIZE: u32 = 64;
     const KINDS: [Kind; 5] = [
-        ("a rectangle", |painter, card, red| {
+        ("a rectangle", true, |painter, card, red| {
             painter.draw_rect(card, &red);
         }),
-        ("a rounded box", |painter, card, red| {
+        ("a rounded box", true, |painter, card, red| {
             painter.draw_rrect(RRect::from_rect_circular(card, 1.0), &red);
         }),
-        ("a circle", |painter, _, red| {
+        ("a circle", false, |painter, _, red| {
             painter.draw_circle(Point::new(32.0, 32.0), 40.0, &red);
         }),
-        ("a gradient", |painter, card, red| {
+        ("a gradient", false, |painter, card, red| {
             let across = Shader::linear_gradient(
                 Offset::new(8.0, 0.0),
                 Offset::new(56.0, 0.0),
@@ -900,7 +904,7 @@ fn a_rounded_clip_cuts_each_kind_of_draw_over_an_opaque_page() {
             );
             painter.draw_rect(card, &red.with_shader(across));
         }),
-        ("a shadow", |painter, card, _| {
+        ("a shadow", false, |painter, card, _| {
             painter.draw_box_shadow(
                 RRect::from_rect_circular(card.inflate(8.0, 8.0), 0.0),
                 BoxShadowSide::Outer,
@@ -912,13 +916,10 @@ fn a_rounded_clip_cuts_each_kind_of_draw_over_an_opaque_page() {
     ];
     let mut stage = Stage::new((SIZE, SIZE));
     let card = Rect::from_ltrb(8.0, 8.0, 56.0, 56.0);
-    for (kind, draw) in KINDS {
+    for (kind, tests_depth, draw) in KINDS {
         let rendered = stage
             .frame(|painter| {
-                painter.draw_rect(
-                    Rect::from_ltrb(0.0, 0.0, 64.0, 64.0),
-                    &Paint::fill(Color::WHITE),
-                );
+                white_quarters(painter);
                 painter.save();
                 painter.clip_rrect(RRect::from_rect_circular(card, 24.0), Clip::AntiAlias);
                 draw(painter, card, Paint::fill(Color::RED));
@@ -926,9 +927,87 @@ fn a_rounded_clip_cuts_each_kind_of_draw_over_an_opaque_page() {
             })
             .expect("a card fits a frame");
         let at = |x: usize, y: usize| rendered.pixels.as_chunks::<4>().0[y * SIZE as usize + x];
+        assert_eq!(
+            rendered.early_z_passes,
+            usize::from(tests_depth),
+            "{kind}: the pass"
+        );
         assert_eq!(at(10, 10), [255; 4], "{kind} is cut at its corner");
         assert_eq!(at(32, 32), [255, 0, 0, 255], "{kind} is drawn");
     }
+}
+
+/// A page of 64 by 64 white pixels in four opaque rectangles: as many as the pass
+/// that tests depth asks for.
+fn white_quarters(painter: &mut FramePainter) {
+    for (left, top) in [(0.0, 0.0), (32.0, 0.0), (0.0, 32.0), (32.0, 32.0)] {
+        painter.draw_rect(
+            Rect::from_xywh(left, top, 32.0, 32.0),
+            &Paint::fill(Color::WHITE),
+        );
+    }
+}
+
+/// A rounded clip cuts letters in the pass that tests depth as it does in the
+/// ordered one, which an invisible box with elliptical corners sends the same
+/// frame to.
+///
+/// Red-check: with the slot left unread in `glyph_compact_z.wgsl`, the letters
+/// at the corners of the clip differ.
+#[test]
+fn a_rounded_clip_cuts_letters_alike_in_both_passes() {
+    use flui_foundation::geometry::Point;
+    use flui_painting::{
+        FontCollection,
+        typography::{TextSpan, TextStyle},
+    };
+
+    let line = crate::tests::support::shaped_paragraph(
+        &FontCollection::new(),
+        TextSpan::styled("HHHHHHHHHH", TextStyle::new().with_font_size(16.0)),
+    );
+    let mut stage = Stage::new((64, 64));
+    let mut lines = |clipped: bool, ordered: bool| {
+        stage
+            .frame(|painter| {
+                white_quarters(painter);
+                if ordered {
+                    painter.draw_rrect(
+                        RRect::from_rect_and_corners(
+                            Rect::from_ltrb(20.0, 20.0, 44.0, 44.0),
+                            Radius::elliptical(8.0, 4.0),
+                            Radius::ZERO,
+                            Radius::ZERO,
+                            Radius::ZERO,
+                        ),
+                        &Paint::fill(Color::WHITE),
+                    );
+                }
+                painter.save();
+                if clipped {
+                    let card = Rect::from_ltrb(4.0, 4.0, 60.0, 60.0);
+                    painter.clip_rrect(RRect::from_rect_circular(card, 28.0), Clip::AntiAlias);
+                }
+                for top in [0.0, 14.0, 28.0, 42.0] {
+                    painter.draw_paragraph(&line, Point::new(2.0, top), Color::BLACK);
+                }
+                painter.restore();
+            })
+            .expect("four lines fit a frame")
+    };
+    let [whole, depth, ordered] = [(false, false), (true, false), (true, true)]
+        .map(|(clipped, ordered)| lines(clipped, ordered));
+    assert_eq!((depth.early_z_passes, ordered.early_z_passes), (1, 0));
+    let mut cut = 0;
+    for (at, (&one, &other)) in depth.pixels.iter().zip(&ordered.pixels).enumerate() {
+        let pixel = (at / 4 % 64, at / 4 / 64);
+        assert!(
+            one.abs_diff(other) <= 1,
+            "pixel {pixel:?}: {one} in one pass, {other} in the other"
+        );
+        cut += usize::from(one.abs_diff(whole.pixels[at]) > 128);
+    }
+    assert!(cut > 300, "the clip cuts letters: {cut}");
 }
 
 /// A large fill without a rounded clip takes the pipeline whose shader holds

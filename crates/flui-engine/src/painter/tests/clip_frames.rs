@@ -11,6 +11,8 @@ pub(super) struct Rendered {
     /// The work the frame's clip masks took
     /// (`GpuResources::charge_clip_work`).
     pub(super) clip_work: usize,
+    /// The segments of the frame drawn by the pass that tests depth.
+    pub(super) early_z_passes: usize,
     pub(super) pixels: Vec<u8>,
 }
 
@@ -71,7 +73,9 @@ impl Stage {
         &mut self,
         draw: impl FnOnce(&mut FramePainter),
     ) -> crate::error::Result<Rendered> {
+        let passes_before = self.painter.replay.early_z_passes();
         let (encoder, clip_work) = self.encode(draw)?;
+        let early_z_passes = self.painter.replay.early_z_passes() - passes_before;
         let work = encoder.work();
         let submitted = self.painter.submit_encoder(encoder).map(drop);
         if submitted.is_ok() {
@@ -82,6 +86,7 @@ impl Stage {
         Ok(Rendered {
             work,
             clip_work,
+            early_z_passes,
             pixels: crate::tests::support::readback_bytes(
                 &self.device,
                 &self.queue,
