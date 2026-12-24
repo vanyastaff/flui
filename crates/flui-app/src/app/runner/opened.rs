@@ -255,8 +255,10 @@ impl OpenRouting {
         answers_the_desktop: bool,
     ) -> Result<AppLinks, UnsupportedReason> {
         // A Linux desktop hands a press to the name one instance answers at.
-        let keeps_one_instance =
-            cfg!(feature = "single-instance") && self.settings.single_instance != Some(false);
+        #[cfg(feature = "single-instance")]
+        let keeps_one_instance = self.settings.single_instance != Some(false);
+        #[cfg(not(feature = "single-instance"))]
+        let keeps_one_instance = false;
         let origin = self
             .page_origin
             .borrow()
