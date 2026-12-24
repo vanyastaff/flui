@@ -223,9 +223,9 @@ If wgpu grows one, `Kept::Bytecode` goes and `KeptCode::Driver` serves both back
 
 ### 5. DXC in place of FXC
 
-- Good, because DXC compiles the engine's largest shaders in less time, and to shader model 6.
-- Bad, because it is a library of about 20 MB to ship beside the application, or a static one to link, and it still
-  compiles at every launch.
+- Good, because DXC writes shader model 6, and wgpu can use it in FXC's place.
+- Bad, because it is a library to ship beside the application or to link in, where FXC is a part of Windows, and it
+  still compiles at every launch.
 
 ## More information
 
@@ -237,8 +237,7 @@ If wgpu grows one, `Kept::Bytecode` goes and `KeptCode::Driver` serves both back
   | Rounded rows with text | 32 | 15 | 29 | 13 |
   | The same with a gradient, a rounded clip and a circle | 196 | 18 | 196 | 16 |
 
-  The launch that writes the file has its first frame at 32 ms on the UHD, as one that keeps nothing. With the file the
-  warm-up is done 0.7 to 0.8 s after the process began.
+  With the file the warm-up is done 0.7 to 0.8 s after the process began.
 - A program the driver has never seen takes 1.9 s to its first frame on the UHD 770 with or without the file: Intel's
   driver spends 160 to 250 ms in each new root signature, which the warm-up makes one after another
   ([gaps](../gaps.md#a-frame-can-still-build-a-pipeline)).
