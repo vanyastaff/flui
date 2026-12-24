@@ -2358,14 +2358,16 @@ impl flui_platform::SurfaceTarget for FakeWindow {
     fn before_shown(&self, finish: &dyn Fn()) {
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
-        let drawn = std::sync::Arc::new(AtomicBool::new(false));
+        // Only a test that asks has the frame finished first: a host whose window is not being
+        // resized leaves it to the GPU.
         let queue = self.gpu.lock().clone();
         if let Some(queue) = queue {
-            let drawn = std::sync::Arc::clone(&drawn);
-            queue.on_submitted_work_done(move || drawn.store(true, SeqCst));
+            let drawn = std::sync::Arc::new(AtomicBool::new(false));
+            let done = std::sync::Arc::clone(&drawn);
+            queue.on_submitted_work_done(move || done.store(true, SeqCst));
+            finish();
+            self.shown_drawn.store(drawn.load(SeqCst), SeqCst);
         }
-        finish();
-        self.shown_drawn.store(drawn.load(SeqCst), SeqCst);
         let presents = self.announced.lock().len();
         self.about_to_show.lock().push(presents);
     }
